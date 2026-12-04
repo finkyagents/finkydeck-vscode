@@ -74,7 +74,7 @@ test("`deck pair` gets the token on standard input only: never in its arguments 
   assert.equal(calls.length, 1);
 });
 
-test("ensure makes and keeps a token, and pairs it once", async (t) => {
+test("ensure makes and keeps a token, pairs it once, and leaves a plaintext token file in the home unused", async (t) => {
   const deckHome = home();
   t.after(() => fs.rmSync(deckHome, { recursive: true, force: true }));
   const store = secrets();
@@ -83,6 +83,9 @@ test("ensure makes and keeps a token, and pairs it once", async (t) => {
     paired.push([label, token]);
     fs.writeFileSync(path.join(deckHome, "token.hash"), JSON.stringify({ pairs: [{ label, sha256: sha(token), paired: 1 }] }));
   };
+  // A token file in the deck's home is not this window's: it is never sent, and it is no reason to pair.
+  const plaintext = "a-plaintext-token-file-left-in-the-deck-home";
+  fs.writeFileSync(path.join(deckHome, "token"), `${plaintext}\n`);
   const s = signin.create({ secrets: store, home: () => deckHome, label: "vscode-default", pairWith, revokeWith: async () => {} });
   // Before pairing there is no token to sign in with.
   assert.deepEqual(await s.bearers(), []);
@@ -96,6 +99,10 @@ test("ensure makes and keeps a token, and pairs it once", async (t) => {
   assert.equal(await s.paired(), true);
   await s.ensure();
   assert.equal(paired.length, 1, "paired already: nothing to do");
+  assert.equal(await s.repair(), false, "paired already: nothing to repair");
+  assert.equal(paired.length, 1);
+  assert.ok(!(await s.bearers()).includes(plaintext));
+  assert.ok(fs.existsSync(path.join(deckHome, "token")), "signing in leaves the file alone");
   // The token is kept in SecretStorage only: no file in the deck's home holds it.
   for (const name of fs.readdirSync(deckHome)) assert.ok(!fs.readFileSync(path.join(deckHome, name), "utf8").includes(token), name);
 });
