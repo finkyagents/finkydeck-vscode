@@ -2,12 +2,6 @@
 reviews, the test sandbox, GitHub tickets, and the Claude and Codex usage windows. Nothing reaches Claude,
 Codex or GitHub: their command lines are faked, and the test sandbox runs for real where macOS allows it."""
 
-import importlib.util
-import unittest
-
-if importlib.util.find_spec("deck.tools") is None:
-    raise unittest.SkipTest("deck/tools.py is not here yet")
-
 import json
 import os
 import shlex
