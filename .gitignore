@@ -1,0 +1,15 @@
+# Agent skills, worktrees and settings that stay on the contributor's machine
+.claude/skills/
+.agents/skills/
+.claude/worktrees/
+.claude/settings.local.json
+
+# Private notes and plans
+research_notes/
+reports/
+specs/
+
+# Secrets and build output
+.env*
+*.vsix
+.DS_Store
