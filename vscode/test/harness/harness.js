@@ -2,9 +2,10 @@
 // task page, the New task form and the Settings tab), so their look can be checked in a browser with
 // Playwright. Each page names its view in this script's data-view. It sets the theme
 // (?theme=dark|light|hc), gives the page a fake acquireVsCodeApi, and answers the view's messages the way
-// the extension host would, checking them and laying the board out with the real model.js (loaded before
-// this file, with a `module` shim). ?variant= picks a made-up state (preview, paused, setup, stopped,
-// polling, empty, restart), ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves.
+// the extension host would: each view's messages pass the same check in the real model.js (loaded before
+// this file, with a `module` shim) that the extension gives them, and the board is laid out with it too.
+// ?variant= picks a made-up state (preview, paused, setup, stopped, polling, empty, restart),
+// ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves.
 // Every message the view sends is kept in window.harness.sent; VS Code's notices and modals show as a box
 // in the corner and are kept in window.harness.notices. Fixtures are made up: nothing here comes from a
 // real project. The one exception is ?data=zz-<name>.json on the board or task page, a saved answer from a
@@ -103,9 +104,14 @@
 
   // --- The sidebar
 
-  function sidebarHost(message) {
+  function sidebarHost(raw) {
+    const message = model.sidebarMessage(raw, { tasks: state.tasks, boards: boardsAnswer });
+    if (!message) {
+      harness.refused = (harness.refused || 0) + 1;
+      return;
+    }
     if (message.command !== "ready" && message.command !== "pickBoard") {
-      notice(`Runs ${message.command}${message.id ? ` for task #${message.id}` : ""}${message.key ? ` ${message.key}` : ""}`);
+      notice(`Runs ${message.command}${message.task ? ` for task #${message.task.id}` : ""}${message.key ? ` ${message.key}` : ""}`);
       return;
     }
     if (message.command === "pickBoard") board = message.key;
@@ -177,6 +183,9 @@
                     repos: ["acme/app", "acme/site"] };
   let filter = {};
   const pending = new Map();
+  // A board need not have a Status field, and a card can have no status: as board.js reads them.
+  const statusOptions = () => (fields.status ? fields.status.options : []);
+  const statusOption = (id) => statusOptions().find((o) => o.id === id);
   // ?data=zz-<name>.json beside this page: a GET /api/board answer saved from a deck, shown instead of the
   // made-up board. It is a real board's content: .gitignore keeps zz-*.json out of git.
   const saved = view === "board" && /^zz-[\w.-]+\.json$/.test(params.get("data") || "") ? fetch(params.get("data")).then((r) => r.json()).then((answer) => {
@@ -189,12 +198,13 @@
   function postBoard() {
     const shown = rows.map((r) => {
       const lite = { ...r, body: undefined, kind: model.cardKind(r) };
-      if (pending.has(r.item)) Object.assign(lite, { status_id: pending.get(r.item), status: fields.status.options.find((o) => o.id === pending.get(r.item)).name });
+      const option = statusOption(pending.get(r.item));
+      if (pending.has(r.item)) Object.assign(lite, { status_id: pending.get(r.item), status: option ? option.name : null });
       return lite;
     });
     toView({
       command: "board", key: project.key, project, boards: model.boardChoices(boardsAnswer), repos: model.createRepos(project, state.projects),
-      viewer: harness.viewer || "you", fields: { status: fields.status.options, priority: fields.priority ? fields.priority.options : [] },
+      viewer: harness.viewer || "you", fields: { status: statusOptions(), priority: fields.priority ? fields.priority.options : [] },
       epics: model.epicOptions(rows),
       view: model.boardView(shown, filter, { fields, viewer: harness.viewer || "you" }), badges: model.boardBadges(rows, state.tasks),
       keepGoing, synced: NOW - 40, stale: false, error: "", problem: "",
@@ -210,7 +220,7 @@
       harness.refused = (harness.refused || 0) + 1;
       return;
     }
-    const name = (id) => (fields.status.options.find((o) => o.id === id) || { name: "No status" }).name;
+    const name = (id) => (statusOption(id) || { name: "No status" }).name;
     switch (message.command) {
       case "ready": case "filter":
         filter = message.filter;
@@ -231,7 +241,8 @@
           toView({ command: "moved", item: row.item, number: row.number, error: "GitHub refused the change" });
           return notice(`#${row.number} did not move: GitHub refused the change`);
         }
-        Object.assign(row, { status_id: message.statusId, status: name(message.statusId) });
+        const option = statusOption(message.statusId);
+        Object.assign(row, { status_id: message.statusId, status: option ? option.name : null });
         postBoard();
         toView({ command: "moved", item: row.item });
         if (raw.undo) return undefined;
