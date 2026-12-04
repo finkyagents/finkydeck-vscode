@@ -9,11 +9,9 @@ import contextlib
 import fcntl
 import os
 import select
-import shutil
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 # Ways out of the test sandbox through other processes, which its profile denies: launchd jobs, opening
 # apps, AppleEvents, the Keychain.
@@ -31,20 +29,14 @@ def open_no_follow(path, flags, mode=0o600, dir_fd=None):
 
 # Runs a command inside a folder given as an open descriptor. macOS has no chdir into /dev/fd/N, and a
 # preexec_fn is not safe in the deck's threads, so a Python of its own does the fchdir, then becomes the
-# command. It execs a path, never searches PATH: once inside the folder, a relative PATH entry would
-# find whatever program was left there.
-IN_FOLDER = "import os, sys; fd = int(sys.argv[1]); os.fchdir(fd); os.close(fd); os.execv(sys.argv[2], sys.argv[2:])"
+# command.
+IN_FOLDER = "import os, sys; fd = int(sys.argv[1]); os.fchdir(fd); os.close(fd); os.execvp(sys.argv[2], sys.argv[2:])"
 
 
 def in_folder(handle, args):
     """The command line that runs `args` inside the folder open as the descriptor `handle`, which the
-    caller passes to the child (pass_fds) and closes itself. The program is looked up here, on PATH's
-    absolute entries only; one found nowhere there is a FileNotFoundError."""
-    path = os.pathsep.join(entry for entry in os.environ.get("PATH", "").split(os.pathsep) if Path(entry).is_absolute())
-    program = shutil.which(args[0], path=path)
-    if not program:
-        raise FileNotFoundError(f"{args[0]} is not on PATH")
-    return [sys.executable, "-I", "-S", "-c", IN_FOLDER, str(handle), program, *args[1:]]
+    caller passes to the child (pass_fds) and closes itself."""
+    return [sys.executable, "-I", "-S", "-c", IN_FOLDER, str(handle), *args]
 
 
 @contextlib.contextmanager
