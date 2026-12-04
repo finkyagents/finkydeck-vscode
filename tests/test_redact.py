@@ -1,0 +1,131 @@
+"""Redaction: the patterns against the cases the extension shares, the deck's own token, and deck.log."""
+
+import io
+from unittest.mock import patch
+
+from support import REDACT_CASES, TOKEN, DeckTest
+
+from deck import config, redact, tokens
+
+FAKE = REDACT_CASES["cases"][2]  # a fake GitHub token, in a line
+BODY = ["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7", "FAKEFAKEFAKEbodyline2xyzFAKEFAKEFAKE"]  # lines of a fake key's body
+BEGIN = "-----BEGIN PRIV" + "ATE KEY-----\n"  # split, so that a secret scanner does not take the test for a key
+
+
+class RedactTest(DeckTest):
+    def test_redaction_matches_the_cases_the_extension_shares(self):
+        self.assertEqual({case["kind"] for case in REDACT_CASES["cases"]}, set(redact.KINDS))
+        for case in REDACT_CASES["cases"]:
+            self.assertEqual(redact.redact(case["text"]), case["redacted"], case["kind"])
+            self.assertIn(case["kind"], redact.found(case["text"]))
+            self.assertEqual(redact.found(case["redacted"]), [], case["kind"])
+        for text in REDACT_CASES["clean"]:
+            self.assertEqual((redact.redact(text), redact.found(text)), (text, []), text)
+
+    def test_the_decks_own_token_is_redacted_once_serve_points_redact_at_its_sign_in(self):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        tokens.pair(TOKEN, "test")
+        self.assertEqual(redact.redact(f"GET /api/{TOKEN} 404"), f"GET /api/{TOKEN} 404")  # nothing known yet
+        with patch("deck.redact.KNOWN", tokens.Checker().known):
+            self.assertEqual(redact.redact(f"GET /api/{TOKEN} 404"), "GET /api/«redacted:deck-token» 404")
+            self.assertEqual(redact.redact("x" * 43), "x" * 43)  # of its shape, but not paired
+
+    def log(self, max_bytes=1_000_000):
+        """A deck.log writer in the test's home, closed when the test ends; its path."""
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        path = config.HOME / "deck.log"
+        log = redact.Log(path, max_bytes=max_bytes, keep=2, fds=())
+        self.addCleanup(log.close)
+        return log, path
+
+    def test_deck_log_is_private_redacted_and_rotates(self):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        path = config.HOME / "deck.log"
+        path.write_text("from before\n", encoding="utf-8")
+        path.chmod(0o644)
+        log, _ = self.log(max_bytes=200)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        for number in range(12):
+            log.write(f"line {number:02} {FAKE['text']}\n")
+        names = sorted(item.name for item in config.HOME.iterdir())
+        self.assertEqual(names, ["deck.log", "deck.log.1", "deck.log.2"])
+        for name in names:
+            text = (config.HOME / name).read_text(encoding="utf-8")
+            self.assertLessEqual(len(text.encode()), 200)
+            self.assertNotIn("ghp_FAKE", text)
+            self.assertEqual((config.HOME / name).stat().st_mode & 0o777, 0o600)
+        self.assertIn("line 11", path.read_text(encoding="utf-8"))
+        self.assertNotIn("from before", "".join((config.HOME / name).read_text(encoding="utf-8") for name in names))  # rotated out
+
+    def test_a_secret_split_across_writes_is_redacted_whole(self):
+        # print() writes its text and newline apart, and a private key can come a line at a time, its BEGIN and
+        # END lines split too. Its body never reaches the log.
+        log, path = self.log()
+        for piece in ("before ", "-----BEGIN RSA PRI", "VATE KEY-----\n", BODY[0], "\n", BODY[1] + "\n-----END RSA ",
+                      "PRIVATE KEY-----", "\nafter ", FAKE["text"][:9], FAKE["text"][9:], "\n", "unfinished"):
+            log.write(piece)
+        text = path.read_text(encoding="utf-8")
+        self.assertEqual(text, f"before «redacted:private-key»\nafter {FAKE['redacted']}\n")
+        log.close()
+        self.assertEqual(path.read_text(encoding="utf-8"), text + "unfinished")  # a last line that never ended, at close
+
+    def test_a_key_whose_end_never_comes_leaves_nothing_of_itself(self):
+        log, path = self.log()
+        log.write(BEGIN)
+        for _ in range(3000):
+            log.write(BODY[1] + "\n")
+        log.close()
+        self.assertNotIn("FAKEFAKE", path.read_text(encoding="utf-8"))
+        self.assertEqual(path.read_text(encoding="utf-8"), "«redacted:private-key»")
+
+    def test_nothing_after_a_begin_is_written_until_its_end(self):
+        # Up to KEY_MOST, whatever it looks like: a body quoted in pretty-printed JSON, PEM headers, blank lines,
+        # \n escapes, even lines that look like log records.
+        log, path = self.log()
+        for piece in ("-----BEGIN RSA PRIV" + "ATE KEY-----\n", "Proc-Type: 4,ENCRYPTED\n", "DEK-Info: AES-128-CBC,FAKE\n",
+                      "\n", f'  "{BODY[0]}",\n', "  " + BODY[1] + "\\n" + BODY[1] + "\n", "[deck] not a key line\n",
+                      "-----END RSA PRIVATE KEY-----\n", f"after {FAKE['text']}\n"):
+            log.write(piece)
+        log.close()
+        self.assertEqual(path.read_text(encoding="utf-8"), f"«redacted:private-key»\nafter {FAKE['redacted']}\n")
+
+    def test_a_begin_with_no_end_hides_at_most_key_most_of_the_log(self):
+        # Past KEY_MOST, the first line that can't be a key's body ends the key. That line goes too; every line
+        # after it is logged, its own secrets redacted.
+        log, path = self.log()
+        log.write(BEGIN)
+        for number in range(redact.KEY_MOST // len("[deck] hidden record 00000\n") + 10):
+            log.write(f"[deck] hidden record {number:05}\n")
+        for piece in ("GET /api/state 200\n", f"later {FAKE['text']}\n"):
+            log.write(piece)
+        log.close()
+        text = path.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("«redacted:private-key»[deck] hidden record"), text[:80])
+        self.assertNotIn("hidden record 00000", text)
+        self.assertLess(text.count("hidden record"), 20)
+        self.assertTrue(text.endswith(f"GET /api/state 200\nlater {FAKE['redacted']}\n"))
+
+    def test_a_key_shaped_line_cut_at_line_most_leaves_nothing_of_itself(self):
+        # Even when the line then turns out not to be a key.
+        log, path = self.log()
+        log.write(BEGIN)
+        log.write("QUJD" * (redact.LINE_MOST // 4 + 100))
+        for piece in ("QUJDQUJD then: not a key\n", "after\n"):
+            log.write(piece)
+        log.close()
+        self.assertEqual(path.read_text(encoding="utf-8"), "«redacted:private-key»after\n")
+
+    def test_serve_writes_deck_log_itself_only_when_its_standard_error_is_that_file(self):
+        written = io.StringIO()
+        stream = redact.Redacting(written)
+        for piece in ("-----BEGIN EC PRIV" + "ATE KEY-----", "\n" + BODY[0] + "\n", "-----END EC PRIVATE KEY-----\n"):
+            stream.write(piece)
+        self.assertEqual(written.getvalue(), "«redacted:private-key»\n")
+        # Otherwise it wraps each stream as it is.
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        with (config.HOME / "deck.log").open("a", encoding="utf-8") as stderr:
+            _out, err = redact.install(config.HOME, stdout=stderr, stderr=stderr)
+            self.addCleanup(err.close)
+            self.assertIsInstance(err, redact.Log)
+        _out, err = redact.install(config.HOME, stdout=io.StringIO(), stderr=io.StringIO())
+        self.assertIsInstance(err, redact.Redacting)

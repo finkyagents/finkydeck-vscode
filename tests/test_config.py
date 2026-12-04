@@ -1,0 +1,280 @@
+"""config.toml: the schema and its template, checks, writes under the lock, and projects."""
+
+import contextlib
+import io
+import subprocess
+import threading
+import time
+import tomllib
+from datetime import date
+from pathlib import Path
+from unittest.mock import patch
+
+from support import REDACT_CASES, DeckTest, git_checkout
+
+from deck import config
+
+
+class ConfigTest(DeckTest):
+    def setUp(self):
+        super().setUp()
+        self.repo = git_checkout(Path(self.temp.name).resolve() / "repo")
+
+    def test_config_keeps_no_secrets(self):
+        fake = REDACT_CASES["cases"][19]["text"]  # GITHUB_TOKEN=…
+        config.init()
+        with self.assertRaisesRegex(ValueError, "looks like a secret"):
+            config.set_value("deck", "codex_model", "sk-proj-" + "FAKE" * 10)
+        config.add_project(self.repo, "demo")
+        with self.assertRaisesRegex(ValueError, r"test holds what looks like a secret \(assignment\)"):
+            config.set_value("project", "test", f"{fake} make test", "demo")
+        self.assertNotIn("FAKEFAKE", (config.HOME / "config.toml").read_text(encoding="utf-8"))
+        # A hand edit: load refuses it; a key named like a secret is refused too.
+        for raw in ({"projects": {"demo": {"path": str(self.repo), "test": fake}}}, {"github_token": "x"},
+                    {"tool": {"deep": {"api_key": "x"}}}):
+            problems = config.problems_of(raw)
+            self.assertTrue(any("secret" in problem for problem in problems), problems)
+        self.assertEqual(config.problems_of({"projects": {"demo": {"path": str(self.repo), "test": "make test"}}}), [])
+        self.assertFalse([item.key for item in config.SCHEMA if config.SECRET_KEY.fullmatch(item.key)])
+
+    def test_add_project_keeps_every_project_two_windows_add_at_once_and_any_folder_name(self):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        rocket = git_checkout(Path(self.temp.name) / "team-🚀")
+        self.assertEqual(config.add_project(rocket)["name"], "team")
+        saved = tomllib.loads((config.HOME / "config.toml").read_text(encoding="utf-8"))
+        self.assertEqual(saved["projects"]["team"]["path"], str(rocket.resolve()))
+        # The first add is held just before it replaces config.toml; the second, started then, must wait for it
+        # rather than read the file the first is about to replace.
+        about_to_write, real_write = threading.Event(), config.write_private
+
+        def slow_write(path, text, replace=False):
+            if replace and threading.current_thread().name == "first":
+                about_to_write.set()
+                time.sleep(0.5)
+            real_write(path, text, replace)
+        second = git_checkout(Path(self.temp.name) / "second")
+        problems = []
+
+        def add(folder):
+            try:
+                config.add_project(folder)
+            except Exception as problem:  # noqa: BLE001 -- reported below
+                problems.append(problem)
+        with patch("deck.config.write_private", slow_write):
+            first = threading.Thread(target=add, args=(self.repo,), name="first")
+            first.start()
+            self.assertTrue(about_to_write.wait(10))
+            then = threading.Thread(target=add, args=(second,), name="then")
+            then.start()
+            first.join(10)
+            then.join(10)
+        self.assertEqual(problems, [])
+        saved = tomllib.loads((config.HOME / "config.toml").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(saved["projects"]), ["repo", "second", "team"])
+        self.assertEqual((config.HOME / "config.toml").stat().st_mode & 0o777, 0o600)
+
+    def test_a_projects_github_repository_comes_from_its_origin_remote(self):
+        for url, repo in (("https://github.com/acme/widgets.git", "acme/widgets"),
+                          ("https://github.com/o/r", "o/r"), ("git@github.com:o/r.git", "o/r"),
+                          ("ssh://git@github.com/o/r.git", "o/r"), ("https://token@github.com/o/r.git\n", "o/r"),
+                          ("https://gitlab.com/o/r.git", ""), ("https://github.com/o/r/pulls", ""),
+                          ("https://github.com.evil.example/o/r", ""), ("/srv/git/r.git", ""), ("", "")):
+            self.assertEqual(config.github_repo(url), repo, url)
+        self.assertEqual(config.remote_repo(str(self.repo)), "")
+        self.assertEqual(config.remote_repo(self.temp.name), "")
+        subprocess.run(["git", "-C", self.repo, "remote", "add", "origin", "git@github.com:acme/widgets.git"], check=True)
+        config.remote_repo.cache_clear()
+        self.assertEqual(config.remote_repo(str(self.repo)), "acme/widgets")
+
+    def test_public_routing_follows_the_issues_repository_and_where_git_pushes(self):
+        # A remote that fetches the issues repository but pushes elsewhere is public.
+        self.assertTrue(config.public({"repo": "o/private", "push_repo": "o/public", "issues_repo": "o/private"}))
+        self.assertFalse(config.public({"repo": "o/private", "push_repo": "o/private", "issues_repo": "o/private"}))
+        self.assertFalse(config.public({"repo": "o/r", "issues_repo": ""}))
+
+    def test_config_checks_workflows(self):
+        good = ('codex_effort = "high"\n[projects.f]\npath = "~/f"\nissues = true\nprepare = "uv sync --locked"\n'
+                'workflows = { research = "research-section", spec = "to-spec", tickets = "to-tickets" }\n')
+        self.write_config(good)
+        with contextlib.redirect_stderr(io.StringIO()):
+            loaded = config.load()
+        self.assertEqual((loaded["codex_effort"], loaded["projects"]["f"]["workflows"], loaded["projects"]["f"]["prepare"]),
+                         ("high", {"research": "research-section", "spec": "to-spec", "tickets": "to-tickets"}, "uv sync --locked"))
+        self.assertNotIn("issues", loaded["projects"]["f"])  # retired: the board lists issues
+        for bad in ('workflows = { command = "x" }', 'workflows = { dev = "Bad Name; rm" }'):
+            self.write_config(f'[projects.f]\npath = "~/f"\n{bad}\n')
+            with self.assertRaises(ValueError):
+                config.load()
+
+    def test_config_retires_issues_and_checks_board_status(self):
+        self.write_config('[board_status]\nmerged = "Shipped"\n[board_status."Acme/1"]\naccepted = "Review"\n'
+                          '[projects.f]\npath = "~/f"\nissues = true\n')
+        warned = io.StringIO()
+        with contextlib.redirect_stderr(warned):
+            loaded = config.load()
+        self.assertIn("Project f: 'issues' is ignored", warned.getvalue())
+        self.assertEqual(loaded["board_status"], {"merged": "Shipped", "acme/1": {"accepted": "Review"}})
+        for bad in ('board_status = { opened = "X" }', 'board_status = { merged = "" }', 'board_status = { merged = 3 }',
+                    '[board_status."acme"]\nmerged = "X"', '[board_status."acme/1"]\nshipped = "X"', 'board_status = "Done"'):
+            self.write_config(bad + "\n")
+            with self.assertRaises(ValueError, msg=bad):
+                config.load()
+        self.assertEqual(config.DEFAULTS["board_status"], {})
+        self.assertIn("# [board_status]", config.TEMPLATE)
+        self.assertEqual(tomllib.loads(config.TEMPLATE), {})
+
+    def test_two_projects_may_not_take_their_issues_from_one_repository(self):
+        raw = {"projects": {"a": {"path": "~/a", "issues_repo": "o/Plans"}, "b": {"path": "~/b", "issues_repo": "o/plans"}}}
+        self.assertEqual(config.problems_of(raw), ["[projects.a] and [projects.b] both take their issues from o/plans; "
+                                                   "a dev ticket would not know where to run"])
+        self.assertEqual(config.problems_of({"projects": {"bad name": {}}}),
+                         ["[projects.bad name]: a project name is letters, digits, - and _", "[projects.bad name] needs a path"])
+
+    def test_the_schema_renders_the_template_and_it_parses_back_to_the_defaults(self):
+        self.assertEqual(tomllib.loads(config.TEMPLATE), {})  # every setting commented out
+        self.assertEqual(config.load({}), config.DEFAULTS | {"projects": {}})
+        for item in config.SCHEMA:  # each default is written once, passes its own check and is in the template
+            if item.key == "path":
+                continue
+            self.assertEqual(config.check(item, item.default), item.default, item.key)
+            self.assertIn(f"{item.key} = {config.toml_value(item.default)}", config.TEMPLATE if item.scope != "project" else config.EXAMPLE)
+        self.assertEqual((config.DEFAULTS["labels"]["blocked"], config.DEFAULTS["board_fields"]["status"], config.PROJECT["workflows"]),
+                         ("blocked", "Status", {}))
+        self.assertEqual(config.STATUS, {"queued": "In progress", "accepted": "In review", "merged": "Done"})
+        self.assertEqual(config.RESTART, ("port",))
+        example = config.load(tomllib.loads(config.EXAMPLE))["projects"]["example"]
+        self.assertEqual({key: value for key, value in example.items() if key not in ("path", "repo", "push_repo")}, config.PROJECT)
+        # Every setting set to something other than its default round-trips through render.
+        raw = {"max_parallel": 5, "night": "", "port": 8781, "labels": {"blocked": "waits", "section": "area:"},
+               "board_fields": {"status": "Stage"},
+               "projects": {"p": {"path": "~/p", "review": False, "sandbox_read": ["~/x", "~/y"], "merge_method": "rebase",
+                                  "workflows": {"research": "research-section"}, "branch_prefix": ""}},
+               "board_status": {"merged": "Shipped", "acme/1": {"queued": "Doing"}}}
+        rendered = config.render(raw)
+        self.assertEqual(tomllib.loads(rendered), raw)
+        self.assertIn('\nlabels.blocked = "waits"', rendered)
+        self.assertIn('\n# labels.parked = "parked"', rendered)  # unset: its commented default
+        loaded = config.load(tomllib.loads(rendered))
+        self.assertEqual((loaded["labels"]["blocked"], loaded["labels"]["parked"], loaded["projects"]["p"]["workflows"]),
+                         ("waits", "parked", {"research": "research-section"}))
+
+    def test_config_set_checks_every_value_against_the_schema_and_get_reads_it_back(self):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        empty = config.get()  # no config.toml yet: not a problem, the deck runs on the defaults
+        self.assertEqual((empty["exists"], empty["problems"], empty["values"]["deck"]), (False, [], {}))
+        self.write_config('[projects.demo]\npath = "~/demo"\n')
+        config.set_value("deck", "max_parallel", 5)
+        config.set_value("deck", "labels.blocked", "waits")
+        config.set_value("project", "merge_method", "rebase", project="demo")
+        config.set_value("project", "workflows.research", "research-section", project="demo")
+        config.set_value("board_status", "merged", "Shipped")
+        config.set_value("board_status", "queued", "Doing", board="Acme/1")
+        found = config.get()
+        self.assertEqual((found["problems"], found["exists"]), ([], True))
+        self.assertEqual(found["values"], {
+            "deck": {"max_parallel": 5, "labels.blocked": "waits"},
+            "projects": {"demo": {"path": "~/demo", "merge_method": "rebase", "workflows.research": "research-section"}},
+            "board_status": {"": {"merged": "Shipped"}, "acme/1": {"queued": "Doing"}}})
+        self.assertEqual(found["path"], str(config.HOME / "config.toml"))
+        schema = {(item["scope"], item["key"]): item for item in found["schema"]}
+        self.assertEqual(schema["deck", "port"] | {"help": ""}, {"key": "port", "scope": "deck", "type": "int", "default": 8770, "help": "",
+                                                                  "group": "Work", "apply": "restart", "min": 1024, "max": 65535})
+        self.assertEqual(schema["project", "merge_method"]["choices"], ["squash", "merge", "rebase"])
+        loaded = config.load()
+        self.assertEqual((loaded["max_parallel"], loaded["labels"]["blocked"], loaded["projects"]["demo"]["merge_method"]),
+                         (5, "waits", "rebase"))
+        # null goes back to the default, which is written commented out again.
+        config.set_value("deck", "max_parallel", None)
+        self.assertIn("\n# max_parallel = 3 ", (config.HOME / "config.toml").read_text(encoding="utf-8"))
+        self.assertEqual(config.load()["max_parallel"], 3)
+        refused = [("deck", "max_parallel", "3", {}), ("deck", "max_parallel", True, {}), ("deck", "max_parallel", 0, {}),
+                   ("deck", "max_parallel", 21, {}), ("deck", "port", 80, {}), ("deck", "nope", 1, {}),
+                   ("deck", "night", "25:00-08:00", {}), ("deck", "night", "08:00-08:00", {}),
+                   ("deck", "labels.blocked", "a,b", {}), ("deck", "labels.blocked", "", {}),
+                   ("project", "merge_method", "fast-forward", {"project": "demo"}),
+                   ("project", "branch_prefix", "../up", {"project": "demo"}), ("project", "branch_prefix", "-x", {"project": "demo"}),
+                   ("project", "remote", "a b", {"project": "demo"}), ("project", "review", "yes", {"project": "demo"}),
+                   ("project", "sandbox_read", "~/x", {"project": "demo"}), ("project", "workflows.dev", "Bad; rm", {"project": "demo"}),
+                   ("project", "test", "make", {"project": "ghost"}), ("project", "path", None, {"project": "demo"}),
+                   ("project", "max_parallel", 3, {"project": "demo"}), ("board_status", "merged", "X", {"board": "acme"}),
+                   ("board_status", "shipped", "X", {}), ("everything", "port", 8771, {})]
+        before = (config.HOME / "config.toml").read_text(encoding="utf-8")
+        for scope, key, value, where in refused:
+            with self.assertRaises(ValueError, msg=(scope, key, value)):
+                config.set_value(scope, key, value, **where)
+        self.assertEqual((config.HOME / "config.toml").read_text(encoding="utf-8"), before)  # a refusal writes nothing
+        with self.assertRaisesRegex(ValueError, "max_parallel is a whole number from 1 to 20"):
+            config.set_value("deck", "max_parallel", 99)
+        # A file with a bad value still reads, and get names the problem.
+        self.write_config('max_parallel = "many"\nshiny = true\n')
+        self.assertEqual(config.get()["problems"],
+                         ["config.toml: unknown setting shiny", "config.toml: max_parallel is a whole number from 1 to 20"])
+        with self.assertRaises(ValueError):
+            config.load()
+
+    def test_config_set_keeps_unknown_tables_and_the_file_it_replaces(self):
+        original = ('# my notes\nmax_parallel = 4\nshiny = { a = 1 }\n\n[projects.demo]\npath = "~/demo"\nissues = true\n'
+                    'workflows = { research = "research-section" }\n\n[tool.mine]\n# keep this comment\nx = [1, 2]\n'
+                    'when = 2026-11-23\n\n[[servers]]\nname = "a"\n')
+        self.write_config(original)
+        config.set_value("deck", "stage_minutes", 45)
+        written = (config.HOME / "config.toml").read_text(encoding="utf-8")
+        self.assertEqual((config.HOME / "config.toml.bak").read_text(encoding="utf-8"), original)
+        self.assertEqual((config.HOME / "config.toml").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((config.HOME / "config.toml.bak").stat().st_mode & 0o777, 0o600)
+        self.assertIn("[tool.mine]\n# keep this comment\nx = [1, 2]\nwhen = 2026-11-23", written)  # its own table: as written
+        self.assertIn("[[servers]]", written)
+        self.assertNotIn("# my notes", written)  # free comments are not kept
+        parsed = tomllib.loads(written)
+        self.assertEqual((parsed["shiny"], parsed["max_parallel"], parsed["stage_minutes"], parsed["tool"], parsed["servers"]),
+                         ({"a": 1}, 4, 45, {"mine": {"x": [1, 2], "when": date(2026, 11, 23)}}, [{"name": "a"}]))
+        self.assertNotIn("issues", parsed["projects"]["demo"])  # retired, and dropped on the next write
+        self.assertEqual(parsed["projects"]["demo"]["workflows"], {"research": "research-section"})
+        # A file that is not TOML is never rewritten.
+        self.write_config("max_parallel = = 3\n")
+        with self.assertRaisesRegex(ValueError, "not valid TOML"):
+            config.set_value("deck", "stage_minutes", 45)
+        self.assertEqual((config.HOME / "config.toml").read_text(encoding="utf-8"), "max_parallel = = 3\n")
+        # Nor one whose foreign table could not be kept as it was: here a [section] inside a multi-line string.
+        self.write_config('[tool]\nnote = """\n[projects.x]\n"""\n')
+        with self.assertRaisesRegex(ValueError, "without changing what it says"):
+            config.set_value("deck", "stage_minutes", 45)
+
+    def test_a_config_of_the_wrong_shape_is_refused_with_its_reason(self):
+        self.write_config('projects = ["demo"]\n')
+        with self.assertRaisesRegex(ValueError, r"projects is a table of \[projects.<name>\] blocks"):
+            config.load()
+        with self.assertRaisesRegex(ValueError, "fix it by hand first"):
+            config.set_value("deck", "max_parallel", 4)
+        self.assertEqual(config.get()["problems"], ["projects is a table of [projects.<name>] blocks"])
+        self.write_config('board_status = "Done"\n')
+        self.assertEqual(config.get()["problems"], ["board_status is a table"])
+
+    def test_the_lock_makes_a_second_writer_wait(self):
+        held, order = threading.Event(), []
+
+        def first():
+            with config.locked():
+                held.set()
+                time.sleep(0.3)
+                order.append("first")
+        thread = threading.Thread(target=first)
+        thread.start()
+        self.assertTrue(held.wait(10))
+        with config.locked():
+            order.append("second")
+        thread.join(10)
+        self.assertEqual(order, ["first", "second"])
+        self.assertEqual((config.HOME / "config.lock").stat().st_mode & 0o777, 0o600)
+
+    def test_a_private_file_is_never_written_through_a_link(self):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        target = Path(self.temp.name) / "elsewhere"
+        target.write_text("keep me", encoding="utf-8")
+        link = config.HOME / "config.toml"
+        link.symlink_to(target)
+        with self.assertRaises(OSError):
+            config.write_private(link, "x = 1\n")
+        config.write_private(link, "x = 1\n", replace=True)  # replaces the link itself, in one step
+        self.assertEqual((target.read_text(encoding="utf-8"), link.is_symlink()), ("keep me", False))
+        self.assertEqual(link.stat().st_mode & 0o777, 0o600)
