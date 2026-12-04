@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import subprocess
 import threading
 import time
@@ -239,6 +240,39 @@ class ConfigTest(DeckTest):
         self.write_config('[tool]\nnote = """\n[projects.x]\n"""\n')
         with self.assertRaisesRegex(ValueError, "without changing what it says"):
             config.set_value("deck", "stage_minutes", 45)
+
+    def write_task(self, number, **fields):
+        """A task the deck keeps, as its task.json: only the fields config reads."""
+        folder = config.HOME / "tasks" / str(number)
+        folder.mkdir(parents=True, exist_ok=True)
+        task = {"id": number, "project": "demo", "state": "queued"} | fields
+        (folder / "task.json").write_text(json.dumps(task), encoding="utf-8")
+
+    def test_remove_project_drops_its_block_unless_a_task_still_works_in_it(self):
+        self.write_config('[projects.demo]\npath = "~/demo"\n\n[projects.other]\npath = "~/other"\ntest = "make"\n')
+        self.write_task(1)
+        with self.assertRaisesRegex(ValueError, "Project demo has unfinished task #1; finish or reject it first"):
+            config.remove_project("demo")
+        config.remove_project("other")
+        self.assertEqual(list(config.load()["projects"]), ["demo"])
+        self.write_task(1, state="rejected")
+        config.remove_project("demo")
+        self.assertEqual(config.load()["projects"], {})
+        for name in ("demo", "../x", None):
+            with self.assertRaisesRegex(ValueError, "There is no project named"):
+                config.remove_project(name)
+
+    def test_a_merged_task_whose_tickets_wait_to_be_unblocked_keeps_its_project_and_checkout(self):
+        self.write_config(f'[projects.demo]\npath = {config.toml_string(str(self.repo))}\n')
+        self.write_task(1, state="merged", unblock="pending")
+        with self.assertRaisesRegex(ValueError, "Project demo has unfinished task #1"):
+            config.remove_project("demo")  # its tickets still wait to be unblocked
+        # Moving the checkout is refused while a task works in the old one.
+        with self.assertRaisesRegex(ValueError, "before moving its checkout"):
+            config.set_value("project", "path", "/elsewhere", project="demo")
+        self.write_task(1, state="merged", unblock="done")
+        config.set_value("project", "path", "/elsewhere", project="demo")
+        self.assertEqual(config.read()["projects"]["demo"]["path"], "/elsewhere")
 
     def test_a_config_of_the_wrong_shape_is_refused_with_its_reason(self):
         self.write_config('projects = ["demo"]\n')

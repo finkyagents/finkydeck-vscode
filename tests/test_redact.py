@@ -1,9 +1,10 @@
 """Redaction: the patterns against the cases the extension shares, the deck's own token, and deck.log."""
 
 import io
+import types
 from unittest.mock import patch
 
-from support import REDACT_CASES, TOKEN, DeckTest
+from support import REDACT_CASES, ROOT, TOKEN, DeckTest
 
 from deck import config, redact, tokens
 
@@ -12,7 +13,26 @@ BODY = ["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7", "FAKEFAKEFAKEbod
 BEGIN = "-----BEGIN PRIV" + "ATE KEY-----\n"  # split, so that a secret scanner does not take the test for a key
 
 
+def strings_in(values):
+    """Every string among compiled constants, those of nested functions, classes and tuples too."""
+    for value in values:
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, types.CodeType):
+            yield from strings_in(value.co_consts)
+        elif isinstance(value, (tuple, frozenset)):
+            yield from strings_in(value)
+
+
 class RedactTest(DeckTest):
+    def test_no_fake_key_header_comes_out_whole_once_the_tests_are_compiled(self):
+        # Python joins string literals that are added or written side by side when it compiles them, so a header
+        # split in the source can still be whole in the bytecode a secret scanner reads.
+        for path in sorted((ROOT / "tests").glob("*.py")):
+            code = compile(path.read_text(encoding="utf-8"), str(path), "exec")
+            whole = [text for text in strings_in([code]) if redact.BEGIN_KEY.search(text)]
+            self.assertEqual(whole, [], path.name)
+
     def test_redaction_matches_the_cases_the_extension_shares(self):
         self.assertEqual({case["kind"] for case in REDACT_CASES["cases"]}, set(redact.KINDS))
         for case in REDACT_CASES["cases"]:

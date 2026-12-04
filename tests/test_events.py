@@ -6,6 +6,8 @@ from unittest.mock import patch
 
 from deck import events
 
+WAITER = 60  # seconds a test's waiter would wait untouched: far past the time it is given to wake
+
 
 class EventsTest(unittest.TestCase):
     def setUp(self):
@@ -17,14 +19,34 @@ class EventsTest(unittest.TestCase):
         events.REVS.clear()
         events.STATE.update(streams=0, closed=False)
 
+    def waiting(self, seen):
+        """A thread waiting on `seen` with a long timeout, returned once it is inside the Condition's wait, and
+        the list its result goes to. Anything that changes the revisions after this must wait for the lock
+        the waiter gave up, so only a notify can wake it before its timeout."""
+        entered, real_wait, result = threading.Event(), events.CHANGED.wait, []
+
+        def wait(timeout=None):
+            entered.set()  # still under the lock: the real wait gives it up
+            return real_wait(timeout)
+        patcher = patch.object(events.CHANGED, "wait", wait)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        thread = threading.Thread(target=lambda: result.append(events.wait(seen, timeout=WAITER)), daemon=True)
+        thread.start()
+        self.assertTrue(entered.wait(5))
+        return thread, result
+
+    def woken(self, thread):
+        """Whether the waiter finished well before its own timeout: woken, not timed out."""
+        thread.join(WAITER / 10)
+        return not thread.is_alive()
+
     def test_a_bump_wakes_a_waiting_stream_with_the_topics_it_has_not_seen(self):
         seen = events.revisions()
         self.assertEqual(events.wait(seen, timeout=0.01), {})  # nothing changed: the wait times out empty
-        woke = []
-        waiting = threading.Thread(target=lambda: woke.append(events.wait(seen, timeout=10)))
-        waiting.start()
+        waiting, woke = self.waiting(seen)
         events.bump("tasks")
-        waiting.join(10)
+        self.assertTrue(self.woken(waiting))
         self.assertEqual(woke, [{"tasks": 1}])
         events.bump("tasks")
         events.bump("limits")
@@ -40,11 +62,9 @@ class EventsTest(unittest.TestCase):
         for _ in range(events.MAX_STREAMS + 2):
             events.leave()
         self.assertEqual(events.streams(), 0)  # never below none
-        ended = []
-        waiting = threading.Thread(target=lambda: ended.append(events.wait(events.revisions(), timeout=10)))
-        waiting.start()
+        waiting, ended = self.waiting(events.revisions())
         events.close()
-        waiting.join(10)
+        self.assertTrue(self.woken(waiting))
         self.assertEqual(ended, [None])
         self.assertFalse(events.join())  # a closing deck takes no new stream
         events.reopen()
