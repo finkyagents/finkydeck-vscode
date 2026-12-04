@@ -35,6 +35,15 @@ test("the spec example in the form's guide is one the form accepts", () => {
   }
 });
 
+test("the form's Spec help says the board's Write spec queues the task, not that it fills in the form", () => {
+  const spec = /<dt>Spec<\/dt><dd>([\s\S]*?)<\/dd>/.exec(guide(read(path.join(root, "form.js"))));
+  assert.ok(spec, "the guide explains Spec");
+  assert.doesNotMatch(spec[1], /fills this in/);
+  assert.match(spec[1], /Write spec on a board epic queues/);
+  // The board sends the phase straight to the deck; it never opens the form.
+  assert.match(read(path.join(root, "board.js")), /call\("POST", "\/api\/board\/spec"/);
+});
+
 test("every file a harness page loads is there", () => {
   const pages = fs.readdirSync(harness).filter((name) => name.endsWith(".html"));
   assert.ok(pages.length >= 6, "the harness has its pages");
