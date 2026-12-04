@@ -120,7 +120,6 @@ def take_report(task):
     if len(data) > 200_000:
         raise Hold(f"{REPORT} is larger than 200,000 bytes")
     (folder(task) / "report.md").write_text(redact.redact(data.decode(errors="replace")), encoding="utf-8")
-    task["reported"] = task["round"]  # a round that writes none leaves this one in place
     source.unlink()
 
 
@@ -720,19 +719,6 @@ def slug(title):
     return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "task"
 
 
-def research_job(project, task, again):
-    """What a research task with no skill of its own is asked to do; in a revision round, only what the note asks."""
-    note = f"{project['notes_dir']}/{slug(task['title'])}.md"
-    if again:
-        return (f"This is a revision round. The research for this task is already committed on this branch, at "
-                f"{note}; keep its sourcing rules: a primary source with its URL and date for every factual "
-                f"claim. {REVISION}")
-    return (f"Research the question below and write the result as a Markdown note at {note}. Cite the "
-            "primary source for every factual claim, with its URL and the date you read it. Keep what you "
-            "read and what you ran in separate, labelled sentences. End the note with a 'Proposed tickets' "
-            "section: the implementation tickets this research supports, each with acceptance criteria.")
-
-
 def job_of(cfg, task, again):
     """The brief's opening for a task's kind: a typed command the session starts with, if any, and what
     it is asked to do. `again`: the round revises work that is already on the branch."""
@@ -781,7 +767,11 @@ def job_of(cfg, task, again):
             job += ("Record the answer in the owner's terms, never the recommendation in its place. Ask any later "
                     f"question with AskUserQuestion. In {REPORT}, put the brief, then the answer and what changed.")
     elif task["kind"] == "research":
-        job = research_job(project, task, again)
+        job = (f"Research the question below and write the result as a Markdown note at "
+               f"{project['notes_dir']}/{slug(task['title'])}.md. Cite the primary source for every factual "
+               "claim, with its URL and the date you read it. Keep what you read and what you ran in "
+               "separate, labelled sentences. End the note with a 'Proposed tickets' section: the "
+               "implementation tickets this research supports, each with acceptance criteria.")
     else:
         job = "Implement the change below, with tests."
         if again:
@@ -933,7 +923,6 @@ def resolve(cfg, task):
     sha = tools.git("rev-parse", "--verify", f"{base}^{{commit}}", cwd=project["path"]).strip()
     task.update(state="queued", resolving={"ref": base, "sha": sha}, round=task["round"] + 1)
     task.pop("conflicts", None)
-    task.pop("revision", None)  # an earlier round's note: a Retry in a later round must not be handed it
     save(task)
 
 
@@ -1002,7 +991,6 @@ def fix(cfg, task):
         raise Hold("GitHub does not report a failing check on this pull request")
     head = tree_git(cfg, task, "rev-parse", "--verify", f"refs/heads/{task['branch']}^{{commit}}", tree=False).strip()
     task.update(state="queued", fixing={"checks": checks[:20], "head": head}, round=task["round"] + 1)
-    task.pop("revision", None)  # an earlier round's note: a Retry in a later round must not be handed it
     task.pop("unfixed", None)
     save(task)
 
@@ -1476,45 +1464,20 @@ Task: {task['title']}
                        timeout=cfg["codex_timeout_minutes"] * 60)
 
 
-SAID_MOST = 12_000  # characters of the author's narrative a revision check is given; its findings section comes whole
+SAID_MOST = 12_000  # characters of the author's report a revision check is given
 ANSWERS = "## Codex findings"  # the heading a revision's report ends with: each finding and what became of it
 
 
-HEADING = re.compile(rf"^{re.escape(ANSWERS)}[ \t]*$", re.MULTILINE)
-
-
-def answers_at(text):
-    """Where a report's findings section starts: its last line that is the heading alone, or -1. A
-    finding that quotes the heading inside a line does not count."""
-    found = [match.start() for match in HEADING.finditer(text)]
-    return found[-1] if found else -1
-
-
-def kept_answers(cfg, task):
-    """For the note of a round whose tests failed, when the next review checks a revision against earlier
-    findings: those findings, and the answers this round's report gave them. The deck has taken the report
-    out of the worktree, and a round that wrote none leaves an earlier one, which answered other findings."""
-    earlier = reviewed_before(cfg, task)
-    if not earlier:
-        return ""
-    text = report(task) if task.get("reported") == task["round"] else ""
-    at = answers_at(text)
-    said = f"Your report this round answered them so:\n{text[at:].rstrip()}\n" if at >= 0 else ""
-    return (f" Codex then checks this revision against the findings below: end the new {REPORT} with `{ANSWERS}`: "
-            "each finding, and either the commit that closes it or why it was not taken.\n"
-            f"{json.dumps(earlier[1], indent=1)}\n{said}")
-
-
 def answered(text):
-    """The author's report as a revision check reads it. The findings section always comes whole: it is
-    what the check judges a declined finding by. The narrative before it is cut so the two fit in
-    SAID_MOST characters, and a report with no such section is cut to SAID_MOST."""
+    """The author's report as a revision check reads it, at most SAID_MOST characters. The findings
+    section comes whole (it is what the check judges a declined finding by), and the narrative before it
+    is cut to what room is left."""
     if len(text) <= SAID_MOST:
         return text
-    at = answers_at(text)
+    at = text.rfind(ANSWERS)
     if at < 0:
         return text[:SAID_MOST]
-    answers = text[at:]
+    answers = text[at:][:SAID_MOST]
     cut = "\n[...]\n\n"
     room = SAID_MOST - len(answers) - len(cut)
     return text[:room] + cut + answers if room > 0 else answers
@@ -1724,12 +1687,11 @@ def step_testing(cfg, task):
         task["state"] = "ready"  # yours to judge; the card shows the tests failing
     else:
         leave(task)
-        kept = kept_answers(cfg, task)  # before the round moves on: it reads the round that failed
         task["round"] += 1
         tail = "\n".join(outcome["output"].splitlines()[-80:])
         task["revision"] = (f"\nThe deck ran `{outcome['command']}` on your commits and it failed "
-                            f"(exit code {outcome['code']}). Fix the cause and rewrite {REPORT}.{kept} "
-                            f"The last lines of its output:\n{tail}")
+                            f"(exit code {outcome['code']}). Fix the cause and rewrite {REPORT}. The last lines of "
+                            f"its output:\n{tail}")
         start(cfg, task, task["revision"])
 
 
