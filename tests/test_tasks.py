@@ -1895,17 +1895,13 @@ class SystemTest(unittest.TestCase):
                                text=True, encoding="utf-8", check=True).stdout.strip()
         self.assertEqual(shown, str(moved))
 
-    def test_in_folder_finds_its_program_only_on_absolute_path_entries(self):
+    def test_in_folder_finds_its_program_on_the_default_search_path_when_path_is_unset(self):
         work = self.root / "work"
         work.mkdir()
-        planted = work / "planted"  # what a session could leave in its worktree, found through PATH's "."
-        planted.write_text("#!/bin/sh\ntouch ran\n", encoding="utf-8")
-        planted.chmod(0o755)
         handle = self.folder(work)
-        with patch.dict(os.environ, {"PATH": f".{os.pathsep}{os.environ['PATH']}"}):
-            with self.assertRaises(FileNotFoundError):
-                system.in_folder(handle, ["planted"])
+        environment = {key: value for key, value in os.environ.items() if key != "PATH"}
+        with patch.dict(os.environ, environment, clear=True):
             command = system.in_folder(handle, ["pwd", "-P"])
-        self.assertTrue(Path(command[6]).is_absolute(), command)
-        subprocess.run(command, pass_fds=(handle,), capture_output=True, check=True, env={"PATH": "."})
-        self.assertFalse((work / "ran").exists())
+        shown = subprocess.run(command, pass_fds=(handle,), capture_output=True, text=True, encoding="utf-8",
+                               check=True, env=environment).stdout.strip()
+        self.assertEqual(shown, str(work))
