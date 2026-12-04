@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<!-- Dev-only harness page: the Settings tab as VS Code would load it, with a fake VS Code (harness.js) and a
+     made-up `deck config get` answer (../fixtures/settings.json). ?variant=restart shows the Restart bar and a
+     refused value; ?variant=stopped, a deck that is not running; ?variant=empty, no config.toml yet. -->
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; script-src 'self'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="themes.css">
+<link rel="stylesheet" href="../../media/codicon.css">
+<link rel="stylesheet" href="../../media/ui.css">
+<link rel="stylesheet" href="../../media/settings.css">
+<title>FinkyDeck: Settings (harness)</title></head>
+<body><main id="root" aria-busy="true"><p class="muted">Reading config.toml…</p></main>
+<script src="shim.js"></script>
+<script src="../../model.js"></script>
+<script src="harness.js" data-view="settings"></script>
+<script src="../../media/ui.js"></script>
+<script src="../../media/settings.js"></script>
+</body></html>

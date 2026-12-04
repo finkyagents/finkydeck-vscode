@@ -1,0 +1,160 @@
+/* The board: a GitHub Project's Status columns, in an editor tab. Theme colours only (see ui.css). */
+html, body { height: 100%; }
+body { background: var(--vscode-editor-background); overflow: hidden; }
+#root { height: 100%; display: flex; flex-direction: column; }
+
+/* The header: which board, the search and the filters. */
+.bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+  padding: var(--space-4) var(--space-5) var(--space-3);
+  border-bottom: 1px solid var(--line);
+}
+.bar-title { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.bar-title h1 { font-size: 1.25em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar-title select { width: auto; max-width: 280px; font-weight: 600; }
+.bar .search { flex: 1 1 200px; max-width: 320px; }
+.filters { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.filters select { width: auto; max-width: 180px; }
+.filters select[data-set] { border-color: var(--vscode-focusBorder); }
+.toggle[aria-pressed="true"] { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
+.toggle[aria-pressed="true"]:hover { color: var(--vscode-button-foreground);
+                                     background: var(--vscode-button-hoverBackground, var(--vscode-button-background)); }
+.bar-end { margin-left: auto; display: flex; align-items: center; gap: var(--space-3); color: var(--muted); font-size: 0.92em; }
+.bar-end [data-stale] { color: var(--vscode-editorWarning-foreground, var(--state-ask)); }
+.notice { flex: none; margin: var(--space-3) var(--space-5) 0; }
+
+/* The columns, side by side; on a narrow tab they scroll sideways and snap. */
+.board { flex: 1; min-height: 0; overflow: auto; padding: var(--space-4) var(--space-5) var(--space-6); }
+.columns { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(232px, 1fr); gap: var(--space-4); align-items: start; }
+.column { display: grid; gap: var(--space-3); align-content: start; min-height: 120px; padding: var(--space-2); border-radius: var(--radius-m);
+          border: 1px dashed transparent; }
+.column[data-over] { border-color: var(--vscode-focusBorder); background: var(--vscode-list-dropBackground, var(--hover)); }
+.column-head { position: sticky; top: calc(-1 * var(--space-4)); z-index: 2; display: flex; align-items: center; gap: var(--space-3);
+               padding: var(--space-2) var(--space-1); background: var(--vscode-editor-background); }
+.column-head h2 { font-size: 1em; flex: 1; display: flex; align-items: center; gap: var(--space-3); }
+.column-head .swatch { width: 8px; height: 8px; border-radius: 2px; background: var(--tone, var(--state-idle)); box-shadow: 0 0 0 1px var(--hc); }
+.column-cards { display: grid; gap: var(--space-3); min-height: 40px; }
+/* A card never grows past its column: a long chip or title shortens or wraps instead. */
+.column, .column-cards { grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.bcard, .bcard .chips { min-width: 0; }
+.column-empty { padding: var(--space-4) var(--space-2); color: var(--muted); text-align: center; border: 1px dashed var(--line); border-radius: var(--radius-m); }
+.show-all { justify-self: center; }
+
+/* Swimlanes: one band per parent epic, the columns repeated inside. */
+.lane { display: grid; gap: var(--space-2); margin-bottom: var(--space-5); }
+.lane-head { position: sticky; left: 0; display: flex; align-items: center; gap: var(--space-3); max-width: calc(100vw - 2 * var(--space-5));
+             padding: var(--space-2) 0; border-bottom: 1px solid var(--line); }
+.lane-head h2 { font-size: 1em; display: flex; gap: var(--space-2); align-items: baseline; min-width: 0; }
+.lane-head h2 > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.lane-head h2 .link-btn { font: inherit; font-weight: 600; color: inherit; text-align: start; }
+.lane-head h2 .link-btn:hover { color: var(--vscode-textLink-foreground); text-decoration: underline; }
+.lane[data-depth="1"] .lane-head { padding-left: var(--space-4); }
+.lane[data-depth="2"] .lane-head, .lane[data-depth="3"] .lane-head { padding-left: calc(2 * var(--space-4)); }
+.lane-fold { position: sticky; left: 0; display: flex; align-items: baseline; gap: var(--space-3); margin-bottom: var(--space-5);
+             padding: var(--space-2) 0; border-top: 1px solid var(--line); }
+.lane-head .meter { width: 96px; }
+.lane-head { flex-wrap: wrap; }
+.lane-count { font-size: 0.92em; white-space: nowrap; }
+.lane-actions { margin-left: auto; display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.lane-last { font-size: 0.92em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 320px; }
+.lane .column { min-height: 56px; }
+/* By readiness, a band has only the columns that hold cards: each keeps a card's width, not the band's. */
+.columns[data-readiness] { grid-auto-columns: minmax(232px, 300px); justify-content: start; }
+.lane .column-head { position: static; padding-top: 0; }
+.lane .column-head h2 { font-weight: 400; color: var(--muted); font-size: 0.92em; }
+
+/* A card on the board. */
+.bcard { cursor: grab; }
+.bcard:hover { border-color: var(--vscode-focusBorder); }
+.bcard:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+.bcard[data-dragging] { opacity: 0.4; }
+.bcard[data-pending] { opacity: 0.7; }
+.bcard[data-unmapped] { opacity: 0.6; }
+.bcard[data-unmapped]:hover, .bcard[data-unmapped]:focus-visible { opacity: 1; }
+/* A blocked or parked ticket waits: dimmed until you point at it. */
+.bcard[data-flow] { opacity: 0.72; }
+.bcard[data-flow]:hover, .bcard[data-flow]:focus-visible { opacity: 1; }
+.chip.guarded { border-color: var(--vscode-editorWarning-foreground, var(--state-ask)); }
+.chip.guarded .codicon { font-size: 12px; color: var(--vscode-editorWarning-foreground, var(--state-ask)); }
+.bcard-top { display: flex; align-items: center; gap: var(--space-2); color: var(--muted); font-size: 0.9em; }
+.bcard-top .repo { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bcard-top .badge { margin-left: auto; }
+.bcard-title { font-weight: 600; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.bcard-foot { display: flex; align-items: center; gap: var(--space-3); color: var(--muted); font-size: 0.9em; }
+.bcard-foot .meter { flex: 1; max-width: 90px; }
+.bcard-foot .spacer { flex: 1; }
+.people { display: flex; }
+.person {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-left: -4px;
+  font-size: 0.72em;
+  font-weight: 600;
+  color: var(--vscode-badge-foreground);
+  background: var(--vscode-badge-background);
+  border: 1px solid var(--vscode-editor-background);
+  outline: 1px solid var(--hc);
+  border-radius: 50%;
+}
+.person:first-child { margin-left: 0; }
+.pr { display: inline-flex; align-items: center; gap: 2px; color: var(--tone, var(--muted)); }
+.pr .codicon { font-size: 14px; }
+
+/* The deck's badge on a card: working pulses, ? waits on you, a check is ready. */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 6px 0 4px;
+  font-size: 0.85em;
+  line-height: 18px;
+  color: var(--vscode-foreground);
+  border: 1px solid var(--tone);
+  border-radius: 9px;
+}
+.badge .codicon { font-size: 12px; color: var(--tone); }
+.badge[data-tone="run"] .codicon { animation: pulse 1.6s ease-in-out infinite; }
+
+/* The column's add form. */
+.add { display: grid; gap: var(--space-3); padding: var(--space-3); background: var(--surface); border: 1px solid var(--vscode-focusBorder); border-radius: var(--radius-m); }
+.add-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+.add .buttons { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.add .note { color: var(--muted); font-size: 0.9em; }
+.add .alert { color: var(--vscode-errorForeground); }
+
+/* The drawer's content. */
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-2) var(--space-4); }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.drawer-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.drawer-sub { display: flex; align-items: center; gap: var(--space-3); }
+.drawer-sub .meter { flex: 1; max-width: 200px; }
+.subs { display: grid; gap: var(--space-1); margin-top: var(--space-3); }
+.subs li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-2); align-items: start; }
+.subs .sub-state { margin-top: 2px; color: var(--vscode-charts-green); }
+.subs li[data-closed] .sub-state { color: var(--vscode-charts-purple); }
+.subs li > button { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.subs .sub-meta { display: flex; gap: var(--space-1); align-items: center; white-space: nowrap; }
+.subs li[data-untracked] > span:nth-child(2) { overflow-wrap: anywhere; }
+.prs { display: grid; gap: var(--space-2); }
+.prs li { display: flex; gap: var(--space-2); align-items: center; }
+.task-box { display: flex; gap: var(--space-3); align-items: center; flex-wrap: wrap; }
+.empty-board { display: grid; place-items: center; gap: var(--space-3); padding: 64px var(--space-5); color: var(--muted); text-align: center; }
+
+@media (max-width: 600px) {
+  .bar { padding: var(--space-3); }
+  .bar .search { max-width: none; flex-basis: 100%; }
+  .filters { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; padding-bottom: var(--space-1); }
+  .filters select { flex: none; }
+  .bar-end { margin-left: 0; }
+  .board { padding: var(--space-3); scroll-snap-type: x mandatory; }
+  .columns, .columns[data-readiness] { grid-auto-columns: calc(100vw - 40px); }
+  .column { scroll-snap-align: start; }
+  .add-row { grid-template-columns: 1fr; }
+}

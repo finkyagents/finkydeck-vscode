@@ -1,0 +1,119 @@
+/* The FinkyDeck sidebar. Colours are theme variables only (see ui.css). */
+body {
+  padding: 0 0 calc(26px + var(--space-6));
+  background: var(--vscode-sideBar-background);
+  color: var(--vscode-sideBar-foreground, var(--vscode-foreground));
+}
+#root { display: grid; }
+
+/* The deck strip: state, slots as pips, and the controls. */
+.deck { display: grid; gap: var(--space-3); padding: var(--space-4) var(--space-4) var(--space-3); border-bottom: 1px solid var(--line); }
+.deck-line { display: flex; align-items: center; gap: var(--space-3); min-height: 24px; }
+.deck-state { display: flex; align-items: center; gap: var(--space-3); flex: 1; min-width: 0; font-weight: 600; }
+.deck-state .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--tone, var(--state-idle)); box-shadow: 0 0 0 1px var(--hc); }
+.deck-tools { display: flex; gap: var(--space-1); }
+.deck-facts { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); color: var(--muted); font-size: 0.92em; }
+.link { display: inline-flex; align-items: center; gap: var(--space-2); }
+.link[data-link="live"] .codicon { color: var(--state-good); }
+.link[data-link="polling"] .codicon { color: var(--state-ask); }
+.pips { display: inline-flex; gap: 3px; align-items: center; }
+.pip { width: 7px; height: 12px; border-radius: 2px; border: 1px solid var(--muted); opacity: 0.7; }
+.pip[data-on] { background: var(--state-run); border-color: var(--state-run); opacity: 1; }
+.pip[data-wait] { background: var(--state-ask); border-color: var(--state-ask); opacity: 1; }
+.slots { display: inline-flex; align-items: center; gap: var(--space-3); font-weight: 400; color: var(--muted); }
+.stopped-note { color: var(--muted); overflow-wrap: anywhere; }
+
+/* Sections: a heading that opens and closes, then its body. */
+.section { border-bottom: 1px solid var(--line); }
+.section-head { display: flex; align-items: center; font-size: 1em; }
+.section-toggle {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 28px;
+  padding: 2px var(--space-3);
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  background: none;
+  border: 1px solid transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.section-toggle:hover { background: var(--hover); }
+.section-toggle .chevron { transition: transform 120ms ease-out; color: var(--muted); }
+.section-toggle[aria-expanded="true"] .chevron { transform: rotate(90deg); }
+.section-title { flex: 1; }
+.section-tools { display: flex; gap: var(--space-1); padding-right: var(--space-3); }
+.section-body { display: grid; gap: var(--space-3); padding: 0 var(--space-4) var(--space-4); }
+
+/* Setup: what to fix before the deck can run work. */
+.checks { display: grid; gap: var(--space-3); }
+.check { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-1) var(--space-3); align-items: start; }
+.check > .codicon { color: var(--state-bad); margin-top: 1px; }
+.check-fix { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.check-fix code { overflow-wrap: anywhere; }
+.check-detail { grid-column: 2; color: var(--muted); font-size: 0.92em; overflow-wrap: anywhere; }
+
+/* Limits: one row per window. */
+.limits { display: grid; grid-template-columns: max-content minmax(48px, 1fr) max-content; gap: var(--space-2) var(--space-3); align-items: center; }
+.limit-label { white-space: nowrap; }
+.limit-used { text-align: right; font-weight: 600; }
+.limit-when { grid-column: 2 / 4; margin-top: -2px; color: var(--muted); font-size: 0.88em; }
+.limit-when[data-stale] { color: var(--vscode-editorWarning-foreground, var(--state-ask)); }
+.limits-empty { color: var(--muted); }
+
+/* The board picker. */
+.picker { display: flex; gap: var(--space-2); }
+.picker select { flex: 1; min-width: 0; }
+
+/* Task cards. */
+.cards { display: grid; gap: var(--space-3); }
+.card .card-title { display: flex; gap: var(--space-2); align-items: baseline; }
+.card .card-title .num { flex: none; }
+.card .card-title .link-btn { color: var(--vscode-foreground); font-weight: 600; }
+.card .card-title .link-btn:hover { color: var(--vscode-textLink-activeForeground); }
+.card-status { display: flex; align-items: center; gap: var(--space-2); font-size: 0.92em; }
+.card-status .codicon { font-size: 14px; color: var(--tone, var(--muted)); }
+.card-facts { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); color: var(--muted); font-size: 0.9em; }
+.said {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  font-family: var(--vscode-editor-font-family);
+  font-size: 0.92em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-left: 2px solid var(--tone, var(--line));
+  background: var(--vscode-textBlockQuote-background, transparent);
+  line-height: 1.4;
+  max-height: calc(5 * 1.4em + 2 * var(--space-2));
+  overflow: auto;
+}
+.empty { color: var(--muted); }
+
+/* Done: a searchable list, one line per task. */
+.done-list { display: grid; }
+.done-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-3); align-items: center; padding: 3px var(--space-2); border-radius: var(--radius-s); }
+.done-row:hover { background: var(--hover); }
+.done-row .codicon { color: var(--tone, var(--muted)); font-size: 14px; }
+.done-row .link-btn { color: var(--vscode-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.done-row .when { color: var(--muted); font-size: 0.88em; white-space: nowrap; }
+.more-row { padding: var(--space-2); }
+
+/* Other sessions. */
+.others { display: grid; gap: var(--space-2); }
+.other { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 var(--space-3); }
+.other .codicon { color: var(--muted); }
+.other-facts { grid-column: 2; color: var(--muted); font-size: 0.9em; overflow-wrap: anywhere; }
+
+/* New task, always in reach at the bottom. */
+.footer {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: var(--space-3) var(--space-4);
+  background: var(--vscode-sideBar-background);
+  border-top: 1px solid var(--line);
+}

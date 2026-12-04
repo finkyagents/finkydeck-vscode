@@ -1,0 +1,409 @@
+// Dev-only (not shipped): a stand-in for VS Code around the deck's webviews (the sidebar, the board, the
+// task page, the New task form and the Settings tab), so their look can be checked in a browser with
+// Playwright. Each page names its view in this script's data-view. It sets the theme
+// (?theme=dark|light|hc), gives the page a fake acquireVsCodeApi, and answers the view's messages the way
+// the extension host would: each view's messages pass the same check in the real model.js (loaded before
+// this file, with a `module` shim) that the extension gives them, and the board is laid out with it too.
+// ?variant= picks a made-up state (preview, paused, setup, stopped, polling, empty, restart),
+// ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves.
+// Every message the view sends is kept in window.harness.sent; VS Code's notices and modals show as a box
+// in the corner and are kept in window.harness.notices. Fixtures are made up: nothing here comes from a
+// real project. The one exception is ?data=zz-<name>.json on the board or task page, a saved answer from a
+// real deck, which .gitignore keeps out of git.
+"use strict";
+
+(function () {
+  const model = window.module.exports;
+  const params = new URLSearchParams(location.search);
+  const theme = ["dark", "light", "hc"].includes(params.get("theme")) ? params.get("theme") : "dark";
+  document.documentElement.classList.add(`theme-${theme}`);
+  document.documentElement.dataset.theme = theme;
+  const variant = params.get("variant") || "";
+  const view = document.currentScript.dataset.view;
+  const NOW = Date.now() / 1000;
+  const iso = (secondsAgo) => new Date((NOW - secondsAgo) * 1000).toISOString();
+
+  const harness = { sent: [], notices: [], view, theme };
+  window.harness = harness;
+
+  const toView = (message) => setTimeout(() => window.postMessage(message, "*"), 0);
+
+  // VS Code's notice, with its buttons. A modal is answered with its first button unless ?modal=cancel.
+  function notice(text, buttons = [], modal = false) {
+    harness.notices.push({ text, buttons, modal });
+    document.querySelectorAll(".harness-notice").forEach((n) => n.remove());
+    const box = document.createElement("div");
+    box.className = "harness-notice";
+    box.setAttribute("role", "status");
+    box.dataset.modal = String(modal);
+    const words = document.createElement("span");
+    words.textContent = (modal ? "[modal] " : "") + text;
+    box.append(words);
+    return new Promise((resolve) => {
+      for (const label of buttons) {
+        const b = document.createElement("button");
+        b.textContent = label;
+        b.className = "btn secondary";
+        b.addEventListener("click", () => { box.remove(); resolve(label); });
+        box.append(b);
+      }
+      document.body.append(box);
+      if (modal) setTimeout(() => resolve(params.get("modal") === "cancel" ? undefined : buttons[0]), 50);
+      setTimeout(() => { if (box.isConnected && !buttons.length) box.remove(); }, 6000);
+    });
+  }
+
+  // --- Fixtures
+
+  const task = (id, state, extra = {}) => ({
+    id, state, title: `Task ${id}`, project: "app", kind: "dev", kind_label: "Development", status: state,
+    state_label: state, tone: "neutral", needs_you: false, waiting: false, asked: "", last: "", actions: [], attachable: false,
+    session_id: null, pr: null, issue: null, branch: `deck/${id}`, updated: NOW - id * 600, worktree: null, ...extra,
+  });
+  const tasks = [
+    task(41, "working", { title: "Pick the auth provider for the mobile app", kind: "research", kind_label: "Research", waiting: true, needs_you: true,
+                          status: "Claude needs your answer", tone: "warn", attachable: true, session_id: "5292589e", issue: 12, updated: NOW - 120,
+                          asked: variant === "preview" // a question with show-me views in its options' previews, as tools.questions() shows it
+                            ? "Where should the rate-limit check sit? Today a request goes:\n\nhandle_request\n  authenticate\n  load_account\n  run_handler\n\n  - Before load_account: Cheapest: refused before any database read\n       handle_request\n         authenticate\n      +  check_rate_limit\n         load_account\n         run_handler\n\n  - Inside run_handler: Per endpoint limits, but each handler must call it\n       run_handler\n      +  check_rate_limit(endpoint)\n         handler(request)"
+                            : "I compared three providers against the requirements in docs/auth.md.\n\nWhich should I write up as the recommendation: the hosted one (fastest to ship) or the self-hosted one (no per-user cost)?" }),
+    task(39, "ready", { title: "Add rate limiting to the public API", status: "Ready: tests pass and Codex approves", tone: "good", needs_you: true,
+                        actions: ["accept", "reject", "retry"], worktree: "/tmp/app/.claude/worktrees/t39", issue: 18, updated: NOW - 1500 }),
+    task(37, "pr_open", { title: "Retry failed webhook deliveries", status: "Pull request conflicts with its base", tone: "warn", needs_you: true, actions: ["resolve", "merge"],
+                          pr: "https://github.com/acme/app/pull/88", updated: NOW - 5400 }),
+    task(36, "pr_open", { title: "Link the runbook from the on-call page", status: "Pull request open, checks failing", tone: "warn", needs_you: true, actions: ["fix", "merge"],
+                          pr: "https://github.com/acme/app/pull/87", updated: NOW - 6000 }),
+    task(42, "working", { title: "Move the settings page to the new layout", status: "Working", tone: "active", attachable: true, session_id: "aa8b4bdc", issue: 21, updated: NOW - 300 }),
+    task(45, "working", { title: "Refuse a record that carries an account identifier", status: "Rate limited: You've hit your 5-hour limit · resets 5:30pm (UTC); the deck wakes it after the reset", tone: "warn",
+                          attachable: true, session_id: "b6cd3481", issue: 24, updated: NOW - 420 }),
+    task(43, "reviewing", { title: "Cache the price feed for five minutes", status: "Codex reviewing, round 2", tone: "active", updated: NOW - 900 }),
+    task(44, "queued", { title: "Write the onboarding email copy", kind: "research", kind_label: "Research", status: "Queued: every slot is in use", updated: NOW - 60 }),
+    ...Array.from({ length: 34 }, (_, n) => task(36 - n, ["merged", "merged", "closed", "rejected"][n % 4], {
+      title: ["Fix the login redirect loop", "Upgrade the date library", "Spec: Section B, Phase 1", "Research the export formats",
+              "Remove the unused billing flag", "Tidy the error pages"][n % 6] + (n > 5 ? ` (${n})` : ""),
+      status: ["Merged", "Merged", "Closed", "Rejected"][n % 4], state_label: ["Merged", "Merged", "Closed", "Rejected"][n % 4],
+      updated: NOW - 86400 * (n + 1) })),
+  ];
+  for (const t of tasks) if (t.state_label === t.state) t.state_label = t.status;
+  const state = {
+    tasks,
+    projects: [{ name: "app", path: "/tmp/app", repo: "acme/app", workflows: { research: "", spec: "to-spec", decision: "decide" } }],
+    deck: { pid: 48213, started: NOW - 3 * 3600 - 420, path: "~/.finkydeck/runtime/current", version: "0.10.0", managed: false },
+    others: [{ id: "c0ffee12", name: "fix-typo", state: "running", kind: "interactive", cwd: "/tmp/docs-site" },
+             { id: "beadfeed", name: "c0ffee", state: "idle", kind: "background", cwd: "/tmp/app" }],
+    runner: { paused: variant === "paused", slots: 3, in_use: 2, idle: 1, hold: null, queue_reason: "Every slot is in use", error: "", windows: [],
+              limits: { claude: [{ kind: "five_hour", used: 41, limit: 75, resets: NOW + 2 * 3600 }, { kind: "seven_day", used: 78, limit: 75, resets: NOW + 3 * 86400 }],
+                        codex: [{ kind: "five_hour", used: 82, limit: 75, resets: NOW + 1500 }, { kind: "seven_day", used: 30, limit: 75, resets: NOW + 5 * 86400 }],
+                        read_at: { claude: NOW - 200, codex: NOW - 2400 }, stale: { claude: false, codex: true },
+                        hold: { codex: "Codex 5h window 82%, resets soon" }, error: { codex: "codex app-server did not answer in 15 s" } } },
+  };
+  const boardsAnswer = { boards: [{ key: "acme/7", title: "Launch plan", owner: "acme", number: 7 }, { key: "acme/2", title: "Operations", owner: "acme", number: 2 }], problems: [] };
+  const setup = variant === "setup" || variant === "stopped"
+    ? { report: { checks: [{ id: "gh-scope", label: "gh can read GitHub Projects", ok: false, fix: "gh auth refresh -s project", detail: "gh auth status shows no project scope." },
+                           { id: "projects", label: "At least one project", ok: variant === "setup", fix: "Add workspace folder as project" }] } }
+    : null;
+
+  // --- The sidebar
+
+  function sidebarHost(raw) {
+    const message = model.sidebarMessage(raw, { tasks: state.tasks, boards: boardsAnswer });
+    if (!message) {
+      harness.refused = (harness.refused || 0) + 1;
+      return;
+    }
+    if (message.command !== "ready" && message.command !== "pickBoard") {
+      notice(`Runs ${message.command}${message.task ? ` for task #${message.task.id}` : ""}${message.key ? ` ${message.key}` : ""}`);
+      return;
+    }
+    if (message.command === "pickBoard") board = message.key;
+    const live = variant === "stopped" ? null : state;
+    toView({ command: "state", model: model.sidebarModel({
+      state: live, offline: live ? null : "stopped", error: "", url: "http://127.0.0.1:8770", now: NOW,
+      versions: { extension: "0.10.0" }, setup, link: variant === "polling" ? "polling" : "live", boards: boardsAnswer, board }) });
+  }
+  let board = "acme/7";
+
+  // --- The board
+
+  const S = { backlog: "PVTSSF_o1", ready: "PVTSSF_o2", progress: "PVTSSF_o3", review: "PVTSSF_o4", done: "PVTSSF_o5" };
+  const fields = {
+    status: { id: "PVTSSF_status", name: "Status", options: [{ id: S.backlog, name: "Backlog" }, { id: S.ready, name: "Ready" },
+              { id: S.progress, name: "In progress" }, { id: S.review, name: "In review" }, { id: S.done, name: "Done" }] },
+    priority: { id: "IF_priority", name: "Priority", options: [{ id: "P0", name: "Urgent" }, { id: "P1", name: "High" }, { id: "P2", name: "Medium" }, { id: "P3", name: "Low" }] },
+    size: null, iteration: null, workflows: [],
+  };
+  let itemNo = 0;
+  const card = (number, title, status, extra = {}) => {
+    const statusName = fields.status.options.find((o) => o.id === S[status]).name;
+    const priority = extra.priority || null;
+    const option = fields.priority.options.find((o) => o.name === priority);
+    return {
+      item: `PVTI_${++itemNo}`, type: "ISSUE", issue_id: `I_${number}`, number, repo: extra.repo || "acme/app", project: extra.repo === "acme/site" ? null : "app",
+      title, state: status === "done" ? "CLOSED" : "OPEN", status: statusName, status_id: S[status], priority, priority_id: option ? option.id : null,
+      size: extra.size || null, iteration: null, assignees: extra.assignees || [], labels: extra.labels || ["kind:implementation"], milestone: extra.milestone || null,
+      parent: extra.parent || null, sub: extra.sub || { total: 0, completed: 0 }, prs: extra.prs || [], updated: iso(extra.ago || number * 3000),
+      trusted: true, url: `https://github.com/${extra.repo || "acme/app"}/issues/${number}`,
+      body: extra.body || "## Why\nUsers on slow networks see the spinner for too long.\n\n## Done when\n- the page loads in under 2 s on 3G\n- <script>alert('not run')</script> shows as text",
+      task: null, actions: ["research", "dev", ...(extra.decision ? ["decision"] : []), "move", "priority"], flow: extra.flow || null, ...(extra.more || {}),
+    };
+  };
+  // Where a ticket stands, as the deck's flow says.
+  const flow = (state, more = {}) => ({ state, guarded: false, blockers: [], untracked: [], batch: false, ...more });
+  const epicA = { number: 3, title: "Accounts and sign-in" };
+  const epicB = { number: 4, title: "Billing" };
+  let rows = [
+    card(3, "Accounts and sign-in", "progress", { labels: ["kind:research", "section:A"], sub: { total: 9, completed: 3 }, priority: "High", more: { actions: ["move", "priority"] } }),
+    card(4, "Billing", "backlog", { labels: ["kind:research", "section:B"], sub: { total: 3, completed: 3 }, more: { actions: ["spec", "move", "priority"] } }),
+    card(12, "Pick the auth provider for the mobile app", "progress", { labels: ["kind:research"], parent: epicA, priority: "Urgent", assignees: ["you"], ago: 120, more: { task: { id: 41, state: "working" }, actions: ["move", "priority"] } }),
+    card(18, "Add rate limiting to the public API", "review", { parent: epicA, priority: "High", assignees: ["you"], size: "M", prs: [{ number: 90, state: "OPEN", url: "https://github.com/acme/app/pull/90" }], flow: flow("ready"), more: { task: { id: 39, state: "ready" }, actions: ["move", "priority"] } }),
+    card(21, "Move the settings page to the new layout", "progress", { priority: "Medium", assignees: ["you", "kim-l"], more: { task: { id: 42, state: "working" }, actions: ["move", "priority"] } }),
+    card(23, "Show the invoice history", "ready", { parent: epicB, priority: "High", milestone: "Beta" }),
+    card(24, "Should trials need a card up front?", "ready", { labels: ["kind:decision"], parent: epicB, priority: "Urgent", decision: true, milestone: "Beta" }),
+    card(25, "Explain the proration rules in the docs", "backlog", { labels: ["kind:research"], parent: epicB, priority: "Low" }),
+    card(26, "Export the account data as CSV", "backlog", { priority: "Medium", milestone: "Beta", size: "S" }),
+    // acme/site#3 is another epic than acme/app#3: the board keys an epic by its repository and number.
+    card(3, "Marketing site refresh", "ready", { repo: "acme/site", labels: ["kind:research"], sub: { total: 1, completed: 0 }, more: { actions: ["move", "priority"] } }),
+    card(27, "Rename the marketing site footer links", "backlog", { repo: "acme/site", priority: "Low",
+                                                                   parent: { number: 3, title: "Marketing site refresh", repo: "acme/site" } }),
+    card(28, "Password reset emails land in spam", "ready", { parent: epicA, priority: "Urgent", assignees: ["kim-l"], labels: ["kind:implementation", "blocked"],
+      flow: flow("blocked", { blockers: [{ number: 29, state: "OPEN" }, { number: 31, state: "CLOSED" }], untracked: ["Your own test sessions on the staging mail relay (owner-run, no ticket)"] }),
+      more: { actions: ["move", "priority"] } }),
+    card(29, "Session timeout is too short on mobile", "backlog", { parent: epicA, labels: ["kind:implementation", "ready-for-agent"], flow: flow("ready", { batch: true }) }),
+    card(32, "Store the payment provider's API key in the keychain", "backlog", { parent: epicA, priority: "High", labels: ["kind:implementation", "ready-for-agent", "guarded"],
+      flow: flow("ready", { guarded: true }) }),
+    card(33, "Show the signed-in devices on the account page", "backlog", { parent: epicA, priority: "Low", labels: ["kind:implementation", "ready-for-agent"], flow: flow("ready", { batch: true }) }),
+    card(34, "Sign out every device after a password change", "backlog", { parent: epicA, labels: ["kind:implementation", "blocked"],
+      flow: flow("blocked", { blockers: [{ number: 33, state: "OPEN" }] }) }),
+    // Closed on GitHub, but a later pull request's link moved its card back: the epic's drawer flags it.
+    card(31, "Lock the account after five failed sign-ins", "progress", { parent: epicA, ago: 90000, more: { state: "CLOSED" } }),
+    ...Array.from({ length: 24 }, (_, n) => card(100 + n, ["Fix the login redirect loop", "Upgrade the date library", "Tidy the error pages", "Remove the billing flag"][n % 4] + ` (${n + 1})`, "done",
+      { ago: 86400 * (n + 1), prs: [{ number: 60 + n, state: "MERGED", url: `https://github.com/acme/app/pull/${60 + n}` }], assignees: n % 3 ? ["you"] : ["kim-l"], more: { actions: ["move", "priority"] } })),
+  ];
+  if (variant === "empty") rows = []; // a new board: its columns, no cards
+  const project = { key: "acme/7", id: "PVT_x", owner: "acme", number: 7, title: "Launch plan", url: "https://github.com/orgs/acme/projects/7", closed: false,
+                    repos: ["acme/app", "acme/site"] };
+  let filter = {};
+  const pending = new Map();
+  // A board need not have a Status field, and a card can have no status: as board.js reads them.
+  const statusOptions = () => (fields.status ? fields.status.options : []);
+  const statusOption = (id) => statusOptions().find((o) => o.id === id);
+  // ?data=zz-<name>.json beside this page: a GET /api/board answer saved from a deck, shown instead of the
+  // made-up board. It is a real board's content: .gitignore keeps zz-*.json out of git.
+  const saved = view === "board" && /^zz-[\w.-]+\.json$/.test(params.get("data") || "") ? fetch(params.get("data")).then((r) => r.json()).then((answer) => {
+    rows = answer.items;
+    Object.assign(fields, answer.fields);
+    Object.assign(project, answer.project);
+    harness.viewer = answer.viewer;
+  }) : Promise.resolve();
+
+  function postBoard() {
+    const shown = rows.map((r) => {
+      const lite = { ...r, body: undefined, kind: model.cardKind(r) };
+      const option = statusOption(pending.get(r.item));
+      if (pending.has(r.item)) Object.assign(lite, { status_id: pending.get(r.item), status: option ? option.name : null });
+      return lite;
+    });
+    toView({
+      command: "board", key: project.key, project, boards: model.boardChoices(boardsAnswer), repos: model.createRepos(project, state.projects),
+      viewer: harness.viewer || "you", fields: { status: statusOptions(), priority: fields.priority ? fields.priority.options : [] },
+      epics: model.epicOptions(rows),
+      view: model.boardView(shown, filter, { fields, viewer: harness.viewer || "you" }), badges: model.boardBadges(rows, state.tasks),
+      keepGoing, synced: NOW - 40, stale: false, error: "", problem: "",
+    });
+  }
+  // Keep going, as the deck's keep_going answers it: epic item -> { since, log }.
+  const keepGoing = {};
+
+  async function boardHost(raw) {
+    await saved;
+    const message = model.boardMessage(raw, { rows, fields, boards: boardsAnswer, key: project.key, repos: model.createRepos(project, state.projects) });
+    if (!message) {
+      harness.refused = (harness.refused || 0) + 1;
+      return;
+    }
+    const name = (id) => (statusOption(id) || { name: "No status" }).name;
+    switch (message.command) {
+      case "ready": case "filter":
+        filter = message.filter;
+        return postBoard();
+      case "refresh":
+        return postBoard();
+      case "detail":
+        return toView({ command: "detail", row: { ...message.row, kind: model.cardKind(message.row) } });
+      case "move": {
+        const row = message.row;
+        const from = row.status_id;
+        pending.set(row.item, message.statusId);
+        postBoard();
+        await new Promise((r) => setTimeout(r, 250));
+        pending.delete(row.item);
+        if (params.get("move") === "fail") {
+          postBoard();
+          toView({ command: "moved", item: row.item, number: row.number, error: "GitHub refused the change" });
+          return notice(`#${row.number} did not move: GitHub refused the change`);
+        }
+        const option = statusOption(message.statusId);
+        Object.assign(row, { status_id: message.statusId, status: option ? option.name : null });
+        postBoard();
+        toView({ command: "moved", item: row.item });
+        if (raw.undo) return undefined;
+        const choice = await notice(`Moved #${row.number} to ${name(message.statusId)}`, ["Undo"]);
+        if (choice === "Undo") return boardHost({ command: "move", item: row.item, status_id: from, undo: true });
+        return undefined;
+      }
+      case "priority": {
+        const option = fields.priority.options.find((o) => o.id === message.option);
+        Object.assign(message.row, { priority: option ? option.name : null, priority_id: message.option });
+        postBoard();
+        return notice(`Set #${message.row.number}'s priority to ${option ? option.name : "none"}`, ["Undo"]);
+      }
+      case "run": {
+        const label = `${model.RUN_LABELS[message.kind]} #${message.row.number}`;
+        const answer = await notice(model.boardRunConfirm(message.row, message.kind), [label], true);
+        if (answer === label) notice(`Queued deck task #45 ${message.row.title}`, ["Open"]);
+        return undefined;
+      }
+      case "runReady": {
+        const label = `Start ${message.tickets.length}`;
+        if (await notice(model.boardReadyConfirm(message.row, message.tickets), [label], true) !== label) return undefined;
+        message.tickets.forEach((t, n) => Object.assign(rows.find((r) => r.item === t.item), { task: { id: 50 + n, state: "queued" } }));
+        postBoard();
+        return notice(model.boardReadySummary({ started: message.tickets.map((t) => ({ issue: t.number })), skipped: [] }).text);
+      }
+      case "keepGoing": {
+        if (message.on && await notice(model.keepGoingConfirm(message.row, 3), ["Keep going"], true) !== "Keep going") return undefined;
+        if (message.on) keepGoing[message.row.item] = { since: NOW, log: [{ at: NOW - 30, text: "Started #29 as task #50" }] };
+        else delete keepGoing[message.row.item];
+        postBoard();
+        return notice(`Keep going is ${message.on ? "on" : "off"} for #${message.row.number}.`);
+      }
+      case "spec":
+        return notice(`Queued deck task #46 Spec: phase ${message.phase}`, ["Open"]);
+      case "create": {
+        if (!message.body) return toView({ command: "created", errors: message.errors });
+        const answer = await notice(`Create an issue in ${message.body.repo}?`, ["Create issue"], true);
+        if (answer !== "Create issue") return toView({ command: "created", cancelled: true });
+        const status = Object.keys(S).find((k) => S[k] === message.body.status) || "backlog";
+        const parent = rows.find((r) => r.item === message.body.parent);
+        const option = fields.priority.options.find((o) => o.id === message.body.priority);
+        rows.push(card(130 + itemNo, message.body.title, status, { labels: [model.KIND_LABELS[message.body.kind] || "kind:research"],
+                                                                     parent: parent ? { number: parent.number, title: parent.title } : null,
+                                                                     priority: option ? option.name : null, body: message.body.body, ago: 5 }));
+        postBoard();
+        toView({ command: "created", ok: true });
+        return notice(`Created ${message.body.repo}#${130 + itemNo - 1}`, ["Open on GitHub"]);
+      }
+      default:
+        return notice(`Runs ${message.command}`);
+    }
+  }
+
+  // --- The task page and the form
+
+  const detail = {
+    ...tasks[variant === "preview" ? 0 : 1], prompt: "Add rate limiting to the public API (issue #18).\n\nLimit each key to 100 requests a minute; answer 429 with Retry-After.",
+    report: "# Rate limiting\n\nAdded a token bucket per API key in src/limits.ts, with a 429 and Retry-After when it is empty.\n\n<img src=x onerror=alert(1)> stays text.",
+    review: { verdict: "APPROVE", round: 2, summary: "The limiter is correct; one note on the header." },
+    findings: [{ severity: "warning", file: "src/limits.ts", line: 41, claim: "Retry-After is sent in milliseconds", why_it_matters: "Clients read it as seconds and wait 1000x too long.", fix: "Divide by 1000 and round up." },
+               { severity: "note", file: "/elsewhere/x.ts", line: 3, claim: "A file outside the worktree", why_it_matters: "Shown as text, not a link.", fix: null }],
+    tests: { passed: true, round: 2, seconds: 14, command: "npm test", code: 0, output: "> app@1.0.0 test\n> node --test\n\n✔ limits (12ms)\nℹ pass 48\nℹ fail 0" },
+    answers: [{ at: NOW - 7200, text: "Use the per-key limit, not per-IP." }], tickets: [], session_id: "77aa11bb",
+    notes: ["Lines against the base after round 1: +62/\u22123 src · +91/\u22120 tests · +0/\u22120 test data · +4/\u22121 other",
+      "Lines against the base after round 2: +48/\u22123 src · +91/\u22120 tests · +0/\u22120 test data · +4/\u22121 other",
+      "Moved to ready-for-agent: #42, #48", "<b>A note</b> stays text", "Runs on claude-opus-5-5 at high effort",
+      "Tokens: claude-opus-5-5 1.2M in (1.1M cached), 42k out; claude-haiku-5-5 80k in (60k cached), 3k out"], tickets_task: 52,
+    pulls: ["https://github.com/acme/app/pull/87", "javascript:alert(1)"],
+  };
+  const changes = { base: "4f2c9a1e7b3d55aa", files: [{ status: "M", path: "src/limits.ts", old_path: null, added: 48, removed: 3 },
+    { status: "A", path: "src/limits.test.ts", old_path: null, added: 91, removed: 0 }, { status: "R", path: "docs/api/limits.md", old_path: "docs/limits.md", added: 4, removed: 1 },
+    { status: "D", path: "src/old-throttle.ts", old_path: null, added: 0, removed: 37 }, { status: "M", path: "assets/logo.png", old_path: null, added: null, removed: null }] };
+
+  // ?data=zz-<name>.json beside this page: a GET /api/task/<n> answer saved from a deck, shown instead of
+  // the made-up task. It holds the task's prompt, report and answers: .gitignore keeps zz-*.json out of git.
+  const savedTask = view === "task" && /^zz-[\w.-]+\.json$/.test(params.get("data") || "")
+    ? fetch(params.get("data")).then((r) => r.json()).then((answer) => { for (const key of Object.keys(detail)) delete detail[key]; Object.assign(detail, answer); })
+    : Promise.resolve();
+
+  async function taskHost(raw) {
+    await savedTask;
+    const message = model.pageMessage(raw, { ...detail, changes: changes.files });
+    if (!message) return;
+    if (message.command === "ready" || message.command === "refresh") toView({ command: "render", page: model.taskPage(detail) });
+    else if (message.command === "changes") toView({ command: "changes", answer: changes, items: changes.files.map((c) => ({ path: c.path, old_path: c.old_path, ...model.changeItem(c) })) });
+    else if (message.command === "log") toView({ command: "log", session: detail.session_id, text: "● Reading src/limits.ts\n● Writing the token bucket\n✔ Tests pass", cut: 0 });
+    else notice(`Runs ${message.command}${message.action ? ` ${message.action}` : ""}`);
+  }
+
+  function formHost(raw) {
+    const message = model.formMessage(raw);
+    if (!message) return;
+    if (message.command === "ready") toView({ command: "init", projects: state.projects.map((p) => ({ name: p.name, kinds: model.kindChoices(p) })), prefill: {}, sending: false });
+    else if (message.command === "submit") {
+      const { errors } = model.taskForm(message.form, state.projects);
+      if (Object.keys(errors).length) toView({ command: "invalid", errors });
+      else notice("Queued deck task #47", ["Open"]);
+    } else notice("Closes the form");
+  }
+
+  // --- The Settings tab: a made-up `deck config get` answer, changed in memory the way `deck config set`
+  // would change config.toml. Only whole-number ranges are checked here; the deck checks everything.
+
+  let held = null;
+  const settingsErrors = {};
+  let restartKeys = variant === "restart" ? ["port"] : [];
+  const heldRead = view === "settings" ? fetch("../fixtures/settings.json").then((r) => r.json()).then((data) => {
+    held = variant === "empty" ? { ...data, values: { deck: {}, projects: {}, board_status: { "": {} } }, boards: [], exists: false } : data;
+    if (variant === "restart") {
+      held.values.deck.port = 8781;
+      settingsErrors["deck::stage_minutes"] = "stage_minutes is a whole number from 1 to 1440";
+    }
+  }) : null;
+
+  function postSettings() {
+    toView({ command: "render", problem: "", view: model.settingsView(held, { restart: restartKeys, errors: settingsErrors, running: variant !== "stopped" }) });
+  }
+
+  async function settingsHost(raw) {
+    await heldRead;
+    const message = model.settingsMessage(raw, held);
+    if (!message) return;
+    const { command } = message;
+    if (command === "ready" || command === "refresh") return postSettings();
+    if (command === "set") {
+      const { scope, key, value, project, board } = message.change;
+      const item = held.schema.find((s) => s.scope === scope && s.key === key);
+      const id = model.settingId(scope, project || board || "", key);
+      if (key === "port" && !(await notice(`Change the deck's port to ${value}?`, ["Change port"], true))) return postSettings();
+      if (item.type === "int" && value !== null && !(Number.isInteger(value) && value >= item.min && value <= item.max)) {
+        settingsErrors[id] = `${key} is a whole number from ${item.min} to ${item.max}`;
+        return postSettings();
+      }
+      delete settingsErrors[id];
+      const table = scope === "deck" ? held.values.deck : scope === "project" ? held.values.projects[project]
+        : (held.values.board_status[board || ""] = held.values.board_status[board || ""] || {});
+      if (value === null) delete table[key];
+      else table[key] = value;
+      if (item.apply === "restart") restartKeys = [key];
+      return postSettings();
+    }
+    if (command === "removeProject") {
+      if (await notice(`Remove the project ${message.project} from the deck?`, ["Remove"], true)) delete held.values.projects[message.project];
+      return postSettings();
+    }
+    if (command === "restart") restartKeys = [];
+    notice({ browse: "Opens a folder picker", addProject: "Runs Add workspace folder as project", openExtensionSettings: "Opens VS Code settings: @ext:finkyagents.finkydeck",
+             restart: "Restarts the deck" }[command] || command);
+    if (command === "restart") postSettings();
+  }
+
+  const HOSTS = { sidebar: sidebarHost, board: boardHost, task: taskHost, form: formHost, settings: settingsHost };
+  let kept = null;
+  window.acquireVsCodeApi = () => ({
+    postMessage(message) {
+      harness.sent.push(JSON.parse(JSON.stringify(message)));
+      HOSTS[view](message);
+    },
+    getState: () => kept,
+    setState: (next) => { kept = next; },
+  });
+  harness.state = () => kept;
+})();

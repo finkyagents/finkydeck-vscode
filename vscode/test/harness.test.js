@@ -1,0 +1,79 @@
+// npm test: the browser harness's stand-in for the extension host, run in node with just enough of a
+// page around it: model.js and harness.js load as the harness pages load them, and each test sends the
+// messages a view would send.
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const root = path.join(__dirname, "..");
+const harnessDir = path.join(__dirname, "harness");
+
+function element() {
+  return { className: "", dataset: {}, textContent: "", isConnected: false, classList: { add() {} },
+           setAttribute() {}, append() {}, remove() {}, addEventListener() {} };
+}
+
+// One harness page: `view` as its script's data-view, `search` as its query, `files` as what fetch() finds.
+function page(/** @type {string} */ view, search = "", /** @type {Record<string, any>} */ files = {}) {
+  /** @type {any[]} */
+  const toView = [];
+  const document = { documentElement: element(), currentScript: { dataset: { view } }, body: element(),
+                     querySelectorAll: () => [], createElement: element };
+  /** @type {any} */
+  const context = vm.createContext({
+    document, location: { search }, URLSearchParams, console,
+    setTimeout: (/** @type {() => void} */ run) => setImmediate(run),
+    fetch: async (/** @type {string} */ url) => ({ json: async () => structuredClone(files[url]) }),
+  });
+  context.window = context;
+  context.postMessage = (/** @type {any} */ message) => toView.push(message);
+  for (const file of [path.join(harnessDir, "shim.js"), path.join(root, "model.js"), path.join(harnessDir, "harness.js")]) {
+    vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
+  }
+  const api = context.acquireVsCodeApi();
+  return { toView, harness: context.harness, send: (/** @type {any} */ message) => api.postMessage(message) };
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+test("the harness draws a saved board that has no Status field", async () => {
+  const row = { item: "PVTI_9", type: "ISSUE", issue_id: "I_9", number: 9, repo: "acme/app", project: "app", title: "A card",
+                state: "OPEN", status: null, status_id: null, priority: null, priority_id: null, size: null, iteration: null,
+                assignees: [], labels: [], milestone: null, parent: null, sub: { total: 0, completed: 0 }, prs: [],
+                updated: "2026-01-01T00:00:00Z", trusted: true, url: "https://github.com/acme/app/issues/9", body: "",
+                task: null, actions: ["move"], flow: null };
+  const answer = { items: [row], fields: { status: null, priority: null, size: null, iteration: null, workflows: [] },
+                   project: { key: "acme/7", title: "Launch plan" }, viewer: "you" };
+  const { toView, send } = page("board", "?data=zz-board.json", { "zz-board.json": answer });
+  send({ command: "ready", filter: {} });
+  await settle();
+  const board = toView.find((m) => m.command === "board");
+  assert.ok(board, "the board is drawn");
+  assert.equal(board.fields.status.length, 0, "the board has no Status columns to offer");
+});
+
+test("the harness moves a card to No status and acknowledges the move", async () => {
+  const { toView, harness, send } = page("board");
+  send({ command: "move", item: "PVTI_1", status_id: null });
+  await settle();
+  assert.ok(toView.some((m) => m.command === "moved" && m.item === "PVTI_1" && !m.error), "the move is acknowledged");
+  assert.equal(harness.notices.at(-1).text, "Moved #3 to No status");
+});
+
+test("the harness's sidebar checks each message the way the extension does", async () => {
+  const { harness, send } = page("sidebar");
+  send({ command: "openTask", id: 999 });
+  send({ command: "act", id: 41, action: "merge" });
+  send({ command: "pickBoard", key: "someone/1" });
+  send({ command: "unknown" });
+  await settle();
+  assert.deepEqual(Array.from(harness.notices, (/** @type {any} */ n) => n.text), [], "a message the extension refuses runs nothing");
+  assert.equal(harness.refused, 4);
+  send({ command: "openTask", id: 41 });
+  await settle();
+  assert.equal(harness.notices.at(-1).text, "Runs openTask for task #41");
+});

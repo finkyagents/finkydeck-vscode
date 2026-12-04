@@ -1,0 +1,400 @@
+/* The deck's webview kit: tokens, buttons, chips, meters, cards, menus, the drawer and the focus ring.
+   Every colour is a VS Code theme variable, so light, dark and high contrast themes all apply; state
+   colours come from --vscode-charts-*. High contrast themes set --vscode-contrastBorder, which turns on
+   the outlines below. */
+:root {
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --space-5: 16px;
+  --space-6: 24px;
+  --radius-s: 3px;
+  --radius-m: 5px;
+  --rail: 3px;
+  --line: var(--vscode-widget-border, var(--vscode-panel-border, transparent));
+  --hc: var(--vscode-contrastBorder, transparent);
+  --hc-active: var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
+  --muted: var(--vscode-descriptionForeground);
+  --surface: var(--vscode-editorWidget-background, var(--vscode-sideBar-background));
+  --hover: var(--vscode-list-hoverBackground);
+  /* The states a task or card can be in, by colour. */
+  --state-ask: var(--vscode-charts-yellow);
+  --state-run: var(--vscode-charts-blue);
+  --state-good: var(--vscode-charts-green);
+  --state-pr: var(--vscode-charts-purple);
+  --state-bad: var(--vscode-charts-red);
+  --state-idle: var(--vscode-disabledForeground, var(--vscode-descriptionForeground));
+  --state-done: var(--vscode-disabledForeground, var(--vscode-descriptionForeground));
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  color: var(--vscode-foreground);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+  font-weight: var(--vscode-font-weight);
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+[hidden] { display: none !important; }
+h1, h2, h3, h4 { margin: 0; font-weight: 600; }
+p { margin: 0; }
+ul, ol { margin: 0; padding: 0; list-style: none; }
+a { color: var(--vscode-textLink-foreground); }
+code, pre, kbd { font-family: var(--vscode-editor-font-family); }
+code { background: var(--vscode-textCodeBlock-background); padding: 0 3px; border-radius: var(--radius-s); }
+.muted { color: var(--muted); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Focus: one ring everywhere, the theme's focus border. */
+:focus { outline: none; }
+:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
+/* Codicons sit on the text baseline at the body size. */
+.codicon[class*="codicon-"] { font-size: 16px; vertical-align: text-bottom; }
+.codicon.small { font-size: 14px; }
+
+/* Buttons. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 26px;
+  padding: 2px 10px;
+  font: inherit;
+  line-height: 1.3;
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+  border: 1px solid var(--vscode-button-border, var(--hc));
+  border-radius: var(--radius-s);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn:hover { background: var(--vscode-button-hoverBackground); }
+.btn:disabled { opacity: 0.5; cursor: default; }
+.btn.secondary {
+  color: var(--vscode-button-secondaryForeground);
+  background: var(--vscode-button-secondaryBackground);
+}
+.btn.secondary:hover { background: var(--vscode-button-secondaryHoverBackground); }
+.btn.quiet {
+  color: var(--vscode-foreground);
+  background: transparent;
+  border-color: var(--hc);
+}
+.btn.quiet:hover { background: var(--vscode-toolbar-hoverBackground); }
+.btn.wide { width: 100%; }
+/* An icon-only button: its name is its aria-label. */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--vscode-icon-foreground, var(--vscode-foreground));
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+.icon-btn:hover { background: var(--vscode-toolbar-hoverBackground); outline: 1px dashed var(--hc-active); outline-offset: -1px; }
+.icon-btn:disabled { opacity: 0.4; cursor: default; }
+.link-btn {
+  padding: 0;
+  font: inherit;
+  color: var(--vscode-textLink-foreground);
+  background: none;
+  border: none;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.link-btn:hover { color: var(--vscode-textLink-activeForeground); text-decoration: underline; }
+
+/* Inputs. */
+.input, select.input, textarea.input {
+  width: 100%;
+  min-height: 26px;
+  padding: 3px 6px;
+  font: inherit;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--hc));
+  border-radius: var(--radius-s);
+}
+select.input {
+  color: var(--vscode-dropdown-foreground);
+  background: var(--vscode-dropdown-background);
+  border-color: var(--vscode-dropdown-border, var(--hc));
+}
+textarea.input {
+  font-family: var(--vscode-editor-font-family);
+  font-size: var(--vscode-editor-font-size);
+  resize: vertical;
+}
+.input::placeholder { color: var(--vscode-input-placeholderForeground); }
+.input:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.input[aria-invalid="true"] { border-color: var(--vscode-inputValidation-errorBorder); }
+.field { display: grid; gap: var(--space-1); align-content: start; }
+.field > span:first-child { font-weight: 600; }
+.field-error { color: var(--vscode-errorForeground); }
+.field-error:empty { display: none; }
+.search { position: relative; }
+.search .codicon { position: absolute; left: 6px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.search .input { padding-left: 26px; }
+
+/* Chips: small facts about a card. A tone colours only its edge and dot, so text keeps its contrast. */
+.chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  padding: 0 6px;
+  font-size: 0.9em;
+  line-height: 18px;
+  color: var(--vscode-foreground);
+  background: var(--vscode-badge-background);
+  background: color-mix(in srgb, var(--vscode-badge-background) 45%, transparent);
+  border: 1px solid var(--hc);
+  border-radius: 9px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chip::before { content: none; }
+.chip[data-tone]::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tone);
+}
+[data-tone="ask"] { --tone: var(--state-ask); }
+[data-tone="run"] { --tone: var(--state-run); }
+[data-tone="good"] { --tone: var(--state-good); }
+[data-tone="pr"] { --tone: var(--state-pr); }
+[data-tone="bad"] { --tone: var(--state-bad); }
+[data-tone="idle"] { --tone: var(--state-idle); }
+[data-tone="done"] { --tone: var(--state-done); }
+.count {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 5px;
+  font-size: 0.85em;
+  line-height: 16px;
+  text-align: center;
+  color: var(--vscode-badge-foreground);
+  background: var(--vscode-badge-background);
+  border: 1px solid var(--hc);
+  border-radius: 8px;
+}
+
+/* Meters: a usage bar with the point where new work waits marked on it. */
+.meter {
+  position: relative;
+  height: 6px;
+  background: var(--vscode-progressBar-background);
+  background: color-mix(in srgb, var(--vscode-foreground) 12%, transparent);
+  border: 1px solid var(--hc);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.meter-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  background: var(--tone, var(--state-run));
+  border-radius: 3px;
+}
+.meter-stop {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 2px;
+  background: var(--vscode-foreground);
+  opacity: 0.55;
+}
+.meter[data-stale] .meter-fill { opacity: 0.45; }
+
+/* Cards: a state rail on the left edge, then the card's text. */
+.card {
+  position: relative;
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-3) var(--space-3) calc(var(--space-3) + var(--rail));
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  outline-offset: 1px;
+}
+.card::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: -1px;
+  bottom: -1px;
+  width: var(--rail);
+  border-radius: var(--radius-m) 0 0 var(--radius-m);
+  background: var(--tone, var(--state-idle));
+}
+.card[data-tone="run"]::before { animation: pulse 2.4s ease-in-out infinite; }
+.card-title { font-weight: 600; overflow-wrap: anywhere; }
+.card-title .num { color: var(--muted); font-weight: 400; margin-right: var(--space-2); }
+.card-meta { color: var(--muted); font-size: 0.92em; overflow-wrap: anywhere; }
+.card-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+@keyframes pulse { 50% { opacity: 0.35; } }
+
+/* Callouts: why work waits, what failed. */
+.callout {
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+  padding: var(--space-3);
+  border: 1px solid var(--hc);
+  border-left: var(--rail) solid var(--tone, var(--state-ask));
+  border-radius: var(--radius-s);
+  background: var(--vscode-textBlockQuote-background, var(--surface));
+  overflow-wrap: anywhere;
+}
+.callout .codicon { color: var(--tone, var(--state-ask)); flex: none; }
+.callout.error { --tone: var(--state-bad); background: var(--vscode-inputValidation-errorBackground); border-color: var(--vscode-inputValidation-errorBorder); border-left-color: var(--state-bad); }
+
+/* Menus: a list of choices under the button that opened it. */
+.menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 160px;
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: min(360px, calc(100vh - 16px));
+  overflow: auto;
+  padding: var(--space-2) 0;
+  color: var(--vscode-menu-foreground, var(--vscode-foreground));
+  background: var(--vscode-menu-background, var(--surface));
+  border: 1px solid var(--vscode-menu-border, var(--line));
+  border-radius: var(--radius-m);
+  box-shadow: 0 2px 8px var(--vscode-widget-shadow, transparent);
+}
+.menu [role^="menuitem"] {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  padding: 4px 12px;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 1px solid transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.menu [role^="menuitem"]:hover, .menu [role^="menuitem"]:focus {
+  color: var(--vscode-menu-selectionForeground, var(--vscode-list-activeSelectionForeground));
+  background: var(--vscode-menu-selectionBackground, var(--vscode-list-activeSelectionBackground));
+  border-color: var(--hc-active);
+}
+.menu [role^="menuitem"][aria-disabled="true"] { opacity: 0.5; cursor: default; }
+.menu [role^="menuitem"][aria-checked="true"]::after { content: "\2713" / ""; margin-left: auto; }
+.menu-sep { height: 1px; margin: var(--space-2) 0; background: var(--vscode-menu-separatorBackground, var(--line)); }
+
+/* The drawer: a card's detail on the right. */
+.drawer {
+  position: fixed;
+  z-index: 40;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(440px, 100vw);
+  display: flex;
+  flex-direction: column;
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  border-left: 1px solid var(--vscode-editorWidget-border, var(--line));
+  box-shadow: -4px 0 16px var(--vscode-widget-shadow, transparent);
+  transform: translateX(0);
+  transition: transform 160ms ease-out;
+}
+.drawer[data-closed] { transform: translateX(105%); visibility: hidden; }
+.drawer-head { display: flex; gap: var(--space-3); align-items: flex-start; padding: var(--space-4) var(--space-4) var(--space-3); border-bottom: 1px solid var(--line); }
+.drawer-head h2 { flex: 1; font-size: 1.15em; overflow-wrap: anywhere; }
+.drawer-body { flex: 1; overflow: auto; padding: var(--space-4); display: grid; gap: var(--space-5); align-content: start; }
+.drawer-body h3 { font-size: 1em; margin-bottom: var(--space-2); }
+
+/* The modal behind a form: a dimmed page, the form in front. */
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+  background: color-mix(in srgb, var(--vscode-editor-background) 70%, transparent);
+}
+.dialog {
+  width: min(560px, 100%);
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-5);
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  border: 1px solid var(--vscode-editorWidget-border, var(--line));
+  border-radius: var(--radius-m);
+  box-shadow: 0 4px 24px var(--vscode-widget-shadow, transparent);
+}
+
+/* The toast: a short notice at the bottom, with an optional button. */
+.toast {
+  position: fixed;
+  z-index: 70;
+  left: 50%;
+  bottom: var(--space-5);
+  transform: translateX(-50%);
+  display: flex;
+  gap: var(--space-4);
+  align-items: center;
+  max-width: calc(100vw - 32px);
+  padding: var(--space-3) var(--space-4);
+  color: var(--vscode-notifications-foreground, var(--vscode-foreground));
+  background: var(--vscode-notifications-background, var(--surface));
+  border: 1px solid var(--vscode-notifications-border, var(--line));
+  border-radius: var(--radius-m);
+  box-shadow: 0 2px 8px var(--vscode-widget-shadow, transparent);
+}
+
+/* Tabs. */
+.tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); border-bottom: 1px solid var(--line); }
+.tabs [role="tab"] {
+  padding: 6px 12px;
+  font: inherit;
+  color: var(--vscode-foreground);
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  opacity: 0.75;
+  cursor: pointer;
+}
+.tabs [role="tab"]:hover { opacity: 1; background: var(--vscode-toolbar-hoverBackground); }
+.tabs [role="tab"][aria-selected="true"] { opacity: 1; font-weight: 600; border-bottom-color: var(--vscode-panelTitle-activeBorder, var(--vscode-focusBorder)); }
+
+pre.text {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--vscode-editor-font-size);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--vscode-textCodeBlock-background);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before { animation: none !important; transition: none !important; }
+}

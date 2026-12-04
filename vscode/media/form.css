@@ -1,0 +1,21 @@
+/* The New task form, on top of ui.css. Theme colours only. */
+body { background: var(--vscode-editor-background); padding: var(--space-5) var(--space-6) var(--space-6); }
+main { max-width: 1040px; display: grid; gap: var(--space-5); }
+.head { display: grid; gap: var(--space-2); }
+.head h1 { font-size: 1.6em; }
+.layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(220px, 2fr); gap: var(--space-6); align-items: start; }
+form { display: grid; gap: var(--space-4); }
+.row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); align-items: start; }
+.field small { font-weight: 400; color: var(--muted); }
+.note { color: var(--muted); }
+.note:empty { display: none; }
+.input:disabled { opacity: 0.5; }
+.buttons { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
+.guide { display: grid; gap: var(--space-2); padding: var(--space-4) var(--space-5); background: var(--surface); border: 1px solid var(--line);
+         border-left: var(--rail) solid var(--state-run); border-radius: var(--radius-m); }
+.guide h2 { font-size: 1.05em; }
+.guide dl { margin: 0; }
+.guide dt { font-weight: 600; margin-top: var(--space-3); }
+.guide dd { margin: var(--space-1) 0 0; color: var(--muted); }
+@media (max-width: 720px) { .layout { grid-template-columns: 1fr; } }
+@media (max-width: 480px) { body { padding: var(--space-3); } .row { grid-template-columns: 1fr; } }

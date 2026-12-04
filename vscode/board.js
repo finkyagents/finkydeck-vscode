@@ -1,0 +1,564 @@
+// The board: a GitHub Project as an editor tab, one WebviewPanel per board, brought forward when it is
+// open already and reopened after a reload (a WebviewPanelSerializer). The deck reads and writes
+// GitHub; this reads GET /api/board, lays it out with model.boardView, and acts on the webview's
+// messages once model.boardMessage has checked them against the board this panel holds. Moving a card
+// and setting its Priority ask nothing and offer Undo; Run and an epic's Run ready (they assign issues)
+// and creating an issue ask first, with a modal.
+"use strict";
+
+const vscode = require("vscode");
+const model = require("./model");
+const webview = require("./webview");
+
+const VIEW_TYPE = "finkydeck.board";
+const PICKED = "finkydeck.board"; // the last board opened or picked, in globalState
+const LIST_MS = 5 * 60 * 1000; // the board list is read again after this long
+
+// finkydeck.boardPollSeconds: a visible board is read at least this often, which keeps the deck watching
+// it; finkydeck.doneShown: how many of Done's newest cards show before "Show all"; and
+// finkydeck.laneDoneShown: the same for each epic's Done with Group by epic.
+function boardSettings() {
+  const cfg = vscode.workspace.getConfiguration("finkydeck");
+  const poll = Number(cfg.get("boardPollSeconds"));
+  const done = Number(cfg.get("doneShown"));
+  const lane = Number(cfg.get("laneDoneShown"));
+  return { pollMs: Math.max(10, Number.isFinite(poll) ? poll : 60) * 1000,
+           doneShown: Number.isInteger(done) && done > 0 ? done : model.DONE_SHOWN,
+           laneDoneShown: Number.isInteger(lane) && lane > 0 ? lane : model.LANE_DONE_SHOWN };
+}
+
+/**
+ * @param {vscode.ExtensionContext} context
+ * @param {{ call: (method: string, route: string, sent?: any, options?: any) => Promise<any>, state: () => any,
+ *           openTask: (task: any) => void, attach: (id: any, session: any, cwd: any) => void, refresh: () => Promise<void>,
+ *           changed: () => void }} wiring
+ *   changed: the board list or the picked board changed, for the sidebar.
+ */
+function create(context, { call, state, openTask, attach, refresh, changed }) {
+  const media = vscode.Uri.joinPath(context.extensionUri, "media");
+  /** @type {Map<string, any>} key -> page */
+  const pages = new Map();
+  let listed = { answer: null, at: 0, error: "" };
+  let listing = null;
+
+  // GET /api/boards, kept for LIST_MS. Never throws: a failure is kept as `error`.
+  function list(force = false) {
+    if (listing) return listing;
+    if (!force && listed.answer && Date.now() - listed.at < LIST_MS) return Promise.resolve(listed);
+    listing = (async () => {
+      try {
+        listed = { answer: await call("GET", "/api/boards", undefined, { timeout: 60000 }), at: Date.now(), error: "" };
+      } catch (error) {
+        listed = { answer: listed.answer, at: Date.now(), error: model.offlineReason(error) === "stopped" ? "" : `The deck could not list boards: ${error.message}` };
+      } finally {
+        listing = null;
+      }
+      changed();
+      return listed;
+    })();
+    return listing;
+  }
+
+  function picked() {
+    const choices = model.boardChoices(listed.answer);
+    const kept = context.globalState.get(PICKED);
+    return choices.some((b) => b.key === kept) ? String(kept) : choices.length ? choices[0].key : "";
+  }
+
+  async function pick(key) {
+    await context.globalState.update(PICKED, key);
+    changed();
+  }
+
+  function title(page) {
+    const board = model.boardChoices(listed.answer).find((b) => b.key === page.key);
+    return `Board: ${page.data ? page.data.project.title : board ? board.title : page.key}`;
+  }
+
+  // What a message is checked against: the rows this panel shows, and where an issue may be created.
+  function known(page) {
+    const data = page.data || { items: [], fields: {}, project: { repos: [] } };
+    const now = state();
+    return { rows: withTasks(data.items), fields: data.fields, boards: listed.answer, key: page.key,
+             repos: model.createRepos(data.project, now ? now.projects : []) };
+  }
+
+  // The rows with the deck task that now works each card, from the latest state: a task started since
+  // the board was read has a badge, and Open task and Attach, before the board is read again.
+  function withTasks(items) {
+    const now = state();
+    const badges = model.boardBadges(items, now ? now.tasks : []);
+    return items.map((row) => (badges[row.item] && (!row.task || row.task.id !== badges[row.item].id)
+      ? { ...row, task: { id: badges[row.item].id, state: badges[row.item].state } } : row));
+  }
+
+  function post(page, extra = {}) {
+    if (page.disposed) return;
+    if (!page.data) {
+      if (page.problem) page.panel.webview.postMessage({ command: "problem", text: page.problem });
+      return;
+    }
+    const { data } = page;
+    const now = state();
+    // A move on its way is shown where it was dropped, even if a read in between still has it where it was.
+    const rows = withTasks(data.items).map((row) => {
+      const lite = { ...row, body: undefined, kind: model.cardKind(row) };
+      if (page.pending.has(row.item)) {
+        const id = page.pending.get(row.item);
+        const option = (data.fields.status ? data.fields.status.options : []).find((o) => o.id === id);
+        Object.assign(lite, { status_id: id, status: option ? option.name : null });
+      }
+      return lite;
+    });
+    const badges = model.boardBadges(data.items, now ? now.tasks : []);
+    page.badges = JSON.stringify(badges);
+    const options = (field) => (field ? field.options.map((o) => ({ id: o.id, name: o.name })) : []);
+    page.panel.title = title(page);
+    page.panel.webview.postMessage({
+      command: "board", key: page.key, project: data.project, boards: model.boardChoices(listed.answer),
+      repos: model.createRepos(data.project, now ? now.projects : []), viewer: data.viewer || null,
+      fields: { status: options(data.fields.status), priority: options(data.fields.priority) },
+      epics: model.epicOptions(data.items),
+      view: model.boardView(rows, page.filter, { fields: data.fields, viewer: data.viewer, doneShown: boardSettings().doneShown, laneDoneShown: boardSettings().laneDoneShown, doneStatus: data.done_status }), badges,
+      keepGoing: data.keep_going && typeof data.keep_going === "object" ? data.keep_going : {},
+      synced: data.synced, stale: Boolean(data.stale), error: data.error || "", problem: page.problem, ...extra,
+    });
+  }
+
+  // Reads the board again. A refusal keeps the board as shown, with the reason above it.
+  async function load(page) {
+    const mine = ++page.reads;
+    try {
+      const [owner, number] = page.key.split("/");
+      const data = await call("GET", `/api/board?owner=${encodeURIComponent(owner)}&number=${encodeURIComponent(number)}`, undefined, { timeout: 120000 });
+      if (mine !== page.reads || page.disposed) return;
+      page.data = data;
+      page.problem = "";
+    } catch (error) {
+      if (mine !== page.reads || page.disposed) return;
+      page.problem = `The deck could not show board ${page.key}: ${error.message}`;
+    }
+    post(page);
+  }
+
+  function setUp(panel, key, filter) {
+    const page = { key, panel, data: null, filter: model.boardFilter(filter), pending: new Map(), moving: new Map(), problem: "",
+                   reads: 0, disposed: false, badges: "", timer: null };
+    pages.set(key, page);
+    panel.iconPath = vscode.Uri.joinPath(media, "deck.svg");
+    panel.webview.options = webview.options(media);
+    panel.webview.html = webview.html(panel.webview, media, {
+      title: "Deck board", styles: ["board.css"], scripts: ["board.js"],
+      body: '<div id="root" aria-busy="true"><p class="muted">Reading the board…</p></div>',
+    });
+    panel.webview.onDidReceiveMessage((raw) => receive(page, raw));
+    page.timer = setInterval(() => panel.visible && load(page), boardSettings().pollMs);
+    panel.onDidChangeViewState(() => panel.visible && load(page));
+    panel.onDidDispose(() => {
+      page.disposed = true;
+      clearInterval(page.timer);
+      if (pages.get(page.key) === page) pages.delete(page.key);
+    });
+    list();
+    return page;
+  }
+
+  // Opens a board, or brings its tab forward. No key: the one last picked, or a choice of them.
+  async function open(key) {
+    if (typeof key !== "string" || !key) {
+      await list();
+      key = picked() || (await choose());
+      if (!key) return;
+    }
+    if (!model.boardChoices(listed.answer).some((b) => b.key === key)) {
+      await list(true);
+      if (!model.boardChoices(listed.answer).some((b) => b.key === key)) {
+        vscode.window.showErrorMessage(listed.error || `The deck lists no board ${key}.`);
+        return;
+      }
+    }
+    await pick(key);
+    const known = pages.get(key);
+    if (known) {
+      known.panel.reveal();
+      load(known);
+      return;
+    }
+    const panel = vscode.window.createWebviewPanel(VIEW_TYPE, `Board: ${key}`, vscode.ViewColumn.Active, { ...webview.options(media), enableFindWidget: true });
+    setUp(panel, key, {});
+  }
+
+  // FinkyDeck: Pick board: the boards the deck lists, then that one opens.
+  async function choose() {
+    await list(true);
+    const choices = model.boardChoices(listed.answer);
+    if (!choices.length) {
+      vscode.window.showInformationMessage(listed.error || "No GitHub Project lists a repository of your deck projects.");
+      return "";
+    }
+    const current = picked();
+    /** @type {(vscode.QuickPickItem & { key: string })[]} */
+    const items = choices.map((b) => ({ label: b.title, description: `${b.owner} #${b.number}`, detail: b.key === current ? "Last opened" : undefined, key: b.key }));
+    const chosen = await vscode.window.showQuickPick(items, { placeHolder: "Which board?" });
+    return chosen ? chosen.key : "";
+  }
+
+  async function pickAndOpen() {
+    const key = await choose();
+    if (key) await open(key);
+  }
+
+  async function receive(page, raw) {
+    const message = model.boardMessage(raw, known(page));
+    if (!message) return undefined;
+    switch (message.command) {
+      case "ready":
+        page.filter = message.filter;
+        if (page.data) post(page);
+        return load(page);
+      case "filter":
+        page.filter = message.filter;
+        return post(page);
+      case "refresh":
+        await list(true);
+        return load(page);
+      case "pick": {
+        const other = pages.get(message.key);
+        if (other) {
+          other.panel.reveal();
+          return post(page); // this tab keeps its own board
+        }
+        pages.delete(page.key);
+        page.key = message.key;
+        page.data = null;
+        page.pending.clear(); // a move on its way still lands on its own board; its answer is not shown here
+        pages.set(page.key, page);
+        await pick(page.key);
+        return load(page);
+      }
+      case "detail":
+        return page.panel.webview.postMessage({ command: "detail", row: { ...message.row, kind: model.cardKind(message.row) } });
+      case "move":
+        return move(page, message.row, message.statusId, true);
+      case "priority":
+        return priority(page, message.row, message.option);
+      case "run":
+        return run(page, message.row, message.kind);
+      case "runReady":
+        return runReady(page, message.row, message.tickets);
+      case "keepGoing":
+        return keepGoing(page, message.row, message.on);
+      case "spec":
+        return spec(page, message.row, message.phase);
+      case "create":
+        return createIssue(page, message);
+      case "openTask":
+        return openTask({ id: message.row.task.id, title: "" });
+      case "attach": {
+        const now = state();
+        const task = now && now.tasks.find((t) => t.id === message.row.task.id);
+        if (task && task.attachable && model.validSession(task.session_id)) return attach(task.id, task.session_id, task.worktree);
+        vscode.window.showInformationMessage(`Deck task #${message.row.task.id} has no session to attach to now.`);
+        return undefined;
+      }
+      case "openUrl":
+        return vscode.env.openExternal(vscode.Uri.parse(message.url));
+      case "openProject": {
+        const url = page.data && page.data.project.url;
+        return /^https:\/\/github\.com\//.test(url || "") ? vscode.env.openExternal(vscode.Uri.parse(url)) : undefined;
+      }
+      case "addProject":
+        return vscode.commands.executeCommand("finkydeck.addProject");
+      default:
+        return undefined;
+    }
+  }
+
+  // A write's answer, applied to the board it was made on: the tab may show another board by now.
+  function replace(page, key, row) {
+    if (!row || !page.data || page.key !== key) return;
+    const at = page.data.items.findIndex((r) => r.item === row.item);
+    if (at >= 0) page.data.items[at] = row;
+    else page.data.items.push(row);
+  }
+
+  function statusName(page, id) {
+    const option = (page.data && page.data.fields.status ? page.data.fields.status.options : []).find((o) => o.id === id);
+    return option ? option.name : "No status";
+  }
+
+  const rowNow = (page, key, item) => (page.data && page.key === key ? page.data.items.find((r) => r.item === item) : null);
+
+  // Whether an Undo may still put a card back: it is on the board the write was made on, nothing else is
+  // being written to it, and it still holds what that write set. Otherwise it says why not.
+  function undoable(page, key, item, holds, name) {
+    if (page.disposed) return null;
+    const now = rowNow(page, key, item);
+    if (!now) {
+      vscode.window.showInformationMessage(`${name} was not put back: this tab shows another board now. Open ${key} to change it.`);
+      return null;
+    }
+    if (page.moving.has(item) || !holds(now)) {
+      vscode.window.showInformationMessage(`${name} was not put back: it has changed since. It stays as the board shows it.`);
+      return null;
+    }
+    return now;
+  }
+
+  // A move: shown at once, then written; put back, with the deck's reason, if it is refused. Moves of one
+  // card are written one after another, each from where the one before left it, so the last one wins.
+  // Undo moves the card back to the Status the deck had for it, only while it is still where this put it.
+  function move(page, row, statusId, offerUndo) {
+    const item = row.item;
+    const target = statusId || null;
+    if (!page.moving.has(item) && (row.status_id || null) === target) return undefined;
+    const key = page.key;
+    page.pending.set(item, target);
+    post(page);
+    // moving: item -> { chain: the last write queued, count: the writes not settled yet }
+    const queue = page.moving.get(item) || { chain: Promise.resolve(), count: 0 };
+    queue.count += 1;
+    queue.chain = queue.chain.then(() => write(page, key, row, target, offerUndo, queue)).catch(() => undefined);
+    page.moving.set(item, queue);
+    return queue.chain;
+  }
+
+  async function write(page, key, row, target, offerUndo, queue) {
+    const item = row.item;
+    const name = `#${row.number || ""}`.trim();
+    // Where the card is now: where the move before this one left it, or where it was shown.
+    const now = rowNow(page, key, item) || row;
+    const from = now.status_id || null;
+    // The last of the queued moves shows the card as the deck now has it.
+    const settle = () => {
+      queue.count -= 1;
+      if (queue.count) return;
+      if (page.moving.get(item) === queue) page.moving.delete(item);
+      if (page.key === key) page.pending.delete(item);
+    };
+    if (from === target) {
+      settle();
+      post(page);
+      page.panel.webview.postMessage({ command: "moved", item });
+      return;
+    }
+    try {
+      const answer = await call("POST", "/api/board/move", { item, status_id: target, from });
+      replace(page, key, answer.row);
+      settle();
+      post(page);
+      page.panel.webview.postMessage({ command: "moved", item });
+      const column = page.key === key ? statusName(page, target) : "its new column";
+      if (!offerUndo) {
+        vscode.window.setStatusBarMessage(`Moved ${name} back to ${column}`, 4000);
+        return;
+      }
+      const back = answer.from === undefined ? from : answer.from;
+      // Not awaited: the notice stays until it is dismissed, and the move is done already.
+      vscode.window.showInformationMessage(`Moved ${name} to ${column}`, "Undo").then((choice) => {
+        if (choice !== "Undo") return;
+        const still = undoable(page, key, item, (r) => (r.status_id || null) === target, name);
+        if (still) move(page, still, back, false);
+      });
+    } catch (error) {
+      settle();
+      post(page);
+      page.panel.webview.postMessage({ command: "moved", item, number: row.number, error: error.message });
+      vscode.window.showErrorMessage(`${name} did not move: ${error.message}`);
+    }
+  }
+
+  async function priority(page, row, option) {
+    const key = page.key;
+    const before = { priority: row.priority, priority_id: row.priority_id };
+    const name = `#${row.number}'s priority`;
+    try {
+      const answer = await call("POST", "/api/board/priority", { item: row.item, option });
+      replace(page, key, answer.row);
+      post(page);
+      const set = answer.row ? answer.row.priority_id || null : option || null;
+      vscode.window.showInformationMessage(`Set ${name} to ${(answer.row && answer.row.priority) || "none"}`, "Undo").then(async (choice) => {
+        if (choice !== "Undo") return;
+        if (!undoable(page, key, row.item, (r) => (r.priority_id || null) === set, name)) return;
+        try {
+          const undone = await call("POST", "/api/board/priority", { item: row.item, option: before.priority_id || null });
+          replace(page, key, undone.row);
+          post(page);
+        } catch (error) {
+          vscode.window.showErrorMessage(`${name} was not put back: ${error.message}`);
+        }
+      });
+    } catch (error) {
+      vscode.window.showErrorMessage(`${name} was not set: ${error.message}`);
+    }
+  }
+
+  function queued(created) {
+    vscode.window.showInformationMessage(`Queued deck task #${created.id} ${created.title}`, "Open")
+      .then((choice) => choice === "Open" && openTask(created));
+  }
+
+  // Run on a card assigns the issue on GitHub, so it asks first; someone else assigned asks again.
+  async function run(page, row, kind) {
+    const label = `${model.RUN_LABELS[kind]} #${row.number}`;
+    const labels = page.data && page.data.kind_labels;
+    const answer = await vscode.window.showWarningMessage(model.boardRunConfirm(row, kind, labels), { modal: true }, label);
+    if (answer !== label) return;
+    let takeover;
+    for (;;) {
+      try {
+        const created = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `${label}…` },
+          () => call("POST", "/api/board/run", { item: row.item, kind, ...(takeover ? { takeover } : {}) }));
+        queued(created);
+        break;
+      } catch (error) {
+        const assignees = error.status === 409 && error.body && Array.isArray(error.body.assignees) ? error.body.assignees : null;
+        if (assignees && assignees.length && !takeover) {
+          const take = "Take it over";
+          const again = await vscode.window.showWarningMessage(model.takeoverConfirm(row, assignees), { modal: true }, take);
+          if (again !== take) break;
+          takeover = assignees;
+          continue;
+        }
+        vscode.window.showErrorMessage(`#${row.number} did not start: ${error.message}`);
+        break;
+      }
+    }
+    await refresh();
+    await load(page);
+  }
+
+  // Run ready on an epic's band assigns every ticket it lists, so it asks first, naming them. The deck
+  // checks each again and starts only those still ready; the notice names any it skipped.
+  async function runReady(page, epic, tickets) {
+    const label = `Start ${tickets.length}`;
+    const answer = await vscode.window.showWarningMessage(model.boardReadyConfirm(epic, tickets), { modal: true }, label);
+    if (answer !== label) return;
+    try {
+      const done = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Run ready on #${epic.number}…` },
+        () => call("POST", "/api/board/run-ready", { epic: epic.item, items: tickets.map((t) => t.item) }, { timeout: 300000 }));
+      const summary = model.boardReadySummary(done);
+      (summary.started ? vscode.window.showInformationMessage : vscode.window.showWarningMessage)(summary.text);
+    } catch (error) {
+      vscode.window.showErrorMessage(`Run ready on #${epic.number} did not start: ${error.message}`);
+    }
+    await refresh();
+    await load(page);
+  }
+
+  // Keep going on an epic: switching it on asks first, since from then on tickets start without a question;
+  // switching it off asks nothing.
+  async function keepGoing(page, epic, on) {
+    if (on) {
+      const now = state();
+      const max = (now && now.runner && Number(now.runner.slots)) || "max_parallel";
+      const label = "Keep going";
+      const answer = await vscode.window.showWarningMessage(model.keepGoingConfirm(epic, max), { modal: true }, label);
+      if (answer !== label) return;
+    }
+    try {
+      await call("POST", "/api/board/keep-going", { epic: epic.item, on });
+      vscode.window.showInformationMessage(on ? `Keep going is on for #${epic.number}.` : `Keep going is off for #${epic.number}.`);
+    } catch (error) {
+      vscode.window.showErrorMessage(`Keep going on #${epic.number} did not change: ${error.message}`);
+    }
+    await load(page);
+  }
+
+  async function spec(page, row, phase) {
+    try {
+      const created = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Write spec, phase ${phase}, for #${row.number}…` },
+        () => call("POST", "/api/board/spec", { item: row.item, phase }));
+      queued(created);
+    } catch (error) {
+      vscode.window.showErrorMessage(`The spec of #${row.number} was not queued: ${error.message}`);
+    }
+    await refresh();
+    await load(page);
+  }
+
+  // A new issue on GitHub: asks first. Once GitHub made it, the deck answers with it whatever else
+  // failed, so it is never made twice.
+  async function createIssue(page, message) {
+    if (!message.body) {
+      page.panel.webview.postMessage({ command: "created", errors: message.errors });
+      return;
+    }
+    const body = message.body;
+    const key = page.key;
+    const status = statusName(page, body.status);
+    const label = "Create issue";
+    const detail = `"${body.title}" goes in ${status} on ${page.data.project.title}` +
+      (body.start ? `, and then runs as ${model.RUN_LABELS[body.start].toLowerCase()}: that assigns it to you and queues its task.` : ".");
+    const answer = await vscode.window.showWarningMessage(`Create an issue in ${body.repo}?`, { modal: true, detail }, label);
+    if (answer !== label) {
+      page.panel.webview.postMessage({ command: "created", cancelled: true });
+      return;
+    }
+    try {
+      const made = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Creating the issue in ${body.repo}…` },
+        () => call("POST", "/api/board/item", body));
+      replace(page, key, made.row);
+      post(page);
+      if (page.key === key) page.panel.webview.postMessage({ command: "created", ok: true });
+      const notes = [...(made.problems || []), made.start_error ? `It did not start: ${made.start_error}` : ""].filter(Boolean);
+      const show = notes.length ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
+      show(`Created ${body.repo}#${made.issue.number}${made.task ? ` and queued deck task #${made.task.id}` : ""}${notes.length ? `. ${notes.join(". ")}` : ""}`, "Open on GitHub")
+        .then((choice) => choice && /^https:\/\/github\.com\//.test(made.issue.url || "") && vscode.env.openExternal(vscode.Uri.parse(made.issue.url)));
+      if (made.task) await refresh();
+    } catch (error) {
+      page.panel.webview.postMessage({ command: "created", error: `The issue was not created: ${error.message}` });
+    }
+    await load(page);
+  }
+
+  // The deck said a board changed (event board:<key>), or anything changed ("*").
+  function boardChanged(key) {
+    for (const page of pages.values()) if (key === "*" || page.key === key) load(page);
+  }
+
+  // A new read of /api/state: the deck badges follow the tasks. Re-sent only when one changed.
+  function stateChanged() {
+    const now = state();
+    for (const page of pages.values()) {
+      if (!page.data) continue;
+      if (JSON.stringify(model.boardBadges(page.data.items, now ? now.tasks : [])) !== page.badges) post(page);
+    }
+  }
+
+  context.subscriptions.push(vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, {
+    async deserializeWebviewPanel(panel, saved) {
+      /** @type {any} */
+      const kept = saved || {};
+      const key = typeof kept.key === "string" ? kept.key : "";
+      if (!key || pages.has(key)) {
+        panel.dispose();
+        return;
+      }
+      setUp(panel, key, kept.filter);
+    },
+  }));
+  const add = (name, fn) => context.subscriptions.push(vscode.commands.registerCommand(name, fn));
+  add("finkydeck.openBoard", (key) => open(typeof key === "string" ? key : ""));
+  add("finkydeck.pickBoard", pickAndOpen);
+  context.subscriptions.push({ dispose: () => [...pages.values()].forEach((p) => clearInterval(p.timer)) });
+
+  // For the tests: what a board's webview would send, as if it sent it.
+  function send(key, raw) {
+    const page = pages.get(key);
+    return page ? receive(page, raw) : Promise.resolve();
+  }
+
+  // finkydeck.boardPollSeconds or doneShown changed: each open board reads on its new schedule, and draws again.
+  function settingsChanged() {
+    for (const page of pages.values()) {
+      clearInterval(page.timer);
+      page.timer = setInterval(() => page.panel.visible && load(page), boardSettings().pollMs);
+      post(page);
+    }
+  }
+
+  return { list, picked, pick, open, boardChanged, stateChanged, settingsChanged, listed: () => listed, send };
+}
+
+module.exports = { create, VIEW_TYPE };
