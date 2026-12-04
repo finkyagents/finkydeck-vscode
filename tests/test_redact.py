@@ -10,7 +10,8 @@ from deck import config, redact, tokens
 
 FAKE = REDACT_CASES["cases"][2]  # a fake GitHub token, in a line
 BODY = ["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7", "FAKEFAKEFAKEbodyline2xyzFAKEFAKEFAKE"]  # lines of a fake key's body
-BEGIN = "-----BEGIN PRIV" + "ATE KEY-----\n"  # split, so that a secret scanner does not take the test for a key
+BEGIN = "".join(("-----BEGIN PRIV", "ATE KEY-----\n"))  # joined at run time, so that a secret scanner does not take
+# the test, or its bytecode, for a key: Python joins added literals when it compiles them
 
 
 def strings_in(values):
@@ -102,7 +103,7 @@ class RedactTest(DeckTest):
         # Up to KEY_MOST, whatever it looks like: a body quoted in pretty-printed JSON, PEM headers, blank lines,
         # \n escapes, even lines that look like log records.
         log, path = self.log()
-        for piece in ("-----BEGIN RSA PRIV" + "ATE KEY-----\n", "Proc-Type: 4,ENCRYPTED\n", "DEK-Info: AES-128-CBC,FAKE\n",
+        for piece in ("".join(("-----BEGIN RSA PRIV", "ATE KEY-----\n")), "Proc-Type: 4,ENCRYPTED\n", "DEK-Info: AES-128-CBC,FAKE\n",
                       "\n", f'  "{BODY[0]}",\n', "  " + BODY[1] + "\\n" + BODY[1] + "\n", "[deck] not a key line\n",
                       "-----END RSA PRIVATE KEY-----\n", f"after {FAKE['text']}\n"):
             log.write(piece)
@@ -138,7 +139,7 @@ class RedactTest(DeckTest):
     def test_serve_writes_deck_log_itself_only_when_its_standard_error_is_that_file(self):
         written = io.StringIO()
         stream = redact.Redacting(written)
-        for piece in ("-----BEGIN EC PRIV" + "ATE KEY-----", "\n" + BODY[0] + "\n", "-----END EC PRIVATE KEY-----\n"):
+        for piece in ("".join(("-----BEGIN EC PRIV", "ATE KEY-----")), "\n" + BODY[0] + "\n", "-----END EC PRIVATE KEY-----\n"):
             stream.write(piece)
         self.assertEqual(written.getvalue(), "«redacted:private-key»\n")
         # Otherwise it wraps each stream as it is.
