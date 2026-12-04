@@ -713,7 +713,6 @@ class ClaudeQuotaTest(ToolsTest):
         self.assertIn("session window at 60% used; new work waits at 50%", reading["hold"])
         self.assertEqual([row["limit"] for row in reading["limits"]], [50, 50])
 
-    @unittest.skipUnless(hasattr(system, "start_group"), "deck.system.start_group is not here yet")
     def test_commands_start_in_a_process_group_of_their_own_through_deck_system(self):
         child = system.start_group(["sleep", "5"])
         self.addCleanup(lambda: (system.end_group(child.pid, signal.SIGKILL), child.wait()))

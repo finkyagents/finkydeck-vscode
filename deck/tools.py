@@ -44,8 +44,8 @@ def spawn(args, cwd=None, timeout=60, env=None, **output):
     with CHILDREN_LOCK:
         if STOPPING.is_set():
             raise Stopping("The deck is stopping")
-        child = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, start_new_session=True, **output)
+        child = system.start_group(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, **output)
         CHILDREN[child] = time.time()
         list_children()
     try:
@@ -1062,8 +1062,8 @@ def app_server_limits(timeout=15):
     with CHILDREN_LOCK:
         if STOPPING.is_set():
             raise Stopping("The deck is stopping")
-        child = subprocess.Popen(["codex", "app-server"], cwd=tempfile.gettempdir(), stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+        child = system.start_group(["codex", "app-server"], cwd=tempfile.gettempdir(), stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         CHILDREN[child] = time.time()
         list_children()
 

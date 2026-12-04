@@ -2,8 +2,9 @@
 port to another platform has this one module to change.
 
 Today: an exclusive lock on a file, opening a file without following a symbolic link at its path, whether
-a process runs and when it began, ending a process group, starting a command in a sandbox and what that
-sandbox blocks, and waiting until a pipe has something to read."""
+a process runs and when it began, starting a command in a process group of its own and ending that group,
+starting a command in a sandbox and what that sandbox blocks, and waiting until a pipe has something to
+read."""
 import contextlib
 import fcntl
 import os
@@ -55,6 +56,12 @@ def began_at(pid):
         return time.mktime(time.strptime(shown, "%a %b %d %H:%M:%S %Y")) if shown else None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
+
+
+def start_group(args, **options):
+    """subprocess.Popen(args, **options), with the command leading a new session and so a process group
+    of its own, which end_group can end with whatever the command started."""
+    return subprocess.Popen(args, start_new_session=True, **options)
 
 
 def end_group(pid, sig):
