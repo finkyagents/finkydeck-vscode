@@ -91,6 +91,21 @@ class ConfigTest(DeckTest):
         self.assertTrue(config.public({"repo": "o/private", "push_repo": "o/public", "issues_repo": "o/private"}))
         self.assertFalse(config.public({"repo": "o/private", "push_repo": "o/private", "issues_repo": "o/private"}))
         self.assertFalse(config.public({"repo": "o/r", "issues_repo": ""}))
+        # Where it pushes could not be read: the deck cannot tell where its work goes, so the project is public.
+        self.assertTrue(config.public({"repo": "o/plans", "push_repo": "", "issues_repo": "o/plans"}))
+
+    def test_each_load_reads_the_remotes_again(self):
+        self.write_config(f'[projects.demo]\npath = {config.toml_string(str(self.repo))}\nissues_repo = "acme/plans"\n')
+        git = ["git", "-C", self.repo, "remote"]
+        subprocess.run([*git, "add", "origin", "git@github.com:acme/plans.git"], check=True)
+        project = config.load()["projects"]["demo"]
+        self.assertEqual((project["repo"], project["push_repo"], config.public(project)), ("acme/plans", "acme/plans", False))
+        subprocess.run([*git, "set-url", "--push", "origin", "git@github.com:acme/widgets.git"], check=True)
+        project = config.load()["projects"]["demo"]  # a reload, as a running deck does it
+        self.assertEqual((project["push_repo"], config.public(project)), ("acme/widgets", True))
+        subprocess.run([*git, "set-url", "--push", "origin", "/srv/git/mirror.git"], check=True)
+        project = config.load()["projects"]["demo"]
+        self.assertEqual((project["push_repo"], config.public(project)), ("", True))
 
     def test_config_checks_workflows(self):
         good = ('codex_effort = "high"\n[projects.f]\npath = "~/f"\nissues = true\nprepare = "uv sync --locked"\n'
