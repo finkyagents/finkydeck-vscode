@@ -1,4 +1,4 @@
-// node --test vscode/test/*.test.js: the window's sign-in (signin.js).
+// node --test vscode/test/*.test.js: the window's sign-in (signin.js) and the redaction shared with the deck.
 "use strict";
 
 const test = require("node:test");
@@ -9,6 +9,10 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const signin = require("../signin");
+const model = require("../model");
+const redactCases = require("./redact-cases");
+
+const CASES = redactCases.load();
 
 // A child_process.spawn that records what it was given and answers as `deck pair --json` would.
 /** @param {any} [answer] */
@@ -164,4 +168,17 @@ test("a revoked profile is not paired again by itself: Start and repair ask with
   await signin.pair({ spawn, python: "p", cwd: "/", env: {}, label: "vscode-default", token, unlessRevoked: true });
   assert.deepEqual(calls[0].args, ["-m", "deck", "pair", "--label", "vscode-default", "--unless-revoked", "--json"]);
   assert.equal(calls[0].stdin, `${token}\n`);
+});
+
+test("model.redact redacts every shared case as deck/redact.py does, and leaves the clean texts alone", () => {
+  assert.deepEqual([...new Set(CASES.cases.map((c) => c.kind))].sort(), [...model.REDACTION_KINDS].sort());
+  for (const { kind, text, redacted } of CASES.cases) {
+    assert.equal(model.redact(text), redacted, kind);
+    assert.ok(redacted.includes(`«redacted:${kind}»`), kind);
+    assert.equal(model.redact(redacted), redacted, `${kind}: redacting twice changes nothing`);
+  }
+  for (const text of CASES.clean) assert.equal(model.redact(text), text);
+  const token = signin.makeToken();
+  assert.equal(model.redact(`said ${token} once`, [token]), "said «redacted:deck-token» once");
+  assert.equal(model.redact(undefined), undefined);
 });
