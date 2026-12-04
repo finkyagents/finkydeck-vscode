@@ -1,0 +1,71 @@
+// node --test vscode/test/*.test.js: the copy of the carried deck that the deck runs from.
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const runtime = require("../runtime");
+
+function carried(version, text = "print('deck')\n") {
+  const bundled = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-bundled-"));
+  fs.mkdirSync(path.join(bundled, "deck"));
+  fs.writeFileSync(path.join(bundled, "deck", "__main__.py"), text);
+  fs.writeFileSync(path.join(bundled, "deck", "findings.schema.json"), "{}\n");
+  fs.writeFileSync(path.join(bundled, "deck", "VERSION"), `${version}\n`);
+  return bundled;
+}
+
+test("the carried deck is copied once per version, linked as current, and two versions are kept", (t) => {
+  const root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-home-")), "runtime");
+  t.after(() => fs.rmSync(path.dirname(root), { recursive: true, force: true }));
+  // Without start, as for doctor: a copy, but no link and nothing removed.
+  const first = runtime.prepare({ bundled: carried("0.6.0"), root });
+  assert.deepEqual([first.version, first.directory], ["0.6.0", path.join(root, "0.6.0")]);
+  assert.ok(fs.existsSync(path.join(root, "0.6.0", "deck", "__main__.py")));
+  assert.ok(!fs.existsSync(path.join(root, "current")));
+  for (const version of ["0.6.1", "0.10.0"]) {
+    const done = runtime.prepare({ bundled: carried(version), root, start: true });
+    assert.equal(fs.readlinkSync(done.current), version);
+    assert.equal(fs.realpathSync(path.join(done.current, "deck")), fs.realpathSync(path.join(root, version, "deck")));
+  }
+  // 0.10.0 is newer than 0.6.1, which is newer than 0.6.0: the oldest went.
+  assert.deepEqual(fs.readdirSync(root).sort(), ["0.10.0", "0.6.1", "current"]);
+  // Going back keeps the version asked for and the newest other one.
+  runtime.prepare({ bundled: carried("0.6.0"), root, start: true });
+  assert.deepEqual(fs.readdirSync(root).sort(), ["0.10.0", "0.6.0", "current"]);
+  assert.equal(fs.readlinkSync(path.join(root, "current")), "0.6.0");
+  assert.deepEqual(fs.readdirSync(root).filter((n) => n.startsWith(".")), []);
+});
+
+test("a rebuilt package of the same version replaces the copy only when the deck is about to start", (t) => {
+  const root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-home-")), "runtime");
+  t.after(() => fs.rmSync(path.dirname(root), { recursive: true, force: true }));
+  runtime.prepare({ bundled: carried("0.6.0", "old\n"), root, start: true });
+  const rebuilt = carried("0.6.0", "new\n");
+  const main = path.join(root, "0.6.0", "deck", "__main__.py");
+  runtime.prepare({ bundled: rebuilt, root }); // a running deck may be reading the copy: left alone
+  assert.equal(fs.readFileSync(main, "utf8"), "old\n");
+  runtime.prepare({ bundled: rebuilt, root, start: true });
+  assert.equal(fs.readFileSync(main, "utf8"), "new\n");
+  assert.ok(runtime.same(rebuilt, path.join(root, "0.6.0")));
+  // A half-written copy is never used: one missing __main__.py is copied again.
+  fs.rmSync(main);
+  runtime.prepare({ bundled: rebuilt, root });
+  assert.equal(fs.readFileSync(main, "utf8"), "new\n");
+});
+
+test("what a cut-short copy left is removed once it is old, and a bad VERSION is refused", (t) => {
+  const root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-home-")), "runtime");
+  t.after(() => fs.rmSync(path.dirname(root), { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, ".tmp-0.6.0-1-abcd"), { recursive: true });
+  fs.symlinkSync("0.5.0", path.join(root, ".current-0.5.0-1-abcd"));
+  runtime.prepare({ bundled: carried("0.6.0"), root, start: true, now: Date.now() });
+  assert.equal(fs.readdirSync(root).filter((n) => n.startsWith(".")).length, 2); // too new to be someone else's leftover
+  runtime.prepare({ bundled: carried("0.6.0"), root, start: true, now: Date.now() + 11 * 60 * 1000 });
+  assert.deepEqual(fs.readdirSync(root).sort(), ["0.6.0", "current"]);
+  assert.throws(() => runtime.prepare({ bundled: carried("../evil"), root }), /not a version/);
+  assert.deepEqual(runtime.toRemove(["0.5.0", "current", "0.4.9", "0.6.0", "notes"], "0.6.0"), ["0.4.9"]);
+  assert.deepEqual(runtime.toRemove(["0.5.0", "0.6.0"], "0.6.0", 1), ["0.5.0"]);
+});

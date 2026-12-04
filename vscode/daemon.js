@@ -1,0 +1,584 @@
+// The deck process from VS Code: Start, Stop, Restart, Force stop, Show log, Reinstall, Check setup
+// and Add workspace folder as project, and what the sidebar shows of it (versions and Setup). The deck stays a daemon of its own; started
+// from here it outlives VS Code. It runs either from the copy of the deck this extension carries (see
+// runtime.js), or, when finkydeck.deckDirectory is set or this is a development host, from a checkout.
+"use strict";
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawn, execFile } = require("child_process");
+const { promisify } = require("util");
+const vscode = require("vscode");
+const model = require("./model");
+const runtime = require("./runtime");
+const signin = require("./signin");
+
+const run = promisify(execFile);
+const LABEL = "local.finkydeck"; // the LaunchAgent `python3 -m deck install` writes
+const MANAGED = "finkydeck.managed"; // + home and url: whether that deck, last seen, was started by launchd
+const PYTHON = "finkydeck.pythonFound"; // + the finkydeck.python setting: the Python 3.11+ found for it
+
+// finkydeck.startTimeoutSeconds: how long Start and Stop wait for the deck to answer, or to let go of its port.
+function startSeconds() {
+  const seconds = Number(vscode.workspace.getConfiguration("finkydeck").get("startTimeoutSeconds"));
+  return Math.max(5, Number.isFinite(seconds) ? seconds : 15);
+}
+
+/**
+ * @param {vscode.ExtensionContext} context
+ * @param {{ call: any, readState: any, settings: any, changed: () => void, signIn: () => any }} wiring  changed: what info()
+ *   returns changed; signIn: the window's sign-in (signin.js), which Start pairs
+ */
+function create(context, { call, readState, settings, changed, signIn }) {
+  let working = false; // one Start, Stop or Restart at a time
+  let last = { state: null, offline: null }; // the latest read of /api/state
+  let setup = null; // the latest Setup check: { report } from `deck doctor --json`, { missing } or { error }
+  let checking = null; // the Setup check running now
+  let checkedStopped = false; // the Setup check runs by itself once, the first time the deck is seen stopped
+
+  // Which deck Start runs. A set finkydeck.deckDirectory is a checkout (`python3 -m deck vscode --checkout`
+  // writes this one into the package it installs). Otherwise the deck this extension carries, copied to
+  // <home>/runtime. A development host carries none and runs the checkout it is in.
+  function where() {
+    const cfg = vscode.workspace.getConfiguration("finkydeck");
+    const home = settings().home;
+    const bundled = path.join(context.extensionPath, "runtime");
+    const own = path.dirname(context.extensionPath);
+    const setting = expand(cfg.get("deckDirectory"));
+    let mode = "none", directory = "";
+    if (setting) [mode, directory] = ["checkout", setting];
+    else if (fs.existsSync(path.join(bundled, "deck", "__main__.py"))) [mode, directory] = ["bundled", path.join(home, "runtime", "current")];
+    else if (fs.existsSync(path.join(own, "deck", "__main__.py"))) [mode, directory] = ["checkout", own];
+    return { home, mode, directory, bundled, root: path.join(home, "runtime"), python: expand(cfg.get("python")),
+             log: path.join(home, "deck.log") };
+  }
+
+  // The folder `python -m deck` runs in. Bundled, the copy in <home>/runtime: for Start, with
+  // runtime/current pointed at this version and older versions removed; otherwise the version's own
+  // folder, used as it is. Throws with what to do when there is no deck to run.
+  function deckFolder(start = false) {
+    const { mode, directory, bundled, root } = where();
+    if (mode === "bundled") {
+      const copy = runtime.prepare({ bundled, root, start });
+      return start ? copy.current : copy.directory;
+    }
+    if (mode === "checkout" && fs.existsSync(path.join(directory, "deck", "__main__.py"))) return directory;
+    throw new Error(mode === "checkout"
+      ? `There is no deck in ${directory}. Set finkydeck.deckDirectory to a finkydeck-vscode checkout, or clear it to run the deck this extension carries.`
+      : "This extension carries no deck. Set finkydeck.deckDirectory to a finkydeck-vscode checkout.");
+  }
+
+  function deckEnv() {
+    return { ...process.env, FINKYDECK_HOME: where().home, PYTHONDONTWRITEBYTECODE: "1" };
+  }
+
+  // The first Python 3.11 or newer among model.pythonCandidates, as its own full path. Kept per
+  // finkydeck.python value, and checked again before each use.
+  /** @returns {Promise<string | null>} */
+  async function findPython() {
+    const { python } = where();
+    const key = `${PYTHON}:${python}`;
+    const tryOne = async (/** @type {string} */ candidate) => {
+      try {
+        const probe = model.parsePythonProbe((await run(candidate, ["-c", model.PYTHON_PROBE], { timeout: 10000 })).stdout);
+        return probe && probe.ok ? probe.executable : null;
+      } catch {
+        return null;
+      }
+    };
+    const kept = context.globalState.get(key);
+    if (typeof kept === "string" && kept && (await tryOne(kept))) return kept;
+    for (const candidate of model.pythonCandidates(python, process.platform, os.homedir())) {
+      const found = await tryOne(candidate);
+      if (found) {
+        await context.globalState.update(key, found);
+        return found;
+      }
+    }
+    await context.globalState.update(key, undefined);
+    return null;
+  }
+
+  // `python -m deck <args>`, with the Python found, in the deck's folder and home.
+  /** @returns {Promise<{ stdout: string, stderr: string }>} */
+  async function deckCommand(args, { start = false, timeout = 60000 } = {}) {
+    const python = await findPython();
+    if (!python) throw Object.assign(new Error(`There is no Python 3.11 or newer. Install one (${model.pythonInstall(process.platform)}), or set finkydeck.python.`), { code: "NO_PYTHON" });
+    return run(python, ["-m", "deck", ...args], { cwd: deckFolder(start), timeout, env: deckEnv() });
+  }
+
+  // `deck pair`, with the token on standard input only, and `deck pair --revoke`: for signin.js.
+  async function pairCommand(make, options) {
+    const python = await findPython();
+    if (!python) throw new Error(`There is no Python 3.11 or newer to pair with the deck. Install one (${model.pythonInstall(process.platform)}), or set finkydeck.python.`);
+    fs.mkdirSync(where().home, { recursive: true, mode: 0o700 });
+    return make({ spawn, python, cwd: deckFolder(), env: deckEnv(), ...options });
+  }
+  const pair = (label, token, { unlessRevoked = false } = {}) => pairCommand(signin.pair, { label, token, unlessRevoked });
+  const revoke = (label) => pairCommand(signin.revoke, { label });
+
+  // `deck doctor --json`, shown as the sidebar's Setup checklist. The extension itself never runs gh.
+  function checkSetup() {
+    if (!checking) {
+      checking = (async () => {
+        try {
+          const { stdout } = await deckCommand(["doctor", "--json"]);
+          setup = { report: JSON.parse(stdout) };
+        } catch (error) {
+          setup = error.code === "NO_PYTHON" ? { missing: true, platform: process.platform } : { error: model.redact(String(error.stderr || error.message).trim()).slice(0, 400) };
+        } finally {
+          checking = null;
+        }
+        changed();
+        return setup;
+      })();
+    }
+    return checking;
+  }
+
+  // Kept per deck, so what one deck said about launchd never leads Start or Force stop at another.
+  function managedKey() {
+    const { home, url } = settings();
+    return `${MANAGED}:${home}|${url}`;
+  }
+
+  function checkoutVersion(directory) {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(directory, "vscode", "package.json"), "utf8")).version;
+    } catch {
+      return undefined;
+    }
+  }
+
+  // Called with each read of /api/state: the state, or why there is none.
+  function update(state, offline) {
+    if (state && state.deck) context.globalState.update(managedKey(), Boolean(state.deck.managed));
+    last = { state, offline };
+    vscode.commands.executeCommand("setContext", "finkydeck.deck", state ? "running" : offline);
+    if (offline === "stopped" && !checkedStopped) {
+      checkedStopped = true;
+      checkSetup();
+    }
+  }
+
+  // What the sidebar shows of the deck process: the versions to compare, and the latest Setup check.
+  function info() {
+    const { mode, directory } = where();
+    // Reinstall applies to a checkout only; a carried deck is updated by installing a newer package.
+    return { versions: { extension: context.extension.packageJSON.version, checkout: mode === "checkout" ? checkoutVersion(directory) : undefined },
+             setup };
+  }
+
+  // Whether the deck answers now, and if not, why.
+  async function probe() {
+    try {
+      return { state: await readState() };
+    } catch (error) {
+      return { offline: model.offlineReason(error), error };
+    }
+  }
+
+  async function waitFor(check, seconds) {
+    for (const until = Date.now() + seconds * 1000; Date.now() < until;) {
+      if (await check()) return true;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    return check();
+  }
+
+  function lastLogLine(log) {
+    try {
+      const lines = fs.readFileSync(log, "utf8").trim().split("\n");
+      return model.redact(lines[lines.length - 1]).slice(0, 300);
+    } catch {
+      return "";
+    }
+  }
+
+  async function failed(message, log) {
+    const line = lastLogLine(log);
+    message = model.redact(message);
+    const choice = await vscode.window.showErrorMessage(line ? `${message} The log ends: ${line}` : message, "Show log");
+    if (choice === "Show log") showLog();
+  }
+
+  async function start() {
+    const now = await probe();
+    if (now.state) {
+      vscode.window.showInformationMessage("The deck is already running.");
+      return true;
+    }
+    if (now.offline !== "stopped") {
+      vscode.window.showErrorMessage(`Something holds ${settings().url} but does not answer as the deck ` +
+        `(${now.error.message}). Use Force stop if it is a deck that hangs.`);
+      return false;
+    }
+    const { home, log, mode } = where();
+    const managed = context.globalState.get(managedKey());
+    const python = await findPython();
+    if (!python) {
+      setup = { missing: true, platform: process.platform };
+      changed();
+      vscode.window.showErrorMessage("The deck needs Python 3.11 or newer, and none was found. Install one " +
+        `(${model.pythonInstall(process.platform)}), or set finkydeck.python to one.`);
+      return false;
+    }
+    let directory;
+    try {
+      directory = deckFolder(true);
+    } catch (error) {
+      vscode.window.showErrorMessage(`The deck did not start: ${error.message}`);
+      return false;
+    }
+    // Pair this window first: the deck signs in no one without.
+    try {
+      await signIn().ensure();
+    } catch (error) {
+      await failed(`The deck did not start: pairing with it failed: ${error.message}`, log);
+      return false;
+    }
+    let exited = null;
+    if (managed) {
+      // KeepAlive keeps a launchd deck running; Stop unloaded its agent, so load it again. One that
+      // `deck install` wrote from a checkout would start that checkout's deck again, so with the carried
+      // deck, offer to write it anew from the runtime copy: `deck install` there starts runtime/current.
+      const plist = path.join(os.homedir(), "Library", "LaunchAgents", `${LABEL}.plist`);
+      let starts = null;
+      try {
+        starts = model.plistWorkingDirectory(fs.readFileSync(plist, "utf8"));
+      } catch {
+        // no plist: launchctl says so below
+      }
+      const current = path.join(home, "runtime", "current");
+      let switched = false;
+      if (mode === "bundled" && starts && path.resolve(starts) !== path.resolve(current)) {
+        const choice = await vscode.window.showWarningMessage(
+          `The deck's LaunchAgent starts the deck in ${starts}, not the one this extension carries. Switch it to ${current}?`,
+          { modal: true, detail: "Switch rewrites ~/Library/LaunchAgents/local.finkydeck.plist with `deck install` from the " +
+                                 "runtime copy, so the deck starts at login from there. Keep it starts the deck it ran before." },
+          "Switch", "Keep");
+        if (choice === "Switch") {
+          try {
+            await run(python, ["-m", "deck", "install"], { cwd: directory, timeout: 60000, env: deckEnv() });
+            switched = true;
+          } catch (error) {
+            await failed(`\`deck install\` failed: ${String(error.stderr || error.message).trim()}`, log);
+            return false;
+          }
+        }
+      }
+      if (!switched) {
+        try {
+          await run("launchctl", ["bootstrap", `gui/${os.userInfo().uid}`, plist], { timeout: 30000 });
+        } catch (error) {
+          await failed(`launchctl could not load ${plist}: ${String(error.stderr || error.message).trim()}`, log);
+          return false;
+        }
+      }
+    } else {
+      fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+      const port = model.portOf(settings().url);
+      // serve needs a config.toml: `deck init` writes a commented one, and leaves one already there alone.
+      try {
+        await run(python, ["-m", "deck", "init", ...(port ? ["--port", String(port)] : [])], { cwd: directory, timeout: 30000, env: deckEnv() });
+      } catch (error) {
+        await failed(`\`deck init\` failed: ${String(error.stderr || error.message).trim()}`, log);
+        return false;
+      }
+      const out = fs.openSync(log, "a", 0o600);
+      try {
+        const child = spawn(python, ["-m", "deck", "serve", ...(port ? ["--port", String(port)] : [])], {
+          cwd: directory, detached: true, stdio: ["ignore", out, out], env: deckEnv(),
+        });
+        child.on("error", (error) => { exited = error.message; });
+        child.on("exit", (code, signal) => { exited = `it exited with ${signal || `code ${code}`}`; });
+        child.unref();
+      } finally {
+        fs.closeSync(out);
+      }
+    }
+    const seconds = startSeconds();
+    const up = await waitFor(async () => exited !== null || Boolean((await probe()).state), seconds);
+    checkSetup();
+    if (up && exited === null) return true;
+    await failed(exited ? `The deck did not start: ${exited}.` : `The deck did not answer within ${seconds} seconds ` +
+                 "(finkydeck.startTimeoutSeconds).", log);
+    return false;
+  }
+
+  // Asks the deck to stop. Returns whether it is stopped.
+  async function stop() {
+    let answer;
+    try {
+      answer = await call("POST", "/api/shutdown", {});
+    } catch (error) {
+      if (error.status === 409 && error.body && Array.isArray(error.body.busy)) {
+        const choice = await vscode.window.showWarningMessage(model.stopWarning(error.body.busy), { modal: true }, "Stop anyway");
+        if (choice !== "Stop anyway") return false;
+        answer = await call("POST", "/api/shutdown", { force: true });
+      } else if (model.offlineReason(error) === "stopped") {
+        return true;
+      } else if (error.status === 404) {
+        vscode.window.showErrorMessage(model.MANUAL_RESTART);
+        return false;
+      } else {
+        vscode.window.showErrorMessage(`The deck did not stop: ${error.message}. Force stop ends it by its pid.`);
+        return false;
+      }
+    }
+    // A deck under launchd unloads its own agent as it stops, so KeepAlive does not start it again.
+    if (answer && typeof answer.managed === "boolean") context.globalState.update(managedKey(), answer.managed);
+    if (await waitFor(async () => (await probe()).offline === "stopped", startSeconds())) return true;
+    vscode.window.showErrorMessage(`The deck said it would stop but still holds ${settings().url}. Try Force stop.`);
+    return false;
+  }
+
+  // For a deck that does not answer: by the pid in deck.pid, once ps shows it is `-m deck serve`. The pid
+  // is signalled only while ps shows the very process that was asked about: the same start and command.
+  async function forceStop() {
+    const { home } = where();
+    let pid = null;
+    try {
+      pid = model.parsePid(fs.readFileSync(path.join(home, "deck.pid"), "utf8"));
+    } catch {
+      // no pid file
+    }
+    if (!pid) {
+      vscode.window.showErrorMessage(`There is no deck.pid in ${home}, so there is no deck to stop by its pid.`);
+      return false;
+    }
+    const seen = await processOf(pid);
+    if (!seen) {
+      vscode.window.showInformationMessage(`The deck's pid ${pid} is not running.`);
+      return true;
+    }
+    if (!model.isDeckServe(seen.command)) {
+      vscode.window.showErrorMessage(`pid ${pid} from deck.pid is not the deck now (it runs ${seen.command.slice(0, 120)}); nothing was stopped.`);
+      return false;
+    }
+    const choice = await vscode.window.showWarningMessage(
+      `Force stop the deck, pid ${pid}? Codex reviews and test runs in it end, and the deck runs them again after it starts. ` +
+      "Background Claude sessions keep running.", { modal: true }, "Force stop");
+    if (choice !== "Force stop") return false;
+    const still = async () => {
+      if (model.sameProcess(seen, await processOf(pid))) return true;
+      vscode.window.showErrorMessage(`pid ${pid} is no longer the deck you were asked about; nothing more was stopped.`);
+      return false;
+    };
+    if (!(await still())) return false;
+    try {
+      // Under launchd, KeepAlive would start a killed deck again: unload its agent, but only when it is this deck's.
+      if ((await launchdPid()) === pid) {
+        await run("launchctl", ["bootout", `gui/${os.userInfo().uid}/${LABEL}`], { timeout: 30000 });
+        context.globalState.update(managedKey(), true);
+      } else {
+        process.kill(pid, "SIGTERM");
+      }
+    } catch (error) {
+      vscode.window.showErrorMessage(`Could not stop pid ${pid}: ${model.redact(String(error.stderr || error.message).trim())}`);
+      return false;
+    }
+    if (!(await waitFor(() => !alive(pid), 10))) {
+      const kill = await vscode.window.showWarningMessage(`The deck, pid ${pid}, did not stop within 10 seconds.`, { modal: true }, "Kill");
+      if (kill !== "Kill" || !(await still())) return false;
+      process.kill(pid, "SIGKILL");
+      if (!(await waitFor(() => !alive(pid), 5))) return false;
+    }
+    await reap();
+    return true;
+  }
+
+  // A deck killed, or stopped by launchd after its grace, leaves its reviews and test runs running in
+  // process groups of their own. `deck reap` ends them; a deck also does when it starts.
+  async function reap() {
+    try {
+      await deckCommand(["reap"], { timeout: 30000 });
+    } catch (error) {
+      vscode.window.showWarningMessage(`The deck stopped, but \`deck reap\` failed: ${model.redact(String(error.stderr || error.message).trim())}. ` +
+        "The deck ends what it left running when it next starts.");
+    }
+  }
+
+  /** @returns {Promise<{ started: string, command: string } | null>} */
+  async function processOf(pid) {
+    try {
+      const shown = await run("ps", ["-o", "lstart=,command=", "-p", String(pid)], { timeout: 5000, env: { ...process.env, LC_ALL: "C" } });
+      return model.parseProcess(shown.stdout);
+    } catch {
+      return null; // ps exits 1 when there is no such process
+    }
+  }
+
+  async function launchdPid() {
+    try {
+      return model.launchdPid((await run("launchctl", ["print", `gui/${os.userInfo().uid}/${LABEL}`], { timeout: 10000 })).stdout);
+    } catch {
+      return null; // not loaded
+    }
+  }
+
+  function alive(pid) {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return error.code === "EPERM";
+    }
+  }
+
+  function showLog() {
+    const { log } = where();
+    if (!fs.existsSync(log)) {
+      vscode.window.showInformationMessage(`There is no deck log at ${log} yet.`);
+      return;
+    }
+    vscode.workspace.openTextDocument(vscode.Uri.file(log)).then((doc) => vscode.window.showTextDocument(doc, { preview: true }));
+  }
+
+  // python3 -m deck vscode --checkout from the checkout, run directly, with no shell line to build.
+  async function reinstall() {
+    const { mode, directory, home } = where();
+    if (mode !== "checkout") {
+      vscode.window.showInformationMessage("This extension carries its own deck. To update it, install the newer " +
+        ".vsix (code --install-extension finkydeck-<version>.vsix), reload the window and Restart the deck.");
+      return;
+    }
+    const python = await findPython();
+    if (!python) {
+      vscode.window.showErrorMessage("There is no Python 3.11 or newer to run `deck vscode` with. Set finkydeck.python.");
+      return;
+    }
+    vscode.window.createTerminal({ name: "Deck: reinstall extension", cwd: directory, shellPath: python,
+                                   shellArgs: ["-m", "deck", "vscode", "--checkout"], env: { FINKYDECK_HOME: home },
+                                   iconPath: new vscode.ThemeIcon("extensions") }).show();
+  }
+
+  // FinkyDeck: Check setup. Returns the report, for the tests.
+  async function doctor() {
+    await checkSetup();
+    const failing = model.setupRows(setup);
+    if (failing.length) vscode.window.showWarningMessage(`Deck setup: ${failing[0].label}: ${failing[0].fix}. See Setup in the FinkyDeck sidebar.`);
+    else vscode.window.showInformationMessage("Deck setup: everything the deck needs is in place.");
+    return setup;
+  }
+
+  // config.toml through the deck's own `deck config`: get, set and remove-project, with --json. A refusal
+  // throws with the deck's reason as its message. The deck need not be running.
+  /** @returns {Promise<any>} */
+  async function config(args) {
+    try {
+      return JSON.parse((await deckCommand(["config", ...args, "--json"])).stdout);
+    } catch (error) {
+      /** @type {any} */
+      let said = null;
+      try {
+        said = JSON.parse(String(error.stdout || ""));
+      } catch {
+        // not the deck's JSON: the command did not run
+      }
+      if (said && said.ok === false && typeof said.error === "string") throw Object.assign(new Error(said.error), { refused: true });
+      throw new Error(model.redact(String(error.stderr || error.message).trim()).slice(0, 400) || "deck config did not run");
+    }
+  }
+  const configGet = () => config(["get"]);
+  const configSet = (change) => config(["set", JSON.stringify(change)]);
+  const configRemoveProject = (name) => config(["remove-project", name]);
+
+  // A running deck reads config.toml again (POST /api/config/reload): {applied, restart}, or null when it
+  // is not running.
+  /** @returns {Promise<any>} */
+  async function reloadConfig() {
+    if (!last.state) return null;
+    try {
+      return await call("POST", "/api/config/reload", {});
+    } catch (error) {
+      if (model.offlineReason(error) === "stopped") return null;
+      throw error;
+    }
+  }
+
+  // FinkyDeck: Add workspace folder as project: `deck add-project`, then a running deck reads its
+  // config again, which takes the new project at once.
+  /** @param {any} given */
+  async function addProject(given) {
+    let folder = given instanceof vscode.Uri ? given : undefined;
+    if (!folder) {
+      const open = vscode.workspace.workspaceFolders || [];
+      const picked = open.length === 1 ? open[0] : open.length ? await vscode.window.showWorkspaceFolderPick({
+        placeHolder: "The folder to add to the deck as a project" }) : undefined;
+      folder = picked ? picked.uri : (await vscode.window.showOpenDialog({
+        canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel: "Add as project" }) || [])[0];
+    }
+    if (!folder) return null;
+    if (folder.scheme !== "file") {
+      vscode.window.showErrorMessage("Only a folder on this Mac can be a deck project.");
+      return null;
+    }
+    const name = await vscode.window.showInputBox({ title: "Add as a deck project", prompt: `The project name for ${folder.fsPath}`,
+                                                    value: model.projectName(path.basename(folder.fsPath)),
+                                                    validateInput: (value) => model.projectNameProblem(value) });
+    if (!name) return null;
+    /** @type {any} */
+    let added;
+    try {
+      added = JSON.parse((await deckCommand(["add-project", folder.fsPath, "--name", name, "--json"])).stdout);
+    } catch (error) {
+      vscode.window.showErrorMessage(`The project was not added: ${model.redact(String(error.stderr || error.message).trim())}`);
+      return null;
+    }
+    checkSetup();
+    const place = added.repo ? `on GitHub as ${added.repo}` : "with no GitHub remote, so it can take tasks but not issues";
+    let reloaded = null;
+    try {
+      reloaded = await reloadConfig();
+    } catch (error) {
+      vscode.window.showWarningMessage(`Added the project ${added.name}, but the deck did not load it: ${error.message}`);
+      return added;
+    }
+    vscode.window.showInformationMessage(`Added the project ${added.name} (${added.path}), ${place}. ` +
+      (reloaded ? "The deck took it." : "Start the deck to use it."));
+    changed();
+    return added;
+  }
+
+  // Only one of Start, Stop, Restart and Force stop runs at a time, each with a notice while it does.
+  function guarded(title, fn, after) {
+    return async () => {
+      if (working) {
+        vscode.window.showInformationMessage("The deck is already starting or stopping.");
+        return;
+      }
+      working = true;
+      try {
+        await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title }, fn);
+      } catch (error) {
+        vscode.window.showErrorMessage(`Deck: ${model.redact(error.message)}`);
+      } finally {
+        working = false;
+        await after();
+      }
+    };
+  }
+
+  function register(refresh) {
+    const add = (name, fn) => context.subscriptions.push(vscode.commands.registerCommand(name, fn));
+    add("finkydeck.start", guarded("Starting the deck…", start, refresh));
+    add("finkydeck.stop", guarded("Stopping the deck…", stop, refresh));
+    add("finkydeck.restart", guarded("Restarting the deck…", async () => (await stop()) && start(), refresh));
+    add("finkydeck.forceStop", guarded("Force stopping the deck…", forceStop, refresh));
+    add("finkydeck.showLog", showLog);
+    add("finkydeck.reinstall", reinstall);
+    add("finkydeck.doctor", doctor);
+    add("finkydeck.addProject", addProject);
+  }
+
+  return { update, register, info, pair, revoke, probe, stop, start, configGet, configSet, configRemoveProject, reloadConfig, running: () => Boolean(last.state),
+           started: () => (last.state && last.state.deck ? last.state.deck.started : null) };
+}
+
+function expand(value) {
+  return value ? String(value).replace(/^~(?=$|\/)/, os.homedir()) : "";
+}
+
+module.exports = { create };
