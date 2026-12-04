@@ -1,0 +1,147 @@
+{
+  "name": "finkydeck",
+  "publisher": "finkyagents",
+  "displayName": "FinkyDeck",
+  "description": "Queue Claude Code tasks across repositories, review changes with Codex, and decide what ships from VS Code.",
+  "version": "0.2.0",
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "https://github.com/finkyagents/finkydeck-vscode.git" },
+  "engines": { "vscode": "^1.90.0" },
+  "icon": "media/icon.png",
+  "preview": true,
+  "categories": ["Other"],
+  "keywords": ["Claude Code", "Codex", "task queue", "git worktrees", "code review"],
+  "files": ["*.js", "media/**", "README.md"],
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished", "onWebviewPanel:finkydeck.board", "onWebviewPanel:finkydeck.settings"],
+  "scripts": {
+    "check": "tsc -p jsconfig.json",
+    "test": "node --test test/*.test.js",
+    "test:vscode": "vscode-test"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^20.17.0",
+    "@types/vscode": "~1.90.0",
+    "@vscode/test-cli": "^0.0.15",
+    "@vscode/test-electron": "^3.1.0",
+    "typescript": "^5.9.0"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [{ "id": "finkydeck", "title": "FinkyDeck", "icon": "media/deck.svg" }]
+    },
+    "views": {
+      "finkydeck": [
+        { "id": "finkydeck.home", "name": "Deck", "type": "webview" }
+      ]
+    },
+    "commands": [
+      { "command": "finkydeck.refresh", "title": "Refresh", "category": "FinkyDeck", "icon": "$(refresh)" },
+      { "command": "finkydeck.pause", "title": "Pause new work", "category": "FinkyDeck", "icon": "$(debug-pause)" },
+      { "command": "finkydeck.resume", "title": "Resume queue", "category": "FinkyDeck", "icon": "$(play)" },
+      { "command": "finkydeck.openTask", "title": "Open task", "category": "FinkyDeck" },
+      { "command": "finkydeck.openWorktree", "title": "Open worktree in new window…", "category": "FinkyDeck" },
+      { "command": "finkydeck.openPullRequest", "title": "Open pull request", "category": "FinkyDeck", "icon": "$(git-pull-request)" },
+      { "command": "finkydeck.attach", "title": "Attach in terminal", "category": "FinkyDeck", "icon": "$(terminal)" },
+      { "command": "finkydeck.accept", "title": "Accept: open pull request", "category": "FinkyDeck", "icon": "$(check)" },
+      { "command": "finkydeck.merge", "title": "Merge pull request", "category": "FinkyDeck", "icon": "$(git-merge)" },
+      { "command": "finkydeck.retry", "title": "Retry", "category": "FinkyDeck", "icon": "$(debug-restart)" },
+      { "command": "finkydeck.resolve", "title": "Resolve merge conflicts", "category": "FinkyDeck", "icon": "$(git-compare)" },
+      { "command": "finkydeck.fix", "title": "Fix failing checks", "category": "FinkyDeck", "icon": "$(wrench)" },
+      { "command": "finkydeck.close", "title": "Close task", "category": "FinkyDeck" },
+      { "command": "finkydeck.cut", "title": "Cut tickets", "category": "FinkyDeck" },
+      { "command": "finkydeck.reject", "title": "Reject, keep branch", "category": "FinkyDeck" },
+      { "command": "finkydeck.start", "title": "Start the deck", "category": "FinkyDeck", "icon": "$(debug-start)" },
+      { "command": "finkydeck.stop", "title": "Stop the deck", "category": "FinkyDeck", "icon": "$(debug-stop)" },
+      { "command": "finkydeck.restart", "title": "Restart the deck", "category": "FinkyDeck", "icon": "$(debug-restart)" },
+      { "command": "finkydeck.forceStop", "title": "Force stop the deck (by its pid)", "category": "FinkyDeck" },
+      { "command": "finkydeck.showLog", "title": "Show the deck's log", "category": "FinkyDeck", "icon": "$(output)" },
+      { "command": "finkydeck.reinstall", "title": "Reinstall the extension from the checkout", "category": "FinkyDeck" },
+      { "command": "finkydeck.doctor", "title": "Check setup", "category": "FinkyDeck", "icon": "$(tools)" },
+      { "command": "finkydeck.resetSignIn", "title": "Reset sign-in", "category": "FinkyDeck", "icon": "$(key)" },
+      { "command": "finkydeck.addProject", "title": "Add workspace folder as project", "category": "FinkyDeck", "icon": "$(new-folder)" },
+      { "command": "finkydeck.newTask", "title": "New task", "category": "FinkyDeck", "icon": "$(add)" },
+      { "command": "finkydeck.newTaskFromSelection", "title": "New deck task from selection", "category": "FinkyDeck", "icon": "$(add)" },
+      { "command": "finkydeck.openBoard", "title": "Open board", "category": "FinkyDeck", "icon": "$(project)" },
+      { "command": "finkydeck.pickBoard", "title": "Pick board…", "category": "FinkyDeck", "icon": "$(list-selection)" },
+      { "command": "finkydeck.openSettings", "title": "Settings", "category": "FinkyDeck", "icon": "$(gear)" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "finkydeck.newTask", "when": "view == finkydeck.home", "group": "navigation@1" },
+        { "command": "finkydeck.openBoard", "when": "view == finkydeck.home", "group": "navigation@2" },
+        { "command": "finkydeck.refresh", "when": "view == finkydeck.home", "group": "navigation@3" },
+        { "command": "finkydeck.openSettings", "when": "view == finkydeck.home", "group": "navigation@4" },
+        { "command": "finkydeck.pickBoard", "when": "view == finkydeck.home", "group": "1_board@1" },
+        { "command": "finkydeck.showLog", "when": "view == finkydeck.home", "group": "2_deck@1" },
+        { "command": "finkydeck.doctor", "when": "view == finkydeck.home", "group": "2_deck@2" },
+        { "command": "finkydeck.addProject", "when": "view == finkydeck.home", "group": "2_deck@3" },
+        { "command": "finkydeck.resetSignIn", "when": "view == finkydeck.home", "group": "2_deck@4" },
+        { "command": "finkydeck.forceStop", "when": "view == finkydeck.home", "group": "3_stop@1" },
+        { "command": "finkydeck.reinstall", "when": "view == finkydeck.home", "group": "3_stop@2" }
+      ],
+      "editor/context": [
+        { "command": "finkydeck.newTaskFromSelection", "when": "resourceScheme == file", "group": "9_finkydeck@1" }
+      ],
+      "explorer/context": [
+        { "command": "finkydeck.newTaskFromSelection", "when": "resourceScheme == file", "group": "9_finkydeck@1" },
+        { "command": "finkydeck.addProject", "when": "resourceScheme == file && explorerResourceIsFolder", "group": "9_finkydeck@2" }
+      ],
+      "commandPalette": [
+        { "command": "finkydeck.pause", "when": "!finkydeck.paused" },
+        { "command": "finkydeck.resume", "when": "finkydeck.paused" },
+        { "command": "finkydeck.newTaskFromSelection", "when": "resourceScheme == file" }
+      ]
+    },
+    "configuration": {
+      "title": "FinkyDeck",
+      "properties": {
+        "finkydeck.url": {
+          "type": "string", "default": "http://127.0.0.1:8770", "scope": "application",
+          "description": "Where the deck serves. Use 127.0.0.1, as the deck answers only that address."
+        },
+        "finkydeck.home": {
+          "type": "string", "default": "", "scope": "application",
+          "description": "The deck's home folder, holding its sign-in token. Empty means FINKYDECK_HOME, or ~/.finkydeck."
+        },
+        "finkydeck.claudeCommand": {
+          "type": "string", "default": "claude", "scope": "application",
+          "description": "The Claude Code command the terminal runs as `<command> attach <id>`."
+        },
+        "finkydeck.deckDirectory": {
+          "type": "string", "default": "", "scope": "application",
+          "description": "A finkydeck-vscode checkout for Start to run `python -m deck serve` in, for development. Empty runs the deck this extension carries, copied to the deck's home under runtime/. `python3 -m deck vscode --checkout` fills in its own checkout."
+        },
+        "finkydeck.python": {
+          "type": "string", "default": "", "scope": "application",
+          "description": "The Python that runs the deck; it must be 3.11 or newer. Empty, or too old, means the first 3.11+ among python3.14 … python3.11 on PATH, Homebrew's python3, uv's ~/.local/bin/python3 and python3. `python3 -m deck vscode --checkout` fills in the Python it ran with."
+        },
+        "finkydeck.pollSeconds": {
+          "type": "number", "default": 15, "minimum": 5,
+          "description": "How often to read the deck's tasks."
+        },
+        "finkydeck.notify": {
+          "type": "boolean", "default": true,
+          "description": "Show a notice when a task newly needs you."
+        },
+        "finkydeck.startTimeoutSeconds": {
+          "type": "number", "default": 15, "minimum": 5, "maximum": 300,
+          "description": "How long Start waits for the deck to answer, and Stop for it to let go of its port."
+        },
+        "finkydeck.boardPollSeconds": {
+          "type": "number", "default": 60, "minimum": 10, "maximum": 3600,
+          "description": "How often an open board is read again while it is visible, besides each change the deck reports. Reading it keeps the deck watching that board."
+        },
+        "finkydeck.doneShown": {
+          "type": "integer", "default": 20, "minimum": 1, "maximum": 500,
+          "description": "How many of the newest cards the board's Done column shows before Show all."
+        },
+        "finkydeck.laneDoneShown": {
+          "type": "integer", "default": 3, "minimum": 1, "maximum": 100,
+          "description": "With Group by epic, how many of the newest cards each epic's Done shows before Show all."
+        }
+      }
+    }
+  }
+}

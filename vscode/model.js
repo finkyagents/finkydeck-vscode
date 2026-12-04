@@ -1,0 +1,1497 @@
+// What the extension shows, worked out from the deck's /api/state, without touching VS Code.
+// Kept apart from extension.js so it can be tested with plain `node --test`.
+"use strict";
+
+const FINISHED = new Set(["merged", "rejected", "closed"]);
+const CHECKING = new Set(["testing", "reviewing"]);
+
+// The sidebar's task sections, in the order the work needs you. Done holds every finished task, newest
+// first: the sidebar searches it rather than cutting it short.
+function taskSections(tasks) {
+  const byUpdate = (a, b) => (b.updated || 0) - (a.updated || 0);
+  const needs = tasks.filter((t) => t.needs_you).sort((a, b) => urgency(a) - urgency(b) || byUpdate(a, b));
+  const working = tasks.filter((t) => !t.needs_you && (t.state === "working" || CHECKING.has(t.state))).sort(byUpdate);
+  const queued = tasks.filter((t) => t.state === "queued").sort((a, b) => a.id - b.id);
+  const done = tasks.filter((t) => FINISHED.has(t.state)).sort(byUpdate);
+  return [
+    { id: "needs", label: "Needs you", tasks: needs },
+    { id: "working", label: "Working", tasks: working },
+    { id: "queued", label: "Queued", tasks: queued },
+    { id: "done", label: "Done", tasks: done },
+  ];
+}
+
+// A question blocks a session, so it comes first; then held work, replies, work to accept, open PRs.
+function urgency(task) {
+  if (task.waiting) return 0;
+  return { held: 1, answered: 2, ready: 3, pr_open: 4 }[task.state] ?? 5;
+}
+
+// A codicon and a theme colour for each state. `rail` names the ui.css state colour of the card's edge.
+function icon(task) {
+  if (task.waiting) return { id: "bell-dot", color: "charts.yellow", rail: "ask" };
+  return {
+    queued: { id: "clock", rail: "idle" },
+    working: { id: "sync~spin", color: "charts.blue", rail: "run" },
+    testing: { id: "beaker", color: "charts.blue", rail: "run" },
+    reviewing: { id: "eye", color: "charts.blue", rail: "run" },
+    held: { id: "warning", color: "charts.yellow", rail: "ask" },
+    answered: { id: "comment-discussion", color: "charts.green", rail: "ask" },
+    ready: { id: task.tone === "warn" ? "check" : "pass", color: task.tone === "warn" ? "charts.yellow" : "charts.green", rail: "good" },
+    pr_open: { id: "git-pull-request", color: "charts.purple", rail: "pr" },
+    merged: { id: "git-merge", color: "charts.green", rail: "done" },
+    rejected: { id: "circle-slash", rail: "done" },
+    closed: { id: "circle-large-outline", rail: "done" },
+  }[task.state] || { id: "circle-large-outline", rail: "idle" };
+}
+
+// Session ids as `claude --bg` prints them. Anything else never reaches a terminal.
+function validSession(id) {
+  return typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id);
+}
+
+// The Attach terminal's options. hideFromUser keeps the Python Environments extension from typing
+// `source .../activate` into it, which could land in Claude's input; show() still brings it up.
+function attachTerminal(id, cwd) {
+  return { name: `Deck #${id}`, cwd, hideFromUser: true };
+}
+
+function needsCount(state) {
+  return state.tasks.filter((t) => t.needs_you).length;
+}
+
+// The status bar entry: slots in use, what needs you, and whether the queue is paused. With no state,
+// `offline` says why: "stopped" (nothing listens, so a click starts the deck) or "unanswering".
+function statusBar(state, offline = "stopped", link = "", now = Date.now() / 1000) {
+  if (!state && offline === "stopped") {
+    return { text: "$(debug-start) Deck stopped", command: "finkydeck.start",
+             tooltip: "FinkyDeck is not running. Click to start it." };
+  }
+  if (!state) {
+    return { text: "$(warning) Deck not answering", command: "finkydeck.home.focus",
+             tooltip: "FinkyDeck's port is open but it does not answer. See the FinkyDeck sidebar." };
+  }
+  const { runner } = state;
+  const needs = needsCount(state);
+  const head = runner.paused ? "$(debug-pause) Deck paused" : `$(layers) Deck ${runner.in_use}/${runner.slots}`;
+  const lines = [
+    `**${runner.in_use} of ${runner.slots}** slots in use` + (runner.idle ? `, ${runner.idle} waiting on you` : ""),
+    runner.paused ? "New work is paused." : "",
+    runner.queue_reason || runner.hold || "",
+    ...limitRows(runner.limits, now).map((w) => `${w.label}: ${w.used}% used` + (w.resets ? `, resets ${w.resets}` : "") + (w.stale ? " (stale)" : "")),
+    runner.limits && runner.limits.hold && runner.limits.hold.codex ? `Codex reviews wait: ${runner.limits.hold.codex}` : "",
+    runner.error ? `Loop error: ${runner.error}` : "",
+    link === "live" ? "Live: the deck tells VS Code what changed" : link === "polling" ? "Polling: no live connection to the deck" : "",
+  ].filter(Boolean);
+  return { text: head + (needs ? `  $(bell) ${needs}` : "") + (runner.error ? "  $(warning)" : ""),
+           tooltip: lines.join("\n\n"), command: "finkydeck.home.focus" };
+}
+
+// Which tasks to announce: each time a task newly needs you, once per state it reaches.
+function announcements(tasks, seen) {
+  return tasks.filter((t) => t.needs_you && !seen.has(seenKey(t)));
+}
+
+function seenKey(task) {
+  return `${task.id}:${task.state}:${task.waiting ? "waiting" : ""}:${task.round || ""}`;
+}
+
+// A fenced block that the text inside cannot close.
+function fence(text, language = "text") {
+  const longest = Math.max(2, ...((text || "").match(/`+/g) || []).map((run) => run.length));
+  const marks = "`".repeat(longest + 1);
+  return `${marks}${language}\n${text || ""}\n${marks}`;
+}
+
+// The deck process: what the DECK view shows and what Start, Stop and Force stop check.
+
+// Why a call to the deck failed: nothing listens (stopped), or something does but gives no good answer.
+// Only a refused connection means stopped. A missing token says nothing about the port: the caller
+// checks the port itself (extension.js readState).
+function offlineReason(error) {
+  const code = error && (error.code || (error.cause && error.cause.code));
+  return code === "ECONNREFUSED" ? "stopped" : "unanswering";
+}
+
+// Whether a 200 from /api/state is the deck's state: what the views read, not an empty or foreign answer.
+function isState(body) {
+  const runner = body && typeof body === "object" ? body.runner : null;
+  return Boolean(runner && typeof runner === "object" && Array.isArray(body.tasks) && Array.isArray(runner.windows)
+                 && Number.isFinite(runner.slots) && Number.isFinite(runner.in_use));
+}
+
+// A deck from before pid and version reports also has no /api/shutdown and no deck.pid: Stop, Restart
+// and Force stop cannot reach it, so it is stopped where it runs.
+const MANUAL_RESTART = "This deck predates Stop and Restart from VS Code. Stop it where it runs: Ctrl-C in its terminal, " +
+  "or `launchctl bootout gui/$(id -u)/local.finkydeck` if `python3 -m deck install` started it. If it runs in the " +
+  "background (`nohup … &`), find its pid with `lsof -nP -iTCP:<port> -sTCP:LISTEN`, check that " +
+  "`ps -o command= -p <pid>` shows `-m deck serve`, then `kill <pid>`; not `pkill`. Then Start it here.";
+
+// The window names of runner.limits: five_hour, seven_day and seven_day_<model>.
+const WINDOWS = { five_hour: "5h", seven_day: "7d" };
+
+function windowName(kind, model) {
+  const name = String(kind || "");
+  if (name.startsWith("seven_day_")) {
+    return `7d ${model || name.slice("seven_day_".length).replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}`;
+  }
+  return WINDOWS[name] || name.replace(/_/g, " ");
+}
+
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+// When a window resets, in local time: 15:05 within a day, Sat 15:05 after.
+function resetText(stamp, now) {
+  if (!Number.isFinite(stamp)) return "";
+  const at = new Date(stamp * 1000);
+  const time = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+  return stamp - now < 86400 ? time : `${DAYS[at.getDay()]} ${time}`;
+}
+
+const SOURCES = { claude: "Claude", codex: "Codex" };
+
+/**
+ * @typedef {{ id: string, source: string, kind: string, label: string, used: number, limit: number, resets: string,
+ *             stale: boolean, over: boolean, readAt: number | null }} LimitRow
+ */
+
+// runner.limits as one row per window, Claude's first: "Claude 5h", 41% of the 75% where work waits.
+/** @returns {LimitRow[]} */
+function limitRows(limits, now) {
+  if (!limits || typeof limits !== "object") return [];
+  /** @type {LimitRow[]} */
+  const rows = [];
+  for (const source of ["claude", "codex"]) {
+    const windows = Array.isArray(limits[source]) ? limits[source] : [];
+    const stale = Boolean(limits.stale && limits.stale[source]);
+    const readAt = limits.read_at && Number.isFinite(limits.read_at[source]) ? limits.read_at[source] : null;
+    for (const w of windows) {
+      if (!w || typeof w.kind !== "string" || !Number.isFinite(w.used)) continue;
+      const limit = Number.isFinite(w.limit) ? w.limit : 100;
+      rows.push({ id: `limit-${source}-${w.kind}`, source, kind: w.kind, label: `${SOURCES[source]} ${windowName(w.kind, w.model)}`,
+                  used: w.used, limit, resets: resetText(w.resets, now), stale, over: w.used >= limit, readAt });
+    }
+  }
+  return rows;
+}
+
+function uptime(seconds) {
+  const s = Math.max(0, Math.floor(seconds));
+  const d = Math.floor(s / 86400), h = Math.floor(s / 3600) % 24, m = Math.floor(s / 60) % 60;
+  if (d) return `${d}d ${h}h`;
+  if (h) return `${h}h ${m}m`;
+  return m ? `${m}m` : `${s}s`;
+}
+
+// What to offer when versions part: the deck was started before a pull or an update (Restart), or the
+// installed extension is older than the checkout (Reinstall). `checkout` is vscode/package.json's version
+// in the checkout Start runs; an extension that carries its own deck has none, and only Restart applies.
+/** @param {{ extension?: string, deck?: string, checkout?: string }} versions */
+function versionAdvice({ extension, deck, checkout }) {
+  const advice = [];
+  if (deck === undefined) advice.push({ action: "manual", text: "The deck predates its version report; restart it by hand" });
+  else if (checkout ? deck !== checkout : deck !== extension) {
+    advice.push({ action: "restart", text: checkout ? `The deck runs ${deck || "an unknown version"}; the checkout is ${checkout}`
+                                                    : `The deck runs ${deck || "an unknown version"}; this extension ships ${extension}` });
+  }
+  if (checkout && checkout !== extension) {
+    advice.push({ action: "reinstall", text: `This extension is ${extension}; the checkout has ${checkout}` });
+  }
+  return advice;
+}
+
+// Whether a deck of this version signs in with token.hash, as 0.12 and later do. One before it accepts
+// only the plaintext token it read from its home at startup, and pairing removes that file.
+/** @param {unknown} version */
+function readsTokenHash(version) {
+  const found = /^(\d+)\.(\d+)/.exec(typeof version === "string" ? version : "");
+  return Boolean(found) && (Number(found[1]) > 0 || Number(found[2]) >= 12);
+}
+
+// Where Start looks for a Python 3.11 or newer, in order: the finkydeck.python setting, versioned names
+// on PATH, the usual install folders (Homebrew, then uv's ~/.local/bin), and last python3, which on a
+// Mac is often the system's 3.9.
+/** @param {string} setting @param {string} platform @param {string} home */
+function pythonCandidates(setting, platform, home) {
+  const listed = [setting, "python3.14", "python3.13", "python3.12", "python3.11"];
+  if (platform === "darwin") listed.push("/opt/homebrew/bin/python3");
+  if (platform !== "win32") listed.push("/usr/local/bin/python3");
+  if (home) listed.push(`${home.replace(/\/+$/, "")}/.local/bin/python3`);
+  listed.push("python3");
+  return [...new Set(listed.filter(Boolean))];
+}
+
+// Run as `<python> -c PYTHON_PROBE`: its major and minor version, then the interpreter's own path.
+const PYTHON_PROBE = "import sys;print(*sys.version_info[:2]);print(sys.executable)";
+const PYTHON_MIN = [3, 11];
+
+// What PYTHON_PROBE printed, or null for anything else. `ok` once it is PYTHON_MIN or newer.
+function parsePythonProbe(text) {
+  const found = /^\s*(\d+) (\d+)\r?\n(\/[^\r\n]*?)\s*$/.exec(String(text || ""));
+  if (!found) return null;
+  const major = Number(found[1]), minor = Number(found[2]);
+  return { major, minor, executable: found[3],
+           ok: major > PYTHON_MIN[0] || (major === PYTHON_MIN[0] && minor >= PYTHON_MIN[1]) };
+}
+
+// The WorkingDirectory in a LaunchAgent plist as plistlib writes it (XML), or null.
+function plistWorkingDirectory(text) {
+  const found = /<key>WorkingDirectory<\/key>\s*<string>([^<]*)<\/string>/.exec(String(text || ""));
+  if (!found) return null;
+  const named = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+  return found[1].replace(/&(amp|lt|gt|quot|apos|#x([0-9A-Fa-f]+)|#([0-9]+));/g, (_, name, hex, dec) =>
+    hex ? String.fromCodePoint(parseInt(hex, 16)) : dec ? String.fromCodePoint(Number(dec)) : named[name]);
+}
+
+// A project name as `deck add-project` takes it: a bare TOML key, defaulting to the folder's name.
+function projectName(folder) {
+  return String(folder || "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|[-_]+$/g, "").slice(0, 64);
+}
+
+function projectNameProblem(name) {
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(String(name || "")) ? null
+    : "Letters, digits, - and _, starting with a letter or digit";
+}
+
+// How to install a Python the deck can run, for when there is none to run `deck doctor` with. Every other
+// install hint comes from doctor, which picks it for the platform it runs on.
+const PYTHON_INSTALL = { darwin: "brew install python@3.12" };
+function pythonInstall(platform) {
+  return PYTHON_INSTALL[platform] || "Install Python 3.11 or newer";
+}
+
+// `deck doctor --json`'s report as the sidebar's Setup checklist: one row per failing check, with its fix.
+// `missing` is set when no Python 3.11 or newer was found, so doctor could not run. A row whose fix is a
+// command of the extension names it in `action`, a SIDEBAR_COMMANDS entry.
+/** @param {{ report?: any, missing?: boolean, platform?: string, error?: string } | null} setup
+ *  @returns {{ id: string, label: string, fix: string, detail: string, action?: string }[]} */
+function setupRows(setup) {
+  if (!setup) return [];
+  /** @type {any[]} */
+  let failing;
+  if (setup.missing) {
+    failing = [{ id: "python", label: "Python 3.11 or newer", fix: pythonInstall(setup.platform),
+                 detail: "None of python3.14 … python3.11, Homebrew's or uv's python3, or python3 is 3.11 or newer. " +
+                         "Set finkydeck.python to one that is." }];
+  } else if (setup.error) {
+    failing = [{ id: "doctor", label: "Setup check did not run", fix: "FinkyDeck: Check setup", detail: setup.error }];
+  } else {
+    const checks = setup.report && Array.isArray(setup.report.checks) ? setup.report.checks : [];
+    failing = checks.filter((c) => c && !c.ok && typeof c.label === "string");
+  }
+  return failing.map((c) => ({
+    id: String(c.id).replace(/[^A-Za-z0-9_-]/g, "-"), label: c.label, fix: String(c.fix || ""), detail: String(c.detail || ""),
+    ...(c.id === "projects" ? { action: "addProject" } : c.id === "doctor" ? { action: "doctor" } : {}) }));
+}
+
+// The deck's own section of the sidebar: whether it runs, its slots, what to update, Setup, the usage
+// limits, why work waits, and the Claude sessions it did not start. `offline` is null while it answers.
+/**
+ * @param {{ state: any, offline: string | null, error?: string, url: string, now: number,
+ *           versions: { extension?: string, checkout?: string }, setup?: any, link?: string }} input
+ */
+function deckModel({ state, offline, error, url, now, versions, setup, link }) {
+  const fix = setupRows(setup);
+  if (!state) {
+    return { status: offline === "stopped" ? "stopped" : "unanswering", url, error: error || "", setup: fix,
+             advice: [], limits: [], others: [] };
+  }
+  const { runner, deck } = state;
+  const how = {
+    manual: { label: "Restart by hand", detail: MANUAL_RESTART },
+    restart: { label: "Restart to update", command: "restart" },
+    reinstall: { label: "Reinstall extension", command: "reinstall" },
+  };
+  const advice = versionAdvice({ ...versions, deck: deck ? deck.version : undefined })
+    .map((item) => ({ action: item.action, text: item.text, ...how[item.action] }));
+  const limits = limitRows(runner.limits, now).map((w) => ({
+    ...w, read: w.readAt ? resetText(w.readAt, now) : "",
+    why: w.stale ? (runner.limits.error && runner.limits.error[w.source]) || "no fresh reading" : "" }));
+  return {
+    status: "running", url, error: "", link: link || "", setup: fix, advice, limits,
+    pid: deck ? deck.pid : null, version: deck ? deck.version || "" : "", path: deck ? deck.path || "" : "",
+    uptime: deck && Number.isFinite(deck.started) ? uptime(now - deck.started) : "", managed: Boolean(deck && deck.managed),
+    slots: runner.slots, inUse: runner.in_use, idle: runner.idle || 0, paused: Boolean(runner.paused),
+    codexHold: (runner.limits && runner.limits.hold && runner.limits.hold.codex) || "",
+    waits: runner.queue_reason || runner.hold || "", waitsLabel: runner.queue_reason ? "Queue waits" : "Quota",
+    loopError: runner.error || "",
+    others: (state.others || []).map((o) => ({ id: String(o.id), name: o.name || String(o.id), state: o.state || "", kind: o.kind || "",
+                                              folder: String(o.cwd || "").split("/").pop(), cwd: o.cwd || "" })),
+  };
+}
+
+// Server-Sent Events: the frames complete in `buffer` ({ event, data }; a frame with no data is not
+// an event), how many comments (pings) came, and the text after the last frame, for the next chunk.
+/** @param {string} buffer */
+function parseSse(buffer) {
+  const events = [];
+  let comments = 0;
+  const parts = String(buffer).replace(/\r\n/g, "\n").split("\n\n");
+  const rest = parts.pop() || "";
+  for (const part of parts) {
+    let event = "";
+    const data = [];
+    for (const line of part.split("\n")) {
+      if (!line) continue;
+      if (line.startsWith(":")) {
+        comments++;
+        continue;
+      }
+      const colon = line.indexOf(":");
+      const field = colon < 0 ? line : line.slice(0, colon);
+      const value = colon < 0 ? "" : line.slice(colon + 1).replace(/^ /, "");
+      if (field === "event") event = value;
+      else if (field === "data") data.push(value);
+    }
+    if (data.length) events.push({ event: event || "message", data: data.join("\n") });
+  }
+  return { events, comments, rest };
+}
+
+// The 409 from /api/shutdown, as the question before Stop anyway.
+function stopWarning(busy) {
+  const named = busy.map((t) => `#${t.id} is ${t.state === "reviewing" ? "in Codex review" : "running its tests"}`);
+  const costs = busy.some((t) => t.state === "reviewing") ? ", which costs another Codex run" : "";
+  return `${named.join("; ")}. Stopping cuts ${busy.length > 1 ? "them" : "it"} short, and the deck runs ` +
+         `${busy.length > 1 ? "them" : "it"} again after it starts${costs}. ` +
+         "Background Claude sessions keep running and the deck picks them up again.";
+}
+
+// deck.pid: one pid and nothing else.
+function parsePid(text) {
+  const found = /^\s*([0-9]{1,9})\s*$/.exec(String(text || ""));
+  return found && Number(found[1]) > 1 ? Number(found[1]) : null;
+}
+
+// The command line of a deck: a Python, given only its own flags, running `-m deck serve` with at most a
+// port, so Force stop never ends another program that has the pid since.
+function isDeckServe(command) {
+  return /^(\S*\/)?[Pp]ython[0-9.]*(\s+-[A-Za-z]+)*\s+-m\s+deck\s+serve(\s+--port\s+[0-9]+)?$/.test(String(command || "").trim());
+}
+
+// `LC_ALL=C ps -o lstart=,command= -p <pid>`: when the process started, to the second, and its command
+// line. The pair tells a process from a later one given the same pid.
+function parseProcess(text) {
+  const found = /^([A-Z][a-z]{2} [A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4})\s+(\S.*)$/
+    .exec(String(text || "").trim());
+  return found ? { started: found[1].replace(/ +/g, " "), command: found[2].trim() } : null;
+}
+
+function sameProcess(a, b) {
+  return Boolean(a && b && a.started === b.started && a.command === b.command);
+}
+
+// The pid in `launchctl print gui/<uid>/local.finkydeck`, or null when launchd runs nothing for it.
+function launchdPid(text) {
+  const found = /^\s*pid = ([0-9]+)\s*$/m.exec(String(text || ""));
+  return found ? Number(found[1]) : null;
+}
+
+// The port in the deck's url, for `deck serve --port`, so Start brings the deck up where the extension looks.
+function portOf(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.port ? Number(parsed.port) : null;
+  } catch {
+    return null;
+  }
+}
+
+// Delegating work: the New task form, a task from the editor, and the ISSUES view.
+
+// The deck's workflows, as tasks.KINDS and web.KINDS name them. Spec and decision have no brief of the
+// deck's own: a project runs them only when its workflows name a skill (tasks.NEEDS_SKILL).
+const KINDS = { research: "Research", dev: "Development", spec: "Spec", decision: "Decision", command: "Command" };
+const NEEDS_SKILL = new Set(["spec", "decision"]);
+const TITLE_LIMIT = 120;
+
+// The form's workflow choices for one project from state.projects, each enabled or not, and why not.
+function kindChoices(project) {
+  const flows = (project && project.workflows) || {};
+  return Object.entries(KINDS).map(([kind, label]) => {
+    const enabled = !NEEDS_SKILL.has(kind) || Boolean(flows[kind]);
+    return { kind, label, enabled, note: enabled ? (flows[kind] ? `${flows[kind]} skill` : "") : `${project ? project.name : "This project"} names no ${kind} skill` };
+  });
+}
+
+// The New task form, checked as the deck checks it (tasks.add and web.issue_number), so a mistake is
+// shown at its field before anything is sent. Returns the field errors and the body for POST /api/task.
+/** @returns {{ errors: Record<string, string>, body: any }} */
+function taskForm(form, projects) {
+  const text = (key) => (form && typeof form[key] === "string" ? form[key] : "");
+  /** @type {Record<string, string>} */
+  const errors = {};
+  const project = (projects || []).find((p) => p.name === text("project"));
+  const kind = text("kind");
+  const title = text("title").trim();
+  const prompt = text("prompt").trim();
+  const issue = text("issue").trim();
+  if (!project) errors.project = "Choose a project";
+  if (!Object.hasOwn(KINDS, kind)) errors.kind = "Choose a workflow";
+  else if (project && !kindChoices(project).find((c) => c.kind === kind).enabled) errors.kind = `${project.name} names no ${kind} skill under workflows`;
+  if (!title) errors.title = "Give the task a title";
+  else if (title.length > TITLE_LIMIT) errors.title = `Keep the title to ${TITLE_LIMIT} characters`;
+  if (!prompt) errors.prompt = "Say what the agent should do";
+  else if (prompt.startsWith("-")) errors.prompt = "A prompt cannot start with '-'; Claude would read it as an option";
+  else if (kind === "spec" && !specPrompt(prompt)) {
+    errors.prompt = "A spec names one section and one phase from 0 to 6, such as 'Section A, Phase 1'";
+  }
+  if (issue && kind === "command") errors.issue = "A command takes no issue number";
+  else if (issue && (!/^[0-9]{1,10}$/.test(issue) || !Number(issue))) errors.issue = "Enter a positive GitHub issue number, or leave it blank";
+  const body = Object.keys(errors).length ? null : { project: project.name, kind, title, prompt, ...(issue ? { issue } : {}) };
+  return { errors, body };
+}
+
+// The section and phase a hand-queued spec names, as tasks.add reads them, or null.
+function specPrompt(prompt) {
+  const named = /^section\s+([a-z])\s*,\s*phase\s+([0-9]+)$/i.exec(String(prompt || "").trim());
+  return named && Number(named[2]) <= 6 ? { section: named[1].toUpperCase(), phase: Number(named[2]) } : null;
+}
+
+function trimSlash(p) {
+  return String(p || "").replace(/\/+$/, "") || "/";
+}
+
+// The deck project a file or folder belongs to: the one whose path holds it, the deepest when paths nest.
+function projectFor(file, projects) {
+  const target = trimSlash(file);
+  let found = null;
+  for (const project of projects || []) {
+    const root = trimSlash(project.path);
+    const inside = target === root || target.startsWith(root === "/" ? "/" : root + "/");
+    if (inside && (!found || root.length > trimSlash(found.path).length)) found = project;
+  }
+  return found;
+}
+
+// A file's path as a new task's agent finds it in its own worktree: relative to the project, or to the
+// deck worktree (.claude/worktrees/<name>/) holding it, which is another task's checkout of the same project.
+function checkoutPath(file, root) {
+  const relative = trimSlash(file) === trimSlash(root) ? "" : trimSlash(file).slice(trimSlash(root).length + 1);
+  return relative.replace(/^\.claude\/worktrees\/[^/]+(\/|$)/, "") || ".";
+}
+
+const SELECTION_LIMIT = 4000;
+
+// The prompt a task from the editor starts with: the file, relative to the project so the agent reads its
+// own worktree's copy, the selected lines (1-based, inclusive) and, when short enough, their text.
+/** @param {{ path: string, start?: number, end?: number, text?: string, language?: string }} where */
+function selectionPrompt({ path, start, end, text, language }) {
+  const lines = start ? (end && end !== start ? `, lines ${start}-${end}` : `, line ${start}`) : "";
+  const head = `In \`${path}\`${lines}`;
+  if (!text || !text.trim()) return `${head}:\n\n`;
+  if (text.length > SELECTION_LIMIT) return `${head} (${text.length} characters selected; read them there):\n\n`;
+  return `${head}:\n\n${fence(text.replace(/\n$/, ""), language || "")}\n\n`;
+}
+
+// The New task form's webview may send only these (form.js checks each against them).
+const FORM_COMMANDS = new Set(["ready", "submit", "cancel"]);
+
+/** @returns {any} */
+function formMessage(message) {
+  if (!message || typeof message !== "object" || !FORM_COMMANDS.has(message.command)) return null;
+  if (message.command !== "submit") return { command: message.command };
+  return message.form && typeof message.form === "object" ? { command: "submit", form: message.form } : null;
+}
+
+// The sidebar (sidebar.js and media/sidebar.js): one snapshot of everything it shows, and the messages
+// its webview may send.
+
+const SAID_LIMIT = 600;
+
+// One task as a sidebar card: what it is, where it stands, what it last said, and the buttons it may show.
+function taskCard(task) {
+  const said = task.waiting ? task.asked : task.state === "answered" ? task.last : "";
+  return {
+    id: task.id, title: task.title || "", project: task.project || "", kind: task.kind_label || "", status: task.status || "",
+    tone: task.tone || "neutral", state: task.state, stateLabel: task.state_label || task.state, waiting: Boolean(task.waiting),
+    updated: task.updated || 0, issue: task.issue || null, icon: icon(task),
+    said: typeof said === "string" ? (said.length > SAID_LIMIT ? "…" + said.slice(-SAID_LIMIT) : said) : "",
+    actions: (task.actions || []).filter((name) => Object.hasOwn(TASK_ACTIONS, name))
+      .map((name) => ({ name, label: TASK_ACTIONS[name].short, primary: TASK_ACTIONS[name].primary })),
+    attach: Boolean(task.attachable && validSession(task.session_id)),
+    pr: /^https:\/\//.test(task.pr || ""), worktree: Boolean(task.worktree),
+  };
+}
+
+// The boards a picker offers: the open ones from GET /api/boards.
+function boardChoices(answer) {
+  const listed = answer && Array.isArray(answer.boards) ? answer.boards : [];
+  return listed.filter((b) => b && !b.closed && typeof b.key === "string")
+    .map((b) => ({ key: b.key, title: String(b.title || b.key), owner: String(b.owner || ""), number: b.number }));
+}
+
+/**
+ * The sidebar's snapshot: the deck, its task sections as cards, and the board picker.
+ * @param {Parameters<typeof deckModel>[0] & { boards?: any, board?: string, boardsError?: string }} input
+ */
+function sidebarModel(input) {
+  const { state, boards, board, boardsError } = input;
+  const choices = boardChoices(boards);
+  return {
+    deck: deckModel(input),
+    sections: state ? taskSections(state.tasks).map((section) => ({ ...section, tasks: section.tasks.map(taskCard) })) : [],
+    needs: state ? needsCount(state) : 0,
+    boards: choices,
+    board: choices.some((b) => b.key === board) ? board : choices.length ? choices[0].key : "",
+    boardProblems: [...(boards && Array.isArray(boards.problems) ? boards.problems.map(String) : []), ...(boardsError ? [boardsError] : [])],
+    projects: state && Array.isArray(state.projects) ? state.projects.length : 0,
+  };
+}
+
+const SIDEBAR_COMMANDS = new Set(["ready", "start", "stop", "restart", "forceStop", "showLog", "doctor", "addProject", "reinstall", "openSettings",
+  "pause", "resume", "refresh", "newTask", "openBoard", "pickBoard", "openTask", "act", "attach", "openPullRequest", "openWorktree"]);
+const TASK_COMMANDS = new Set(["openTask", "act", "attach", "openPullRequest", "openWorktree"]);
+
+// A message from the sidebar's webview, checked: a task it names must be in the state the extension
+// read, and allow what is asked of it; a board must be one the deck listed. Returns the message as
+// used, with the task itself, or null.
+/** @param {{ tasks?: any[], boards?: any }} known @returns {any} */
+function sidebarMessage(message, known) {
+  if (!message || typeof message !== "object" || !SIDEBAR_COMMANDS.has(message.command)) return null;
+  const { command } = message;
+  if (command === "openBoard" || command === "pickBoard") {
+    const key = typeof message.key === "string" ? message.key : "";
+    if (!key) return command === "openBoard" ? { command, key: "" } : null;
+    return boardChoices(known.boards).some((b) => b.key === key) ? { command, key } : null;
+  }
+  if (!TASK_COMMANDS.has(command)) return { command };
+  const task = validTaskId(message.id) ? (known.tasks || []).find((t) => t.id === Number(message.id)) : null;
+  if (!task) return null;
+  if (command === "act") {
+    return typeof message.action === "string" && Object.hasOwn(TASK_ACTIONS, message.action)
+      && (task.actions || []).includes(message.action) ? { command, task, action: message.action } : null;
+  }
+  if (command === "attach") return task.attachable && validSession(task.session_id) ? { command, task } : null;
+  if (command === "openPullRequest") return /^https:\/\//.test(task.pr || "") ? { command, task } : null;
+  if (command === "openWorktree") return task.worktree ? { command, task } : null;
+  return { command, task };
+}
+
+// The board (board.js and media/board.js): GitHub Project items as GET /api/board returns them.
+
+const RUN_KINDS = ["research", "dev", "decision"];
+const RUN_LABELS = { research: "Research", dev: "Implement", decision: "Decision" };
+// The labels Run puts on a card by default; the deck's own, from config.toml's [labels], come with the board.
+const KIND_LABELS = { research: "kind:research", dev: "kind:implementation", decision: "kind:decision" };
+const BOARD_TITLE_LIMIT = 256;
+const BOARD_BODY_LIMIT = 65536;
+const DONE_SHOWN = 20; // the finkydeck.doneShown setting's default
+const LANE_DONE_SHOWN = 3; // the finkydeck.laneDoneShown setting's default
+const PHASES = [0, 1, 2, 3, 4, 5, 6];
+
+// What a card is: an epic (it has sub-issues), or which kind label it carries, as the deck read it from
+// its [labels] (research, implementation, spike or decision). A row without a kind is named by its
+// kind: label.
+function cardKind(row) {
+  if (row && row.sub && row.sub.total) return "epic";
+  if (row && typeof row.kind === "string") return /^[a-z]{1,20}$/.test(row.kind) ? row.kind : "";
+  const label = ((row && row.labels) || []).find((l) => typeof l === "string" && l.startsWith("kind:"));
+  return label ? label.slice("kind:".length) : "";
+}
+
+const ASSIGNEES = ["", "me", "unassigned"];
+const EPIC_KEY = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}#[0-9]{1,10}$/;
+
+// An epic is named by its repository and number, "owner/repo#7": on a board of several repositories,
+// org/a#7 and org/b#7 are two epics. A parent read before the deck named its repository is taken to be
+// in the card's own repository.
+function epicOf(row) {
+  if (!row || !row.parent || !Number.isInteger(row.parent.number)) return "";
+  const repo = row.parent.repo || row.repo;
+  return repo ? `${repo}#${row.parent.number}` : "";
+}
+const ownKey = (row) => (row && row.repo && Number.isInteger(row.number) ? `${row.repo}#${row.number}` : "");
+
+// How an epic is named on the board: "#7" while every card is in one repository, "app#7" when not.
+function epicLabel(repo, number, many) {
+  return many ? `${String(repo).split("/").pop()}#${number}` : `#${number}`;
+}
+const manyRepos = (rows) => new Set(rows.flatMap((row) => [row.repo, row.parent && row.parent.repo]).filter(Boolean)
+  .map((r) => String(r).toLowerCase())).size > 1;
+
+// The epics a new issue can go under: the issues on this board with sub-issues.
+function epicOptions(rows) {
+  const all = Array.isArray(rows) ? rows : [];
+  const many = manyRepos(all);
+  return all.filter((row) => row.type === "ISSUE" && row.sub && row.sub.total && ownKey(row))
+    .map((row) => ({ item: row.item, key: ownKey(row), repo: row.repo, number: row.number, title: row.title,
+                     label: epicLabel(row.repo, row.number, many) }))
+    .sort((a, b) => a.key.localeCompare(b.key, "en", { numeric: true }));
+}
+
+// The board's filter as kept in the webview's state: only known keys, short text.
+function boardFilter(raw) {
+  const text = (key) => (raw && typeof raw[key] === "string" ? raw[key].trim().slice(0, 200) : "");
+  return { q: text("q"), assignee: ASSIGNEES.includes(text("assignee")) ? text("assignee") : "", kind: text("kind"),
+           priority: text("priority"), milestone: text("milestone"), epic: EPIC_KEY.test(text("epic")) ? text("epic") : "",
+           lanes: Boolean(raw && raw.lanes === true), allDone: Boolean(raw && raw.allDone === true),
+           laneDone: [...new Set((raw && Array.isArray(raw.laneDone) ? raw.laneDone : [])
+             .filter((key) => typeof key === "string" && (key === "none" || EPIC_KEY.test(key))))].slice(0, 100),
+           finished: Boolean(raw && raw.finished === true), readiness: Boolean(raw && raw.readiness === true) };
+}
+
+function keepsCard(row, f, viewer) {
+  const me = String(viewer || "").toLowerCase();
+  const assignees = (row.assignees || []).map((a) => String(a).toLowerCase());
+  return (!f.q || `#${row.number || ""} ${row.title || ""}`.toLowerCase().includes(f.q.toLowerCase()))
+    && (f.assignee !== "me" || (Boolean(me) && assignees.includes(me)))
+    && (f.assignee !== "unassigned" || !assignees.length)
+    && (!f.kind || cardKind(row) === f.kind)
+    && (!f.priority || row.priority === f.priority)
+    && (!f.milestone || row.milestone === f.milestone)
+    && (!f.epic || epicOf(row) === f.epic || ownKey(row) === f.epic);
+}
+
+const newestFirst = (a, b) => String(b.updated || "").localeCompare(String(a.updated || ""));
+
+// Where an open ticket stands, as the deck read it (row.flow): ready ones first in a column, then the
+// rest, then blocked ones with the fewest open blockers first, then parked. A row without a flow ranks with the rest.
+const flowOf = (row) => (row && row.flow && typeof row.flow === "object" ? row.flow : null);
+const openBlockers = (row) => {
+  const flow = flowOf(row);
+  return flow ? (flow.blockers || []).filter((b) => b && b.state !== "CLOSED").length + (flow.untracked || []).length : 0;
+};
+// Where a ticket stands for the board: its label's state, except that one labelled ready whose Blocked by
+// line still names a blocker not closed on this board, or work with no ticket, stands as blocked, as Run
+// ready treats it. "" for a ticket with none of the labels, null for anything that is not an open ticket.
+function standing(row) {
+  const flow = flowOf(row);
+  if (!flow) return null;
+  return flow.state === "ready" && openBlockers(row) ? "blocked" : String(flow.state || "");
+}
+function flowRank(row) {
+  const state = standing(row);
+  return state === "ready" ? 0 : state === "blocked" ? 2 : state === "parked" ? 3 : 1;
+}
+
+// What an epic's band says about its open tickets, from every card under it whatever the filter hides:
+// how many are ready (and not yet worked), blocked, guarded and worked by a deck task, and `batch`, the
+// tickets Run ready would start (the deck's flow.batch, none a task works yet).
+// A ticket someone works already: a deck task, or an open pull request made in or outside the deck.
+const worked = (row) => Boolean(row.task) || (row.prs || []).some((p) => p && p.state === "OPEN");
+
+function laneTickets(rows) {
+  const open = rows.filter((row) => flowOf(row));
+  return {
+    ready: open.filter((row) => standing(row) === "ready" && !worked(row)).length,
+    blocked: open.filter((row) => standing(row) === "blocked").length,
+    guarded: open.filter((row) => flowOf(row).guarded).length,
+    running: rows.filter((row) => row.task).length,
+    batch: open.filter((row) => flowOf(row).batch === true && !worked(row))
+      .sort((a, b) => a.number - b.number).map((row) => ({ item: row.item, number: row.number, title: String(row.title || "") })),
+  };
+}
+
+// With Group by epic and By readiness, an epic's band has these columns in place of the Status ones, each
+// shown only when it holds a card: what a deck task or an open pull request works; what can start (Ready);
+// what can start once tickets now ready or working close (Next); then each later round, as long as its
+// blockers' blockers go (Round 3 to 5, then Later); what waits on an issue not on this board or on work
+// with no ticket (Waits elsewhere); open issues with no readiness label; parked ones; and Done. A blocker
+// under another epic counts like one under this one.
+const READINESS = [["working", "Working"], ["ready", "Ready"], ["next", "Next"], ["round3", "Round 3"], ["round4", "Round 4"],
+                   ["round5", "Round 5"], ["later", "Later"], ["elsewhere", "Waits elsewhere"], ["open", "Not triaged"],
+                   ["parked", "Parked"], ["done", "Done"]];
+
+// Which READINESS column each card goes in: (row) -> key, and `rounds(row)`, how many rounds of tickets
+// must close before it can start. `rows` is every card on the board, whatever the filter hides, so a
+// blocker the search leaves out, or one under another epic, still counts; `isDone` says whether a card is
+// finished (closed, or in the board's Done).
+function readinessOf(rows, isDone) {
+  const byKey = new Map(rows.map((row) => [ownKey(row).toLowerCase(), row]));
+  const working = (row) => worked(row) || /progress|review/i.test(String(row.status || ""));
+  /** @type {Map<string, number>} */
+  const levels = new Map();
+  // How many rounds of tickets must close before this one can start: 0 when it is worked or ready;
+  // Infinity when it is not scheduled at all: parked, with no readiness label, not a ticket (an epic), or
+  // waiting on such a one, on an issue not on this board, on work with no ticket, or on a loop of blockers.
+  const level = (row, seen) => {
+    if (levels.has(row.item)) return /** @type {number} */ (levels.get(row.item));
+    const flow = flowOf(row);
+    let found = 0;
+    if (seen.has(row.item)) return Infinity;
+    if (working(row) || standing(row) === "ready") found = 0;
+    else if (!flow || standing(row) !== "blocked") found = Infinity;
+    else {
+      if ((flow.untracked || []).length) found = Infinity;
+      for (const b of flow.blockers || []) {
+        if (!b || b.state === "CLOSED") continue;
+        const target = byKey.get(blockerKey(row, b));
+        if (target && isDone(target)) continue;
+        found = Math.max(found, target ? level(target, new Set([...seen, row.item])) + 1 : Infinity);
+      }
+    }
+    levels.set(row.item, found);
+    return found;
+  };
+  const place = (row) => {
+    if (isDone(row)) return "done";
+    if (working(row)) return "working";
+    const state = standing(row);
+    if (state === "parked") return "parked";
+    if (state === "ready") return "ready";
+    if (state !== "blocked") return "open";  // no readiness label (or not a ticket): not triaged
+    const rounds = level(row, new Set());
+    if (rounds === Infinity) return "elsewhere";
+    if (rounds >= 5) return "later";
+    if (rounds >= 2) return `round${rounds + 1}`;
+    return "next";  // its blockers are ready or worked now, or closed and its label not moved yet
+  };
+  return Object.assign(place, { rounds: (row) => level(row, new Set()) });
+}
+
+/**
+ * The board as columns, one per Status option in board order (and "No status" first when a card has
+ * none), with the filter applied. Cards sort by Priority, then the newest; Done shows its `doneShown`
+ * newest (finkydeck.doneShown) unless allDone. With lanes, each column is split by parent epic too, from
+ * all the cards, not Done's cut: each lane's Done shows its `laneDoneShown` newest unless its key is in
+ * laneDone; an epic that heads a lane is not also a card; and a lane with nothing outside Done is folded
+ * away (counted in `folded`) unless `finished`, or the filter names one epic.
+ * `doneStatus` is the Status a merge sets on this board (the deck's done_status), where a closed issue belongs.
+ * @param {any[]} rows @param {any} filter
+ * @param {{ fields?: any, viewer?: string | null, doneShown?: number, laneDoneShown?: number, doneStatus?: string }} context
+ */
+function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneDoneShown = LANE_DONE_SHOWN, doneStatus } = {}) {
+  const cap = Number.isInteger(doneShown) && doneShown > 0 ? doneShown : DONE_SHOWN;
+  const laneCap = Number.isInteger(laneDoneShown) && laneDoneShown > 0 ? laneDoneShown : LANE_DONE_SHOWN;
+  const f = boardFilter(filter);
+  // Each open ticket carries `standing` for the webview, which has no model of its own.
+  const all = (Array.isArray(rows) ? rows : []).map((row) => (flowOf(row) ? { ...row, standing: standing(row) } : row));
+  const statuses = (fields && fields.status && fields.status.options) || [];
+  const priorities = ((fields && fields.priority && fields.priority.options) || []).map((o) => o.name);
+  const known = new Set(statuses.map((o) => o.id));
+  const shown = all.filter((row) => keepsCard(row, f, viewer));
+  const rank = (row) => (priorities.includes(row.priority) ? priorities.indexOf(row.priority) : priorities.length);
+  const columnOf = (row) => (known.has(row.status_id) ? row.status_id : null);
+  const named = [...(all.some((row) => !known.has(row.status_id)) ? [{ id: null, name: "No status" }] : []),
+                 ...statuses.map((o) => ({ id: o.id, name: o.name }))];
+  const columns = named.map((column) => {
+    const done = /^done$/i.test(column.name);
+    const cards = shown.filter((row) => columnOf(row) === column.id)
+      .sort(done ? newestFirst : (a, b) => flowRank(a) - flowRank(b) || openBlockers(a) - openBlockers(b)
+        || rank(a) - rank(b) || newestFirst(a, b));
+    const cut = done && !f.allDone && cards.length > cap;
+    return { id: column.id, name: column.name, done, total: cards.length, more: cut ? cards.length - cap : 0, shown: cap,
+             rows: cut ? cards.slice(0, cap) : cards, all: cards };
+  });
+  const many = manyRepos(all);
+  /** @type {Map<string, { key: string, repo: string, number: number, title: string, label: string }>} */
+  const epics = new Map();
+  for (const row of all) {
+    const key = epicOf(row);
+    if (key && !epics.has(key)) {
+      const repo = key.slice(0, key.lastIndexOf("#"));
+      epics.set(key, { key, repo, number: row.parent.number, title: String(row.parent.title || ""), label: epicLabel(repo, row.parent.number, many) });
+    }
+  }
+  const byKey = (a, b) => a.localeCompare(b, "en", { numeric: true });
+  let lanes = null;
+  let folded = 0;
+  if (f.lanes) {
+    const cards = columns.flatMap((c) => c.all);
+    const heads = new Set(cards.map(epicOf).filter(Boolean));
+    // A sub-epic's lane follows its parent's lane, and its open cards keep that parent's lane open.
+    const under = new Map([...heads].map((key) => {
+      const head = all.find((row) => ownKey(row) === key);
+      const up = head ? epicOf(head) : "";
+      return [key, heads.has(up) && up !== key ? up : ""];
+    }));
+    const order = [];
+    const place = (parent, seen) => [...heads].filter((key) => under.get(key) === parent && !seen.has(key)).sort(byKey)
+      .forEach((key) => { order.push(key); place(key, new Set([...seen, key])); });
+    place("", new Set());
+    for (const key of [...heads].sort(byKey)) if (!order.includes(key)) order.push(key);  // a loop of parents
+    const keys = [...order, ...(cards.some((row) => !epicOf(row)) ? [""] : [])];
+    // Whether an epic is finished is read from every card under it, not only those the filter shows: a
+    // search that matches one Done card must not fold away an epic that still has open work.
+    const doneIds = new Set(columns.filter((c) => c.done).map((c) => c.id));
+    const parents = new Set(all.map(epicOf).filter(Boolean));
+    // By readiness: an epic's band in READINESS columns, from the cards the filter shows, each column in
+    // Priority order, then fewest open blockers, then number; Done newest first and cut as the Status one is.
+    const isDone = (row) => row.state === "CLOSED" || row.state === "MERGED" || doneIds.has(columnOf(row));
+    const readiness = readinessOf(all, isDone);
+    const readinessColumns = (key, open) => {
+      const place = readiness;
+      const mine = cards.filter((row) => epicOf(row) === key && !heads.has(ownKey(row)));
+      return READINESS.map(([id, name]) => {
+        const done = id === "done";
+        const rows = mine.filter((row) => place(row) === id).sort(done ? newestFirst
+          : (a, b) => rank(a) - rank(b) || openBlockers(a) - openBlockers(b) || (a.number || 0) - (b.number || 0));
+        const cut = done && !open && rows.length > laneCap;
+        return { id: `readiness:${id}`, name, readiness: id, done, total: rows.length, more: cut ? rows.length - laneCap : 0,
+                 shown: laneCap, open, rows: cut ? rows.slice(0, laneCap) : rows };
+      }).filter((column) => column.total);
+    };
+    // By readiness, a card is finished by its Done column's rule (closed, or in Done); else by Status.
+    const finishedCard = (row) => (f.readiness ? isDone(row) : doneIds.has(columnOf(row)));
+    const openIn = (key, seen = new Set()) => all.some((row) => epicOf(row) === key
+      && (!finishedCard(row) || (parents.has(ownKey(row)) && !seen.has(ownKey(row)) && openIn(ownKey(row), new Set([...seen, key])))));
+    const built = keys.map((key) => {
+      const id = key || "none";
+      const epic = key ? all.find((row) => ownKey(row) === key && row.sub && row.sub.total) || null : null;
+      const open = f.laneDone.includes(id);
+      const laneColumns = f.readiness && key ? readinessColumns(key, open) : columns.map((c) => {
+        const cards = c.all.filter((row) => epicOf(row) === key && !heads.has(ownKey(row)));
+        const cut = c.done && !open && cards.length > laneCap;
+        return { id: c.id, name: c.name, done: c.done, total: cards.length, more: cut ? cards.length - laneCap : 0, shown: laneCap,
+                 open, rows: cut ? cards.slice(0, laneCap) : cards };
+      });
+      return {
+        key: id,
+        parent: key ? { ...epics.get(key), item: epic ? epic.item : null, sub: epic ? epic.sub : null } : null,
+        depth: 0,
+        finished: key ? !openIn(key) : false,  // No epic is not an epic: it never folds
+        tickets: key && epic ? laneTickets(all.filter((row) => epicOf(row) === key)) : null,
+        columns: laneColumns,
+      };
+    });
+    // A lane with no cards of its own is kept while a sub-epic's lane under it has some, so the parent's
+    // heading and drawer stay above it. (Only a loop of parents leaves lanes with nothing to show.)
+    const byId = new Map(built.map((lane) => [lane.key, lane]));
+    const shows = (id, seen = new Set()) => {
+      const lane = byId.get(id);
+      if (!lane || seen.has(id)) return false;
+      return lane.columns.some((c) => c.total)
+        || (id !== "none" && [...heads].some((key) => under.get(key) === id && shows(key, new Set([...seen, id]))));
+    };
+    const kept = built.filter((lane) => shows(lane.key));
+    const fold = !f.finished && !f.epic;
+    folded = fold ? kept.filter((lane) => lane.finished).length : 0;
+    lanes = [...kept.filter((lane) => !lane.finished), ...(fold ? [] : kept.filter((lane) => lane.finished))];
+    // Indented under its parent's lane only when that lane is shown in the same group, above it.
+    const depth = new Map();
+    for (const lane of lanes) {
+      const up = lane.key === "none" ? "" : under.get(lane.key);
+      const parent = up ? lanes.find((l) => l.key === up) : null;
+      lane.depth = parent && parent.finished === lane.finished && depth.has(up) ? Math.min(depth.get(up) + 1, 3) : 0;
+      depth.set(lane.key, lane.depth);
+    }
+  }
+  const values = (pick) => [...new Set(all.map(pick).filter(Boolean))].sort();
+  return {
+    filter: f, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, subs: subIssues(all, statuses, doneStatus),
+    blockers: blockerCards(all), shown: shown.length, total: all.length,
+    values: { kind: values(cardKind), priority: priorities, milestone: values((row) => row.milestone),
+              epic: [...epics.values()].sort((a, b) => byKey(a.key, b.key)) },
+  };
+}
+
+// The cards a Blocked by line names, for the drawer's links: "owner/repo#n" -> { item, title }, whatever the
+// filter hides. A blocker is an issue of the ticket's own repository.
+function blockerCards(all) {
+  const wanted = new Set(all.flatMap((row) => ((flowOf(row) || {}).blockers || [])
+    .filter((b) => b && Number.isInteger(b.number) && (b.repo || row.repo)).map((b) => blockerKey(row, b))));
+  /** @type {Record<string, { item: string, title: string }>} */
+  const cards = {};
+  for (const row of all) {
+    const key = ownKey(row).toLowerCase();
+    if (wanted.has(key)) cards[key] = { item: row.item, title: String(row.title || "") };
+  }
+  return cards;
+}
+// A blocker as "owner/repo#n", lowercased: its own repository when the Blocked by line named one, else the ticket's.
+const blockerKey = (row, b) => `${String(b.repo || row.repo || "").toLowerCase()}#${b.number}`;
+
+// Each epic's sub-issues on this board, for its drawer: epic item id -> { epic, rows }, whatever the filter
+// or Done's cut hides, so a click on one opens its card. Open ones first, in Status order, then by number;
+// closed ones last, newest first. `missing` counts the sub-issues GitHub has that are not on this board.
+// `closedEarly` marks a closed issue whose card is not in `doneStatus` (the board's merged Status, "Done"
+// from a deck that does not send it): a Status a pull request's link moved back.
+function subIssues(all, statuses, doneStatus) {
+  const done = (typeof doneStatus === "string" && doneStatus.trim() ? doneStatus.trim() : "Done").toLowerCase();
+  const order = new Map((statuses || []).map((o, i) => [o.id, i]));
+  const isClosed = (row) => row.state === "CLOSED" || row.state === "MERGED";
+  /** @type {Map<string, any[]>} */
+  const children = new Map();
+  for (const row of all) {
+    const key = epicOf(row);
+    if (key) children.set(key, [...(children.get(key) || []), row]);
+  }
+  /** @type {Record<string, { epic: any, rows: any[], missing: number }>} */
+  const subs = {};
+  for (const epic of all) {
+    const key = ownKey(epic);
+    if (!key || !epic.sub || !epic.sub.total) continue;
+    const rows = (children.get(key) || []).slice().sort((a, b) => Number(isClosed(a)) - Number(isClosed(b))
+      || (isClosed(a) ? newestFirst(a, b) : (order.get(a.status_id) ?? -1) - (order.get(b.status_id) ?? -1) || a.number - b.number));
+    subs[epic.item] = { epic, missing: Math.max(0, epic.sub.total - rows.length),
+                        rows: rows.map((row) => ({ ...row, closedEarly: isClosed(row) && String(row.status || "").toLowerCase() !== done })) };
+  }
+  return subs;
+}
+
+// Which open deck task works each card, from the latest /api/state, so a card's badge follows the
+// task without reading the board again: item id -> { id, state, label, tone }. tone is ui.css's:
+// "run" (a pulse), "ask" (it waits on you), "good" (ready or a PR open), "idle" (queued).
+function boardBadges(rows, tasks) {
+  /** @type {Record<string, { id: number, state: string, label: string, tone: string }>} */
+  const badges = {};
+  const open = (tasks || []).filter((t) => !FINISHED.has(t.state));
+  for (const row of rows || []) {
+    const task = open.find((t) => row.task && t.id === row.task.id)
+      || open.find((t) => row.project && t.project === row.project && t.issue === row.number);
+    if (!task) continue;
+    const tone = task.waiting || ["held", "answered"].includes(task.state) ? "ask"
+      : task.state === "working" || CHECKING.has(task.state) ? "run"
+        : ["ready", "pr_open"].includes(task.state) ? "good" : "idle";
+    badges[row.item] = { id: task.id, state: task.state, label: task.waiting ? "Waits on you" : task.state_label || task.state, tone };
+  }
+  return badges;
+}
+
+// The repositories a card may be created in: the board's, whose issues a deck project works. A public
+// project's issues live in its issues_repo (p.issues), never in its own repository.
+function createRepos(project, projects) {
+  const ours = new Set((projects || []).map((p) => String(p.issues || p.repo || "").toLowerCase()).filter(Boolean));
+  return ((project && project.repos) || []).filter((repo) => ours.has(String(repo).toLowerCase()));
+}
+
+const optionIds = (field) => new Set(((field && field.options) || []).map((o) => o.id));
+
+// The add form, checked as the deck checks it (board.create): field errors, or the body for POST /api/board/item.
+/** @param {any} form @param {{ rows: any[], fields: any, repos: string[], key: string }} context
+ *  @returns {{ errors: Record<string, string>, body: any }} */
+function boardCreate(form, { rows, fields, repos, key }) {
+  const text = (name) => (form && typeof form[name] === "string" ? form[name] : "");
+  /** @type {Record<string, string>} */
+  const errors = {};
+  const title = text("title").trim();
+  const repo = (repos || []).find((r) => r.toLowerCase() === text("repo").toLowerCase());
+  if (!title) errors.title = "Give the issue a title";
+  else if (title.length > BOARD_TITLE_LIMIT) errors.title = `Keep the title to ${BOARD_TITLE_LIMIT} characters`;
+  if (!repo) errors.repo = (repos || []).length ? "Choose a repository" : "No deck project works a repository on this board";
+  if (text("body").length > BOARD_BODY_LIMIT) errors.body = `Keep the description to ${BOARD_BODY_LIMIT.toLocaleString("en")} characters`;
+  if (text("kind") && !RUN_KINDS.includes(text("kind"))) errors.kind = "Choose research, implementation or decision";
+  if (text("priority") && !optionIds(fields && fields.priority).has(text("priority"))) errors.priority = "Choose one of the board's priorities";
+  if (text("status") && !optionIds(fields && fields.status).has(text("status"))) errors.status = "Choose one of the board's columns";
+  const parent = text("parent") ? (rows || []).find((r) => r.item === text("parent") && r.type === "ISSUE") : null;
+  if (text("parent") && !parent) errors.parent = "Choose an epic on this board";
+  if (!["", "research", "dev"].includes(text("start"))) errors.start = "Start it as research or implementation, or not now";
+  const [owner, number] = String(key || "").split("/");
+  const body = Object.keys(errors).length ? null : {
+    owner, number: Number(number), repo, title, body: text("body"), kind: text("kind") || text("start"),
+    priority: text("priority") || null, parent: parent ? parent.item : null, status: text("status") || null, start: text("start"),
+  };
+  return { errors, body };
+}
+
+const BOARD_COMMANDS = new Set(["ready", "refresh", "filter", "pick", "detail", "move", "priority", "run", "runReady", "keepGoing", "spec", "create", "openTask",
+  "attach", "openUrl", "openProject", "addProject"]);
+
+// A message from a board's webview, checked against the board the panel holds: an item must be one of
+// its rows and allow what is asked, an option one of its fields', a board one the deck listed.
+/** @param {{ rows: any[], fields: any, boards?: any, repos?: string[], key?: string }} board @returns {any} */
+function boardMessage(message, board) {
+  if (!message || typeof message !== "object" || !BOARD_COMMANDS.has(message.command)) return null;
+  const { command } = message;
+  if (command === "ready" || command === "filter") return { command, filter: boardFilter(message.filter) };
+  if (["refresh", "addProject", "openProject"].includes(command)) return { command };
+  if (command === "pick") {
+    return typeof message.key === "string" && boardChoices(board.boards).some((b) => b.key === message.key) ? { command, key: message.key } : null;
+  }
+  if (command === "create") {
+    const { errors, body } = boardCreate(message.form, { rows: board.rows, fields: board.fields, repos: board.repos || [], key: board.key || "" });
+    return body ? { command, body } : { command, errors };
+  }
+  const row = typeof message.item === "string" ? (board.rows || []).find((r) => r.item === message.item) : null;
+  if (!row) return null;
+  const allows = (name) => (row.actions || []).includes(name);
+  const fields = board.fields || {};
+  if (command === "move") {
+    const id = message.status_id;
+    return allows("move") && (id === null || (typeof id === "string" && optionIds(fields.status).has(id)))
+      ? { command, row, statusId: id } : null;
+  }
+  if (command === "priority") {
+    const id = message.option;
+    return allows("priority") && (id === null || (typeof id === "string" && optionIds(fields.priority).has(id)))
+      ? { command, row, option: id } : null;
+  }
+  if (command === "run") return RUN_KINDS.includes(message.kind) && allows(message.kind) ? { command, row, kind: message.kind } : null;
+  if (command === "runReady") {
+    // An epic's Run ready: the tickets under it the deck says it starts, from the rows the panel holds.
+    const key = ownKey(row);
+    const batch = row.sub && row.sub.total && key ? laneTickets((board.rows || []).filter((r) => epicOf(r) === key)).batch : [];
+    return batch.length ? { command, row, tickets: batch.slice(0, READY_MOST) } : null;
+  }
+  if (command === "keepGoing") {
+    // An epic's Keep going switch: on or off, for an epic on this board only.
+    return row.sub && row.sub.total && typeof message.on === "boolean" ? { command, row, on: message.on } : null;
+  }
+  if (command === "spec") return allows("spec") && PHASES.includes(message.phase) ? { command, row, phase: message.phase } : null;
+  if (command === "detail") return { command, row };
+  if (command === "openTask" || command === "attach") return row.task && validTaskId(row.task.id) ? { command, row } : null;
+  // openUrl: the issue's own page, or one of its pull requests, on GitHub only.
+  const pr = Number.isInteger(message.pr) ? (row.prs || []).find((p) => p.number === message.pr) : null;
+  const url = message.pr === undefined ? row.url : pr ? pr.url : "";
+  return /^https:\/\/github\.com\//.test(url || "") ? { command, url } : null;
+}
+
+// The question before Run on a card: it assigns the issue, may relabel it, and moves it. `labels` is the
+// board's kind_labels, the deck's own label for each kind.
+function boardRunConfirm(row, kind, labels = KIND_LABELS) {
+  const label = (labels && typeof labels[kind] === "string" && labels[kind]) || KIND_LABELS[kind];
+  const relabel = (row.labels || []).includes(label) ? "" : `, labels it ${label}`;
+  const guarded = flowOf(row) && flowOf(row).guarded
+    ? "\n\nIt is guarded: it reaches risk limits, a broker, credentials or capital. Review its pull request on its own." : "";
+  return `Start a ${KINDS[kind].toLowerCase()} task on ${row.repo} #${row.number}?\n${row.title}\n\n` +
+         `This assigns the issue to you on GitHub${relabel}, moves its card to the Status set for queued work ` +
+         `(In progress unless FinkyDeck: Settings changes it) and queues a ${KINDS[kind]} task.${guarded}`;
+}
+
+// The question before Run ready on an epic: it starts each ticket listed, as its own Run would.
+const READY_MOST = 50; // web.READY_MOST, the tickets one Run ready may name
+function boardReadyConfirm(epic, tickets) {
+  const shown = tickets.slice(0, 12).map((t) => `#${t.number} ${t.title}`);
+  const more = tickets.length > shown.length ? [`and ${tickets.length - shown.length} more`] : [];
+  return `Start ${tickets.length} ready ticket${tickets.length === 1 ? "" : "s"} of ${epic.repo} #${epic.number}?\n${epic.title}\n\n` +
+         `${[...shown, ...more].join("\n")}\n\nEach is assigned to you on GitHub, moved to the Status set for queued work and ` +
+         "queued as a Development task; at most max_parallel run at once, the rest wait. Guarded tickets, spikes and " +
+         "decisions are left to their own Run. One that no longer qualifies, or that someone else took, is skipped.";
+}
+
+// The question before Keep going is switched on: from then on the deck starts this epic's ready tickets
+// by itself, with no question each time.
+function keepGoingConfirm(epic, max) {
+  return `Keep going on ${epic.repo} #${epic.number}?\n${epic.title}\n\n` +
+         "From now on the deck starts this epic's ready tickets by itself, as Run ready would, without asking each time: " +
+         `it assigns each to you and queues it as a Development task, keeping at most ${max} of them queued or working. ` +
+         "A ticket waiting for your review does not count, and you still accept and merge every pull request. Guarded " +
+         "tickets, spikes and decisions are left to their own Run. Nothing starts while the deck is paused. Switch it " +
+         "off on the epic's band.";
+}
+
+// What Run ready did, for the notice after it.
+function boardReadySummary(answer) {
+  const started = (answer && Array.isArray(answer.started) ? answer.started : []);
+  const skipped = (answer && Array.isArray(answer.skipped) ? answer.skipped : []);
+  const head = started.length ? `Queued ${started.length} ticket${started.length === 1 ? "" : "s"}: ${started.map((t) => `#${t.issue}`).join(", ")}.`
+    : "No ticket was queued.";
+  const why = skipped.slice(0, 5).map((s) => (Number.isInteger(s.number) ? `#${s.number}: ` : "") + String(s.reason || "skipped"));
+  return { started: started.length, text: [head, ...(why.length ? [`Skipped ${skipped.length}: ${why.join("; ")}${skipped.length > why.length ? "; …" : ""}`] : [])].join(" ") };
+}
+
+// The question after the deck answered 409: someone else is assigned.
+function takeoverConfirm(row, assignees) {
+  const who = assignees.join(", ");
+  return `#${row.number} is assigned to ${who}. Take it over?\n\n${assignees.length > 1 ? "They are" : `${who} is`} unassigned and you are assigned.`;
+}
+
+// The task page (a webview), from GET /api/task/<id> and /api/task/<id>/changes.
+
+// The deck's per-task actions as web.allowed names them, and which of them the page shows as primary.
+const TASK_ACTIONS = {
+  cut: { label: "Cut tickets", short: "Cut tickets", primary: true },
+  accept: { label: "Accept: open pull request", short: "Accept", primary: true },
+  resolve: { label: "Resolve merge conflicts", short: "Resolve", primary: true },
+  fix: { label: "Fix failing checks", short: "Fix checks", primary: true },
+  merge: { label: "Merge pull request", short: "Merge", primary: true },
+  retry: { label: "Retry", short: "Retry", primary: false },
+  close: { label: "Close task", short: "Close", primary: true },
+  reject: { label: "Reject, keep branch", short: "Reject", primary: false },
+};
+
+function validTaskId(id) {
+  return /^[0-9]{1,9}$/.test(String(id)) && Number(id) > 0;
+}
+
+// The tabs a task's page has, in order, and the one it opens on: the question while one waits, then
+// the report, then the findings. The brief is always there.
+function taskTabs(task) {
+  const tabs = [];
+  if (task.waiting && task.asked) tabs.push({ key: "question", label: "Question" });
+  else if (task.state === "answered" && task.last) tabs.push({ key: "question", label: "Last message" });
+  if (task.report) tabs.push({ key: "report", label: "Report" });
+  if ((task.findings && task.findings.length) || task.review) tabs.push({ key: "findings", label: "Codex findings" });
+  if (task.worktree) tabs.push({ key: "changes", label: "Changes" });
+  if (task.tests) tabs.push({ key: "tests", label: "Tests" });
+  if (task.session_id) tabs.push({ key: "session", label: "Session output" });
+  tabs.push({ key: "brief", label: "Brief and your answers" });
+  return tabs;
+}
+
+// What the page's webview is given: the task as the deck sent it, the actions it may offer, and the tabs.
+function taskPage(task) {
+  return {
+    task,
+    tabs: taskTabs(task),
+    actions: (task.actions || []).filter((name) => Object.hasOwn(TASK_ACTIONS, name))
+      .map((name) => ({ name, ...TASK_ACTIONS[name] })),
+    attach: Boolean(task.attachable && validSession(task.session_id)),
+    pr: /^https:\/\//.test(task.pr || "") ? task.pr : "",
+    // Where else the page can go, each from the task's own data: pull requests its session linked
+    // (a command task opens its own), and the task Cut tickets queued.
+    pulls: linkedPulls(task),
+    ticketsTask: validTaskId(task.tickets_task) ? Number(task.tickets_task) : null,
+    worktree: Boolean(task.worktree),
+    // Where each finding opens in the worktree, or null: the page links only these.
+    places: (task.findings || []).map((finding) => findingPlace(finding, task.worktree)),
+  };
+}
+
+// The https pull request links a task's session made, other than its own pr, each with a label.
+function linkedPulls(task) {
+  const urls = Array.isArray(task.pulls) ? task.pulls : [];
+  return [...new Set(urls.filter((url) => typeof url === "string" && /^https:\/\/[^\s]+$/.test(url) && url !== task.pr))]
+    .map((url) => {
+      const number = /\/pull\/([0-9]{1,9})$/.exec(url);
+      return { url, label: number ? `Open pull request #${number[1]}` : "Open linked pull request" };
+    });
+}
+
+// A path inside a worktree, as the deck's file route takes it (tasks.parts_of): relative, no '..',
+// no empty or '.' parts, no NUL. Returns the path with './' prefixes dropped, or null.
+function worktreePath(value) {
+  if (typeof value !== "string" || !value || value.length > 4096 || value.includes("\0") || value.startsWith("/")) return null;
+  const parts = value.split("/").filter((part, n) => !(part === "." && n === 0));
+  if (!parts.length || parts.some((part) => !part || part === "." || part === "..")) return null;
+  return parts.join("/");
+}
+
+// Where a Codex finding points, as a worktree path and a 1-based line, or null. Codex may name the
+// file from the worktree's top or by its full path inside the worktree.
+function findingPlace(finding, worktree) {
+  if (!finding || typeof finding.file !== "string") return null;
+  let file = finding.file.trim();
+  const root = typeof worktree === "string" ? trimSlash(worktree) : "";
+  if (file.startsWith("/")) {
+    if (!root || root === "/" || !file.startsWith(root + "/")) return null;
+    file = file.slice(root.length + 1);
+  }
+  const where = worktreePath(file);
+  if (!where) return null;
+  const line = Number.isInteger(finding.line) && finding.line > 0 ? finding.line : 1;
+  return { path: where, line };
+}
+
+// The read-only documents both sides of a diff come from: finkydeck-file:/<id>/<base|work>/<path>.
+// The side "empty" is the missing side of an added or deleted file: empty text, never asked of the deck.
+const FILE_SCHEME = "finkydeck-file";
+const FILE_SIDES = ["base", "work", "empty"];
+
+function filePath(id, side, path) {
+  const where = worktreePath(path);
+  if (!validTaskId(id) || !FILE_SIDES.includes(side) || !where) return null;
+  return `/${Number(id)}/${side}/${where}`;
+}
+
+function parseFilePath(uriPath) {
+  const found = /^\/([0-9]{1,9})\/(base|work|empty)\/(.+)$/.exec(String(uriPath || ""));
+  const where = found && worktreePath(found[3]);
+  return where && validTaskId(found[1]) ? { id: Number(found[1]), side: found[2], path: where } : null;
+}
+
+// The deck route for one side of a file. Throws for a path that cannot be sent: not UTF-8 (git
+// kept its bytes, which JSON carries as lone surrogates), or not inside the worktree.
+function fileRoute(id, side, path) {
+  const where = worktreePath(path);
+  if (side === "empty" || !filePath(id, side, path)) throw new Error("That is not a file inside the task's worktree");
+  let encoded;
+  try {
+    encoded = encodeURIComponent(where);
+  } catch {
+    throw new Error("That file's name is not UTF-8, so VS Code can't open it; open the worktree in a new window to see it");
+  }
+  return `/api/task/${Number(id)}/file?side=${side}&path=${encoded}`;
+}
+
+// The two sides of a changed file, each { side, path }: the base side has the old path of a rename or
+// copy. An added file has no base and a deleted one no worktree copy, so that side is empty rather than
+// read: at that path the deck may now find a directory (a file replaced by one, or the reverse).
+function diffSides(change) {
+  const base = { side: "base", path: change.old_path || change.path };
+  const work = { side: "work", path: change.path };
+  if (change.status === "A") return { base: { side: "empty", path: change.path }, work };
+  if (change.status === "D") return { base, work: { side: "empty", path: change.path } };
+  return { base, work };
+}
+
+const CHANGE_STATUS = {
+  A: { word: "added", icon: "diff-added", color: "gitDecoration.addedResourceForeground" },
+  M: { word: "modified", icon: "diff-modified", color: "gitDecoration.modifiedResourceForeground" },
+  D: { word: "deleted", icon: "diff-removed", color: "gitDecoration.deletedResourceForeground" },
+  R: { word: "renamed", icon: "diff-renamed", color: "gitDecoration.renamedResourceForeground" },
+  C: { word: "copied", icon: "diff-added", color: "gitDecoration.addedResourceForeground" },
+  T: { word: "type changed", icon: "diff-modified", color: "gitDecoration.modifiedResourceForeground" },
+};
+
+// One changed file, as the page's Changes tab lists it. A file with no line counts
+// is binary, a link or too large: listed, but it has no text diff.
+function changeItem(change) {
+  const status = CHANGE_STATUS[change.status] || { word: change.status, icon: "diff", color: undefined };
+  const cut = change.path.lastIndexOf("/");
+  const name = change.path.slice(cut + 1);
+  const folder = cut > 0 ? change.path.slice(0, cut) : "";
+  const text = change.added !== null && change.added !== undefined;
+  const counts = text ? `+${change.added} −${change.removed || 0}` : "binary or not a plain file";
+  const description = [folder, change.old_path ? `from ${change.old_path}` : "", counts].filter(Boolean).join(" · ");
+  return { label: name, description, text, status: status.word, counts,
+           tooltip: `${change.path}\n${status.word}${change.old_path ? ` from ${change.old_path}` : ""}\n${counts}`,
+           icon: { id: status.icon, color: status.color } };
+}
+
+function ticketTitle(value) {
+  const title = typeof value === "string" ? value.trim() : "";
+  if (!title) return { error: "Give the ticket a title" };
+  if (title.length > TITLE_LIMIT) return { error: `Keep the title to ${TITLE_LIMIT} characters` };
+  return { title };
+}
+
+// The messages a task page's webview may send, each checked before anything acts on it. The page's
+// task id is the panel's own, never the webview's. Returns the message as used, or null.
+const PAGE_COMMANDS = new Set(["ready", "refresh", "act", "attach", "ticket", "copyReport", "log", "changes", "openChange",
+  "openFinding", "openTicketTask", "openWorktree", "openPullRequest"]);
+
+/** @returns {any} */
+function pageMessage(message, task) {
+  if (!message || typeof message !== "object" || !PAGE_COMMANDS.has(message.command)) return null;
+  const { command } = message;
+  if (command === "ready") return { command };
+  if (!task) return null; // nothing acts before the page has its task
+  if (command === "act") {
+    return typeof message.action === "string" && Object.hasOwn(TASK_ACTIONS, message.action)
+      && (task.actions || []).includes(message.action) ? { command, action: message.action } : null;
+  }
+  if (command === "ticket") return typeof message.title === "string" ? { command, title: message.title } : null;
+  if (command === "changes" || command === "log") return { command, fresh: message.fresh === true };
+  if (command === "openChange") {
+    const where = worktreePath(message.path);
+    const change = where && (task.changes || []).find((c) => c.path === where);
+    return change ? { command, change } : null;
+  }
+  if (command === "openFinding") {
+    const index = message.index;
+    const finding = Number.isInteger(index) && index >= 0 ? (task.findings || [])[index] : null;
+    const place = finding && findingPlace(finding, task.worktree);
+    return place ? { command, ...place } : null;
+  }
+  if (command === "openTicketTask") {
+    const made = (task.tickets || []).find((t) => t && validTaskId(t.task) && Number(t.task) === message.id);
+    if (made) return { command, id: Number(made.task) };
+    const cut = taskPage(task).ticketsTask;
+    return cut !== null && cut === message.id ? { command, id: cut } : null;
+  }
+  if (command === "openPullRequest") {
+    // No url: the task's own pr. A url: one of the pull requests its session linked, and nothing else.
+    if (message.url === undefined) return { command };
+    const linked = taskPage(task).pulls.find((p) => p.url === message.url);
+    return linked ? { command, url: linked.url } : null;
+  }
+  return { command };
+}
+
+const LOG_LIMIT = 400000;
+
+// The session a task's output is read for: a failing test or a Codex revision starts a new one.
+function logSession(task) {
+  return (task && typeof task.session_id === "string" && task.session_id) || "";
+}
+
+// The session output for the page: its last LOG_LIMIT characters, and whether it was cut.
+// The Settings tab (settings.js and media/settings.js): config.toml, read and written by the deck's own
+// `deck config get|set|remove-project`. `held` is the last `config get` answer: {schema, values, path,
+// problems, boards}. The form is drawn from its schema, so a new setting needs no code here.
+
+const SETTINGS_COMMANDS = new Set(["ready", "set", "browse", "addProject", "removeProject", "openExtensionSettings", "restart", "refresh"]);
+const SETTING_SCOPES = ["deck", "project", "board_status"];
+const BOARD_KEY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[1-9][0-9]{0,8}$/;
+
+/** @returns {any} */
+function settingOf(held, scope, key) {
+  const schema = held && Array.isArray(held.schema) ? held.schema : [];
+  return SETTING_SCOPES.includes(scope) && typeof key === "string" ? schema.find((s) => s && s.scope === scope && s.key === key) || null : null;
+}
+
+// A value as the tab may send it: null (back to the default), or a bounded string, number, boolean or
+// list of strings. The deck checks it against the schema; this only keeps out what no setting takes.
+function settingShape(value) {
+  if (value === null || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value === "string") return value.length <= 2000;
+  return Array.isArray(value) && value.length <= 50 && value.every((v) => typeof v === "string" && v.length <= 1024);
+}
+
+// The boards the tab may set a Board status for: those whose Status options the deck has cached, and
+// those config.toml already names.
+function settingBoards(held) {
+  const keys = new Set();
+  for (const b of (held && Array.isArray(held.boards) ? held.boards : [])) if (b && BOARD_KEY.test(String(b.key))) keys.add(String(b.key).toLowerCase());
+  const status = held && held.values && held.values.board_status && typeof held.values.board_status === "object" ? held.values.board_status : {};
+  for (const key of Object.keys(status)) if (BOARD_KEY.test(key)) keys.add(key.toLowerCase());
+  return [...keys];
+}
+
+// A message from the Settings tab, checked against the schema and values this panel holds: a key of
+// its scope, a project config.toml has, a board the tab shows. A project's path is set only through
+// Browse, which the extension host runs. Returns the message as used, or null.
+/** @returns {any} */
+function settingsMessage(message, held) {
+  if (!message || typeof message !== "object" || !SETTINGS_COMMANDS.has(message.command)) return null;
+  const { command } = message;
+  const projects = held && held.values && held.values.projects && typeof held.values.projects === "object" ? Object.keys(held.values.projects) : [];
+  const project = typeof message.project === "string" && projects.includes(message.project) ? message.project : null;
+  if (command === "browse" || command === "removeProject") return project ? { command, project } : null;
+  if (command !== "set") return { command };
+  const item = settingOf(held, message.scope, message.key);
+  if (!item || item.key === "path" || !Object.hasOwn(message, "value") || !settingShape(message.value)) return null;
+  const change = { scope: item.scope, key: item.key, value: message.value };
+  if (item.scope === "project") {
+    if (!project) return null;
+    change.project = project;
+  } else if (message.project !== undefined) return null;
+  if (item.scope === "board_status") {
+    const board = message.board === undefined || message.board === "" ? "" : String(message.board).toLowerCase();
+    if (board && !settingBoards(held).includes(board)) return null;
+    if (board) change.board = board;
+  } else if (message.board !== undefined) return null;
+  return { command, change };
+}
+
+// The id of one field of the tab, the same in the host and the webview.
+function settingId(scope, where, key) {
+  return `${scope}:${where || ""}:${key}`;
+}
+
+function settingLabel(key) {
+  const last = String(key).split(".").pop().replace(/_/g, " ");
+  return last.charAt(0).toUpperCase() + last.slice(1);
+}
+
+// A value as its field shows it: lists one item a line, numbers as text.
+function settingText(item, value) {
+  if (value === undefined || value === null) return "";
+  if (item.type === "list") return Array.isArray(value) ? value.join("\n") : "";
+  if (item.type === "bool") return value ? "true" : "false";
+  return String(value);
+}
+
+/**
+ * The Settings tab as fields, drawn from the schema: the deck's own by group, one card per project, and
+ * the Board status for every board and for each board the deck knows. Each field carries its value as
+ * text, whether config.toml sets it, its default as a placeholder, and the error `set` gave it.
+ * @param {any} held @param {{ restart?: string[], errors?: Record<string, string>, running?: boolean }} [extra]
+ */
+function settingsView(held, { restart = [], errors = {}, running = false } = {}) {
+  const schema = held && Array.isArray(held.schema) ? held.schema.filter((s) => s && typeof s.key === "string") : [];
+  const values = (held && held.values) || {};
+  const field = (item, set, where, options) => {
+    const has = Boolean(set) && Object.hasOwn(set, item.key);
+    const value = has ? set[item.key] : item.default;
+    const id = settingId(item.scope, where, item.key);
+    return { id, scope: item.scope, where: where || "", key: item.key, label: settingLabel(item.key), type: options ? "choice" : item.type,
+             help: String(item.help || ""), group: String(item.group || ""), apply: item.apply === "restart" ? "restart" : "live",
+             set: has, text: settingText(item, value),
+             placeholder: has && value === "" ? "(empty)" : item.example ? `e.g. ${settingText(item, item.example)}` : settingText(item, item.default),
+             checked: item.type === "bool" ? Boolean(value) : undefined,
+             choices: options || (Array.isArray(item.choices) ? item.choices.map(String) : undefined),
+             defaultText: settingText(item, item.default), min: item.min, max: item.max, error: errors[id] || "" };
+  };
+  const groups = [];
+  for (const item of schema.filter((s) => s.scope === "deck")) {
+    const title = String(item.group || "Deck");
+    let group = groups.find((g) => g.title === title);
+    if (!group) groups.push(group = { title, fields: [] });
+    group.fields.push(field(item, values.deck || {}, ""));
+  }
+  const projects = Object.entries(values.projects || {}).map(([name, set]) => ({
+    name, path: typeof set.path === "string" ? set.path : "", pathError: errors[settingId("project", name, "path")] || "",
+    fields: schema.filter((s) => s.scope === "project" && s.key !== "path").map((item) => field(item, set, name)),
+  }));
+  const statusItems = schema.filter((s) => s.scope === "board_status");
+  const status = values.board_status || {};
+  const cached = new Map((held && Array.isArray(held.boards) ? held.boards : []).map((b) => [String(b.key).toLowerCase(), b]));
+  const boards = settingBoards(held).sort().map((key) => {
+    const known = cached.get(key);
+    const options = known && Array.isArray(known.statuses) ? known.statuses.filter((n) => typeof n === "string") : [];
+    return { key, title: known && known.title ? String(known.title) : key, known: Boolean(known),
+             fields: statusItems.map((item) => field(item, status[key] || {}, key, ["", ...new Set([...options, ...((status[key] || {})[item.key] ? [status[key][item.key]] : [])])])) };
+  });
+  return {
+    path: held && typeof held.path === "string" ? held.path : "", running: Boolean(running), exists: !held || held.exists !== false,
+    problems: (held && Array.isArray(held.problems) ? held.problems : []).map(String),
+    restart: restart.filter((k) => typeof k === "string"), deck: groups, projects,
+    boardStatus: { all: statusItems.map((item) => field(item, status[""] || {}, "")), boards },
+  };
+}
+
+// What one field's typed text is as a value to send: a number for a number field (when it is one; the
+// deck explains a refusal otherwise), a list for a list. An emptied number or list goes back to the
+// default (null); an emptied text field is empty text, unless its default is empty too (Reset goes back
+// to a default). The webview carries a copy, which the unit tests compare.
+function settingInput(type, text, emptyDefault = true) {
+  if (type === "bool") return Boolean(text);
+  const raw = typeof text === "string" ? text : "";
+  if (type === "list") {
+    const items = raw.split("\n").map((s) => s.trim()).filter(Boolean);
+    return items.length ? items : null;
+  }
+  if (raw.trim() === "") return type === "str" && !emptyDefault ? "" : null;
+  if (type === "int") return /^-?[0-9]+$/.test(raw.trim()) ? Number(raw.trim()) : raw;
+  return raw;
+}
+
+function logTail(text) {
+  const all = typeof text === "string" ? text : "";
+  return all.length > LOG_LIMIT ? { text: all.slice(-LOG_LIMIT), cut: all.length - LOG_LIMIT } : { text: all, cut: 0 };
+}
+
+// Secrets out of what the extension shows: the same (kind, pattern) list as deck/redact.py, each replaced
+// with «redacted:<kind>». Both are checked against the fake cases in test/redact-cases.json, so a pattern
+// added there is added here, with a case of its own. A pattern with a group redacts only the group.
+const REDACTIONS = [
+  ["private-key", "-----BEGIN[A-Z0-9 ]{0,40} PRIVATE KEY-----[\\s\\S]*?(?:-----END[A-Z0-9 ]{0,40} PRIVATE KEY-----|$)", ""],
+  ["github", "\\b(?:gh[pousr]_[A-Za-z0-9]{20,255}|github_pat_[A-Za-z0-9_]{20,255})", ""],
+  ["anthropic", "\\bsk-ant-[A-Za-z0-9_-]{20,}", ""],
+  ["openai", "\\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}", ""],
+  ["aws", "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b", ""],
+  ["slack", "\\bxox[abprs]-[A-Za-z0-9-]{10,}", ""],
+  ["google", "\\bAIza[0-9A-Za-z_-]{35}", ""],
+  ["jwt", "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}", ""],
+  ["bearer", "\\bbearer\\s+([A-Za-z0-9._~+/-]{16,}=*)", "i"],
+  ["authorization", "\\bauthorization\\s*[:=]\\s*(?:basic|token|digest)\\s+([A-Za-z0-9._~+/=-]{8,})", "i"],
+  ["url-credentials", "\\b[a-z][a-z0-9+.-]*://[A-Za-z0-9._~%+-]+:([A-Za-z0-9._~%!$&'*+,;=-]+)@", "i"],
+  ["assignment", "\\b[A-Za-z0-9_]*(?:password|passwd|secret|token|api_?key)[A-Za-z0-9_]*=[\"']?([A-Za-z0-9_\\-+/.~%]{6,})", "i"],
+];
+// The d flag gives each group's place, so only the secret is replaced. Built with RegExp, not literals.
+const REDACTING = REDACTIONS.map(([kind, source, flags]) => ({ kind, pattern: new RegExp(source, `gd${flags}`) }));
+const REDACTION_KINDS = REDACTIONS.map(([kind]) => kind);
+
+// The text with every secret shape replaced, and each of `known` (the window's own token) too.
+/** @param {any} text @param {string[]} [known] */
+function redact(text, known = []) {
+  if (typeof text !== "string" || !text) return text;
+  for (const { kind, pattern } of REDACTING) {
+    const mark = `«redacted:${kind}»`;
+    let out = "", last = 0;
+    pattern.lastIndex = 0;
+    for (let found = pattern.exec(text); found; found = pattern.exec(text)) {
+      /** @type {any} */
+      const indices = found.indices;
+      const [start, end] = indices.length > 1 && indices[1] ? indices[1] : indices[0];
+      out += text.slice(last, start) + mark;
+      last = end;
+      if (found[0] === "") pattern.lastIndex++;
+    }
+    text = out + text.slice(last);
+  }
+  for (const secret of known) {
+    if (typeof secret === "string" && secret.length >= 8) text = text.split(secret).join("«redacted:deck-token»");
+  }
+  return text;
+}
+
+module.exports = {
+  readsTokenHash,
+  REDACTION_KINDS, redact,
+  taskSections, icon, validSession, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
+  offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, parsePid,
+  pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, setupRows, plistWorkingDirectory,
+  isDeckServe, parseProcess, sameProcess, launchdPid, portOf,
+  KINDS, kindChoices, taskForm, specPrompt, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
+  taskCard, boardChoices, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage,
+  RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, boardFilter, boardView, epicOf, epicOptions, boardBadges, createRepos, boardCreate,
+  READINESS, readinessOf, BOARD_COMMANDS, boardMessage, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, laneTickets, takeoverConfirm,
+  TASK_ACTIONS, validTaskId, taskTabs, taskPage, worktreePath, findingPlace, FILE_SCHEME, filePath, parseFilePath, fileRoute,
+  diffSides, changeItem, ticketTitle, PAGE_COMMANDS, pageMessage, LOG_LIMIT, logSession, logTail,
+  SETTINGS_COMMANDS, settingsMessage, settingsView, settingId, settingInput, settingBoards,
+};

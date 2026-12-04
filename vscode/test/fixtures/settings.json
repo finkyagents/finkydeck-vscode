@@ -1,0 +1,804 @@
+{
+ "schema": [
+  {
+   "key": "max_parallel",
+   "scope": "deck",
+   "type": "int",
+   "default": 3,
+   "help": "Sessions, test runs and Codex reviews running at once; one waiting on you holds none",
+   "group": "Work",
+   "apply": "live",
+   "min": 1,
+   "max": 20
+  },
+  {
+   "key": "stop_at_percent",
+   "scope": "deck",
+   "type": "int",
+   "default": 75,
+   "help": "No new work once a subscription window is this full",
+   "group": "Work",
+   "apply": "live",
+   "min": 1,
+   "max": 100
+  },
+  {
+   "key": "stage_minutes",
+   "scope": "deck",
+   "type": "int",
+   "default": 90,
+   "help": "A working session is stopped after this long",
+   "group": "Work",
+   "apply": "live",
+   "min": 1,
+   "max": 1440
+  },
+  {
+   "key": "review_rounds",
+   "scope": "deck",
+   "type": "int",
+   "default": 3,
+   "help": "Codex rounds before the work goes to you regardless",
+   "group": "Work",
+   "apply": "live",
+   "min": 1,
+   "max": 10
+  },
+  {
+   "key": "codex_model",
+   "scope": "deck",
+   "type": "str",
+   "help": "The model Codex reviews with; empty: Codex's own default",
+   "group": "Work",
+   "apply": "live",
+   "pattern": "[A-Za-z0-9_.:-]{0,80}",
+   "example": "gpt-6.2-sol",
+   "default": ""
+  },
+  {
+   "key": "codex_effort",
+   "scope": "deck",
+   "type": "str",
+   "help": "Codex reasoning effort; empty: the model's default",
+   "group": "Work",
+   "apply": "live",
+   "pattern": "[A-Za-z0-9_-]{0,40}",
+   "example": "high",
+   "default": ""
+  },
+  {
+   "key": "codex_recheck_effort",
+   "scope": "deck",
+   "type": "str",
+   "help": "Codex reasoning effort when it checks a revision against its earlier findings; empty: codex_effort",
+   "group": "Work",
+   "apply": "live",
+   "pattern": "[A-Za-z0-9_-]{0,40}",
+   "example": "medium",
+   "default": ""
+  },
+  {
+   "key": "revise_on",
+   "scope": "deck",
+   "type": "choice",
+   "default": "warning",
+   "help": "The least serious Codex finding that sends work back for a revision; the rest come to you with the work",
+   "group": "Work",
+   "apply": "live",
+   "choices": [
+    "warning",
+    "critical"
+   ]
+  },
+  {
+   "key": "port",
+   "scope": "deck",
+   "type": "int",
+   "default": 8770,
+   "help": "The port the deck's API listens on, on 127.0.0.1",
+   "group": "Work",
+   "apply": "restart",
+   "min": 1024,
+   "max": 65535
+  },
+  {
+   "key": "loop_seconds",
+   "scope": "deck",
+   "type": "int",
+   "default": 20,
+   "help": "How often the deck moves its tasks along",
+   "group": "Timing",
+   "apply": "live",
+   "min": 5,
+   "max": 600
+  },
+  {
+   "key": "limits_often_seconds",
+   "scope": "deck",
+   "type": "int",
+   "default": 300,
+   "help": "How old a usage reading may be while VS Code watches or work waits",
+   "group": "Timing",
+   "apply": "live",
+   "min": 60,
+   "max": 3600
+  },
+  {
+   "key": "limits_idle_seconds",
+   "scope": "deck",
+   "type": "int",
+   "default": 1800,
+   "help": "How old a usage reading may be otherwise",
+   "group": "Timing",
+   "apply": "live",
+   "min": 60,
+   "max": 86400
+  },
+  {
+   "key": "night",
+   "scope": "deck",
+   "type": "str",
+   "default": "20:00-08:00",
+   "help": "At night a window that resets before morning may be used up; empty turns this off",
+   "group": "Timing",
+   "apply": "live",
+   "pattern": "(?:(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9])?"
+  },
+  {
+   "key": "test_timeout_minutes",
+   "scope": "deck",
+   "type": "int",
+   "default": 20,
+   "help": "A project's test run is stopped after this long",
+   "group": "Timing",
+   "apply": "live",
+   "min": 1,
+   "max": 720
+  },
+  {
+   "key": "codex_timeout_minutes",
+   "scope": "deck",
+   "type": "int",
+   "default": 30,
+   "help": "A Codex review is stopped after this long",
+   "group": "Timing",
+   "apply": "live",
+   "min": 1,
+   "max": 720
+  },
+  {
+   "key": "unblock_give_up_minutes",
+   "scope": "deck",
+   "type": "int",
+   "default": 60,
+   "help": "After a merge, how long the deck keeps trying to unblock the tickets it waited on",
+   "group": "Timing",
+   "apply": "live",
+   "min": 1,
+   "max": 10080
+  },
+  {
+   "key": "keep_finished_days",
+   "scope": "deck",
+   "type": "int",
+   "default": 30,
+   "help": "A finished task's folder (report, test output, reviews) is removed after this many days; 0 keeps it",
+   "group": "Timing",
+   "apply": "live",
+   "min": 0,
+   "max": 3650
+  },
+  {
+   "key": "board_watch_seconds",
+   "scope": "deck",
+   "type": "int",
+   "default": 120,
+   "help": "A board stays watched this long after VS Code last read it",
+   "group": "Board",
+   "apply": "live",
+   "min": 30,
+   "max": 3600
+  },
+  {
+   "key": "board_check_seconds",
+   "scope": "deck",
+   "type": "int",
+   "default": 30,
+   "help": "How often a watched board is checked for changes (1 point)",
+   "group": "Board",
+   "apply": "live",
+   "min": 10,
+   "max": 600
+  },
+  {
+   "key": "board_full_minutes",
+   "scope": "deck",
+   "type": "int",
+   "default": 15,
+   "help": "A watched board is read whole at least this often",
+   "group": "Board",
+   "apply": "live",
+   "min": 1,
+   "max": 1440
+  },
+  {
+   "key": "board_list_minutes",
+   "scope": "deck",
+   "type": "int",
+   "default": 10,
+   "help": "How often the list of boards is read again",
+   "group": "Board",
+   "apply": "live",
+   "min": 1,
+   "max": 1440
+  },
+  {
+   "key": "board_fields.status",
+   "scope": "deck",
+   "type": "str",
+   "default": "Status",
+   "help": "The board's single-select field that holds a card's column",
+   "group": "Board",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f]{1,100}"
+  },
+  {
+   "key": "board_fields.priority",
+   "scope": "deck",
+   "type": "str",
+   "default": "Priority",
+   "help": "The organization's issue field that holds Priority",
+   "group": "Board",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f]{1,100}"
+  },
+  {
+   "key": "board_fields.size",
+   "scope": "deck",
+   "type": "str",
+   "default": "Size",
+   "help": "The board's single-select field that holds Size",
+   "group": "Board",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f]{1,100}"
+  },
+  {
+   "key": "labels.blocked",
+   "scope": "deck",
+   "type": "str",
+   "default": "blocked",
+   "help": "An issue that waits on others; Run refuses it",
+   "group": "Labels",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f,]{1,50}"
+  },
+  {
+   "key": "labels.parked",
+   "scope": "deck",
+   "type": "str",
+   "default": "parked",
+   "help": "An issue set aside; Run refuses it",
+   "group": "Labels",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f,]{1,50}"
+  },
+  {
+   "key": "labels.ready",
+   "scope": "deck",
+   "type": "str",
+   "default": "ready-for-agent",
+   "help": "What an unblocked ticket is labelled after its blockers close",
+   "group": "Labels",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f,]{1,50}"
+  },
+  {
+   "key": "labels.guarded",
+   "scope": "deck",
+   "type": "str",
+   "default": "guarded",
+   "help": "A ticket that reaches risk limits, a broker, credentials or capital; Run ready leaves it to its own Run",
+   "group": "Labels",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f,]{1,50}"
+  },
+  {
+   "key": "labels.research",
+   "scope": "deck",
+   "type": "str",
+   "default": "kind:research",
+   "help": "A research issue",
+   "group": "Labels",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f,]{1,50}"
+  },
+  {
+   "key": "labels.implementation",
+   "scope": "deck",
+   "type": "str",
+   "default": "kind:implementation",
+   "help": "An implementation issue, run as development",
+   "group": "Labels",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f,]{1,50}"
+  },
+  {
+   "key": "labels.spike",
+   "scope": "deck",
+   "type": "str",
+   "default": "kind:spike",
+   "help": "A spike, run as development",
+   "group": "Labels",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f,]{1,50}"
+  },
+  {
+   "key": "labels.decision",
+   "scope": "deck",
+   "type": "str",
+   "default": "kind:decision",
+   "help": "An owner decision",
+   "group": "Labels",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f,]{1,50}"
+  },
+  {
+   "key": "labels.section",
+   "scope": "deck",
+   "type": "str",
+   "default": "section:",
+   "help": "The prefix of a research epic's section label, e.g. section:C",
+   "group": "Labels",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f,]{1,50}"
+  },
+  {
+   "key": "path",
+   "scope": "project",
+   "type": "str",
+   "help": "The project's git checkout",
+   "group": "Project",
+   "apply": "live",
+   "pattern": "[^\\x00]{1,1024}",
+   "default": ""
+  },
+  {
+   "key": "base",
+   "scope": "project",
+   "type": "str",
+   "default": "origin/main",
+   "help": "What a task's branch starts from, and the pull request's base",
+   "group": "Project",
+   "apply": "live",
+   "pattern": "[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}"
+  },
+  {
+   "key": "notes_dir",
+   "scope": "project",
+   "type": "str",
+   "default": "docs/research",
+   "help": "Where research notes are written",
+   "group": "Project",
+   "apply": "live",
+   "pattern": "[A-Za-z0-9_][A-Za-z0-9_./ -]{0,200}"
+  },
+  {
+   "key": "test",
+   "scope": "project",
+   "type": "str",
+   "help": "The command a dev task must make pass",
+   "group": "Project",
+   "apply": "live",
+   "pattern": "[^\\x00]{0,2000}",
+   "example": "make test",
+   "default": ""
+  },
+  {
+   "key": "prepare",
+   "scope": "project",
+   "type": "str",
+   "help": "Runs before the tests, with network; it should run no worktree code",
+   "group": "Project",
+   "apply": "live",
+   "pattern": "[^\\x00]{0,2000}",
+   "example": "uv sync --locked --no-install-project --no-build",
+   "default": ""
+  },
+  {
+   "key": "review",
+   "scope": "project",
+   "type": "bool",
+   "default": true,
+   "help": "Send finished work to Codex",
+   "group": "Project",
+   "apply": "live"
+  },
+  {
+   "key": "permission_mode",
+   "scope": "project",
+   "type": "choice",
+   "default": "auto",
+   "help": "The permission mode of the background sessions",
+   "group": "Project",
+   "apply": "live",
+   "choices": [
+    "auto",
+    "acceptEdits",
+    "default",
+    "plan",
+    "dontAsk",
+    "bypassPermissions"
+   ]
+  },
+  {
+   "key": "sandbox_read",
+   "scope": "project",
+   "type": "list",
+   "default": [],
+   "help": "More folders under your home the tests may read",
+   "group": "Project",
+   "apply": "live",
+   "pattern": "[^\\x00]{1,1024}"
+  },
+  {
+   "key": "add_dirs",
+   "scope": "project",
+   "type": "list",
+   "default": [],
+   "help": "More folders the sessions may read, each passed as --add-dir",
+   "group": "Project",
+   "apply": "live",
+   "pattern": "[^\\x00]{1,1024}"
+  },
+  {
+   "key": "settings",
+   "scope": "project",
+   "type": "str",
+   "help": "A Claude Code settings file in the deck's home that the sessions load with --settings",
+   "group": "Project",
+   "apply": "live",
+   "pattern": "[^\\x00]{0,1024}",
+   "example": "~/.finkydeck/settings/example.json",
+   "default": ""
+  },
+  {
+   "key": "remote",
+   "scope": "project",
+   "type": "str",
+   "default": "origin",
+   "help": "The git remote tasks fetch from and push to",
+   "group": "Git",
+   "apply": "live",
+   "pattern": "[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}"
+  },
+  {
+   "key": "merge_method",
+   "scope": "project",
+   "type": "choice",
+   "default": "squash",
+   "help": "How Merge merges a task's pull request",
+   "group": "Git",
+   "apply": "live",
+   "choices": [
+    "squash",
+    "merge",
+    "rebase"
+   ]
+  },
+  {
+   "key": "branch_prefix",
+   "scope": "project",
+   "type": "str",
+   "default": "deck/",
+   "help": "What a task's branch name starts with, before <id>-<title>",
+   "group": "Git",
+   "apply": "live",
+   "pattern": "(?:[A-Za-z0-9_][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*[/-]?)*"
+  },
+  {
+   "key": "issues_repo",
+   "scope": "project",
+   "type": "str",
+   "help": "The repository its dev tickets come from, when not its own; set, the project is treated as public",
+   "group": "Git",
+   "apply": "live",
+   "pattern": "(?:[A-Za-z0-9-]+/[A-Za-z0-9._-]+)?",
+   "example": "owner/repo",
+   "default": ""
+  },
+  {
+   "key": "workflows.research",
+   "scope": "project",
+   "type": "str",
+   "help": "The project's own skill that runs a research task; empty: the deck's brief",
+   "group": "Workflows",
+   "apply": "live",
+   "pattern": "(?:[a-z0-9][a-z0-9-]*)?",
+   "example": "research-section",
+   "default": ""
+  },
+  {
+   "key": "workflows.dev",
+   "scope": "project",
+   "type": "str",
+   "help": "The project's own skill that runs a dev task; empty: the deck's brief",
+   "group": "Workflows",
+   "apply": "live",
+   "pattern": "(?:[a-z0-9][a-z0-9-]*)?",
+   "default": ""
+  },
+  {
+   "key": "workflows.spec",
+   "scope": "project",
+   "type": "str",
+   "help": "The project's own skill that runs a spec task",
+   "group": "Workflows",
+   "apply": "live",
+   "pattern": "(?:[a-z0-9][a-z0-9-]*)?",
+   "example": "to-spec",
+   "default": ""
+  },
+  {
+   "key": "workflows.tickets",
+   "scope": "project",
+   "type": "str",
+   "help": "The project's own skill that runs a tickets task",
+   "group": "Workflows",
+   "apply": "live",
+   "pattern": "(?:[a-z0-9][a-z0-9-]*)?",
+   "example": "to-tickets",
+   "default": ""
+  },
+  {
+   "key": "workflows.decision",
+   "scope": "project",
+   "type": "str",
+   "help": "The project's own skill that runs a decision task",
+   "group": "Workflows",
+   "apply": "live",
+   "pattern": "(?:[a-z0-9][a-z0-9-]*)?",
+   "default": ""
+  },
+  {
+   "key": "models.research",
+   "scope": "project",
+   "type": "str",
+   "help": "The Claude model a research session runs on, an alias or a full id; empty: Claude Code's default",
+   "group": "Models",
+   "apply": "live",
+   "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_.\\[\\]-]{0,79})?",
+   "example": "opus",
+   "default": ""
+  },
+  {
+   "key": "models.dev",
+   "scope": "project",
+   "type": "str",
+   "help": "The Claude model a dev session runs on, an alias or a full id; empty: Claude Code's default",
+   "group": "Models",
+   "apply": "live",
+   "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_.\\[\\]-]{0,79})?",
+   "example": "opus",
+   "default": ""
+  },
+  {
+   "key": "models.spec",
+   "scope": "project",
+   "type": "str",
+   "help": "The Claude model a spec session runs on, an alias or a full id; empty: Claude Code's default",
+   "group": "Models",
+   "apply": "live",
+   "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_.\\[\\]-]{0,79})?",
+   "example": "opus",
+   "default": ""
+  },
+  {
+   "key": "models.tickets",
+   "scope": "project",
+   "type": "str",
+   "help": "The Claude model a tickets session runs on, an alias or a full id; empty: Claude Code's default",
+   "group": "Models",
+   "apply": "live",
+   "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_.\\[\\]-]{0,79})?",
+   "example": "opus",
+   "default": ""
+  },
+  {
+   "key": "models.decision",
+   "scope": "project",
+   "type": "str",
+   "help": "The Claude model a decision session runs on, an alias or a full id; empty: Claude Code's default",
+   "group": "Models",
+   "apply": "live",
+   "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_.\\[\\]-]{0,79})?",
+   "example": "opus",
+   "default": ""
+  },
+  {
+   "key": "models.command",
+   "scope": "project",
+   "type": "str",
+   "help": "The Claude model any other command runs on; empty: Claude Code's default",
+   "group": "Models",
+   "apply": "live",
+   "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_.\\[\\]-]{0,79})?",
+   "example": "opus",
+   "default": ""
+  },
+  {
+   "key": "models.revise",
+   "scope": "project",
+   "type": "str",
+   "help": "The Claude model a revision round runs on, after a Codex review or failed tests; empty: the stage's own",
+   "group": "Models",
+   "apply": "live",
+   "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_.\\[\\]-]{0,79})?",
+   "example": "sonnet",
+   "default": ""
+  },
+  {
+   "key": "efforts.research",
+   "scope": "project",
+   "type": "str",
+   "help": "The effort a research session runs at: low, medium, high, xhigh or max; empty: the model's default",
+   "group": "Effort",
+   "apply": "live",
+   "pattern": "(?:low|medium|high|xhigh|max)?",
+   "example": "high",
+   "default": ""
+  },
+  {
+   "key": "efforts.dev",
+   "scope": "project",
+   "type": "str",
+   "help": "The effort a dev session runs at: low, medium, high, xhigh or max; empty: the model's default",
+   "group": "Effort",
+   "apply": "live",
+   "pattern": "(?:low|medium|high|xhigh|max)?",
+   "example": "high",
+   "default": ""
+  },
+  {
+   "key": "efforts.spec",
+   "scope": "project",
+   "type": "str",
+   "help": "The effort a spec session runs at: low, medium, high, xhigh or max; empty: the model's default",
+   "group": "Effort",
+   "apply": "live",
+   "pattern": "(?:low|medium|high|xhigh|max)?",
+   "example": "high",
+   "default": ""
+  },
+  {
+   "key": "efforts.tickets",
+   "scope": "project",
+   "type": "str",
+   "help": "The effort a tickets session runs at: low, medium, high, xhigh or max; empty: the model's default",
+   "group": "Effort",
+   "apply": "live",
+   "pattern": "(?:low|medium|high|xhigh|max)?",
+   "example": "high",
+   "default": ""
+  },
+  {
+   "key": "efforts.decision",
+   "scope": "project",
+   "type": "str",
+   "help": "The effort a decision session runs at: low, medium, high, xhigh or max; empty: the model's default",
+   "group": "Effort",
+   "apply": "live",
+   "pattern": "(?:low|medium|high|xhigh|max)?",
+   "example": "high",
+   "default": ""
+  },
+  {
+   "key": "efforts.command",
+   "scope": "project",
+   "type": "str",
+   "help": "The effort any other command runs at; empty: the model's default",
+   "group": "Effort",
+   "apply": "live",
+   "pattern": "(?:low|medium|high|xhigh|max)?",
+   "example": "high",
+   "default": ""
+  },
+  {
+   "key": "efforts.revise",
+   "scope": "project",
+   "type": "str",
+   "help": "The effort a revision round runs at: low, medium, high, xhigh or max; empty: the stage's own",
+   "group": "Effort",
+   "apply": "live",
+   "pattern": "(?:low|medium|high|xhigh|max)?",
+   "example": "medium",
+   "default": ""
+  },
+  {
+   "key": "queued",
+   "scope": "board_status",
+   "type": "str",
+   "default": "In progress",
+   "help": "Run on a card, or a task queued for an issue",
+   "group": "Board status",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f]{1,100}"
+  },
+  {
+   "key": "accepted",
+   "scope": "board_status",
+   "type": "str",
+   "default": "In review",
+   "help": "Accept opened the pull request",
+   "group": "Board status",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f]{1,100}"
+  },
+  {
+   "key": "merged",
+   "scope": "board_status",
+   "type": "str",
+   "default": "Done",
+   "help": "The pull request merged",
+   "group": "Board status",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f]{1,100}"
+  }
+ ],
+ "values": {
+  "deck": {
+   "max_parallel": 4,
+   "night": "",
+   "labels.blocked": "on-hold"
+  },
+  "projects": {
+   "app": {
+    "path": "/tmp/app",
+    "test": "npm test",
+    "merge_method": "rebase",
+    "workflows.spec": "to-spec",
+    "models.dev": "opus",
+    "efforts.dev": "high"
+   },
+   "docs": {
+    "path": "/tmp/docs-site",
+    "review": false
+   }
+  },
+  "board_status": {
+   "": {
+    "merged": "Shipped"
+   },
+   "acme/1": {
+    "queued": "Doing"
+   }
+  }
+ },
+ "path": "/opt/deck-home/config.toml",
+ "exists": true,
+ "problems": [],
+ "boards": [
+  {
+   "key": "acme/1",
+   "title": "App roadmap",
+   "statuses": [
+    "Backlog",
+    "Ready",
+    "Doing",
+    "In review",
+    "Shipped"
+   ]
+  },
+  {
+   "key": "acme/2",
+   "title": "Ops",
+   "statuses": [
+    "Todo",
+    "In progress",
+    "Done"
+   ]
+  }
+ ],
+ "restart": [
+  "port"
+ ]
+}

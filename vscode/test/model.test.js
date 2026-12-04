@@ -1,0 +1,1033 @@
+// node --test vscode/test/*.test.js
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const model = require("../model");
+
+const task = (id, state, extra = {}) => ({
+  id, state, title: `Task ${id}`, project: "fund", kind_label: "Development", status: state, tone: "neutral",
+  needs_you: ["ready", "held", "pr_open", "answered"].includes(state) || Boolean(extra.waiting),
+  waiting: false, actions: [], attachable: false, session_id: null, updated: id, ...extra,
+});
+
+test("sections put what blocks a session first, keep empty ones, and Done holds every finished task", () => {
+  const tasks = [task(1, "pr_open"), task(2, "working", { waiting: true, needs_you: true }), task(3, "held"),
+                 task(4, "working"), task(5, "reviewing"), task(6, "queued"), task(7, "merged")];
+  const sections = model.taskSections(tasks);
+  assert.deepEqual(sections.map((g) => g.id), ["needs", "working", "queued", "done"]);
+  assert.deepEqual(sections[0].tasks.map((t) => t.id), [2, 3, 1]);
+  assert.deepEqual(sections[1].tasks.map((t) => t.id), [5, 4]);
+  assert.deepEqual(model.taskSections([task(6, "queued")]).map((g) => g.tasks.length), [0, 0, 1, 0]);
+  const done = model.taskSections(Array.from({ length: 40 }, (_, i) => task(i + 1, "merged")))[3];
+  assert.equal(done.tasks.length, 40);  // no cut at ten: the sidebar searches them
+  assert.equal(done.tasks[0].id, 40);
+});
+
+test("a pull request that conflicts offers Resolve before Merge, and the sidebar acts on it", () => {
+  const shown = task(1, "pr_open", { actions: ["resolve", "merge"], pr: "https://github.com/o/r/pull/7" });
+  assert.deepEqual(model.taskCard(shown).actions, [{ name: "resolve", label: "Resolve", primary: true },
+                                                   { name: "merge", label: "Merge", primary: true }]);
+  const check = (message) => model.sidebarMessage(message, { tasks: [shown] });
+  assert.equal(check({ command: "act", id: 1, action: "resolve" }).action, "resolve");
+  assert.equal(check({ command: "act", id: 1, action: "retry" }), null);
+});
+
+test("a pull request with failing checks offers Fix checks before Merge", () => {
+  const shown = task(1, "pr_open", { actions: ["fix", "merge"], pr: "https://github.com/o/r/pull/7" });
+  assert.deepEqual(model.taskCard(shown).actions, [{ name: "fix", label: "Fix checks", primary: true },
+                                                   { name: "merge", label: "Merge", primary: true }]);
+  assert.equal(model.sidebarMessage({ command: "act", id: 1, action: "fix" }, { tasks: [shown] }).action, "fix");
+  assert.equal(model.taskPage(shown).actions[0].label, "Fix failing checks");
+});
+
+test("a sidebar card offers the deck's own actions, Attach only for a sound session, and keeps what was said short", () => {
+  const card = model.taskCard(task(1, "ready", { actions: ["accept", "reject", "bogus"], attachable: true, session_id: "5292589e",
+                                                 pr: "https://github.com/o/r/pull/9", worktree: "/w" }));
+  assert.deepEqual(card.actions, [{ name: "accept", label: "Accept", primary: true }, { name: "reject", label: "Reject", primary: false }]);
+  assert.deepEqual([card.attach, card.pr, card.worktree, card.icon.rail], [true, true, true, "good"]);
+  assert.equal(model.taskCard(task(2, "working", { attachable: true, session_id: "x; rm -rf ~" })).attach, false);
+  assert.equal(model.taskCard(task(3, "working", { pr: "javascript:alert(1)" })).pr, false);
+  const asked = model.taskCard(task(4, "working", { waiting: true, asked: "x".repeat(2000) + "Which provider?" }));
+  assert.ok(asked.said.startsWith("…") && asked.said.endsWith("Which provider?") && asked.said.length === 601);
+  assert.equal(model.taskCard(task(5, "answered", { last: "Done." })).said, "Done.");
+  assert.equal(model.taskCard(task(6, "working", { waiting: true })).icon.rail, "ask");
+});
+
+test("session ids that could not have come from claude --bg never reach a terminal", () => {
+  for (const good of ["5292589e", "aa8b4bdc-739d-4a0e-8017-edcddd568696"]) assert.ok(model.validSession(good), good);
+  for (const bad of ["", "a b", "$(id)", "x;y", "`x`", null, undefined, 5, "a".repeat(65)]) {
+    assert.ok(!model.validSession(bad), String(bad));
+  }
+});
+
+test("status bar shows slots, what needs you and the pause", () => {
+  const runner = { paused: false, slots: 3, in_use: 1, idle: 1, hold: null, queue_reason: "", error: "", windows: [],
+                   limits: { claude: [{ source: "claude", kind: "five_hour", model: null, used: 40, limit: 75, resets: null }] } };
+  const state = { runner, tasks: [task(1, "ready"), task(2, "working")] };
+  assert.equal(model.statusBar(state).text, "$(layers) Deck 1/3  $(bell) 1");
+  assert.match(model.statusBar(state).tooltip, /1 waiting on you/);
+  assert.match(model.statusBar(state).tooltip, /Claude 5h: 40% used$/);
+  assert.equal(model.statusBar({ runner: { ...runner, paused: true }, tasks: [] }).text, "$(debug-pause) Deck paused");
+  assert.equal(model.statusBar(state).command, "finkydeck.home.focus");
+});
+
+test("a stopped deck's status bar starts it; one that holds the port without answering points at the sidebar", () => {
+  assert.deepEqual([model.statusBar(null).text, model.statusBar(null).command], ["$(debug-start) Deck stopped", "finkydeck.start"]);
+  assert.deepEqual([model.statusBar(null, "unanswering").text, model.statusBar(null, "unanswering").command],
+                   ["$(warning) Deck not answering", "finkydeck.home.focus"]);
+});
+
+test("only a refused connection means stopped; a missing token or anything else, not answering", () => {
+  const refused = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+  const noToken = Object.assign(new Error("There is no deck token"), { code: "NO_TOKEN" });
+  const timedOut = Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+  assert.deepEqual([refused, noToken, timedOut, Object.assign(new Error("401"), { status: 401 })].map(model.offlineReason),
+                   ["stopped", "unanswering", "unanswering", "unanswering"]);
+});
+
+test("only the deck's own state counts as an answer from the deck", () => {
+  const runner = { slots: 3, in_use: 0, windows: [] };
+  assert.ok(model.isState({ runner, tasks: [] }));
+  for (const body of [{}, null, "<html>", [], { runner, tasks: {} }, { runner: { ...runner, slots: "3" }, tasks: [] },
+                      { runner: { slots: 3, in_use: 0 }, tasks: [] }]) {
+    assert.ok(!model.isState(body), JSON.stringify(body));
+  }
+});
+
+test("the sidebar's deck shows the process, slots, quota, why work waits, errors and other sessions", () => {
+  const runner = { paused: true, slots: 3, in_use: 2, idle: 1, hold: null, queue_reason: "Every slot is in use", error: "Hold: gh failed",
+                   windows: [], limits: { claude: [{ source: "claude", kind: "five_hour", model: null, used: 41, limit: 75, resets: null },
+                                                    { source: "claude", kind: "seven_day", model: null, used: 80, limit: 75, resets: null }] } };
+  const state = { runner, tasks: [], deck: { pid: 4242, started: 1000, path: "/src/finkydeck", version: "0.2.0", managed: false },
+                  others: [{ id: "x1", name: "mine", state: "running", cwd: "/tmp/proj", kind: "interactive" }] };
+  const deck = model.deckModel({ state, offline: null, url: "http://127.0.0.1:8770", now: 1000 + 7500,
+                                 versions: { extension: "0.2.0", checkout: "0.2.0" }, link: "live" });
+  assert.deepEqual([deck.status, deck.pid, deck.uptime, deck.version, deck.link], ["running", 4242, "2h 5m", "0.2.0", "live"]);
+  assert.deepEqual([deck.slots, deck.inUse, deck.idle, deck.paused], [3, 2, 1, true]);
+  assert.deepEqual(deck.limits.map((w) => [w.label, w.used, w.over]), [["Claude 5h", 41, false], ["Claude 7d", 80, true]]);
+  assert.deepEqual([deck.waitsLabel, deck.waits, deck.loopError], ["Queue waits", "Every slot is in use", "Hold: gh failed"]);
+  assert.deepEqual(deck.others.map((o) => [o.name, o.state, o.kind, o.folder]), [["mine", "running", "interactive", "proj"]]);
+  assert.deepEqual(deck.advice, []);
+  const stopped = model.deckModel({ state: null, offline: "stopped", url: "http://127.0.0.1:8770", now: 0, versions: {} });
+  assert.deepEqual([stopped.status, stopped.url], ["stopped", "http://127.0.0.1:8770"]);
+  assert.equal(model.deckModel({ state: null, offline: "unanswering", error: "timeout", url: "u", now: 0, versions: {} }).status, "unanswering");
+  const old = model.deckModel({ state: { ...state, deck: { ...state.deck, version: "0.1.0" } }, offline: null, url: "u", now: 0,
+                                versions: { extension: "0.2.0", checkout: "0.2.0" } });
+  assert.deepEqual(old.advice.map((a) => [a.action, a.command]), [["restart", "restart"]]);
+});
+
+test("versions that part offer Restart for an older deck and Reinstall for an older extension", () => {
+  for (const [version, reads] of [["0.12.0", true], ["0.13.1", true], ["1.0.0", true], ["0.11.0", false], ["0.9.9", false],
+                                   ["", false], [undefined, false], [12, false]]) {
+    assert.equal(model.readsTokenHash(version), reads, String(version));
+  }
+  assert.deepEqual(model.versionAdvice({ extension: "0.2.0", deck: "0.2.0", checkout: "0.2.0" }), []);
+  assert.deepEqual(model.versionAdvice({ extension: "0.2.0", deck: "0.1.0", checkout: "0.2.0" }).map((a) => a.action), ["restart"]);
+  assert.deepEqual(model.versionAdvice({ extension: "0.1.0", deck: "0.2.0", checkout: "0.2.0" }).map((a) => a.action), ["reinstall"]);
+  assert.deepEqual(model.versionAdvice({ extension: "0.1.0", deck: "0.1.0", checkout: "0.2.0" }).map((a) => a.action), ["restart", "reinstall"]);
+  assert.deepEqual(model.versionAdvice({ extension: "0.2.0", deck: undefined, checkout: undefined }).map((a) => a.action), ["manual"]);
+  const older = { runner: { slots: 3, in_use: 0, windows: [] }, tasks: [], deck: { pid: 1, started: 0, version: "0.1.0" } };
+  const deck = model.deckModel({ state: older, offline: null, url: "u", now: 0, versions: { extension: "0.2.0" } });
+  assert.deepEqual(deck.advice.map((a) => [a.action, a.command]), [["restart", "restart"]]);
+  // A deck from before the version report has no /api/shutdown either: it gets the steps, not a Restart that fails.
+  const oldest = model.deckModel({ state: { runner: older.runner, tasks: [] }, offline: null, url: "u", now: 0, versions: { extension: "0.2.0" } });
+  assert.deepEqual([oldest.advice[0].action, oldest.advice[0].command, oldest.advice[0].detail], ["manual", undefined, model.MANUAL_RESTART]);
+  // The steps cover each way such a deck runs: a terminal, launchd, and in the background, by a checked pid.
+  for (const step of ["Ctrl-C", "launchctl bootout", "lsof -nP -iTCP:", "ps -o command= -p", "-m deck serve", "kill <pid>"]) {
+    assert.ok(model.MANUAL_RESTART.includes(step), step);
+  }
+});
+
+test("Stop's question names what it cuts short and what it costs", () => {
+  const text = model.stopWarning([{ id: 13, state: "reviewing" }]);
+  assert.equal(text, "#13 is in Codex review. Stopping cuts it short, and the deck runs it again after it starts, which costs " +
+                     "another Codex run. Background Claude sessions keep running and the deck picks them up again.");
+  assert.match(model.stopWarning([{ id: 3, state: "testing" }, { id: 4, state: "testing" }]),
+               /^#3 is running its tests; #4 is running its tests\. Stopping cuts them short, and the deck runs them again after it starts\. /);
+});
+
+test("Force stop takes only a plain pid, and only a process running -m deck serve", () => {
+  assert.deepEqual(["4242\n", " 77 ", "", "1", "12 13", "-5", "4242; rm", null].map(model.parsePid), [4242, 77, null, null, null, null, null, null]);
+  for (const deck of ["/usr/bin/python3 -m deck serve", "python3 -m deck serve --port 8781", "/x/Python -m  deck serve"]) {
+    assert.ok(model.isDeckServe(deck), deck);
+  }
+  for (const other of ["", "/bin/zsh", "python3 -m deck list", "python3 -m deckserve", "vim -m deck serveX", "vim -m deck serve",
+                       "sh -c python3 -m deck serve", "python3 -m deck serve; rm -rf x", "/x/python3 -m deck serve --port 1 --x"]) {
+    assert.ok(!model.isDeckServe(other), other);
+  }
+});
+
+test("Force stop tells a process from a later one with its pid by start and command", () => {
+  const seen = model.parseProcess("Sun Nov  2 14:18:47 2026     /usr/bin/python3 -m deck serve\n");
+  assert.deepEqual(seen, { started: "Sun Nov 2 14:18:47 2026", command: "/usr/bin/python3 -m deck serve" });
+  assert.ok(model.sameProcess(seen, model.parseProcess("Sun Nov 2 14:18:47 2026 /usr/bin/python3 -m deck serve")));
+  assert.ok(!model.sameProcess(seen, model.parseProcess("Sun Nov  2 14:18:48 2026 /usr/bin/python3 -m deck serve")));
+  assert.ok(!model.sameProcess(seen, null));
+  assert.equal(model.parseProcess(""), null);
+  assert.equal(model.launchdPid("gui/501/local.finkydeck = {\n\tstate = running\n\tpid = 4242\n}"), 4242);
+  assert.equal(model.launchdPid("gui/501/local.finkydeck = {\n\tstate = not running\n}"), null);
+});
+
+test("uptime and port read plainly", () => {
+  assert.deepEqual([5, 125, 7500, 200000].map(model.uptime), ["5s", "2m", "2h 5m", "2d 7h"]);
+  assert.deepEqual(["http://127.0.0.1:8781", "http://127.0.0.1", "not a url"].map(model.portOf), [8781, null, null]);
+});
+
+test("a task is announced once per state it reaches that needs you", () => {
+  const seen = new Set();
+  const waiting = task(1, "working", { waiting: true, needs_you: true });
+  assert.deepEqual(model.announcements([waiting, task(2, "working")], seen).map((t) => t.id), [1]);
+  seen.add(model.seenKey(waiting));
+  assert.deepEqual(model.announcements([waiting], seen), []);
+  assert.deepEqual(model.announcements([task(1, "ready")], seen).map((t) => t.id), [1]);  // moved on, needs you again
+});
+
+test("fences cannot be closed by the text inside", () => {
+  const fenced = model.fence("a ```` b");
+  assert.ok(fenced.startsWith("`````text\n") && fenced.endsWith("\n`````"));
+});
+
+// Delegating work: the New task form, a task from the editor, the ISSUES view.
+
+const projects = [
+  { name: "fund", path: "/src/fund", workflows: { research: "research-section", spec: "spec-phase" }, issues: true },
+  { name: "deck", path: "/src/fund/tools/deck", workflows: {}, issues: false },
+];
+
+test("the form's workflows a project has no skill for are disabled, and say why", () => {
+  const fund = model.kindChoices(projects[0]);
+  assert.deepEqual(fund.map((c) => [c.kind, c.enabled]),
+                   [["research", true], ["dev", true], ["spec", true], ["decision", false], ["command", true]]);
+  assert.equal(fund[0].note, "research-section skill");
+  assert.equal(fund.find((c) => c.kind === "decision").note, "fund names no decision skill");
+  assert.deepEqual(model.kindChoices(projects[1]).filter((c) => !c.enabled).map((c) => c.kind), ["spec", "decision"]);
+});
+
+test("the form is checked as the deck checks it, and sends only what the deck reads", () => {
+  const good = { project: "fund", kind: "dev", title: "  Fix login ", prompt: " Make it work\n", issue: " 12 " };
+  assert.deepEqual(model.taskForm(good, projects),
+                   { errors: {}, body: { project: "fund", kind: "dev", title: "Fix login", prompt: "Make it work", issue: "12" } });
+  assert.deepEqual(model.taskForm({ ...good, issue: "" }, projects).body,
+                   { project: "fund", kind: "dev", title: "Fix login", prompt: "Make it work" });
+  const errors = (form) => Object.keys(model.taskForm({ ...good, ...form }, projects).errors);
+  assert.deepEqual(errors({ project: "elsewhere" }), ["project"]);
+  assert.deepEqual(errors({ kind: "deploy" }), ["kind"]);
+  assert.deepEqual(errors({ kind: "decision" }), ["kind"]);  // fund names no decision skill
+  assert.deepEqual(errors({ title: "   " }), ["title"]);
+  assert.deepEqual(errors({ title: "x".repeat(121) }), ["title"]);
+  assert.deepEqual(errors({ prompt: "" }), ["prompt"]);
+  assert.deepEqual(errors({ prompt: "--help" }), ["prompt"]);
+  for (const issue of ["0", "-3", "1e3", "12345678901", "4 5"]) assert.deepEqual(errors({ issue }), ["issue"], issue);
+  assert.deepEqual(errors({ kind: "command", prompt: "/triage", issue: "4" }), ["issue"]);
+  assert.deepEqual(errors({ title: 5, prompt: ["x"] }), ["title", "prompt"]);  // only text counts
+  // A spec by hand names its section and phase, which give the deck the spec's path (tasks.add).
+  assert.deepEqual(errors({ kind: "spec", prompt: " section b , phase 3 " }), []);
+  for (const prompt of ["Write the spec", "Section A", "Section A, Phase 7", "Section AB, Phase 1", "Section A, Phase 1 and 2"]) {
+    assert.deepEqual(errors({ kind: "spec", prompt }), ["prompt"], prompt);
+  }
+  assert.deepEqual(model.specPrompt("section b, phase 06"), { section: "B", phase: 6 });
+  assert.equal(model.taskForm(null, projects).body, null);
+});
+
+test("a file belongs to the deepest project whose path holds it", () => {
+  assert.equal(model.projectFor("/src/fund/app/login.ts", projects).name, "fund");
+  assert.equal(model.projectFor("/src/fund/tools/deck/web.py", projects).name, "deck");
+  assert.equal(model.projectFor("/src/fund", projects).name, "fund");
+  assert.equal(model.projectFor("/src/fund/", projects).name, "fund");
+  assert.equal(model.projectFor("/src/fundraiser/x.ts", projects), null);
+  assert.equal(model.projectFor("/elsewhere/x.ts", projects), null);
+});
+
+test("a file in a deck worktree is named as the new task's own checkout has it", () => {
+  assert.equal(model.checkoutPath("/src/fund/app/login.ts", "/src/fund"), "app/login.ts");
+  assert.equal(model.checkoutPath("/src/fund/.claude/worktrees/deck-14/app/login.ts", "/src/fund/"), "app/login.ts");
+  assert.equal(model.checkoutPath("/src/fund/.claude/worktrees/deck-14", "/src/fund"), ".");
+  assert.equal(model.checkoutPath("/src/fund/.claude/settings.json", "/src/fund"), ".claude/settings.json");
+  assert.equal(model.checkoutPath("/src/fund", "/src/fund"), ".");
+});
+
+test("a task from the editor names the file and the selected lines, with their text when short", () => {
+  assert.equal(model.selectionPrompt({ path: "app/login.ts" }), "In `app/login.ts`:\n\n");
+  assert.equal(model.selectionPrompt({ path: "app/login.ts", start: 3, end: 3, text: "x = 1", language: "typescript" }),
+               "In `app/login.ts`, line 3:\n\n```typescript\nx = 1\n```\n\n");
+  assert.match(model.selectionPrompt({ path: "a.md", start: 2, end: 9, text: "``` inside\n" }), /^In `a.md`, lines 2-9:\n\n````\n``` inside\n````/);
+  assert.equal(model.selectionPrompt({ path: "a.js", start: 1, end: 400, text: "y".repeat(5000) }),
+               "In `a.js`, lines 1-400 (5000 characters selected; read them there):\n\n");
+  assert.ok(!model.selectionPrompt({ path: "-rf" }).startsWith("-"));
+});
+
+// The board: rows as GET /api/board returns them.
+const fields = {
+  status: { id: "F1", name: "Status", options: [{ id: "s-back", name: "Backlog" }, { id: "s-ready", name: "Ready" },
+                                                { id: "s-prog", name: "In progress" }, { id: "s-done", name: "Done" }] },
+  priority: { id: "P1", name: "Priority", options: [{ id: "p-urg", name: "Urgent" }, { id: "p-high", name: "High" }, { id: "p-low", name: "Low" }] },
+};
+const card = (number, extra = {}) => ({
+  item: `PVTI_${number}`, type: "ISSUE", issue_id: `I_${number}`, number, repo: "o/fund", project: "fund", title: `Issue ${number}`,
+  state: "OPEN", status: "Backlog", status_id: "s-back", priority: null, priority_id: null, size: null, iteration: null, assignees: [],
+  labels: ["kind:research"], milestone: null, parent: null, sub: { total: 0, completed: 0 }, prs: [], updated: `2026-11-${String(10 + (number % 20)).padStart(2, "0")}T00:00:00Z`,
+  trusted: true, url: `https://github.com/o/fund/issues/${number}`, body: "", task: null, actions: ["research", "dev", "move", "priority"], ...extra,
+});
+
+test("the board lays cards out by Status in board order, sorted by Priority, with No status first only when needed", () => {
+  const rows = [card(1, { priority: "Low" }), card(2, { priority: "Urgent" }), card(3), card(4, { status_id: "s-prog", status: "In progress" })];
+  const view = model.boardView(rows, {}, { fields });
+  assert.deepEqual(view.columns.map((c) => [c.name, c.rows.map((r) => r.number)]),
+                   [["Backlog", [2, 1, 3]], ["Ready", []], ["In progress", [4]], ["Done", []]]);
+  const loose = model.boardView([...rows, card(5, { status_id: null, status: null })], {}, { fields });
+  assert.deepEqual(loose.columns.map((c) => c.id), [null, "s-back", "s-ready", "s-prog", "s-done"]);
+  assert.equal(loose.columns[0].name, "No status");
+  assert.deepEqual([view.shown, view.total], [4, 4]);
+});
+
+test("Done shows its twenty newest unless asked for all", () => {
+  const rows = Array.from({ length: 25 }, (_, i) => card(i + 1, { status_id: "s-done", status: "Done", updated: `2026-11-01T00:00:${String(i).padStart(2, "0")}Z` }));
+  const done = model.boardView(rows, {}, { fields }).columns[3];
+  assert.deepEqual([done.rows.length, done.more, done.total, done.rows[0].number], [20, 5, 25, 25]);
+  const all = model.boardView(rows, { allDone: true }, { fields }).columns[3];
+  assert.deepEqual([all.rows.length, all.more], [25, 0]);
+});
+
+test("board filters: search, me or unassigned, kind, priority, milestone and epic, and nothing unknown survives", () => {
+  const rows = [card(1, { assignees: ["Sam"], milestone: "M1" }), card(2, { labels: ["kind:implementation"], priority: "High" }),
+                card(3, { parent: { number: 9, title: "Epic" } }), card(9, { sub: { total: 2, completed: 1 }, labels: ["kind:research"] })];
+  const numbers = (filter, viewer = "sam") => model.boardView(rows, filter, { fields, viewer }).columns.flatMap((c) => c.rows.map((r) => r.number));
+  assert.deepEqual(numbers({ q: "issue 2" }), [2]);
+  assert.deepEqual(numbers({ q: "#3" }), [3]);
+  assert.deepEqual(numbers({ assignee: "me" }), [1]);
+  assert.deepEqual(numbers({ assignee: "me" }, null), []);  // with no login known, nobody is you
+  assert.deepEqual(numbers({ assignee: "unassigned" }).sort(), [2, 3, 9]);
+  assert.deepEqual(numbers({ kind: "implementation" }), [2]);
+  assert.deepEqual(numbers({ kind: "epic" }), [9]);
+  assert.deepEqual(numbers({ priority: "High" }), [2]);
+  assert.deepEqual(numbers({ milestone: "M1" }), [1]);
+  assert.deepEqual(numbers({ epic: "o/fund#9" }).sort(), [3, 9]);
+  assert.deepEqual(numbers({ epic: "o/site#9" }), []);
+  assert.equal(model.boardFilter({ epic: "9" }).epic, "");  // a bare number names no one epic
+  assert.deepEqual(model.boardFilter({ q: 5, assignee: "boss", epic: "x", lanes: "yes", extra: 1, laneDone: "o/fund#4", finished: 1, readiness: "on" }),
+                   { q: "", assignee: "", kind: "", priority: "", milestone: "", epic: "", lanes: false, allDone: false, laneDone: [], finished: false,
+                     readiness: false });
+  assert.deepEqual(model.boardFilter({ laneDone: ["o/fund#4", "none", "o/fund#4", "4", 7, "<b>#1"] }).laneDone, ["o/fund#4", "none"]);
+  const values = model.boardView(rows, {}, { fields }).values;
+  assert.deepEqual([values.kind, values.priority, values.milestone, values.epic],
+                   [["epic", "implementation", "research"], ["Urgent", "High", "Low"], ["M1"],
+                    [{ key: "o/fund#9", repo: "o/fund", number: 9, title: "Epic", label: "#9" }]]);
+});
+
+test("on a board of several repositories, epics with one number in two repositories stay two epics", () => {
+  const rows = [card(1, { parent: { number: 7, title: "Fund seven", repo: "o/fund" } }),
+                card(2, { repo: "o/site", parent: { number: 7, title: "Site seven", repo: "o/site" } }),
+                card(3, { repo: "o/site", parent: { number: 7, title: "Site seven" } }),  // read before parents named a repository
+                card(7, { sub: { total: 1, completed: 0 } }), card(17, { repo: "o/site", number: 7, item: "PVTI_s7", sub: { total: 2, completed: 1 } })];
+  const view = model.boardView(rows, { lanes: true }, { fields });
+  assert.deepEqual(view.values.epic.map((e) => [e.key, e.label, e.title]), [["o/fund#7", "fund#7", "Fund seven"], ["o/site#7", "site#7", "Site seven"]]);
+  const numbers = (epic) => model.boardView(rows, { epic }, { fields }).columns.flatMap((c) => c.rows.map((r) => r.item)).sort();
+  assert.deepEqual(numbers("o/fund#7"), ["PVTI_1", "PVTI_7"]);
+  assert.deepEqual(numbers("o/site#7"), ["PVTI_2", "PVTI_3", "PVTI_s7"]);
+  assert.deepEqual(view.lanes.map((l) => [l.key, l.parent && l.parent.label, l.parent && l.parent.sub]),
+                   [["o/fund#7", "fund#7", { total: 1, completed: 0 }], ["o/site#7", "site#7", { total: 2, completed: 1 }]]);  // the epics head lanes: no "No epic"
+  assert.deepEqual(model.epicOptions(rows).map((e) => [e.item, e.key, e.label]), [["PVTI_7", "o/fund#7", "fund#7"], ["PVTI_s7", "o/site#7", "site#7"]]);
+});
+
+test("an epic's drawer lists its sub-issues, even those the filter or Done's cut hides", () => {
+  const rows = [card(9, { sub: { total: 5, completed: 2 } }),
+                card(1, { parent: { number: 9, title: "Nine" }, status_id: "s-prog", status: "In progress" }),
+                card(2, { parent: { number: 9, title: "Nine" }, state: "CLOSED", status_id: "s-done", status: "Done", updated: "2026-11-01T00:00:00Z" }),
+                card(3, { parent: { number: 9, title: "Nine" }, state: "CLOSED", status_id: "s-prog", status: "In progress", updated: "2026-11-02T00:00:00Z" }),
+                card(4, { parent: { number: 9, title: "Nine" }, labels: ["kind:decision"] }),
+                card(5, { repo: "o/site", parent: { number: 9, title: "Site nine" } }),  // another epic with the same number
+                card(6)];
+  const view = model.boardView(rows, { kind: "decision" }, { fields });
+  assert.deepEqual(Object.keys(view.subs), ["PVTI_9"]);
+  const { epic, rows: subs, missing } = view.subs.PVTI_9;
+  assert.equal(epic.number, 9);  // the epic itself, though the filter hides its card
+  assert.deepEqual(subs.map((r) => [r.number, r.closedEarly]), [[4, false], [1, false], [3, true], [2, false]]);
+  assert.equal(missing, 1);
+  assert.deepEqual(model.boardView([card(9, { sub: { total: 1, completed: 0 } })], {}, { fields }).subs.PVTI_9.rows, []);
+  // A board whose merge sets "Shipped": a closed issue there is where it belongs, and one in Done is not.
+  const shipped = [card(9, { sub: { total: 2, completed: 2 } }),
+                   card(1, { parent: { number: 9 }, state: "CLOSED", status_id: "s-ship", status: "Shipped" }),
+                   card(2, { parent: { number: 9 }, state: "CLOSED", status_id: "s-done", status: "Done" })];
+  const early = (doneStatus) => model.boardView(shipped, {}, { fields, doneStatus }).subs.PVTI_9.rows.map((r) => [r.number, r.closedEarly]).sort();
+  assert.deepEqual(early("Shipped"), [[1, false], [2, true]]);
+  assert.deepEqual(early("shipped"), [[1, false], [2, true]]);
+  assert.deepEqual(early(undefined), [[1, true], [2, false]]);  // none named: Done
+});
+
+test("an empty board still has its Status columns, so the first issue can be added", () => {
+  const view = model.boardView([], {}, { fields });
+  assert.deepEqual([view.total, view.columns.map((c) => c.name)], [0, ["Backlog", "Ready", "In progress", "Done"]]);
+});
+
+test("swimlanes split each column by parent epic, epics first by number, then the cards with none", () => {
+  const rows = [card(1, { parent: { number: 9, title: "Nine" } }), card(2), card(3, { parent: { number: 4, title: "Four" }, status_id: "s-prog" }),
+                card(4, { sub: { total: 3, completed: 1 } })];
+  const { lanes } = model.boardView(rows, { lanes: true }, { fields });
+  assert.deepEqual(lanes.map((l) => [l.key, l.parent && l.parent.title]), [["o/fund#4", "Four"], ["o/fund#9", "Nine"], ["none", null]]);
+  assert.deepEqual(lanes[0].parent.sub, { total: 3, completed: 1 });  // the epic's own progress, from its card
+  assert.deepEqual(lanes[0].columns.map((c) => c.rows.map((r) => r.number)), [[], [], [3], []]);
+  assert.equal(lanes[0].parent.item, "PVTI_4");  // its header opens the epic's drawer
+  assert.deepEqual(lanes[2].columns[0].rows.map((r) => r.number), [2]);  // epic 4 heads its lane, so it is not also a card
+  assert.equal(model.boardView(rows, {}, { fields }).lanes, null);
+});
+
+test("swimlanes are built from every card: each lane's Done shows its newest few, and finished epics fold", () => {
+  const done = { status_id: "s-done", status: "Done", state: "CLOSED" };
+  const day = (n) => `2026-10-${String(n).padStart(2, "0")}T00:00:00Z`;
+  const rows = [
+    card(1, { sub: { total: 6, completed: 5 } }), card(2, { sub: { total: 2, completed: 2 } }),
+    // Epic 1: five old Done cards and one open; epic 2: two recent Done cards only.
+    ...[11, 12, 13, 14, 15].map((n) => card(n, { ...done, parent: { number: 1, title: "One" }, updated: day(n - 10) })),
+    card(16, { parent: { number: 1, title: "One" } }),
+    ...[21, 22].map((n) => card(n, { ...done, parent: { number: 2, title: "Two" }, updated: day(n) })),
+    // Epic 3 is a sub-epic of 1: its own card is Done, its child is open, so it keeps 1 open too.
+    card(3, { ...done, parent: { number: 1, title: "One" }, sub: { total: 1, completed: 0 }, updated: day(30) }),
+    card(31, { parent: { number: 3, title: "Three" } }),
+  ];
+  const view = (filter, extra = {}) => model.boardView(rows, { lanes: true, ...filter }, { fields, doneShown: 2, ...extra });
+  // Done's board-wide cut (2 newest) no longer decides which lanes there are, or what is in them.
+  const v = view({});
+  assert.deepEqual(v.lanes.map((l) => [l.key, l.depth, l.finished]), [["o/fund#1", 0, false], ["o/fund#3", 1, false]]);
+  assert.equal(v.folded, 1);  // epic 2: every card in Done
+  const doneOf = (lane) => lane.columns.find((c) => c.done);
+  assert.deepEqual([doneOf(v.lanes[0]).rows.map((r) => r.number), doneOf(v.lanes[0]).total, doneOf(v.lanes[0]).more], [[15, 14, 13], 5, 2]);
+  assert.ok(!v.lanes[0].columns.flatMap((c) => c.rows).some((r) => r.number === 3));  // epic 3 heads its own lane
+  assert.deepEqual(doneOf(view({ laneDone: ["o/fund#1"] }).lanes[0]).rows.length, 5);  // Show all, for that lane alone
+  assert.deepEqual(doneOf(view({}, { laneDoneShown: 1 }).lanes[0]).rows.map((r) => r.number), [15]);
+  const all = view({ finished: true });
+  assert.deepEqual([all.folded, all.lanes.map((l) => [l.key, l.finished])],
+                   [0, [["o/fund#1", false], ["o/fund#3", false], ["o/fund#2", true]]]);
+  // A filter naming one epic shows it, finished or not.
+  assert.deepEqual(view({ epic: "o/fund#2" }).lanes.map((l) => [l.key, l.finished]), [["o/fund#2", true]]);
+  assert.equal(view({ epic: "o/fund#2" }).folded, 0);
+  // The flat board keeps Done's cut, and sends no full list.
+  const flat = model.boardView(rows, {}, { fields, doneShown: 2 }).columns.find((c) => c.done);
+  assert.deepEqual([flat.rows.length, flat.more, "all" in flat], [2, 6, false]);
+});
+
+test("swimlanes: a parent with only a sub-epic keeps its lane, No epic never folds, and a search does not fold an open epic", () => {
+  const done = { status_id: "s-done", status: "Done", state: "CLOSED" };
+  // Epic 1's only child is epic 2, whose child is open: lane 1 has no cards of its own but stays, above lane 2.
+  const nested = [card(1, { sub: { total: 1, completed: 0 } }), card(2, { parent: { number: 1, title: "One" }, sub: { total: 1, completed: 0 } }),
+                  card(21, { parent: { number: 2, title: "Two" } })];
+  assert.deepEqual(model.boardView(nested, { lanes: true }, { fields }).lanes.map((l) => [l.key, l.depth, l.finished]),
+                   [["o/fund#1", 0, false], ["o/fund#2", 1, false]]);
+  // One unparented Done card and no epics: it is in No epic, not behind a fold for an epic that does not exist.
+  const loose = model.boardView([card(5, done)], { lanes: true }, { fields });
+  assert.deepEqual([loose.folded, loose.lanes.map((l) => [l.key, l.finished])], [0, [["none", false]]]);
+  assert.equal(model.boardView([card(5, done), card(6, done), card(7, done), card(8, done)], { lanes: true }, { fields })
+    .lanes[0].columns.find((c) => c.done).rows.length, 3);  // its Done still shows only its newest few
+  // A search matching only a Done child of an epic with open work still shows it.
+  const busy = [card(9, { sub: { total: 2, completed: 1 } }), card(31, { ...done, parent: { number: 9, title: "Nine" } }),
+                card(32, { parent: { number: 9, title: "Nine" } })];
+  const found = model.boardView(busy, { lanes: true, q: "#31" }, { fields });
+  assert.deepEqual([found.folded, found.lanes.map((l) => [l.key, l.finished, l.columns.flatMap((c) => c.rows).map((r) => r.number)])],
+                   [0, [["o/fund#9", false, [31]]]]);
+});
+
+test("a card's deck badge follows the open task working it", () => {
+  const rows = [card(1), card(2), card(3), card(4, { task: { id: 8, state: "queued" } })];
+  const tasks = [task(5, "working", { issue: 1 }), task(6, "working", { issue: 2, waiting: true }), task(7, "ready", { issue: 3 }),
+                 task(8, "queued"), task(9, "merged", { issue: 2 })];
+  const badges = model.boardBadges(rows, tasks.map((t) => ({ ...t, state_label: t.state })));
+  assert.deepEqual(Object.fromEntries(Object.entries(badges).map(([item, b]) => [item, [b.id, b.tone]])),
+                   { PVTI_1: [5, "run"], PVTI_2: [6, "ask"], PVTI_3: [7, "good"], PVTI_4: [8, "idle"] });
+  assert.equal(badges.PVTI_2.label, "Waits on you");
+  assert.deepEqual(model.boardBadges([card(1, { project: null })], [task(5, "working", { issue: 1 })]), {});
+});
+
+test("a board's webview may move, prioritise and run only its own cards, as they allow, with the board's options", () => {
+  const rows = [card(1), card(2, { actions: [], task: { id: 3, state: "working" } }), card(3, { actions: ["spec", "move"], prs: [{ number: 7, state: "OPEN", url: "https://github.com/o/fund/pull/7" }] })];
+  const board = { rows, fields, key: "o/3", repos: ["o/fund"], boards: { boards: [{ key: "o/3", title: "Fund" }, { key: "o/4", title: "Ops", closed: true }] } };
+  const check = (message) => model.boardMessage(message, board);
+  assert.equal(check({ command: "move", item: "PVTI_1", status_id: "s-ready" }).statusId, "s-ready");
+  assert.equal(check({ command: "move", item: "PVTI_1", status_id: null }).statusId, null);
+  assert.equal(check({ command: "move", item: "PVTI_1", status_id: "s-other" }), null);  // not this board's
+  assert.equal(check({ command: "move", item: "PVTI_2", status_id: "s-ready" }), null);  // the card does not allow it
+  assert.equal(check({ command: "move", item: "PVTI_99", status_id: "s-ready" }), null);  // not on this board
+  assert.equal(check({ command: "priority", item: "PVTI_1", option: "p-high" }).option, "p-high");
+  assert.equal(check({ command: "priority", item: "PVTI_1", option: "s-ready" }), null);
+  assert.equal(check({ command: "run", item: "PVTI_1", kind: "dev" }).kind, "dev");
+  assert.equal(check({ command: "run", item: "PVTI_1", kind: "decision" }), null);
+  assert.equal(check({ command: "spec", item: "PVTI_3", phase: 2 }).phase, 2);
+  assert.equal(check({ command: "spec", item: "PVTI_3", phase: 7 }), null);
+  assert.equal(check({ command: "spec", item: "PVTI_1", phase: 2 }), null);
+  assert.equal(check({ command: "openTask", item: "PVTI_2" }).row.task.id, 3);
+  assert.equal(check({ command: "openTask", item: "PVTI_1" }), null);
+  assert.equal(check({ command: "openUrl", item: "PVTI_3", pr: 7 }).url, "https://github.com/o/fund/pull/7");
+  assert.equal(check({ command: "openUrl", item: "PVTI_3", pr: 8 }), null);
+  assert.equal(check({ command: "openUrl", item: "PVTI_1" }).url, "https://github.com/o/fund/issues/1");
+  assert.equal(model.boardMessage({ command: "openUrl", item: "PVTI_1" }, { ...board, rows: [card(1, { url: "javascript:x" })] }), null);
+  assert.deepEqual(check({ command: "pick", key: "o/3" }), { command: "pick", key: "o/3" });
+  assert.equal(check({ command: "pick", key: "o/4" }), null);  // closed boards are not offered
+  assert.equal(check({ command: "filter", filter: { lanes: true } }).filter.lanes, true);
+  assert.equal(check({ command: "detail", item: "PVTI_1" }).row.number, 1);
+  for (const bad of [null, "move", { command: "eval" }, { command: "move" }]) assert.equal(check(bad), null);
+});
+
+test("the add form is checked as the deck checks it, and sends only what the deck reads", () => {
+  const rows = [card(9, { sub: { total: 2, completed: 0 } })];
+  const ok = model.boardCreate({ title: " New one ", repo: "O/Fund", kind: "", priority: "p-high", parent: "PVTI_9", status: "s-ready", start: "dev", body: "Why" },
+                               { rows, fields, repos: ["o/fund"], key: "o/3" });
+  assert.deepEqual(ok.body, { owner: "o", number: 3, repo: "o/fund", title: "New one", body: "Why", kind: "dev", priority: "p-high",
+                              parent: "PVTI_9", status: "s-ready", start: "dev" });
+  const bad = model.boardCreate({ title: "", repo: "x/y", kind: "spec", priority: "s-ready", parent: "PVTI_1", status: "p-high", start: "decision" },
+                                { rows, fields, repos: ["o/fund"], key: "o/3" });
+  assert.equal(bad.body, null);
+  assert.deepEqual(Object.keys(bad.errors).sort(), ["kind", "parent", "priority", "repo", "start", "status", "title"]);
+  assert.match(model.boardCreate({ title: "x" }, { rows, fields, repos: [], key: "o/3" }).errors.repo, /No deck project/);
+  assert.deepEqual(model.createRepos({ repos: ["o/fund", "o/other"] }, [{ repo: "O/fund" }, { repo: "" }]), ["o/fund"]);
+  // A public project's issues live in its issues_repo: that one is offered, its own repository is not.
+  assert.deepEqual(model.createRepos({ repos: ["o/code", "o/models"] }, [{ repo: "o/code", issues: "o/models" }]), ["o/models"]);
+  const sent = model.boardMessage({ command: "create", form: { title: "" } }, { rows, fields, repos: ["o/fund"], key: "o/3" });
+  assert.deepEqual([sent.command, Boolean(sent.errors.title), sent.body], ["create", true, undefined]);
+});
+
+test("Run on a card says what it changes on GitHub; a takeover names who is unassigned", () => {
+  const row = card(12, { title: "Login", labels: ["kind:research"] });
+  assert.match(model.boardRunConfirm(row, "research"), /^Start a research task on o\/fund #12\?\nLogin\n\nThis assigns the issue to you on GitHub, moves its card/);
+  // The deck's own labels, from config.toml's [labels], come with the board.
+  assert.match(model.boardRunConfirm(row, "dev", { research: "type:research", dev: "type:build", decision: "type:decision" }), /labels it type:build/);
+  assert.match(model.boardRunConfirm(row, "dev"), /labels it kind:implementation/);
+  assert.match(model.takeoverConfirm(row, ["kim"]), /assigned to kim\. Take it over\?\n\nkim is unassigned/);
+  assert.equal(model.cardKind(card(1, { labels: [] })), "");
+});
+
+// A ticket as the deck's flow describes it, under epic #30.
+const flow = (state, extra = {}) => ({ state, guarded: false, blockers: [], untracked: [], batch: false, ...extra });
+const ticket = (number, f, extra = {}) => card(number, { labels: ["kind:implementation"], parent: { number: 30, title: "Phase 0", repo: "o/fund" },
+                                                        flow: f, ...extra });
+
+test("a column puts ready tickets first, blocked ones by fewest open blockers, then parked; Done stays newest first", () => {
+  const rows = [
+    ticket(1, flow("blocked", { blockers: [{ number: 2, state: "OPEN" }, { number: 3, state: "OPEN" }] }), { priority: "Urgent" }),
+    ticket(2, flow("ready")),
+    ticket(3, flow("blocked", { blockers: [{ number: 2, state: "OPEN" }, { number: 9, state: "CLOSED" }] })),
+    ticket(4, flow("parked"), { priority: "Urgent" }),
+    ticket(5, null, { priority: "Urgent" }),  // no flow
+    ticket(6, flow("", {}), { priority: "Low" }),
+    ticket(7, flow("blocked", { untracked: ["Section D work"] }), { priority: "Urgent" }),
+    // Labelled ready, but its line still names a blocker not closed on this board: it stands as blocked.
+    ticket(10, flow("ready", { blockers: [{ repo: null, number: 12, state: null }] }), { priority: "Urgent" }),
+  ];
+  const column = model.boardView(rows, {}, { fields }).columns[0].rows;
+  assert.deepEqual(column.map((r) => r.number), [2, 5, 6, 10, 7, 3, 1, 4]);
+  assert.deepEqual(column.map((r) => r.standing), ["ready", undefined, "", "blocked", "blocked", "blocked", "blocked", "parked"]);
+  const done = [ticket(8, flow("ready"), { status_id: "s-done", status: "Done" }), card(9, { status_id: "s-done", status: "Done" })];
+  assert.deepEqual(model.boardView(done, {}, { fields }).columns[3].rows.map((r) => r.number), [9, 8]);
+  // The drawer links each blocker to its card, filter or not, in its own repository when the line names one.
+  const site = card(4, { repo: "O/Site", item: "PVTI_s4", title: "Site 4" });
+  const linked = [...rows, site, ticket(11, flow("blocked", { blockers: [{ repo: "o/site", number: 4, state: "OPEN" }] }))];
+  assert.deepEqual(model.boardView(linked, { q: "#7" }, { fields }).blockers, {
+    "o/fund#2": { item: "PVTI_2", title: "Issue 2" }, "o/fund#3": { item: "PVTI_3", title: "Issue 3" }, "o/site#4": { item: "PVTI_s4", title: "Site 4" } });
+});
+
+test("by readiness, an epic's band has columns for what works, can start, starts next, later, or waits elsewhere", () => {
+  const epic = card(30, { labels: ["kind:implementation"], sub: { total: 9, completed: 1 } });
+  const b = (number, state = "OPEN", repo = null) => ({ repo, number, state });
+  const rows = [epic,
+    ticket(31, flow("ready", { batch: true })),                                                   // Ready
+    ticket(32, flow("ready"), { task: { id: 7, state: "working" } }),                             // Working
+    ticket(33, flow("blocked", { blockers: [b(31), b(32)] }), { priority: "Urgent" }),             // Next: both can go now
+    ticket(34, flow("blocked", { blockers: [b(33)] })),                                           // Later: after 33
+    ticket(35, flow("blocked", { blockers: [b(31), b(12, null)] })),                              // elsewhere: #12 is not on the board
+    ticket(36, flow("blocked", { untracked: ["Section D work"] })),                               // elsewhere: no ticket
+    ticket(37, flow("blocked", { blockers: [b(9, "CLOSED")] })),                                  // label lags: its blocker closed
+    ticket(38, flow("parked")),
+    ticket(39, flow("", {})),                                                                     // no readiness label
+    ticket(40, flow("blocked", { blockers: [b(41)] })), ticket(41, flow("blocked", { blockers: [b(40)] })),  // a loop
+    ticket(42, null, { state: "CLOSED", status_id: "s-done", status: "Done" }),
+    ticket(43, flow("ready", { blockers: [b(34)] })),                                             // labelled ready, waits on 34
+    ticket(44, flow("blocked", { blockers: [b(61)] })),                                           // waits on a ready ticket of another epic
+    ticket(45, flow("blocked", { blockers: [b(43)] })), ticket(46, flow("blocked", { blockers: [b(45)] })),
+    ticket(47, flow("blocked", { blockers: [b(46)] })),                                           // six rounds: Later
+    card(61, { parent: { number: 60, repo: "o/fund" }, flow: flow("ready", { batch: true }) }),
+    ticket(48, flow("blocked", { blockers: [b(38)] })),                                           // waits on a parked one
+    ticket(49, flow("blocked", { blockers: [b(39)] })),                                           // waits on an untriaged one
+    ticket(50, flow("", { blockers: [b(31)] })),                                                  // no label, open blockers: not triaged
+    ticket(51, flow("ready"), { prs: [{ number: 88, state: "OPEN", url: "u" }] }),                // worked outside the deck
+  ];
+  const lanes = model.boardView(rows, { lanes: true, readiness: true }, { fields, laneDoneShown: 3 }).lanes;
+  const lane = lanes.find((l) => l.key === "o/fund#30");
+  assert.deepEqual(lane.columns.map((c) => [c.id, c.name, c.rows.map((r) => r.number)]), [
+    ["readiness:working", "Working", [32, 51]], ["readiness:ready", "Ready", [31]], ["readiness:next", "Next", [33, 37, 44]],
+    ["readiness:round3", "Round 3", [34]], ["readiness:round4", "Round 4", [43]], ["readiness:round5", "Round 5", [45]],
+    ["readiness:later", "Later", [46, 47]], ["readiness:elsewhere", "Waits elsewhere", [36, 40, 41, 48, 49, 35]],
+    ["readiness:open", "Not triaged", [39, 50]], ["readiness:parked", "Parked", [38]], ["readiness:done", "Done", [42]]]);
+  assert.equal(lane.tickets.ready, 1);  // #51's open pull request means someone works it: not counted ready
+  // By readiness, an epic whose only card is closed is finished, whatever Status the card still has.
+  const closedEarly = [card(70, { sub: { total: 1, completed: 1 } }),
+                       ticket(71, null, { state: "CLOSED", parent: { number: 70, repo: "o/fund" } })];
+  assert.deepEqual(model.boardView(closedEarly, { lanes: true, readiness: true }, { fields }).lanes, []);
+  assert.equal(model.boardView(closedEarly, { lanes: true, readiness: true }, { fields }).folded, 1);
+  assert.equal(model.boardView(closedEarly, { lanes: true }, { fields }).folded, 0);  // by Status it is still in Backlog
+  assert.ok(lane.columns.every((c) => String(c.id).startsWith("readiness:")));  // the webview drops nothing in them
+  // Without Group by epic, or for No epic, the columns are the Status ones.
+  assert.equal(model.boardView(rows, { readiness: true }, { fields }).lanes, null);
+  const loose = model.boardView([card(5)], { lanes: true, readiness: true }, { fields }).lanes[0];
+  assert.deepEqual(loose.columns.map((c) => c.id), ["s-back", "s-ready", "s-prog", "s-done"]);
+});
+
+test("Keep going switches on or off for an epic of this board only, and says first what it will do", () => {
+  const epic = card(30, { labels: ["kind:implementation"], sub: { total: 2, completed: 0 }, title: "Phase 0" });
+  const board = { rows: [epic, ticket(31, flow("ready", { batch: true }))], fields };
+  assert.deepEqual(model.boardMessage({ command: "keepGoing", item: "PVTI_30", on: true }, board), { command: "keepGoing", row: epic, on: true });
+  assert.equal(model.boardMessage({ command: "keepGoing", item: "PVTI_30", on: false }, board).on, false);
+  for (const bad of [{ item: "PVTI_31", on: true }, { item: "PVTI_30", on: "yes" }, { item: "PVTI_30" }, { item: "PVTI_99", on: true }]) {
+    assert.equal(model.boardMessage({ command: "keepGoing", ...bad }, board), null, JSON.stringify(bad));
+  }
+  const asked = model.keepGoingConfirm(epic, 3);
+  assert.match(asked, /^Keep going on o\/fund #30\?\nPhase 0\n\nFrom now on the deck starts this epic's ready tickets by itself/);
+  assert.match(asked, /keeping at most 3 of them queued or working/);
+  assert.match(asked, /you still accept and merge every pull request/);
+});
+
+test("an epic's band counts its tickets and lists the ones Run ready starts; the message takes only those", () => {
+  const epic = card(30, { labels: ["kind:implementation"], sub: { total: 6, completed: 0 } });
+  const rows = [epic,
+    ticket(31, flow("ready", { batch: true })),
+    ticket(32, flow("ready", { guarded: true })),
+    ticket(33, flow("blocked", { guarded: true, blockers: [{ number: 31, state: "OPEN" }] })),
+    ticket(34, flow("ready", { batch: true }), { task: { id: 4, state: "working" } }),  // being worked already
+    ticket(35, flow("ready", { batch: true })),
+    card(36, { parent: { number: 99, repo: "o/fund" }, flow: flow("ready", { batch: true }) }),  // another epic
+    ticket(37, flow("ready", { blockers: [{ repo: null, number: 31, state: "OPEN" }] }))];  // labelled ready, still waits
+  const view = model.boardView(rows, { lanes: true, q: "#33" }, { fields });
+  const lane = view.lanes.find((l) => l.key === "o/fund#30");
+  // From every card under the epic, not only those the search shows; #37 counts as blocked, not ready.
+  assert.deepEqual(lane.tickets, { ready: 3, blocked: 2, guarded: 2, running: 1,
+                                   batch: [{ item: "PVTI_31", number: 31, title: "Issue 31" }, { item: "PVTI_35", number: 35, title: "Issue 35" }] });
+  const other = model.boardView(rows, { lanes: true }, { fields }).lanes.find((l) => l.key === "o/fund#99");
+  assert.equal(other.tickets, null);  // its epic is not on this board
+  const board = { rows, fields };
+  const sent = model.boardMessage({ command: "runReady", item: "PVTI_30" }, board);
+  assert.deepEqual([sent.command, sent.row.number, sent.tickets.map((t) => t.number)], ["runReady", 30, [31, 35]]);
+  assert.equal(model.boardMessage({ command: "runReady", item: "PVTI_31" }, board), null);  // not an epic
+  assert.equal(model.boardMessage({ command: "runReady", item: "PVTI_30" }, { rows: rows.map((r) => ({ ...r, flow: null })), fields }), null);
+  const many = [epic, ...Array.from({ length: 60 }, (_, n) => ticket(100 + n, flow("ready", { batch: true })))];
+  assert.equal(model.boardMessage({ command: "runReady", item: "PVTI_30" }, { rows: many, fields }).tickets.length, 50);
+
+  const asked = model.boardReadyConfirm(epic, sent.tickets);
+  assert.match(asked, /^Start 2 ready tickets of o\/fund #30\?\nIssue 30\n\n#31 Issue 31\n#35 Issue 35\n\nEach is assigned to you on GitHub/);
+  assert.match(asked, /Guarded tickets, spikes and decisions are left to their own Run/);
+  assert.match(model.boardReadyConfirm(epic, many.slice(1).map((r) => ({ number: r.number, title: r.title }))), /\nand 48 more\n/);
+  assert.deepEqual(model.boardReadySummary({ started: [{ issue: 31 }], skipped: [{ number: 35, reason: "Issue #35 is guarded; run it from its card" }] }),
+                   { started: 1, text: "Queued 1 ticket: #31. Skipped 1: #35: Issue #35 is guarded; run it from its card" });
+  assert.deepEqual(model.boardReadySummary({ started: [], skipped: [] }), { started: 0, text: "No ticket was queued." });
+  assert.equal(model.boardReadySummary(null).started, 0);
+  // Run on a guarded card says so.
+  assert.match(model.boardRunConfirm(rows[2], "dev"), /It is guarded: it reaches risk limits, a broker, credentials or capital/);
+  assert.doesNotMatch(model.boardRunConfirm(rows[1], "dev"), /guarded/);
+});
+
+test("the sidebar's messages act only on tasks in the state, as they allow, and boards the deck listed", () => {
+  const tasks = [task(1, "ready", { actions: ["accept"], attachable: true, session_id: "5292589e", pr: "https://github.com/o/r/pull/1", worktree: "/w" }),
+                 task(2, "working", { attachable: true, session_id: "bad id" })];
+  const known = { tasks, boards: { boards: [{ key: "o/3", title: "Fund" }] } };
+  const check = (message) => model.sidebarMessage(message, known);
+  assert.equal(check({ command: "act", id: 1, action: "accept" }).task.id, 1);
+  assert.equal(check({ command: "act", id: 1, action: "merge" }), null);
+  assert.equal(check({ command: "act", id: 3, action: "accept" }), null);
+  assert.equal(check({ command: "attach", id: 1 }).command, "attach");
+  assert.equal(check({ command: "attach", id: 2 }), null);
+  assert.equal(check({ command: "openPullRequest", id: 2 }), null);
+  assert.equal(check({ command: "openWorktree", id: 1 }).task.worktree, "/w");
+  assert.deepEqual(check({ command: "openBoard", key: "o/3" }), { command: "openBoard", key: "o/3" });
+  assert.deepEqual(check({ command: "openBoard" }), { command: "openBoard", key: "" });
+  assert.equal(check({ command: "pickBoard", key: "x/1" }), null);
+  for (const command of ["start", "stop", "restart", "forceStop", "pause", "resume", "newTask", "doctor", "addProject"]) {
+    assert.deepEqual(check({ command, id: 1 }), { command });
+  }
+  for (const bad of [null, { command: "eval" }, { command: "openTask", id: "1; rm" }]) assert.equal(check(bad), null);
+  assert.ok(model.SIDEBAR_COMMANDS.has("openTask") && !model.SIDEBAR_COMMANDS.has("move"));
+  assert.deepEqual(model.formMessage({ command: "submit", form: { title: "x" } }), { command: "submit", form: { title: "x" } });
+  assert.equal(model.formMessage({ command: "submit" }), null);
+  assert.equal(model.formMessage({ command: "post" }), null);
+});
+
+test("the sidebar's snapshot keeps the picked board only while the deck lists it", () => {
+  const state = { runner: { slots: 2, in_use: 0, windows: [], paused: false }, tasks: [task(1, "ready")], deck: { pid: 1, started: 0, version: "0.9.0" },
+                  others: [], projects: [{ name: "fund" }] };
+  const boards = { boards: [{ key: "o/3", title: "Fund", owner: "o", number: 3 }, { key: "o/2", title: "Ops", owner: "o", number: 2 }], problems: ["x: no access"] };
+  const shown = model.sidebarModel({ state, offline: null, url: "u", now: 0, versions: { extension: "0.9.0" }, boards, board: "o/2" });
+  assert.deepEqual([shown.board, shown.boards.length, shown.needs, shown.projects], ["o/2", 2, 1, 1]);
+  assert.deepEqual(shown.boardProblems, ["x: no access"]);
+  assert.equal(model.sidebarModel({ state, offline: null, url: "u", now: 0, versions: {}, boards, board: "o/9" }).board, "o/3");
+  const stopped = model.sidebarModel({ state: null, offline: "stopped", url: "u", now: 0, versions: {}, boards: null, boardsError: "down" });
+  assert.deepEqual([stopped.sections, stopped.board, stopped.boardProblems], [[], "", ["down"]]);
+});
+
+const detail = (extra = {}) => task(14, "working", {
+  prompt: "Fix it", report: "", findings: [], answers: [], tickets: [], worktree: "/src/fund/.claude/worktrees/t14", ...extra });
+
+test("a task page opens on what needs you, and has a tab only for what the task holds", () => {
+  const keys = (t) => model.taskTabs(t).map((tab) => tab.key);
+  assert.deepEqual(keys(detail()), ["changes", "brief"]);
+  assert.deepEqual(keys(detail({ waiting: true, asked: "Which?", session_id: "id0", report: "# R",
+                                 review: { verdict: "REVISE" }, tests: { passed: false, round: 1 } })),
+                   ["question", "report", "findings", "changes", "tests", "session", "brief"]);
+  assert.equal(model.taskTabs(detail({ state: "answered", last: "Done." }))[0].label, "Last message");
+  assert.deepEqual(keys(detail({ worktree: null, waiting: true, asked: "" })), ["brief"]);  // a question with no text has no tab
+});
+
+test("the page offers only the deck's own actions, Attach only for a sound session, and only https pull requests", () => {
+  const page = model.taskPage(detail({ actions: ["accept", "reject", "drop"], attachable: true, session_id: "x; rm",
+                                       pr: "javascript:alert(1)" }));
+  assert.deepEqual(page.actions.map((a) => [a.name, a.primary]), [["accept", true], ["reject", false]]);
+  assert.equal(page.attach, false);
+  assert.equal(page.pr, "");
+  const found = model.taskPage(detail({ findings: [{ file: "a.py", line: 2 }, { file: "/etc/passwd", line: 1 }] }));
+  assert.deepEqual(found.places, [{ path: "a.py", line: 2 }, null]);
+  const sound = model.taskPage(detail({ attachable: true, session_id: "5292589e", pr: "https://github.com/o/r/pull/9" }));
+  assert.equal(sound.attach, true);
+  assert.equal(sound.pr, "https://github.com/o/r/pull/9");
+  assert.deepEqual([sound.pulls, sound.ticketsTask], [[], null]);
+  // A command task's own pull requests, and the task Cut tickets queued, are places the page can go.
+  const linked = model.taskPage(detail({ pr: "https://github.com/o/r/pull/9", tickets_task: 7,
+    pulls: ["https://github.com/o/r/pull/9", "https://github.com/o/r/pull/12", "https://github.com/o/r/pull/12",
+            "https://example.com/x", "javascript:alert(1)", "http://github.com/o/r/pull/3", "https://a b", 5] }));
+  assert.deepEqual(linked.pulls, [{ url: "https://github.com/o/r/pull/12", label: "Open pull request #12" },
+                                  { url: "https://example.com/x", label: "Open linked pull request" }]);
+  assert.equal(linked.ticketsTask, 7);
+  assert.equal(model.taskPage(detail({ tickets_task: "7; rm" })).ticketsTask, null);
+});
+
+test("worktree paths stay inside the worktree, as the deck's file route checks them", () => {
+  for (const good of ["a.py", "src/a.py", "./src/a.py", ".github/x.yml", "a b/c+d.ts"]) assert.ok(model.worktreePath(good), good);
+  assert.equal(model.worktreePath("./src/a.py"), "src/a.py");
+  for (const bad of ["", "/etc/passwd", "../x", "a/../../x", "a//b", "a/./b", "a/", "a\0b", ".", 7, null]) {
+    assert.equal(model.worktreePath(bad), null, String(bad));
+  }
+});
+
+test("a finding's file:line points into the worktree, or nowhere", () => {
+  const root = "/src/fund/.claude/worktrees/t14";
+  assert.deepEqual(model.findingPlace({ file: "deck/web.py", line: 12 }, root), { path: "deck/web.py", line: 12 });
+  assert.deepEqual(model.findingPlace({ file: `${root}/deck/web.py`, line: null }, root), { path: "deck/web.py", line: 1 });
+  assert.equal(model.findingPlace({ file: "/etc/passwd", line: 1 }, root), null);
+  assert.equal(model.findingPlace({ file: `${root}-evil/x.py`, line: 1 }, root), null);
+  assert.equal(model.findingPlace({ file: "../x.py", line: 1 }, root), null);
+  assert.equal(model.findingPlace({ file: null, line: 3 }, root), null);
+});
+
+test("diff documents name a task, a side and a worktree path, and nothing else", () => {
+  assert.equal(model.filePath(14, "base", "src/a.py"), "/14/base/src/a.py");
+  assert.deepEqual(model.parseFilePath("/14/work/src/a.py"), { id: 14, side: "work", path: "src/a.py" });
+  assert.deepEqual(model.parseFilePath("/14/empty/src/a.py"), { id: 14, side: "empty", path: "src/a.py" });
+  assert.throws(() => model.fileRoute(14, "empty", "src/a.py"), /inside the task's worktree/);  // never asked of the deck
+  for (const bad of ["/14/head/a.py", "/x/work/a.py", "/14/work/../a.py", "/14/work//etc/passwd", "/0/work/a.py", "/14/work/"]) {
+    assert.equal(model.parseFilePath(bad), null, bad);
+  }
+  assert.equal(model.filePath("1; rm", "work", "a.py"), null);
+  assert.equal(model.fileRoute(14, "work", "a b/c+d.ts"), "/api/task/14/file?side=work&path=a%20b%2Fc%2Bd.ts");
+  assert.throws(() => model.fileRoute(14, "work", "../x"), /inside the task's worktree/);
+  assert.throws(() => model.fileRoute(14, "work", "caf\udce9.txt"), /not UTF-8/);
+});
+
+test("a rename diffs its old path against its new one, and binary files say they have no text diff", () => {
+  const base = (path) => ({ side: "base", path });
+  const work = (path) => ({ side: "work", path });
+  const empty = (path) => ({ side: "empty", path });
+  assert.deepEqual(model.diffSides({ status: "R", path: "b.py", old_path: "a.py" }), { base: base("a.py"), work: work("b.py") });
+  assert.deepEqual(model.diffSides({ status: "C", path: "b.py", old_path: "a.py" }), { base: base("a.py"), work: work("b.py") });
+  assert.deepEqual(model.diffSides({ status: "M", path: "a.py", old_path: null }), { base: base("a.py"), work: work("a.py") });
+  // An added or deleted file's missing side is empty, not read: at that path there may now be a directory.
+  assert.deepEqual(model.diffSides({ status: "A", path: "a.py", old_path: null }), { base: empty("a.py"), work: work("a.py") });
+  assert.deepEqual(model.diffSides({ status: "D", path: "a.py", old_path: null }), { base: base("a.py"), work: empty("a.py") });
+  const text = model.changeItem({ status: "M", path: "deck/web.py", old_path: null, added: 4, removed: 1 });
+  assert.deepEqual([text.label, text.description, text.text, text.icon.id], ["web.py", "deck · +4 −1", true, "diff-modified"]);
+  const binary = model.changeItem({ status: "A", path: "logo.png", old_path: null, added: null, removed: null });
+  assert.equal(binary.text, false);
+  assert.match(binary.description, /binary/);
+});
+
+test("the ticket's title is checked before GitHub is asked", () => {
+  assert.deepEqual(model.ticketTitle("  Add login  "), { title: "Add login" });
+  assert.match(model.ticketTitle("  ").error, /title/);
+  assert.match(model.ticketTitle("x".repeat(121)).error, /120/);
+  assert.match(model.ticketTitle(5).error, /title/);
+});
+
+test("a page's webview may send only known commands, about its own task's actions, files and findings", () => {
+  const shown = detail({ actions: ["reject"], findings: [{ file: "a.py", line: 2 }, { file: "/etc/passwd", line: 1 }],
+                         changes: [{ status: "M", path: "a.py" }], tickets: [{ url: "u", task: 15 }] });
+  assert.deepEqual(model.pageMessage({ command: "ready" }, null), { command: "ready" });
+  assert.equal(model.pageMessage({ command: "act", action: "reject" }, null), null);  // no task yet
+  assert.deepEqual(model.pageMessage({ command: "act", action: "reject" }, shown), { command: "act", action: "reject" });
+  assert.equal(model.pageMessage({ command: "act", action: "merge" }, shown), null);  // not allowed now
+  assert.equal(model.pageMessage({ command: "act", action: "constructor" }, shown), null);
+  assert.equal(model.pageMessage({ command: "eval", code: "x" }, shown), null);
+  assert.equal(model.pageMessage({ command: "openInBrowser" }, shown), null);  // there is no dashboard to open
+  assert.equal(model.pageMessage("ready", shown), null);
+  assert.deepEqual(model.pageMessage({ command: "openChange", path: "a.py" }, shown).change, { status: "M", path: "a.py" });
+  assert.equal(model.pageMessage({ command: "openChange", path: "../a.py" }, shown), null);
+  assert.equal(model.pageMessage({ command: "openChange", path: "b.py" }, shown), null);  // not one of its changes
+  assert.deepEqual(model.pageMessage({ command: "openFinding", index: 0 }, shown), { command: "openFinding", path: "a.py", line: 2 });
+  assert.equal(model.pageMessage({ command: "openFinding", index: 1 }, shown), null);
+  assert.equal(model.pageMessage({ command: "openFinding", index: "0" }, shown), null);
+  assert.deepEqual(model.pageMessage({ command: "openTicketTask", id: 15 }, shown), { command: "openTicketTask", id: 15 });
+  assert.equal(model.pageMessage({ command: "openTicketTask", id: 16 }, shown), null);
+  const cut = detail({ tickets_task: 16, pulls: ["https://github.com/o/r/pull/12"] });
+  assert.deepEqual(model.pageMessage({ command: "openTicketTask", id: 16 }, cut), { command: "openTicketTask", id: 16 });
+  assert.equal(model.pageMessage({ command: "openTicketTask", id: "16" }, cut), null);
+  assert.deepEqual(model.pageMessage({ command: "openPullRequest" }, cut), { command: "openPullRequest" });
+  assert.deepEqual(model.pageMessage({ command: "openPullRequest", url: "https://github.com/o/r/pull/12" }, cut),
+                   { command: "openPullRequest", url: "https://github.com/o/r/pull/12" });
+  assert.equal(model.pageMessage({ command: "openPullRequest", url: "https://evil.example/" }, cut), null);  // not one of its own
+  assert.deepEqual(model.pageMessage({ command: "log", fresh: "yes" }, shown), { command: "log", fresh: false });
+  assert.deepEqual(model.pageMessage({ command: "ticket", title: "T" }, shown), { command: "ticket", title: "T" });
+  assert.equal(model.pageMessage({ command: "ticket", title: {} }, shown), null);
+});
+
+test("long session output keeps its end", () => {
+  assert.deepEqual(model.logTail("short"), { text: "short", cut: 0 });
+  const long = model.logTail("a" + "b".repeat(model.LOG_LIMIT));
+  assert.equal(long.cut, 1);
+  assert.equal(long.text.length, model.LOG_LIMIT);
+  assert.deepEqual(model.logTail(undefined), { text: "", cut: 0 });
+  assert.equal(model.logSession({ session_id: "5292589e" }), "5292589e");
+  for (const task of [null, {}, { session_id: null }, { session_id: 7 }]) assert.equal(model.logSession(task), "");
+});
+
+test("a carried deck is updated by installing a newer package, so only Restart is offered", () => {
+  const advice = model.versionAdvice({ extension: "0.6.0", deck: "0.5.1", checkout: undefined });
+  assert.deepEqual(advice, [{ action: "restart", text: "The deck runs 0.5.1; this extension ships 0.6.0" }]);
+  assert.deepEqual(model.versionAdvice({ extension: "0.6.0", deck: "0.6.0", checkout: undefined }), []);
+});
+
+test("Python is looked for in the setting, versioned names, Homebrew, uv's folder and last python3", () => {
+  assert.deepEqual(model.pythonCandidates("~/py/bin/python3", "darwin", "/opt/me/"), [
+    "~/py/bin/python3", "python3.14", "python3.13", "python3.12", "python3.11", "/opt/homebrew/bin/python3",
+    "/usr/local/bin/python3", "/opt/me/.local/bin/python3", "python3"]);
+  const linux = model.pythonCandidates("", "linux", "/home/a");
+  assert.equal(linux[0], "python3.14");
+  assert.ok(!linux.includes("/opt/homebrew/bin/python3"));
+  assert.equal(model.pythonCandidates("python3", "darwin", "").filter((c) => c === "python3").length, 1);
+  assert.deepEqual(model.parsePythonProbe("3 12\n/opt/homebrew/bin/python3.12\n"),
+                   { major: 3, minor: 12, executable: "/opt/homebrew/bin/python3.12", ok: true });
+  assert.equal(model.parsePythonProbe("3 9\n/usr/bin/python3\n").ok, false);
+  assert.equal(model.parsePythonProbe("4 0\n/x/python4").ok, true);
+  for (const bad of ["", "3.12\n/x", "3 12\nrelative/python", "Python 3.12.1", null]) assert.equal(model.parsePythonProbe(bad), null, String(bad));
+  assert.ok(model.PYTHON_PROBE.includes("sys.version_info[:2]"));
+});
+
+test("a project name is the folder's, made a bare TOML key", () => {
+  assert.equal(model.projectName("Acme Widgets!"), "acme-widgets");
+  assert.equal(model.projectName("_web.site_"), "web-site");
+  assert.equal(model.projectNameProblem("web-site"), null);
+  for (const bad of ["", "-x", "a b", "a.b", "x".repeat(65)]) assert.ok(model.projectNameProblem(bad), bad);
+});
+
+test("Setup lists each failing check with its fix, and nothing once all pass", () => {
+  const report = { ok: false, checks: [
+    { id: "python", label: "Python 3.12.1", ok: true, fix: "" },
+    { id: "tool-codex", label: "codex on PATH", ok: false, fix: "brew install --cask codex", detail: "/usr/bin:/bin" },
+    { id: "projects", label: "At least one project", ok: false, fix: "FinkyDeck: Add workspace folder as project" },
+  ] };
+  assert.deepEqual(model.setupRows({ report }).map((c) => [c.id, c.label, c.fix, c.detail, c.action]), [
+    ["tool-codex", "codex on PATH", "brew install --cask codex", "/usr/bin:/bin", undefined],
+    ["projects", "At least one project", "FinkyDeck: Add workspace folder as project", "", "addProject"]]);
+  assert.deepEqual(model.setupRows({ report: { ok: true, checks: [report.checks[0]] } }), []);
+  assert.deepEqual(model.setupRows(null), []);
+  assert.equal(model.setupRows({ missing: true, platform: "darwin" })[0].fix, "brew install python@3.12");
+  assert.equal(model.setupRows({ missing: true, platform: "linux" })[0].fix, "Install Python 3.11 or newer");
+  assert.deepEqual([model.setupRows({ error: "Traceback" })[0].detail, model.setupRows({ error: "Traceback" })[0].action], ["Traceback", "doctor"]);
+  // Setup shows whether the deck runs or not.
+  assert.equal(model.deckModel({ state: null, offline: "stopped", url: "u", now: 0, versions: {}, setup: { report } }).setup.length, 2);
+  const running = model.deckModel({ state: { runner: { slots: 3, in_use: 0, windows: [] }, tasks: [], deck: { pid: 2, started: 0, version: "0.6.0" } },
+                                    offline: null, url: "u", now: 0, versions: { extension: "0.6.0" }, setup: { report } });
+  assert.equal(running.setup.length, 2);
+});
+
+test("the LaunchAgent's WorkingDirectory is read from the plist deck install writes", () => {
+  const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local.finkydeck</string>
+	<key>WorkingDirectory</key>
+	<string>/opt/R&amp;D/finkydeck</string>
+</dict>
+</plist>`;
+  assert.equal(model.plistWorkingDirectory(plist), "/opt/R&D/finkydeck");
+  assert.equal(model.plistWorkingDirectory(plist.replace("R&amp;D", "team-&#x1F680;")), "/opt/team-\u{1F680}/finkydeck");
+  assert.equal(model.plistWorkingDirectory("<plist><dict></dict></plist>"), null);
+  assert.equal(model.plistWorkingDirectory(undefined), null);
+});
+
+test("parseSse returns whole frames, counts pings and keeps a frame cut between chunks", () => {
+  const first = model.parseSse(': connected\n\nevent: tasks\ndata: {"rev": 1}\n\n: ping\n\nevent: lim');
+  assert.deepEqual(first.events, [{ event: "tasks", data: '{"rev": 1}' }]);
+  assert.equal(first.comments, 2);
+  assert.equal(first.rest, "event: lim");
+  const second = model.parseSse(first.rest + 'its\r\ndata: {"rev": 2}\r\n\r\ndata: a\ndata:b\n\nevent: empty\n\n');
+  assert.deepEqual(second.events, [{ event: "limits", data: '{"rev": 2}' }, { event: "message", data: "a\nb" }]);
+  assert.equal(second.rest, "");
+  assert.deepEqual(model.parseSse("event: x\ndata: 1\n"), { events: [], comments: 0, rest: "event: x\ndata: 1\n" });
+});
+
+const limits = {
+  claude: [{ source: "claude", kind: "five_hour", model: null, used: 41, limit: 75, resets: 1000 + 3600 },
+           { source: "claude", kind: "seven_day", model: null, used: 80, limit: 75, resets: 1000 + 3 * 86400 },
+           { source: "claude", kind: "seven_day_fable", model: "Fable", used: 0, limit: 75, resets: null }],
+  codex: [{ source: "codex", kind: "five_hour", model: null, used: 82, limit: 75, resets: 1000 + 600 },
+          { source: "codex", kind: "seven_day", used: "?", limit: 75, resets: null }],
+  read_at: { claude: 900, codex: 800 }, stale: { claude: false, codex: true },
+  hold: { claude: null, codex: "Codex 5h window 82%, resets 15:05" }, error: { claude: "", codex: "`codex app-server` refused" },
+};
+
+test("limit rows name both sources' windows, with reset times, the stop and staleness", () => {
+  const rows = model.limitRows(limits, 1000);
+  assert.deepEqual(rows.map((r) => [r.id, r.label, r.used, r.over, r.stale]), [
+    ["limit-claude-five_hour", "Claude 5h", 41, false, false], ["limit-claude-seven_day", "Claude 7d", 80, true, false],
+    ["limit-claude-seven_day_fable", "Claude 7d Fable", 0, false, false], ["limit-codex-five_hour", "Codex 5h", 82, true, true]]);
+  assert.match(rows[0].resets, /^\d\d:\d\d$/);
+  assert.match(rows[1].resets, /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) \d\d:\d\d$/);
+  assert.equal(rows[2].resets, "");
+  assert.deepEqual(model.limitRows(undefined, 0), []);
+  assert.equal(model.windowName("seven_day_claude_opus"), "7d Claude Opus");
+});
+
+test("the sidebar's limits and the status bar show runner.limits, the Codex hold, and whether updates are live", () => {
+  const runner = { paused: false, slots: 3, in_use: 0, idle: 0, hold: null, queue_reason: "", error: "", windows: [], limits };
+  const state = { runner, tasks: [], deck: { pid: 7, started: 0, version: "0.7.0", managed: false }, others: [] };
+  const deck = model.deckModel({ state, offline: null, url: "u", now: 1000, versions: { extension: "0.7.0" }, link: "live" });
+  assert.deepEqual(deck.limits.map((w) => w.id), ["limit-claude-five_hour", "limit-claude-seven_day", "limit-claude-seven_day_fable", "limit-codex-five_hour"]);
+  assert.equal(deck.link, "live");
+  assert.deepEqual([deck.limits[1].over, deck.limits[3].stale, deck.limits[3].why], [true, true, "`codex app-server` refused"]);
+  assert.match(deck.limits[3].read, /^\d\d:\d\d$/);
+  assert.equal(deck.codexHold, "Codex 5h window 82%, resets 15:05");
+  assert.equal(model.deckModel({ state, offline: null, url: "u", now: 1000, versions: { extension: "0.7.0" }, link: "polling" }).link, "polling");
+  const tip = model.statusBar(state, null, "polling", 1000).tooltip;
+  assert.match(tip, /Claude 7d: 80% used, resets \w{3} \d\d:\d\d/);
+  assert.match(tip, /Codex 5h: 82% used, resets \d\d:\d\d \(stale\)/);
+  assert.match(tip, /Codex reviews wait: Codex 5h window 82%/);
+  assert.match(tip, /Polling: no live connection/);
+  assert.match(model.statusBar(state, null, "live", 1000).tooltip, /Live: the deck tells VS Code what changed/);
+});
+
+test("a runner without runner.limits shows no limit rows, whatever its older runner.windows holds", () => {
+  const windows = [{ kind: "session", used: 41, limit: 75, resets: "Sun 14:00" }, { kind: "weekly_all", used: 80, limit: 75, resets: "" }];
+  const runner = { paused: false, slots: 3, in_use: 0, idle: 0, hold: null, queue_reason: "", error: "", windows };
+  const state = { runner, tasks: [], deck: { pid: 7, started: 0, version: "0.7.0", managed: false }, others: [] };
+  assert.deepEqual(model.deckModel({ state, offline: null, url: "u", now: 1000, versions: { extension: "0.7.0" }, link: "live" }).limits, []);
+  assert.doesNotMatch(model.statusBar(state, null, "live", 1000).tooltip, /% used/);
+});
+
+// The Settings tab: config get's answer, as the made-up fixture holds it (tests/test_deck.py keeps its
+// schema the deck's own).
+const held = JSON.parse(require("node:fs").readFileSync(require("node:path").join(__dirname, "fixtures", "settings.json"), "utf8"));
+
+test("the Settings tab is drawn from the schema: every setting once, with its value, default and error", () => {
+  const view = model.settingsView(held, { restart: ["port"], errors: { "deck::max_parallel": "max_parallel is a whole number from 1 to 20" }, running: true });
+  const deckFields = view.deck.flatMap((g) => g.fields);
+  assert.deepEqual(view.deck.map((g) => g.title), ["Work", "Timing", "Board", "Labels"]);
+  assert.equal(deckFields.length, held.schema.filter((s) => s.scope === "deck").length);
+  const max = deckFields.find((f) => f.key === "max_parallel");
+  assert.deepEqual([max.text, max.set, max.placeholder, max.min, max.max, max.error, max.type],
+                   ["4", true, "3", 1, 20, "max_parallel is a whole number from 1 to 20", "int"]);
+  const port = deckFields.find((f) => f.key === "port");
+  assert.deepEqual([port.set, port.text, port.placeholder, port.apply], [false, "8770", "8770", "restart"]);
+  const night = deckFields.find((f) => f.key === "night");
+  assert.deepEqual([night.set, night.text, night.defaultText, night.placeholder], [true, "", "20:00-08:00", "(empty)"]); // set to empty: off
+  assert.equal(deckFields.find((f) => f.key === "labels.blocked").label, "Blocked");
+  assert.deepEqual([view.restart, view.running, view.path], [["port"], true, "/opt/deck-home/config.toml"]);
+  // One card per project, its path apart (Browse sets it), every other project setting in it.
+  assert.deepEqual(view.projects.map((p) => [p.name, p.path]), [["app", "/tmp/app"], ["docs", "/tmp/docs-site"]]);
+  const app = Object.fromEntries(view.projects[0].fields.map((f) => [f.key, f]));
+  assert.ok(!app.path);
+  assert.deepEqual([app.merge_method.text, app.merge_method.choices, app.review.checked, app["workflows.spec"].text],
+                   ["rebase", ["squash", "merge", "rebase"], true, "to-spec"]);
+  assert.equal(view.projects[1].fields.find((f) => f.key === "review").checked, false);
+  assert.equal(app.sandbox_read.type, "list");
+  assert.deepEqual([app.test.placeholder, app.base.placeholder], ["e.g. make test", "origin/main"]); // an example says so
+  // Board status: for every board, then each board the deck read, its choices its Status options.
+  assert.deepEqual(view.boardStatus.all.map((f) => [f.key, f.text, f.set]),
+                   [["queued", "In progress", false], ["accepted", "In review", false], ["merged", "Shipped", true]]);
+  assert.deepEqual(view.boardStatus.boards.map((b) => [b.key, b.title]), [["acme/1", "App roadmap"], ["acme/2", "Ops"]]);
+  const queued = view.boardStatus.boards[0].fields[0];
+  assert.deepEqual([queued.type, queued.text, queued.choices], ["choice", "Doing", ["", "Backlog", "Ready", "Doing", "In review", "Shipped"]]);
+  assert.equal(view.boardStatus.boards[1].fields[0].id, "board_status:acme/2:queued");
+  // A config that could not be read draws an empty form, with the problem.
+  assert.equal(model.settingsView({ ...held, exists: false }).exists, false);
+  assert.deepEqual(model.settingsView(null), { path: "", running: false, exists: true, problems: [], restart: [], deck: [], projects: [],
+                                               boardStatus: { all: [], boards: [] } });
+});
+
+test("settingsMessage lets through only keys of the schema, projects config.toml has and boards the tab shows", () => {
+  const set = (extra) => model.settingsMessage({ command: "set", ...extra }, held);
+  assert.deepEqual(set({ scope: "deck", key: "max_parallel", value: 5 }),
+                   { command: "set", change: { scope: "deck", key: "max_parallel", value: 5 } });
+  assert.deepEqual(set({ scope: "deck", key: "max_parallel", value: "five" }).change.value, "five"); // the deck explains the refusal
+  assert.deepEqual(set({ scope: "deck", key: "labels.blocked", value: null }).change, { scope: "deck", key: "labels.blocked", value: null });
+  assert.deepEqual(set({ scope: "project", project: "app", key: "merge_method", value: "merge" }).change,
+                   { scope: "project", project: "app", key: "merge_method", value: "merge" });
+  assert.deepEqual(set({ scope: "board_status", board: "ACME/1", key: "queued", value: "Ready" }).change,
+                   { scope: "board_status", key: "queued", value: "Ready", board: "acme/1" });
+  assert.deepEqual(set({ scope: "board_status", key: "merged", value: "Done" }).change, { scope: "board_status", key: "merged", value: "Done" });
+  assert.deepEqual(set({ scope: "project", project: "app", key: "sandbox_read", value: ["~/x"] }).change.value, ["~/x"]);
+  for (const bad of [
+    { scope: "deck", key: "nope", value: 1 }, { scope: "deck", key: "max_parallel" }, { scope: "deck", key: "__proto__", value: 1 },
+    { scope: "deck", key: "max_parallel", value: { a: 1 } }, { scope: "deck", key: "max_parallel", value: "x".repeat(2001) },
+    { scope: "deck", key: "max_parallel", value: Infinity }, { scope: "deck", key: "max_parallel", value: 1, project: "app" },
+    { scope: "deck", key: "queued", value: "x" }, { scope: "project", key: "test", value: "make" },
+    { scope: "project", project: "ghost", key: "test", value: "make" }, { scope: "project", project: "app", key: "path", value: "/etc" },
+    { scope: "project", project: "app", key: "sandbox_read", value: [1] }, { scope: "board_status", board: "acme/9", key: "queued", value: "x" },
+    { scope: "board_status", board: "acme", key: "queued", value: "x" }, { scope: "board_status", key: "queued", value: "x", project: "app" },
+    { scope: "everything", key: "port", value: 8771 }, { scope: "deck", key: "port", value: 1, board: "acme/1" },
+  ]) assert.equal(set(bad), null, JSON.stringify(bad));
+  assert.deepEqual(model.settingsMessage({ command: "browse", project: "docs" }, held), { command: "browse", project: "docs" });
+  assert.deepEqual(model.settingsMessage({ command: "removeProject", project: "app" }, held), { command: "removeProject", project: "app" });
+  assert.equal(model.settingsMessage({ command: "removeProject", project: "ghost" }, held), null);
+  assert.equal(model.settingsMessage({ command: "browse" }, held), null);
+  for (const command of ["ready", "refresh", "addProject", "openExtensionSettings", "restart"]) {
+    assert.deepEqual(model.settingsMessage({ command, project: "x" }, held), { command });
+  }
+  for (const raw of [null, "set", { command: "deleteConfig" }, { command: "toString" }]) assert.equal(model.settingsMessage(raw, held), null);
+  assert.equal(model.settingsMessage({ command: "set", scope: "deck", key: "max_parallel", value: 5 }, null), null); // nothing read yet
+});
+
+test("settingInput turns a field's text into the value set sends", () => {
+  assert.deepEqual(["7", " 7 ", "seven", "", "-1"].map((t) => model.settingInput("int", t)), [7, 7, "seven", null, -1]);
+  assert.deepEqual(model.settingInput("list", "~/a\n\n ~/b \n"), ["~/a", "~/b"]);
+  assert.equal(model.settingInput("list", " \n"), null);
+  assert.deepEqual([model.settingInput("str", ""), model.settingInput("str", "x y"), model.settingInput("bool", true)], [null, "x y", true]);
+  assert.equal(model.settingInput("str", "", false), ""); // emptied, where the default is not: night = "" turns the rule off
+  assert.equal(model.settingInput("int", "", false), null);
+});
+
+// The Settings webview script carries settingInput as its own input(); this holds them to one body. The
+// script lives in media/, so the check runs where that folder is present.
+const settingsScript = require("node:path").join(__dirname, "..", "media", "settings.js");
+test("the Settings webview turns a field's text into a value as settingInput does",
+     { skip: !require("node:fs").existsSync(settingsScript) && "media/settings.js is not here" }, () => {
+  // A function's body as written, without its indent: from its line to the brace that closes it.
+  const body = (text, name) => {
+    const start = text.indexOf(`function ${name}(`);
+    assert.ok(start > 0, name);
+    const indent = text.slice(text.lastIndexOf("\n", start) + 1, start);
+    const end = text.indexOf(`\n${indent}}\n`, start);
+    return text.slice(text.indexOf("{", start), end).replace(/^ +/gm, "");
+  };
+  const fs = require("node:fs");
+  assert.equal(body(fs.readFileSync(settingsScript, "utf8"), "input"),
+               body(fs.readFileSync(require.resolve("../model.js"), "utf8"), "settingInput"));
+});
+
+test("a card's kind comes from the deck's labels, and Done shows finkydeck.doneShown cards", () => {
+  assert.equal(model.cardKind({ kind: "implementation", labels: ["type:build"] }), "implementation");
+  assert.equal(model.cardKind({ kind: "", labels: ["kind:research"] }), ""); // the deck says: none of its kind labels
+  assert.equal(model.cardKind({ kind: "<b>", labels: [] }), "");
+  assert.equal(model.cardKind({ labels: ["kind:spike"] }), "spike"); // no kind: its kind: label
+  const fields = { status: { options: [{ id: "d", name: "Done" }] } };
+  const rows = Array.from({ length: 9 }, (_, n) => ({ item: `PVTI_${n}`, status_id: "d", updated: `2026-11-0${n + 1}`, labels: [] }));
+  const done = (extra) => model.boardView(rows, {}, { fields, ...extra }).columns[0];
+  assert.deepEqual([done({ doneShown: 4 }).rows.length, done({ doneShown: 4 }).more, done({ doneShown: 4 }).shown], [4, 5, 4]);
+  assert.deepEqual([done({}).rows.length, done({}).more, done({}).shown], [9, 0, 20]);
+  assert.equal(done({ doneShown: 0 }).shown, 20);
+});
+
+test("the Attach terminal is created hidden, so no environment activation is typed into it", () => {
+  assert.deepEqual(model.attachTerminal(7, "/w"), { name: "Deck #7", cwd: "/w", hideFromUser: true });
+});
