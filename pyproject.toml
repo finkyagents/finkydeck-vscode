@@ -37,7 +37,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S", "C901"]  # fixed temp paths, fake tokens and localhost URLs; long setUp fixtures
+"tests/**" = ["S"]  # fixed temp paths, fake tokens and localhost URLs
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10
