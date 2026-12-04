@@ -1973,3 +1973,18 @@ class SystemTest(unittest.TestCase):
         shown = subprocess.run(system.in_folder(handle, ["pwd", "-P"]), pass_fds=(handle,), capture_output=True,
                                text=True, encoding="utf-8", check=True).stdout.strip()
         self.assertEqual(shown, str(moved))
+
+    def test_in_folder_finds_its_program_only_on_absolute_path_entries(self):
+        work = self.root / "work"
+        work.mkdir()
+        planted = work / "planted"  # what a session could leave in its worktree, found through PATH's "."
+        planted.write_text("#!/bin/sh\ntouch ran\n", encoding="utf-8")
+        planted.chmod(0o755)
+        handle = self.folder(work)
+        with patch.dict(os.environ, {"PATH": f".{os.pathsep}{os.environ['PATH']}"}):
+            with self.assertRaises(FileNotFoundError):
+                system.in_folder(handle, ["planted"])
+            command = system.in_folder(handle, ["pwd", "-P"])
+        self.assertTrue(Path(command[6]).is_absolute(), command)
+        subprocess.run(command, pass_fds=(handle,), capture_output=True, check=True, env={"PATH": "."})
+        self.assertFalse((work / "ran").exists())
