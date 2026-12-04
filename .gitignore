@@ -22,3 +22,6 @@ __pycache__/
 node_modules/
 vscode/out/
 .vscode-test/
+
+# Board and task answers saved from a real deck for the webview harness
+vscode/test/harness/zz-*.json

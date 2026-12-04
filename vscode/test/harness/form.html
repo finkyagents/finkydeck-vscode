@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<!-- Dev-only harness page: the New task form, its markup copied from form.js, with a fake VS Code (harness.js). -->
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; script-src 'self'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="themes.css">
+<link rel="stylesheet" href="../../media/codicon.css">
+<link rel="stylesheet" href="../../media/ui.css">
+<link rel="stylesheet" href="../../media/form.css">
+<title>New deck task (harness)</title></head>
+<body><main>
+<header class="head"><h1>New task</h1><p class="muted">Queue work for a Claude Code session in one of your deck projects.</p></header>
+<p class="callout error" id="alert" role="alert" hidden></p>
+<div class="layout">
+<form id="form" novalidate>
+<div class="row">
+<label class="field"><span>Project</span><select class="input" id="project" name="project" required aria-describedby="project-error"></select><span class="field-error" id="project-error"></span></label>
+<label class="field"><span>Workflow</span><select class="input" id="kind" name="kind" aria-describedby="kind-note kind-error"></select><span class="note" id="kind-note"></span><span class="field-error" id="kind-error"></span></label>
+</div>
+<label class="field"><span>Title</span><input class="input" id="title" name="title" required maxlength="120" autocomplete="off" aria-describedby="title-error"><span class="field-error" id="title-error"></span></label>
+<label class="field"><span>GitHub issue number <small>optional, for research and development</small></span>
+<input class="input" id="issue" name="issue" inputmode="numeric" maxlength="10" autocomplete="off" aria-describedby="issue-error"><span class="field-error" id="issue-error"></span></label>
+<label class="field"><span>What should the agent do?</span>
+<textarea class="input" id="prompt" name="prompt" required rows="10" aria-describedby="prompt-error"></textarea><span class="field-error" id="prompt-error"></span></label>
+<div class="buttons"><button class="btn" id="submit" type="submit">Add to queue</button>
+<button class="btn secondary" id="cancel" type="button">Cancel</button><small class="muted">Ctrl+Enter or Cmd+Enter adds it too.</small></div>
+</form>
+<aside class="guide" aria-labelledby="guide-title"><h2 id="guide-title">Choose a workflow</h2>
+<dl><dt>Research</dt><dd>Give a question, plan ID, or issue and the evidence you need.</dd>
+<dt>Development</dt><dd>Describe one change and how to verify it.</dd>
+<dt>Decision</dt><dd>Name one owner decision issue. The project's decision skill brings you a brief; you answer in its session, and your answer is recorded. Decision on a board card fills this in.</dd>
+<dt>Spec</dt><dd>Name the part of the project's plan to specify, as a section letter and a phase from 0 to 6: <code>Section B, Phase 2</code>. The project's spec skill writes it. Write spec on a board epic fills this in.</dd>
+<dt>Command</dt><dd>Send a prompt as written, such as a slash command like <code>/triage</code>.</dd></dl>
+</aside></div></main>
+<script src="shim.js"></script>
+<script src="../../model.js"></script>
+<script src="harness.js" data-view="form"></script>
+<script src="../../media/ui.js"></script>
+<script src="../../media/form.js"></script>
+</body></html>

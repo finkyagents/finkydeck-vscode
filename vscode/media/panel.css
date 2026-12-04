@@ -1,0 +1,55 @@
+/* A deck task's page, on top of ui.css. Theme colours only. */
+body { background: var(--vscode-editor-background); padding: var(--space-5) var(--space-6) var(--space-6); }
+main { max-width: 1040px; display: grid; gap: var(--space-5); }
+
+/* The head: the task's state on its rail, its title, the facts and what you can do. */
+.head { gap: var(--space-3); padding: var(--space-4) var(--space-5) var(--space-4) calc(var(--space-5) + var(--rail)); }
+.head .number { color: var(--muted); }
+.head h1 { font-size: 1.6em; line-height: 1.25; overflow-wrap: anywhere; }
+.status { display: flex; align-items: center; gap: var(--space-3); font-weight: 600; }
+.status .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--tone); box-shadow: 0 0 0 1px var(--hc); }
+.notes { margin: 0; padding-left: var(--space-4); color: var(--muted); overflow-wrap: anywhere; }
+.facts { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); color: var(--muted); overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
+
+.panel { display: grid; gap: var(--space-3); align-content: start; }
+.panel:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 4px; }
+.panel h2 { font-size: 1.15em; }
+.panel h3 { font-size: 1em; margin-top: var(--space-3); }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; }
+.note, .meta { color: var(--muted); }
+.note:empty { display: none; }
+pre.output { max-height: 70vh; overflow: auto; }
+pre.said { border-left: var(--rail) solid var(--state-ask); }
+
+.ticket { display: grid; gap: var(--space-2); }
+.ticket label { font-weight: 600; }
+.ticket .row { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.ticket .input { flex: 1 1 280px; width: auto; }
+.tickets, .answers { display: grid; gap: var(--space-3); }
+
+.findings { display: grid; gap: var(--space-4); counter-reset: finding; }
+.findings li { display: grid; gap: var(--space-1); padding-left: var(--space-4); border-left: 2px solid var(--line); }
+.findings h3 { margin: 0; }
+.severity { font-weight: 600; }
+.severity-critical { color: var(--vscode-errorForeground); }
+.severity-warning { color: var(--vscode-editorWarning-foreground, var(--state-ask)); }
+
+/* Changes: one row per file; a text file opens VS Code's diff. */
+.files { display: grid; border-top: 1px solid var(--line); }
+.files li { display: grid; grid-template-columns: 8.5em minmax(0, 1fr) auto; gap: var(--space-4); align-items: center;
+            padding: var(--space-2) var(--space-2); border-bottom: 1px solid var(--line); }
+.files li:hover { background: var(--hover); }
+.files .path, .files .link-btn { font-family: var(--vscode-editor-font-family); font-size: var(--vscode-editor-font-size); overflow-wrap: anywhere; }
+.change { display: inline-flex; align-items: center; gap: var(--space-2); }
+.change-added, .change-copied { color: var(--vscode-gitDecoration-addedResourceForeground); }
+.change-modified, .change-typechanged { color: var(--vscode-gitDecoration-modifiedResourceForeground); }
+.change-deleted { color: var(--vscode-gitDecoration-deletedResourceForeground); }
+.change-renamed { color: var(--vscode-gitDecoration-renamedResourceForeground); }
+
+@media (max-width: 560px) {
+  body { padding: var(--space-3); }
+  .head { padding: var(--space-3) var(--space-3) var(--space-3) calc(var(--space-3) + var(--rail)); }
+  .head h1 { font-size: 1.3em; }
+  .files li { grid-template-columns: 1fr; gap: var(--space-1); }
+}

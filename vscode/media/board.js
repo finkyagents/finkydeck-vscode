@@ -1,0 +1,668 @@
+// A GitHub Project board inside its webview. The extension sends the board already filtered and laid
+// out (model.boardView); this draws it, keeps the filter in the view state, and asks for everything
+// else with a message the extension checks (model.boardMessage): moves, Priority, Run, Write spec, a new
+// issue, opening a task or GitHub. Card text is set with textContent only; an issue's body is shown in
+// a <pre>, never as HTML or Markdown.
+"use strict";
+
+(function () {
+  const { el, icon, button, meter, relTime, fullTime, menu, send, save, load, keepFocus, toast } = window.DeckUI;
+  const root = /** @type {HTMLElement} */ (document.getElementById("root"));
+  let shown = null; // the extension's last { command: "board", ... }
+  let detail = null; // the drawer's card, with its body, or null
+  let drawerItem = load().drawer || "";
+  let adding = null; // the column the add form is open in: { id, draft, errors, busy, alert }
+  let problem = "";
+  const pending = new Map(); // item -> the column it was dropped in, until the extension answers
+
+  const STATUS_TONE = { "in progress": "run", "in review": "pr", done: "good", ready: "ask", backlog: "idle", todo: "idle",
+                        // By readiness (model.READINESS)
+                        working: "run", next: "idle", "round 3": "idle", "round 4": "idle", "round 5": "idle", later: "idle",
+                        "waits elsewhere": "bad", "not triaged": "idle", parked: "idle" };
+  const BADGE_ICON = { run: "circle-filled", ask: "question", good: "check", idle: "clock" };
+  const KIND_NAMES = { research: "Research", implementation: "Implementation", decision: "Decision", epic: "Epic" };
+
+  const filter = () => (shown ? shown.view.filter : load().filter || {});
+
+  function setFilter(patch) {
+    const next = { ...filter(), ...patch };
+    save({ filter: next });
+    send("filter", { filter: next });
+  }
+
+  const rowOf = (item) => {
+    if (!shown) return null;
+    for (const column of shown.view.columns) for (const row of column.rows) if (row.item === item) return row;
+    // Group by epic shows cards past Done's board-wide cut.
+    for (const lane of shown.view.lanes || []) for (const column of lane.columns) for (const row of column.rows) if (row.item === item) return row;
+    // A card the filter or Done's cut hides can still be opened from its epic's drawer.
+    for (const sub of Object.values(shown.view.subs || {})) {
+      if (sub.epic.item === item) return sub.epic;
+      const found = sub.rows.find((row) => row.item === item);
+      if (found) return found;
+    }
+    return null;
+  };
+
+  // The epic a card is a sub-issue of, when that epic is on this board.
+  const epicRowOf = (row) => {
+    const sub = Object.values(shown.view.subs || {}).find((s) => s.rows.some((r) => r.item === row.item));
+    return sub ? sub.epic : null;
+  };
+
+  // A drawer link keeps its place through a re-render: keepFocus finds it again by data-key.
+  const keyed = (node, key) => { node.dataset.key = key; return node; };
+
+  // --- Where an open ticket stands (the deck's row.flow)
+
+  const GUARDED = "Guarded: it reaches risk limits, a broker, credentials or capital. Run ready leaves it to its own Run.";
+  const openBlockers = (flow) => (flow.blockers || []).filter((b) => b.state !== "CLOSED");
+  // A blocker as the line names it: #7, or owner/repo#7 for another repository's issue.
+  const ref = (b) => `${b.repo || ""}#${b.number}`;
+  // model.boardView's standing: a ticket labelled ready that still waits on a blocker stands as blocked.
+  const standing = (row) => (typeof row.standing === "string" ? row.standing : row.flow ? row.flow.state : "");
+
+  function blockedText(flow, short) {
+    const open = openBlockers(flow).map(ref);
+    const untracked = (flow.untracked || []).length;
+    if (short) return "Blocked";
+    // At most two on the card; the chip's tooltip and the drawer list them all.
+    const named = open.length > 2 ? `${open.slice(0, 2).join(", ")} +${open.length - 2}` : open.join(", ");
+    const head = open.length ? `Blocked by ${named}` : untracked ? "Blocked" : "Blocked · its blockers are closed";
+    return untracked ? `${head} · ${untracked} with no ticket` : head;
+  }
+
+  // Ready, Blocked by (its open blockers, and entries with no ticket yet), Parked and Guarded. Ready is
+  // left off while a deck task or an open pull request works the ticket: its badge says more. `short`: one word each, for lists.
+  function flowChips(row, { short = false } = {}) {
+    const flow = row.flow;
+    if (!flow) return [];
+    const chips = [];
+    const state = standing(row);
+    // Ready says it can start: not once a deck task or an open pull request works it.
+    const worked = row.task || (row.prs || []).some((p) => p.state === "OPEN");
+    if (state === "ready" && !worked) chips.push(el("span", { class: "chip", "data-tone": "good", text: "Ready",
+      title: flow.batch ? "Ready: Run ready on its epic starts it" : "Ready" }));
+    if (state === "blocked") {
+      const labelled = flow.state === "ready" ? "Labelled ready, but its Blocked by line still waits on:" : "Waits on:";
+      const why = [...openBlockers(flow).map((b) => `${ref(b)}${b.state ? "" : " (not on this board)"}`),
+                   ...(flow.untracked || []).map((text) => `No ticket: ${text}`)];
+      chips.push(el("span", { class: "chip", "data-tone": "bad", text: blockedText(flow, short),
+                              title: why.length ? `${labelled}\n${why.join("\n")}` : "Its blockers are closed; the deck moves it to ready after the next merge" }));
+    }
+    if (state === "parked") chips.push(el("span", { class: "chip", "data-tone": "idle", text: "Parked" }));
+    if (flow.guarded) chips.push(el("span", { class: "chip guarded", title: GUARDED, "aria-label": GUARDED }, icon("shield"), el("span", { text: "Guarded" })));
+    return chips;
+  }
+
+  // The drawer's Blocked by: each blocker, a link to its card when it is on this board, then the entries
+  // with no ticket, as the issue's text has them.
+  function blockerList(row) {
+    const flow = row.flow;
+    if (!flow || (!(flow.blockers || []).length && !(flow.untracked || []).length)) return null;
+    const cardOf = (b) => (shown.view.blockers || {})[`${String(b.repo || row.repo || "").toLowerCase()}#${b.number}`];
+    return el("div", {}, el("h3", { text: "Blocked by" }),
+      el("ul", { class: "subs", "aria-label": "Blocked by" },
+        (flow.blockers || []).map((b) => {
+          const card = cardOf(b);
+          const closed = b.state === "CLOSED";
+          return el("li", { "data-closed": closed ? "" : null },
+            icon(closed ? "issue-closed" : "issues", "sub-state"),
+            card ? keyed(button(`${ref(b)} ${card.title}`, () => openDrawer(card.item), { kind: "link", title: `Open ${ref(b)}` }), `drawer-blocker-${card.item}`)
+              : el("span", { text: ref(b) }),
+            el("span", { class: "sub-meta muted", text: closed ? "Closed" : b.state === "OPEN" ? "Open" : "Not on this board" }));
+        }),
+        (flow.untracked || []).map((text) => el("li", { "data-untracked": "" }, icon("circle-large-outline", "sub-state"),
+          el("span", { text }), el("span", { class: "sub-meta muted", text: "No ticket" })))));
+  }
+
+  // An epic's sub-issues, each one a link to its card, with its Status. A closed issue outside Done says so.
+  function subList(row) {
+    const sub = (shown.view.subs || {})[row.item];
+    if (!sub) return null;
+    const closed = (r) => r.state === "CLOSED" || r.state === "MERGED";
+    return [
+      sub.rows.length ? el("ul", { class: "subs", "aria-label": "Sub-issues" }, sub.rows.map((r) => {
+        const b = shown.badges[r.item];
+        return el("li", { "data-closed": closed(r) ? "" : null },
+          icon(closed(r) ? "issue-closed" : "issues", "sub-state"),
+          keyed(button(`#${r.number} ${r.title}`, () => openDrawer(r.item), { kind: "link", title: `Open #${r.number}` }), `drawer-sub-${r.item}`),
+          el("span", { class: "sub-meta" },
+            r.closedEarly ? el("span", { class: "badge", "data-tone": "ask", title: "Closed on GitHub, but its card is not in Done", text: `Closed · ${r.status || "No status"}` })
+              : el("span", { class: "muted", text: closed(r) ? "Closed" : r.status || "No status" }),
+            flowChips(r, { short: true }),
+            b ? el("span", { class: "badge", "data-tone": b.tone, title: `Deck task #${b.id}: ${b.label}`, "aria-label": `Deck task #${b.id}: ${b.label}`, text: `#${b.id}` }) : null));
+      })) : null,
+      sub.missing ? el("p", { class: "muted", text: `${sub.missing} more not on this board.` }) : null,
+    ];
+  }
+
+  const columnName = (id) => (shown.fields.status.find((o) => o.id === id) || { name: "No status" }).name;
+
+  // Priority's tone by its place in the board's order: the first two stand out.
+  function priorityTone(name) {
+    const at = shown.fields.priority.findIndex((o) => o.name === name);
+    return at === 0 ? "bad" : at === 1 ? "ask" : "idle";
+  }
+
+  function initials(login) {
+    const parts = String(login).split(/[-_.]/).filter(Boolean);
+    return (parts.length > 1 ? parts[0][0] + parts[1][0] : String(login).slice(0, 2)).toUpperCase();
+  }
+
+  // --- Moves: dropped or chosen, shown at once, sent to the extension, put back if refused.
+
+  function move(item, statusId) {
+    const row = rowOf(item);
+    if (!row || !row.actions.includes("move")) return;
+    if ((row.status_id || null) === (statusId || null)) return;
+    pending.set(item, statusId);
+    send("move", { item, status_id: statusId });
+    render();
+  }
+
+  function moveMenu(anchor, row) {
+    const columns = [...(shown.view.columns.some((c) => c.id === null) ? [{ id: null, name: "No status" }] : []), ...shown.fields.status];
+    menu(anchor, columns.map((c) => ({ label: c.name, checked: (row.status_id || null) === c.id, run: () => move(row.item, c.id) })),
+         `Move #${row.number || ""} to`);
+  }
+
+  function priorityMenu(anchor, row) {
+    menu(anchor, [...shown.fields.priority.map((o) => ({ label: o.name, checked: row.priority_id === o.id, run: () => send("priority", { item: row.item, option: o.id }) })),
+                  { separator: true }, { label: "No priority", checked: !row.priority_id, run: () => send("priority", { item: row.item, option: null }) }],
+         "Priority");
+  }
+
+  function specMenu(anchor, row) {
+    menu(anchor, [0, 1, 2, 3, 4, 5, 6].map((phase) => ({ label: `Phase ${phase}`, run: () => send("spec", { item: row.item, phase }) })),
+         "Write the spec of phase");
+  }
+
+  // Alt+Left and Alt+Right move a focused card a column over; M opens Move to; Enter opens the drawer.
+  function cardKeys(event, row) {
+    const ids = shown.view.columns.map((c) => c.id);
+    const at = ids.indexOf(pending.has(row.item) ? pending.get(row.item) : row.status_id || null);
+    if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      event.preventDefault();
+      const next = ids[at + (event.key === "ArrowLeft" ? -1 : 1)];
+      if (next !== undefined) move(row.item, next);
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      openDrawer(row.item);
+    } else if (event.key.toLowerCase() === "m" && !event.metaKey && !event.ctrlKey) {
+      event.preventDefault();
+      if (row.actions.includes("move")) moveMenu(/** @type {any} */ (event.currentTarget), row);
+    }
+  }
+
+  // --- Cards
+
+  function badge(row) {
+    const b = shown.badges[row.item];
+    if (!b) return null;
+    return el("span", { class: "badge", "data-tone": b.tone, title: `Deck task #${b.id}: ${b.label}` },
+      icon(BADGE_ICON[b.tone] || "circle-filled"), el("span", { text: `#${b.id}` }));
+  }
+
+  function card(row) {
+    const kind = row.kind;
+    const repos = new Set(shown.project.repos || []);
+    const prs = row.prs || [];
+    const pr = prs.find((p) => p.state === "OPEN") || prs[0];
+    const tone = shown.badges[row.item] ? shown.badges[row.item].tone : STATUS_TONE[String(row.status || "").toLowerCase()] || "idle";
+    const unmapped = row.type === "ISSUE" && !row.project;
+    const label = `${row.number ? `#${row.number} ` : "Draft "}${row.title}`;
+    const node = el("article", {
+      class: "card bcard", tabindex: "0", draggable: row.actions.includes("move") ? "true" : "false", "data-key": `card-${row.item}`,
+      "data-tone": tone, "data-pending": pending.has(row.item) || null, "data-unmapped": unmapped || null,
+      "data-flow": row.flow && ["blocked", "parked"].includes(standing(row)) && !row.task ? standing(row) : null,
+      "aria-label": label, "aria-describedby": "card-keys",
+      title: unmapped ? `No deck project works ${row.repo}. Add project to run it from here.` : null,
+      on: {
+        click: () => openDrawer(row.item),
+        keydown: (event) => cardKeys(event, row),
+        dragstart: (event) => {
+          event.dataTransfer.setData("text/x-deck-item", row.item);
+          event.dataTransfer.effectAllowed = "move";
+          node.dataset.dragging = "";
+        },
+        dragend: () => delete node.dataset.dragging,
+      },
+    },
+      el("div", { class: "bcard-top" },
+        el("span", { class: "num", text: row.number ? `#${row.number}` : "Draft" }),
+        repos.size > 1 && row.repo ? el("span", { class: "repo", text: row.repo.split("/")[1] }) : null,
+        badge(row)),
+      el("p", { class: "bcard-title", text: row.title }),
+      el("div", { class: "chips" },
+        row.priority ? el("span", { class: "chip", "data-tone": priorityTone(row.priority), text: row.priority }) : null,
+        kind ? el("span", { class: "chip", text: KIND_NAMES[kind] || kind }) : null,
+        row.size ? el("span", { class: "chip", text: row.size }) : null,
+        row.state === "CLOSED" && !/^done$/i.test(row.status || "") ? el("span", { class: "chip", "data-tone": "done", text: "Closed" }) : null,
+        flowChips(row)),
+      (row.sub && row.sub.total) || row.assignees.length || pr
+        ? el("div", { class: "bcard-foot" },
+          row.sub && row.sub.total ? [meter(100 * row.sub.completed / row.sub.total, { tone: "good", label: `${row.sub.completed} of ${row.sub.total} sub-issues closed` }),
+                                      el("span", { text: `${row.sub.completed}/${row.sub.total}` })] : null,
+          el("span", { class: "spacer" }),
+          pr ? el("span", { class: "pr", "data-tone": pr.state === "MERGED" ? "pr" : pr.state === "OPEN" ? "good" : "done", title: `Pull request #${pr.number}: ${pr.state.toLowerCase()}` },
+            icon(pr.state === "MERGED" ? "git-merge" : "git-pull-request"), el("span", { text: `#${pr.number}` })) : null,
+          row.assignees.length ? el("span", { class: "people", title: `Assigned to ${row.assignees.join(", ")}` },
+            row.assignees.slice(0, 3).map((login) => el("span", { class: "person", "aria-hidden": "true", text: initials(login) }))) : null)
+        : null);
+    return node;
+  }
+
+  // --- Columns and the add form
+
+  function dropZone(node, columnId) {
+    node.addEventListener("dragover", (event) => {
+      if (!event.dataTransfer.types.includes("text/x-deck-item")) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      node.dataset.over = "";
+    });
+    node.addEventListener("dragleave", (event) => {
+      if (!node.contains(/** @type {Node} */ (event.relatedTarget))) delete node.dataset.over;
+    });
+    node.addEventListener("drop", (event) => {
+      event.preventDefault();
+      delete node.dataset.over;
+      const item = event.dataTransfer.getData("text/x-deck-item");
+      if (item) move(item, columnId);
+    });
+  }
+
+  function addForm(column) {
+    const draft = adding.draft;
+    const field = (name, label, control) => {
+      control.id = `add-${name}`;
+      control.dataset.key = `add-${name}`;
+      control.setAttribute("aria-invalid", adding.errors[name] ? "true" : "false");
+      control.setAttribute("aria-describedby", `add-${name}-error`);
+      control.addEventListener("input", () => { draft[name] = control.value; save({ adding: { id: adding.id, draft } }); });
+      if (draft[name] !== undefined) control.value = draft[name];
+      return el("label", { class: "field" }, el("span", { text: label }), control,
+        el("span", { class: "field-error", id: `add-${name}-error`, text: adding.errors[name] || "" }));
+    };
+    const select = (options) => el("select", { class: "input" }, options.map(([value, text]) => el("option", { value, text })));
+    const repos = shown.repos;
+    if (draft.repo === undefined && repos.length) draft.repo = repos[0];
+    const epics = shown.epics;
+    const form = el("form", { class: "add", novalidate: true, "aria-label": `New issue in ${column.name}` },
+      field("title", "Title", el("input", { class: "input", maxlength: 256, autocomplete: "off", required: true })),
+      repos.length > 1 ? field("repo", "Repository", select(repos.map((r) => [r, r]))) : null,
+      el("div", { class: "add-row" },
+        field("kind", "Kind", select([["research", "Research"], ["dev", "Implementation"], ["decision", "Decision"], ["", "No kind"]])),
+        field("priority", "Priority", select([["", "None"], ...shown.fields.priority.map((o) => [o.id, o.name])]))),
+      epics.length ? field("parent", "Parent epic", select([["", "None"], ...epics.map((e) => [e.item, `${e.label} ${e.title}`])])) : null,
+      field("body", "Description", el("textarea", { class: "input", rows: 4 })),
+      field("start", "Start now", select([["", "No, just add it"], ["research", "Run research"], ["dev", "Run implementation"]])),
+      adding.alert ? el("p", { class: "alert", role: "alert", text: adding.alert }) : null,
+      el("p", { class: "note", text: repos.length === 1 ? `Creates an issue in ${repos[0]} and puts it in ${column.name}.` : `Puts the new issue in ${column.name}.` }),
+      el("div", { class: "buttons" },
+        el("button", { type: "submit", class: "btn", disabled: adding.busy }, adding.busy ? "Creating…" : "Create issue"),
+        button("Cancel", () => { adding = null; save({ adding: null }); render(); }, { kind: "secondary" })));
+    if (draft.kind === undefined) /** @type {any} */ (form.querySelector("#add-kind")).value = "research";
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (adding.busy) return;
+      const values = {};
+      for (const name of ["title", "repo", "kind", "priority", "parent", "body", "start"]) {
+        const control = /** @type {any} */ (form.querySelector(`#add-${name}`));
+        values[name] = control ? control.value : name === "repo" ? repos[0] || "" : "";
+      }
+      adding.busy = true;
+      adding.alert = "";
+      send("create", { form: { ...values, status: column.id || "" } });
+      render();
+    });
+    form.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") { adding = null; save({ adding: null }); render(); }
+      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) form.requestSubmit();
+    });
+    return form;
+  }
+
+  // A lane's Done shows its newest few; Show all opens that lane's alone, kept in the filter's laneDone.
+  function laneDoneLinks(column, lane) {
+    const keys = filter().laneDone || [];
+    if (column.more) {
+      return button(`Show all ${column.total}`, () => setFilter({ laneDone: [...keys.filter((k) => k !== lane), lane] }),
+                    { kind: "link", extra: "show-all" });
+    }
+    return column.done && column.open && column.total > column.shown
+      ? button(`Show the newest ${column.shown}`, () => setFilter({ laneDone: keys.filter((k) => k !== lane) }), { kind: "link", extra: "show-all" })
+      : null;
+  }
+
+  function columnNode(column, { inLane = false, lane = "" } = {}) {
+    const cards = el("div", { class: "column-cards" }, column.rows.map(card));
+    if (!column.rows.length && !(adding && adding.id === column.id && !inLane)) {
+      cards.append(el("p", { class: "column-empty", text: inLane ? "" : "No cards" }));
+    }
+    const tone = STATUS_TONE[String(column.name).toLowerCase()] || "idle";
+    const canAdd = !inLane && column.id !== null && shown.repos.length;
+    const add = canAdd ? button(`Add an issue to ${column.name}`, () => {
+      adding = { id: column.id, draft: {}, errors: {}, busy: false, alert: "" };
+      render();
+      const title = document.getElementById("add-title");
+      if (title) title.focus();
+    }, { kind: "icon", icon: "add" }) : null;
+    if (add) add.dataset.key = `add-to-${column.id}`;
+    const total = column.total ?? column.rows.length;
+    const node = el("section", { class: "column", "aria-label": `${column.name}, ${total} card${total === 1 ? "" : "s"}` },
+      el("header", { class: "column-head", "data-tone": tone },
+        el("h2", {}, el("span", { class: "swatch", "aria-hidden": "true" }), el("span", { text: column.name }),
+          el("span", { class: "count", text: String(column.total ?? column.rows.length) })), add),
+      adding && adding.id === column.id && !inLane ? addForm(column) : null,
+      cards,
+      inLane ? laneDoneLinks(column, lane) : null,
+      !inLane && column.more ? button(`Show all ${column.total}`, () => setFilter({ allDone: true }), { kind: "link", extra: "show-all" }) : null,
+      column.done && !column.more && filter().allDone && !inLane && column.total > (column.shown || 20)
+        ? button(`Show the newest ${column.shown || 20}`, () => setFilter({ allDone: false }), { kind: "link", extra: "show-all" }) : null);
+    // A readiness column is not a Status: nothing is dropped in it.
+    if (!column.readiness) dropZone(node, column.id);
+    return node;
+  }
+
+  // --- The header
+
+  function filterSelect(key, label, options) {
+    const value = String(filter()[key] || "");
+    const node = el("select", { class: "input", "aria-label": label, "data-set": value || null, "data-key": `filter-${key}`,
+                                on: { change: () => setFilter({ [key]: node.value }) } },
+      options.map(([v, text]) => el("option", { value: v, text })));
+    node.value = value;
+    return node;
+  }
+
+  function header() {
+    const v = shown.view;
+    const f = v.filter;
+    const pick = el("select", { class: "input", "aria-label": "Board", "data-key": "board-pick",
+                                on: { change: () => send("pick", { key: pick.value }) } },
+      shown.boards.map((b) => el("option", { value: b.key, text: b.title })));
+    pick.value = shown.key;
+    const search = el("input", { class: "input", type: "search", placeholder: "Search by number or title", "aria-label": "Search cards",
+                                 "data-key": "board-search", value: f.q || "", autocomplete: "off" });
+    let typing = null;
+    search.addEventListener("input", () => {
+      clearTimeout(typing);
+      typing = setTimeout(() => setFilter({ q: search.value }), 150);
+    });
+    const lanes = button("Group by epic", () => setFilter({ lanes: !f.lanes }), { kind: "quiet", icon: "list-tree", extra: "toggle" });
+    lanes.setAttribute("aria-pressed", String(Boolean(f.lanes)));
+    lanes.dataset.key = "lanes";
+    const readiness = f.lanes ? button("By readiness", () => setFilter({ readiness: !f.readiness }),
+      { kind: "quiet", icon: "list-ordered", extra: "toggle",
+        title: "Inside each epic, columns by when a ticket can start (Working, Ready, Next, then each later round) instead of Status" }) : null;
+    if (readiness) {
+      readiness.setAttribute("aria-pressed", String(Boolean(f.readiness)));
+      readiness.dataset.key = "readiness";
+    }
+    const any = f.q || f.assignee || f.kind || f.priority || f.milestone || f.epic;
+    const clear = any ? button("Clear filters", () => setFilter({ q: "", assignee: "", kind: "", priority: "", milestone: "", epic: "" }), { kind: "link" }) : null;
+    const synced = el("span", { title: shown.error || (shown.synced ? `Read from GitHub ${fullTime(shown.synced)}` : ""), "data-stale": shown.stale || null },
+      shown.stale ? `Stale${shown.error ? `: ${shown.error}` : ""}` : shown.synced ? `Synced ${relTime(shown.synced)}` : "");
+    return el("header", { class: "bar" },
+      el("div", { class: "bar-title" }, icon("project"), shown.boards.length > 1 ? pick : el("h1", { text: shown.project.title })),
+      el("div", { class: "search" }, icon("search"), search),
+      el("div", { class: "filters", role: "group", "aria-label": "Filters" },
+        filterSelect("assignee", "Assignee", [["", "Anyone"], ["me", shown.viewer ? `Me (${shown.viewer})` : "Me"], ["unassigned", "Unassigned"]]),
+        filterSelect("kind", "Kind", [["", "Any kind"], ...v.values.kind.map((k) => [k, KIND_NAMES[k] || k])]),
+        shown.fields.priority.length ? filterSelect("priority", "Priority", [["", "Any priority"], ...v.values.priority.map((p) => [p, p])]) : null,
+        v.values.milestone.length ? filterSelect("milestone", "Milestone", [["", "Any milestone"], ...v.values.milestone.map((m) => [m, m])]) : null,
+        v.values.epic.length ? filterSelect("epic", "Epic", [["", "Any epic"], ...v.values.epic.map((e) => [e.key, `${e.label} ${e.title}`])]) : null,
+        lanes, readiness, clear),
+      el("div", { class: "bar-end" },
+        el("span", { text: v.shown === v.total ? `${v.total} card${v.total === 1 ? "" : "s"}` : `${v.shown} of ${v.total} cards` }), synced,
+        button("Refresh", () => send("refresh"), { kind: "icon", icon: "refresh" }),
+        button("Open the board on GitHub", () => send("openProject"), { kind: "icon", icon: "link-external" })));
+  }
+
+  // --- The drawer
+
+  function openDrawer(item) {
+    drawerItem = item;
+    detail = null;
+    save({ drawer: item });
+    send("detail", { item });
+    render();
+    const close = document.getElementById("drawer-close");
+    if (close) close.focus();
+  }
+
+  function closeDrawer() {
+    const item = drawerItem;
+    drawerItem = "";
+    detail = null;
+    save({ drawer: "" });
+    render();
+    const back = root.querySelector(`[data-key="card-${CSS.escape(item)}"]`);
+    if (back) /** @type {HTMLElement} */ (back).focus();
+  }
+
+  // The parent epic, a link back to its card when it is on this board.
+  function parentLine(row) {
+    const text = `${row.parent.repo && row.parent.repo !== row.repo ? row.parent.repo : ""}#${row.parent.number} ${row.parent.title}`;
+    const epic = epicRowOf(row);
+    return epic ? el("p", {}, keyed(button(text, () => openDrawer(epic.item), { kind: "link", title: `Open #${row.parent.number}` }), "drawer-parent"))
+      : el("p", { text });
+  }
+
+  function drawer() {
+    const base = drawerItem && rowOf(drawerItem);
+    const row = base ? { ...base, body: detail && detail.item === base.item ? detail.body : null } : detail;
+    const node = el("aside", { class: "drawer", role: "dialog", "aria-modal": "false", "aria-labelledby": "drawer-title", "data-closed": row ? null : "",
+                               on: { keydown: (event) => { if (event.key === "Escape") closeDrawer(); } } });
+    if (!row) return node;
+    const b = shown.badges[row.item];
+    // The card's own kind is the run it offers first.
+    const own = { research: "research", implementation: "dev", decision: "decision" }[row.kind] || "";
+    const runs = [["research", "Research", "search"], ["dev", "Implement", "play"], ["decision", "Decision", "law"]]
+      .filter(([kind]) => row.actions.includes(kind))
+      .sort(([a], [b]) => Number(b === own) - Number(a === own))
+      .map(([kind, label, glyph], n) => button(label, () => send("run", { item: row.item, kind }), { kind: n ? "secondary" : "", icon: glyph }));
+    const actions = [...runs];
+    if (row.actions.includes("spec")) {
+      const spec = button("Write spec", (event) => specMenu(/** @type {any} */ (event.currentTarget), row), { kind: "secondary", icon: "book" });
+      spec.setAttribute("aria-haspopup", "menu");
+      actions.push(spec);
+    }
+    if (b || row.task) {
+      actions.push(button("Open task", () => send("openTask", { item: row.item }), { kind: "secondary", icon: "layers" }));
+      actions.push(button("Attach", () => send("attach", { item: row.item }), { kind: "secondary", icon: "terminal" }));
+    }
+    if (row.actions.includes("move")) {
+      const to = button("Move to", (event) => moveMenu(/** @type {any} */ (event.currentTarget), row), { kind: "secondary", icon: "arrow-swap" });
+      to.setAttribute("aria-haspopup", "menu");
+      to.dataset.key = "drawer-move";
+      actions.push(to);
+    }
+    if (row.actions.includes("priority") && shown.fields.priority.length) {
+      const p = button("Priority", (event) => priorityMenu(/** @type {any} */ (event.currentTarget), row), { kind: "secondary", icon: "flame" });
+      p.setAttribute("aria-haspopup", "menu");
+      actions.push(p);
+    }
+    if (row.url) actions.push(button("Open on GitHub", () => send("openUrl", { item: row.item }), { kind: "secondary", icon: "github" }));
+    const facts = [
+      ["Status", pending.has(row.item) ? columnName(pending.get(row.item)) : row.status || "No status"],
+      ["Repository", row.repo || "Draft"],
+      ["Priority", row.priority], ["Size", row.size], ["Iteration", row.iteration], ["Milestone", row.milestone],
+      ["Assignees", row.assignees.join(", ") || "Nobody"],
+      ["Labels", row.labels.join(", ")],
+      ["Updated", row.updated ? `${relTime(row.updated)} (${fullTime(row.updated)})` : ""],
+    ].filter(([, value]) => value);
+    return el("aside", { class: "drawer", role: "dialog", "aria-modal": "false", "aria-labelledby": "drawer-title",
+                         on: { keydown: (event) => { if (event.key === "Escape") closeDrawer(); } } },
+      el("div", { class: "drawer-head" },
+        el("h2", { id: "drawer-title" }, el("span", { class: "muted", text: row.number ? `#${row.number} ` : "Draft " }), row.title),
+        Object.assign(button("Close", closeDrawer, { kind: "icon", icon: "close" }), { id: "drawer-close" })),
+      el("div", { class: "drawer-body" },
+        row.type === "ISSUE" && !row.project
+          ? el("div", { class: "callout", "data-tone": "ask" }, icon("info"),
+            el("div", {}, el("p", { text: `No deck project works ${row.repo}, so this card cannot run from here.` }),
+              button("Add workspace folder as project", () => send("addProject"), { kind: "link" })))
+          : null,
+        actions.length ? el("div", { class: "drawer-actions" }, actions) : null,
+        b ? el("div", { class: "task-box" }, el("span", { class: "badge", "data-tone": b.tone }, icon(BADGE_ICON[b.tone])),
+          el("span", { text: `Deck task #${b.id}: ${b.label}` })) : null,
+        el("dl", { class: "facts" }, facts.flatMap(([name, value]) => [el("dt", { text: name }), el("dd", { text: value })])),
+        row.flow && (row.flow.guarded || row.flow.state) ? el("div", { class: "chips" }, flowChips(row)) : null,
+        blockerList(row),
+        row.parent ? el("div", {}, el("h3", { text: "Parent epic" }), parentLine(row)) : null,
+        row.sub && row.sub.total ? el("div", {}, el("h3", { text: "Sub-issues" }),
+          el("div", { class: "drawer-sub" }, meter(100 * row.sub.completed / row.sub.total, { tone: "good", label: "Sub-issues closed" }),
+            el("span", { text: `${row.sub.completed} of ${row.sub.total} closed` })),
+          subList(row)) : null,
+        row.prs.length ? el("div", {}, el("h3", { text: "Pull requests" }),
+          el("ul", { class: "prs" }, row.prs.map((p) => el("li", {}, icon(p.state === "MERGED" ? "git-merge" : "git-pull-request"),
+            button(`#${p.number}`, () => send("openUrl", { item: row.item, pr: p.number }), { kind: "link" }),
+            el("span", { class: "muted", text: p.state.toLowerCase() }))))) : null,
+        el("div", {}, el("h3", { text: "Description" }),
+          row.body === null || row.body === undefined ? el("p", { class: "muted", text: "Reading…" })
+            : row.body ? el("pre", { class: "text", text: row.body }) : el("p", { class: "muted", text: "No description." }))));
+  }
+
+  // --- The page
+
+  // One band per epic: its header opens the epic's drawer (the epic is not also a card in it). Epics with
+  // nothing outside Done fold into one line after the others, unless the filter shows them.
+  function laneNode(lane) {
+    const title = lane.parent ? lane.parent.title || "Epic" : "No epic";
+    const name = lane.parent && lane.parent.item
+      ? keyed(button(title, () => openDrawer(lane.parent.item), { kind: "link", title: `Open ${lane.parent.label}` }), `lane-${lane.key}`)
+      : el("span", { text: title });
+    const node = el("section", { class: "lane", "data-finished": lane.finished ? "" : null,
+                                 "aria-label": lane.parent ? `Epic ${lane.parent.label}` : "No epic" },
+      el("header", { class: "lane-head" },
+        el("h2", {}, lane.parent ? el("span", { class: "muted", text: lane.parent.label }) : null, name),
+        lane.parent && lane.parent.sub && lane.parent.sub.total
+          ? [meter(100 * lane.parent.sub.completed / lane.parent.sub.total, { tone: "good", label: "Sub-issues closed" }),
+             el("span", { class: "muted", text: `${lane.parent.sub.completed}/${lane.parent.sub.total}` })] : null,
+        laneTickets(lane)),
+      el("div", { class: "columns", "data-readiness": lane.columns.some((c) => c.readiness) || null },
+        lane.columns.map((c) => columnNode(c, { inLane: true, lane: lane.key }))));
+    if (lane.depth) node.dataset.depth = String(lane.depth);
+    return node;
+  }
+
+  // A band's open tickets in one line (ready, blocked, guarded, running; none left out but zeros), and
+  // Run ready while the deck says some can start.
+  function laneTickets(lane) {
+    const t = lane.tickets;
+    if (!t || lane.finished) return null;
+    const parts = [[t.ready, "ready"], [t.blocked, "blocked"], [t.guarded, "guarded"], [t.running, "running"]]
+      .filter(([n]) => n).map(([n, what]) => `${n} ${what}`);
+    const n = t.batch.length;
+    // Keep going: on, the deck starts this epic's ready tickets by itself; its last line says what it did.
+    const kept = (shown.keepGoing || {})[lane.parent.item];
+    const last = kept && kept.log && kept.log.length ? kept.log[kept.log.length - 1] : null;
+    const keepTitle = kept
+      ? `Keep going is on: the deck starts this epic's ready tickets by itself.${last ? `\nLast: ${last.text} (${relTime(last.at)})` : ""}\nClick to switch it off.`
+      : "Start this epic's ready tickets by itself after each merge; asks first";
+    const keep = keyed(button("Keep going", () => send("keepGoing", { item: lane.parent.item, on: !kept }),
+      { kind: "quiet", icon: "sync", title: keepTitle, extra: "toggle lane-keep" }), `lane-keep-${lane.key}`);
+    keep.setAttribute("aria-pressed", String(Boolean(kept)));
+    return [
+      parts.length ? el("span", { class: "lane-count muted", text: parts.join(" · ") }) : null,
+      el("span", { class: "lane-actions" },
+        kept && last ? el("span", { class: "lane-last muted", text: last.text, title: `${last.text} (${fullTime(last.at)})` }) : null,
+        keep,
+        n ? keyed(button(`Run ready (${n})`, () => send("runReady", { item: lane.parent.item }),
+          { kind: "secondary", icon: "run-all", title: `Start ${t.batch.map((x) => `#${x.number}`).join(", ")} as Development tasks; asks first`,
+            extra: "lane-run" }), `lane-run-${lane.key}`) : null),
+    ];
+  }
+
+  function lanes(v) {
+    const open = v.lanes.filter((lane) => !lane.finished);
+    const done = v.lanes.filter((lane) => lane.finished);
+    const count = v.folded || done.length;
+    const fold = count && !v.filter.epic
+      ? el("div", { class: "lane-fold" },
+          el("span", { class: "muted", text: `${count} epic${count === 1 ? "" : "s"} with every card in Done` }),
+          keyed(button(v.folded ? "Show" : "Hide", () => setFilter({ finished: !v.filter.finished }), { kind: "link" }), "lanes-finished"))
+      : null;
+    const nothing = !open.length && !done.length
+      ? el("p", { class: "column-empty", text: v.folded ? "Every epic here has all its cards in Done." : "No cards match." }) : null;
+    return [...open.map(laneNode), nothing, fold, ...done.map(laneNode)].filter(Boolean);
+  }
+
+  function render() {
+    if (!shown) {
+      if (problem) root.replaceChildren(el("div", { class: "empty-board" }, icon("warning"), el("p", { text: problem }),
+        button("Try again", () => send("refresh"), { kind: "secondary" })));
+      return;
+    }
+    keepFocus(root, () => {
+      const v = shown.view;
+      const body = v.lanes ? lanes(v) : [el("div", { class: "columns" }, v.columns.map((c) => columnNode(c)))];
+      root.replaceChildren(...[
+        header(),
+        problem ? el("div", { class: "callout error notice", role: "alert" }, icon("error"), el("p", { text: problem })) : null,
+        el("p", { class: "sr-only", id: "card-keys", text: "Enter opens the card. M moves it to a column; Alt with the left or right arrow moves it a column over." }),
+        // A new board with no cards still shows its columns, so the first issue can be added to one.
+        el("main", { class: "board", "aria-label": shown.project.title }, v.total || v.columns.length ? body
+          : el("div", { class: "empty-board" }, icon("project"), el("p", { text: "This board has no Status field yet. Add one to the project on GitHub, then refresh." }))),
+        drawer()].filter(Boolean));
+      root.setAttribute("aria-busy", "false");
+    });
+  }
+
+  window.addEventListener("message", (event) => {
+    const message = event.data || {};
+    if (message.command === "board") {
+      if (shown && shown.key !== message.key) {
+        drawerItem = "";
+        adding = null;
+        pending.clear();
+      }
+      shown = message;
+      save({ key: message.key }); // what the serializer reopens after a reload
+      // A move the extension has answered for is shown as the extension now has it.
+      for (const [item, column] of pending) {
+        const row = rowOf(item);
+        if (!row || (row.status_id || null) === (column || null)) pending.delete(item);
+      }
+      problem = message.problem || "";
+      if (drawerItem && !rowOf(drawerItem)) drawerItem = "";
+      render();
+    } else if (message.command === "detail") {
+      if (message.row && message.row.item === drawerItem) {
+        detail = message.row;
+        render();
+      }
+    } else if (message.command === "moved") {
+      pending.delete(message.item);
+      if (message.error) toast(`#${message.number || ""} did not move: ${message.error}`);
+      render();
+    } else if (message.command === "created") {
+      if (!adding) return;
+      adding.busy = false;
+      if (message.errors) {
+        adding.errors = message.errors;
+        render();
+        const first = ["title", "repo", "kind", "priority", "parent", "body", "start"].find((name) => message.errors[name]);
+        const field = first && document.getElementById(`add-${first}`);
+        if (field) field.focus();
+        return;
+      }
+      else if (message.error) adding.alert = message.error;
+      else if (message.cancelled) adding.alert = "";
+      else {
+        adding = null;
+        save({ adding: null });
+      }
+      render();
+    } else if (message.command === "problem") {
+      problem = String(message.text || "");
+      render();
+    }
+  });
+
+  const kept = load();
+  if (kept.adding) adding = { id: kept.adding.id, draft: kept.adding.draft || {}, errors: {}, busy: false, alert: "" };
+  send("ready", { filter: kept.filter || {} });
+})();

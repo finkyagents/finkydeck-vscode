@@ -1,0 +1,254 @@
+// The FinkyDeck sidebar inside its webview: the deck and its controls, Setup, the usage limits, the
+// board picker, the task cards, Done and the other sessions. It draws the snapshot the extension sends
+// (model.sidebarModel) and nothing else; every button sends a message the extension checks
+// (model.sidebarMessage) before a command runs, so the commands' own questions still come first.
+"use strict";
+
+(function () {
+  const { el, icon, button, meter, relTime, fullTime, menu, section, send, save, load, keepFocus } = window.DeckUI;
+  const root = /** @type {HTMLElement} */ (document.getElementById("root"));
+  let model = load().model || null; // the last snapshot, so a reloaded view draws at once
+  let query = load().query || "";
+  const DONE_PAGE = 50;
+  let doneShown = DONE_PAGE;
+
+  const TONE = { running: "good", stopped: "idle", unanswering: "ask" };
+  const LABEL = { running: "Running", stopped: "Stopped", unanswering: "Not answering" };
+
+  function deckMenu(anchor, deck) {
+    const items = [];
+    if (deck.status === "running") {
+      items.push(deck.paused ? { label: "Resume queue", icon: "play", run: () => send("resume") }
+                             : { label: "Pause new work", icon: "debug-pause", run: () => send("pause") });
+      items.push({ label: "Restart the deck", icon: "debug-restart", run: () => send("restart") });
+      items.push({ separator: true });
+    }
+    items.push({ label: "Show the deck's log", icon: "output", run: () => send("showLog") });
+    items.push({ label: "Check setup", icon: "tools", run: () => send("doctor") });
+    items.push({ label: "Add workspace folder as project", icon: "new-folder", run: () => send("addProject") });
+    items.push({ label: "Refresh", icon: "refresh", run: () => send("refresh") });
+    items.push({ separator: true });
+    items.push({ label: "Force stop (by its pid)", icon: "close", run: () => send("forceStop") });
+    menu(anchor, items, "Deck");
+  }
+
+  function pips(deck) {
+    const total = Math.max(0, Math.min(12, Number(deck.slots) || 0));
+    const used = Math.min(total, Number(deck.inUse) || 0);
+    const waiting = Math.min(total - used, Number(deck.idle) || 0);
+    return el("span", { class: "pips", "aria-hidden": "true" },
+      Array.from({ length: total }, (_, n) => el("span", { class: "pip", "data-on": n < used || null,
+                                                           "data-wait": n >= used && n < used + waiting ? "" : null })));
+  }
+
+  function deckStrip(deck) {
+    const more = button("More deck actions", (event) => deckMenu(/** @type {any} */ (event.currentTarget), deck),
+                        { kind: "icon", icon: "ellipsis" });
+    more.setAttribute("aria-haspopup", "menu");
+    more.dataset.key = "deck-more";
+    const tools = [];
+    if (deck.status === "running") {
+      tools.push(button(deck.paused ? "Resume queue" : "Pause new work", () => send(deck.paused ? "resume" : "pause"),
+                        { kind: "icon", icon: deck.paused ? "play" : "debug-pause" }));
+      tools.push(button("Restart the deck", () => send("restart"), { kind: "icon", icon: "debug-restart" }));
+      tools.push(button("Stop the deck", () => send("stop"), { kind: "icon", icon: "debug-stop" }));
+    }
+    const gear = button("FinkyDeck settings", () => send("openSettings"), { kind: "icon", icon: "gear" });
+    gear.dataset.key = "deck-settings";
+    tools.push(gear, more);
+    const state = el("div", { class: "deck-state", "data-tone": TONE[deck.status] },
+      el("span", { class: "dot", "aria-hidden": "true" }),
+      el("span", { text: deck.status === "running" && deck.paused ? "Paused" : LABEL[deck.status] }),
+      deck.status === "running" ? el("span", { class: "slots", title: "Slots in use: sessions, test runs and Codex reviews. A session waiting on you holds none." },
+        pips(deck), el("span", { text: `${deck.inUse} of ${deck.slots}` })) : null);
+    const out = [el("div", { class: "deck-line" }, state, el("div", { class: "deck-tools" }, tools))];
+    if (deck.status === "running") {
+      out.push(el("div", { class: "deck-facts" },
+        deck.version ? el("span", { text: `v${deck.version}` }) : null,
+        deck.uptime ? el("span", { text: `up ${deck.uptime}` }) : null,
+        deck.link ? el("span", { class: "link", "data-link": deck.link,
+                                 title: deck.link === "live" ? "The deck tells VS Code what changed." : "No live connection to the deck: VS Code reads it every few seconds." },
+          icon(deck.link === "live" ? "radio-tower" : "sync", "small"), deck.link) : null,
+        deck.idle ? el("span", { text: `${deck.idle} waiting on you` }) : null,
+        deck.pid ? el("span", { title: deck.path || null, text: `pid ${deck.pid}` }) : null));
+    } else {
+      out.push(el("p", { class: "stopped-note", text: deck.status === "stopped" ? `Nothing answers at ${deck.url}.`
+        : `Something holds ${deck.url} but does not answer as the deck${deck.error ? `: ${deck.error}` : ""}. Force stop ends a deck that hangs.` }));
+      if (deck.status === "stopped") out.push(button("Start the deck", () => send("start"), { kind: "", icon: "debug-start", extra: "wide" }));
+    }
+    for (const advice of deck.advice || []) {
+      out.push(el("div", { class: "callout", "data-tone": "ask" }, icon("info"),
+        el("div", {}, el("p", {}, el("strong", { text: advice.label }), " ", el("span", { text: advice.text })),
+          advice.command ? el("p", {}, button(advice.label, () => send(advice.command), { kind: "link" })) : null,
+          advice.detail ? el("p", { class: "muted", text: advice.detail }) : null)));
+    }
+    if (deck.paused) {
+      out.push(el("div", { class: "callout", "data-tone": "ask" }, icon("debug-pause"),
+        el("div", {}, el("p", { text: "New work is paused. Running sessions carry on." }),
+          button("Resume queue", () => send("resume"), { kind: "link" }))));
+    }
+    if (deck.waits) out.push(el("div", { class: "callout", "data-tone": "idle" }, icon("clock"), el("p", {}, el("strong", { text: `${deck.waitsLabel}: ` }), deck.waits)));
+    if (deck.loopError) out.push(el("div", { class: "callout error" }, icon("error"), el("p", {}, el("strong", { text: "Loop error: " }), deck.loopError)));
+    return el("header", { class: "deck", "aria-label": "Deck" }, out);
+  }
+
+  function setup(deck) {
+    if (!deck.setup || !deck.setup.length) return null;
+    const rows = deck.setup.map((check) => el("li", { class: "check" }, icon("error"),
+      el("span", { text: check.label }),
+      el("div", { class: "check-fix" }, check.action
+        ? button(check.fix || "Fix", () => send(check.action), { kind: "secondary" })
+        : check.fix ? el("code", { text: check.fix }) : null),
+      check.detail ? el("p", { class: "check-detail", text: check.detail }) : null));
+    return section("setup", "Setup", { count: deck.setup.length, tone: "bad",
+      tools: [button("Check setup again", () => send("doctor"), { kind: "icon", icon: "refresh" })],
+      body: [el("p", { class: "muted", text: "Fix these before the deck can run work." }), el("ul", { class: "checks" }, rows)] });
+  }
+
+  function limits(deck) {
+    if (deck.status !== "running") return null;
+    const rows = (deck.limits || []).flatMap((w) => [
+      el("span", { class: "limit-label", text: w.label }),
+      meter(w.used, { limit: w.limit, label: `${w.label}: ${w.used}% used`, stale: w.stale }),
+      el("span", { class: "limit-used", text: `${Math.round(w.used)}%` }),
+      el("span", { class: "limit-when", "data-stale": w.stale || null,
+                   title: `New ${w.source === "codex" ? "Codex reviews wait" : "work waits"} at ${w.limit}%${w.read ? `; read ${w.read}` : ""}` +
+                          (w.stale ? `. Stale: ${w.why}` : "") },
+        [w.resets ? `resets ${w.resets}` : "", w.stale ? `${w.resets ? ", " : ""}stale` : ""].join("")),
+    ]);
+    const body = rows.length ? [el("div", { class: "limits" }, rows)] : [el("p", { class: "limits-empty", text: "No usage reading yet." })];
+    if (deck.codexHold) body.push(el("div", { class: "callout", "data-tone": "ask" }, icon("clock"), el("p", {}, el("strong", { text: "Codex reviews wait: " }), deck.codexHold)));
+    return section("limits", "Usage limits", { body });
+  }
+
+  function boardPicker(m) {
+    if (m.deck.status !== "running") return null;
+    let body;
+    if (!m.boards.length) {
+      body = [el("p", { class: "muted", text: m.projects ? "No GitHub Project lists a repository of your deck projects."
+                                                        : "Add a project whose repository is on a GitHub Project to see its board." }),
+              ...m.boardProblems.map((p) => el("p", { class: "muted", text: p }))];
+    } else {
+      const select = el("select", { class: "input", id: "board-pick", "aria-label": "Board",
+                                    on: { change: () => send("pickBoard", { key: select.value }) } },
+        m.boards.map((b) => el("option", { value: b.key, title: `${b.owner} #${b.number}`, text: b.title })));
+      select.value = m.board;
+      body = [el("div", { class: "picker" }, select, button("Open board", () => send("openBoard", { key: select.value }), { kind: "secondary", icon: "project" })),
+              ...m.boardProblems.map((p) => el("p", { class: "muted", text: p }))];
+    }
+    return section("board", "Board", { body });
+  }
+
+  function card(task) {
+    const tone = task.icon.rail;
+    const extra = [];
+    const buttons = [];
+    if (task.attach) buttons.push(button("Attach", () => send("attach", { id: task.id }), { kind: task.waiting ? "" : "secondary", icon: "terminal" }));
+    for (const action of task.actions) {
+      if (action.primary) buttons.push(button(action.label, () => send("act", { id: task.id, action: action.name }), { kind: "secondary" }));
+      else extra.push({ label: action.label, run: () => send("act", { id: task.id, action: action.name }) });
+    }
+    if (task.pr) extra.push({ label: "Open pull request", icon: "git-pull-request", run: () => send("openPullRequest", { id: task.id }) });
+    if (task.worktree) extra.push({ label: "Open worktree in new window…", icon: "folder-opened", run: () => send("openWorktree", { id: task.id }) });
+    if (extra.length) {
+      const more = button(`More for task #${task.id}`, (event) => menu(/** @type {any} */ (event.currentTarget), extra, `Task #${task.id}`),
+                          { kind: "icon", icon: "ellipsis" });
+      more.setAttribute("aria-haspopup", "menu");
+      more.dataset.key = `more-${task.id}`;
+      buttons.push(more);
+    }
+    const open = button(task.title, () => send("openTask", { id: task.id }), { kind: "link" });
+    open.dataset.key = `open-${task.id}`;
+    return el("li", { class: "card", "data-tone": tone },
+      el("p", { class: "card-title" }, el("span", { class: "num", text: `#${task.id}` }), open),
+      el("p", { class: "card-status", "data-tone": tone }, icon(task.icon.id), el("span", { text: task.status })),
+      el("p", { class: "card-facts" }, el("span", { text: task.project }), el("span", { text: task.kind }),
+        task.issue ? el("span", { text: `issue #${task.issue}` }) : null,
+        el("span", { title: fullTime(task.updated), text: relTime(task.updated) })),
+      task.said ? el("pre", { class: "said", "data-tone": tone, tabindex: "0", "aria-label": `What task #${task.id} said`, text: task.said }) : null,
+      buttons.length ? el("div", { class: "card-actions" }, buttons) : null);
+  }
+
+  const EMPTY = {
+    needs: "Nothing waits on you.",
+    working: "No session is working.",
+    queued: "Nothing is queued.",
+  };
+
+  function tasks(m) {
+    if (m.deck.status !== "running") return [];
+    return m.sections.filter((s) => s.id !== "done").map((s) => {
+      // An empty section stays, closed, so the order of the sidebar never shifts.
+      if (!s.tasks.length) return section(s.id, s.label, { count: 0, open: false, body: [el("p", { class: "empty", text: EMPTY[s.id] })] });
+      return section(s.id, s.label, { count: s.tasks.length, tone: s.id === "needs" ? "ask" : null,
+                                      body: [el("ul", { class: "cards" }, s.tasks.map(card))] });
+    });
+  }
+
+  function done(m) {
+    const finished = (m.sections.find((s) => s.id === "done") || { tasks: [] }).tasks;
+    if (m.deck.status !== "running" || !finished.length) return null;
+    const search = el("input", { class: "input", type: "search", id: "done-search", placeholder: "Search finished tasks",
+                                 "aria-label": "Search finished tasks", value: query, autocomplete: "off" });
+    const list = el("ul", { class: "done-list", "aria-live": "polite" });
+    const draw = () => {
+      const q = query.trim().toLowerCase();
+      const hits = finished.filter((t) => !q || `#${t.id} ${t.title} ${t.project} ${t.stateLabel}`.toLowerCase().includes(q));
+      list.replaceChildren(...hits.slice(0, doneShown).map((t) => {
+        const open = button(`#${t.id} ${t.title}`, () => send("openTask", { id: t.id }), { kind: "link", title: `${t.stateLabel}: ${t.title}` });
+        open.dataset.key = `done-${t.id}`;
+        return el("li", { class: "done-row", "data-tone": t.icon.rail === "done" && t.state === "merged" ? "good" : "done" },
+          el("span", { class: `codicon codicon-${t.icon.id.replace(/~.*/, "")}`, title: t.stateLabel, "aria-label": t.stateLabel, role: "img" }),
+          open, el("span", { class: "when", title: fullTime(t.updated), text: relTime(t.updated) }));
+      }));
+      if (!hits.length) list.append(el("li", { class: "empty", text: `No finished task matches "${query.trim()}".` }));
+      if (hits.length > doneShown) {
+        list.append(el("li", { class: "more-row" }, button(`Show ${Math.min(DONE_PAGE, hits.length - doneShown)} more of ${hits.length - doneShown}`, () => {
+          doneShown += DONE_PAGE;
+          draw();
+        }, { kind: "link" })));
+      }
+    };
+    search.addEventListener("input", () => {
+      query = search.value;
+      doneShown = DONE_PAGE;
+      save({ query });
+      draw();
+    });
+    draw();
+    return section("done", "Done", { count: finished.length, open: false, body: [el("div", { class: "search" }, icon("search"), search), list] });
+  }
+
+  function others(deck) {
+    if (deck.status !== "running" || !deck.others.length) return null;
+    return section("others", "Other Claude sessions", { count: deck.others.length, open: false, body: [
+      el("p", { class: "muted", text: "Claude sessions the deck did not start." }),
+      el("ul", { class: "others" }, deck.others.map((o) => el("li", { class: "other", title: o.cwd },
+        icon("terminal"), el("span", { text: o.name }),
+        el("span", { class: "other-facts", text: [o.state, o.kind, o.folder].filter(Boolean).join(", ") })))),
+    ] });
+  }
+
+  function render() {
+    if (!model) return;
+    keepFocus(root, () => {
+      const m = model;
+      root.replaceChildren(...[deckStrip(m.deck), setup(m.deck), limits(m.deck), boardPicker(m), ...tasks(m), done(m), others(m.deck)].filter(Boolean),
+        el("footer", { class: "footer" }, button("New task", () => send("newTask"), { kind: "", icon: "add", extra: "wide" })));
+      root.setAttribute("aria-busy", "false");
+    });
+    // What a session asks comes last: show the end of it.
+    root.querySelectorAll(".said").forEach((said) => { said.scrollTop = said.scrollHeight; });
+  }
+
+  window.addEventListener("message", (event) => {
+    const message = event.data || {};
+    if (message.command === "state" && message.model) {
+      model = message.model;
+      save({ model });
+      render();
+    }
+  });
+  render();
+  send("ready");
+})();

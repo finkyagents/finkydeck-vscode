@@ -1,0 +1,83 @@
+/* The Settings tab, on top of ui.css. Theme colours only; high contrast keeps its borders (--hc). */
+body { background: var(--vscode-editor-background); padding: var(--space-5) var(--space-6) var(--space-6); }
+main { max-width: 1120px; display: grid; gap: var(--space-4); }
+.head { display: flex; gap: var(--space-4); align-items: flex-start; justify-content: space-between; }
+.head > div:first-child { display: grid; gap: var(--space-2); min-width: 0; }
+.head h1 { font-size: 1.6em; }
+.head code { overflow-wrap: anywhere; }
+.head-tools { display: flex; gap: var(--space-1); flex: none; }
+.part { font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-top: var(--space-2); }
+.lead { max-width: 70ch; }
+
+/* The disclosure sections, as in the sidebar but at page size. */
+.section { border-top: 1px solid var(--line); }
+.section-head { display: flex; align-items: center; font-size: 1.15em; }
+.section-toggle {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 34px;
+  padding: var(--space-2) var(--space-1);
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  background: none;
+  border: 1px solid transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.section-toggle:hover { background: var(--hover); }
+.section-toggle .chevron { transition: transform 120ms ease-out; color: var(--muted); }
+.section-toggle[aria-expanded="true"] .chevron { transform: rotate(90deg); }
+.section-title { flex: 1; }
+.section-body { display: grid; gap: var(--space-4); padding: var(--space-2) 0 var(--space-5); }
+
+/* Fields: a grid of cards, each with its label, key, help, control and error. */
+.settings-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: var(--space-3); }
+.setting {
+  display: grid;
+  gap: var(--space-2);
+  align-content: start;
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: var(--rail) solid transparent;
+  border-radius: var(--radius-m);
+}
+.setting[data-set] { border-left-color: var(--state-run); }
+.setting-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); }
+.setting-label { font-weight: 600; }
+.setting-key { font-size: 0.85em; color: var(--muted); background: none; padding: 0; }
+.setting-head .link-btn { margin-left: auto; }
+.setting-help { font-size: 0.92em; }
+.setting textarea.input { resize: vertical; min-height: 4.5em; font-family: var(--vscode-editor-font-family); }
+.check { width: 16px; height: 16px; margin: 0; accent-color: var(--vscode-checkbox-background, var(--vscode-focusBorder)); }
+.check:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+
+/* A project, a board: a card around its own fields. */
+.project {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+}
+.project h3 { display: flex; align-items: center; gap: var(--space-2); font-size: 1.05em; flex-wrap: wrap; }
+.project-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.project-path { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.project-path .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 6px; }
+.project-group { display: grid; gap: var(--space-2); }
+.project-group h4 { font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.row-tools { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+
+.callout.restart { --tone: var(--state-ask); align-items: center; }
+.callout.restart > span:not(.codicon) { flex: 1; }
+.problems { list-style: disc; padding-left: 1.2em; margin-top: var(--space-2); }
+
+@media (max-width: 560px) {
+  body { padding: var(--space-3); }
+  .head h1 { font-size: 1.3em; }
+  .project { padding: var(--space-3); }
+  .callout.restart { flex-wrap: wrap; }
+}

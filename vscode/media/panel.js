@@ -1,0 +1,252 @@
+// A deck task's page inside its webview. Everything from the deck is set as text (textContent, or
+// <pre>), never as HTML. Every button sends a message the extension checks (model.pageMessage); this
+// script never names the task it acts on, and never reaches the deck or the worktree itself.
+"use strict";
+
+(function () {
+  const { vscode, el, icon } = window.DeckUI;
+  const root = /** @type {HTMLElement} */ (document.getElementById("page"));
+  let shown = null; // the last page the extension sent: { task, tabs, actions, attach, pr, worktree }
+  let active = (vscode.getState() || {}).tab || "";
+  let files = null; // the Changes tab's answer, or { error }
+  let log = null; // the Session output tab's answer
+  let ticketDraft = (vscode.getState() || {}).ticket;
+  let ticketBusy = false;
+  let ticketNote = { text: "", error: false };
+  let problem = "";
+  const TONES = { good: "good", warn: "ask", bad: "bad", active: "run", neutral: "idle" };
+  const CLASSES = { "": "btn", secondary: "btn secondary", link: "link-btn", quiet: "btn quiet" };
+
+  const send = (command, extra) => vscode.postMessage({ command, ...extra });
+  const button = (label, command, extra, kind, glyph) =>
+    el("button", { type: "button", class: CLASSES[kind || ""] || "btn", on: { click: () => send(command, extra) } }, glyph ? icon(glyph) : null, label);
+  const when = (seconds) => (seconds ? new Date(seconds * 1000).toLocaleString() : "");
+
+  // The session the Session output tab shows, as the extension keys it (model.logSession).
+  const session = () => (shown && typeof shown.task.session_id === "string" && shown.task.session_id) || "";
+
+  function save() {
+    vscode.setState({ tab: active, ticket: ticketDraft });
+  }
+
+  function header(page) {
+    const { task } = page;
+    const tone = TONES[/^[a-z]+$/.test(task.tone || "") ? task.tone : "neutral"] || "idle";
+    const primary = page.actions.filter((a) => a.primary).map((a) => button(a.label, "act", { action: a.name }, ""));
+    const secondary = page.actions.filter((a) => !a.primary).map((a) => button(a.label, "act", { action: a.name }, "secondary"));
+    if (page.attach) primary.unshift(button("Attach in terminal", "attach", {}, task.waiting ? "" : "secondary", "terminal"));
+    if (page.pr) secondary.push(button("Open pull request", "openPullRequest", {}, "secondary", "git-pull-request"));
+    for (const linked of page.pulls || []) {
+      secondary.push(button(linked.label, "openPullRequest", { url: linked.url }, "secondary", "git-pull-request"));
+    }
+    if (page.ticketsTask) secondary.push(button(`Open tickets task #${page.ticketsTask}`, "openTicketTask", { id: page.ticketsTask }, "secondary", "go-to-file"));
+    if (page.worktree) secondary.push(button("Open worktree in new window…", "openWorktree", {}, "quiet", "folder-opened"));
+    secondary.push(button("Refresh", "refresh", {}, "quiet", "refresh"));
+    const facts = [task.project, task.kind_label, task.branch, task.issue ? `issue #${task.issue}` : "", task.updated ? `updated ${when(task.updated)}` : ""]
+      .filter(Boolean).map((fact) => el("span", {}, fact));
+    return el("header", { class: "head card", "data-tone": tone },
+      el("p", { class: "number" }, `Task #${task.id}`),
+      el("h1", {}, task.title),
+      el("p", { class: "status", "data-tone": tone, role: "status" }, el("span", { class: "dot", "aria-hidden": "true" }), task.status),
+      el("p", { class: "facts" }, facts),
+      notes(task),
+      problem ? el("p", { class: "callout error", role: "alert" }, problem) : null,
+      el("div", { class: "actions" }, primary, secondary));
+  }
+
+  // What else the deck knows about the task, one plain line each (web.notes): the spec it writes and
+  // the tickets its merge unblocked. Linked pull requests and the tickets task are buttons above.
+  function notes(task) {
+    const lines = Array.isArray(task.notes) ? task.notes.filter((n) => typeof n === "string" && n) : [];
+    return lines.length ? el("ul", { class: "notes" }, lines.map((line) => el("li", {}, line))) : null;
+  }
+
+  function pre(text, extra) {
+    const props = extra || {};
+    return el("pre", { ...props, class: `text${props.class ? " " + props.class : ""}` }, text || "");
+  }
+
+  const PANELS = {
+    question(task, page) {
+      const asking = task.waiting && task.asked;
+      return [
+        el("h2", {}, asking ? (/permission/i.test(task.status) ? "Claude needs a permission approved" : "Claude is asking") : "Claude's last message"),
+        pre(asking ? task.asked : task.last, { class: "said" }),
+        page.attach
+          ? el("p", { class: "note" }, `Answer in the session: claude attach ${task.session_id}. `, button("Attach in terminal", "attach"))
+          : el("p", { class: "note" }, "The deck never writes to a session; answer it in its terminal."),
+      ];
+    },
+    report(task) {
+      const made = (task.tickets || []).map((t) => el("li", {}, `${t.url} → `, button(`Open task #${t.task}`, "openTicketTask", { id: Number(t.task) }, "link")));
+      const input = el("input", { id: "ticket-title", class: "input", maxlength: 120, autocomplete: "off", "aria-describedby": "ticket-note" });
+      input.value = typeof ticketDraft === "string" ? ticketDraft : task.title;
+      input.addEventListener("input", () => { ticketDraft = input.value; save(); });
+      const submit = el("button", { type: "submit", class: "btn", disabled: ticketBusy }, ticketBusy ? "Creating…" : "Create ticket and queue development");
+      const form = el("form", { class: "ticket", novalidate: true },
+        el("label", { for: "ticket-title" }, "Open a GitHub issue from this report and queue its development"),
+        el("div", { class: "row" }, input, submit),
+        el("p", { id: "ticket-note", class: ticketNote.error ? "field-error" : "note", role: ticketNote.error ? "alert" : "status" }, ticketNote.text));
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        if (ticketBusy) return;
+        ticketBusy = true;
+        ticketNote = { text: "", error: false };
+        send("ticket", { title: input.value });
+        render();
+      });
+      return [
+        el("div", { class: "bar" }, el("h2", {}, "Report"), button("Copy report", "copyReport", {}, "secondary")),
+        pre(task.report, { class: "report" }),
+        el("h3", {}, "Ticket"),
+        made.length ? el("ul", { class: "tickets" }, made) : null,
+        form,
+      ];
+    },
+    findings(task, page) {
+      const review = task.review;
+      const items = (task.findings || []).map((f, index) => {
+        // Only a place inside the worktree is a link; anything else Codex named stays text.
+        const place = (page.places || [])[index];
+        const where = place ? `${place.path}:${place.line}` : f.file ? `${f.file}${f.line ? ":" + f.line : ""}` : "";
+        return el("li", {},
+          el("p", { class: "meta" }, el("span", { class: `severity severity-${/^[a-z]+$/.test(f.severity) ? f.severity : "note"}` }, f.severity),
+            where ? " · " : "", place ? button(where, "openFinding", { index }, "link")
+              : where ? el("span", { title: "Not inside the worktree, so it does not open here" }, where) : null),
+          el("h3", {}, f.claim), el("p", {}, f.why_it_matters), f.fix ? el("p", {}, el("strong", {}, "Fix "), f.fix) : null);
+      });
+      return [
+        el("h2", {}, "Codex findings"),
+        review ? el("p", {}, el("strong", {}, `Codex ${review.verdict}`), `, round ${review.round}: `, review.summary) : null,
+        items.length ? el("ol", { class: "findings" }, items) : el("p", { class: "note" }, review ? "No findings." : "Codex has not reviewed this round yet."),
+        items.length ? el("p", { class: "note" }, "A file:line opens the worktree's copy read-only, as the deck reads it.") : null,
+      ];
+    },
+    changes() {
+      const out = [el("div", { class: "bar" }, el("h2", {}, "Changes"), button("Refresh", "changes", { fresh: true }, "secondary"))];
+      if (!files) return [...out, el("p", { class: "note" }, "Reading the changes…")];
+      if (files.error) return [...out, el("p", { class: "callout error", role: "alert" }, files.error)];
+      const { answer, items } = files;
+      out.push(el("p", { class: "note" }, `Against base ${String(answer.base || "").slice(0, 12)}. ` +
+        "A file opens VS Code's diff, read-only: the base commit and the worktree, both read by the deck."));
+      if (!items.length) return [...out, el("p", {}, "Nothing changed yet.")];
+      out.push(el("ul", { class: "files" }, items.map((item) => el("li", {},
+        el("span", { class: `change change-${item.status.replace(/[^a-z]/g, "")}` }, icon(item.icon.id), item.status),
+        item.text ? button(item.path, "openChange", { path: item.path }, "link") : el("span", { class: "path" }, item.path),
+        el("span", { class: "meta" }, [item.old_path ? `from ${item.old_path}` : "", item.counts].filter(Boolean).join(" \u00b7 "))))));
+      return out;
+    },
+    tests(task) {
+      const t = task.tests;
+      return [
+        el("h2", {}, "Tests"),
+        el("p", {}, el("strong", {}, t.passed ? "Passed" : "Failed"), `, round ${t.round}` + (t.seconds !== undefined ? `, ${t.seconds} s` : "")),
+        t.command ? el("p", {}, el("code", {}, t.command), ` exit code ${t.code}`) : null,
+        t.output !== undefined ? pre(t.output, { class: "output" }) : el("p", { class: "note" }, "The deck kept no output of this run."),
+      ];
+    },
+    session() {
+      const out = [el("div", { class: "bar" }, el("h2", {}, "Session output"), button("Reload", "log", { fresh: true }, "secondary"))];
+      if (!log || log.loading) return [...out, el("p", { class: "note" }, "Reading claude logs…")];
+      if (log.error) return [...out, el("p", { class: "callout error", role: "alert" }, log.error)];
+      if (log.cut) out.push(el("p", { class: "note" }, `The first ${log.cut.toLocaleString()} characters are left out.`));
+      return [...out, pre(log.text, { class: "output" })];
+    },
+    brief(task) {
+      const answers = (task.answers || []).map((a) => el("li", {}, el("p", { class: "meta" }, when(a.at)), pre(a.text)));
+      return [
+        el("h2", {}, "Brief"),
+        pre(task.prompt, { class: "brief" }),
+        task.issue ? el("p", { class: "meta" }, `GitHub issue #${task.issue}`) : null,
+        el("h3", {}, "Your answers"),
+        answers.length ? el("ul", { class: "answers" }, answers) : el("p", { class: "note" }, "None yet."),
+      ];
+    },
+  };
+
+  // The tab opens what it shows on demand: the changes run git in the deck, the log runs claude logs.
+  function wanted(tab) {
+    if (tab === "changes" && !files) send("changes");
+    if (tab === "session" && !log) send("log");
+  }
+
+  function choose(tab, focus) {
+    active = tab;
+    save();
+    wanted(tab);
+    render();
+    if (focus) /** @type {HTMLElement} */ (document.getElementById(`tab-${tab}`)).focus();
+  }
+
+  function tabs(page) {
+    const keys = page.tabs.map((t) => t.key);
+    const list = el("div", { class: "tabs", role: "tablist", "aria-label": "Task" }, page.tabs.map((t) => el("button", {
+      type: "button", role: "tab", id: `tab-${t.key}`, "aria-controls": `panel-${t.key}`,
+      "aria-selected": t.key === active ? "true" : "false", tabindex: t.key === active ? "0" : "-1",
+      on: { click: () => choose(t.key, false) },
+    }, t.label)));
+    list.addEventListener("keydown", (event) => {
+      const at = keys.indexOf(active);
+      const next = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: keys.length - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      choose(keys[(next + keys.length) % keys.length], true);
+    });
+    return list;
+  }
+
+  function render() {
+    if (!shown) return;
+    const keys = shown.tabs.map((t) => t.key);
+    if (!keys.includes(active)) active = keys[0];
+    const body = el("section", { class: "panel", role: "tabpanel", id: `panel-${active}`, "aria-labelledby": `tab-${active}`, tabindex: "0" },
+      PANELS[active](shown.task, shown));
+    const focused = document.activeElement && document.activeElement.id;
+    root.replaceChildren(header(shown), tabs(shown), body);
+    root.setAttribute("aria-busy", "false");
+    const again = focused && document.getElementById(focused);
+    if (again) again.focus();
+  }
+
+  window.addEventListener("message", (event) => {
+    const message = event.data || {};
+    if (message.command === "render") {
+      const first = !shown;
+      const before = shown && shown.task;
+      shown = message.page;
+      problem = "";
+      if (!first && before.updated !== shown.task.updated) {
+        // The task moved: what the tabs read on demand is read again when shown.
+        files = null;
+      }
+      if (log && log.session !== session()) log = null; // a new session has its own output
+      if (first && !active) active = shown.tabs[0].key;
+      wanted(shown.tabs.some((t) => t.key === active) ? active : shown.tabs[0].key);
+      render();
+    } else if (message.command === "problem") {
+      problem = String(message.text || "");
+      if (shown) render();
+      else root.replaceChildren(el("p", { class: "callout error", role: "alert" }, problem));
+    } else if (message.command === "changes") {
+      files = message.error ? { error: String(message.error) } : { answer: message.answer, items: message.items || [] };
+      render();
+    } else if (message.command === "log") {
+      if (!shown || message.session !== session()) return; // an answer for a session the task has left
+      log = message;
+      render();
+    } else if (message.command === "ticketDone") {
+      ticketBusy = false;
+      if (message.ok) {
+        ticketDraft = undefined;
+        ticketNote = { text: "Ticket created; its development task is queued.", error: false };
+      } else if (message.error) {
+        ticketNote = { text: `The deck did not create the ticket: ${message.error}`, error: true };
+      } else {
+        ticketNote = { text: "", error: false };
+      }
+      save();
+      render();
+    }
+  });
+  send("ready");
+})();
