@@ -33,8 +33,8 @@ def uses_slot(task):
 
 # research and dev run the deck's own brief, Codex review and Accept. A spec runs the project's spec
 # skill the same way, and a decision its decision skill, which first brings the owner a brief and
-# waits for the answer. A command is sent to Claude exactly as written, for a skill such as
-# /next-issue that reviews and opens its own pull request.
+# waits for the answer. A command is sent to Claude exactly as written, for a project skill that
+# reviews and opens its own pull request.
 #
 # The owner answers a session in the session itself, with `claude attach <id>`. The deck writes to a
 # session only to wake one that stopped at a usage limit, once the limit has reset (wake_rate_limited);
@@ -406,8 +406,8 @@ def add(cfg, project, kind, title, prompt, issue=None, **extra):
         # finished-work check read the spec's path from them.
         named = re.fullmatch(r"section\s+([a-z])\s*,\s*phase\s+([0-9]+)", prompt, re.IGNORECASE)
         if not named or int(named[2]) not in PHASES:
-            raise Hold(f"A spec names one section and one phase from {PHASES[0]} to {PHASES[-1]}, such as "
-                       "'Section A, Phase 1'; Write spec on a finished research epic in Issues fills it in")
+            raise Hold(f"A spec names one section and one phase from {PHASES[0]} to {PHASES[-1]}, written as "
+                       "'Section <letter>, Phase <number>'; Write spec on a finished research epic in Issues fills it in")
         letter, phase = named[1].upper(), int(named[2])
         prompt, extra = f"Section {letter}, Phase {phase}", extra | {"spec_path": spec_file(project, letter, phase)}
     root = config.HOME / "tasks"
@@ -1146,7 +1146,7 @@ def read_only_gaps(settings, folder):
 
 def stage(cfg, task):
     """What the task's session runs as, for its model and effort: its kind, or tickets for a command
-    that runs the project's tickets skill (Cut tickets queues one, and so may a hand-typed /to-tickets).
+    that runs the project's tickets skill (Cut tickets queues one, and so may the skill typed by hand).
     A command's stage is kept from when it was queued, so renaming the skill later doesn't move it."""
     if task["kind"] != "command":
         return task["kind"]
