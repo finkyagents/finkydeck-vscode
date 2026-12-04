@@ -529,7 +529,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     }
     checkSetup();
     const place = added.repo ? `on GitHub as ${added.repo}` : "with no GitHub remote, so it can take tasks but not issues";
-    let reloaded = null;
+    let reloaded;
     try {
       reloaded = await reloadConfig();
     } catch (error) {

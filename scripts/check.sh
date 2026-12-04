@@ -3,7 +3,7 @@
 #   sh scripts/check.sh          everything
 #   sh scripts/check.sh lint     ruff, ty and the repository lints (CI runs this on Linux)
 #   sh scripts/check.sh test     the Python tests (CI runs this on macOS)
-#   sh scripts/check.sh vscode   the extension's type check and tests, once vscode/package.json exists
+#   sh scripts/check.sh vscode   the extension's type check, ESLint and tests, once vscode/package.json exists
 # The tests run on a Python 3.11 or newer that uv finds, not on whatever python3 comes first on PATH
 # (macOS's own is 3.9). It is a base interpreter, not the project's .venv: tests that start python3 in a
 # sandbox of their own can open .venv/bin through PATH but not the venv's lib.

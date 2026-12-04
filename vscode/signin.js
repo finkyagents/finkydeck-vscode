@@ -114,7 +114,7 @@ function create({ secrets, home, label, pairWith, revokeWith }) {
     const at = home();
     if (!cache.has(at)) {
       /** @type {any} */
-      let entry = null;
+      let entry;
       try {
         entry = JSON.parse((await secrets.get(`${KEY}:${at}`)) || "null");
       } catch {
