@@ -1,0 +1,50 @@
+# Working in this repository
+
+Rules for coding agents and people alike. [CONTRIBUTING.md](CONTRIBUTING.md) has the same rules for
+contributors; this file adds what an agent needs to run the gate and shape a change.
+
+## The gate
+
+Run `sh scripts/check.sh` before every commit; it must exit 0. It runs:
+
+- `ruff check` and `ty check --error-on-warning`, pinned in `pyproject.toml` and `uv.lock`
+  (`uv sync --locked` installs them);
+- the Python tests: `unittest` on Python 3.11 or newer;
+- `scripts/lint-public.sh`: no private names, home paths or plan references in the repository;
+- `scripts/lint-platform.sh`: the platform rule below;
+- once `vscode/package.json` exists, the extension's `npm run check` and `npm test`.
+
+`sh scripts/check.sh lint`, `test` or `vscode` runs one part. CI runs the lint and type check on Linux,
+the tests on macOS, and `scripts/lint-commits.sh` on the pull request's commits.
+
+## Size
+
+- One issue per pull request, under 400 changed source and test lines.
+- Functions stay under ruff's complexity limit of 10; split a function rather than silence the rule.
+
+## Commits
+
+- Put the tests in their own commit, before the change they cover.
+- No tool-attribution lines: no `Co-authored-by` or "Generated with" line naming a coding tool or
+  model. `scripts/lint-commits.sh` rejects them.
+- An agent does not add `Signed-off-by`; a maintainer's merge certifies the change.
+
+## Pull requests
+
+The description becomes the squash commit message. Use the template's headings, and in
+**Change outline** give the smallest view that shows the change's shape: a file tree, a call tree,
+pseudocode, or a diff where that shape already existed.
+
+## Comments
+
+Comments explain why the code is the way it is, in plain words. They do not tell the history of a
+change, and they do not name the tools, reviews or tickets behind it.
+
+## Python
+
+- The deck runs on the standard library alone.
+- Pass `encoding=` to every `open()`, `read_text()` and `write_text()` of text (ruff's `PLW1514`), so
+  a file does not change meaning with the user's locale.
+- Calls that tie the deck to one operating system live in `deck/system.py` only: `fcntl`,
+  `os.killpg`, `os.setsid`, `launchctl`, `sandbox-exec`, `os.fchdir` and `O_NOFOLLOW`. Other modules
+  call `deck.system`, so a port to another platform has one module to change.
