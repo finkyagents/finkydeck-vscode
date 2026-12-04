@@ -1,0 +1,140 @@
+{
+ "note": "Fake values only: none of these is or was a real credential. deck/redact.py and vscode/model.js both redact every case to `redacted` and leave every `clean` text alone. A case's `text` is its parts joined: each secret is split two characters in, so that a secret scanner does not take it for a real one.",
+ "cases": [
+  {
+   "kind": "private-key",
+   "text": ["key:\n-----BEGIN OPENSSH PRIV", "ATE KEY-----\nFAKEFAKEFAKEnotakey\nFAKEFAKE\n-----END OPENSSH PRIVATE KEY-----\nafter"],
+   "redacted": "key:\n«redacted:private-key»\nafter"
+  },
+  {
+   "kind": "private-key",
+   "text": ["-----BEGIN PRIV", "ATE KEY-----\nFAKEFAKE cut off here"],
+   "redacted": "«redacted:private-key»"
+  },
+  {
+   "kind": "github",
+   "text": ["remote: token gh", "p_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE was refused"],
+   "redacted": "remote: token «redacted:github» was refused"
+  },
+  {
+   "kind": "github",
+   "text": ["gh", "o_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE"],
+   "redacted": "«redacted:github»"
+  },
+  {
+   "kind": "github",
+   "text": ["push with gh", "s_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE@github.com"],
+   "redacted": "push with «redacted:github»@github.com"
+  },
+  {
+   "kind": "github",
+   "text": ["pat gi", "thub_pat_FAKE0FAKE0FAKE0FAKE0_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE"],
+   "redacted": "pat «redacted:github»"
+  },
+  {
+   "kind": "anthropic",
+   "text": ["ANTHROPIC key sk", "-ant-api03-FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE in .env"],
+   "redacted": "ANTHROPIC key «redacted:anthropic» in .env"
+  },
+  {
+   "kind": "openai",
+   "text": ["sk", "-proj-FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE"],
+   "redacted": "«redacted:openai»"
+  },
+  {
+   "kind": "openai",
+   "text": ["use sk", "-FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE now"],
+   "redacted": "use «redacted:openai» now"
+  },
+  {
+   "kind": "aws",
+   "text": ["aws_access_key_id AK", "IAFAKEFAKEFAKEFAKE end"],
+   "redacted": "aws_access_key_id «redacted:aws» end"
+  },
+  {
+   "kind": "slack",
+   "text": ["hook xo", "xb-0000000000-FAKEFAKEFAKE"],
+   "redacted": "hook «redacted:slack»"
+  },
+  {
+   "kind": "google",
+   "text": ["maps AI", "zaFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAK key"],
+   "redacted": "maps «redacted:google» key"
+  },
+  {
+   "kind": "jwt",
+   "text": ["cookie ey", "JhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.FAKEFAKEFAKEFAKE done"],
+   "redacted": "cookie «redacted:jwt» done"
+  },
+  {
+   "kind": "bearer",
+   "text": ["Authorization: Bearer FA", "KEfakeFAKEfakeFAKE123"],
+   "redacted": "Authorization: Bearer «redacted:bearer»"
+  },
+  {
+   "kind": "bearer",
+   "text": ["curl -H 'bearer FA", "KEfakeFAKEfake.FAKE=='"],
+   "redacted": "curl -H 'bearer «redacted:bearer»'"
+  },
+  {
+   "kind": "authorization",
+   "text": ["Authorization: Basic Rk", "FLRTpGQUtFRkFLRQ=="],
+   "redacted": "Authorization: Basic «redacted:authorization»"
+  },
+  {
+   "kind": "authorization",
+   "text": ["authorization=token FA", "KEFAKEFAKE"],
+   "redacted": "authorization=token «redacted:authorization»"
+  },
+  {
+   "kind": "url-credentials",
+   "text": ["fatal: https://someone:Fa", "kePassw0rd@git.example.com/o/r.git"],
+   "redacted": "fatal: https://someone:«redacted:url-credentials»@git.example.com/o/r.git"
+  },
+  {
+   "kind": "assignment",
+   "text": ["DB_PASSWORD=Fa", "kePassw0rd"],
+   "redacted": "DB_PASSWORD=«redacted:assignment»"
+  },
+  {
+   "kind": "assignment",
+   "text": ["GITHUB_TOKEN=FA", "KEFAKEvalue and more"],
+   "redacted": "GITHUB_TOKEN=«redacted:assignment» and more"
+  },
+  {
+   "kind": "assignment",
+   "text": ["https://example.com/cb?code=1&token=FA", "KEFAKE123&x=2"],
+   "redacted": "https://example.com/cb?code=1&token=«redacted:assignment»&x=2"
+  },
+  {
+   "kind": "assignment",
+   "text": ["export OPENAI_API_KEY='FA", "KEFAKEFAKE'"],
+   "redacted": "export OPENAI_API_KEY='«redacted:assignment»'"
+  },
+  {
+   "kind": "assignment",
+   "text": ["client_secret=FA", "KE-FAKE-FAKE"],
+   "redacted": "client_secret=«redacted:assignment»"
+  },
+  {
+   "kind": "assignment",
+   "text": ["api_key=FA", "KE12345678"],
+   "redacted": "api_key=«redacted:assignment»"
+  }
+ ],
+ "clean": [
+  "Ran 12 tests in 0.4s, OK",
+  "token = sys.stdin.readline()",
+  "token_count: 4123 tokens used",
+  "the password field is empty",
+  "Bearer ${token}",
+  "Authorization: Bearer <token>",
+  "sk-short",
+  "ghp_short",
+  "git@github.com:acme/widgets.git",
+  "https://github.com/acme/widgets/pull/7",
+  "«redacted:github» stays as it is",
+  "AKIAfake is not upper case",
+  "secret=${SECRET}"
+ ]
+}
