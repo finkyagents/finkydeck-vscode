@@ -11,6 +11,7 @@ if importlib.util.find_spec("deck.tasks") is None:
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -53,7 +54,7 @@ class TasksTest(DeckTest):
     def widgets(self):
         """A second project that runs its own skills, in the repository on the fake board."""
         self.cfg["projects"]["widgets"] = self.cfg["projects"]["demo"] | {
-            "workflows": {"research": "research-section", "dev": "implement-issue"}, "repo": "acme/widgets"}
+            "workflows": {"research": "research-topic", "dev": "implement-issue"}, "repo": "acme/widgets"}
 
     @staticmethod
     def node(number, title, *labels, author="OWNER"):
@@ -728,15 +729,15 @@ class TasksTest(DeckTest):
 
     def test_each_stage_starts_on_the_model_and_effort_its_project_names(self):
         self.cfg["projects"]["demo"] |= {"models": {"dev": "claude-opus-5-5", "tickets": "fable"}, "efforts": {"dev": "high"},
-                                         "workflows": {"tickets": "to-tickets"}}
+                                         "workflows": {"tickets": "cut-work"}}
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
         self.assertEqual((self.fake.launched[0]["model"], self.fake.launched[0]["effort"]), ("claude-opus-5-5", "high"))
         self.assertEqual((task["model"], task["effort"]), ("claude-opus-5-5", "high"))
         # A command that runs the tickets skill is a tickets stage; any other command, and a stage left
         # empty, start on Claude Code's own settings and say nothing about a model.
-        cases = {"/to-tickets specs/section-a-phase-1.md": ("tickets", ("fable", "")), "/to-tickets": ("tickets", ("fable", "")),
-                 "/to-tickets-old x": ("command", ("", "")), "/next-issue": ("command", ("", ""))}
+        cases = {"/cut-work specs/section-a-phase-1.md": ("tickets", ("fable", "")), "/cut-work": ("tickets", ("fable", "")),
+                 "/cut-work-old x": ("command", ("", "")), "/pick-work": ("command", ("", ""))}
         for prompt, (stage, chosen) in cases.items():
             command = {"kind": "command", "project": "demo", "prompt": prompt}
             self.assertEqual((tasks.stage(self.cfg, command), tasks.profile(self.cfg, command)), (stage, chosen), prompt)
@@ -821,9 +822,9 @@ class TasksTest(DeckTest):
         self.assertEqual(task["usage"]["uuid-0"]["claude-opus-5-5"]["output"], 2000)
 
     def test_a_queued_tickets_command_keeps_its_stage_when_the_skill_is_renamed(self):
-        self.cfg["projects"]["demo"] |= {"models": {"tickets": "fable", "command": "haiku"}, "workflows": {"tickets": "to-tickets"}}
-        queued = tasks.add(self.cfg, "demo", "command", "Tickets: Section A, Phase 1", "/to-tickets specs/section-a-phase-1.md")
-        other = tasks.add(self.cfg, "demo", "command", "Next", "/next-issue")
+        self.cfg["projects"]["demo"] |= {"models": {"tickets": "fable", "command": "haiku"}, "workflows": {"tickets": "cut-work"}}
+        queued = tasks.add(self.cfg, "demo", "command", "Tickets: Section A, Phase 1", "/cut-work specs/section-a-phase-1.md")
+        other = tasks.add(self.cfg, "demo", "command", "Next", "/pick-work")
         self.assertEqual((queued["stage"], other["stage"]), ("tickets", "command"))
         self.cfg["projects"]["demo"]["workflows"] = {"tickets": "cut-tickets"}
         self.assertEqual(tasks.profile(self.cfg, queued), ("fable", ""))
@@ -909,13 +910,13 @@ class TasksTest(DeckTest):
         self.assertFalse(Path(f"{secret}.ran").exists())
 
     def test_command_runs_as_written_then_you_answer_in_the_session(self):
-        tasks.add(self.cfg, "demo", "command", "Next issue", "/next-issue")
+        tasks.add(self.cfg, "demo", "command", "Next issue", "/pick-work")
         task, = self.tick()
-        self.assertEqual(self.fake.launched[0]["prompt"], "/next-issue")  # no deck brief around it
+        self.assertEqual(self.fake.launched[0]["prompt"], "/pick-work")  # no deck brief around it
         task, = self.tick("blocked", waitingFor="dialog open")
         self.assertEqual((task["waiting"], task["session_uuid"]), ("dialog open", "uuid-0"))
         self.assertEqual(tasks.waiting(task), "dialog open")
-        home = self.transcript("uuid-0", self.typed("2026-11-22T10:00:00Z", "/next-issue"),
+        home = self.transcript("uuid-0", self.typed("2026-11-22T10:00:00Z", "/pick-work"),
                                self.said("2026-11-22T10:00:05Z", {"type": "text", "text": "Pick one"}),
                                self.said("2026-11-22T10:00:06Z", {"type": "tool_use", "id": "ask1", "name": "AskUserQuestion",
                                          "input": {"questions": [{"question": "Which issue?", "options": [
@@ -950,21 +951,21 @@ class TasksTest(DeckTest):
             tasks.add(self.cfg, "demo", "command", "Bad", "--dangerously-skip-permissions")
 
     def test_a_turn_you_started_and_that_finished_between_passes_is_picked_up(self):
-        tasks.add(self.cfg, "demo", "command", "Next issue", "/next-issue")
+        tasks.add(self.cfg, "demo", "command", "Next issue", "/pick-work")
         self.tick()
-        home = self.transcript("uuid-0", self.typed("2026-11-22T10:00:00Z", "/next-issue"),
+        home = self.transcript("uuid-0", self.typed("2026-11-22T10:00:00Z", "/pick-work"),
                                self.said("2026-11-22T10:00:05Z", {"type": "text", "text": "Done one"}))
         with patch.object(Path, "home", lambda: home):
             task, = self.tick("done")
         self.assertEqual(task["state"], "answered")
         # Your words are in, but Claude has not answered them: the session may not show as running yet.
-        self.transcript("uuid-0", self.typed("2026-11-22T10:00:00Z", "/next-issue"),
+        self.transcript("uuid-0", self.typed("2026-11-22T10:00:00Z", "/pick-work"),
                         self.said("2026-11-22T10:00:05Z", {"type": "text", "text": "Done one"}),
                         self.typed("2026-11-22T10:01:00Z", "Now the next"))
         with patch.object(Path, "home", lambda: home):
             task, = self.tick("done")
             self.assertEqual(task["state"], "answered")
-            self.transcript("uuid-0", self.typed("2026-11-22T10:00:00Z", "/next-issue"),
+            self.transcript("uuid-0", self.typed("2026-11-22T10:00:00Z", "/pick-work"),
                             self.said("2026-11-22T10:00:05Z", {"type": "text", "text": "Done one"}),
                             self.typed("2026-11-22T10:01:00Z", "Now the next"),
                             self.said("2026-11-22T10:01:30Z", {"type": "text", "text": "Done two"}))
@@ -1457,7 +1458,7 @@ class TasksTest(DeckTest):
             tasks.read_work(self.cfg, task, "new.txt")
 
     def test_briefs_name_the_owner_and_the_deck_without_a_pronoun(self):
-        self.cfg["projects"]["demo"] |= {"workflows": {"decision": "decision-brief", "spec": "to-spec"}}
+        self.cfg["projects"]["demo"] |= {"workflows": {"decision": "decision-brief", "spec": "write-spec"}}
         tasks.add(self.cfg, "demo", "decision", "Pick a format", "Which format?")
         tasks.add(self.cfg, "demo", "spec", "Spec A1", "Section A, Phase 1")
         self.cfg["max_parallel"] = 2
@@ -1470,6 +1471,11 @@ class TasksTest(DeckTest):
         for brief in (decision, spec, tasks.REVISION):
             self.assertNotRegex(brief, r"(?i)\b(he|his|him)\b")
 
+    def test_the_module_names_no_skill_of_its_own(self):
+        # Every skill a session runs is one a project names under workflows, or a command typed as written.
+        source = Path(tasks.__file__).read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"(?<![\w./~{}-])/[a-z][a-z0-9]*(?:-[a-z0-9]+)+", source), [])
+
     def test_project_workflows_hand_each_case_to_the_projects_skill(self):
         self.widgets()
         self.cfg["codex_model"], self.cfg["codex_effort"] = "gpt-6.2-sol", "high"
@@ -1478,7 +1484,7 @@ class TasksTest(DeckTest):
         tasks.add(self.cfg, "demo", "research", "Plain question", "Why")
         research, development, plain = self.tick()
         research_brief, development_brief, plain_brief = [item["prompt"] for item in self.fake.launched]
-        self.assertIn("Use the research-section skill", research_brief)
+        self.assertIn("Use the research-topic skill", research_brief)
         self.assertIn("research IDs you answered", research_brief)
         self.assertIn("Use the implement-issue skill", development_brief)
         self.assertIn("make test", development_brief)
@@ -1513,10 +1519,11 @@ class TasksTest(DeckTest):
 
     def test_a_spec_queued_by_hand_names_its_section_and_phase(self):
         self.widgets()
-        self.cfg["projects"]["widgets"]["workflows"] |= {"spec": "to-spec"}
+        self.cfg["projects"]["widgets"]["workflows"] |= {"spec": "write-spec"}
         for prompt in ("Write the spec", "Section A", "Section A, Phase 9", "Section AB, Phase 1", "Section A, Phase 1 and 2"):
-            with self.assertRaises(tools.Hold, msg=prompt):
+            with self.assertRaises(tools.Hold, msg=prompt) as caught:
                 tasks.add(self.cfg, "widgets", "spec", "Spec", prompt)
+            self.assertIn("written as 'Section <letter>, Phase <number>'", str(caught.exception))
         spec = tasks.add(self.cfg, "widgets", "spec", "Spec B3", " section b , phase 3 ")
         self.assertEqual((spec["prompt"], spec["spec_path"], spec.get("epic")),
                          ("Section B, Phase 3", "specs/section-b-phase-3.md", None))
@@ -1526,7 +1533,7 @@ class TasksTest(DeckTest):
         self.cfg["max_parallel"] = 2
         spec, dev = self.tick()  # neither blocks the queue
         self.assertEqual((spec["state"], dev["state"]), ("working", "working"))
-        self.assertTrue(self.fake.launched[0]["prompt"].startswith("/to-spec Section B, Phase 3\n\n"))
+        self.assertTrue(self.fake.launched[0]["prompt"].startswith("/write-spec Section B, Phase 3\n\n"))
         self.assertIn("Write the spec at specs/section-b-phase-3.md", self.fake.launched[0]["prompt"])
         self.assertNotIn("Research epic", self.fake.launched[0]["prompt"])
 
