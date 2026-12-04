@@ -1,0 +1,52 @@
+// npm test: the webviews' files as they sit on disk. The New task form's help says what the form
+// accepts, the harness shows the same form VS Code does, and every harness page loads files that exist.
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const model = require("../model");
+
+const root = path.join(__dirname, "..");
+const harness = path.join(__dirname, "harness");
+const read = (/** @type {string} */ file) => fs.readFileSync(file, "utf8");
+
+// The "Choose a workflow" box, as form.js writes it and as the harness's form.html copies it.
+function guide(/** @type {string} */ text) {
+  const found = /<aside class="guide"[\s\S]*?<\/aside>/.exec(text);
+  assert.ok(found, "the form has its workflow guide");
+  return found[0];
+}
+
+test("the harness's New task form shows the same workflow guide as the extension's", () => {
+  assert.equal(guide(read(path.join(harness, "form.html"))), guide(read(path.join(root, "form.js"))));
+});
+
+test("the spec example in the form's guide is one the form accepts", () => {
+  const spec = /<dt>Spec<\/dt><dd>([\s\S]*?)<\/dd>/.exec(guide(read(path.join(root, "form.js"))));
+  assert.ok(spec, "the guide explains Spec");
+  const examples = [...spec[1].matchAll(/<code>([^<]*)<\/code>/g)].map((m) => m[1]);
+  assert.ok(examples.length, "the Spec help gives an example");
+  const project = { name: "app", path: "/src/app", workflows: { spec: "write-spec" } };
+  for (const prompt of examples) {
+    const { errors } = model.taskForm({ project: "app", kind: "spec", title: "Spec", prompt }, [project]);
+    assert.deepEqual(errors, {}, prompt);
+  }
+});
+
+test("every file a harness page loads is there", () => {
+  const pages = fs.readdirSync(harness).filter((name) => name.endsWith(".html"));
+  assert.ok(pages.length >= 6, "the harness has its pages");
+  for (const page of pages) {
+    const html = read(path.join(harness, page));
+    const sources = [...html.matchAll(/(?:src|href)="([^"?#]+)"/g)].map((m) => m[1]);
+    assert.ok(sources.length, page);
+    for (const source of sources) assert.ok(fs.existsSync(path.join(harness, source)), `${page} loads ${source}`);
+  }
+});
+
+test("the harness's saved deck answers stay out of git", () => {
+  const ignored = read(path.join(root, "..", ".gitignore")).split("\n").map((line) => line.trim());
+  assert.ok(ignored.includes("vscode/test/harness/zz-*.json"));
+});
