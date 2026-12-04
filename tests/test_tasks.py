@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from support import DeckTest
+from support import DeckTest, FakeGitHub
 
 from deck import config, events, system, tasks, tools
 
@@ -38,6 +38,7 @@ class TasksTest(DeckTest):
             subprocess.run(["git", *args], cwd=self.repo, check=True)
         self.cfg = config.DEFAULTS | {"projects": {"demo": config.PROJECT | {"path": self.repo, "test": "make test"}}}
         self.fake = self.fake_tools()
+        self.fake.github = self.github = FakeGitHub()  # the board acme/1, of the repository acme/widgets
         environment = patch.dict(os.environ)  # Claude's folder is ~/.claude unless a test moves it
         environment.start()
         self.addCleanup(environment.stop)
@@ -55,6 +56,19 @@ class TasksTest(DeckTest):
         """A second project that runs its own skills, in the repository on the fake board."""
         self.cfg["projects"]["widgets"] = self.cfg["projects"]["demo"] | {
             "workflows": {"research": "research-topic", "dev": "implement-issue"}, "repo": "acme/widgets"}
+
+    def card(self, number):
+        """Issue `number` on the fake board, as Run reads its card: the fields run_issue looks at."""
+        content = self.github.items[f"PVTI_{number}"]["content"]
+        return {"type": "ISSUE", "number": number, "title": content["title"], "state": content["state"],
+                "repo": content["repository"]["nameWithOwner"],
+                "trusted": content["authorAssociation"] in ("OWNER", "MEMBER", "COLLABORATOR"),
+                "labels": [label["name"] for label in content["labels"]["nodes"]],
+                "assignees": [person["login"] for person in content["assignees"]["nodes"]],
+                "sub": {"total": content["subIssuesSummary"]["total"], "completed": content["subIssuesSummary"]["completed"]}}
+
+    def edits(self):
+        return [args for args in self.fake.gh if args[:2] == ["issue", "edit"]]
 
     @staticmethod
     def node(number, title, *labels, author="OWNER"):
@@ -715,6 +729,14 @@ class TasksTest(DeckTest):
             self.tick("done")
             task, = self.tick("done")
         self.assertIn("Licence: Apache-2.0", self.fake.reviews[2])
+
+    def test_a_session_gone_from_the_list_does_not_hold_the_new_round(self):
+        task = self.revise_with_stop_failing([])
+        self.assertEqual((task["state"], task["round"], len(self.fake.launched)), ("working", 2, 2))
+
+    def test_a_session_listed_as_stopped_does_not_hold_the_new_round(self):
+        task = self.revise_with_stop_failing([{"id": "id0", "state": "stopped"}])
+        self.assertEqual((task["state"], task["round"], len(self.fake.launched)), ("working", 2, 2))
 
     def test_a_session_that_will_not_stop_holds_the_round_and_retry_reads_the_review_again(self):
         task = self.revise_with_stop_failing([{"id": "id0", "state": "done"}])
@@ -1470,6 +1492,68 @@ class TasksTest(DeckTest):
         self.assertIn("the owner answers it in this session", spec)
         for brief in (decision, spec, tasks.REVISION):
             self.assertNotRegex(brief, r"(?i)\b(he|his|him)\b")
+
+    def test_run_relabels_assigns_and_asks_before_a_takeover(self):
+        self.widgets()
+        self.github.issue(5, "Research or build", "kind:implementation")
+        self.github.issue(6, "Someone else's", "kind:research", assignees=("alice", "me"))
+        self.github.issue(9, "Parked", "kind:research", "parked")
+        self.github.issue(10, "Written outside", "kind:research", author="NONE")
+        self.github.issue(28, "Section A", "kind:research", sub=(7, 7))
+        for number in (9, 10, 28):
+            with self.assertRaises(tools.Hold, msg=number):
+                tasks.run_issue(self.cfg, self.card(number), "research", me="me")
+        self.assertEqual(self.edits(), [])
+        # Run as research on an implementation ticket: its kind label changes in the same call that assigns it.
+        board = {"key": "acme/1", "project_id": "PVT_acme1", "item_id": "PVTI_5"}
+        task = tasks.run_issue(self.cfg, self.card(5), "research", me="me", board=board)
+        self.assertEqual(self.edits(), [["issue", "edit", "5", "--add-label=kind:research", "--remove-label=kind:implementation",
+                                         "--add-assignee=@me", "--repo=acme/widgets"]])
+        self.assertEqual((task["kind"], task["issue"], task["project"], task["title"], task["board"], task["board_sync"]["to"]),
+                         ("research", 5, "widgets", "#5 Research or build", board, "queued"))
+        self.assertNotIn("Research or build", task["prompt"])  # the issue's own text stays out of the prompt
+        with self.assertRaisesRegex(tools.Hold, f"Task #{task['id']} is already working issue #5"):
+            tasks.run_issue(self.cfg, self.card(5), "dev", me="me")
+        # Someone else is assigned: the caller is told who, and nobody is unassigned until it confirms them.
+        self.fake.gh.clear()
+        with self.assertRaises(tasks.Taken) as caught:
+            tasks.run_issue(self.cfg, self.card(6), "research", me="me")
+        self.assertEqual(caught.exception.assignees, ["alice"])
+        with self.assertRaises(tasks.Taken):
+            tasks.run_issue(self.cfg, self.card(6), "research", takeover=["bob"], me="me")
+        self.assertEqual(self.edits(), [])
+        tasks.run_issue(self.cfg, self.card(6), "research", takeover=["Alice"], me="me")
+        self.assertEqual(self.edits(), [["issue", "edit", "6", "--add-assignee=@me", "--remove-assignee=alice",
+                                         "--repo=acme/widgets"]])  # same kind: no relabel
+        self.assertEqual(tasks.STARTING, set())
+
+    def test_run_relabels_with_the_kind_labels_config_names(self):
+        self.widgets()
+        self.cfg = self.cfg | {"labels": config.DEFAULTS["labels"] | {"research": "type:research", "implementation": "type:build"}}
+        self.github.issue(9, "Build it", "type:research", "kind:research")
+        tasks.run_issue(self.cfg, self.card(9), "dev")
+        edit, = self.edits()
+        self.assertIn("--add-label=type:build", edit)
+        self.assertIn("--remove-label=type:research", edit)
+        self.assertNotIn("--remove-label=kind:research", edit)  # no kind label of this deck
+
+    def test_a_public_projects_dev_tickets_run_in_its_code_project(self):
+        self.public()
+        self.github.issue(5, "Build the ledger", "kind:implementation")
+        task = tasks.run_issue(self.cfg, self.card(5), "dev")
+        self.assertEqual((task["project"], task["issue"]), ("demo", 5))
+        self.assertIn("Read it with `gh issue view 5 --repo acme/widgets`", task["prompt"])
+        edit, = self.edits()
+        self.assertIn("--repo=acme/widgets", edit)
+        # Research on the same issue runs in the repository's own project, and is refused while the ticket is worked.
+        self.assertEqual((tasks.runs_in(self.cfg, "ACME/widgets", "research"), tasks.runs_in(self.cfg, "acme/code", "dev")),
+                         ("widgets", None))
+        with self.assertRaisesRegex(tools.Hold, f"Task #{task['id']} is already working issue #5"):
+            tasks.run_issue(self.cfg, self.card(5), "research")
+        # With no project of its own, the issues repository runs dev tickets only.
+        del self.cfg["projects"]["widgets"]
+        self.assertEqual(tasks.run_refusal(self.cfg, self.card(5), "research"),
+                         "demo only runs acme/widgets's dev tickets; add acme/widgets as a project to run its research issues")
 
     def test_the_module_names_no_skill_of_its_own(self):
         # Every skill a session runs is one a project names under workflows, or a command typed as written.
