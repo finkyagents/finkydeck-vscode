@@ -1,0 +1,50 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "findings"],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": ["APPROVED", "REVISE"],
+      "description": "REVISE only when at least one finding has severity critical or warning."
+    },
+    "summary": {
+      "type": "string",
+      "description": "One sentence on what was reviewed and what it found."
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "file", "line", "claim", "why_it_matters", "fix"],
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": ["critical", "warning", "suggestion"]
+          },
+          "file": {
+            "type": ["string", "null"],
+            "description": "Repo-relative path, or null when the finding is not anchored to a file."
+          },
+          "line": {
+            "type": ["integer", "null"],
+            "description": "1-indexed line, or null when the finding is not anchored to a line."
+          },
+          "claim": {
+            "type": "string",
+            "description": "One sentence stating the defect."
+          },
+          "why_it_matters": {
+            "type": "string",
+            "description": "The correctness or stated-requirement consequence. A finding with no consequence is a suggestion."
+          },
+          "fix": {
+            "type": ["string", "null"],
+            "description": "The change that would close it, or null when the fix is the owner's call."
+          }
+        }
+      }
+    }
+  }
+}
