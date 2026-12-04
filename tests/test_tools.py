@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import unittest
@@ -16,9 +17,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from support import REDACT_CASES, DeckTest
+from support import REDACT_CASES, ROOT, DeckTest
 
-from deck import config, tools
+from deck import config, system, tools
 
 # macOS will not start a sandbox inside another; that is the case when the deck runs this suite.
 NESTED = subprocess.run(["sandbox-exec", "-p", "(version 1)(allow default)", "true"], capture_output=True).returncode != 0
@@ -34,6 +35,9 @@ def ps_runs():
 
 
 NO_PS = not ps_runs()
+LATIN1 = "en_US.ISO8859-1"  # a locale whose text is not UTF-8, so a decode that follows the locale shows
+NO_LATIN1 = subprocess.run(["locale"], env={**os.environ, "LC_ALL": LATIN1}, capture_output=True,
+                           text=True).stderr.strip() != ""
 
 
 def inline_threads():
@@ -709,6 +713,42 @@ class ClaudeQuotaTest(ToolsTest):
         self.assertIn("session window at 60% used; new work waits at 50%", reading["hold"])
         self.assertEqual([row["limit"] for row in reading["limits"]], [50, 50])
 
+    @unittest.skipUnless(hasattr(system, "start_group"), "deck.system.start_group is not here yet")
+    def test_commands_start_in_a_process_group_of_their_own_through_deck_system(self):
+        child = system.start_group(["sleep", "5"])
+        self.addCleanup(lambda: (system.end_group(child.pid, signal.SIGKILL), child.wait()))
+        self.assertEqual(os.getpgid(child.pid), child.pid)
+        started, real = [], system.start_group
+
+        def start_group(args, **options):
+            started.append(args)
+            return real(args, **options)
+        with patch("deck.system.start_group", start_group):
+            self.assertEqual(tools.run(["echo", "hi"]), "hi\n")
+        self.assertEqual(started, [["echo", "hi"]])
+        with patch("deck.system.start_group", side_effect=OSError("no codex")) as refused, self.assertRaises(OSError):
+            tools.app_server_limits()  # refused before Codex starts
+        self.assertEqual(refused.call_args.args[0], ["codex", "app-server"])
+
+    @unittest.skipIf(NO_LATIN1, f"no {LATIN1} locale here")
+    def test_commands_and_test_runs_read_utf8_whatever_the_locale(self):
+        writes = f"{sys.executable} -c \"import sys; sys.stdout.buffer.write('\\u017c\\u00f3\\u0142w'.encode())\""
+        script = textwrap.dedent(f"""
+            import json, shlex, time
+            from pathlib import Path
+            from deck import system, tools
+            system.sandboxed = lambda profile, args: args  # the decoding is under test here, not the sandbox
+            result = Path({self.temp.name!r}) / "tests.json"
+            tools.start_tests({str(self.repo)!r}, {writes!r}, result)
+            while tools.running(result):
+                time.sleep(.05)
+            print(json.dumps([tools.run(shlex.split({writes!r})), json.loads(result.read_text(encoding="utf-8"))["output"]]))
+            """)
+        locale = {"LC_ALL": LATIN1, "LANG": LATIN1, "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "PYTHONPATH": str(ROOT)}
+        printed = subprocess.run([sys.executable, "-c", script], env={**os.environ, **locale}, capture_output=True,
+                                 check=True).stdout
+        self.assertEqual(json.loads(printed), ["\u017c\u00f3\u0142w", "\u017c\u00f3\u0142w"])
+
 
 class CodexQuotaTest(ToolsTest):
     def rollout(self, home, when, *rows, name="a"):
@@ -780,6 +820,17 @@ class CodexQuotaTest(ToolsTest):
         with patch.dict(tools._codex, at=0, read_at=None, windows=[]):
             reading = tools.codex_limits(0, Path(self.temp.name) / "none", probe)
             self.assertEqual((reading["windows"], reading["stale"], tools.codex_hold(75)), ([], True, None))
+
+    def test_reviews_wait_for_the_first_codex_reading(self):
+        tools._codex["at"] = 0  # a deck that just started: nothing has read Codex yet
+        self.assertEqual(tools.codex_hold(75), "Codex usage not read yet")
+
+        def probe():
+            raise tools.Hold("no answer")
+        # The first read is tried and fails: the fallback is to hold nothing.
+        with patch("deck.tools.rollout_limits", lambda *args: None):
+            reading = tools.codex_limits(0, probe=probe)
+        self.assertEqual((reading["windows"], reading["error"], tools.codex_hold(75)), ([], "no answer", None))
 
     def test_the_app_server_probe_speaks_its_json_rpc(self):
         bin_dir = Path(self.temp.name) / "bin"
