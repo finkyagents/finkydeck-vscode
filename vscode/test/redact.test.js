@@ -30,7 +30,7 @@ test("a case text stored in pieces is read joined, and anything else in its plac
 
 test("the case file holds no token-shaped value whole; the joined cases do", () => {
   const raw = require("node:fs").readFileSync(require("node:path").join(__dirname, "redact-cases.json"), "utf8");
-  const shapes = [/PRIVATE KEY/, /gh[pos]_[A-Za-z0-9]{20}/, /github_pat_\w{20}/, /sk-(ant-|proj-)?[A-Za-z0-9]{20}/,
+  const shapes = [/BEGIN [A-Z ]*PRIVATE KEY/, /gh[pos]_[A-Za-z0-9]{20}/, /github_pat_\w{20}/, /sk-(ant-|proj-)?[A-Za-z0-9]{20}/,
                   /AKIA[A-Z0-9]{16}/, /xoxb-\d/, /AIza[\w-]{20}/, /eyJ[\w-]+\.eyJ/];
   const texts = CASES.cases.map((c) => c.text).join("\n");
   for (const shape of shapes) {

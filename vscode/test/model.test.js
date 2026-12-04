@@ -907,6 +907,14 @@ test("the sidebar's limits and the status bar show runner.limits, the Codex hold
   assert.match(model.statusBar(state, null, "live", 1000).tooltip, /Live: the deck tells VS Code what changed/);
 });
 
+test("a runner without runner.limits shows no limit rows, whatever its older runner.windows holds", () => {
+  const windows = [{ kind: "session", used: 41, limit: 75, resets: "Sun 14:00" }, { kind: "weekly_all", used: 80, limit: 75, resets: "" }];
+  const runner = { paused: false, slots: 3, in_use: 0, idle: 0, hold: null, queue_reason: "", error: "", windows };
+  const state = { runner, tasks: [], deck: { pid: 7, started: 0, version: "0.7.0", managed: false }, others: [] };
+  assert.deepEqual(model.deckModel({ state, offline: null, url: "u", now: 1000, versions: { extension: "0.7.0" }, link: "live" }).limits, []);
+  assert.doesNotMatch(model.statusBar(state, null, "live", 1000).tooltip, /% used/);
+});
+
 // The Settings tab: config get's answer, as the made-up fixture holds it (tests/test_deck.py keeps its
 // schema the deck's own).
 const held = JSON.parse(require("node:fs").readFileSync(require("node:path").join(__dirname, "fixtures", "settings.json"), "utf8"));
