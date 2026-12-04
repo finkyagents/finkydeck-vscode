@@ -1,0 +1,93 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint and type
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: sh scripts/check.sh lint
+
+  test:
+    name: tests
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The oldest Python the deck supports; check.sh picks it from PATH.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: sh scripts/check.sh test
+
+  commits:
+    name: commit messages
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: sh scripts/lint-commits.sh "$BASE..$HEAD"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+
+  extension:
+    name: extension
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Each step below is skipped until the extension's package.json is in the repository.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: hashFiles('vscode/package.json') != ''
+        with:
+          node-version: 22
+      - if: hashFiles('vscode/package.json') != ''
+        run: npm ci --ignore-scripts
+        working-directory: vscode
+      - if: hashFiles('vscode/package.json') != ''
+        run: sh scripts/check.sh vscode
+
+  # The one check the branch ruleset requires; it fails when any job above failed or was cancelled.
+  ci:
+    name: ci
+    if: always()
+    needs: [lint, test, commits, extension]
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - run: |
+          case "$RESULTS" in
+            *failure*|*cancelled*) echo "a ci job did not pass: $RESULTS" >&2; exit 1 ;;
+          esac
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}

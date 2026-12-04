@@ -1,0 +1,49 @@
+# The deck runs on the standard library alone; this file only pins the tools that check it: ruff and ty.
+# `scripts/check.sh` runs them, locally and in CI.
+[project]
+name = "finkydeck"
+version = "0"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = ["ruff==0.17.6", "ty==0.0.112"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = "py311"  # the oldest Python the deck supports, so no newer syntax is suggested
+line-length = 120
+extend-exclude = ["vscode"]
+
+[tool.ruff.lint]
+# F/E pyflakes and pycodestyle; B bugbear; S bandit's checks; UP and FURB modern syntax and idioms;
+# DTZ time-zone-naive datetimes; PTH pathlib; SIM, RUF, PERF simplifications; BLE blind except;
+# ERA commented-out code; ASYNC blocking calls in async code; C90 complexity; I import order;
+# PLW1514 open() and read_text() without encoding=, which would follow the user's locale.
+select = [
+    "F", "E", "B", "S", "UP", "DTZ", "FURB", "PTH", "SIM", "RUF", "PERF", "BLE", "ERA", "ASYNC", "C90", "I",
+    "PLW1514",
+]
+# PLW1514 is a preview rule; explicit-preview-rules keeps every other preview rule off.
+preview = true
+explicit-preview-rules = true
+ignore = [
+    "E501",    # long lines: the deck's own style runs past 120 in places, and no formatter is adopted yet
+    "S603",    # subprocess without a shell: the deck always passes argument lists, which is the safe form
+    "S607",    # git, gh, claude and codex are found on PATH on purpose
+    "SIM300",  # "Yoda conditions": it misreads set comparisons such as `WAKE_WINDOWS <= kinds`
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "C901"]  # fixed temp paths, fake tokens and localhost URLs; long setUp fixtures
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ty.environment]
+python-version = "3.11"
+
+[tool.ty.src]
+include = ["deck"]  # the tests patch modules at run time, which a type checker cannot follow
