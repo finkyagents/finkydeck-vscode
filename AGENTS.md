@@ -12,7 +12,7 @@ Run `sh scripts/check.sh` before every commit; it must exit 0. It runs:
 - the Python tests: `unittest` on Python 3.11 or newer;
 - `scripts/lint-public.sh`: no private names, home paths or plan references in the repository;
 - `scripts/lint-platform.sh`: the platform rule below;
-- once `vscode/package.json` exists, the extension's `npm run check` and `npm test`.
+- once `vscode/package.json` exists, the extension's `npm run check` (`tsc`, then ESLint) and `npm test`.
 
 `sh scripts/check.sh lint`, `test` or `vscode` runs one part. CI runs the lint and type check on Linux,
 the tests on macOS, and `scripts/lint-commits.sh` on the pull request's commits.
