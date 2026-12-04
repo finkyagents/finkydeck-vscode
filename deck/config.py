@@ -381,9 +381,10 @@ def public(project):
     repository is then treated as public: no issue reference, issue title or issue text reaches a branch,
     commit or pull request the deck makes there, and Accept scans what it pushes (tasks.scan). The code
     repository is where its remote pushes as well as where it fetches: a remote that fetches the issues
-    repository but pushes elsewhere is public too."""
+    repository but pushes elsewhere is public too. So is one whose push repository could not be read (an
+    empty push_repo): the deck cannot tell where its work goes, so it takes the safe side."""
     issues = (project.get("issues_repo") or "").lower()
-    pushes = {(project.get(key) or "").lower() for key in ("repo", "push_repo") if key == "repo" or project.get(key)}
+    pushes = {(project.get(key) or "").lower() for key in ("repo", "push_repo") if key in project or key == "repo"}
     return bool(issues) and pushes != {issues}
 
 
@@ -399,6 +400,7 @@ def load(raw=None):
     found = problems_of(raw)  # first: it checks the shape (projects is a table of tables) the rest relies on
     if found:
         raise ValueError("; ".join(found))
+    remote_repo.cache_clear()  # a reload reads the remotes again: where a project pushes decides if it is public
     for name, project in raw.get("projects", {}).items():
         for key in set(RETIRED) & set(project):
             print(f"Project {name}: '{key}' is ignored; {RETIRED[key]}", file=sys.stderr, flush=True)
