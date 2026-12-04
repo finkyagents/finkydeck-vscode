@@ -1,7 +1,9 @@
 """What the deck's tests share: a throwaway deck home, a git checkout, the fake sign-in token, the
-redaction cases that the extension's tests read too, and fakes for the commands deck.tools starts."""
+redaction cases that the extension's tests read too, fakes for the commands deck.tools starts, and a fake
+of GitHub's GraphQL API for one board."""
 
 import json
+import re
 import subprocess
 import tempfile
 import unittest
@@ -12,6 +14,7 @@ from deck import config
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN = "test-token-" + "0" * 32  # a fake sign-in token, of the shape the extension makes: 43 characters
+NOW = "2026-11-22T12:00:00Z"  # when the fake board's items were last updated
 
 
 def redact_cases():
@@ -131,3 +134,164 @@ class FakeTools:
         if args[1] == "api":
             return json.dumps([{"data": {"repository": {"issues": {"nodes": self.issue_nodes}}}}])
         return {"pr": "https://github.com/o/r/pull/7\n", "issue": "https://github.com/o/r/issues/12\n"}[args[1]]
+
+
+class FakeGitHub:
+    """GitHub's GraphQL API as `gh api graphql --input <file>` reaches it, for one synthetic board:
+    acme/1, holding issues, a pull request and a draft of the repository acme/widgets. Nothing here
+    comes from a real project."""
+    STATUS = (("s_backlog", "Backlog"), ("s_ready", "Ready"), ("s_progress", "In progress"), ("s_review", "In review"),
+              ("s_done", "Done"))
+    PRIORITY = (("IFSSO_urgent", "Urgent"), ("IFSSO_high", "High"), ("IFSSO_low", "Low"))
+
+    def __init__(self):
+        self.calls = []  # (operation, variables) per call
+        self.items = {}  # item id -> the node GitHub returns
+        self.page = 100
+        self.updated = NOW  # the project's updatedAt
+        self.fail = set()  # operations that answer with an error
+        self.labels = {"kind:research", "kind:implementation", "kind:decision"}
+        self.other_boards = []  # the issue's items on boards before the acme/1 one, for IssueItems
+
+    def project(self):
+        return {"id": "PVT_acme1", "number": 1, "title": "Widgets", "url": "https://github.com/orgs/acme/projects/1",
+                "closed": False, "updatedAt": self.updated, "repositories": {"nodes": [{"nameWithOwner": "acme/widgets"}]}}
+
+    def issue(self, number, title, *labels, status="Backlog", priority="High", sub=(0, 0), assignees=(), author="OWNER",
+              state="OPEN", parent=None, kind="Issue", updated=NOW):
+        """Put an issue (or a pull request) on the board, as GitHub returns its item."""
+        content = {"__typename": kind, "id": f"I_{number}", "number": number, "title": title, "state": state,
+                   "url": f"https://github.com/acme/widgets/issues/{number}", "body": "Body of " + title,
+                   "updatedAt": updated, "authorAssociation": author, "repository": {"nameWithOwner": "acme/widgets"},
+                   "labels": {"nodes": [{"name": label} for label in labels]},
+                   "assignees": {"nodes": [{"login": login} for login in assignees]}, "milestone": {"title": "M1"}}
+        if kind == "Issue":
+            content |= {"parent": parent and {"number": parent, "title": "Parent", "repository": {"nameWithOwner": "acme/widgets"}},
+                        "subIssuesSummary": {"total": sub[0], "completed": sub[1]},
+                        "issueFieldValues": {"nodes": [{"__typename": "IssueFieldSingleSelectValue", "name": priority,
+                                                        "optionId": dict((name, id_) for id_, name in self.PRIORITY)[priority],
+                                                        "field": {"id": "IFSS_prio", "name": "Priority"}}] if priority else []},
+                        "closedByPullRequestsReferences": {"nodes": []}}
+        node = {"id": f"PVTI_{number}", "type": "PULL_REQUEST" if kind == "PullRequest" else "ISSUE", "updatedAt": updated,
+                "isArchived": False, "project": {"id": "PVT_acme1"}, "content": content,
+                "fieldValues": {"nodes": [{"__typename": "ProjectV2ItemFieldRepositoryValue"}]}}
+        self.items[node["id"]] = node
+        if status:
+            self.set_status(node, dict((name, id_) for id_, name in self.STATUS)[status])
+        return node
+
+    def draft(self, item, title):
+        self.items[item] = {"id": item, "type": "DRAFT_ISSUE", "updatedAt": NOW, "isArchived": False, "project": {"id": "PVT_acme1"},
+                            "content": {"__typename": "DraftIssue", "title": title, "body": "", "updatedAt": NOW},
+                            "fieldValues": {"nodes": []}}
+
+    def set_status(self, node, option):
+        values = [value for value in node["fieldValues"]["nodes"] if (value.get("field") or {}).get("name") != "Status"]
+        if option:
+            values.append({"__typename": "ProjectV2ItemFieldSingleSelectValue", "optionId": option,
+                           "name": dict(self.STATUS)[option], "field": {"id": "PVTSSF_status", "name": "Status"}})
+        node["fieldValues"]["nodes"] = values
+
+    def status(self, number):
+        return next((value["name"] for value in self.items[f"PVTI_{number}"]["fieldValues"]["nodes"]
+                     if (value.get("field") or {}).get("name") == "Status"), None)
+
+    def ops(self):
+        return [operation for operation, _ in self.calls]
+
+    def answer(self, body):
+        sent = json.loads(body)
+        operation = re.search(r"(?:query|mutation) (\w+)", sent["query"])[1]
+        variables = sent["variables"]
+        self.calls.append((operation, variables))
+        if operation in self.fail:
+            from deck import tools  # here, not at the top, as in fake_tools
+
+            raise tools.Hold(f"`gh api graphql` failed: gh: {operation} refused")
+        data = getattr(self, operation)(variables)
+        return json.dumps({"data": data} if "errors" not in data else data)
+
+    def Boards(self, variables):
+        return {"repositoryOwner": {"login": "acme", "projectsV2": {"nodes": [self.project()]}}}
+
+    def BoardSchema(self, variables):
+        if (variables["login"].lower(), variables["number"]) != ("acme", 1):
+            return {"repositoryOwner": None}
+        fields = [{"__typename": "ProjectV2Field", "id": "PVTF_title", "name": "Title", "dataType": "TITLE"},
+                  {"__typename": "ProjectV2SingleSelectField", "id": "PVTSSF_status", "name": "Status", "dataType": "SINGLE_SELECT",
+                   "isIssueField": False, "options": [{"id": id_, "name": name} for id_, name in self.STATUS], "issueField": None},
+                  {"__typename": "ProjectV2SingleSelectField", "id": "PVTSSF_size", "name": "Size", "dataType": "SINGLE_SELECT",
+                   "isIssueField": False, "options": [{"id": "z_s", "name": "S"}, {"id": "z_l", "name": "L"}], "issueField": None},
+                  {"__typename": "ProjectV2SingleSelectField", "id": "PVTSSF_prio", "name": "Priority", "dataType": "SINGLE_SELECT",
+                   "isIssueField": True, "options": [],
+                   "issueField": {"id": "IFSS_prio", "name": "Priority", "options": [{"id": id_, "name": name} for id_, name in self.PRIORITY]}},
+                  {"__typename": "ProjectV2IterationField", "id": "PVTIF_iter", "name": "Iteration", "dataType": "ITERATION",
+                   "configuration": {"iterations": []}}]
+        return {"repositoryOwner": {"login": "acme", "projectV2": self.project() | {
+            "workflows": {"nodes": [{"name": "Item closed", "number": 1, "enabled": True},
+                                    {"name": "Pull request merged", "number": 2, "enabled": False}]},
+            "fields": {"nodes": fields}}}}
+
+    def BoardStamp(self, variables):
+        newest = max((node["content"]["updatedAt"] for node in self.items.values() if node["content"].get("number")), default="")
+        return {"node": {"updatedAt": self.updated, "closed": False, "items": {"totalCount": len(self.items)},
+                         "repositories": {"nodes": [{"nameWithOwner": "acme/widgets", "issues": {"nodes": [{"updatedAt": newest}]},
+                                                     "pullRequests": {"nodes": []}}]}}}
+
+    def BoardItems(self, variables):
+        nodes = list(self.items.values())
+        if variables.get("query"):
+            since = re.fullmatch(r"updated:>=([0-9-]{10})", variables["query"])[1]
+            nodes = [node for node in nodes if node["content"]["updatedAt"][:10] >= since]
+        start = int(variables.get("after") or 0)
+        shown = nodes[start:start + self.page]
+        return {"node": {"items": {"totalCount": len(nodes), "nodes": shown,
+                                   "pageInfo": {"hasNextPage": start + self.page < len(nodes), "endCursor": str(start + self.page)}}}}
+
+    def BoardItem(self, variables):
+        return {"node": self.items.get(variables["id"])}
+
+    def IssueItems(self, variables):
+        found = [node for node in self.items.values() if node["content"].get("number") == variables["number"]]
+        if not found:
+            return {"repository": {"issue": None}}
+        ours = {"id": found[0]["id"], "project": {"id": "PVT_acme1", "number": 1, "closed": False, "owner": {"login": "acme"},
+                                                   "repositories": {"nodes": [{"nameWithOwner": "acme/widgets"}]}}}
+        return {"repository": {"issue": {"id": found[0]["content"]["id"], "projectItems": {"nodes": [*self.other_boards, ours]}}}}
+
+    def RepoLabel(self, variables):
+        return {"repository": {"id": "R_widgets", "label": {"id": f"LA_{variables['label']}"} if variables["label"] in self.labels else None}}
+
+    def Viewer(self, variables):
+        return {"viewer": {"login": "me"}}
+
+    def BoardMove(self, variables):
+        sent = variables["input"]
+        if sent["itemId"] not in self.items:
+            return {"errors": [{"message": f"Could not resolve to a node with the global id of '{sent['itemId']}'"}]}
+        self.set_status(self.items[sent["itemId"]], sent["value"]["singleSelectOptionId"])
+        return {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": sent["itemId"]}}}
+
+    def BoardClear(self, variables):
+        self.set_status(self.items[variables["input"]["itemId"]], None)
+        return {"clearProjectV2ItemFieldValue": {"projectV2Item": {"id": variables["input"]["itemId"]}}}
+
+    def BoardPriority(self, variables):
+        sent = variables["input"]
+        node = next(node for node in self.items.values() if node["content"].get("id") == sent["issueId"])
+        value, = sent["issueFields"]
+        names = dict(self.PRIORITY)
+        node["content"]["issueFieldValues"]["nodes"] = [] if value.get("delete") else [
+            {"__typename": "IssueFieldSingleSelectValue", "name": names[value["singleSelectOptionId"]],
+             "optionId": value["singleSelectOptionId"], "field": {"id": value["fieldId"], "name": "Priority"}}]
+        return {"setIssueFieldValue": {"issue": {"id": sent["issueId"]}}}
+
+    def BoardCreate(self, variables):
+        sent = variables["input"]
+        number = max((node["content"].get("number") or 0 for node in self.items.values()), default=0) + 1
+        labels = [label.removeprefix("LA_") for label in sent.get("labelIds", [])]
+        priority = dict(self.PRIORITY)[sent["issueFields"][0]["singleSelectOptionId"]] if sent.get("issueFields") else None
+        node = self.issue(number, sent["title"], *labels, status=None, priority=priority,
+                          parent=int(sent["parentIssueId"].removeprefix("I_")) if sent.get("parentIssueId") else None)
+        return {"createIssue": {"issue": {"id": node["content"]["id"], "number": number, "url": node["content"]["url"],
+                                          "projectItems": {"nodes": [{"id": node["id"], "project": {"id": "PVT_acme1"}}]}}}}
