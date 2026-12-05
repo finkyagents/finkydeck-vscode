@@ -36,6 +36,10 @@ cleared. CI runs every hook on every pull request, and
 then `pre-commit run --all-files --hook-stage manual`: a checkout stages nothing for the
 commit-time gitleaks hook, so a second gitleaks hook scans the committed history instead.
 
+`sh scripts/lint-public.sh --history` runs the public lint's name and home-path checks over
+every commit on every ref, with the private folders and the commit messages. It is not in the
+gate; maintainers run it before the repository is made public.
+
 ## Developer Certificate of Origin
 
 Contributions are accepted under the Developer Certificate of Origin 1.1
