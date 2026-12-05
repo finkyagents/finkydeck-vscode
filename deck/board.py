@@ -363,12 +363,19 @@ def row_of(node):
 def blockers_of(body):
     """The entries of a ticket's Blocked by line, read from its whole body ([] when it has none): the
     row's `body` is only a preview, and a line past it still holds the ticket back. Every reference is
-    kept; each entry's text is cut to ENTRY_LIMIT characters."""
-    return [entry | {"text": entry["text"][:ENTRY_LIMIT]} for entry in tools.blockers(body or "") or []]
+    kept; each entry's text is cut to ENTRY_LIMIT characters. None when the line names a number too long
+    to read: its blockers are unknown, so the ticket stays out of Run ready, and the rest of the board
+    still loads."""
+    try:
+        entries = tools.blockers(body or "") or []
+    except ValueError:
+        return None
+    return [entry | {"text": entry["text"][:ENTRY_LIMIT]} for entry in entries]
 
 
 def blockers_read(row):
-    """Whether a row carries its Blocked by entries; one saved before rows kept them does not."""
+    """Whether a row carries its Blocked by entries: one saved before rows kept them does not, nor one
+    whose line the deck could not read (None)."""
     return isinstance(row.get("blocked_by"), list)
 
 
@@ -420,7 +427,7 @@ def load_disk(key):
     try:
         entry = json.loads(disk(key).read_text(encoding="utf-8"))
         entry["items"] = {row["item"]: row for row in entry["items"]}
-        if not all(blockers_read(row) for row in entry["items"].values()):
+        if not all("blocked_by" in row for row in entry["items"].values()):
             entry["full_at"] = 0  # saved before rows kept their blockers: the next sync reads the board whole
         return {"names": FIRST_NAMES} | entry | {"checked": 0, "error": "", "written": {}}
     except (OSError, ValueError, KeyError, TypeError):
@@ -609,7 +616,8 @@ def refusal(cfg, row, task, found):
     if others:
         return f"Issue #{number} is assigned to {', '.join(others)}; run it from its card"
     if not blockers_read(row):
-        return f"Issue #{number} has a Blocked by line the deck has not read yet; refresh the board"
+        return (f"Issue #{number} has a Blocked by line the deck cannot read; fix the line" if "blocked_by" in row
+                else f"Issue #{number} has a Blocked by line the deck has not read yet; refresh the board")
     waiting = [f"{b['repo'] or ''}#{b['number']}" for b in found["blockers"] if b["state"] != "CLOSED"]
     if waiting:
         return f"Issue #{number} still waits on {', '.join(waiting)}"
