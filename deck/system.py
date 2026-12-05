@@ -127,6 +127,7 @@ def install_service(label, args, cwd, environment, log):
     whenever you are logged in, and again whenever it ends, writing both streams to `log`. Returns the file
     that defines it; raises OSError when launchctl refuses it."""
     path = Path.home() / "Library/LaunchAgents" / f"{label}.plist"
+    path.parent.mkdir(parents=True, exist_ok=True)  # a new account has no LaunchAgents folder yet
     path.write_bytes(plistlib.dumps({
         "Label": label, "ProgramArguments": [str(arg) for arg in args], "WorkingDirectory": str(cwd),
         "RunAtLoad": True, "KeepAlive": True, "EnvironmentVariables": environment,

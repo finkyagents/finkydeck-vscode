@@ -39,13 +39,14 @@ def working_directory(root=None):
 
 def install():
     """Keep the deck and its loop running whenever you are logged in. Its PATH holds the folders of the
-    commands it needs and of each agent command line found, so a task that needs an agent finds it."""
+    commands it needs and of each agent command line found, so a task that needs an agent finds it. Each
+    folder is made absolute: launchd starts the deck in another folder, where a relative one names nothing."""
     found = {name: shutil.which(name) for name in (*web.NEEDED, *web.AGENTS)}
     missing = [name for name in web.NEEDED if not found[name]]
     if missing:
         raise ValueError(f"`deck install` puts the folders of {', '.join(web.NEEDED)} on the deck's PATH, and cannot "
                          f"find {', '.join(missing)} on this one")
-    folders = [str(Path(where).parent) for where in found.values() if where]
+    folders = [str(Path(where).absolute().parent) for where in found.values() if where]
     environment = {"PATH": os.pathsep.join(dict.fromkeys([*folders, *system.SYSTEM_PATH])), "FINKYDECK_HOME": str(config.HOME)}
     path = system.install_service(LABEL, [sys.executable, "-m", "deck", "serve"], working_directory(), environment,
                                   config.HOME / "deck.log")
@@ -82,6 +83,16 @@ def github_scopes():
                  f"scopes: {', '.join(sorted(listed)) or 'none'}")
 
 
+def github_remote(name, project):
+    """Whether a project's remote is on GitHub, as (check). The fix points a remote that exists elsewhere
+    at GitHub with set-url, since git refuses to add a remote by a name it already has."""
+    folder, remote = project["path"], project["remote"]
+    verb = "set-url" if command(["git", "-C", str(folder), "remote", "get-url", remote], 10)[0] == 0 else "add"
+    return check(f"project-{name}", f"Project {name}: {folder} on GitHub", project["repo"],
+                 f"git -C {folder} remote {verb} {remote} https://github.com/OWNER/NAME.git",
+                 project["repo"] or f"its {remote} remote is not on github.com")
+
+
 def doctor():
     """What the deck needs and whether it has it, each with how to fix it: Python, the commands it runs,
     gh's project scope, config.toml and each project's checkout and GitHub remote. Reads no secret."""
@@ -112,10 +123,7 @@ def doctor():
             checks.append(check(f"project-{name}", f"Project {name}: a git checkout at {folder}", False,
                                 f"clone it to {folder}, or remove [projects.{name}] from {path}", said.strip()[:200]))
             continue
-        remote = project["remote"]
-        checks.append(check(f"project-{name}", f"Project {name}: {folder} on GitHub", project["repo"],
-                            f"git -C {folder} remote add {remote} https://github.com/OWNER/NAME.git",
-                            project["repo"] or f"its {remote} remote is not on github.com"))
+        checks.append(github_remote(name, project))
     return {"ok": all(item["ok"] for item in checks), "version": web.VERSION, "home": str(config.HOME),
             "python": sys.executable, "platform": sys.platform, "install": system.INSTALL, "checks": checks}
 
