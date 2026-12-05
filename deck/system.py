@@ -4,7 +4,8 @@ port to another platform has this one module to change.
 Today: an exclusive lock on a file, opening a file without following a symbolic link at its path, running
 a command inside a folder given as an open descriptor, whether a process runs and when it began, starting a
 command in a process group of its own and ending that group, starting a command in a sandbox and what that
-sandbox blocks, and waiting until a pipe has something to read."""
+sandbox blocks, waiting until a pipe has something to read, and whether the deck runs as a login service
+(a launchd LaunchAgent) and unloading that service."""
 import contextlib
 import fcntl
 import os
@@ -93,3 +94,21 @@ def sandboxed(profile, args):
 def readable(pipe, timeout):
     """Whether `pipe` has something to read, or has closed, within `timeout` seconds."""
     return bool(select.select([pipe], [], [], timeout)[0])
+
+
+def runs_as_service(label):
+    """Whether this process runs as the login service `label`: launchd names the job it started in
+    XPC_SERVICE_NAME."""
+    return os.environ.get("XPC_SERVICE_NAME") == label
+
+
+def stop_service(label, timeout=30):
+    """Unload the login service `label`, which stops its process. The unload runs in a session of its own, so
+    it is not among the commands the deck ends as it stops. Returns whether launchctl did it in `timeout`
+    seconds."""
+    try:
+        unload = start_group(["launchctl", "bootout", f"gui/{os.getuid()}/{label}"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return unload.wait(timeout) == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False

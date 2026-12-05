@@ -1,0 +1,1007 @@
+"""The deck's JSON API on 127.0.0.1, which the VS Code extension reads, and the loop that keeps the
+tasks moving. There is no web page: GET / only says where the deck is used from."""
+import contextlib
+import json
+import os
+import re
+import shutil
+import signal
+import sys
+import threading
+import time
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, cast
+from urllib.parse import parse_qs
+
+from . import board, config, events, keep, redact, system, tasks, tokens, tools
+from .tools import Hold
+
+ROOT = Path(__file__).resolve().parents[1]  # the checkout the deck runs from
+LABEL = "local.finkydeck"  # the LaunchAgent `deck install` writes
+NEEDED = ("gh", "git")  # the command lines serve cannot start without
+# The agent command lines a task's stages run, each with the command that installs it. The deck starts
+# without them; a task whose next stage needs one that is missing is held, naming it (hold_missing).
+AGENTS = {"claude": "brew install --cask claude-code", "codex": "brew install --cask codex"}
+BODY_LIMIT = 1_000_000  # the largest JSON body the API reads
+
+
+def version():
+    """The deck's version, read once when it starts, so the extension can tell a deck started before an
+    update from one that runs the code it ships with. The copy the extension ships has a VERSION file; a
+    checkout reads the extension's version from vscode/package.json."""
+    try:
+        return Path(__file__).with_name("VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    try:
+        return json.loads((ROOT / "vscode" / "package.json").read_text(encoding="utf-8"))["version"]
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
+VERSION = version()
+
+# This deck process, as the extension's sidebar shows it.
+DECK: dict[str, Any] = {"pid": os.getpid(), "started": time.time(), "path": str(ROOT), "version": VERSION,
+        "managed": system.runs_as_service(LABEL)}
+SIGN_IN = tokens.Checker()  # the bearer check, against the hashes in token.hash
+# Set, under tasks.LOCK, once /api/shutdown is accepted: from then on the loop starts no test run or
+# review and the API takes no action, so a stop never cuts short work it did not warn about.
+SHUTTING = threading.Event()
+STATUS: dict[str, Any] = {"listing": [], "windows": [], "hold": "Quota not read yet", "error": ""}
+TONES = {"working": "active", "testing": "active", "reviewing": "active", "ready": "good", "answered": "good", "merged": "good", "held": "warn",
+         "APPROVED": "good", "REVISE": "warn", "passing": "good", "failing": "warn", "busy": "active",
+         "blocked": "warn", "waiting": "warn"}
+KINDS = {"research": "Research", "dev": "Development", "spec": "Spec", "decision": "Decision", "command": "Command"}
+NEEDS = ("ready", "held", "pr_open", "answered")
+
+
+def claude_quota(cfg, max_age):
+    """tools.admission, and an event when it read again."""
+    before = tools._admission["at"]
+    quota = tools.admission(cfg["stop_at_percent"], max_age, config.night(cfg))
+    if quota["at"] != before:
+        events.bump("limits")
+    return quota
+
+
+def missing_agents():
+    """The agent command lines not on the deck's PATH, each with the command that installs it."""
+    return {name: install for name, install in AGENTS.items() if not shutil.which(name)}
+
+
+def agent_for(task):
+    """The agent command line the task's next stage starts, if the loop can tell before it starts it: Claude
+    for queued work, Codex for a review that is not running and has left no result."""
+    if task["state"] == "queued" and not task.get("collect"):  # collecting a report runs tests first, then Codex
+        return "claude"
+    if task["state"] == "reviewing" and not tools.running(tasks.review_file(task)) and not tasks.review_file(task).is_file():
+        return "codex"
+    return None
+
+
+def hold_missing(missing):
+    """Hold each task whose next stage needs an agent command line that is not on the deck's PATH, with the
+    command that installs it. Retry runs the stage again once it is there. Called under tasks.LOCK."""
+    for task in tasks.load_all():
+        name = agent_for(task)
+        if name not in missing:
+            continue
+        # A review whose start found no Codex left an .error; this hold says the same, and how to fix it.
+        tasks.review_file(task).with_suffix(".error").unlink(missing_ok=True)
+        task.update(held_from=task["state"], state="held",
+                    reason=f"`{name}` is not on the deck's PATH. Install it with `{missing[name]}`, then Retry.")
+        tasks.save(task)
+
+
+def loop(cfg):
+    while True:
+        try:
+            missing = missing_agents()
+            with tasks.LOCK:
+                if SHUTTING.is_set():
+                    return
+                hold_missing(missing)
+            listed_at = time.time()
+            # With no Claude there is no session to list; a working task then holds once its session is missed.
+            listing = [] if "claude" in missing else tools.sessions()
+            waiting = any(task["state"] == "queued" for task in tasks.load_all())
+            # Work starts only on a reading at most limits_often_seconds old; otherwise the limits loop reads it.
+            quota = claude_quota(cfg, cfg["limits_often_seconds"]) if waiting else tools._admission
+            with tasks.LOCK:
+                if SHUTTING.is_set():
+                    return
+                tasks.tick(cfg, listing, quota["hold"] if waiting else None, listed_at)
+            before = json.dumps(STATUS, sort_keys=True, default=str)
+            STATUS.update(listing=listing, windows=quota["windows"], hold=quota["hold"], error="")
+            retire(cfg)
+        except Exception as error:  # noqa: BLE001 -- keep the loop alive; the sidebar shows what went wrong
+            before = json.dumps(STATUS, sort_keys=True, default=str)
+            STATUS["error"] = redact.redact(f"{type(error).__name__}: {error}")
+            print(STATUS["error"], file=sys.stderr, flush=True)
+        if json.dumps(STATUS, sort_keys=True, default=str) != before:
+            events.bump("status")
+        time.sleep(cfg["loop_seconds"])
+
+
+RETIRE_EVERY = 3600  # how often the loop looks for finished tasks past keep_finished_days
+RETIRED = {"at": 0.0}
+
+
+def retire(cfg):
+    """At most once an hour: remove the folders of tasks finished more than keep_finished_days ago."""
+    if time.time() - RETIRED["at"] < RETIRE_EVERY:
+        return
+    RETIRED["at"] = time.time()
+    with tasks.LOCK:
+        gone = tasks.retire(cfg)
+    if gone:
+        print(f"Removed {len(gone)} task(s) finished over {cfg['keep_finished_days']} days ago: "
+              + ", ".join(f"#{number}" for number in gone), flush=True)
+
+
+def limits_loop(cfg):
+    """Claude's /usage and Codex's windows, on their own schedule: every limits_often_seconds while
+    someone watches (an event stream is open), work waits to start or a session waits for a usage limit
+    to reset, every limits_idle_seconds otherwise."""
+    while not SHUTTING.is_set():
+        try:
+            often = reads_often(tasks.load_all())
+        except Exception:  # noqa: BLE001 -- a task file being replaced: read often this time
+            often = True
+        age = cfg["limits_often_seconds"] if often else cfg["limits_idle_seconds"]
+        # Codex first: reviews wait until its first reading has been tried. Each read on its own, so one
+        # that fails never keeps the other from being read.
+        # Each lambda is called in the same pass that made it, so the age it reads is this pass's (B023).
+        for name, read in (("Codex", lambda: codex_quota(age)), ("Claude", lambda: claude_quota(cfg, age))):  # noqa: B023
+            try:
+                read()
+            except Exception as error:  # noqa: BLE001 -- the next pass tries again; the limits show as stale meanwhile
+                print(f"Reading {name} usage limits: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+        SHUTTING.wait(10)
+
+
+def reads_often(all_tasks):
+    """Whether the limits loop reads every limits_often_seconds: someone watches, work waits to start, or
+    a working session waits at a usage limit, since it is woken from a reading taken after the reset."""
+    return events.streams() > 0 or any(task["state"] == "queued" or (task["state"] == "working" and task.get("rate_limited"))
+                                       for task in all_tasks)
+
+
+def codex_quota(max_age):
+    """tools.codex_limits, and an event when it read again."""
+    before = tools._codex["at"]
+    reading = tools.codex_limits(max_age)
+    if reading["at"] != before:
+        events.bump("limits")
+    return reading
+
+
+def current(rows, now):
+    """Windows as shown now: one whose reset has passed since it was read starts again from 0%."""
+    return [row | {"used": 0, "resets": None, "reset": True} if row["resets"] and row["resets"] <= now else row
+            for row in rows]
+
+
+def limits_view(cfg):
+    """Claude's and Codex's usage windows, when each was read, whether that reading is stale, and why
+    work waits on each: Claude's holds new tasks, Codex's holds new reviews."""
+    now, claude, codex = time.time(), tools._admission, tools._codex
+    cap = cfg["stop_at_percent"]
+    return {"claude": current(claude["limits"], now),
+            "codex": [row | {"limit": cap} for row in current(codex["windows"], now)],
+            "read_at": {"claude": claude["read_at"], "codex": codex["read_at"]},
+            "stale": {"claude": bool(claude["stale"]), "codex": bool(codex["stale"])},
+            "hold": {"claude": claude["hold"] if claude["at"] else None, "codex": tools.codex_hold(cap, now)},
+            "error": {"claude": "" if not claude["stale"] else claude["hold"] or "", "codex": codex["error"]}}
+
+
+# What a task is and where it stands, in the words the extension shows.
+
+
+def needs_you(task):
+    return task["state"] in NEEDS or bool(tasks.waiting(task))
+
+
+def allowed(task, cfg=None):
+    """What you can do to a task right now: the names the extension's task page and sidebar offer."""
+    state = task["state"]
+    found = []
+    if (state == "merged" and task["kind"] == "spec" and not task.get("tickets_task") and cfg
+            and cfg["projects"].get(task["project"], {}).get("workflows", {}).get("tickets")):
+        found.append("cut")
+    found += [name for name, states in (("accept", ("ready",)), ("merge", ("pr_open",)), ("retry", ("held",)),
+                                        ("close", ("answered",)),
+                                        ("reject", ("queued", "working", "testing", "reviewing", "ready", "held", "answered")))
+              if state in states]
+    if state == "pr_open" and task.get("checks") == "failing":
+        found.insert(0, "fix")
+    if state == "pr_open" and task.get("conflicts"):
+        found.insert(0, "resolve")
+    return found
+
+
+def waiting_for(task):
+    """What a waiting session needs from you, in the same words wherever the deck shows it."""
+    asked = tasks.waiting(task).lower()
+    return "Claude needs a permission approved" if "permission" in asked else "Claude needs your answer"
+
+
+def status(task):
+    """The one line that says where a task stands, and its tone."""
+    state = task["state"]
+    if tasks.waiting(task):
+        return "warn", waiting_for(task)
+    if state == "working" and task.get("rate_limited"):
+        return "warn", f"Rate limited: {task['rate_limited'].rstrip('.')}; the deck wakes it after the reset"
+    if state == "held":
+        return "warn", f"Held: {task.get('reason') or 'see the task'}"
+    if state == "answered":
+        return "good", "Claude replied"
+    if state == "ready":
+        return ready_status(task)
+    if state == "pr_open":
+        return pr_status(task)
+    if state == "reviewing" and task.get("review_hold"):
+        return "warn", f"Codex review waits: {task['review_hold']}"
+    if state in tasks.ACTIVE:
+        again = f", round {task['round']}" if task.get("round", 1) > 1 else ""
+        return "active", tasks.LABELS[state] + again
+    if state == "merged" and task.get("unblocked"):
+        return "good", "Merged, unblocked " + ", ".join(f"#{number}" for number in task["unblocked"])
+    return TONES.get(state, "neutral"), tasks.LABELS[state]
+
+
+def ready_status(task):
+    """Where a task ready for you stands: whether its tests and Codex passed it."""
+    review, tests = task.get("review"), task.get("tests")
+    if tests and not tests["passed"]:
+        return "warn", "Yours to judge: tests failed"
+    if review and review["verdict"] != "APPROVED":
+        return "warn", "Yours to judge: Codex still asks for changes"
+    return "good", "Ready to accept" + (", Codex approved" if review else "")
+
+
+def pr_status(task):
+    """Where a task with an open pull request stands: its conflicts, or its checks."""
+    if task.get("conflicts"):
+        return "warn", "Pull request conflicts with its base"
+    checks = task.get("checks", "not read yet")
+    return TONES.get(checks, "neutral"), f"Pull request open, checks {checks}"
+
+
+def queue_reason(cfg, all_tasks):
+    """Why queued work is not starting right now, in the order the loop checks it."""
+    if not any(task["state"] == "queued" for task in all_tasks):
+        return ""
+    if (config.HOME / "paused").exists():
+        return "Paused: queued work starts after you resume the queue."
+    in_use = sum(map(tasks.uses_slot, all_tasks))
+    if in_use >= cfg["max_parallel"]:
+        return f"Waiting for a free slot: {in_use} of {cfg['max_parallel']} in use."
+    if STATUS["hold"]:
+        return f"Waiting for quota: {STATUS['hold'].rstrip('.')}."
+    return f"Starts on the next pass, within {cfg['loop_seconds']} seconds."
+
+
+def ours(all_tasks):
+    """The ids and names of the sessions the deck started."""
+    return {task.get(key) for task in all_tasks for key in ("session", "session_id")} - {None}
+
+
+def others(mine):
+    """The Claude sessions the deck did not start and that have not finished."""
+    found = []
+    for item in STATUS["listing"]:
+        state = item.get("state") or item.get("status") or "unknown"
+        cwd = Path(item.get("cwd") or ".")
+        if {item.get("id"), item.get("name")} & mine or state == "done":
+            continue
+        found.append({"id": item.get("id"), "name": item.get("name") or item.get("id"), "state": state,
+                      "cwd": str(cwd), "kind": item.get("kind", "")})
+    return found
+
+
+def fix_notes(task):
+    """The notes of a Fix checks round: what it fixes while it runs, and that it changed nothing when it did not."""
+    if task.get("fixing"):
+        return ["Fixes the pull request's failing checks: " + ", ".join(check["name"] for check in task["fixing"]["checks"])]
+    if task.get("unfixed") == task.get("round") and task.get("state") == "pr_open":
+        return ["The Fix checks session changed nothing on the branch; its report says why"]
+    return []
+
+
+def notes(task, cfg=None):
+    """What else to know about a task, one plain line each: the spec it writes, a session stopped at the
+    time limit after its report, and the tickets its merge unblocked. Where the page can go (the tickets
+    task, linked pull requests) is in fields of their own."""
+    found = []
+    if task.get("spec_path"):
+        source = f" from research epic #{task['epic']}" if task.get("epic") else ""
+        found.append(f"Writes {task['spec_path']}{source}")
+    if task.get("resolving"):
+        found.append(f"Merges {task['resolving']['ref']} into the branch to resolve the pull request's conflicts")
+    found += fix_notes(task)
+    if task.get("collect"):
+        found.append("Collects the report its stopped session wrote, once a slot is free")
+    if task.get("overran"):
+        found.append(f"Stopped at the {task['overran']}-minute limit after it wrote its report; its work went on")
+    if task.get("unblocked"):
+        ready = (cfg or config.DEFAULTS)["labels"]["ready"]
+        found.append(f"Moved to {ready}: " + ", ".join(f"#{number}" for number in task["unblocked"]))
+    elif task.get("unblock") in ("pending", "gave up") and task.get("unblock_error"):
+        verb = "Unblocking tickets gave up" if task["unblock"] == "gave up" else "Unblocking tickets waits"
+        found.append(f"{verb}: {task['unblock_error']}")
+    found += ledger_notes(task)
+    if task.get("link_error"):
+        found.append(f"The pull request's link was not commented on issue #{task.get('issue')}: {task['link_error']}")
+    if task.get("model") or task.get("effort"):
+        found.append("Runs on " + (task.get("model") or "Claude Code's default model")
+                     + (f" at {task['effort']} effort" if task.get("effort") else ""))
+    tokens = token_totals(task)
+    if tokens:
+        found.append("Tokens: " + "; ".join(
+            f"{model} {short(sum(counts.values()) - counts['output'])} in ({short(counts['cache_read'])} cached), "
+            f"{short(counts['output'])} out" for model, counts in tokens.items()))
+    return found
+
+
+def ledger_notes(task):
+    """The net-lines ledger, one line per round: what the branch adds and removes against its base."""
+    rounds = task.get("lines") or {}
+    return [f"Lines against the base after round {number}: {tasks.ledger_line(rounds[number])}"
+            for number in sorted(rounds, key=int)]
+
+
+def token_totals(task):
+    """The tokens of all the task's sessions, per model, the model that used the most output first."""
+    totals = {}
+    for by_model in (task.get("usage") or {}).values():
+        for model, counts in by_model.items():
+            into = totals.setdefault(model, dict.fromkeys(tools.USAGE_KEYS, 0))
+            for name in into:
+                into[name] += counts.get(name, 0)
+    return dict(sorted(totals.items(), key=lambda item: -item[1]["output"]))
+
+
+def short(number):
+    """A token count as people read it: 950, 12k, 1.2M."""
+    if number >= 999_500:
+        return f"{number / 1_000_000:.1f}M"
+    return f"{round(number / 1000)}k" if number >= 1000 else str(number)
+
+
+# The JSON interface the VS Code extension reads. It signs in with the saved token in an
+# Authorization header, which a web page cannot send to this port.
+
+def task_view(task, cfg=None):
+    """A task as the extension shows it."""
+    tone, text = status(task)
+    return {key: task.get(key) for key in ("id", "project", "kind", "title", "state", "session_id", "pr", "issue",
+                                           "branch", "reason", "review", "tests", "round", "updated", "created",
+                                           "review_hold", "board", "history")} | {
+        "kind_label": KINDS[task["kind"]], "state_label": tasks.LABELS[task["state"]], "tone": tone, "status": text,
+        "needs_you": needs_you(task), "waiting": bool(tasks.waiting(task)),
+        "asked": (task.get("asked_card") or task.get("asked") or "")[-4000:], "last": (task.get("last") or "")[-4000:],
+        "attachable": bool(task.get("session_id")) and task["state"] in ("working", "answered", "held"),
+        "worktree": str(tasks.work(task)) if task.get("worktree") and tasks.work(task).exists() else None,
+        "notes": notes(task, cfg), "actions": allowed(task, cfg), "tickets_task": task.get("tickets_task"),
+        # Pull requests the session linked (a command task opens its own), other than the one Accept opened.
+        "pulls": [url for url in task.get("pulls", []) if url != task.get("pr")]}
+
+
+def state_view(cfg):
+    """Every task, the runner (slots, pause, quota and why queued work waits), the projects, this
+    deck process and the Claude sessions the deck did not start."""
+    all_tasks = tasks.load_all()
+    return {"tasks": [task_view(task, cfg) for task in all_tasks],
+            "projects": [{"name": name, "path": str(item["path"]), "repo": item.get("repo") or "",
+                          "issues": config.issues_of(item), "workflows": item["workflows"]}
+                         for name, item in cfg["projects"].items()],
+            "deck": dict(DECK),
+            "others": others(ours(all_tasks)),
+            "runner": {"paused": (config.HOME / "paused").exists(), "slots": cfg["max_parallel"],
+                       "in_use": sum(map(tasks.uses_slot, all_tasks)),
+                       "idle": sum(task["state"] in tasks.ACTIVE and bool(task.get("waiting")) for task in all_tasks),
+                       "hold": STATUS["hold"], "queue_reason": queue_reason(cfg, all_tasks), "error": STATUS["error"],
+                       "windows": STATUS["windows"], "limits": limits_view(cfg)}}
+
+
+def task_detail(cfg, task):
+    """One task with what its page shows: report, Codex findings, your answers and the brief."""
+    findings, result = [], tasks.review_file(task)
+    if result.is_file() and not tools.running(result):
+        with contextlib.suppress(Hold):
+            findings = tools.read_review(result)["findings"]
+    # The summary the task keeps, with the command, exit code and output of this round's run.
+    tests, run = task.get("tests"), tasks.test_run(task)
+    if run:
+        tests = (tests or {}) | {"round": task["round"]} | run
+    findings = [{key: redact.redact(value) for key, value in item.items()} if isinstance(item, dict) else item
+                for item in findings]  # Codex quotes the change it read
+    return task_view(task, cfg) | {"report": tasks.report(task), "findings": findings, "prompt": task["prompt"],
+                                   "answers": [{"at": item["at"], "text": item["text"]} for item in task.get("messages", [])],
+                                   "asked": task.get("asked") or "", "last": task.get("last") or "",
+                                   "tests": tests,
+                                   "tickets": task.get("tickets", [])}
+
+
+def changes_view(cfg, task):
+    """The files the task changed, against the commit it started from, and its test run."""
+    return {"base": task.get("base"), "files": tasks.changes(cfg, task), "tests": tasks.test_run(task)}
+
+
+def file_view(cfg, task, side, path):
+    """One file of a task's change, on its base or worktree side, for the extension's diff."""
+    if side not in ("base", "work"):
+        raise Hold("Ask for side=base or side=work")
+    if not (tasks.work(task).exists() and task.get("base")):
+        raise Hold("This task has no worktree to compare")
+    text = tasks.read_base(cfg, task, path) if side == "base" else tasks.read_work(cfg, task, path)
+    return {"text": text or "", "missing": text is None}
+
+
+def issue_number(value, kind):
+    """The optional GitHub issue a new task names, as the New task form checks it."""
+    issue = "" if value is None else str(value).strip()
+    if issue and (not re.fullmatch(r"[0-9]{1,10}", issue) or not int(issue) or kind == "command"):
+        raise Hold("Enter a positive GitHub issue number for research or development, or leave it blank")
+    return int(issue) if issue else None
+
+
+def text_field(body, key):
+    value = body.get(key, "")
+    if not isinstance(value, str):
+        raise Hold(f"{key} must be text")
+    return value
+
+
+STOPPING = ("testing", "reviewing")  # threads inside the deck process, cut short when it stops
+
+
+def reload(cfg):
+    """POST /api/config/reload: read config.toml again and take every setting a running deck can change
+    at once (all but config.RESTART) into `cfg`, the settings the loops and the API read. Returns which
+    changed, and which restart settings changed and wait for the next start. Called under tasks.LOCK."""
+    fresh = config.load()
+
+    def flat(settings):
+        found = {("deck", item.key): settings.get(item.key.split(".")[0], {}).get(item.key.split(".")[1])
+                 if "." in item.key else settings.get(item.key) for item in config.SCHEMA if item.scope == "deck"}
+        found[("board_status", "*")] = settings.get("board_status")  # every board's table, compared whole
+        for name, project in settings["projects"].items():
+            found[("project", name)] = {key: str(value) if key == "path" else value for key, value in project.items()}
+        return found
+    before, after = flat(cfg), flat(fresh)
+    changed = sorted({key for key in before.keys() | after.keys() if before.get(key) != after.get(key)})
+    restart = [key for scope, key in changed if scope == "deck" and key in config.RESTART]
+    for key, value in fresh.items():
+        if key not in config.RESTART:
+            cfg[key] = value
+    board.configure(cfg)
+    events.bump("status")
+    return {"applied": [{"scope": scope, "key": key} for scope, key in changed if key not in restart or scope != "deck"],
+            "restart": restart}
+BOARD_ROUTES = {"GET": ("/api/boards", "/api/board"),
+                "POST": ("/api/board/item", "/api/board/move", "/api/board/priority", "/api/board/run", "/api/board/run-ready",
+                         "/api/board/keep-going", "/api/board/spec")}
+READY_MOST = 50  # the tickets one Run ready may name
+# Run ready starts no ticket after this long. One ticket may still take 120 s (a 60 s re-read, a 60 s gh
+# edit) once begun, so its answer comes by about 210 s; the extension waits 300 s for it.
+READY_SECONDS = 90
+
+
+def option_id(sent, key, required=False):
+    """An option id a client sent: text, or null to clear the field. board checks it against the schema.
+    A required one must be sent, so a call that leaves it out never clears the field by accident."""
+    if required and key not in sent:
+        raise Hold(f"Send {key}: an option id, or null to clear it")
+    value = sent.get(key)
+    if value is not None and (not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", value)):
+        raise Hold(f"{key} is an option id or null")
+    return value
+
+
+def not_stopping():
+    if SHUTTING.is_set():
+        raise Hold("The deck is stopping")
+
+
+def takeover_list(value):
+    """The assignees a client confirmed taking an issue over from, as the 409 named them."""
+    if value is None:
+        return []
+    if (not isinstance(value, list) or len(value) > 20
+            or not all(isinstance(login, str) and board.LOGIN.fullmatch(login) for login in value)):
+        raise Hold("takeover is the list of assignees you confirmed taking the issue over from")
+    return value
+
+
+def me():
+    try:
+        return board.viewer()
+    except Hold:
+        return None  # every assignee then counts as someone else, and you are asked first
+
+
+def run_card(cfg, item, kind, takeover):
+    """Run on a card: read the item again (1 point), then queue its task. tasks.run_issue takes the
+    task lock itself, and only around its checks and the queue, never around the GitHub edit."""
+    if not isinstance(kind, str) or kind not in tasks.RUN_KINDS:
+        raise Hold(f"kind is {', '.join(tasks.RUN_KINDS)}")
+    takeover = takeover_list(takeover)
+    key, entry, _ = board.locate(item)
+    board.allowed_key(cfg, key)
+    row = board.decorate(cfg, board.refresh(key, item), entry)
+    target = {"key": key, "project_id": entry["project"]["id"], "item_id": item}
+    return task_view(tasks.run_issue(cfg, row, kind, takeover, me(), target, guard=not_stopping), cfg)
+
+
+def run_ready(cfg, epic, items, budget=None):
+    """Run ready on an epic: start each of the tickets the client showed (`items`) that is still one
+    Run ready starts, as development. Each is read again (1 point) and checked as its own Run is, with
+    no takeover: one assigned to someone else is skipped, never unassigned. The queue keeps at most
+    max_parallel of them running at once.
+
+    It always answers what it did, {started, skipped}: a ticket that cannot start is skipped with the
+    reason, and the others still start. Once the deck begins stopping, or `budget` seconds
+    (READY_SECONDS) have gone, the tickets not yet reached are skipped with that reason, so the answer
+    comes well inside the extension's wait and no ticket is assigned after it has given up."""
+    if not isinstance(items, list) or not 0 < len(items) <= READY_MOST or not all(
+            isinstance(item, str) and board.ITEM.fullmatch(item) for item in items):
+        raise Hold(f"items is the list of 1 to {READY_MOST} board items Run ready showed")
+    key, _, head = keep.epic_of(epic)
+    board.allowed_key(cfg, key)
+    until = time.monotonic() + (READY_SECONDS if budget is None else budget)
+    login, started, skipped = me(), [], []
+    stop = None
+    for item in dict.fromkeys(items):
+        number = None
+        try:
+            _, _, row = board.locate(item)
+            number = row.get("number")
+            if stop is None and SHUTTING.is_set():
+                stop = "The deck is stopping"
+            elif stop is None and time.monotonic() > until:
+                stop = "Run ready ran out of time before this one; press it again"
+            if stop:
+                raise Hold(stop)
+            started.append(task_view(keep.start(cfg, key, head, item, login, not_stopping), cfg))
+        except (Hold, tools.Stopping, OSError, ValueError, KeyError, TypeError, AttributeError) as problem:
+            # Whatever went wrong with one ticket, those already started are still answered.
+            skipped.append({"item": item, "number": number, "reason": redact.redact(str(problem) or type(problem).__name__)})
+    return {"started": started, "skipped": skipped}
+
+
+def board_call(cfg, method, path, params, sent):
+    """The board's routes. Every id is checked: a board's owner against the configured repositories, an
+    item against the rows the deck has read, an option against the board's fields."""
+    if method == "GET" and path == "/api/boards":
+        return board.boards(cfg)
+    if method == "GET":
+        # `viewer` is your GitHub login, for the board's "assigned to me" filter; null when gh cannot say.
+        # Read first: a ticket assigned to you can still be one Run ready starts (board.flow).
+        login = me()
+        key = board.board_key(params.get("owner"), params.get("number"))
+        # keep_going: the epics of this board switched on, with what Keep going last did in each.
+        return board.view(cfg, key) | {"viewer": login, "keep_going": keep.on_board(key)}
+    return BOARD_WRITES[path](cfg, sent)
+
+
+def move_card(cfg, sent):
+    """/api/board/move: a card to another Status, or to none."""
+    item = sent.get("item")
+    option_id(sent, "from")  # the column the client showed the card in; checked, not trusted
+    row, was = board.move(cfg, item, option_id(sent, "status_id", required=True))
+    _, entry, _ = board.locate(item)
+    # Undo moves the card back to the Status it had on the deck's copy of the board, its `from`.
+    return {"row": board.decorate(cfg, row, entry), "from": was}
+
+
+def set_priority(cfg, sent):
+    """/api/board/priority: an issue's Priority, or none."""
+    item = sent.get("item")
+    row = board.set_priority(cfg, item, option_id(sent, "option", required=True))
+    _, entry, _ = board.locate(item)
+    return {"row": board.decorate(cfg, row, entry)}
+
+
+def keep_going(cfg, sent):
+    """/api/board/keep-going: switch Keep going on or off for an epic."""
+    if not isinstance(sent.get("epic"), str) or not board.ITEM.fullmatch(sent["epic"]):
+        raise Hold("epic is a board item id")
+    return {"keep_going": keep.switch(cfg, sent["epic"], sent.get("on"))}
+
+
+def write_spec(cfg, sent):
+    """/api/board/spec: queue the spec of a finished research epic, for one phase."""
+    item = sent.get("item")
+    key, entry, _ = board.locate(item)
+    board.allowed_key(cfg, key)
+    row = board.decorate(cfg, board.refresh(key, item), entry)
+    with tasks.LOCK:
+        not_stopping()
+        return task_view(tasks.run_spec(cfg, row, sent.get("phase")), cfg)
+
+
+def new_item(cfg, sent):
+    """/api/board/item: a new issue on the board, run at once when `start` names a kind."""
+    key = board.board_key(sent.get("owner"), sent.get("number"))
+    start = sent.get("start")
+    if start not in (None, "", *tasks.RUN_KINDS):
+        raise Hold(f"start is empty or {', '.join(tasks.RUN_KINDS)}")
+    for name in ("repo", "title", "body", "kind"):
+        text_field(sent, name)
+    if sent.get("parent") is not None and (not isinstance(sent["parent"], str) or not board.ITEM.fullmatch(sent["parent"])):
+        raise Hold("parent is a board item id or null")
+    made = board.create(cfg, key, sent.get("repo", ""), sent.get("title", ""), sent.get("body", ""), sent.get("kind", ""),
+                        option_id(sent, "priority"), sent.get("parent"), option_id(sent, "status"))
+    # From here the issue exists: everything is answered with a 200 that names it, never a 409 that
+    # would have the client create it again.
+    answer = {"issue": made["issue"], "row": None, "task": None, "problems": made["problems"]}
+    try:
+        if made["row"]:
+            _, entry, _ = board.locate(made["row"]["item"])
+            answer["row"] = board.decorate(cfg, made["row"], entry)
+        if start and not answer["row"]:
+            answer["start_error"] = "Its card could not be read, so it did not start; run it from the board"
+        elif start:
+            answer["task"] = run_card(cfg, made["row"]["item"], start, None)
+    except (Hold, AttributeError, KeyError, TypeError, ValueError) as problem:
+        if start:
+            answer["start_error"] = str(problem)
+        else:
+            answer["problems"].append(str(problem))
+    return answer
+
+
+BOARD_WRITES = {"/api/board/item": new_item, "/api/board/move": move_card, "/api/board/priority": set_priority,
+                "/api/board/run": lambda cfg, sent: run_card(cfg, sent.get("item"), sent.get("kind"), sent.get("takeover")),
+                "/api/board/run-ready": lambda cfg, sent: run_ready(cfg, sent.get("epic"), sent.get("items")),
+                "/api/board/keep-going": keep_going, "/api/board/spec": write_spec}
+
+
+class Answer(Exception):
+    """A call answered with `status` and a JSON `body` of its own, rather than 200 or a Hold's 409."""
+
+    def __init__(self, status, body):
+        super().__init__(body.get("error", ""))
+        self.status, self.body = status, body
+
+
+def board_answer(cfg, method, path, params, sent):
+    """A board call. GitHub is read and written outside the task lock, so a slow `gh` holds up neither the
+    loop nor other calls; only queueing a task takes it."""
+    if method == "POST" and SHUTTING.is_set():
+        raise Hold("The deck is stopping")
+    try:
+        return board_call(cfg, method, path, params, sent)
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise Hold(f"GitHub's answer was not what the deck expected: {type(error).__name__}: {error}") from error
+    except tools.Stopping as error:
+        raise Hold("The deck is stopping") from error
+
+
+TASK_PATH = re.compile(r"/api/task/([0-9]+)(?:/(accept|merge|reject|retry|resolve|fix|close|cut|ticket|log|changes|file))?")
+TASK_READS = (None, "log", "changes", "file")  # what a GET on a task reads; every other name is a POST
+
+
+def deck_call(cfg, method, path, params, sent):
+    """Every call but the board's. Called under tasks.LOCK."""
+    if method == "POST" and SHUTTING.is_set():
+        raise Hold("The deck is stopping")
+    task_path = TASK_PATH.fullmatch(path)
+    call = DECK_CALLS.get((method, path))
+    if task_path and (method == "GET") == (task_path[2] in TASK_READS):
+        task = tasks.get(task_path[1])
+        return task_read(cfg, task, task_path[2], params) if method == "GET" else task_action(cfg, task, task_path[2], sent)
+    if task_path or call is None:
+        raise Answer(HTTPStatus.NOT_FOUND, {"error": "No such call"})
+    return call(cfg, sent)
+
+
+def task_read(cfg, task, sub, params):
+    """GET /api/task/<id>, and its log, changes and one file of them."""
+    if sub is None:
+        return task_detail(cfg, task)
+    if sub == "log":
+        if not task.get("session_id"):
+            raise Hold(f"Task {task['id']} has no session yet")
+        # Claude owns the transcript, so it is left as it is; what is served is redacted.
+        return {"text": redact.redact(tools.logs(task["session_id"]))}
+    if sub == "changes":
+        return changes_view(cfg, task)
+    return file_view(cfg, task, params.get("side", ""), params.get("path", ""))
+
+
+def task_action(cfg, task, sub, sent):
+    """POST /api/task/<id>/<action>: the action tasks.<action> takes, or a ticket from the report."""
+    if sub == "ticket":
+        tasks.ticket(cfg, task, text_field(sent, "title").strip() or task["title"])
+    else:
+        getattr(tasks, sub)(cfg, task)
+    return task_view(task, cfg)
+
+
+def new_task(cfg, sent):
+    """POST /api/task: a task from the New task form, checked the way the form checks it."""
+    kind = text_field(sent, "kind")
+    created = tasks.add(cfg, text_field(sent, "project"), kind, text_field(sent, "title"),
+                        text_field(sent, "prompt"), issue=issue_number(sent.get("issue"), kind))
+    return task_view(created, cfg)
+
+
+def reload_call(cfg, sent):
+    try:
+        return reload(cfg)
+    except (OSError, ValueError) as error:
+        raise Hold(f"config.toml was not loaded again: {error}") from error
+
+
+def pause(paused):
+    """POST /api/pause and /api/resume: whether queued work may start."""
+    if paused:
+        (config.HOME / "paused").touch()
+    else:
+        (config.HOME / "paused").unlink(missing_ok=True)
+    events.bump("status")
+    return {"paused": paused}
+
+
+def shutdown(cfg, sent):
+    """POST /api/shutdown. A stop that would cut work short is refused, naming it, unless `force` is true."""
+    # A review held for Codex's window runs nothing yet, so a stop cuts nothing short.
+    busy = [task for task in tasks.load_all() if task["state"] in STOPPING and not task.get("review_hold")]
+    if busy and sent.get("force") is not True:
+        named = ", ".join(f"#{task['id']} {tasks.LABELS[task['state']].lower()}" for task in busy)
+        raise Answer(HTTPStatus.CONFLICT, {
+            "error": f"Stopping the deck cuts short {named}; the deck runs it again after it starts",
+            "busy": [{"id": task["id"], "title": task["title"], "state": task["state"],
+                      "state_label": tasks.LABELS[task["state"]]} for task in busy]})
+    SHUTTING.set()
+    events.close()
+    return {"stopping": True, "pid": os.getpid(), "managed": DECK["managed"]}
+
+
+DECK_CALLS = {("GET", "/api/state"): lambda cfg, sent: state_view(cfg), ("POST", "/api/task"): new_task,
+              ("POST", "/api/config/reload"): reload_call, ("POST", "/api/pause"): lambda cfg, sent: pause(True),
+              ("POST", "/api/resume"): lambda cfg, sent: pause(False), ("POST", "/api/shutdown"): shutdown}
+
+
+class DeckServer(ThreadingHTTPServer):
+    cfg: dict[str, Any]  # the settings serve started with; the handlers read them
+
+
+class Handler(BaseHTTPRequestHandler):
+    @property
+    def deck_server(self):
+        """The server, as serving() makes it: a DeckServer."""
+        return cast("DeckServer", self.server)
+
+    def local(self):
+        if self.headers.get("Host") == f"127.0.0.1:{self.deck_server.server_port}":
+            return True
+        self.close_connection = True
+        self.respond("Use the deck's loopback address, 127.0.0.1\n", status=HTTPStatus.BAD_REQUEST)
+        return False
+
+    def api_allowed(self):
+        """The extension's sign-in: a bearer token whose hash token.hash holds."""
+        if SIGN_IN.allowed(self.headers.get("Authorization", "")):
+            return True
+        self.respond(json.dumps({"error": "The deck does not know this sign-in. In VS Code, run FinkyDeck: Reset sign-in "
+                                          "to pair this window with the deck"}), "application/json",
+                     HTTPStatus.UNAUTHORIZED)
+        return False
+
+    def api(self, method, sent=None):
+        cfg, sent = self.deck_server.cfg, sent or {}
+        path, _, query = self.path.partition("?")
+        # A path that is not UTF-8 arrives percent-encoded byte by byte, and keeps those bytes.
+        params = {key: values[0] for key, values in parse_qs(query, errors="surrogateescape").items()}
+        try:
+            if path in BOARD_ROUTES.get(method, ()):
+                body = board_answer(cfg, method, path, params, sent)
+            else:
+                with tasks.LOCK:
+                    body = deck_call(cfg, method, path, params, sent)
+        except Answer as answer:
+            return self.respond(json.dumps(answer.body), "application/json", answer.status)
+        except tasks.Taken as taken:
+            return self.respond(json.dumps({"error": str(taken), "assignees": taken.assignees}), "application/json",
+                                HTTPStatus.CONFLICT)
+        except Hold as problem:
+            return self.respond(json.dumps({"error": str(problem)}), "application/json", HTTPStatus.CONFLICT)
+        self.respond(json.dumps(body), "application/json")
+        if method == "POST" and path == "/api/shutdown":  # accepted: a refused stop answered above
+            # From another thread: shutdown() waits for serve_forever, which waits for this request.
+            threading.Thread(target=stop_deck, args=(self.server,), daemon=True).start()
+
+    def api_post(self):
+        """A POST to the API: a JSON object of at most BODY_LIMIT bytes, or no body at all."""
+        def refuse(status, error):
+            self.close_connection = True  # an unread body must not be taken for the next request
+            return self.respond(json.dumps({"error": error}), "application/json", status)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0:
+            return refuse(HTTPStatus.BAD_REQUEST, "Send a Content-Length")
+        if length > BODY_LIMIT:
+            return refuse(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, f"Send at most {BODY_LIMIT:,} bytes")
+        data = self.rfile.read(length)
+        if not self.api_allowed():
+            return
+        try:
+            sent = json.loads(data) if data.strip() else {}
+        except ValueError:
+            sent = None
+        if not isinstance(sent, dict):
+            return refuse(HTTPStatus.BAD_REQUEST, "Send a JSON object")
+        self.api("POST", sent)
+
+    def event_stream(self):
+        """GET /api/events: Server-Sent Events, `event: <topic>` with `data: {"rev": n}` whenever a topic
+        changes (deck/events.py), and a `: ping` comment every events.PING seconds. Never takes tasks.LOCK.
+        It ends when the deck stops or the client goes; at most events.MAX_STREAMS are open at once."""
+        if SHUTTING.is_set():
+            return self.respond(json.dumps({"error": "The deck is stopping"}), "application/json",
+                                HTTPStatus.SERVICE_UNAVAILABLE)
+        if not events.join():
+            return self.respond(json.dumps({"error": f"At most {events.MAX_STREAMS} event streams may be open"}),
+                                "application/json", HTTPStatus.TOO_MANY_REQUESTS)
+        try:
+            # respond() always sends a length; a stream has none, so it ends when the connection closes.
+            self.close_connection = True
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b": connected\n\n")
+            seen = events.revisions()
+            while True:
+                moved = events.wait(seen)
+                if moved is None or SHUTTING.is_set():
+                    break
+                seen.update(moved)
+                frames = "".join(f"event: {topic}\ndata: {json.dumps({'rev': rev})}\n\n" for topic, rev in sorted(moved.items()))
+                self.wfile.write((frames or ": ping\n\n").encode())
+        except OSError:  # the client went: a broken pipe or a reset
+            pass
+        finally:
+            events.leave()
+
+    def do_GET(self):
+        if not self.local():
+            return
+        if self.path == "/api/events":
+            return self.api_allowed() and self.event_stream()
+        if self.path.startswith("/api/"):
+            return self.api_allowed() and self.api("GET")
+        if self.path.partition("?")[0] == "/":
+            return self.respond("FinkyDeck API. Use the VS Code extension.\n")
+        self.respond("Not found. FinkyDeck has only its API, under /api/.\n", status=HTTPStatus.NOT_FOUND)
+
+    def do_POST(self):
+        if not self.local():
+            return
+        if self.path.startswith("/api/"):
+            return self.api_post()
+        self.close_connection = True  # the body is never read
+        self.respond("Not found. FinkyDeck has only its API, under /api/.\n", status=HTTPStatus.NOT_FOUND)
+
+    def respond(self, content, mime="text/plain", status=HTTPStatus.OK):
+        data = content.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", f"{mime}; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_request(self, code="-", size="-"):
+        """Refusals only, without the query, so a token sent in a query string (/login?key=<token>)
+        never reaches deck.log."""
+        if str(code)[:1] not in "23":
+            path = getattr(self, "path", "").partition("?")[0]
+            self.log_message('"%s %s" %s %s', getattr(self, "command", "-"), path[:200], code, size)
+
+
+def stop_deck(server):
+    """Stop serving. Under launchd, KeepAlive would start the deck again at once, so a managed deck
+    unloads its own LaunchAgent instead: launchd then stops it with SIGTERM, which ends serve_forever
+    the same way. `deck install`, or Start in VS Code, loads it again."""
+    if DECK["managed"]:
+        if system.stop_service(LABEL):
+            return
+        print("The deck's LaunchAgent did not unload; stopping, and launchd may start the deck again", file=sys.stderr, flush=True)
+    server.shutdown()
+
+
+def write_pid():
+    """deck.pid in the deck's home, so a deck that no longer answers can still be stopped by its pid."""
+    path = config.HOME / "deck.pid"
+    temp = path.with_name(f"deck.pid.{os.getpid()}.tmp")
+    handle = system.open_no_follow(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+    with os.fdopen(handle, "w", encoding="utf-8") as file:
+        file.write(f"{os.getpid()}\n")
+    temp.replace(path)
+    return path
+
+
+def remove_pid(path):
+    """Remove deck.pid, unless another deck has written its own there since."""
+    try:
+        if path.read_text(encoding="utf-8").strip() == str(os.getpid()):
+            path.unlink()
+    except OSError:
+        pass
+
+
+def serve(cfg, port=None):
+    """Serve the API and run the loops until /api/shutdown or SIGTERM. What it prints meanwhile is
+    redacted; when that goes to <home>/deck.log, the deck writes the file itself, 0600, and rotates it."""
+    kept = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = redact.install(config.HOME)
+    redact.KNOWN = SIGN_IN.known
+    try:
+        serving(cfg, port)
+    finally:
+        if isinstance(sys.stderr, redact.Log):
+            sys.stderr.close()
+        sys.stdout, sys.stderr = kept
+
+
+def serving(cfg, port):
+    # Started from the Dock, VS Code may hand the deck a PATH without the folders these live in. The PATH
+    # itself is not printed: it can be long, and say more about this Mac than the log needs.
+    missing = [name for name in NEEDED if not shutil.which(name)]
+    if missing:
+        raise Hold(f"The deck runs {', '.join(NEEDED)}, and cannot find {', '.join(missing)} on its PATH. Start it "
+                   f"from a terminal where `which {missing[0]}` finds it, or put that folder on the PATH it starts with.")
+    board.configure(cfg)
+    with DeckServer(("127.0.0.1", port if port is not None else cfg["port"]), Handler) as server:
+        server.cfg = cfg
+        # Written once the port is ours, so a second deck that fails to bind leaves the first one's alone.
+        pid = write_pid()
+        # Reviews and test runs a deck stopped by SIGKILL left behind would race the ones this deck starts.
+        children = config.HOME / "children.json"
+        ended = tools.reap(children)
+        if ended:
+            print(f"Ended {len(ended)} command(s) the last deck left running: pid {', '.join(map(str, ended))}", flush=True)
+        with tools.CHILDREN_LOCK:
+            tools.CHILDREN_FILE = children
+        DECK["started"] = time.time()
+        SHUTTING.clear()
+        events.reopen()
+        if threading.current_thread() is threading.main_thread():
+            # A stop by pid (SIGTERM) ends serve_forever the way /api/shutdown does, so deck.pid goes too.
+            signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
+        try:
+            threading.Thread(target=loop, args=(cfg,), daemon=True).start()
+            threading.Thread(target=limits_loop, args=(cfg,), daemon=True).start()
+            threading.Thread(target=board.board_loop, args=(cfg, SHUTTING), daemon=True).start()
+            threading.Thread(target=keep.loop, args=(cfg, SHUTTING), daemon=True).start()
+            print(f"FinkyDeck API at http://127.0.0.1:{server.server_port}/api/ - the VS Code extension signs in "
+                  f"with a token it keeps in its SecretStorage; {config.HOME / tokens.FILE} holds only hashes "
+                  f"({len(SIGN_IN.current())} paired)", flush=True)
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            events.close()  # every event stream ends, so its client turns to polling and reconnects
+            # Codex reviews and test runs end with the deck rather than running on unwatched; they leave no
+            # result, so the deck runs them again once it starts.
+            tools.stop_children()
+            with tools.CHILDREN_LOCK:
+                tools.CHILDREN_FILE = None
+            children.unlink(missing_ok=True)
+            remove_pid(pid)
