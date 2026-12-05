@@ -38,6 +38,16 @@ INLINE = re.compile(r"""(!?)\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\s*<?([^\s()<>]+)>?
 IMG = re.compile(r"""(<img\b[^>]*?\ssrc\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.IGNORECASE)
 DEFINITION = re.compile(r"^( {0,3}\[[^\]]+\]:[ \t]*<?)([^\s>]+)", re.MULTILINE)
 REFERENCE_IMAGE = re.compile(r"!\[[^\]]*\](?!\()")
+# The badge hosts whose SVGs vsce lets into a README; the Marketplace team keeps the same list. A host here is
+# matched whole, port included, as vsce matches it.
+TRUSTED_SVG = frozenset((
+    "api.travis-ci.com", "app.fossa.io", "badge.buildkite.com", "badge.fury.io", "badgen.net", "badges.frapsoft.com",
+    "badges.gitter.im", "cdn.travis-ci.com", "ci.appveyor.com", "circleci.com", "cla.opensource.microsoft.com",
+    "codacy.com", "codeclimate.com", "codecov.io", "coveralls.io", "david-dm.org", "deepscan.io", "dev.azure.com",
+    "docs.rs", "flat.badgen.net", "gitlab.com", "godoc.org", "goreportcard.com", "img.shields.io",
+    "isitmaintained.com", "marketplace.visualstudio.com", "nodesecurity.io", "opencollective.com", "snyk.io",
+    "travis-ci.com", "visualstudio.com", "vsmarketplacebadges.dev"))
+WORKFLOW_BADGE = re.compile(r"https://github\.com/[^/]+/[^/]+/(actions/)?workflows/.*badge\.svg")
 
 
 def links(package):
@@ -122,7 +132,7 @@ def build(target_dir, checkout=False):
 def readme(text, package):
     """The README as the Marketplace shows it, away from GitHub: relative links point at this version's tag, pages
     under blob/ and images under raw/. vsce's own rewrite would drop the vscode/ folder. Refuses a README that
-    still holds a screenshot placeholder, an image by reference, an SVG image or one not served over https."""
+    still holds a screenshot placeholder, an image by reference, an untrusted SVG or an image not served over https."""
     if PLACEHOLDER in text:
         raise ValueError(f"The .vsix was not built: README.md still holds a screenshot placeholder ({PLACEHOLDER.strip()} ...); "
                          "put the screenshot in or take the placeholder out")
@@ -161,13 +171,15 @@ def absolute(url, tree):
 
 
 def check_images(images, svg_element=False):
-    """Refuse what the Marketplace would not show: an image not served over https, or an SVG, as vsce does."""
+    """Refuse what the Marketplace would not show, as vsce does: an image not served over https, or an SVG that is
+    not a badge from a host it trusts."""
     for url in images:
         parts = urlsplit(url)
         if parts.scheme != "https" or not parts.netloc:
             raise ValueError(f"The .vsix was not built: the README image {url} is not an absolute https address")
-        if parts.path.lower().endswith(".svg"):
-            raise ValueError(f"The .vsix was not built: the README image {url} is an SVG, which the Marketplace refuses; use a PNG")
+        trusted = parts.netloc.rpartition("@")[2].lower() in TRUSTED_SVG or WORKFLOW_BADGE.match(url)
+        if parts.path.lower().endswith(".svg") and not trusted:
+            raise ValueError(f"The .vsix was not built: the README image {url} is an SVG from a host vsce does not trust; use a PNG")
     if svg_element:
         raise ValueError("The .vsix was not built: README.md holds an SVG element (<svg>), which the Marketplace refuses; use a PNG")
 
