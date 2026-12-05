@@ -1,6 +1,6 @@
 // The HTML every deck webview starts from: a CSP that allows only the extension's own media/ files
-// (styles, the codicon font) and scripts carrying this page's nonce, then the shared kit (ui.css,
-// codicon.css, ui.js) ahead of the view's own files.
+// (styles, the codicon font) and scripts carrying this page's nonce, with no <base> and no form
+// target, then the shared kit (ui.css, codicon.css, ui.js) ahead of the view's own files.
 "use strict";
 
 const crypto = require("crypto");
@@ -19,8 +19,10 @@ function options(media) {
 function html(webview, media, { title, styles = [], scripts = [], body }) {
   const nonce = crypto.randomBytes(16).toString("base64");
   const asset = (name) => webview.asWebviewUri(vscode.Uri.joinPath(media, name)).toString();
-  const csp = [`default-src 'none'`, `style-src ${webview.cspSource}`, `font-src ${webview.cspSource}`,
-               `img-src ${webview.cspSource}`, `script-src 'nonce-${nonce}'`].join("; ");
+  // default-src does not cover base-uri or form-action, so both are denied here by name: no <base>
+  // can redirect the page's relative URLs, and no form posts anywhere; forms are handled in script.
+  const csp = [`default-src 'none'`, `base-uri 'none'`, `form-action 'none'`, `style-src ${webview.cspSource}`,
+               `font-src ${webview.cspSource}`, `img-src ${webview.cspSource}`, `script-src 'nonce-${nonce}'`].join("; ");
   const links = ["codicon.css", "ui.css", ...styles].map((name) => `<link rel="stylesheet" href="${asset(name)}">`).join("\n");
   const tags = ["ui.js", ...scripts].map((name) => `<script nonce="${nonce}" src="${asset(name)}"></script>`).join("\n");
   return `<!DOCTYPE html>
