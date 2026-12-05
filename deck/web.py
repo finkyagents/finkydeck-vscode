@@ -72,21 +72,38 @@ def missing_agents():
     return {name: install for name, install in AGENTS.items() if not shutil.which(name)}
 
 
-def agent_for(task):
+def agent_for(cfg, task):
     """The agent command line the task's next stage starts, if the loop can tell before it starts it: Claude
-    for queued work, Codex for a review that is not running and has left no result."""
+    for queued work and for the revision round a finished test run or review starts, Codex for a review
+    that is not running and has left no result."""
     if task["state"] == "queued" and not task.get("collect"):  # collecting a report runs tests first, then Codex
         return "claude"
-    if task["state"] == "reviewing" and not tools.running(tasks.review_file(task)) and not tasks.review_file(task).is_file():
+    if task["state"] == "testing":
+        outcome = None if tools.running(tasks.tests_file(task)) else tasks.test_run(task)
+        failed = isinstance(outcome, dict) and outcome.get("passed") is False
+        return "claude" if failed and revises(cfg, task) else None
+    if task["state"] != "reviewing" or tools.running(tasks.review_file(task)):
+        return None
+    if not tasks.review_file(task).is_file():
         return "codex"
-    return None
+    try:
+        review = tools.read_review(tasks.review_file(task))
+    except (Hold, OSError, ValueError):  # the pass that reads it holds the task, saying why
+        return None
+    return "claude" if tasks.sends_back(cfg, review) and revises(cfg, task) else None
 
 
-def hold_missing(missing):
+def revises(cfg, task):
+    """Whether a round that did not pass starts another: below review_rounds it does, at the last it is ready."""
+    return task["round"] < cfg["review_rounds"]
+
+
+def hold_missing(cfg, missing):
     """Hold each task whose next stage needs an agent command line that is not on the deck's PATH, with the
-    command that installs it. Retry runs the stage again once it is there. Called under tasks.LOCK."""
+    command that installs it. The hold comes before the stage moves the task on, so a revision round is not
+    yet counted and Retry reads the same test run or review again. Called under tasks.LOCK."""
     for task in tasks.load_all():
-        name = agent_for(task)
+        name = agent_for(cfg, task)
         if name not in missing:
             continue
         # A review whose start found no Codex left an .error; this hold says the same, and how to fix it.
@@ -103,9 +120,11 @@ def loop(cfg):
             with tasks.LOCK:
                 if SHUTTING.is_set():
                     return
-                hold_missing(missing)
-            listed_at = time.time()
-            # With no Claude there is no session to list; a working task then holds once its session is missed.
+                hold_missing(cfg, missing)
+            # With no Claude there is no session list to read. An empty one marked as read before any launch
+            # tells the pass nothing about a working session: it is left as it is, not held as gone, and
+            # followed again once Claude is back.
+            listed_at = 0.0 if "claude" in missing else time.time()
             listing = [] if "claude" in missing else tools.sessions()
             waiting = any(task["state"] == "queued" for task in tasks.load_all())
             # Work starts only on a reading at most limits_often_seconds old; otherwise the limits loop reads it.
@@ -709,6 +728,9 @@ def task_read(cfg, task, sub, params):
     if sub == "log":
         if not task.get("session_id"):
             raise Hold(f"Task {task['id']} has no session yet")
+        if not shutil.which("claude"):
+            raise Hold(f"`claude` is not on the deck's PATH, so the session log cannot be read. Install it with "
+                       f"`{AGENTS['claude']}`.")
         # Claude owns the transcript, so it is left as it is; what is served is redacted.
         return {"text": redact.redact(tools.logs(task["session_id"]))}
     if sub == "changes":
