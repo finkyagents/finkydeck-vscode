@@ -26,13 +26,16 @@ DECK = Path(vsix.__file__).resolve().parent
 
 class VsixTest(DeckTest):
     def setUp(self):
-        """A copy of vscode/ to package, with a stand-in for each shipped file it does not have yet."""
+        """A copy of vscode/ to package, with a stand-in for each shipped file it does not have yet. The changelog
+        and the licence get none: the Marketplace shows them as they are, so they must be there."""
         super().setUp()
         self.source = Path(self.temp.name).resolve() / "checkout" / "vscode"
         for name in vsix.SHIPPED:
             (self.source / name).parent.mkdir(parents=True, exist_ok=True)
             if (vsix.SOURCE / name).is_file():
                 shutil.copyfile(vsix.SOURCE / name, self.source / name)
+            elif name in ("CHANGELOG.md", "LICENSE"):
+                self.fail(f"vscode/{name} is missing")
             else:
                 (self.source / name).write_text("# FinkyDeck\n" if name.endswith(".md") else "// stand-in\n", encoding="utf-8")
         patcher = patch("deck.vsix.SOURCE", self.source)
@@ -70,6 +73,7 @@ class VsixTest(DeckTest):
             version = archive.read("extension/runtime/deck/VERSION").decode()
             types = archive.read("[Content_Types].xml")
             shipped_package = archive.read("extension/package.json")
+            changelog, licence = archive.read("extension/CHANGELOG.md"), archive.read("extension/LICENSE.txt")
         carried = {f"extension/runtime/deck/{name}" for name in (
             "__main__.py", "board.py", "config.py", "events.py", "keep.py", "redact.py", "system.py", "tasks.py", "tokens.py",
             "tools.py", "vsix.py", "web.py", "findings.schema.json", "VERSION")}
@@ -88,6 +92,7 @@ class VsixTest(DeckTest):
         # The deck ships whole: every module and the findings schema.
         self.assertEqual({p.relative_to(DECK).as_posix() for p in vsix.runtime_files()},
                          {p.name for p in DECK.glob("*.py")} | {"findings.schema.json"})
+        self.assertEqual((changelog, licence), ((ROOT / "vscode/CHANGELOG.md").read_bytes(), (ROOT / "vscode/LICENSE").read_bytes()))
         self.assertTrue(icon.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(struct.unpack(">II", icon[16:24]), (256, 256))  # the PNG header's width and height
         self.assertIn(f"<Icon>extension/{package['icon']}</Icon>", manifest)
