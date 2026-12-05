@@ -47,6 +47,7 @@ NAMES = dict(config.DEFAULTS["board_fields"])  # the fields that hold a card's S
 FIRST_NAMES = dict(config.DEFAULTS["board_fields"])
 STALE_AFTER = 90  # a board last synced longer ago than this shows as stale
 BODY_LIMIT = 4096  # the first part of an issue's body a row carries
+ENTRY_LIMIT = 200  # the text a row keeps of each entry on its Blocked by line
 MAX_PAGES = 50  # 5,000 items
 TITLE_LIMIT, NEW_BODY_LIMIT = 256, 65536
 
@@ -355,7 +356,20 @@ def row_of(node):
         "updated": content.get("updatedAt") or node.get("updatedAt"),
         "trusted": content.get("authorAssociation") in tools.TRUSTED,
         "url": content.get("url"), "body": (content.get("body") or "")[:BODY_LIMIT],
+        "blocked_by": blockers_of(content.get("body")),
     }
+
+
+def blockers_of(body):
+    """The entries of a ticket's Blocked by line, read from its whole body ([] when it has none): the
+    row's `body` is only a preview, and a line past it still holds the ticket back. Every reference is
+    kept; each entry's text is cut to ENTRY_LIMIT characters."""
+    return [entry | {"text": entry["text"][:ENTRY_LIMIT]} for entry in tools.blockers(body or "") or []]
+
+
+def blockers_read(row):
+    """Whether a row carries its Blocked by entries; one saved before rows kept them does not."""
+    return isinstance(row.get("blocked_by"), list)
 
 
 def pages(project_id, query=None):
@@ -406,6 +420,8 @@ def load_disk(key):
     try:
         entry = json.loads(disk(key).read_text(encoding="utf-8"))
         entry["items"] = {row["item"]: row for row in entry["items"]}
+        if not all(blockers_read(row) for row in entry["items"].values()):
+            entry["full_at"] = 0  # saved before rows kept their blockers: the next sync reads the board whole
         return {"names": FIRST_NAMES} | entry | {"checked": 0, "error": "", "written": {}}
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -564,7 +580,7 @@ def flow(cfg, row, task, states):
     labels, names = set(row.get("labels") or ()), cfg["labels"]
     state = ("parked" if names["parked"] in labels else "blocked" if names["blocked"] in labels
              else "ready" if names["ready"] in labels else "")
-    entries = tools.blockers(row.get("body")) or []
+    entries = row.get("blocked_by") or []  # never the body: it is cut, and a later Blocked by line would be missed
     own = (row.get("repo") or "").lower()
     refs = sorted({(ref["repo"] if ref["repo"] != own else None, ref["number"]) for entry in entries for ref in entry["refs"]},
                   key=lambda ref: (ref[0] or "", ref[1]))
@@ -578,7 +594,7 @@ def refusal(cfg, row, task, found):
     """Why Run ready on its epic leaves this ticket out, or None when it starts it. On top of
     tasks.ready_refusal: no pull request of it is open, nobody but you is assigned, and every blocker on
     its Blocked by line is closed on this board. One that is open, not on this board, or has no ticket yet keeps it out, whatever its
-    label says."""
+    label says, and so does a row whose Blocked by line the deck has not read."""
     number = row.get("number")
     if not found:
         return f"Issue #{number} is not an open ticket"
@@ -592,6 +608,8 @@ def refusal(cfg, row, task, found):
     others = [person for person in row.get("assignees") or () if person.lower() != me]
     if others:
         return f"Issue #{number} is assigned to {', '.join(others)}; run it from its card"
+    if not blockers_read(row):
+        return f"Issue #{number} has a Blocked by line the deck has not read yet; refresh the board"
     waiting = [f"{b['repo'] or ''}#{b['number']}" for b in found["blockers"] if b["state"] != "CLOSED"]
     if waiting:
         return f"Issue #{number} still waits on {', '.join(waiting)}"
