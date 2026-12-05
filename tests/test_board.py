@@ -70,6 +70,48 @@ class BoardTest(ProjectTest):
         self.assertEqual(sorted(path.name for path in folder.iterdir()), ["acme-1.json", "acme-2.json"])
         self.assertNotIn("acme/2", board.GONE)
 
+    def loop_once(self):
+        """One pass of the board loop, run here: it stops where it would wait for the next."""
+        stop = threading.Event()
+        with patch.object(board.WAKE, "wait", lambda timeout=None: stop.set()):
+            board.board_loop(self.cfg, stop)
+
+    def test_a_watched_board_whose_owner_leaves_the_configuration_is_forgotten_unread(self):
+        self.widgets()
+        self.github.issue(1, "Area A", "kind:research")
+        board.view(self.cfg, "acme/1")  # read, saved and watched
+        saved = config.HOME / "boards" / "acme-1.json"
+        self.assertTrue(saved.exists())
+        board.CACHE["acme/1"]["checked"] = 0  # due a stamp check on the loop's next pass
+        del self.cfg["projects"]["widgets"]  # no deck project has a repository of acme's any more
+        self.github.calls.clear()
+        self.loop_once()
+        self.assertEqual(self.github.ops(), [])
+        self.assertNotIn("acme/1", board.CACHE)
+        self.assertNotIn("acme/1", board.WATCHED)
+        self.assertFalse(saved.exists())
+        self.assertIn("acme/1", board.GONE)
+
+    def test_a_read_under_way_when_its_owner_leaves_keeps_nothing(self):
+        self.widgets()
+        self.github.issue(1, "Area A", "kind:research")
+        board.view(self.cfg, "acme/1")
+        saved = config.HOME / "boards" / "acme-1.json"
+        real_pages = board.pages
+
+        def leave_during(*args, **kwargs):
+            del self.cfg["projects"]["widgets"]
+            loop = threading.Thread(target=self.loop_once, daemon=True)
+            loop.start()
+            loop.join(2)
+            return real_pages(*args, **kwargs)
+        with patch("deck.board.pages", leave_during):
+            answered = board.sync("acme/1", full=True)  # a read begun before the owner left
+        self.assertEqual(sorted(answered["items"]), ["PVTI_1"])  # it is answered, but neither cached nor saved
+        self.assertNotIn("acme/1", board.CACHE)
+        self.assertNotIn("acme/1", board.WATCHED)
+        self.assertFalse(saved.exists())
+
     def test_a_link_at_the_boards_folder_prunes_nothing(self):
         self.widgets()
         elsewhere = Path(self.temp.name) / "elsewhere"
