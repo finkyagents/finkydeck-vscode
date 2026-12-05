@@ -920,6 +920,88 @@ class AgentTest(ApiTest):
                                              "Install it with `brew install --cask claude-code`."}))
 
 
+class EventStreamTest(ApiTest):
+    def stream(self, server, token=TOKEN):
+        """GET /api/events, signed in with `token`, read as it arrives."""
+        connection = self.connect(server)
+        connection.sock.settimeout(10)
+        connection.request("GET", "/api/events", headers={"Authorization": f"Bearer {token}"} if token else {})
+        return connection.getresponse()
+
+    def frame(self, response):
+        """The next SSE frame: its lines up to the blank line that ends it, or [] at the end of the stream."""
+        lines = []
+        while True:
+            line = response.readline()
+            if not line:
+                return lines
+            if line == b"\n":
+                if lines:
+                    return lines
+                continue
+            lines.append(line.decode().rstrip("\n"))
+
+    def closed(self):
+        """Whether every stream has ended within five seconds."""
+        deadline = time.time() + 5
+        while events.streams() and time.time() < deadline:
+            time.sleep(0.02)
+        return events.streams() == 0
+
+    def test_event_stream_pushes_changes_pings_caps_and_ends_with_the_deck(self):
+        call = self.api()
+        server = call.server
+        for token in (None, "wrong"):
+            refused = self.stream(server, token)
+            self.assertEqual(refused.status, 401)
+            refused.read()
+        with patch("deck.events.PING", 0.3), patch.dict(web.DECK, managed=False):
+            first = self.stream(server)
+            self.assertEqual((first.status, first.getheader("Content-Type"), first.getheader("Cache-Control"),
+                              first.getheader("Content-Length")),
+                             (200, "text/event-stream; charset=utf-8", "no-store", None))
+            self.assertEqual(self.frame(first), [": connected"])
+            # A saved task is an event, and the stream never waits on tasks.LOCK: it is held here throughout.
+            with tasks.LOCK:
+                tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+                self.assertEqual(self.frame(first), ["event: tasks", 'data: {"rev": 1}'])
+                self.assertEqual(self.frame(first), [": ping"])  # quiet for PING seconds
+                events.bump("limits")
+                events.bump("limits")
+                frame = self.frame(first)
+                if frame == ["event: limits", 'data: {"rev": 1}']:  # the second bump may come as a frame of its own
+                    frame = self.frame(first)
+                self.assertEqual(frame, ["event: limits", 'data: {"rev": 2}'])
+            # Eight streams at most; the ninth is refused until one closes.
+            more = [self.stream(server) for _ in range(events.MAX_STREAMS - 1)]
+            for response in more:
+                self.assertEqual((response.status, self.frame(response)), (200, [": connected"]))
+            self.assertEqual(events.streams(), events.MAX_STREAMS)
+            ninth = self.stream(server)
+            self.assertEqual((ninth.status, json.loads(ninth.read())["error"]), (429, "At most 8 event streams may be open"))
+            # Pause is an event too; then the deck stops, and every stream ends cleanly.
+            self.assertEqual(call("/api/pause", "POST", {})[0], 200)
+            self.assertEqual(self.frame(first), ["event: status", 'data: {"rev": 1}'])
+            code, stopping = call("/api/shutdown", "POST", {})
+            self.assertEqual((code, stopping["stopping"]), (200, True))
+            for response in [first, *more]:  # what each had not read yet, then the end
+                frames = iter(lambda: self.frame(response), [])  # noqa: B023 -- read to the end in this same pass
+                self.assertTrue(all(frame in ([": ping"], ["event: status", 'data: {"rev": 1}']) for frame in frames))
+            self.assertTrue(server.stopped.wait(5))
+            self.assertTrue(self.closed())
+            refused = self.stream(server)  # a stopping deck opens no new stream
+            self.assertEqual((refused.status, json.loads(refused.read())["error"]), (503, "The deck is stopping"))
+
+    def test_a_stream_ends_when_its_client_goes(self):
+        self.sign_in()
+        with patch("deck.events.PING", 0.1):
+            response = self.stream(FakeServer(self.cfg))
+            self.assertEqual(self.frame(response), [": connected"])
+            self.assertEqual(events.streams(), 1)
+            response.close()  # the next ping meets a closed socket
+            self.assertTrue(self.closed())
+
+
 class ServeTest(ApiTest):
     def test_serve_refuses_to_start_without_gh_or_git_and_only_them(self):
         config.HOME.mkdir(parents=True, exist_ok=True)
@@ -950,14 +1032,25 @@ class ServeTest(ApiTest):
                 patch("deck.tools.reap", lambda path: reaped.append(path) or [4242]), contextlib.redirect_stdout(printed):
             serving = threading.Thread(target=web.serve, args=(self.cfg, port), daemon=True)
             serving.start()
+            # The deck answers once it serves, and it serves only after the pid file, the reaping and the
+            # children file, so its first answer is the sign that all three are done.
+            headers = {"Authorization": f"Bearer {TOKEN}"}
             deadline = time.time() + 5
-            while not pid.exists() and time.time() < deadline:
-                time.sleep(0.02)
+            while True:
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/api/state", headers=headers),
+                                                timeout=5) as response:
+                        self.assertEqual(response.status, 200)
+                    break
+                except OSError:  # not bound yet
+                    if time.time() > deadline:
+                        raise
+                    time.sleep(0.02)
             self.assertEqual((pid.read_text(encoding="utf-8"), pid.stat().st_mode & 0o777), (f"{os.getpid()}\n", 0o600))
             # What the last deck left running is ended before this one starts work of its own.
             self.assertEqual((reaped, tools.CHILDREN_FILE), ([config.HOME / "children.json"], config.HOME / "children.json"))
             request = urllib.request.Request(f"http://127.0.0.1:{port}/api/shutdown", data=b"{}", method="POST",
-                                             headers={"Authorization": f"Bearer {TOKEN}"})
+                                             headers=headers)
             with urllib.request.urlopen(request) as response:
                 self.assertEqual(response.status, 200)
             serving.join(5)
