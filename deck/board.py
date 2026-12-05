@@ -25,6 +25,7 @@ The loop also drains the Status syncs the task state machine asks for (tasks.wan
 card's Status, then records the outcome in the task's history. A failure never blocks the task.
 """
 import json
+import os
 import re
 import sys
 import tempfile
@@ -34,7 +35,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import config, events, tasks, tools
+from . import config, events, system, tasks, tools
 from .tools import Hold
 
 WATCH = 120  # seconds a board stays watched after a client reads it
@@ -63,6 +64,7 @@ TRANSITIONS = dict(config.STATUS)
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 ITEM = re.compile(r"PVTI_[A-Za-z0-9_-]{1,100}")
 KEY = re.compile(rf"({LOGIN.pattern})/([1-9][0-9]{{0,8}})")
+SAVED = re.compile(rf"{LOGIN.pattern}-[1-9][0-9]{{0,8}}\.json")  # a name disk() gives a board's saved copy
 
 PROJECT = "id number title url closed updatedAt repositories(first: 20) { nodes { nameWithOwner } }"
 OWNER = "owner { ... on Organization { login } ... on User { login } }"
@@ -254,10 +256,37 @@ def forget_gone(keys):
             GONE[key] = now
         for key in [key for key in GONE if key in keys]:
             del GONE[key]  # on the list again
-        folder = config.HOME / "boards"
-        for path in folder.glob("*.json") if folder.is_dir() else ():
-            if path.name not in kept:
-                path.unlink(missing_ok=True)
+        prune(config.HOME / "boards", kept)
+
+
+def prune(folder, kept):
+    """Delete the saved board copies in `folder` whose names are not in `kept`. The folder is opened
+    without following a link and each name is deleted inside that open folder, so a link put at the
+    folder, or in place of it while this runs, never deletes files elsewhere. Only names disk() gives
+    a board are deleted: any other file in the folder is not the deck's to remove."""
+    try:
+        handle = system.open_no_follow(folder, os.O_RDONLY | os.O_DIRECTORY)
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        # The open refused it; this only names why (macOS says ENOTDIR for a link opened as a folder).
+        reason = "is a link" if folder.is_symlink() else str(error)
+        print(f"Saved boards not pruned: {folder} {reason}", file=sys.stderr, flush=True)
+        return
+    try:
+        with os.scandir(handle) as entries:
+            names = [entry.name for entry in entries]
+        for name in names:
+            if not SAVED.fullmatch(name) or name in kept:
+                continue
+            try:
+                os.unlink(name, dir_fd=handle)
+            except FileNotFoundError:
+                pass
+            except OSError as error:  # a folder with a saved copy's name, say: not one the deck wrote
+                print(f"Saved board {name} not pruned: {error}", file=sys.stderr, flush=True)
+    finally:
+        os.close(handle)
 
 
 def select(field):
