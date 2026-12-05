@@ -1,0 +1,254 @@
+"""The deck's command line: the one line it gives on a system other than macOS, doctor, init, add-project,
+config, list, add, and install with the login service it defines. gh and the agents are faked where a test
+needs them; git runs for real."""
+
+import importlib.util
+import unittest
+
+if importlib.util.find_spec("deck.__main__") is None:
+    raise unittest.SkipTest("deck/__main__.py is not here yet")
+
+import contextlib
+import io
+import json
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+from unittest.mock import patch
+
+from support import REDACT_CASES, ROOT, DeckTest, ProjectTest, git_checkout
+
+from deck import __main__ as cli
+from deck import config, system, tasks, web
+
+ELSEWHERE = "FinkyDeck runs on macOS in this release. Windows support is next."
+
+# Runs the deck as `python -m deck` does, on the system named by argv[2], and prints the deck modules it
+# imported, however it ended.
+AS_IF_ON = """import json, runpy, sys
+sys.path.insert(0, sys.argv[1])
+sys.platform = sys.argv[2]
+try:
+    runpy.run_module("deck", run_name="__main__", alter_sys=True)
+finally:
+    print(json.dumps(sorted(name for name in sys.modules if name.startswith("deck."))))
+"""
+
+FAKE_GH = ("#!/bin/sh\nprintf 'github.com\\n  Logged in to github.com account someone (keyring)\\n"
+           "  - Token: gho_************************************\\n  - Token scopes: %s\\n' \"$SCOPES\"\n")
+
+
+class OtherSystemsTest(unittest.TestCase):
+    def test_other_systems_get_one_line_and_exit_1_before_any_deck_import(self):
+        for platform in ("win32", "linux"):
+            with self.subTest(platform):
+                done = subprocess.run([sys.executable, "-I", "-c", AS_IF_ON, str(ROOT), platform], capture_output=True,
+                                      text=True, encoding="utf-8", timeout=60, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                self.assertEqual((done.returncode, done.stderr), (1, ELSEWHERE + "\n"))
+                self.assertEqual(json.loads(done.stdout), [])  # not deck.config, nor deck.system and its fcntl
+
+    def test_macos_runs_the_command_line(self):
+        done = subprocess.run([sys.executable, "-I", "-c", AS_IF_ON, str(ROOT), "darwin"], capture_output=True, text=True,
+                              encoding="utf-8", timeout=60, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        self.assertEqual(done.returncode, 2)  # argparse: no action given
+        self.assertIn("deck.config", json.loads(done.stdout))
+        self.assertNotIn(ELSEWHERE, done.stderr)
+
+
+class CommandLineTest(DeckTest):
+    def deck(self, *args, stdin=""):
+        """What `deck <args>` prints, run in this process."""
+        out = io.StringIO()
+        with patch("sys.argv", ["deck", *args]), patch("sys.stdin", io.StringIO(stdin)), contextlib.redirect_stdout(out):
+            cli.main()
+        return out.getvalue()
+
+    def test_doctor_names_each_missing_command_and_a_config_it_cannot_load(self):
+        fake = REDACT_CASES["cases"][19]["text"]  # GITHUB_TOKEN=…
+        repo = git_checkout(Path(self.temp.name) / "repo")
+        self.write_config(f'[projects.demo]\npath = "{repo}"\ntest = "{fake}"\n')
+        with patch("deck.__main__.shutil.which", lambda name: None):
+            report = cli.doctor()
+        failing = {item["id"]: item for item in report["checks"] if not item["ok"]}
+        self.assertEqual(set(failing), {"tool-gh", "tool-git", "config"})
+        self.assertIn("looks like a secret", failing["config"]["detail"])
+        # Missing tools are named, never the PATH they were looked for on.
+        self.assertEqual((failing["tool-git"]["detail"], failing["tool-git"]["fix"]), ("no git on the deck's PATH", "xcode-select --install"))
+        self.assertEqual(failing["tool-gh"]["fix"], "brew install gh")
+        self.assertEqual((report["ok"], report["platform"], report["install"]), (False, sys.platform, system.INSTALL))
+
+    def test_example_config_matches_init(self):
+        """config.example.toml is what `deck init` writes, with the example project's block in place of the
+        commented one: both come from the schema, so neither falls behind it."""
+        example = (ROOT / "config.example.toml").read_text(encoding="utf-8")
+        path, _ = config.init()
+        written = path.read_text(encoding="utf-8")
+        self.assertEqual(written, config.TEMPLATE)
+        self.assertEqual(example, config.EXAMPLE)
+        hint, block, status = "\n\n# One block per repository", "\n\n[projects.example]\n", "\n\n# The Status a task sets"
+        self.assertEqual(example[:example.index(block)], written[:written.index(hint)])
+        self.assertEqual(example[example.index(status):], written[written.index(status):])
+        loaded = config.load(tomllib.loads(example))
+        self.assertEqual(loaded["projects"]["example"]["path"], Path("~/projects/example").expanduser())
+        self.assertEqual({key: value for key, value in loaded.items() if key != "projects"},
+                         {key: value for key, value in config.load(tomllib.loads(written)).items() if key != "projects"})
+
+    def test_config_answers_in_json_and_refuses_in_json(self):
+        self.assertEqual(json.loads(self.deck("config", "get", "--json"))["path"], str(config.HOME / "config.toml"))
+        answer = json.loads(self.deck("config", "set", "--json", '{"scope": "deck", "key": "max_parallel", "value": 5}'))
+        self.assertEqual((answer["ok"], answer["scope"], answer["key"]), (True, "deck", "max_parallel"))
+        self.assertEqual(tomllib.loads((config.HOME / "config.toml").read_text(encoding="utf-8"))["max_parallel"], 5)
+        for args in (("set", "--json", "not json"), ("set", "--json", '{"scope": "deck", "key": "max_parallel"}'),
+                     ("remove-project", "ghost", "--json")):
+            said = io.StringIO()
+            with self.subTest(args), self.assertRaises(SystemExit) as ended, patch("sys.argv", ["deck", "config", *args]), \
+                 contextlib.redirect_stdout(said):
+                cli.main()
+            self.assertEqual(ended.exception.code, 1)
+            self.assertFalse(json.loads(said.getvalue())["ok"])
+        # In words, a refusal is raised for the command line to print.
+        with self.assertRaisesRegex(ValueError, "no project named ghost"):
+            self.deck("config", "remove-project", "ghost")
+
+    def test_the_deck_starts_from_runtime_current_when_it_runs_from_the_copy_vscode_keeps(self):
+        folder = config.HOME / "runtime" / "0.2.0"
+        (folder / "deck").mkdir(parents=True)
+        (folder / "deck" / "VERSION").write_text("0.2.0\n", encoding="utf-8")
+        self.assertEqual(cli.working_directory(folder.resolve()), config.HOME / "runtime" / "current")
+        self.assertEqual(cli.working_directory(ROOT), ROOT)
+
+
+class InstallTest(DeckTest):
+    def install(self, found):
+        """`deck install` with `found` as what is on PATH; returns what it asked deck.system to install."""
+        asked = []
+        with patch("deck.__main__.shutil.which", found.get), \
+             patch("deck.system.install_service", lambda *args: asked.append(args) or Path("/agents/x.plist")), \
+             contextlib.redirect_stdout(io.StringIO()):
+            cli.install()
+        return asked
+
+    def test_install_names_the_needed_command_it_cannot_find(self):
+        with self.assertRaisesRegex(ValueError, "cannot find gh on this one"):
+            self.install({"git": "/usr/bin/git", "claude": "/opt/claude/bin/claude"})
+
+    def test_install_puts_the_needed_commands_and_each_agent_found_on_the_path(self):
+        (label, args, cwd, environment, log), = self.install({
+            "gh": "/opt/homebrew/bin/gh", "git": "/usr/bin/git", "claude": "/opt/claude/bin/claude"})  # no codex
+        self.assertEqual((label, args, cwd, log), (web.LABEL, [sys.executable, "-m", "deck", "serve"], cli.working_directory(),
+                                                   config.HOME / "deck.log"))
+        self.assertEqual(environment, {"PATH": "/opt/homebrew/bin:/usr/bin:/opt/claude/bin:/bin:/usr/sbin:/sbin",
+                                       "FINKYDECK_HOME": str(config.HOME)})
+
+    def test_the_login_service_runs_the_deck_at_login_and_keeps_it_running(self):
+        home = Path(self.temp.name)
+        (home / "Library" / "LaunchAgents").mkdir(parents=True)
+        ran = []
+
+        def run(args, **options):
+            ran.append(args)
+            return subprocess.CompletedProcess(args, 0 if len(ran) == 1 else 5, "", "Bootstrap failed: 5: Input/output error\n")
+        with patch("pathlib.Path.home", lambda: home), patch("deck.system.subprocess.run", run):
+            path = system.install_service("local.example", ["python3", "-m", "deck", "serve"], Path("/work"),
+                                          {"PATH": "/usr/bin"}, Path("/logs/deck.log"))
+            with self.assertRaisesRegex(OSError, "Bootstrap failed: 5"):
+                system.install_service("local.example", ["python3"], Path("/work"), {}, Path("/logs/deck.log"))
+        self.assertEqual(path, home / "Library" / "LaunchAgents" / "local.example.plist")
+        self.assertEqual(plistlib.loads(path.read_bytes()), {
+            "Label": "local.example", "ProgramArguments": ["python3"], "WorkingDirectory": "/work", "RunAtLoad": True,
+            "KeepAlive": True, "EnvironmentVariables": {}, "StandardOutPath": "/logs/deck.log",
+            "StandardErrorPath": "/logs/deck.log"})  # the second, refused install rewrote it
+        self.assertEqual(ran[0], ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)])
+
+
+class TasksCommandTest(ProjectTest):
+    def deck(self, *args, stdin=""):
+        out = io.StringIO()
+        with patch("sys.argv", ["deck", *args]), patch("sys.stdin", io.StringIO(stdin)), contextlib.redirect_stdout(out):
+            cli.main()
+        return out.getvalue()
+
+    def test_list_prints_id_state_and_title_per_task(self):
+        self.assertEqual(self.deck("list"), "")  # needs no config.toml
+        for number in range(10):
+            tasks.add(self.cfg, "demo", "dev", f"Task {number}", "Create a.txt")
+        tasks.add(self.cfg, "demo", "research", "Two\nlines", "Find out")
+        self.tick()  # starts the first three
+        task = tasks.get(2)
+        task["state"] = "reviewing"
+        tasks.save(task)
+        lines = self.deck("list").splitlines()
+        self.assertEqual(len(lines), 11)
+        self.assertEqual(lines[0], " 1  Working          Task 0")
+        self.assertEqual(lines[1], " 2  Codex reviewing  Task 1")
+        self.assertEqual(lines[3], " 4  Queued           Task 3")
+        self.assertEqual(lines[10], "11  Queued           Two lines")
+
+    def test_add_queues_a_task_with_its_prompt_from_standard_input(self):
+        self.write_config(f'[projects.demo]\npath = "{self.repo}"\n')
+        self.assertEqual(self.deck("add", "demo", "dev", "Make a.txt", "-", stdin="Create a.txt\n"), "Queued task #1\n")
+        task = tasks.get(1)
+        self.assertEqual((task["project"], task["kind"], task["title"], task["state"]), ("demo", "dev", "Make a.txt", "queued"))
+
+
+class CarriedCommandLineTest(DeckTest):
+    """`python -m deck` from this checkout, as the extension runs it, with a fake gh and the real git on its
+    PATH and neither claude nor codex."""
+
+    def setUp(self):
+        super().setUp()
+        bin_ = Path(self.temp.name) / "bin"
+        bin_.mkdir()
+        (bin_ / "gh").write_text(FAKE_GH, encoding="utf-8")
+        (bin_ / "gh").chmod(0o755)
+        (bin_ / "git").symlink_to(shutil.which("git"))
+        self.env = {"PATH": str(bin_), "HOME": os.environ["HOME"], "FINKYDECK_HOME": str(config.HOME),
+                    "PYTHONDONTWRITEBYTECODE": "1", "SCOPES": "'gist', 'read:org', 'repo'"}
+
+    def run_deck(self, *args, scopes=None):
+        done = subprocess.run([sys.executable, "-m", "deck", *args], cwd=ROOT, capture_output=True, text=True,
+                              encoding="utf-8", timeout=60, env=self.env | ({"SCOPES": scopes} if scopes else {}))
+        return done.returncode, done.stdout, done.stderr
+
+    def failing(self, scopes=None):
+        code, out, _ = self.run_deck("doctor", "--json", scopes=scopes)
+        self.assertEqual(code, 0)
+        return {item["id"]: item for item in json.loads(out)["checks"] if not item["ok"]}
+
+    def test_doctor_init_and_add_project_as_the_extension_runs_them(self):
+        home = config.HOME
+        code, out, _ = self.run_deck("doctor", "--json")
+        report = json.loads(out)
+        self.assertEqual((code, report["ok"], report["version"], report["home"]), (0, False, web.VERSION, str(home)))
+        self.assertEqual({key: item["fix"] for key, item in self.failing().items()},
+                         {"gh-auth": "gh auth refresh -s project", "config": "python3 -m deck init"})
+        self.assertNotIn("gho_", out)  # gh's masked token is never passed on
+        self.assertEqual(self.run_deck("doctor")[0], 1)  # in words, a failing check is exit code 1
+        # init writes a commented config, only you can read it, and never replaces one.
+        self.assertEqual(self.run_deck("init", "--port", "8781")[:2], (0, f"Wrote {home / 'config.toml'}\n"))
+        self.assertEqual((home / "config.toml").stat().st_mode & 0o777, 0o600)
+        written = (home / "config.toml").read_text(encoding="utf-8")
+        self.assertRegex(written, r"\nport = 8781 +# The port")
+        self.assertEqual({key: item["fix"] for key, item in self.failing("'project', 'repo'").items()},
+                         {"projects": "FinkyDeck: Add workspace folder as project, or python3 -m deck add-project <path>"})
+        # add-project checks the folder, names the project after it, and reads its GitHub repository from origin.
+        repo = git_checkout(Path(self.temp.name).resolve() / "repo")
+        subprocess.run(["git", "remote", "add", "origin", "git@github.com:someone/demo-repo.git"], cwd=repo, check=True)
+        code, out, _ = self.run_deck("add-project", str(repo / "."), "--json")
+        self.assertEqual((code, json.loads(out)), (0, {"name": "repo", "path": str(repo), "repo": "someone/demo-repo"}))
+        code, _, said = self.run_deck("add-project", str(repo), "--name", "other")
+        self.assertEqual((code, said.strip()), (1, f"{repo} is already the project repo"))
+        self.assertEqual(self.failing("'project'"), {})
+        # A project whose origin is not on GitHub is listed with its fix.
+        subprocess.run(["git", "remote", "set-url", "origin", "https://gitlab.com/someone/demo-repo.git"], cwd=repo, check=True)
+        problem = self.failing("'project'")["project-repo"]
+        self.assertEqual(problem["detail"], "its origin remote is not on github.com")
+        self.assertTrue(problem["fix"].startswith(f"git -C {repo} remote add origin"))
+
+
+if __name__ == "__main__":
+    unittest.main()
