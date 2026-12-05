@@ -40,6 +40,14 @@ def binds():
 
 
 NO_BIND = not binds()
+INSTALL_CLAUDE = "`claude` is not on the deck's PATH. Install it with `brew install --cask claude-code`, then Retry."
+
+
+def absent(name):
+    """A stand-in for a call that runs `name`, failing as it does when `name` is not on the PATH."""
+    def fail(*args, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory", name)
+    return fail
 PORT = 8770  # the port the handler believes it answers on, which a request's Host header must name
 
 
@@ -776,19 +784,28 @@ class AgentTest(ApiTest):
     def which(self, *missing):
         return patch("deck.web.shutil.which", lambda name: None if name in missing else f"/bin/{name}")
 
-    def pass_(self, *missing):
-        """One pass of the loop with `missing` not on the deck's PATH; Claude's session list is never read then."""
+    def pass_(self, *missing, listing=()):
+        """One pass of the loop with `missing` not on the deck's PATH, where Claude lists the sessions in
+        `listing`. Without Claude, starting or stopping a session fails as it would, and its session list is
+        never read."""
         class Done(Exception):
             pass
+        errors = []
 
         def sleep(seconds):
+            errors.append(web.STATUS["error"])
             raise Done
-        listing = (lambda: (_ for _ in ()).throw(AssertionError("listed without claude"))) if "claude" in missing else list
-        with self.which(*missing), patch("deck.tools.sessions", listing), patch("deck.web.time.sleep", sleep), \
-                patch("deck.tools.admission", lambda *_: tools._admission | {"at": 1, "hold": None}), \
-                patch.dict(web.STATUS), self.assertRaises(Done):
-            web.loop(self.cfg)
-            self.assertEqual(web.STATUS["error"], "")
+        with contextlib.ExitStack() as stack:
+            if "claude" in missing:
+                for name in ("sessions", "launch", "stop"):
+                    stack.enter_context(patch(f"deck.tools.{name}", absent("claude")))
+            else:
+                stack.enter_context(patch("deck.tools.sessions", lambda: list(listing)))
+            stack.enter_context(patch("deck.tools.admission", lambda *_: tools._admission | {"at": 1, "hold": None}))
+            stack.enter_context(patch.dict(web.STATUS))
+            with self.which(*missing), patch("deck.web.time.sleep", sleep), self.assertRaises(Done):
+                web.loop(self.cfg)
+        self.assertEqual(errors, [""])
         return tasks.load_all()
 
     def test_a_queued_task_is_held_naming_the_missing_claude_and_runs_once_it_is_there(self):
@@ -822,7 +839,7 @@ class AgentTest(ApiTest):
         result.unlink()
         result.with_suffix(".error").write_text("[Errno 2] No such file or directory: 'codex'", encoding="utf-8")
         with self.which("codex"):
-            self.assertEqual(web.agent_for(task), "codex")
+            self.assertEqual(web.agent_for(self.cfg, task), "codex")
             self.assertEqual(web.missing_agents(), {"codex": "brew install --cask codex"})
         task, = self.pass_("codex")
         self.assertEqual((task["state"], task["held_from"]), ("held", "reviewing"))
@@ -832,8 +849,75 @@ class AgentTest(ApiTest):
         task, = self.tick("done")
         self.assertEqual((task["state"], len(self.fake.reviews)), ("ready", 2))
         # Collecting a report runs the tests before Codex, so it waits for neither.
-        self.assertIsNone(web.agent_for({"state": "queued", "collect": True}))
-        self.assertIsNone(web.agent_for({"state": "working"}))
+        self.assertIsNone(web.agent_for(self.cfg, {"state": "queued", "collect": True}))
+        self.assertIsNone(web.agent_for(self.cfg, {"state": "working"}))
+
+    def test_a_failed_test_run_waits_for_claude_before_its_revision_round(self):
+        call = self.api()
+        self.fake.test_runs = [1]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        task, = self.tick("done")  # the report: tests, which fail
+        self.assertEqual((task["state"], task["round"]), ("testing", 1))
+        # Held before the round moves on: the next one, which starts Claude, is not counted yet.
+        for _ in range(2):
+            task, = self.pass_("claude")
+            self.assertEqual((task["state"], task["held_from"], task["round"], task["reason"]),
+                             ("held", "testing", 1, INSTALL_CLAUDE))
+            code, shown = call(f"/api/task/{task['id']}/retry", "POST", {})
+            self.assertEqual((code, shown["state"]), (200, "testing"))
+        task, = self.pass_()
+        self.assertEqual((task["state"], task["round"], len(self.fake.launched)), ("working", 2, 2))
+        self.assertIn("on your commits and it failed", self.fake.launched[-1]["prompt"])
+
+    def test_a_review_that_asks_for_changes_waits_for_claude_before_its_revision_round(self):
+        call = self.api()
+        self.fake.verdicts = ["REVISE"]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        self.tick("done")  # the report: tests
+        task, = self.tick("done")  # tests: Codex, which asks for changes
+        self.assertEqual((task["state"], task["round"]), ("reviewing", 1))
+        for _ in range(2):
+            task, = self.pass_("claude")
+            self.assertEqual((task["state"], task["held_from"], task["round"], task["reason"]),
+                             ("held", "reviewing", 1, INSTALL_CLAUDE))
+            code, shown = call(f"/api/task/{task['id']}/retry", "POST", {})
+            self.assertEqual((code, shown["state"]), (200, "reviewing"))
+        # Retry reads the same findings again and starts Claude on them, rather than a new review.
+        task, = self.pass_()
+        self.assertEqual((task["state"], task["round"], len(self.fake.reviews), len(self.fake.launched)),
+                         ("working", 2, 1, 2))
+        self.assertIn("Codex reviewed your earlier work", self.fake.launched[-1]["prompt"])
+        # A review at the last round hands the task over, and needs no Claude.
+        self.assertIsNone(web.agent_for(self.cfg | {"review_rounds": 1}, task | {"state": "reviewing", "round": 1}))
+
+    def test_a_working_session_is_left_alone_while_claude_is_missing(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        task["launched"] -= 600  # past the two minutes a new session has to show in Claude's list
+        tasks.save(task)
+        task, = self.pass_("claude")
+        self.assertEqual((task["state"], task["session_id"], task.get("reason")), ("working", "id0", None))
+        session = {"id": "id0", "sessionId": "uuid-0", "name": self.fake.launched[0]["name"], "kind": "background",
+                   "state": "running"}
+        task, = self.pass_(listing=[session])  # Claude is back, and the session still runs
+        self.assertEqual((task["state"], task["session_uuid"], len(self.fake.launched)), ("working", "uuid-0", 1))
+        task, = self.pass_()  # gone from its list: that is still held, as before
+        self.assertEqual((task["state"], task["reason"]),
+                         ("held", "The background session is missing from Claude's session list"))
+
+    def test_a_session_log_without_claude_says_how_to_install_it(self):
+        call = self.api()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task["session_id"] = "id0"
+        tasks.save(task)
+        with self.which("claude"), patch("deck.tools.logs", absent("claude")):
+            self.assertEqual(call(f"/api/task/{task['id']}/log"),
+                             (409, {"error": "`claude` is not on the deck's PATH, so the session log cannot be read. "
+                                             "Install it with `brew install --cask claude-code`."}))
 
 
 class ServeTest(ApiTest):
