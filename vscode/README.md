@@ -104,6 +104,7 @@ Every setting is described in [docs/settings.md](https://github.com/finkyagents/
 | *The deck did not answer within 15 seconds (finkydeck.startTimeoutSeconds)* | Press **Show log** on the notice. A slow Mac may need a larger `finkydeck.startTimeoutSeconds` |
 | *The deck did not start: …* | The reason follows it; **FinkyDeck: Show the deck's log** shows more |
 | **Setup** in the sidebar, or *Deck setup: …* | Run the fix shown beside each item, then **FinkyDeck: Check setup** |
+| A task held because Claude Code does not trust a folder, or a repository lacks the deck's labels | Press **Trust folder** (accept Claude Code's prompt in the terminal it opens) or **Create labels** under **Setup**, then **Retry** on the task |
 | `gh` or `git` missing from the deck's `PATH` | Quit VS Code and start it from a terminal that finds them (`code .`), then Restart the deck |
 | The sidebar stays on *FinkyDeck is not running* | Press **Start the deck**. If you run the deck from a terminal, check that `finkydeck.url` names its `port` |
 

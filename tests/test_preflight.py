@@ -1,0 +1,161 @@
+"""A project's setup before its first task: Claude Code trusts its folders, and its issues repository has the
+deck's labels. doctor lists each gap with one fix, and a task's first start holds on it with the same sentence."""
+
+import contextlib
+import io
+import json
+import unittest
+from unittest.mock import patch
+
+import test_tasks
+from support import ProjectTest
+
+from deck import __main__ as cli
+from deck import config, preflight, system, tasks, tools
+
+
+class PreflightTest(ProjectTest):
+    def setUp(self):
+        super().setUp()
+        self.widgets()
+        self.shared = self.repo.parent / "shared"
+        self.shared.mkdir()
+
+    def failing(self):
+        return [item for item in preflight.checks(self.cfg, "widgets") if not item["ok"]]
+
+    def read_only_shared(self):
+        """widgets reaches the folder shared, kept read-only by a settings file in the deck's home."""
+        settings = config.HOME / "settings" / "widgets.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps(test_tasks.TasksTest.read_only(self.shared)), encoding="utf-8")
+        self.cfg["projects"]["widgets"] |= {"add_dirs": [str(self.shared)], "settings": str(settings)}
+
+    def doctor(self):
+        """doctor's report, with the deck's commands on PATH and gh signed in."""
+        self.write_config("")
+        with patch("deck.config.load", return_value=self.cfg), patch("deck.__main__.shutil.which", lambda name: f"/bin/{name}"), \
+                patch("deck.__main__.github_scopes", return_value=cli.check("gh-auth", "gh signed in", True)):
+            return cli.doctor()
+
+    def test_an_untrusted_add_dirs_folder_and_a_missing_label_each_give_one_failed_check_naming_its_fix(self):
+        self.read_only_shared()
+        self.trust(self.repo)
+        self.fake.repo_labels.remove("parked")
+        trust, labels = self.failing()
+        self.assertEqual((trust["id"], trust["label"]), ("trust-widgets-1", preflight.untrusted(self.shared)))
+        self.assertEqual((trust["action"], trust["fix"]), ({"kind": "trust", "folder": str(self.shared)}, f"cd {self.shared} && claude"))
+        self.assertEqual(labels["label"], "acme/widgets lacks the label parked that the deck sets on issues.")
+        self.assertEqual((labels["action"], labels["fix"]), ({"kind": "labels", "project": "widgets", "repo": "acme/widgets",
+                                                              "labels": ["parked"]}, "python3 -m deck labels widgets"))
+        self.trust(self.repo, self.shared)
+        tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
+        self.assertEqual(self.tick()[0]["reason"],
+                         f"{labels['label']} Fix it with Create labels under Setup in the sidebar "
+                         "(or `python3 -m deck labels widgets`), then Retry.")
+
+    def test_create_labels_creates_only_the_missing_ones(self):
+        for name in ("parked", "kind:spike"):
+            self.fake.repo_labels.remove(name)
+        self.assertEqual(preflight.create_labels(self.cfg, "widgets"), ("acme/widgets", ["parked", "kind:spike"]))
+        created = [call[-1] for call in self.fake.gh if call[:2] == ["label", "create"]]
+        self.assertEqual(created, ["parked", "kind:spike"])
+        self.assertEqual(preflight.create_labels(self.cfg, "widgets"), ("acme/widgets", []))
+        with self.assertRaisesRegex(ValueError, "has no GitHub repository"):
+            preflight.create_labels(self.cfg, "demo")
+
+    def test_create_labels_creates_only_what_was_confirmed_in_the_repository_confirmed(self):
+        for name in ("parked", "kind:spike"):
+            self.fake.repo_labels.remove(name)
+        for repo, labels, refusal in (("acme/other", ["parked"], "issues repository is acme/widgets now, not acme/other"),
+                                      ("acme/widgets", ["parked", "wontfix"], "wontfix is not a label the deck sets")):
+            with self.assertRaisesRegex(ValueError, refusal):
+                preflight.create_labels(self.cfg, "widgets", repo, labels)
+        self.assertEqual([call for call in self.fake.gh if call[:2] == ["label", "create"]], [])
+        # A confirmed label that exists by now is skipped; one missing but not confirmed is left alone.
+        self.assertEqual(preflight.create_labels(self.cfg, "widgets", "ACME/widgets", ["parked", "ready-for-agent"]),
+                         ("acme/widgets", ["parked"]))
+        self.assertEqual(self.failing()[0]["action"]["labels"], ["kind:spike"])
+        args = cli.parser().parse_args(["labels", "widgets", "--repo=acme/widgets", "--label=-odd", "--label=parked"])
+        self.assertEqual((args.repo, args.label), ("acme/widgets", ["-odd", "parked"]))
+
+    def test_with_an_untrusted_add_dirs_folder_and_a_missing_label_fixed_doctor_passes_and_the_task_starts(self):
+        del self.cfg["projects"]["demo"]
+        self.read_only_shared()
+        self.trust(self.repo)
+        self.fake.repo_labels.remove("ready-for-agent")
+        report = self.doctor()
+        self.assertEqual({item["id"]: item["fix"] for item in report["checks"] if not item["ok"]},
+                         {"trust-widgets-1": f"cd {self.shared} && claude", "labels-widgets": "python3 -m deck labels widgets"})
+        tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
+        task = self.tick()[0]
+        self.assertEqual((task["state"], self.fake.launched), ("held", []))
+        self.assertEqual(task["reason"], f"{preflight.untrusted(self.shared)} Fix it with Trust folder under Setup in the "
+                                         f"sidebar (or `cd {self.shared} && claude`), then Retry.")
+        self.assertNotIn("worktree", task)
+        self.trust(self.repo, self.shared)
+        preflight.create_labels(self.cfg, "widgets", "acme/widgets", ["ready-for-agent"])
+        self.assertTrue(self.doctor()["ok"])
+        tasks.retry(self.cfg, task)
+        task = self.tick()[0]
+        self.assertEqual((task["state"], [run["add_dirs"] for run in self.fake.launched]), ("working", [[str(self.shared)]]))
+
+    def test_an_add_dirs_entry_that_is_no_folder_is_named_as_such_and_not_offered_trust(self):
+        gone = self.shared / "gone"
+        self.cfg["projects"]["widgets"]["add_dirs"] = [str(gone)]
+        self.trust(self.repo)
+        item, = self.failing()
+        self.assertEqual((item["label"], item["action"]), (f"Project widgets: add_dirs: {gone} is not a folder", {}))
+        tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
+        self.assertEqual(self.tick()[0]["reason"], f"add_dirs: {gone} is not a folder")
+
+    def test_labels_that_cannot_be_read_fail_the_check_and_hold_the_start_with_its_fix(self):
+        with patch.object(self.fake, "gh_answer", side_effect=FileNotFoundError(2, "No such file or directory", "gh")):
+            unread, = self.failing()
+        self.assertEqual((unread["label"], unread["fix"]), (preflight.unread("acme/widgets"), system.INSTALL["gh"]))
+        tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
+        with patch.object(self.fake, "gh_answer", side_effect=tools.Hold("`gh label list` failed: HTTP 401: Bad credentials")):
+            unread, = self.failing()
+            task = self.tick()[0]
+        self.assertEqual(unread["fix"], "gh auth status")
+        self.assertIn("HTTP 401", unread["detail"])
+        self.assertEqual(task["reason"], f"{preflight.unread('acme/widgets')} Fix it with `gh auth status`, then Retry.")
+
+    def test_the_loop_reads_labels_for_the_pass_and_a_start_under_the_lock_reads_none(self):
+        tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
+        self.assertEqual((tasks.first_starts(self.cfg, "quota"), tasks.first_starts(self.cfg)), ([], ["widgets"]))
+        labels = preflight.survey(self.cfg, tasks.first_starts(self.cfg))
+        self.fake.gh.clear()
+        tasks.tick(self.cfg, [], labels=labels)
+        self.assertEqual((tasks.load_all()[0]["state"], self.fake.gh), ("working", []))
+        # A start the reading no longer covers, its project's issues moved since, waits for the next pass.
+        tasks.add(self.cfg, "widgets", "dev", "Make b.txt", "Create b.txt")
+        self.cfg["projects"]["widgets"]["issues_repo"] = "acme/elsewhere"
+        tasks.tick(self.cfg, [], labels=labels)
+        self.assertEqual((tasks.load_all()[1]["state"], self.fake.gh), ("queued", []))
+        tasks.tick(self.cfg, [], labels=preflight.survey(self.cfg, tasks.first_starts(self.cfg)))
+        self.assertEqual(tasks.load_all()[1]["state"], "working")
+
+    def test_an_unreadable_trust_record_passes_the_check_and_a_refused_start_names_the_folder(self):
+        self.trust_record.write_text("not json", encoding="utf-8")
+        trust = preflight.checks(self.cfg, "widgets")[0]
+        self.assertTrue(trust["ok"])
+        self.assertIn("could not be read", trust["detail"])
+        tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
+        with patch("deck.tools.launch", side_effect=tools.Hold("`claude --bg` failed: trust this folder first")), \
+                contextlib.redirect_stderr(io.StringIO()) as logged:
+            reason = self.tick()[0]["reason"]
+        self.assertIn(f"could not read whether it trusts {self.repo}", reason)
+        self.assertNotIn("claude --bg", reason)
+        self.assertIn("trust this folder first", logged.getvalue())  # Claude Code's own words go to deck.log
+
+    def test_trust_in_a_folder_covers_the_folders_inside_it(self):
+        self.assertTrue(preflight.trusted(self.shared / "deeper", {self.repo.parent}))
+        self.assertFalse(preflight.trusted(self.repo.parent, {self.repo}))
+        self.trust_record.write_text(json.dumps({"projects": {str(self.repo): {"hasTrustDialogAccepted": False}}}),
+                                     encoding="utf-8")
+        self.assertEqual(preflight.accepted(), set())
+
+
+if __name__ == "__main__":
+    unittest.main()

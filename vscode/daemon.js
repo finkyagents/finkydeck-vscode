@@ -463,6 +463,38 @@ function create(context, { call, readState, settings, changed, signIn }) {
     return setup;
   }
 
+  // Setup's Trust folder: a terminal in the folder running claude, so you accept its trust prompt
+  // yourself. The deck never writes Claude Code's trust record.
+  function trustFolder(check) {
+    if (!fs.existsSync(check.folder)) {
+      vscode.window.showErrorMessage(`${check.folder} is not a folder on this Mac.`);
+      return;
+    }
+    const terminal = vscode.window.createTerminal({ name: "Trust folder for Claude Code", cwd: check.folder,
+                                                    iconPath: new vscode.ThemeIcon("shield") });
+    terminal.sendText("claude");
+    terminal.show();
+    vscode.window.showInformationMessage(`Accept Claude Code's trust prompt for ${check.folder}, then Check setup again.`);
+  }
+
+  // Setup's Create labels: after a confirm, `deck labels` creates the labels it showed that the project's
+  // issues repository still lacks, in the repository it showed, then Setup is checked again.
+  async function createLabels(check) {
+    const go = await vscode.window.showWarningMessage(`Create ${check.labels.join(", ")} in ${check.repo}?`,
+                                                      { modal: true, detail: "The deck sets these labels on issues." }, "Create labels");
+    if (go !== "Create labels") return null;
+    let made = null;
+    try {
+      made = JSON.parse((await deckCommand(model.labelsCommand(check))).stdout);
+      vscode.window.showInformationMessage(made.created.length ? `Created in ${made.repo}: ${made.created.join(", ")}.`
+                                                               : `${made.repo} has every label the deck sets.`);
+    } catch (error) {
+      vscode.window.showErrorMessage(`The labels were not created: ${model.redact(String(error.stderr || error.message).trim()).slice(0, 400)}`);
+    }
+    await checkSetup();
+    return made;
+  }
+
   // config.toml through the deck's own `deck config`: get, set and remove-project, with --json. A refusal
   // throws with the deck's reason as its message. The deck need not be running.
   /** @returns {Promise<any>} */
@@ -573,7 +605,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     add("finkydeck.addProject", addProject);
   }
 
-  return { update, register, info, pair, revoke, probe, stop, start, configGet, configSet, configRemoveProject, reloadConfig, running: () => Boolean(last.state),
+  return { update, register, info, pair, revoke, probe, stop, start, trustFolder, createLabels, configGet, configSet, configRemoveProject, reloadConfig, running: () => Boolean(last.state),
            started: () => (last.state && last.state.deck ? last.state.deck.started : null) };
 }
 

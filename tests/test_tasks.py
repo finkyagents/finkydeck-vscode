@@ -1464,10 +1464,21 @@ class TasksTest(ProjectTest):
                                          "--repo=acme/widgets"]])  # same kind: no relabel
         self.assertEqual(tasks.STARTING, set())
 
+    def test_run_names_a_missing_label_and_its_fix_before_it_edits_the_issue(self):
+        self.widgets()
+        self.github.issue(5, "Research or build", "kind:implementation")
+        self.fake.repo_labels.remove("kind:research")
+        with self.assertRaises(tools.Hold) as held:
+            tasks.run_issue(self.cfg, self.card(5), "research", me="me")
+        self.assertEqual(str(held.exception), "acme/widgets lacks the label kind:research that the deck sets on issues. Fix it "
+                         "with Create labels under Setup in the sidebar (or `python3 -m deck labels widgets`), then Run it again.")
+        self.assertEqual((self.edits(), tasks.load_all(), tasks.STARTING), ([], [], set()))
+
     def test_run_relabels_with_the_kind_labels_config_names(self):
         self.widgets()
         self.cfg = self.cfg | {"labels": config.DEFAULTS["labels"] | {"research": "type:research", "implementation": "type:build"}}
         self.github.issue(9, "Build it", "type:research", "kind:research")
+        self.fake.repo_labels += ["type:research", "type:build"]
         tasks.run_issue(self.cfg, self.card(9), "dev")
         edit, = self.edits()
         self.assertIn("--add-label=type:build", edit)
@@ -1522,7 +1533,8 @@ class TasksTest(ProjectTest):
         self.assertEqual(self.fake.review_args, [("gpt-6.2-sol", "high")] * 3)
         self.assertIn("You are finished when every changed file has been checked", self.fake.reviews[0])
         self.assertEqual([task["state"] for task in self.tick("done")], ["ready"] * 3)
-        self.assertEqual(self.fake.gh, [])
+        # gh only read the repository's labels, when each issue's task first started.
+        self.assertEqual({call[0] for call in self.fake.gh}, {"label"})
 
     def test_a_review_cut_short_by_a_restart_runs_again(self):
         # The deck restarted while Codex ran: an empty result left by an older deck starts the review again.
