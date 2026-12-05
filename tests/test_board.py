@@ -1,0 +1,539 @@
+"""The board: a GitHub Projects board read whole, then by stamp and delta, kept in memory and on disk; its
+writes (Status, Priority, a new issue), each checked against the rows and fields the deck has read; where
+a ticket stands for Run ready; and the Status syncs the task state machine asks for. gh answers for the
+fake board acme/1."""
+
+import importlib.util
+import unittest
+
+if importlib.util.find_spec("deck.board") is None:
+    raise unittest.SkipTest("deck/board.py is not here yet")
+
+import json
+import threading
+import time
+import tomllib
+from datetime import UTC, datetime
+from pathlib import Path
+from unittest.mock import patch
+
+from support import NOW, FakeGitHub, ProjectTest
+
+from deck import board, config, events, tasks, tools
+
+
+class BoardTest(ProjectTest):
+    def setUp(self):
+        super().setUp()
+        for kept in (board.CACHE, board.WATCHED, board.GONE, board.LISTED, board.VIEWER):  # the board's copies are the process's own
+            patcher = patch.dict(kept)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def rows(self):
+        """Board acme/1 as a client reads it: its rows by issue number."""
+        return {row["number"]: row for row in board.view(self.cfg, "acme/1")["items"]}
+
+    def run_card(self, number, kind):
+        """Run on a card, as the deck's API does it: the item read again, then its task queued."""
+        key, entry, _ = board.locate(f"PVTI_{number}")
+        row = board.decorate(self.cfg, board.refresh(key, f"PVTI_{number}"), entry)
+        target = {"key": key, "project_id": entry["project"]["id"], "item_id": f"PVTI_{number}"}
+        return tasks.run_issue(self.cfg, row, kind, (), board.viewer(), target)
+
+    def test_a_board_that_left_the_list_loses_its_saved_copy(self):
+        folder = config.HOME / "boards"
+        folder.mkdir(parents=True)
+        for name in ("acme-1.json", "acme-2.json"):
+            (folder / name).write_text("{}", encoding="utf-8")
+        row = {"item": "PVTI_1", "title": "Kept"}
+        fields = {"project": {"id": "PVT_2"}, "fields": {}, "names": {}, "stamp": {}, "synced": 1, "full_at": 1, "checked": 1, "error": ""}
+        board.land("acme/2", time.time(), fields, {"PVTI_1": row}, replace=True)
+        board.watch("acme/2")
+        began = time.time() - 1  # a sync of acme/2 already under way when it leaves the list
+        board.forget_gone({"acme/1"})
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), ["acme-1.json"])
+        self.assertNotIn("acme/2", board.CACHE)
+        self.assertNotIn("acme/2", board.watched())
+        # That sync lands: it is answered, but neither cached nor saved, so the board does not come back.
+        landed = board.land("acme/2", began, {"checked": began, "error": ""}, {"PVTI_1": row}, replace=True)
+        self.assertEqual(landed["items"], {"PVTI_1": row})
+        board.land("acme/2", began, {"checked": began, "error": "gone"})  # as sync records a failure
+        board.merge_row("acme/2", row)  # a write's answer after it left
+        self.assertEqual((sorted(path.name for path in folder.iterdir()), "acme/2" in board.CACHE), (["acme-1.json"], False))
+        # A read that begins after it left (the board is back, or opened again) keeps it as any read does.
+        board.land("acme/2", time.time() + 1, fields, {"PVTI_1": row}, replace=True)
+        self.assertIn("acme/2", board.CACHE)
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), ["acme-1.json", "acme-2.json"])
+        self.assertNotIn("acme/2", board.GONE)
+
+    def test_status_names_come_from_board_status_then_the_defaults(self):
+        self.write_config('[board_status]\nmerged = "Shipped"\n[board_status."Acme/1"]\naccepted = "Review"\n')
+        loaded = config.load()
+        self.assertEqual([board.status_name(loaded, "acme/1", name) for name in config.TRANSITIONS],
+                         ["In progress", "Review", "Shipped"])
+        self.assertEqual(board.status_name(loaded, "acme/2", "accepted"), "In review")
+        self.assertEqual(tomllib.loads(config.TEMPLATE), {})
+
+    def test_board_rows_come_whole_then_by_stamp_delta_and_full_refresh(self):
+        self.widgets()
+        github = self.github
+        github.issue(5, "A <b>question</b>", "kind:research", "area:C", parent=2, assignees=("me",))
+        github.issue(2, "Area C epic", "kind:research", "area:C", sub=(4, 1), status="Ready", priority="Urgent")
+        github.issue(7, "Fix it", kind="PullRequest", status="In review", priority=None, state="MERGED")
+        github.draft("PVTI_d1", "Just an idea")
+        github.items["PVTI_5"]["content"]["closedByPullRequestsReferences"]["nodes"] = [
+            {"number": 7, "state": "MERGED", "url": "https://github.com/acme/widgets/pull/7"}]
+        github.items["PVTI_5"]["content"]["body"] = "x" * 5000
+        github.page = 2
+        self.assertEqual(board.boards(self.cfg), {"boards": [{
+            "key": "acme/1", "id": "PVT_acme1", "owner": "acme", "number": 1, "title": "Widgets",
+            "url": "https://github.com/orgs/acme/projects/1", "closed": False, "updated": NOW, "repos": ["acme/widgets"]}],
+            "problems": []})
+        board.boards(self.cfg)  # read at most every 10 minutes
+        self.assertEqual(github.ops(), ["Boards"])
+
+        shown = board.view(self.cfg, "acme/1")
+        # The schema, the stamp, then the items 2 to a page.
+        self.assertEqual(github.ops()[1:], ["BoardSchema", "BoardStamp", "BoardItems", "BoardItems"])
+        self.assertEqual(github.calls[-1][1], {"id": "PVT_acme1", "after": "2", "query": None})
+        fields = shown["fields"]
+        self.assertEqual([option["name"] for option in fields["status"]["options"]],
+                         ["Backlog", "Ready", "In progress", "In review", "Done"])
+        self.assertEqual((fields["priority"]["id"], fields["priority"]["project_field"], fields["priority"]["options"][0]),
+                         ("IFSS_prio", "PVTSSF_prio", {"id": "IFSSO_urgent", "name": "Urgent"}))
+        self.assertEqual((fields["size"]["options"], fields["iteration"]["options"], fields["workflows"]),
+                         ([{"id": "z_s", "name": "S"}, {"id": "z_l", "name": "L"}], [], ["Item closed"]))
+        rows = {row["item"]: row for row in shown["items"]}
+        self.assertEqual(list(rows), ["PVTI_5", "PVTI_2", "PVTI_7", "PVTI_d1"])  # board order
+        question = rows["PVTI_5"]
+        self.assertEqual(question | {"body": None}, {
+            "item": "PVTI_5", "type": "ISSUE", "issue_id": "I_5", "number": 5, "repo": "acme/widgets",
+            "project": "widgets", "board": "acme/1", "kind": "research", "title": "A <b>question</b>", "state": "OPEN",
+            "status": "Backlog", "status_id": "s_backlog", "priority": "High", "priority_id": "IFSSO_high", "size": None,
+            "iteration": None, "assignees": ["me"], "labels": ["kind:research", "area:C"], "milestone": "M1",
+            "parent": {"number": 2, "title": "Parent", "repo": "acme/widgets"}, "sub": {"total": 0, "completed": 0},
+            "prs": [{"number": 7, "state": "MERGED", "url": "https://github.com/acme/widgets/pull/7"}],
+            "updated": NOW, "trusted": True, "url": "https://github.com/acme/widgets/issues/5", "body": None,
+            "task": None, "actions": ["research", "dev", "move", "priority"],
+            "flow": {"state": "", "guarded": False, "blockers": [], "untracked": [], "batch": False}})
+        self.assertEqual(len(question["body"]), 4096)
+        self.assertEqual((rows["PVTI_7"]["type"], rows["PVTI_7"]["state"], rows["PVTI_7"]["actions"]),
+                         ("PULL_REQUEST", "MERGED", ["move"]))
+        self.assertEqual((rows["PVTI_d1"]["type"], rows["PVTI_d1"]["number"], rows["PVTI_d1"]["state"], rows["PVTI_d1"]["project"],
+                          rows["PVTI_d1"]["actions"]), ("DRAFT_ISSUE", None, "DRAFT", None, ["move"]))
+        self.assertEqual(rows["PVTI_2"]["actions"], ["move", "priority"])  # an epic: its sub-issues are the work
+        self.assertFalse(shown["stale"])
+        saved = config.HOME / "boards" / "acme-1.json"
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(len(json.loads(saved.read_text(encoding="utf-8"))["items"]), 4)
+        self.assertEqual(events.revisions().get("board:acme/1"), 1)
+        self.assertIn("acme/1", board.watched())
+        github.page = 100
+
+        # Nothing changed: one stamp check, 1 point.
+        github.calls.clear()
+        board.sync("acme/1")
+        self.assertEqual((github.ops(), events.revisions()["board:acme/1"]), (["BoardStamp"], 1))
+        # An issue edited today: a delta from the day before the last sync, merged by item id.
+        github.items["PVTI_2"]["content"]["updatedAt"] = github.items["PVTI_7"]["content"]["updatedAt"] = "2026-11-23T08:00:00Z"
+        github.items["PVTI_2"]["content"]["title"] = "Area C, renamed"
+        github.items["PVTI_5"]["content"]["updatedAt"] = "2026-01-01T00:00:00Z"
+        board.CACHE["acme/1"]["synced"] = datetime(2026, 11, 23, 0, 30, tzinfo=UTC).timestamp()
+        github.calls.clear()
+        rows = {row["item"]: row for row in board.sync("acme/1")["items"].values()}
+        self.assertEqual(github.ops(), ["BoardStamp", "BoardItems"])
+        self.assertEqual(github.calls[1][1]["query"], "updated:>=2026-11-22")
+        self.assertEqual((list(rows), rows["PVTI_2"]["title"]), (["PVTI_5", "PVTI_2", "PVTI_7", "PVTI_d1"], "Area C, renamed"))
+        self.assertEqual(events.revisions()["board:acme/1"], 2)
+        # A new item changes the count: the whole board is read again.
+        github.issue(8, "New one", "kind:implementation")
+        github.calls.clear()
+        self.assertEqual(len(board.sync("acme/1")["items"]), 5)
+        self.assertEqual(github.ops(), ["BoardStamp", "BoardSchema", "BoardStamp", "BoardItems"])
+        # So is a board last read whole 15 minutes ago, even with no change.
+        board.CACHE["acme/1"]["full_at"] -= board.FULL_EVERY
+        github.calls.clear()
+        board.sync("acme/1")
+        self.assertEqual(github.ops()[0], "BoardSchema")
+        # GitHub failing keeps the rows and shows the board as stale, once.
+        github.fail.add("BoardStamp")
+        before = events.revisions()["board:acme/1"]
+        board.sync("acme/1")
+        board.sync("acme/1")
+        shown = board.view(self.cfg, "acme/1")
+        self.assertEqual((len(shown["items"]), shown["stale"]), (5, True))
+        self.assertIn("BoardStamp refused", shown["error"])
+        self.assertEqual(events.revisions()["board:acme/1"], before + 1)
+        github.fail.clear()
+        board.sync("acme/1")
+        self.assertFalse(board.view(self.cfg, "acme/1")["stale"])
+
+        # A card written while a read is in flight keeps what the write left, whichever read it is.
+        github.calls.clear()
+        real_stamp, real_pages = board.stamp_of, board.pages
+
+        def write_during(read, item, status):
+            def wrapped(*args, **kwargs):
+                answer = read(*args, **kwargs)
+                board.merge_row("acme/1", board.CACHE["acme/1"]["items"][item] | {"status": status})
+                return answer
+            return wrapped
+        with patch("deck.board.stamp_of", write_during(real_stamp, "PVTI_5", "Done")):
+            self.assertEqual(board.sync("acme/1")["items"]["PVTI_5"]["status"], "Done")  # the stamp matches
+        github.items["PVTI_7"]["content"]["updatedAt"] = "2026-11-24T08:00:00Z"
+        with patch("deck.board.pages", write_during(real_pages, "PVTI_7", "Ready")):
+            self.assertEqual(board.sync("acme/1")["items"]["PVTI_7"]["status"], "Ready")  # a delta that read it before
+        board.CACHE["acme/1"]["full_at"] -= board.FULL_EVERY
+        with patch("deck.board.pages", write_during(real_pages, "PVTI_8", "Ready")):
+            self.assertEqual(board.sync("acme/1")["items"]["PVTI_8"]["status"], "Ready")  # a full read
+        with patch("deck.board.pages", lambda *args, **kwargs: (board.merge_row("acme/1", drop="PVTI_d1"), real_pages(*args, **kwargs))[1]):
+            self.assertNotIn("PVTI_d1", board.sync("acme/1", full=True)["items"])  # a card dropped meanwhile stays dropped
+        board.sync("acme/1", full=True)  # the next read, begun after them all, takes GitHub's word again
+        self.assertEqual(board.CACHE["acme/1"]["items"]["PVTI_5"]["status"], "Backlog")
+        self.assertEqual(board.CACHE["acme/1"]["written"], {})
+
+        # After a restart the board opens from its copy on disk, with no call to GitHub, and the loop
+        # checks it on its next pass.
+        board.CACHE.clear()
+        board.WAKE.clear()
+        github.calls.clear()
+        self.assertEqual(len(board.view(self.cfg, "acme/1")["items"]), 5)
+        self.assertEqual((github.calls, board.WAKE.is_set()), ([], True))
+        stop = threading.Event()
+        loop = threading.Thread(target=board.board_loop, args=(self.cfg, stop), daemon=True)
+        loop.start()
+        for _ in range(100):
+            if "BoardStamp" in github.ops():
+                break
+            time.sleep(0.05)
+        stop.set()
+        board.WAKE.set()
+        loop.join(5)
+        self.assertIn("BoardStamp", github.ops())
+        self.assertFalse(loop.is_alive())
+
+    def test_every_id_is_checked_and_a_move_can_be_undone(self):
+        self.widgets()
+        github = self.github
+        github.issue(5, "Question", "kind:research")
+        github.issue(6, "Other repo's", "kind:research")
+        github.items["PVTI_6"]["content"]["repository"]["nameWithOwner"] = "acme/elsewhere"
+        self.assertEqual(board.boards(self.cfg)["boards"][0]["key"], "acme/1")
+        for owner, number in (("acme", None), ("acme", 0), ("-x", 1), ("acme", "1x")):
+            with self.assertRaises(tools.Hold, msg=(owner, number)):
+                board.board_key(owner, number)
+        for key in ("other/1", "acme/2"):
+            with self.assertRaises(tools.Hold, msg=key):
+                board.view(self.cfg, key)
+        self.assertEqual(board.board_key("ACME", "1"), "acme/1")  # GitHub logins ignore case
+        shown = board.view(self.cfg, "acme/1")
+        self.assertEqual((shown["project"]["key"], board.viewer()), ("acme/1", "me"))
+        self.assertEqual(shown["done_status"], "Done")  # where a closed issue's card belongs: the merged Status
+        self.cfg["board_status"] = {"merged": "Released", "acme/1": {"merged": "Shipped"}}
+        self.assertEqual(board.view(self.cfg, "acme/1")["done_status"], "Shipped")
+        self.cfg["board_status"] = {}
+        other = next(row for row in shown["items"] if row["number"] == 6)
+        self.assertEqual((other["project"], other["actions"]), (None, ["move", "priority"]))  # no deck project works there
+
+        # Moves: only a known item, only to one of the board's Status options; Undo goes back where it was.
+        for item, status_id in (("PVTI_99", "s_ready"), ("nope", "s_ready"), (5, "s_ready"), ("PVTI_5", "s_nope"),
+                                ("PVTI_5", 3)):
+            with self.assertRaises(tools.Hold, msg=(item, status_id)):
+                board.move(self.cfg, item, status_id)
+        self.assertEqual(github.status(5), "Backlog")
+        row, was = board.move(self.cfg, "PVTI_5", "s_ready")
+        self.assertEqual((row["status"], was, github.status(5)), ("Ready", "s_backlog", "Ready"))
+        self.assertEqual(self.rows()[5]["status"], "Ready")
+        row, was = board.move(self.cfg, "PVTI_5", was)
+        self.assertEqual((row["status"], was), ("Backlog", "s_ready"))
+        row, _ = board.move(self.cfg, "PVTI_5", None)
+        self.assertEqual((row["status"], github.status(5)), (None, None))
+        self.assertIn("BoardClear", github.ops())
+        # A write the re-read cannot confirm still shows on the card.
+        github.fail.add("BoardItem")
+        row, _ = board.move(self.cfg, "PVTI_5", "s_done")
+        self.assertEqual((row["status"], row["status_id"]), ("Done", "s_done"))
+        github.fail.clear()
+
+        # Priority: an issue field, set with setIssueFieldValue; only the board's options.
+        for option in ("IFSSO_none", "s_ready", ["IFSSO_low"]):
+            with self.assertRaises(tools.Hold, msg=option):
+                board.set_priority(self.cfg, "PVTI_5", option)
+        row = board.set_priority(self.cfg, "PVTI_5", "IFSSO_low")
+        self.assertEqual((row["priority"], row["priority_id"]), ("Low", "IFSSO_low"))
+        self.assertEqual(github.calls[-2][1]["input"], {"issueId": "I_5", "issueFields": [
+            {"fieldId": "IFSS_prio", "singleSelectOptionId": "IFSSO_low"}]})
+        self.assertIsNone(board.set_priority(self.cfg, "PVTI_5", None)["priority"])
+        # Priority belongs to the issue, so a card archived since the board was read is refused before the write.
+        github.issue(4, "Archived since", "kind:research")
+        board.sync("acme/1", full=True)
+        github.items["PVTI_4"]["isArchived"] = True
+        github.calls.clear()
+        with self.assertRaisesRegex(board.Gone, "^That item is no longer on the board$"):
+            board.set_priority(self.cfg, "PVTI_4", "IFSSO_low")
+        self.assertEqual(github.ops(), ["BoardItem"])
+        del github.items["PVTI_4"]
+        # An item that left the board: GitHub refuses the write, and reading it again drops it.
+        del github.items["PVTI_6"]
+        with self.assertRaisesRegex(tools.Hold, "^GitHub: Could not resolve to a node with the global id of 'PVTI_6'$"):
+            board.move(self.cfg, "PVTI_6", "s_ready")
+        with self.assertRaisesRegex(board.Gone, "^That item is no longer on the board$"):
+            board.refresh("acme/1", "PVTI_6")
+        self.assertNotIn(6, self.rows())
+        with self.assertRaisesRegex(tools.Hold, "on no board the deck has read"):
+            board.locate("PVTI_6")
+
+    def test_a_new_issue_is_made_only_in_a_configured_repository_and_always_answered(self):
+        self.widgets()
+        github = self.github
+        github.issue(5, "Question", "kind:research")
+        board.view(self.cfg, "acme/1")
+        good = {"key": "acme/1", "repo": "acme/widgets", "title": "Find out", "body": "Why?", "kind": "research",
+                "priority": "IFSSO_high", "parent": "PVTI_5", "status": "s_ready"}
+        for bad in ({"repo": "acme/elsewhere"}, {"repo": "other/widgets"}, {"repo": 5}, {"title": " "}, {"title": "x" * 300},
+                    {"kind": "spec"}, {"priority": "s_ready"}, {"parent": "PVTI_99"}, {"parent": "PVTI_x;"},
+                    {"status": "IFSSO_high"}, {"key": "other/1"}, {"body": 5}):
+            with self.assertRaises(tools.Hold, msg=bad):
+                board.create(self.cfg, **(good | bad))
+        github.labels.discard("kind:decision")
+        with self.assertRaisesRegex(tools.Hold, "^acme/widgets has no kind:decision label$"):
+            board.create(self.cfg, **(good | {"kind": "decision"}))
+        self.assertNotIn("BoardCreate", github.ops())
+        made = board.create(self.cfg, **good)
+        sent = next(variables for operation, variables in github.calls if operation == "BoardCreate")["input"]
+        self.assertEqual(sent, {"repositoryId": "R_widgets", "title": "Find out", "body": "Why?", "projectV2Ids": ["PVT_acme1"],
+                                "labelIds": ["LA_kind:research"], "parentIssueId": "I_5",
+                                "issueFields": [{"fieldId": "IFSS_prio", "singleSelectOptionId": "IFSSO_high"}]})
+        row = made["row"]
+        self.assertEqual((row["number"], row["status"], row["priority"], row["labels"], row["parent"]["number"], made["problems"]),
+                         (6, "Ready", "High", ["kind:research"], 5, []))
+        self.assertEqual(made["issue"], {"id": "I_6", "number": 6, "url": "https://github.com/acme/widgets/issues/6",
+                                         "repo": "acme/widgets", "item": "PVTI_6"})
+        self.assertEqual(github.status(6), "Ready")
+        made = board.create(self.cfg, **(good | {"title": "Decide", "kind": "", "parent": None}))
+        self.assertEqual(made["row"]["labels"], [])
+        # Once GitHub has made the issue, it is answered even when its Status or card fails, so a client
+        # never makes it again.
+        github.fail.update({"BoardItem", "BoardMove"})
+        made = board.create(self.cfg, **(good | {"title": "Card unread", "parent": None}))
+        self.assertEqual((made["issue"]["number"], made["issue"]["url"], made["row"]),
+                         (8, "https://github.com/acme/widgets/issues/8", None))
+        self.assertEqual([problem.split(":")[0] for problem in made["problems"]],
+                         ["Its Status was not set", "Its card could not be read"])
+        github.fail.clear()
+        # An answer GitHub should never give is reported, and the issue it made is still named.
+        with patch.object(FakeGitHub, "BoardItem", lambda github, variables: {"node": {"id": "PVTI_9", "project": {"id": "PVT_acme1"}, "fieldValues": {"nodes": 5}}}):
+            made = board.create(self.cfg, **(good | {"title": "Odd answer", "parent": None, "status": None}))
+        self.assertEqual((made["issue"]["number"], made["row"]), (9, None))
+        self.assertIn("GitHub's answer was not what the deck expected", made["problems"][0])
+
+    def test_a_ticket_shows_where_it_stands_and_why_run_ready_leaves_it_out(self):
+        self.widgets()
+        github = self.github
+        github.issue(30, "Area A, phase 0", "kind:implementation", sub=(8, 0))
+
+        def ticket(number, body, *labels, **extra):
+            node = github.issue(number, f"Ticket {number}", *labels, parent=extra.pop("parent", 30), **extra)
+            node["content"]["body"] = f"**Epic:** #30\n**Blocked by:** {body}\n\n## What to build\n"
+        ticket(31, "nothing", "kind:implementation", "ready-for-agent")
+        ticket(32, "nothing", "kind:implementation", "ready-for-agent", "guarded")
+        ticket(33, "Build it, #31; Area D, phase 1 work; The owner's sessions (owner-run, no ticket)", "kind:implementation",
+               "blocked")
+        ticket(34, "nothing", "kind:spike", "ready-for-agent")
+        ticket(35, "nothing", "kind:implementation", "ready-for-agent", assignees=("alice",))
+        ticket(36, "Build it, #31", "kind:implementation", "ready-for-agent")  # labelled ready, but #31 is open
+        ticket(37, "Done before, #29", "kind:implementation", "ready-for-agent", assignees=("me",))
+        ticket(38, "nothing", "kind:implementation", "parked")
+        ticket(40, "Elsewhere, #12", "kind:implementation", "ready-for-agent")  # #12 is not on this board: it may be open
+        ticket(41, "Site work, acme/site#29", "kind:implementation", "ready-for-agent")  # not acme/widgets#29, which is closed
+        ticket(42, "Done before, ACME/Widgets#29", "kind:implementation", "ready-for-agent")  # its own repository, spelt out
+        ticket(43, "Area D, phase 1 work", "kind:implementation", "ready-for-agent")  # labelled ready, but waits on no ticket
+        github.issue(29, "Done before", "kind:implementation", state="CLOSED", status="Done", parent=30)
+        board.viewer()  # read first: a ticket assigned to you can still be one Run ready starts
+        rows = self.rows()
+        flows = {number: row["flow"] for number, row in rows.items()}
+        self.assertIsNone(flows[30])  # an epic is not a ticket
+        self.assertIsNone(flows[29])  # nor is a closed issue
+        self.assertEqual(flows[31], {"state": "ready", "guarded": False, "blockers": [], "untracked": [], "batch": True})
+        self.assertEqual(flows[32], {"state": "ready", "guarded": True, "blockers": [], "untracked": [], "batch": False})
+        self.assertEqual(flows[33], {"state": "blocked", "guarded": False, "blockers": [{"repo": None, "number": 31, "state": "OPEN"}],
+                                     "untracked": ["Area D, phase 1 work", "The owner's sessions (owner-run, no ticket)"],
+                                     "batch": False})
+        self.assertEqual(flows[37]["blockers"], [{"repo": None, "number": 29, "state": "CLOSED"}])
+        self.assertEqual(flows[40]["blockers"], [{"repo": None, "number": 12, "state": None}])
+        self.assertEqual(flows[41]["blockers"], [{"repo": "acme/site", "number": 29, "state": None}])
+        self.assertEqual(flows[42]["blockers"], [{"repo": None, "number": 29, "state": "CLOSED"}])
+        self.assertEqual({number for number, flow in flows.items() if flow and flow["batch"]}, {31, 37, 42})
+        self.assertEqual(flows[38]["state"], "parked")
+        reasons = {number: board.refusal(self.cfg, row, None, row["flow"]) for number, row in rows.items()}
+        self.assertEqual(reasons, {
+            29: "Issue #29 is not an open ticket", 30: "Issue #30 is not an open ticket", 31: None,
+            32: "Issue #32 is guarded; run it from its card",
+            33: "Issue #33 is blocked or parked",
+            34: "Issue #34 is not an implementation ticket; run it from its card",
+            35: "Issue #35 is assigned to alice; run it from its card",
+            36: "Issue #36 still waits on #31",
+            37: None,
+            38: "Issue #38 is blocked or parked",
+            40: "Issue #40 still waits on #12",
+            41: "Issue #41 still waits on acme/site#29",
+            42: None,
+            43: "Issue #43 still waits on work with no ticket"})
+        # A ticket with an open pull request is worked already, in or outside the deck.
+        github.items["PVTI_31"]["content"]["closedByPullRequestsReferences"]["nodes"] = [
+            {"number": 88, "state": "OPEN", "url": "https://github.com/acme/widgets/pull/88"}]
+        board.sync("acme/1", full=True)
+        row = self.rows()[31]
+        self.assertEqual((row["flow"]["batch"], board.refusal(self.cfg, row, None, row["flow"])),
+                         (False, "Issue #31 has an open pull request (#88); run it from its card"))
+
+    def test_a_public_projects_card_belongs_to_the_repositorys_own_project_and_finds_its_task(self):
+        self.public()
+        self.github.issue(5, "Build the ledger", "kind:implementation")
+        self.assertEqual(self.rows()[5]["project"], "widgets")  # the repository's own project, for the card
+        task = self.run_card(5, "dev")
+        self.assertEqual((task["project"], task["issue"]), ("demo", 5))
+        self.assertEqual(self.rows()[5]["task"]["id"], task["id"])  # the card finds the task in the code project
+        del self.cfg["projects"]["widgets"]
+        self.assertEqual(board.repos(self.cfg), {"acme/widgets": "demo"})
+        self.assertEqual(board.owners(self.cfg), ["acme"])
+
+    def test_status_follows_queue_accept_and_merge_and_a_failure_never_blocks_the_task(self):
+        self.widgets()
+        self.cfg["board_status"] = {"merged": "Shipped", "acme/1": {"accepted": "Review"}}
+        self.github.STATUS = [*FakeGitHub.STATUS[:3], ("s_review", "Review"), ("s_done", "Done")]
+        self.github.issue(5, "Build it", "kind:implementation")
+        self.github.issue(6, "Typed in by hand", "kind:implementation", status="Ready")
+        self.rows()
+        run = self.run_card(5, "dev")
+        board.drain(self.cfg)
+        task = tasks.get(run["id"])
+        self.assertEqual((self.github.status(5), task.get("board_sync")), ("In progress", None))
+        self.assertEqual([item["text"] for item in task["history"]], ["Board acme/1: Status set to In progress"])
+        self.assertEqual(self.rows()[5]["status"], "In progress")
+        # Merged names an option the board lacks: recorded, and the task goes on.
+        task = self.to_merged(next(item for item in self.tick() if item["id"] == run["id"]))
+        self.assertEqual(task["state"], "merged")
+        self.assertEqual(task["board_sync"]["to"], "merged")
+        board.drain(self.cfg)
+        task = tasks.get(run["id"])
+        self.assertEqual(task["history"][-1]["text"], "Board Status not set for merged: Board acme/1 has no Status option 'Shipped'")
+        self.assertNotIn("board_sync", task)
+        self.assertEqual(self.github.status(5), "In progress")  # accept's Review was replaced by merge before a drain
+
+        # A task queued by hand for an issue finds its card through issue.projectItems, then keeps it. Its
+        # items on boards of other owners, or on one of ours that does not list the repository, come after.
+        self.github.other_boards = [
+            {"id": "PVTI_theirs", "project": {"id": "PVT_other", "number": 4, "closed": False, "owner": {"login": "someone"},
+                                             "repositories": {"nodes": [{"nameWithOwner": "acme/widgets"}]}}},
+            {"id": "PVTI_side", "project": {"id": "PVT_acme9", "number": 9, "closed": False, "owner": {"login": "Acme"},
+                                           "repositories": {"nodes": []}}}]
+        del self.cfg["board_status"]["merged"]
+        made = tasks.add(self.cfg, "widgets", "dev", "By hand", "Work issue 6", issue=6)
+        self.tick()
+        board.drain(self.cfg)
+        task = tasks.get(made["id"])
+        self.assertEqual((task["board"], self.github.status(6)),
+                         ({"key": "acme/1", "project_id": "PVT_acme1", "item_id": "PVTI_6"}, "In progress"))
+        self.assertIn("IssueItems", self.github.ops())
+        self.assertNotIn("PVT_other", json.dumps(self.github.calls))
+        # Only a board of another owner: no Status is written, and nothing is recorded.
+        self.github.other_boards = self.github.other_boards[:1]
+        alone = tasks.add(self.cfg, "widgets", "dev", "Theirs", "Work issue 99", issue=99)
+        self.github.issue(99, "On their board only", "kind:implementation")
+        with patch.object(FakeGitHub, "IssueItems", lambda github, variables: {"repository": {"issue": {
+                "id": "I_99", "projectItems": {"nodes": github.other_boards}}}}):
+            board.drain(self.cfg)
+        self.assertEqual((tasks.get(alone["id"]).get("board"), tasks.get(alone["id"]).get("history")), (None, None))
+        self.assertNotIn("PVTI_theirs", json.dumps(self.github.calls))
+        # A stored target outside the configured owners is refused before any write.
+        stray = tasks.get(alone["id"]) | {"board": {"key": "someone/4", "project_id": "PVT_other", "item_id": "PVTI_theirs"},
+                                          "board_sync": {"to": "queued", "at": 2}}
+        tasks.save(stray)
+        board.drain(self.cfg)
+        self.assertEqual(tasks.get(alone["id"])["history"][-1]["text"],
+                         "Board Status not set for queued: someone owns no repository of a deck project")
+        self.edit(task, "done\n")
+        for _state in ("testing", "reviewing", "ready"):
+            task = next(item for item in self.tick("done") if item["id"] == made["id"])
+        tasks.accept(self.cfg, task)
+        board.drain(self.cfg)
+        self.assertEqual(self.github.status(6), "Review")  # [board_status."acme/1"]
+        # GitHub refusing the write is recorded in the history; the task is not held.
+        self.github.fail.add("BoardMove")
+        tasks.merge(self.cfg, tasks.get(made["id"]))
+        board.drain(self.cfg)
+        task = tasks.get(made["id"])
+        self.assertEqual((task["state"], self.github.status(6)), ("merged", "Review"))
+        self.assertIn("Board Status not set for merged: `gh api graphql` failed: gh: BoardMove refused", task["history"][-1]["text"])
+        # A task with no issue, or in a project without a GitHub repository, has no card to move.
+        self.assertNotIn("board_sync", tasks.add(self.cfg, "widgets", "dev", "No issue", "Do it"))
+        self.assertNotIn("board_sync", tasks.add(self.cfg, "demo", "dev", "Local", "Do it", issue=3))
+        # A sync superseded while it ran leaves the newer request alone.
+        newer = tasks.add(self.cfg, "widgets", "dev", "Superseded", "Work issue 5", issue=5)
+        real_set = board.set_status
+
+        def set_status(cfg, task, transition):
+            moved = tasks.get(task["id"]) | {"board_sync": {"to": "accepted", "at": 1}}
+            tasks.save(moved)
+            return real_set(cfg, task, transition)
+        with patch("deck.board.set_status", set_status):
+            board.drain(self.cfg)
+        self.assertEqual(tasks.get(newer["id"])["board_sync"], {"to": "accepted", "at": 1})
+
+    def test_board_fields_and_timings_are_read_from_config(self):
+        self.addCleanup(board.configure, config.DEFAULTS)
+        board.configure(config.DEFAULTS | {"board_fields": {"status": "Stage", "priority": "Urgency", "size": "Effort"},
+                                           "board_watch_seconds": 300, "board_check_seconds": 15, "board_full_minutes": 5,
+                                           "board_list_minutes": 2})
+        self.assertEqual((board.WATCH, board.STAMP_EVERY, board.FULL_EVERY, board.BOARDS_AGE), (300, 15, 300, 120))
+        fields = board.schema_of({"fields": {"nodes": [
+            {"__typename": "ProjectV2SingleSelectField", "id": "f1", "name": "Status", "options": [{"id": "a", "name": "A"}]},
+            {"__typename": "ProjectV2SingleSelectField", "id": "f2", "name": "Stage", "options": [{"id": "b", "name": "B"}]},
+            {"__typename": "ProjectV2SingleSelectField", "id": "f3", "name": "Effort", "options": []},
+            {"__typename": "ProjectV2SingleSelectField", "id": "f4", "name": "Urgency", "isIssueField": True,
+             "issueField": {"id": "i1", "name": "Urgency", "options": [{"id": "u", "name": "U"}]}}]}})
+        self.assertEqual((fields["status"]["id"], fields["size"]["id"], fields["priority"]["id"]), ("f2", "f3", "i1"))
+        node = self.github.issue(5, "Five", "kind:implementation", priority=None)
+        node["fieldValues"]["nodes"].append({"__typename": "ProjectV2ItemFieldSingleSelectValue", "name": "B", "optionId": "b",
+                                             "field": {"id": "f2", "name": "Stage"}})
+        self.assertEqual(board.row_of(node)["status"], "B")
+        before = board.WATCH
+        board.watch("acme/1")
+        self.assertGreater(board.WATCHED["acme/1"], time.time() + before - 5)
+
+    def test_board_writes_wait_for_fields_read_with_the_names_config_has_now(self):
+        self.widgets()
+        self.github.issue(5, "Five", "kind:implementation")
+        self.rows()
+        self.assertEqual(board.CACHE["acme/1"].get("names"), config.DEFAULTS["board_fields"])
+        self.addCleanup(board.configure, config.DEFAULTS)
+        board.configure(config.DEFAULTS | {"board_fields": {"status": "Stage", "priority": "Priority", "size": "Size"}})
+        old = board.CACHE["acme/1"]["fields"]["status"]["id"]
+        self.assertIsNone(board.schema_for("acme/1")["status"])  # the Status sync reads the schema again
+        self.github.calls.clear()
+        with self.assertRaises(tools.Hold):  # this board has no field named Stage
+            board.move(self.cfg, "PVTI_5", "s_ready")
+        self.assertIn("BoardSchema", self.github.ops())  # read whole first
+        self.assertNotIn("BoardMove", self.github.ops())  # and nothing written through the old field id
+        entry = board.CACHE["acme/1"]
+        self.assertEqual((entry["names"]["status"], entry["fields"]["status"]), ("Stage", None))  # re-read under the new names
+        self.assertEqual(old, "PVTSSF_status")
+
+    def test_a_graphql_body_goes_through_a_private_file_that_is_removed_after(self):
+        seen = []
+
+        def run(args, **kwargs):
+            path = Path(args[4])
+            seen.append((path, path.stat().st_mode & 0o777, json.loads(path.read_text(encoding="utf-8"))))
+            return json.dumps({"errors": [{"message": "Bad credentials ☹"}]})
+        with patch("deck.tools.run", run), self.assertRaisesRegex(tools.Hold, "^GitHub: Bad credentials ☹$"):
+            board.graphql(board.VIEWER_QUERY, note="Café ✓")
+        (path, mode, sent), = seen
+        self.assertEqual((mode, sent), (0o600, {"query": board.VIEWER_QUERY, "variables": {"note": "Café ✓"}}))
+        self.assertFalse(path.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
