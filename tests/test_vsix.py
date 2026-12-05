@@ -192,10 +192,21 @@ class VsixTest(DeckTest):
         for text, said in (("![x](http://example.com/a.png)", "https"), ('<img src="//example.com/a.png">', "https"),
                            ("![x](data:image/png;base64,AAAA)", "https"), ("![x](media/deck.svg)", "SVG"),
                            ("![x](https://example.com/a.SVG?v=1)", "SVG"), ("<svg><circle/></svg>", "SVG"),
+                           ("![x](https://img.shields.io.example.com/a.svg)", "SVG"), ("![x](https://img.shields.io:8443/a.svg)", "SVG"),
+                           ("![x](https://github.com/o/r/raw/main/a.svg)", "SVG"),
                            ("![x][logo]\n\n[logo]: https://example.com/a.png", "inline")):
             (self.source / "README.md").write_text(f"# FinkyDeck\n{text}\n", encoding="utf-8")
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, said):
                 vsix.build(self.out)
+
+    def test_package_allows_svg_badges_from_the_hosts_vsce_trusts(self):
+        badges = ("![v](https://img.shields.io/visual-studio-marketplace/v/finkyagents.finkydeck.svg)\n"
+                  '<img src="https://IMG.SHIELDS.IO/badge/license-Apache-blue.svg">\n'
+                  "![ci](https://github.com/finkyagents/finkydeck-vscode/actions/workflows/check.yml/badge.svg)\n")
+        (self.source / "README.md").write_text(f"# FinkyDeck\n{badges}", encoding="utf-8")
+        with zipfile.ZipFile(vsix.build(self.out)) as archive:
+            readme = archive.read("extension/README.md").decode()
+        self.assertEqual(readme, f"# FinkyDeck\n{badges}")
 
 
 if __name__ == "__main__":
