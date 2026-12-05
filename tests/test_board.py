@@ -497,6 +497,26 @@ class BoardTest(ProjectTest):
         row = self.rows()[37]
         self.assertEqual((row["blocked_by"], row["flow"]["batch"]), ([], True))
 
+    def test_a_blocked_by_line_the_deck_cannot_read_holds_only_its_own_ticket_back(self):
+        self.widgets()
+        github = self.github
+        github.issue(30, "Area A, phase 0", "kind:implementation", sub=(2, 0))
+        github.issue(31, "Build it", "kind:implementation", "ready-for-agent", parent=30)
+        odd = github.issue(37, "Then this", "kind:implementation", "ready-for-agent", parent=30)
+        # A number longer than Python turns into an int by default.
+        odd["content"]["body"] = "x" * board.BODY_LIMIT + "\n**Blocked by:** #" + "9" * 5000 + "\n"
+        board.viewer()
+        rows = self.rows()  # the board still loads
+        self.assertEqual((rows[31]["blocked_by"], rows[31]["flow"]["batch"]), ([], True))
+        self.assertEqual((rows[37]["blocked_by"], rows[37]["flow"]["batch"]), (None, False))
+        self.assertEqual(board.refusal(self.cfg, rows[37], None, rows[37]["flow"]),
+                         "Issue #37 has a Blocked by line the deck cannot read; fix the line")
+        # Saved so, the row is not taken for one saved before rows kept their blockers.
+        board.CACHE.clear()
+        github.calls.clear()
+        board.sync("acme/1")
+        self.assertNotIn("BoardSchema", github.ops())
+
     def test_a_public_projects_card_belongs_to_the_repositorys_own_project_and_finds_its_task(self):
         self.public()
         self.github.issue(5, "Build the ledger", "kind:implementation")
