@@ -1059,3 +1059,11 @@ test("a card's kind comes from the deck's labels, and Done shows finkydeck.doneS
 test("the Attach terminal is created hidden, so no environment activation is typed into it", () => {
   assert.deepEqual(model.attachTerminal(7, "/w"), { name: "Deck #7", cwd: "/w", hideFromUser: true });
 });
+
+test("only macOS runs the deck, and elsewhere the extension says what the deck itself says", () => {
+  assert.equal(model.runsHere("darwin"), true);
+  for (const platform of ["win32", "linux", "freebsd", "", undefined]) assert.equal(model.runsHere(platform), false, String(platform));
+  assert.equal(model.MACOS_ONLY, "FinkyDeck runs on macOS in this release. Windows support is next.");
+  const main = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "..", "deck", "__main__.py"), "utf8");
+  assert.ok(main.includes(`sys.exit("${model.MACOS_ONLY}")`));
+});
