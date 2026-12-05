@@ -671,7 +671,8 @@ def new_item(cfg, sent):
             answer["start_error"] = "Its card could not be read, so it did not start; run it from the board"
         elif start:
             answer["task"] = run_card(cfg, made["row"]["item"], start, None)
-    except (Hold, AttributeError, KeyError, TypeError, ValueError) as problem:
+    # OSError: decorating the card reads the deck's task files, and a disk error there must not lose the issue.
+    except (Hold, AttributeError, KeyError, TypeError, ValueError, OSError) as problem:
         if start:
             answer["start_error"] = str(problem)
         else:
