@@ -97,7 +97,7 @@
     const rows = deck.setup.map((check) => el("li", { class: "check" }, icon("error"),
       el("span", { text: check.label }),
       el("div", { class: "check-fix" }, check.action
-        ? button(check.fix || "Fix", () => send(check.action), { kind: "secondary" })
+        ? button(check.fix || "Fix", () => send(check.action, { id: check.id }), { kind: "secondary" })
         : check.fix ? el("code", { text: check.fix }) : null),
       check.detail ? el("p", { class: "check-detail", text: check.detail }) : null));
     return section("setup", "Setup", { count: deck.setup.length, tone: "bad",

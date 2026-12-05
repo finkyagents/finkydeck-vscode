@@ -156,7 +156,8 @@ function activate(context) {
                                          attach: (id, session, cwd) => attach(id, session, cwd), refresh: () => refresh(),
                                          changed: () => side.update() });
   const config = settingsTab.create(context, { deck, refresh: () => refresh() });
-  const side = sidebar.create(context, { snapshot, known: () => ({ tasks: current.state ? current.state.tasks : [], boards: board.listed().answer }),
+  const side = sidebar.create(context, { snapshot, known: () => ({ tasks: current.state ? current.state.tasks : [], boards: board.listed().answer,
+                                                                     setup: model.setupRows(deck.info().setup) }),
                                          run: (message) => fromSidebar(message) });
   const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   bar.show();
@@ -209,6 +210,10 @@ function activate(context) {
         return vscode.env.openExternal(vscode.Uri.parse(message.task.pr));
       case "openWorktree":
         return openWorktree(message.task);
+      case "trustFolder":
+        return deck.trustFolder(message.check);
+      case "createLabels":
+        return deck.createLabels(message.check);
       default:
         return vscode.commands.executeCommand(`finkydeck.${message.command}`);
     }

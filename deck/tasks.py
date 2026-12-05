@@ -16,7 +16,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from . import config, events, redact, system, tools
+from . import config, events, preflight, redact, system, tools
 from .tools import Hold
 
 LOCK = threading.RLock()
@@ -1029,6 +1029,7 @@ def ignore(repo):
 def start(cfg, task, note=""):
     project = cfg["projects"][task["project"]]
     if not work(task).exists():
+        preflight.require(cfg, task["project"])
         # Inside the project, where Claude Code keeps its own background worktrees: a folder you
         # already trust, so the session starts without a trust prompt.
         task["worktree"] = str(project["path"] / ".claude" / "worktrees" / f"deck-{task['id']}")
@@ -1046,8 +1047,14 @@ def start(cfg, task, note=""):
     since = time.time()
     model, effort = profile(cfg, task)
     add_dirs, settings = access(cfg, project)
-    session_id = tools.launch(work(task), task["session"], brief(cfg, task, note), project["permission_mode"], model, effort,
-                              add_dirs, settings)
+    try:
+        session_id = tools.launch(work(task), task["session"], brief(cfg, task, note), project["permission_mode"], model,
+                                  effort, add_dirs, settings)
+    except Hold as error:
+        unchecked = preflight.unchecked(project)
+        if not unchecked:
+            raise
+        raise Hold(f"{unchecked} {error}") from error
     task.update(state="working", launched=time.time(), since=since, session_id=session_id, model=model, effort=effort)
     for key in ("reason", "waiting", "waiting_since", "waited", "asked", "asked_card", "heard", "session_uuid", "held_from", "overran", "uncollected",
                 "rate_limited", "limited_since", "woken", "wakes"):

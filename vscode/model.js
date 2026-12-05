@@ -269,11 +269,27 @@ function pythonInstall(platform) {
   return PYTHON_INSTALL[platform] || "Install Python 3.11 or newer";
 }
 
+// A project's setup gap the extension fixes itself: Trust folder opens a terminal running claude there, so
+// you accept its prompt; Create labels runs `deck labels` after a confirm. Each takes only what it needs
+// from the check, or null when the check does not carry it in the shape expected.
+function setupFix(action) {
+  if (!action || typeof action !== "object") return null;
+  if (action.kind === "trust" && typeof action.folder === "string" && action.folder.startsWith("/") && !action.folder.includes("\0")) {
+    return { action: "trustFolder", fix: "Trust folder", folder: action.folder };
+  }
+  if (action.kind === "labels" && !projectNameProblem(action.project) && typeof action.repo === "string"
+      && Array.isArray(action.labels) && action.labels.length && action.labels.every((l) => typeof l === "string")) {
+    return { action: "createLabels", fix: "Create labels", project: action.project, repo: action.repo, labels: action.labels };
+  }
+  return null;
+}
+
 // `deck doctor --json`'s report as the sidebar's Setup checklist: one row per failing check, with its fix.
 // `missing` is set when no Python 3.11 or newer was found, so doctor could not run. A row whose fix is a
 // command of the extension names it in `action`, a SIDEBAR_COMMANDS entry.
 /** @param {{ report?: any, missing?: boolean, platform?: string, error?: string } | null} setup
- *  @returns {{ id: string, label: string, fix: string, detail: string, action?: string }[]} */
+ *  @returns {{ id: string, label: string, fix: string, detail: string, action?: string, folder?: string,
+ *              project?: string, repo?: string, labels?: string[] }[]} */
 function setupRows(setup) {
   if (!setup) return [];
   /** @type {any[]} */
@@ -290,7 +306,8 @@ function setupRows(setup) {
   }
   return failing.map((c) => ({
     id: String(c.id).replace(/[^A-Za-z0-9_-]/g, "-"), label: c.label, fix: String(c.fix || ""), detail: String(c.detail || ""),
-    ...(c.id === "projects" ? { action: "addProject" } : c.id === "doctor" ? { action: "doctor" } : {}) }));
+    ...(c.id === "projects" ? { action: "addProject" } : c.id === "doctor" ? { action: "doctor" } : {}),
+    ...setupFix(c.action) }));
 }
 
 // The deck's own section of the sidebar: whether it runs, its slots, what to update, Setup, the usage
@@ -527,7 +544,8 @@ function taskCard(task) {
     updated: task.updated || 0, issue: task.issue || null, icon: icon(task),
     said: typeof said === "string" ? (said.length > SAID_LIMIT ? "…" + said.slice(-SAID_LIMIT) : said) : "",
     actions: (task.actions || []).filter((name) => Object.hasOwn(TASK_ACTIONS, name))
-      .map((name) => ({ name, label: TASK_ACTIONS[name].short, primary: TASK_ACTIONS[name].primary })),
+      // A held card's status is its reason, and Retry is what clears it: a button beside it, not in More.
+      .map((name) => ({ name, label: TASK_ACTIONS[name].short, primary: TASK_ACTIONS[name].primary || (name === "retry" && task.state === "held") })),
     attach: Boolean(task.attachable && validSession(task.session_id)),
     pr: Boolean(pullRequest(task.pr)), worktree: Boolean(task.worktree),
   };
@@ -559,16 +577,21 @@ function sidebarModel(input) {
 }
 
 const SIDEBAR_COMMANDS = new Set(["ready", "start", "stop", "restart", "forceStop", "showLog", "doctor", "addProject", "reinstall", "openSettings",
-  "pause", "resume", "refresh", "newTask", "openBoard", "pickBoard", "openTask", "act", "attach", "openPullRequest", "openWorktree"]);
+  "pause", "resume", "refresh", "newTask", "openBoard", "pickBoard", "openTask", "act", "attach", "openPullRequest", "openWorktree",
+  "trustFolder", "createLabels"]);
 const TASK_COMMANDS = new Set(["openTask", "act", "attach", "openPullRequest", "openWorktree"]);
 
 // A message from the sidebar's webview, checked: a task it names must be in the state the extension
 // read, and allow what is asked of it; a board must be one the deck listed. Returns the message as
 // used, with the task itself, or null.
-/** @param {{ tasks?: any[], boards?: any }} known @returns {any} */
+/** @param {{ tasks?: any[], boards?: any, setup?: any[] }} known @returns {any} */
 function sidebarMessage(message, known) {
   if (!message || typeof message !== "object" || !SIDEBAR_COMMANDS.has(message.command)) return null;
   const { command } = message;
+  if (command === "trustFolder" || command === "createLabels") {
+    const check = (known.setup || []).find((row) => row.action === command && row.id === message.id);
+    return check ? { command, check } : null;
+  }
   if (command === "openBoard" || command === "pickBoard") {
     const key = typeof message.key === "string" ? message.key : "";
     if (!key) return command === "openBoard" ? { command, key: "" } : null;

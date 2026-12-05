@@ -91,7 +91,8 @@ The same deck, from a checkout of this repository, with a Python 3.11 or newer:
 | `python3 -m deck serve` | Run the API and the task loop in this terminal |
 | `python3 -m deck install` | Start the deck at login, as a macOS LaunchAgent |
 | `python3 -m deck init` | Write a commented `config.toml` if there is none |
-| `python3 -m deck doctor` | Check what the deck needs: Python, `gh` and `git`, `gh`'s `project` scope, `config.toml` and each project |
+| `python3 -m deck doctor` | Check what the deck needs: Python, `gh` and `git`, `gh`'s `project` scope, `config.toml` and each project: its checkout, its GitHub remote, whether Claude Code trusts its folders, and whether its issues repository has the deck's labels |
+| `python3 -m deck labels <project>` | Create the labels the deck sets that the project's issues repository lacks, and only those |
 | `python3 -m deck add-project <path>` | Add a git checkout as a project |
 | `python3 -m deck config get\|set\|remove-project` | Read or change `config.toml`, as the Settings tab does |
 | `python3 -m deck add <project> <kind> "<title>" "<prompt>"` | Queue a task; `-` as the prompt reads it from standard input |
