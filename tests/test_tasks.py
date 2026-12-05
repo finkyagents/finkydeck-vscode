@@ -19,44 +19,12 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from support import DeckTest, FakeGitHub
+from support import ProjectTest
 
-from deck import config, events, system, tasks, tools
+from deck import config, system, tasks, tools
 
 
-class TasksTest(DeckTest):
-    def setUp(self):
-        super().setUp()
-        root = Path(self.temp.name).resolve()
-        origin, self.repo = root / "origin.git", root / "repo"
-        for args in (["git", "init", "-q", "--bare", "-b", "main", origin], ["git", "init", "-q", "-b", "main", self.repo]):
-            subprocess.run(args, check=True)
-        (self.repo / "README.md").write_text("start\n", encoding="utf-8")
-        for args in (["config", "user.email", "deck@example.invalid"], ["config", "user.name", "Deck test"],
-                     ["add", "-A"], ["commit", "-qm", "start"], ["remote", "add", "origin", origin],
-                     ["push", "-q", "origin", "main"]):
-            subprocess.run(["git", *args], cwd=self.repo, check=True)
-        self.cfg = config.DEFAULTS | {"projects": {"demo": config.PROJECT | {"path": self.repo, "test": "make test"}}}
-        self.fake = self.fake_tools()
-        self.fake.github = self.github = FakeGitHub()  # the board acme/1, of the repository acme/widgets
-        environment = patch.dict(os.environ)  # Claude's folder is ~/.claude unless a test moves it
-        environment.start()
-        self.addCleanup(environment.stop)
-        os.environ.pop("CLAUDE_CONFIG_DIR", None)
-        self.addCleanup(tools.ISSUES.clear)
-        self.addCleanup(tools.STOPPING.clear)
-        # The usage readings and event revisions are the process's own; each test starts from none.
-        for kept in (tools._admission, tools._codex, events.REVS, events.STATE):
-            patcher = patch.dict(kept)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        tools._codex["at"] = 1  # a first Codex read was tried and found nothing, so reviews may start
-
-    def widgets(self):
-        """A second project that runs its own skills, in the repository on the fake board."""
-        self.cfg["projects"]["widgets"] = self.cfg["projects"]["demo"] | {
-            "workflows": {"research": "research-topic", "dev": "implement-issue"}, "repo": "acme/widgets"}
-
+class TasksTest(ProjectTest):
     def card(self, number):
         """Issue `number` on the fake board, as Run reads its card: the fields run_issue looks at."""
         content = self.github.items[f"PVTI_{number}"]["content"]
@@ -78,26 +46,6 @@ class TasksTest(DeckTest):
                 "assignees": {"nodes": []}, "milestone": None, "parent": None,
                 "subIssuesSummary": {"total": 0, "completed": 0}, "issueFieldValues": {"nodes": []}}
 
-    def tick(self, state=None, hold=None, listed_at=None, **session):
-        """One pass in which every launched session reports `state`."""
-        listing = [{"id": f"id{index}", "sessionId": f"uuid-{index}", "name": item["name"], "kind": "background",
-                    "state": state, **session} for index, item in enumerate(self.fake.launched)] if state else []
-        tasks.tick(self.cfg, listing, hold, listed_at)
-        return tasks.load_all()
-
-    def to_merged(self, task, path="a.txt"):
-        """Run a started task through tests, Codex, Accept and Merge."""
-        tree = tasks.work(task)
-        (tree / path).parent.mkdir(parents=True, exist_ok=True)
-        (tree / path).write_text("done\n", encoding="utf-8")
-        (tree / tasks.REPORT).write_text("Did the work.\n", encoding="utf-8")
-        for state in ("testing", "reviewing", "ready"):
-            task = next(item for item in self.tick("done") if item["id"] == task["id"])
-            self.assertEqual(task["state"], state)
-        tasks.accept(self.cfg, task)
-        tasks.merge(self.cfg, task)
-        return task
-
     def transcript(self, uuid, *rows):
         """Write a session's transcript under a fake home; returns that home, for Path.home."""
         projects = Path(self.temp.name) / "fake-home" / ".claude" / "projects" / "-x"
@@ -113,17 +61,6 @@ class TasksTest(DeckTest):
     def typed(at, text):
         return {"type": "user", "isSidechain": False, "origin": {"kind": "human"}, "timestamp": at,
                 "message": {"role": "user", "content": text}}
-
-    def edit(self, task, text):
-        tree = tasks.work(task)
-        (tree / "a.txt").write_text(text, encoding="utf-8")
-        (tree / tasks.REPORT).write_text("Did the work.\n", encoding="utf-8")
-
-    def public(self):
-        """demo becomes a public code repository, acme/code, whose dev tickets are acme/widgets' issues on
-        the fake board; widgets still runs that repository's research."""
-        self.widgets()
-        self.cfg["projects"]["demo"] |= {"repo": "acme/code", "issues_repo": "acme/widgets"}
 
     def deny(self, *lines):
         (config.HOME / "deny").mkdir(parents=True, exist_ok=True)
