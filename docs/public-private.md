@@ -10,8 +10,16 @@ issues_repo = "octo-org/widget-planning"
 ```
 
 With `issues_repo` set, the deck treats the project as **public**. A remote that fetches from one
-repository and pushes to another counts as public too. The rule for a public project is simple: the
-private issue's number, title and text never reach anything the deck pushes.
+repository and pushes to another counts as public too. For a public project, the deck does two things:
+
+- **What it writes itself** leaves the private issue out: the branch name and its own commit messages
+  carry no issue number or title, and the pull request takes its title and body from the worker's report,
+  never from the issue or the task's prompt (below).
+- **What the worker wrote** is scanned against a [deny list](#the-deny-list) before every push. The scan
+  matches patterns. It does not compare the change with the private issue's text, so a sentence the
+  worker copied from the issue passes unless a pattern names it.
+
+Before you accept, read the branch and the pull request's title and body for anything private.
 
 ## Running a private issue in public code
 

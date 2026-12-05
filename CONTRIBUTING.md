@@ -19,8 +19,9 @@ It runs, in order:
 - `scripts/lint-public.sh`: no private names, home paths, plan references or history narration in the
   code, the scripts or these documents;
 - `scripts/lint-platform.sh`: calls that tie the deck to macOS stay in `deck/system.py`;
-- the extension's `npm run check` (`tsc`, then ESLint) and `npm test`. Run `npm ci` in `vscode/` once
-  first.
+- the extension's `npm run check` (`tsc`, then ESLint) and `npm test`. They need Node.js 22.13 or newer
+  in the 22 line, which CI uses, or Node.js 24 or newer: the pinned ESLint refuses older ones. Run
+  `npm ci` in `vscode/` once first.
 
 `sh scripts/check.sh lint`, `test` or `vscode` runs one part. CI runs the lint and type check on Linux,
 the tests on macOS, every pre-commit hook, and `scripts/lint-commits.sh` on the pull request's commits.

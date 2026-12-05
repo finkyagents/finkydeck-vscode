@@ -43,7 +43,9 @@ repository.
 
 ## Secrets
 
-No secret is stored in plain text, and none is written to a log.
+The deck stores no credential of its own but token hashes, and redacts the secret shapes it knows from
+its log and the records it keeps (see [Redaction](#redaction)). Text it reads from GitHub and from your
+files keeps its original content.
 
 - **The sign-in token** is 32 random bytes the extension makes and keeps in VS Code's SecretStorage, which
   the macOS keychain protects. It is never in settings, a log or a webview. The deck keeps only its
@@ -54,19 +56,31 @@ No secret is stored in plain text, and none is written to a log.
   `python3 -m deck pair --list` names the paired profiles, and `--revoke <label>` drops one. A revoked
   profile stays out until Reset sign-in is run in it.
 - **The deck holds no other credential.** The `gh`, worker and reviewer sign-ins stay in their own
-  keychain entries; the deck never reads them, so sessions, tests and reviews inherit none from it.
+  keychain entries, and the deck never reads them.
+- **Worker and reviewer sessions inherit the deck's environment.** The deck starts them without changing
+  it, so whatever is exported where the deck starts reaches them, credentials included: your shell's
+  environment for `deck serve`, VS Code's for **Start the deck**, launchd's for `deck install`. Start the
+  deck where nothing is exported that you would not hand an agent. Test runs are different: they get only
+  `PATH`, `HOME`, `USER`, `LANG` and their own `TMPDIR` (see [the test sandbox](#the-test-sandbox)).
 - **`config.toml` holds no secrets.** A value shaped like a token or key, or a key named like one, is
   refused.
 
 ### Redaction
 
-Before the deck writes or serves text, it replaces each known secret shape with `«redacted:<kind>»`:
-GitHub, Anthropic, OpenAI, AWS, Slack and Google keys, JWTs, private key blocks, `Authorization` and
-`Bearer` values, credentials in URLs, `password=`, `secret=`, `token=` and `api_key=` values, and the
-deck's own tokens. This covers `deck.log`, each task's history, reason and messages, review errors, test
-output, reports and the session log the task page shows. The worker's own transcript is left as it is.
-The extension redacts its notices and the log tab with the same patterns; both sides are tested against
-one shared set of cases.
+In the outputs below, the deck replaces each known secret shape with `«redacted:<kind>»`: GitHub,
+Anthropic, OpenAI, AWS, Slack and Google keys, JWTs, private key blocks, `Authorization` and `Bearer`
+values, credentials in URLs, `password=`, `secret=`, `token=` and `api_key=` values, and the deck's own
+tokens. The outputs are `deck.log`, each task's history, reason and messages, the reviewer's findings and
+errors, test output, reports and the session log the task page shows. The extension redacts its notices
+and the log tab with the same patterns; both sides are tested against one shared set of cases.
+
+Redaction matches shapes, so a secret in another form passes through. These are not redacted at all:
+
+- **Board content:** issue titles, descriptions, labels and the other rows the deck reads from GitHub. It
+  keeps them in `boards/` in its home and serves them as GitHub has them.
+- **Source files:** the diff on a task page shows each changed file as it is in the base commit and in
+  the worktree, unchanged.
+- **The worker's own transcript**, which the worker keeps in its own folder.
 
 ## The test sandbox
 

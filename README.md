@@ -97,14 +97,15 @@ of your own.
 Open a GitHub Project as an editor tab: columns are its Status options, and each card shows its
 priority, kind, size, assignees, pull request and the deck task on it. Run a card as research,
 development or a decision, move cards, set priorities and add issues without leaving VS Code. **Run
-ready** starts every unblocked ticket of an epic, and **Keep going** keeps starting them as merges
-unblock more. See [docs/board.md](docs/board.md).
+ready** queues an epic's unblocked tickets, up to 50 at a press, and **Keep going** keeps starting them
+as merges unblock more. See [docs/board.md](docs/board.md).
 
 ## Public code, private issues
 
-A project can keep its code public and its issues in a private repository. The deck then keeps the
-private issue's number, title and text out of everything it pushes, and scans every commit, path, added
-line and pull-request text against a deny list before it pushes. See
+A project can keep its code public and its issues in a private repository. The deck then leaves the
+private issue's number and title out of the branch, commits and pull request it writes, and scans every
+commit, path, added line and pull-request text against a deny list before it pushes. The deny list
+catches only what its patterns match, so read the change before you accept it. See
 [docs/public-private.md](docs/public-private.md).
 
 ## Safety
@@ -113,7 +114,8 @@ line and pull-request text against a deny list before it pushes. See
   in VS Code's SecretStorage; the deck keeps only its hash.
 - Tests run in a macOS sandbox: writes only in the worktree, network only to this machine, and your
   credential folders unreadable.
-- Secrets are redacted from everything the deck writes or shows.
+- Known secret shapes are redacted from the deck's log, task records, reports and test output. Board
+  content and the files a diff shows keep their original text.
 - The worker runs as you. Run only issues you have read.
 
 [SECURITY.md](SECURITY.md) has the details, and how to report a vulnerability.

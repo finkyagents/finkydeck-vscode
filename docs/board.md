@@ -37,7 +37,8 @@ maps to the deck project that works it, and cards from a repository no project w
 
 - **Move:** drag a card to another column, or focus it and press `M` (**Move to**), or `Alt+←` and
   `Alt+→`. It moves at once and goes back if GitHub refuses. The notice that follows has **Undo**, which
-  first checks that nobody moved the card since. Priority works the same way.
+  first checks that the board tab still shows the card where the move put it. A change made on GitHub
+  that the tab has not read yet is not seen, and Undo can overwrite it. Priority works the same way.
 - **The drawer:** click a card, or press Enter, for its Status, Priority, labels, assignees, parent,
   sub-issues, pull requests and description, with **Run**, **Open task**, **Attach**, **Move to**,
   **Priority** and **Open on GitHub**. An epic's drawer lists all its sub-issues on the board, whatever
@@ -52,12 +53,14 @@ maps to the deck project that works it, and cards from a repository no project w
 
 ## Run ready and Keep going
 
-**Run ready** on an epic's band starts, as development, every ticket under it that is open, labelled
-ready and `kind:implementation`, not guarded, with no open pull request, assigned to nobody but you, and
-whose Blocked by line names only issues closed on this board. It lists them and asks first. Each ticket
-is read again just before it starts, and one that no longer qualifies is skipped, with the reason. At
-most `max_parallel` run at once; the rest wait in the queue. The deck starts none after 90 seconds and
-names the ones it did not reach; press it again for those.
+**Run ready** on an epic's band queues, as development, a batch of the tickets under it that are open,
+labelled ready and `kind:implementation`, not guarded, with no open pull request, assigned to nobody but
+you, and whose Blocked by line names only issues closed on this board. A batch holds at most 50 tickets;
+on an epic with more, the rest are not in the request and not in its answer, so press Run ready again
+for them. It lists the batch and asks first. Each ticket is read again just before it starts, and one
+that no longer qualifies is skipped, with the reason. At most `max_parallel` run at once; the rest wait in
+the queue. The deck spends at most 90 seconds on a batch: the tickets it has not reached by then are
+skipped, named in the answer; press it again for those.
 
 **Keep going** is a switch on an epic's band. While it is on, the deck does what Run ready would every
 30 seconds, from its copy of the board, so the next tickets start soon after a merge unblocks them. It

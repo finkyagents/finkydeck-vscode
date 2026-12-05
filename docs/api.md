@@ -26,8 +26,9 @@ At most 4 labels are paired at once; `python3 -m deck pair --list` names them.
 
 - A POST body is a JSON object of at most 1 MB, or empty. Anything else gets 400 or 413.
 - A refusal is 409 with `{"error": "..."}`, saying why in words you can show a person.
-- Errors and answers never carry a secret: text from sessions, tests and reviews is redacted first (see
-  [SECURITY.md](../SECURITY.md#redaction)).
+- Text from sessions, tests and reviews, and the deck's own errors, are redacted before they are
+  served (see [SECURITY.md](../SECURITY.md#redaction)). Board rows and the `file` call serve their text
+  as it is.
 
 ## The deck
 
@@ -68,7 +69,7 @@ board the deck has read, and an option only when it is one of that board's.
 | `GET /api/boards` | The GitHub Project boards of the configured repositories' owners: `{boards: [{key, id, owner, number, title, url, closed, updated, repos}], problems}` |
 | `GET /api/board?owner=&number=` | One board as last read: its fields with their option ids, its items, when it was synced, your GitHub login (`viewer`) and the epics with Keep going on. Reading a board keeps it watched for `board_watch_seconds` |
 | `POST /api/board/item` `{owner, number, repo, title, body?, kind?, priority?, parent?, status?, start?}` | Create an issue on the board, labelled with its kind, with its Priority and parent; `start` (`research`, `dev` or `decision`) runs it at once. Once GitHub has made the issue the answer is 200, so a client never creates it twice |
-| `POST /api/board/move` `{item, status_id, from?}` | Set a card's Status (`null` clears it). The answer's `from` is the Status it had, for Undo |
+| `POST /api/board/move` `{item, status_id, from?}` | Set a card's Status (`null` clears it). The answer's `from` is the Status it had, for Undo. The `from` you send is checked to be one of the board's options and is not compared with the card's Status, so it guards no write against a change made elsewhere |
 | `POST /api/board/priority` `{item, option}` | Set an issue's Priority (`null` clears it) |
 | `POST /api/board/run` `{item, kind, takeover?}` | Run a card as `research`, `dev` or `decision`: read it again, set its kind label, assign it to you and queue its task. Someone else assigned gets 409 with `assignees`; send those logins back as `takeover` to unassign them |
 | `POST /api/board/run-ready` `{epic, items}` | Start as development each of `items` (1 to 50) that Run ready would still start under the epic. Answers `{started, skipped: [{item, number, reason}]}` |

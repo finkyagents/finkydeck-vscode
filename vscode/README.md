@@ -39,6 +39,11 @@ installs it.
 
 ## Get started
 
+The extension's entry module, `vscode/extension.js`, is not in the repository yet, so no `.vsix` can be
+built from a checkout today and the steps below apply once a working `.vsix` is available. Until then,
+run the deck from the command line ([Try the deck](https://github.com/finkyagents/finkydeck-vscode/blob/main/README.md#try-the-deck)) and look at the views in
+the browser harness ([Screenshots](https://github.com/finkyagents/finkydeck-vscode/blob/main/CONTRIBUTING.md#screenshots)).
+
 1. Install the extension from its `.vsix`: **Extensions: Install from VSIX…**, or
    `code --install-extension finkydeck-<version>.vsix`. Reload the window.
 2. Open **FinkyDeck** in the Activity Bar and press **Start the deck**. The first Start writes
@@ -52,8 +57,7 @@ installs it.
 6. Open the task when it needs you or is ready. **Attach in terminal** answers the session; read the
    diff and findings before **Accept: open pull request**.
 
-The deck keeps running when VS Code is closed. If Start says `gh` or `git` is missing from its `PATH`,
-start VS Code from a terminal that finds them.
+The deck keeps running when VS Code is closed.
 
 ## Commands
 
@@ -81,8 +85,36 @@ start VS Code from a terminal that finds them.
 
 **FinkyDeck: Settings** edits the deck's `config.toml`: slots, usage limits, timeouts, labels, and for
 each project its base branch, test command, reviewer and models. The extension's own `finkydeck.*`
-settings say where the deck is and how to start it. Both are described in
-[docs/settings.md](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/settings.md).
+settings say where the deck is and how to start it. The ones you are most likely to change:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `finkydeck.url` | `http://127.0.0.1:8770` | Where the deck serves; keep it on 127.0.0.1 |
+| `finkydeck.home` | `FINKYDECK_HOME`, or `~/.finkydeck` | The deck's home folder |
+| `finkydeck.python` | the first Python 3.11 or newer found | The Python that runs the deck |
+| `finkydeck.claudeCommand` | `claude` | What **Attach in terminal** runs |
+| `finkydeck.notify` | on | A notice when a task newly needs you |
+| `finkydeck.startTimeoutSeconds` | `15` | How long Start waits for the deck to answer |
+| `max_parallel` (deck) | `3` | Sessions, test runs and reviews at once |
+| `stop_at_percent` (deck) | `75` | No new work once a usage window is this full |
+| `test`, `review` (project) | empty, `true` | The project's test command, and whether the reviewer reads its work |
+
+Every setting is described in [docs/settings.md](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/settings.md).
+
+## Troubleshooting
+
+| What you see | What to do |
+|---|---|
+| *The deck needs Python 3.11 or newer, and none was found* | Install one (`brew install python@3.12`), or set `finkydeck.python` to one |
+| *Something holds http://127.0.0.1:8770 but does not answer as the deck* | Another program has the port: stop it, or set `port` in `config.toml` and `finkydeck.url` to match. If it is a deck that hangs, run **Force stop the deck (by its pid)** |
+| *The deck did not answer within 15 seconds (finkydeck.startTimeoutSeconds)* | Press **Show log** on the notice. A slow Mac may need a larger `finkydeck.startTimeoutSeconds` |
+| *The deck did not start: …* | The reason follows it; **FinkyDeck: Show the deck's log** shows more |
+| **Setup** in the sidebar, or *Deck setup: …* | Run the fix shown beside each item, then **FinkyDeck: Check setup** |
+| `gh` or `git` missing from the deck's `PATH` | Quit VS Code and start it from a terminal that finds them (`code .`), then Restart the deck |
+| The sidebar stays on *FinkyDeck is not running* | Press **Start the deck**. If you run the deck from a terminal, check that `finkydeck.url` names its `port` |
+
+**FinkyDeck: Show the deck's log** opens `deck.log` from the deck's home (`~/.finkydeck`), redacted. From a
+terminal, `python3 -m deck doctor` checks the deck's needs and prints the fix for each.
 
 ## Privacy and security
 
@@ -91,7 +123,9 @@ settings say where the deck is and how to start it. Both are described in
 - FinkyDeck sends no telemetry. It talks to GitHub through your `gh`, and the agents talk to their own
   services with their own sign-ins.
 - Secrets in logs, reports and test output are redacted before they are written or shown.
-- Tests run in a macOS sandbox that cannot reach the network or your credential folders.
+- Tests run in a macOS sandbox that reaches only this machine's network (loopback) and cannot read your
+  credential folders. A project's `prepare` command runs before them with the network open
+  ([Projects](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/settings.md#projects)).
 
 Read [SECURITY.md](https://github.com/finkyagents/finkydeck-vscode/blob/main/SECURITY.md) before you
 run agents on a repository, and to report a vulnerability.

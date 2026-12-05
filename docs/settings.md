@@ -18,13 +18,16 @@ help. It is generated from the deck's own schema, so it never drifts from the co
 - **From a terminal:** `python3 -m deck config get` prints the file's path and its problems;
   `python3 -m deck config set '{"scope": "deck", "key": "max_parallel", "value": 4}'` changes one value
   (`"value": null` goes back to the default); `python3 -m deck config remove-project <name>` drops a project.
-- **By hand:** edit the file. A running deck reads it again on the next change from the Settings tab, or
-  when it starts.
+- **By hand:** edit the file.
 
-The tab and `deck config` check each value against the schema, then ask a running deck to read the file
-again (`POST /api/config/reload`). Every setting applies at once except `port`, which waits for a
-restart. Each write rewrites the file: values you set stay uncommented, the rest are written as commented
-defaults, and the previous file is kept as `config.toml.bak`. Comments you added by hand are not kept.
+The tab and `deck config` check each value against the schema before they write it. After it saves, the
+Settings tab asks a running deck to read the file again (`POST /api/config/reload`). `deck config` and an
+edit by hand only write the file: a running deck keeps its old settings until you call
+`POST /api/config/reload` yourself (see [the API](api.md#signing-in) for a token), change any field in the
+Settings tab, or restart the deck. Once reloaded, every setting applies at once except `port`, which waits
+for a restart. Each write rewrites the file: values you set stay uncommented, the rest are written as
+commented defaults, and the previous file is kept as `config.toml.bak`. Comments you added by hand are not
+kept.
 
 `config.toml` holds no secrets. A value shaped like a token or key, or a key named like one (`*token*`,
 `*password*`, `*secret*`, `*api_key*`), is refused when it is set and when the deck loads the file.
@@ -38,7 +41,7 @@ defaults, and the previous file is kept as `config.toml.bak`. Comments you added
 | `max_parallel` | `3` | Sessions, test runs and reviews running at once. A session waiting for your answer holds no slot |
 | `stop_at_percent` | `75` | No new work starts once a usage window is this full. Running sessions are never interrupted |
 | `stage_minutes` | `90` | A working session is stopped after this long; time spent waiting for you does not count |
-| `review_rounds` | `3` | Revision rounds (failed tests or reviewer findings) before the work comes to you as it is |
+| `review_rounds` | `3` | Rounds of work, including the first, before failed tests or the reviewer's findings come to you as they are instead of going back for a revision. `3` allows two revisions; `1` allows none |
 | `codex_model` | empty | The model the Codex reviewer uses; empty is Codex's own default |
 | `codex_effort` | empty | The reviewer's reasoning effort; empty is the model's default |
 | `codex_recheck_effort` | empty | The reviewer's effort when it checks a revision against its earlier findings; empty is `codex_effort` |
@@ -103,12 +106,40 @@ Each project is a `[projects.<name>]` table. **FinkyDeck: Add workspace folder a
 | `review` | `true` | Send finished work to the reviewer. With it on and Codex missing, the task waits, naming the install command |
 | `permission_mode` | `auto` | The permission mode of the worker's background sessions |
 | `sandbox_read` | `[]` | More folders under your home that the tests may read |
-| `add_dirs` | `[]` | More folders the worker's sessions may read |
-| `settings` | empty | A worker settings file, inside the deck's home, that the sessions load |
+| `add_dirs` | `[]` | More folders the worker's sessions may read. Needs `settings`: see below |
+| `settings` | empty | A worker settings file that the sessions load: a JSON object, inside the deck's home and outside every repository, project and task folder |
 | `remote` | `origin` | The git remote tasks fetch from and push to |
 | `merge_method` | `squash` | How Merge merges a pull request: `squash`, `merge` or `rebase` |
 | `branch_prefix` | `deck/` | What a task's branch name starts with |
 | `issues_repo` | empty | The repository the project's tickets come from, when it is not the project's own. Setting it makes the project public: see [public code, private issues](public-private.md) |
+
+### Extra folders for the worker
+
+The worker is given each `add_dirs` folder with `--add-dir`, which grants writing as well as reading. So
+the deck holds a task whose project sets `add_dirs` until `settings` names a worker settings file that
+keeps each of those folders read-only. The file must be a JSON object in the deck's home, outside every
+repository, project and task folder, where no session can edit it, and for each folder it must have:
+
+- a `permissions.deny` rule `Edit(/<folder>/**)`;
+- `sandbox.enabled` set to `true`, `sandbox.allowUnsandboxedCommands` to `false` and
+  `sandbox.failIfUnavailable` to `true`;
+- the folder in `sandbox.filesystem.denyWrite`;
+- for a folder that is a git checkout, also a `permissions.deny` rule `Read(/<folder>/.git/**)` and its
+  `.git` in `sandbox.filesystem.denyRead`.
+
+```json
+{
+  "permissions": {"deny": ["Edit(//Volumes/Shared/notes/**)"]},
+  "sandbox": {
+    "enabled": true,
+    "allowUnsandboxedCommands": false,
+    "failIfUnavailable": true,
+    "filesystem": {"denyWrite": ["/Volumes/Shared/notes"]}
+  }
+}
+```
+
+The held task's reason names each rule that is missing.
 
 ### Workflows, models and effort
 
@@ -144,9 +175,14 @@ accepted = "Review"
 
 ## Usage limits and slots
 
-Before it starts queued work, the deck reads the worker's and the reviewer's usage windows (5-hour and
-7-day). The sidebar shows each as a bar, marked where new work stops (`stop_at_percent`). While a window
-is that full, nothing new starts; a finished change that waits for a full reviewer window holds no slot.
+The deck reads the worker's and the reviewer's usage windows (5-hour and 7-day). The sidebar shows each
+as a bar, marked where new work stops (`stop_at_percent`). Each agent's windows gate only its own stage:
+
+- **The worker's windows** gate new worker sessions. While one is that full, no queued task starts; a
+  review can still start.
+- **The reviewer's windows** gate new reviews. While one is that full, a finished change waits before its
+  review, holding no slot; queued tasks can still start.
+
 When queued work waits, the sidebar says why: the pause, full slots, or a window, with when it resets.
 
 A session that hits a usage limit mid-task stays under Working, marked *Rate limited*. Once a later
