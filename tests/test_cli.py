@@ -144,9 +144,13 @@ class InstallTest(DeckTest):
         self.assertEqual(environment, {"PATH": "/opt/homebrew/bin:/usr/bin:/opt/claude/bin:/bin:/usr/sbin:/sbin",
                                        "FINKYDECK_HOME": str(config.HOME)})
 
+    def test_install_puts_a_command_found_through_a_relative_folder_on_the_path_as_an_absolute_one(self):
+        # launchd starts the deck in another folder, where a relative one names nothing.
+        (_, _, _, environment, _), = self.install({"gh": "tools/gh", "git": "/usr/bin/git"})
+        self.assertEqual(environment["PATH"], f"{Path.cwd() / 'tools'}:/usr/bin:/bin:/usr/sbin:/sbin")
+
     def test_the_login_service_runs_the_deck_at_login_and_keeps_it_running(self):
-        home = Path(self.temp.name)
-        (home / "Library" / "LaunchAgents").mkdir(parents=True)
+        home = Path(self.temp.name)  # a home with no Library/LaunchAgents yet, as on a new account
         ran = []
 
         def run(args, **options):
@@ -247,7 +251,11 @@ class CarriedCommandLineTest(DeckTest):
         subprocess.run(["git", "remote", "set-url", "origin", "https://gitlab.com/someone/demo-repo.git"], cwd=repo, check=True)
         problem = self.failing("'project'")["project-repo"]
         self.assertEqual(problem["detail"], "its origin remote is not on github.com")
-        self.assertTrue(problem["fix"].startswith(f"git -C {repo} remote add origin"))
+        self.assertEqual(problem["fix"], f"git -C {repo} remote set-url origin https://github.com/OWNER/NAME.git")
+        # With no origin at all, the fix adds one.
+        subprocess.run(["git", "remote", "remove", "origin"], cwd=repo, check=True)
+        problem = self.failing("'project'")["project-repo"]
+        self.assertEqual(problem["fix"], f"git -C {repo} remote add origin https://github.com/OWNER/NAME.git")
 
 
 if __name__ == "__main__":
