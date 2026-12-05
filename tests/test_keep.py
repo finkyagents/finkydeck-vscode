@@ -170,6 +170,18 @@ class KeepTest(ProjectTest):
         keep.save({})
         self.assertEqual((victim.read_text(encoding="utf-8"), keep.path().is_symlink()), ("keep me", False))
 
+    def test_keep_going_reads_a_blocked_by_line_past_the_body_preview(self):
+        self.cfg["max_parallel"] = 5
+        self.ticket(32)
+        self.ticket(37)["content"]["body"] = "x" * board.BODY_LIMIT + "\n**Blocked by:** Build it, #32\n"
+        board.view(self.cfg, "acme/1")
+        keep.switch(self.cfg, "PVTI_30", True)
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.issues(), [32])  # #37 waits on #32, which is still open
+        _, _, head = keep.epic_of("PVTI_30")
+        with self.assertRaisesRegex(tools.Hold, "^Issue #37 still waits on #32$"):
+            keep.start(self.cfg, "acme/1", head, "PVTI_37", "me", None)
+
     def test_a_ticket_no_longer_under_the_epic_is_not_started(self):
         self.ticket(31)
         self.ticket(39, parent=None)  # under no epic

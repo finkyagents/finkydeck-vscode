@@ -189,7 +189,7 @@ class BoardTest(ProjectTest):
             "parent": {"number": 2, "title": "Parent", "repo": "acme/widgets"}, "sub": {"total": 0, "completed": 0},
             "prs": [{"number": 7, "state": "MERGED", "url": "https://github.com/acme/widgets/pull/7"}],
             "updated": NOW, "trusted": True, "url": "https://github.com/acme/widgets/issues/5", "body": None,
-            "task": None, "actions": ["research", "dev", "move", "priority"],
+            "blocked_by": [], "task": None, "actions": ["research", "dev", "move", "priority"],
             "flow": {"state": "", "guarded": False, "blockers": [], "untracked": [], "batch": False}})
         self.assertEqual(len(question["body"]), 4096)
         self.assertEqual((rows["PVTI_7"]["type"], rows["PVTI_7"]["state"], rows["PVTI_7"]["actions"]),
@@ -461,6 +461,41 @@ class BoardTest(ProjectTest):
         row = self.rows()[31]
         self.assertEqual((row["flow"]["batch"], board.refusal(self.cfg, row, None, row["flow"])),
                          (False, "Issue #31 has an open pull request (#88); run it from its card"))
+
+    def test_a_blocked_by_line_past_the_body_preview_still_holds_the_ticket_back(self):
+        self.widgets()
+        github = self.github
+        github.issue(30, "Area A, phase 0", "kind:implementation", sub=(2, 0))
+        github.issue(32, "Build it", "kind:implementation", "ready-for-agent", parent=30)
+        late = github.issue(37, "Then this", "kind:implementation", "ready-for-agent", parent=30)
+        late["content"]["body"] = "x" * board.BODY_LIMIT + "\n**Blocked by:** Build it, #32; " + "y" * 500 + "\n"
+        board.viewer()
+        row = self.rows()[37]
+        self.assertEqual(len(row["body"]), board.BODY_LIMIT)  # the preview the owner sees is still cut
+        self.assertNotIn("Blocked by", row["body"])
+        self.assertEqual(row["blocked_by"], [{"text": "Build it, #32", "refs": [{"repo": None, "number": 32}]},
+                                             {"text": "y" * 200, "refs": []}])  # an entry's text is kept short
+        self.assertEqual(row["flow"]["blockers"], [{"repo": None, "number": 32, "state": "OPEN"}])
+        self.assertFalse(row["flow"]["batch"])
+        self.assertEqual(board.refusal(self.cfg, row, None, row["flow"]), "Issue #37 still waits on #32")
+
+        # A copy saved before rows kept their blockers: Run ready refuses its tickets, never reading the
+        # preview instead, and the next sync reads the board whole again.
+        late["content"]["body"] = "**Blocked by:** nothing\n"
+        saved = json.loads(board.disk("acme/1").read_text(encoding="utf-8"))
+        for item in saved["items"]:
+            item.pop("blocked_by")
+        board.disk("acme/1").write_text(json.dumps(saved), encoding="utf-8")
+        board.CACHE.clear()
+        row = self.rows()[37]
+        self.assertFalse(row["flow"]["batch"])
+        self.assertEqual(board.refusal(self.cfg, row, None, row["flow"]),
+                         "Issue #37 has a Blocked by line the deck has not read yet; refresh the board")
+        github.calls.clear()
+        board.sync("acme/1")
+        self.assertIn("BoardSchema", github.ops())  # read whole, not by stamp and delta
+        row = self.rows()[37]
+        self.assertEqual((row["blocked_by"], row["flow"]["batch"]), ([], True))
 
     def test_a_public_projects_card_belongs_to_the_repositorys_own_project_and_finds_its_task(self):
         self.public()
