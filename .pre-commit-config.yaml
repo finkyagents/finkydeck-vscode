@@ -2,7 +2,8 @@
 # Install once per clone (prek reads this file too):
 #   uv tool install pre-commit==4.7.0
 #   pre-commit install
-# CI runs `pre-commit run --all-files`. Revisions are pinned to commits, with the tag beside each.
+# CI runs `pre-commit run --all-files`, then the manual stage.
+# Revisions are pinned to commits, with the tag beside each.
 minimum_pre_commit_version: "4.7.0"
 default_install_hook_types: [pre-commit, commit-msg]
 default_stages: [pre-commit]
@@ -18,11 +19,12 @@ repos:
       - id: mixed-line-ending
         args: [--fix=lf]
       - id: check-merge-conflict
+        args: [--assume-in-merge]  # also outside a merge, as in a CI checkout
       - id: check-yaml
       - id: check-toml
       - id: check-json
       - id: check-added-large-files
-        args: [--maxkb=5120]
+        args: [--maxkb=5120, --enforce-all]  # every file it is given, not only newly added ones
       - id: detect-private-key
       - id: check-executables-have-shebangs
       - id: no-commit-to-branch
@@ -35,13 +37,13 @@ repos:
         name: ruff check
         entry: uv run --locked ruff check
         language: unsupported
-        files: (\.py|^pyproject\.toml|^uv\.lock)$
+        always_run: true  # ruff finds its own inputs: stubs, notebooks and config files too
         pass_filenames: false
       - id: ty
         name: ty check
         entry: uv run --locked ty check --error-on-warning
         language: unsupported
-        files: (\.py|^pyproject\.toml|^uv\.lock)$
+        always_run: true
         pass_filenames: false
       - id: lint-public
         name: lint-public
@@ -65,6 +67,15 @@ repos:
     rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # frozen: v8.30.1
     hooks:
       - id: gitleaks
+      # That one scans staged changes. A checkout stages nothing, so CI scans its commits instead:
+      #   pre-commit run --all-files --hook-stage manual
+      - id: gitleaks
+        alias: gitleaks-history
+        name: gitleaks (committed history)
+        entry: gitleaks git --redact --verbose
+        pass_filenames: false
+        always_run: true
+        stages: [manual]
 
   - repo: https://github.com/zizmorcore/zizmor-pre-commit
     rev: c7d31dc612dffdd4d3b2f2b88b9660d3ab057ee8  # frozen: v1.33.1

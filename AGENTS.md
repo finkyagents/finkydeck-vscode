@@ -15,8 +15,8 @@ Run `sh scripts/check.sh` before every commit; it must exit 0. It runs:
 - once `vscode/package.json` exists, the extension's `npm run check` (`tsc`, then ESLint) and `npm test`.
 
 `sh scripts/check.sh lint`, `test` or `vscode` runs one part. CI runs the lint and type check on Linux,
-the tests on macOS, `pre-commit run --all-files`, and `scripts/lint-commits.sh` on the pull request's
-commits.
+the tests on macOS, `pre-commit run --all-files` and its manual stage (gitleaks on the committed history),
+and `scripts/lint-commits.sh` on the pull request's commits.
 
 ## Pre-commit hooks
 

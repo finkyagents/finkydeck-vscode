@@ -32,7 +32,9 @@ The tests stay in `sh scripts/check.sh`. Install with pre-commit 4.7 (prek works
 `pre-commit install` sets up both the pre-commit and the commit-msg hook. Install the tool
 with `uv tool install` rather than running it through `uvx`: the hook script remembers the
 interpreter that installed it, and `uvx` keeps that interpreter in a cache that can be
-cleared. The shellcheck hook runs in Docker. CI runs every hook on every pull request.
+cleared. The shellcheck hook runs in Docker. CI runs every hook on every pull request, and
+then `pre-commit run --all-files --hook-stage manual`: a checkout stages nothing for the
+commit-time gitleaks hook, so a second gitleaks hook scans the committed history instead.
 
 ## Developer Certificate of Origin
 

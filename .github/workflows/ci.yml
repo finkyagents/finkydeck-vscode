@@ -38,6 +38,8 @@ jobs:
       - run: uvx pre-commit@4.7.0 run --all-files --show-diff-on-failure
         env:
           SKIP: no-commit-to-branch
+      # The commit-time gitleaks hook scans staged changes, and a checkout stages none: scan its commits.
+      - run: uvx pre-commit@4.7.0 run --all-files --hook-stage manual
 
   test:
     name: tests

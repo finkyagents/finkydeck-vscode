@@ -16,8 +16,16 @@ attribution() {
 }
 
 if [ "$1" = --message ]; then
-  # Git drops comment lines, and with `commit -v` the diff below the scissors line, from the message.
-  hits=$(sed -e '/^# -* >8 -*$/,$d' -e '/^#/d' "$2" | attribution)
+  # The hook cannot see the cleanup git will do: without an editor it keeps comment lines and a typed
+  # scissors line, so those are checked. Only below a scissors block git wrote itself, which it writes
+  # only when it will cut there (`commit -v` or scissors cleanup), is the text left out, from the
+  # first scissors line on, as git cuts it.
+  scissors='^# -\{24\} >8 -\{24\}$'
+  if grep -qx '# Do not modify or remove the line above\.' "$2"; then
+    hits=$(sed "/$scissors/,\$d" "$2" | attribution)
+  else
+    hits=$(attribution <"$2")
+  fi
   [ -z "$hits" ] && exit 0
   printf '%s\n' "$hits"
   echo "lint-commits: remove the tool-attribution lines from the message" >&2
