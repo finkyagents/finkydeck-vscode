@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import signal
+import socketserver
 import sys
 import threading
 import time
@@ -794,6 +795,13 @@ DECK_CALLS = {("GET", "/api/state"): lambda cfg, sent: state_view(cfg), ("POST",
 
 class DeckServer(ThreadingHTTPServer):
     cfg: dict[str, Any]  # the settings serve started with; the handlers read them
+
+    def server_bind(self):
+        """Bind without HTTPServer's lookup of the address's host name, which nothing here reads. That lookup
+        runs between bind and listen, so while a slow resolver answers, the port is bound but not listening,
+        and a Mac drops the connections it gets rather than refusing them: clients wait until they time out."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.socket.getsockname()[:2]
 
 
 class Handler(BaseHTTPRequestHandler):
