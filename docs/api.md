@@ -1,0 +1,101 @@
+# The deck's API
+
+The deck serves a JSON API under `/api/` on `127.0.0.1`, at the `port` in `config.toml` (8770 by
+default). The VS Code extension is its client; the API is documented so you can script the deck and
+debug it. There is no web page: `GET /` says only where the deck is used from, and every other path
+outside `/api/` is 404.
+
+## Signing in
+
+- The deck answers only requests addressed to `127.0.0.1:<port>`; any other `Host` gets 400.
+- Every call needs `Authorization: Bearer <token>`. The deck keeps only each token's SHA-256, in
+  `token.hash` in its home. A token it does not know gets 401.
+- The extension makes its own token and pairs it. To call the API from a terminal, pair a token of your
+  own under its own label; `deck pair` reads it on standard input, never from its command line:
+
+```sh
+TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
+printf '%s' "$TOKEN" | python3 -m deck pair --label cli
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8770/api/state
+python3 -m deck pair --revoke cli    # when you are done
+```
+
+At most 4 labels are paired at once; `python3 -m deck pair --list` names them.
+
+## Requests and answers
+
+- A POST body is a JSON object of at most 1 MB, or empty. Anything else gets 400 or 413.
+- A refusal is 409 with `{"error": "..."}`, saying why in words you can show a person.
+- Text from sessions, tests and reviews, and the deck's own errors, are redacted before they are
+  served (see [SECURITY.md](../SECURITY.md#redaction)). Board rows and the `file` call serve their text
+  as it is.
+
+## The deck
+
+| Call | What it does |
+|---|---|
+| `GET /api/state` | Every task, the queue, the projects, this deck process (pid, start time, checkout, version, whether launchd runs it) and the usage windows. Each task carries its status line and the `actions` it allows |
+| `GET /api/events` | Server-Sent Events: `event: <topic>` with `data: {"rev": n}` whenever `tasks`, `status`, `limits` or a board (`board:<owner>/<n>`) changes, and a `: ping` comment every 15 seconds. An event says only what changed; read it again. At most 8 streams are open at once, and a ninth gets 429. The stream ends when the deck stops |
+| `POST /api/pause`, `POST /api/resume` | Stop or restart taking queued work. Running work goes on |
+| `POST /api/config/reload` | Read `config.toml` again and apply every setting a running deck can change. Answers `{applied: [{scope, key}], restart: [key]}`; `restart` names changes that wait for the next start. A file the deck would refuse gets 409, and the deck keeps what it had |
+| `POST /api/shutdown` `{force?}` | Stop the deck. Without `force`, it answers 409 with the `busy` tasks while a test run or review would be cut short; with it, those end with the deck and run again after it starts |
+
+## Tasks
+
+| Call | What it does |
+|---|---|
+| `POST /api/task` `{project, kind, title, prompt, issue?}` | Queue a task, as the New task form does. `kind` is `research`, `dev`, `spec`, `decision` or `command`; `issue` is an optional issue number |
+| `GET /api/task/<id>` | One task with its report, the reviewer's findings, test run, tickets, brief and your answers |
+| `GET /api/task/<id>/log` | The worker session's output, redacted |
+| `GET /api/task/<id>/changes` | The files changed since the task's base commit, untracked ones too, with lines added and removed |
+| `GET /api/task/<id>/file?side=base\|work&path=` | One changed file, as it was at the base commit or as it is in the worktree. Links, `..`, absolute paths and files over 1 MB are refused |
+| `POST /api/task/<id>/accept` | Push the branch and open the pull request |
+| `POST /api/task/<id>/merge` | Merge the pull request with the project's `merge_method` |
+| `POST /api/task/<id>/reject` | Stop the work and remove the worktree; the branch stays, so nothing committed is lost |
+| `POST /api/task/<id>/retry` | Try a held task again |
+| `POST /api/task/<id>/resolve` | Queue a session that merges the pull request's base into the branch and resolves the conflicts |
+| `POST /api/task/<id>/fix` | Queue a session that fixes the pull request's failing checks |
+| `POST /api/task/<id>/close` | Finish a command task whose session has stopped; refused while its worktree holds work that would be lost |
+| `POST /api/task/<id>/cut` | From a merged spec, queue the project's tickets skill (`workflows.tickets`) to cut it into tickets |
+| `POST /api/task/<id>/ticket` `{title}` | Create an issue from a research report and queue its development |
+
+## The board
+
+See [the board](board.md) for what these do in VS Code. A board item is acted on only when it is on a
+board the deck has read, and an option only when it is one of that board's.
+
+| Call | What it does |
+|---|---|
+| `GET /api/boards` | The GitHub Project boards of the configured repositories' owners: `{boards: [{key, id, owner, number, title, url, closed, updated, repos}], problems}` |
+| `GET /api/board?owner=&number=` | One board as last read: its fields with their option ids, its items, when it was synced, your GitHub login (`viewer`) and the epics with Keep going on. Reading a board keeps it watched for `board_watch_seconds` |
+| `POST /api/board/item` `{owner, number, repo, title, body?, kind?, priority?, parent?, status?, start?}` | Create an issue on the board, labelled with its kind, with its Priority and parent; `start` (`research`, `dev` or `decision`) runs it at once. Once GitHub has made the issue the answer is 200, so a client never creates it twice |
+| `POST /api/board/move` `{item, status_id, from?}` | Set a card's Status (`null` clears it). The answer's `from` is the Status it had, for Undo. The `from` you send is checked to be one of the board's options and is not compared with the card's Status, so it guards no write against a change made elsewhere |
+| `POST /api/board/priority` `{item, option}` | Set an issue's Priority (`null` clears it) |
+| `POST /api/board/run` `{item, kind, takeover?}` | Run a card as `research`, `dev` or `decision`: read it again, set its kind label, assign it to you and queue its task. Someone else assigned gets 409 with `assignees`; send those logins back as `takeover` to unassign them |
+| `POST /api/board/run-ready` `{epic, items}` | Start as development each of `items` (1 to 50) that Run ready would still start under the epic. Answers `{started, skipped: [{item, number, reason}]}` |
+| `POST /api/board/keep-going` `{epic, on}` | Switch Keep going on or off for an epic. Answers `{keep_going}` |
+| `POST /api/board/spec` `{item, phase}` | Queue the spec of a finished research epic, for one phase |
+
+A board row has `item`, `type` (`ISSUE`, `PULL_REQUEST` or `DRAFT_ISSUE`), `number`, `repo`, `title`,
+`state`, `status`, `priority`, `size`, `iteration`, `assignees`, `labels`, `milestone`, `parent`, `sub`
+(sub-issues total and completed), `prs`, `updated`, `trusted` (written by the repository's owner, members
+or collaborators), `url` and the first 4 KB of `body`, plus the deck's own `project`, `kind`, `task`,
+`actions` and `flow` (where an open ticket stands: ready, blocked by what, parked or guarded).
+
+## The command line
+
+The same deck, from a checkout of this repository, with a Python 3.11 or newer:
+
+| Command | What it does |
+|---|---|
+| `python3 -m deck serve` | Run the API and the task loop in this terminal |
+| `python3 -m deck install` | Start the deck at login, as a macOS LaunchAgent |
+| `python3 -m deck init` | Write a commented `config.toml` if there is none |
+| `python3 -m deck doctor` | Check what the deck needs: Python, `gh` and `git`, `gh`'s `project` scope, `config.toml` and each project |
+| `python3 -m deck add-project <path>` | Add a git checkout as a project |
+| `python3 -m deck config get\|set\|remove-project` | Read or change `config.toml`, as the Settings tab does |
+| `python3 -m deck add <project> <kind> "<title>" "<prompt>"` | Queue a task; `-` as the prompt reads it from standard input |
+| `python3 -m deck list` | Print every task's id, state and title |
+| `python3 -m deck pair` | Pair, list or revoke a client's sign-in |
+| `python3 -m deck reap` | End the reviews and test runs a killed deck left running |
+| `python3 -m deck vscode` | Build the extension as a `.vsix` and install it with `code` |

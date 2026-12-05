@@ -75,6 +75,21 @@ class PublicLintTest(LintRepo):
         result = self.run_script("lint-public.sh")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_plan_reference_in_a_document_fails(self):
+        for path in ("README.md", "vscode/README.md", "docs/board.md", "SECURITY.md", "CONTRIBUTING.md"):
+            with self.subTest(path=path):
+                self.write(path, "See " + "research_" + "notes/board.md.\n")
+                result = self.run_script("lint-public.sh")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("private plan references", result.stderr)
+                (self.repo / path).unlink()
+
+    def test_history_narration_in_a_document_fails(self):
+        self.write("docs/settings.md", "Upgrading from before " + "0.12, run Reset sign-in.\n")
+        result = self.run_script("lint-public.sh")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("history narration", result.stderr)
+
     def test_organization_name_alone_fails(self):
         self.write("README.md", "Made by finky" + "agents.\n")
         result = self.run_script("lint-public.sh")

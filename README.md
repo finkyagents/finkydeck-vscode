@@ -1,13 +1,137 @@
 # FinkyDeck
 
-FinkyDeck runs coding agents from a GitHub Project board, inside VS Code.
-It picks up issues, works on them in isolated branches, has a second agent review the
-change and opens a pull request for you to merge.
+FinkyDeck runs coding agents on the issues of a GitHub Project board, from VS Code. Each task gets its
+own git worktree and branch, so several run while you keep working on yours. A worker agent does the
+task, the project's tests check it, an optional reviewer agent reads it, and the result waits for you:
+you decide whether it becomes a pull request, and when it merges.
 
-**Status:** macOS only (public preview). Windows next.
+**Status:** macOS only (public preview); Windows next. Linux and WSL are not supported.
 
-Agents: Claude Code and GitHub Copilot CLI, each as a worker or a reviewer.
+<!-- SCREENSHOT overview: the sidebar beside the board grouped by epic, dark theme, made-up data -->
 
-The code is being moved into this repository; there is nothing to install yet.
+## What is in this repository
 
-Licensed under Apache-2.0. See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+- **The deck** (`deck/`): a small Python process on your Mac, standard library only. It keeps a queue of
+  tasks, runs the agents, runs each project's tests in a sandbox, and serves a JSON API on `127.0.0.1`.
+  It keeps running when VS Code is closed.
+- **The VS Code extension** (`vscode/`): the sidebar, the board, the task pages, the New task form and
+  the Settings tab, as webviews that talk only to the extension, which talks to the deck.
+
+The extension's entry module, `vscode/extension.js`, is not in this repository yet, so the extension
+cannot be built or installed from it. The deck runs from the command line today, and the webviews run in
+a browser harness with made-up data (see [CONTRIBUTING.md](CONTRIBUTING.md#screenshots)).
+
+## Agents
+
+FinkyDeck gives agents roles, not a fixed command line:
+
+| Role | Agent | What it does |
+|---|---|---|
+| Worker | Claude Code | Does the task in its worktree, in a background session you can attach to |
+| Reviewer | Codex, optional | Reads each finished change and returns findings; serious ones send the work back for a revision |
+
+The deck starts without any agent installed. A task that needs one waits, held with the command that
+installs it, and **Retry** picks it up once it is there. Turn the reviewer off for a project with
+`review = false`.
+
+## How a task moves
+
+```text
+issue or prompt ─▶ Queued ─▶ Working ─▶ Running tests ─▶ Reviewing ─▶ Ready for you ─▶ PR open ─▶ Merged
+                              (worker)    (sandbox)        (reviewer)   (you: Accept)     (you: Merge)
+```
+
+| State | What is happening | What you can do |
+|---|---|---|
+| Queued | Waiting for a free slot and room in the usage windows | Reject |
+| Working | The worker works in the task's own worktree | Attach when it asks something; Reject |
+| Running tests | The project's `test` command runs in the worktree, in a sandbox | Reject |
+| Reviewing | The reviewer reads the change and the test result | Reject |
+| Ready for you | Report, findings and diff are on the task page | **Accept** opens a pull request; Reject |
+| PR open | The pull request's checks, and whether it conflicts with its base | **Merge**; **Resolve** a conflict; **Fix checks** |
+| Held | Something needs a person; the reason is shown | Retry or Reject |
+
+Failing tests skip the review and go back to the worker with the end of their output. Findings at or above
+`revise_on` go back too. After `review_rounds` rounds the work comes to you as it is. Reject removes the
+worktree and keeps the branch, so nothing committed is lost.
+
+The deck never answers a session for you. When a session asks a question, its card moves to **Needs
+you**, and **Attach** opens a terminal on that session.
+
+## Requirements
+
+- macOS, with Python 3.11 or later (`brew install python@3.12`; macOS's own `python3` is older).
+- Git, and the GitHub CLI signed in with the `project` scope: `gh auth login -s project`.
+- For the extension: desktop VS Code 1.90 or later.
+- A git checkout of each project you want to work on, with its remote on GitHub.
+
+The deck needs no Python packages. `python3 -m deck doctor` checks all of the above and prints the
+command that fixes each missing item.
+
+## Try the deck
+
+From a checkout of this repository:
+
+```sh
+python3 -m deck init                          # writes ~/.finkydeck/config.toml
+python3 -m deck add-project ~/projects/widget # a git checkout with a GitHub remote
+python3 -m deck doctor                        # what is still missing, and how to fix it
+python3 -m deck serve                         # the API and the task loop, in this terminal
+```
+
+Then, in another terminal, queue a task and watch it:
+
+```sh
+python3 -m deck add widget dev "Add a test for parse_date" "Add a unit test for parse_date's error path."
+python3 -m deck list
+```
+
+`python3 -m deck install` starts the deck at login instead, as a LaunchAgent.
+[docs/api.md](docs/api.md) lists every command and API call, and shows how to call the API with a token
+of your own.
+
+<!-- SCREENSHOT task-page: a task ready for review, with its findings and diff, dark theme, made-up data -->
+
+## The board
+
+Open a GitHub Project as an editor tab: columns are its Status options, and each card shows its
+priority, kind, size, assignees, pull request and the deck task on it. Run a card as research,
+development or a decision, move cards, set priorities and add issues without leaving VS Code. **Run
+ready** queues an epic's unblocked tickets, up to 50 at a press, and **Keep going** keeps starting them
+as merges unblock more. See [docs/board.md](docs/board.md).
+
+## Public code, private issues
+
+A project can keep its code public and its issues in a private repository. The deck then leaves the
+private issue's number and title out of the branch, commits and pull request it writes, and scans every
+commit, path, added line and pull-request text against a deny list before it pushes. The deny list
+catches only what its patterns match, so read the change before you accept it. See
+[docs/public-private.md](docs/public-private.md).
+
+## Safety
+
+- The deck listens on `127.0.0.1` only, and every API call needs a token. The extension keeps its token
+  in VS Code's SecretStorage; the deck keeps only its hash.
+- Tests run in a macOS sandbox: writes only in the worktree, network only to this machine, and your
+  credential folders unreadable.
+- Known secret shapes are redacted from the deck's log, task records, reports and test output. Board
+  content and the files a diff shows keep their original text.
+- The worker runs as you. Run only issues you have read.
+
+[SECURITY.md](SECURITY.md) has the details, and how to report a vulnerability.
+
+## Documentation
+
+| Document | What it covers |
+|---|---|
+| [docs/settings.md](docs/settings.md) | Every deck setting in `config.toml`, and the extension's settings |
+| [docs/board.md](docs/board.md) | The board: cards, filters, Run ready, Keep going, and how it stays in sync |
+| [docs/api.md](docs/api.md) | The deck's JSON API and command line |
+| [docs/public-private.md](docs/public-private.md) | Running private issues in public code, and the deny list |
+| [vscode/README.md](vscode/README.md) | The extension: getting started, commands, privacy |
+| [SECURITY.md](SECURITY.md) | What FinkyDeck trusts, the sandbox, secrets, and reporting |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | The gate, how changes are made, screenshots, and the DCO |
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

@@ -1,50 +1,119 @@
 # Contributing to FinkyDeck
 
-Thank you for your interest. FinkyDeck is in a private preview, so pull requests from
-outside the maintainers are not open yet. Bug reports and ideas are welcome once the
-repository is public.
+Thank you for your interest. During the preview, pull requests from outside the maintainers are not
+open yet. Bug reports and ideas are welcome through the issue templates; report a vulnerability
+privately, as [SECURITY.md](SECURITY.md) says.
+
+## The gate
+
+Run the gate before every commit. It must exit 0:
+
+    sh scripts/check.sh
+
+It runs, in order:
+
+- `ruff check` and `ty check --error-on-warning`, at the versions pinned in `pyproject.toml` and
+  `uv.lock` (`uv sync --locked` installs them);
+- the Python tests, with `unittest` on a Python 3.11 or newer that [uv](https://docs.astral.sh/uv/)
+  finds;
+- `scripts/lint-public.sh`: no private names, home paths, plan references or history narration in the
+  code, the scripts or these documents;
+- `scripts/lint-platform.sh`: calls that tie the deck to macOS stay in `deck/system.py`;
+- the extension's `npm run check` (`tsc`, then ESLint) and `npm test`. They need Node.js 22.13 or newer
+  in the 22 line, which CI uses, or Node.js 24 or newer: the pinned ESLint refuses older ones. Run
+  `npm ci` in `vscode/` once first.
+
+`sh scripts/check.sh lint`, `test` or `vscode` runs one part. CI runs the lint and type check on Linux,
+the tests on macOS, every pre-commit hook, and `scripts/lint-commits.sh` on the pull request's commits.
+
+The tests use a temporary git repository and fake the worker, the reviewer and GitHub. The extension's
+tests run under plain `node --test`, without VS Code.
 
 ## How changes are made
 
 - One issue per pull request. Keep a change under 400 changed source and test lines.
 - Put the tests in their own commit, before the change they cover.
-- The gate (lint, type check and tests) passes before review.
-- Install the pre-commit hooks once per clone; they run the gate's fast checks and the
-  commit-message check when you commit (see below).
-- Comments explain why the code is the way it is, in plain words. They do not tell the
-  history of a change or name the tools, reviews or tickets behind it.
-- The pull-request description becomes the squash commit message. Use the template's
-  headings, and leave out tool-attribution lines.
+- Keep functions under ruff's complexity limit; split a function rather than silence the rule.
+- The deck runs on the Python standard library alone. Pass `encoding=` to every text `open()`,
+  `read_text()` and `write_text()`.
+- Comments explain why the code is the way it is, in plain words. They do not tell the history of a
+  change or name the tools, reviews or tickets behind it.
+- The pull request's description becomes the squash commit message. Use the template's headings, and
+  leave out tool-attribution lines.
+
+## Working on the deck
+
+From a checkout, with a Python 3.11 or newer as `python3`:
+
+- `python3 -m deck serve` runs the deck in a terminal; `python3 -m deck install` starts it at login
+  under launchd instead.
+- `python3 -m deck vscode` builds the extension in `vscode/`, with the deck inside it, and installs it
+  with `code`. Then run **Developer: Reload Window**. `--checkout` makes Start run this checkout instead
+  of the deck the extension carries. `--package-only` only writes the `.vsix`; that file holds no path
+  from your Mac, and is the one to share.
+- `code --extensionDevelopmentPath="$PWD/vscode"` opens a window that runs the working tree's extension.
+
+The extension's entry module, `vscode/extension.js`, is not in this repository yet. Until it is,
+`deck vscode` cannot build the extension and a development window cannot load it; the deck itself, its
+API and the webviews in the browser harness all run.
+- [docs/api.md](docs/api.md) lists every command and API call.
+
+Point `FINKYDECK_HOME` at a scratch folder to keep a development deck apart from the one you use.
 
 ## Pre-commit hooks
 
-`.pre-commit-config.yaml` runs, at commit time: whitespace, line-ending and file-format
-checks, a private-key and secret scan (gitleaks), `ruff check`, `ty check`,
-`scripts/lint-public.sh`, `scripts/lint-platform.sh`, zizmor on the workflows,
-and a refusal of commits to `main`. A commit-msg hook runs
-`scripts/lint-commits.sh --message`, so a message with a tool-attribution line is refused.
-The tests stay in `sh scripts/check.sh`. Install with pre-commit 4.7 (prek works too):
+`.pre-commit-config.yaml` runs, at commit time: whitespace, line-ending and file-format checks, a
+private-key and secret scan (gitleaks), `ruff check`, `ty check`, `scripts/lint-public.sh`,
+`scripts/lint-platform.sh`, zizmor on the workflows, and a refusal of commits to `main`. A commit-msg
+hook runs `scripts/lint-commits.sh --message`, so a message with a tool-attribution line is refused.
+The tests stay in the gate. Install with pre-commit 4.7 (prek works too):
 
     uv tool install pre-commit==4.7.0
     pre-commit install
     pre-commit run --all-files
 
-`pre-commit install` sets up both the pre-commit and the commit-msg hook. Install the tool
-with `uv tool install` rather than running it through `uvx`: the hook script remembers the
-interpreter that installed it, and `uvx` keeps that interpreter in a cache that can be
-cleared. CI runs every hook on every pull request, and
-then `pre-commit run --all-files --hook-stage manual`: a checkout stages nothing for the
-commit-time gitleaks hook, so a second gitleaks hook scans the committed history instead.
+`pre-commit install` sets up both the pre-commit and the commit-msg hook. Install the tool with
+`uv tool install` rather than running it through `uvx`: the hook script remembers the interpreter that
+installed it, and `uvx` keeps that interpreter in a cache that can be cleared. CI runs every hook on
+every pull request, then `pre-commit run --all-files --hook-stage manual`: a checkout stages nothing for
+the commit-time gitleaks hook, so a second gitleaks hook scans the committed history instead.
+
+A hook that fails refuses the commit. Fix the cause; do not commit with `--no-verify`.
+
+## Screenshots
+
+The READMEs and docs mark where a picture goes with a comment:
+
+    <!-- SCREENSHOT board-grouped: the board grouped by epic, dark theme, made-up data -->
+
+The name before the colon is the file's name; the rest says what to capture. To replace one:
+
+1. **Capture from the browser harness, never from your own VS Code.** `vscode/test/harness/` shows the
+   webviews with a fake VS Code and made-up data. Serve it with
+   `python3 -m http.server 8790 --bind 127.0.0.1 --directory vscode` and open
+   `http://127.0.0.1:8790/test/harness/workbench.html?theme=dark`. `&main=board`, `task` or `form`
+   picks the main view; `sidebar.html`, `board.html`, `task.html` and `form.html` show one view alone;
+   `?variant=stopped`, `setup`, `paused` or `polling` changes the sidebar's deck.
+2. **Use the dark theme** unless the placeholder asks for `light` or `hc`, at a 1440×900 viewport and a
+   device scale of 2. Crop to the view the placeholder names.
+3. **Show nothing real.** No real board, repository, login, name, path from your machine, token or
+   issue text. The harness data is made up for this; do not edit it to look like a real project. The
+   public lint reads text, not images, so this check is yours.
+4. **Save a PNG** as `docs/images/<name>.png`, under 500 KB, and replace the comment with
+   `![<what it shows>](docs/images/<name>.png)`, with the path relative to the document. The alt text says
+   what the picture shows, for a reader who cannot see it.
+5. **Change a picture with the view.** A pull request that changes how a view looks replaces its
+   screenshots in the same pull request.
 
 ## Developer Certificate of Origin
 
 Contributions are accepted under the Developer Certificate of Origin 1.1
-(https://developercertificate.org/). By contributing, you certify that you wrote the change
-or otherwise have the right to submit it under the project's licence (Apache-2.0).
+(https://developercertificate.org/). By contributing, you certify that you wrote the change or otherwise
+have the right to submit it under the project's licence (Apache-2.0).
 
-Sign off each commit with `git commit -s`, which adds a `Signed-off-by:` line with your
-name and email. A coding agent does not sign off its own commits; when a maintainer
-merges a pull request that an agent wrote, the maintainer's merge certifies it.
+Sign off each commit with `git commit -s`, which adds a `Signed-off-by:` line with your name and email.
+A coding agent does not sign off its own commits; when a maintainer merges a pull request that an agent
+wrote, the maintainer's merge certifies it.
 
 There is no contributor licence agreement.
 

@@ -1,0 +1,211 @@
+"""The documentation against the code: each deck setting, VS Code setting and API call is described, the
+links between the documents resolve, and both READMEs state the platforms the same way."""
+
+import json
+import re
+import unittest
+from pathlib import Path
+
+from deck import config, tasks, tools, web
+
+ROOT = Path(__file__).resolve().parent.parent
+DOCS = ["README.md", "vscode/README.md", "SECURITY.md", "CONTRIBUTING.md",
+        *sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "docs").glob("*.md"))]
+PLATFORM = "macOS only (public preview); Windows next"
+LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+
+
+def read(path):
+    return (ROOT / path).read_text(encoding="utf-8")
+
+
+def prose(text):
+    """The text outside code blocks and code spans, where a link is a link rather than an example of one."""
+    text = re.sub(r"^```.*?^```", "", text, flags=re.MULTILINE | re.DOTALL)
+    text = re.sub(r"^(?: {4}|\t).*$", "", text, flags=re.MULTILINE)
+    return re.sub(r"`[^`\n]*`", "", text)
+
+
+def anchors(text):
+    """The anchors GitHub gives a document's headings: lower case, punctuation dropped, spaces as dashes."""
+    found = set()
+    for heading in re.findall(r"^#{1,6} +(.+?) *$", text, re.MULTILINE):
+        found.add(re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-"))
+    return found
+
+
+class DocumentsTest(unittest.TestCase):
+    def test_each_document_is_there(self):
+        for path in (*DOCS[:4], "docs/settings.md", "docs/board.md", "docs/api.md", "docs/public-private.md"):
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).is_file())
+
+    def test_relative_links_resolve(self):
+        for path in DOCS:
+            for target in LINK.findall(prose(read(path))):
+                if re.match(r"[a-z]+:", target):
+                    continue
+                with self.subTest(path=path, target=target):
+                    file, _, anchor = target.partition("#")
+                    where = (ROOT / path).parent / file if file else ROOT / path
+                    self.assertTrue(where.exists(), f"{path} links to {target}, which is not there")
+                    if anchor and where.suffix == ".md":
+                        self.assertIn(anchor, anchors(where.read_text(encoding="utf-8")))
+
+    def test_both_readmes_state_the_platforms(self):
+        for path in ("README.md", "vscode/README.md"):
+            with self.subTest(path=path):
+                text = read(path)
+                self.assertIn(PLATFORM, text)
+                self.assertRegex(text, r"Linux and WSL are not supported")
+
+
+class SettingsDocTest(unittest.TestCase):
+    def test_each_deck_setting_is_described(self):
+        text = read("docs/settings.md")
+        for item in config.SCHEMA:
+            with self.subTest(key=item.key):
+                self.assertIn(f"`{item.key}`", text)
+
+    def test_each_vscode_setting_is_described(self):
+        package = json.loads(read("vscode/package.json"))
+        text = read("docs/settings.md")
+        for key in package["contributes"]["configuration"]["properties"]:
+            with self.subTest(key=key):
+                self.assertIn(f"`{key}`", text)
+
+
+def api_calls():
+    """Each call the deck answers, as "METHOD /api/path", with a task's id written <id>."""
+    calls = {f"{method} {path}" for method, path in web.DECK_CALLS}
+    calls |= {f"{method} {path}" for method, paths in web.BOARD_ROUTES.items() for path in paths}
+    calls |= {"GET /api/events", "GET /api/task/<id>"}
+    actions = re.search(r"\(\?:/\(([^)]+)\)\)", web.TASK_PATH.pattern)
+    assert actions is not None
+    for action in actions[1].split("|"):
+        calls.add(f"{'GET' if action in web.TASK_READS else 'POST'} /api/task/<id>/{action}")
+    return calls
+
+
+def documented(text, call):
+    """Whether a code span names the call whole: its method and path, then the span's end or a query."""
+    return re.search(rf"`{re.escape(call)}[`?]", text) is not None
+
+
+class ApiDocTest(unittest.TestCase):
+    def test_each_call_is_described(self):
+        text = read("docs/api.md")
+        calls = api_calls()
+        self.assertIn("POST /api/task/<id>/accept", calls)
+        for call in sorted(calls):
+            with self.subTest(call=call):
+                self.assertTrue(documented(text, call), f"docs/api.md does not describe {call}")
+
+    def test_a_longer_route_does_not_describe_a_shorter_one(self):
+        text = "| `POST /api/task/<id>/accept` | Accept |\n| `GET /api/board?owner=&number=` | A board |"
+        self.assertTrue(documented(text, "POST /api/task/<id>/accept"))
+        self.assertTrue(documented(text, "GET /api/board"))
+        self.assertFalse(documented(text, "POST /api/task"))
+        self.assertFalse(documented(text, "GET /api/task/<id>"))
+
+
+def section(text, heading):
+    """A document's text under one heading, up to the next heading of any level."""
+    found = re.search(rf"^#+ {re.escape(heading)}\n(.*?)(?=^#|\Z)", text, re.MULTILINE | re.DOTALL)
+    assert found is not None, heading
+    return found[1]
+
+
+def node_floor():
+    """The oldest Node.js 22 that every package in the extension's lockfile accepts, as "22.<minor>"."""
+    engines = re.findall(r'"node": "([^"]+)"', read("vscode/package-lock.json"))
+    minors = [int(minor) for engine in engines for minor in re.findall(r"\^22\.([0-9]+)", engine)]
+    return f"22.{max(minors)}"
+
+
+class ClaimsTest(unittest.TestCase):
+    """What the documents promise matches what the deck does."""
+
+    def test_sessions_inherit_the_decks_environment(self):
+        text = read("SECURITY.md")
+        self.assertIn("inherit the deck's environment", text)
+        self.assertNotIn("inherit none", text)
+        for key in {*tools.TEST_ENV, "TMPDIR"}:
+            self.assertIn(f"`{key}`", section(text, "Secrets"))
+
+    def test_redaction_names_what_keeps_its_text(self):
+        redaction = section(read("SECURITY.md"), "Redaction")
+        for kept in ("Board content", "Source files", "transcript"):
+            self.assertIn(kept, redaction)
+        self.assertNotIn("No secret is stored in plain text", read("SECURITY.md"))
+        self.assertNotIn("redacted from everything", read("README.md"))
+        self.assertNotIn("never carry a secret", read("docs/api.md"))
+
+    def test_the_deny_list_is_not_a_promise_about_the_issue_text(self):
+        self.assertNotIn("text never reach", read("docs/public-private.md"))
+        self.assertIn("does not compare the change with the private issue's text", read("docs/public-private.md"))
+        self.assertNotIn("title and text out of everything", read("README.md"))
+
+    def test_the_extension_quickstart_says_it_needs_a_vsix(self):
+        start = section(read("vscode/README.md"), "Get started")
+        if not (ROOT / "vscode/extension.js").exists():
+            self.assertIn("`vscode/extension.js`, is not in the repository yet", start)
+
+    def test_the_extension_readme_has_key_settings_and_troubleshooting(self):
+        text = read("vscode/README.md")
+        own = json.loads(read("vscode/package.json"))["contributes"]["configuration"]["properties"]
+        keys = re.findall(r"^\| `(finkydeck\.[\w.]+)`", section(text, "Settings"), re.MULTILINE)
+        self.assertGreaterEqual(len(keys), 4)
+        self.assertLessEqual(set(keys), set(own))
+        trouble = section(text, "Troubleshooting")
+        self.assertIn("Show the deck's log", trouble)
+        self.assertIn("python3 -m deck doctor", trouble)
+
+    def test_the_test_sandbox_reaches_loopback(self):
+        self.assertNotIn("cannot reach the network", read("vscode/README.md"))
+        self.assertIn("loopback", read("vscode/README.md"))
+
+    def test_only_the_settings_tab_reloads_a_running_deck(self):
+        text = section(read("docs/settings.md"), "Changing `config.toml`")
+        self.assertNotIn("then ask a running deck", text)
+        self.assertIn("`deck config` and an\nedit by hand only write the file", text)
+
+    def test_add_dirs_names_the_settings_it_needs(self):
+        text = section(read("docs/settings.md"), "Extra folders for the worker")
+        gaps = tasks.read_only_gaps({}, ROOT)
+        names = {name for gap in gaps for name in re.findall(r"(?:sandbox|permissions)\.[\w.]+", gap)}
+        self.assertIn("sandbox.filesystem.denyWrite", names)
+        for name in names:
+            self.assertIn(f"`{name}", text)
+        self.assertIn("Needs `settings`", read("docs/settings.md"))
+
+    def test_review_rounds_counts_the_first_round(self):
+        row = re.search(r"^\| `review_rounds` .*$", read("docs/settings.md"), re.MULTILINE)
+        assert row is not None
+        self.assertIn("including the first", row[0])
+        self.assertIn(f"`{config.DEFAULTS['review_rounds']}` allows two revisions", row[0])
+
+    def test_each_agents_windows_gate_its_own_stage(self):
+        text = section(read("docs/settings.md"), "Usage limits and slots")
+        self.assertIn("gate new worker sessions", text)
+        self.assertIn("gate new reviews", text)
+        self.assertNotIn("nothing new starts", text)
+
+    def test_run_ready_names_its_batch_and_time_limits(self):
+        text = section(read("docs/board.md"), "Run ready and Keep going")
+        self.assertIn(f"at most {web.READY_MOST} tickets", text)
+        self.assertIn(f"{web.READY_SECONDS} seconds", text)
+        self.assertNotIn("starts every unblocked ticket", read("README.md"))
+
+    def test_undo_and_from_guard_no_concurrent_change(self):
+        self.assertNotIn("nobody moved the card", read("docs/board.md"))
+        self.assertIn("Undo can overwrite it", read("docs/board.md"))
+        self.assertIn("guards no write", read("docs/api.md"))
+
+    def test_contributing_names_the_node_the_lockfile_needs(self):
+        self.assertIn(f"Node.js {node_floor()} or newer", read("CONTRIBUTING.md"))
+        self.assertRegex(read(".github/workflows/ci.yml"), r"node-version: 22\b")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,10 +6,138 @@ Please do not open a public issue. Report it privately through GitHub:
 **Security > Report a vulnerability** on this repository
 (https://github.com/finkyagents/finkydeck-vscode/security/advisories/new).
 
-Include what you ran, what happened, and the version of the extension. You get a first
-answer within seven days. Fixes ship in the next release, and the advisory is published
-once a fixed version is available.
+Include what you ran, what happened, the extension's version (or the commit, for a checkout) and your
+macOS and VS Code versions. You get a first answer within seven days. Fixes ship in the next release, and
+the advisory is published once a fixed version is available.
 
 ## Supported versions
 
-Only the latest release gets security fixes during the preview.
+Only the latest release gets security fixes during the public preview. FinkyDeck runs on macOS only;
+reports about other systems are out of scope until they are supported.
+
+## What FinkyDeck trusts
+
+FinkyDeck runs coding agents on your Mac, with your accounts. Read this before you point it at a
+repository.
+
+- **The worker runs as you.** A worker session can read and write what you can, in the permission mode
+  the project sets (`permission_mode`). The deck gives each task its own git worktree, but the worktree
+  is not a sandbox for the session itself.
+- **Issues are input to an agent.** The worker reads the issue it works on. Run refuses an issue written
+  by someone outside the repository's owner, members and collaborators, but its comments, and what it
+  links to, can still carry text from anyone who can write there. Run only issues you have read.
+- **Tests run the branch's code.** A project's `test` command runs code the session wrote. It runs in
+  the test sandbox below, which is a fence against accidents, not a virtual machine.
+- **The reviewer is optional.** The Codex reviewer, when on, reads the change and returns findings. It is
+  a second opinion, not a guarantee; you still review and accept every pull request yourself.
+
+## The deck's API
+
+- The deck listens on `127.0.0.1` only, and answers only requests whose `Host` is `127.0.0.1:<port>`, so
+  a web page that rebinds a name to the loopback address is refused.
+- Every API call needs a bearer token. A web page cannot send one, and the API sets no CORS headers.
+- POST bodies are JSON objects of at most 1 MB. Every answer is `no-store`, `nosniff`, and has a
+  `Content-Security-Policy` of `default-src 'none'`.
+- The deck logs refused requests without their query string, so a token sent in a URL does not reach
+  the log.
+
+## Secrets
+
+The deck stores no credential of its own but token hashes, and redacts the secret shapes it knows from
+its log and the records it keeps (see [Redaction](#redaction)). Text it reads from GitHub and from your
+files keeps its original content.
+
+- **The sign-in token** is 32 random bytes the extension makes and keeps in VS Code's SecretStorage, which
+  the macOS keychain protects. It is never in settings, a log or a webview. The deck keeps only its
+  SHA-256, in `token.hash` (mode 0600), one entry per VS Code profile and at most 4, so a copy of that file
+  lets no one in. Start pairs the window by running `deck pair` with the token on standard input, never
+  on a command line or in the environment.
+- **FinkyDeck: Reset sign-in** makes a new token and pairs it; the old one stops working at once.
+  `python3 -m deck pair --list` names the paired profiles, and `--revoke <label>` drops one. A revoked
+  profile stays out until Reset sign-in is run in it.
+- **The deck holds no other credential.** The `gh`, worker and reviewer sign-ins stay in their own
+  keychain entries, and the deck never reads them.
+- **Worker and reviewer sessions inherit the deck's environment.** The deck starts them without changing
+  it, so whatever is exported where the deck starts reaches them, credentials included: your shell's
+  environment for `deck serve`, VS Code's for **Start the deck**, launchd's for `deck install`. Start the
+  deck where nothing is exported that you would not hand an agent. Test runs are different: they get only
+  `PATH`, `HOME`, `USER`, `LANG` and their own `TMPDIR` (see [the test sandbox](#the-test-sandbox)).
+- **`config.toml` holds no secrets.** A value shaped like a token or key, or a key named like one, is
+  refused.
+
+### Redaction
+
+In the outputs below, the deck replaces each known secret shape with `«redacted:<kind>»`: GitHub,
+Anthropic, OpenAI, AWS, Slack and Google keys, JWTs, private key blocks, `Authorization` and `Bearer`
+values, credentials in URLs, `password=`, `secret=`, `token=` and `api_key=` values, and the deck's own
+tokens. The outputs are `deck.log`, each task's history, reason and messages, the reviewer's findings and
+errors, test output, reports and the session log the task page shows. The extension redacts its notices
+and the log tab with the same patterns; both sides are tested against one shared set of cases.
+
+Redaction matches shapes, so a secret in another form passes through. These are not redacted at all:
+
+- **Board content:** issue titles, descriptions, labels and the other rows the deck reads from GitHub. It
+  keeps them in `boards/` in its home and serves them as GitHub has them.
+- **Source files:** the diff on a task page shows each changed file as it is in the base commit and in
+  the worktree, unchanged.
+- **The worker's own transcript**, which the worker keeps in its own folder.
+
+## The test sandbox
+
+A project's `test` command runs under macOS `sandbox-exec`, with a minimal environment and a time limit
+(`test_timeout_minutes`):
+
+- it writes, and opens Unix sockets, only in the worktree and a fresh temporary folder;
+- its network reaches only this machine;
+- under your home folder it reads file contents only in the project, the folders on `PATH`, common
+  toolchain folders and caches, and the project's `sandbox_read` list. `~/.ssh`, `~/.config/gh`, the
+  worker's and reviewer's folders, cloud and container credentials, package-registry credentials, the
+  keychains and the deck's own home stay unreadable even there;
+- `launchctl`, `open`, `osascript` and `security` cannot run, and Launch Services, Apple Events and the
+  Keychain services cannot be reached.
+
+A project's `prepare` command runs first, in the same sandbox but with the network open, so packages can
+be fetched. Give it a command that runs no code from the worktree: anything it runs could send what the
+sandbox lets it read over the open network.
+
+Code written to escape can still start a process outside the sandbox. Running tests in a container is
+stronger.
+
+## The extension
+
+- The extension runs only the deck's own commands (`serve`, `init`, `doctor`, `add-project`, `config`,
+  `pair`, `reap`). It never runs `git` or `gh` itself and never opens a worktree's files directly, so
+  VS Code's Git does not run under a `.git` a session could have written.
+- **Open worktree in new window** warns first. Keep that window in Restricted Mode by not trusting the
+  folder.
+- The webviews talk only to the extension, never to the deck, under a Content-Security-Policy of
+  `default-src 'none'` that allows only the extension's own styles, fonts and images, its scripts by
+  nonce, no `<base>` and no form targets. Each view accepts only the
+  messages on its own allowlist.
+- `finkydeck.url`, `finkydeck.home`, `finkydeck.claudeCommand`, `finkydeck.deckDirectory` and
+  `finkydeck.python` are user settings only: a repository's `.vscode/settings.json` cannot change where the
+  token goes or what Start runs.
+
+## Files the deck keeps
+
+Everything lives in the deck's home, `~/.finkydeck` (or `FINKYDECK_HOME`), created with mode 0700:
+
+| Path | What it holds |
+|---|---|
+| `config.toml` | Settings, mode 0600; `config.toml.bak` is the previous copy |
+| `token.hash` | The paired clients' token hashes, mode 0600 |
+| `deck.log` | The deck's output, redacted, mode 0600, rotated at 5 MB keeping two older files |
+| `deck.pid` | The running deck's pid |
+| `tasks/<id>/` | Each task's record, report, test output and the reviewer's findings; removed `keep_finished_days` after the task finishes |
+| `boards/` | The boards' last-read rows, mode 0600; a board's copy goes when it leaves the list |
+| `keep_going.json` | The Keep going switches |
+| `deny/<project>.txt` | The deny lists you write (see [public code, private issues](docs/public-private.md)) |
+| `runtime/` | The copies of the deck that VS Code starts |
+
+Task worktrees live inside each project at `.claude/worktrees/deck-<id>`, kept out of the project's own
+git status.
+
+## The package
+
+`python3 -m deck vscode` refuses to build a `.vsix` that holds a file that looks like a secret, or the
+path of this Mac's home folder (except the checkout path `--checkout` writes in on purpose).

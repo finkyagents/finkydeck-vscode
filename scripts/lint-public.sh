@@ -6,6 +6,8 @@ cd "$(git rev-parse --show-toplevel)"
 
 fail=0
 self=':!scripts/lint-public.sh'
+# The documents a reader of the public repository sees.
+set -- README.md vscode/README.md docs SECURITY.md CONTRIBUTING.md
 
 # check <label> <extended regex> <pathspec>...
 check() {
@@ -44,13 +46,13 @@ check "home paths" \
   '/Users/[a-z][a-z0-9._-]+/|/home/[a-z][a-z0-9._-]+/' . ':!vscode/package-lock.json'
 check "history narration" \
   'predates the gate|(from )?before 0\.[0-9]+|seen on [0-9]+\.[0-9]|Measured:' \
-  deck 'vscode/*.js' vscode/media scripts
+  deck 'vscode/*.js' vscode/media scripts "$@"
 check "private plan references" \
   'Phase 1[0-9]|research_notes/|reports/|ADR-[0-9]+' \
-  deck 'vscode/*.js' vscode/media scripts README.md
+  deck 'vscode/*.js' vscode/media scripts "$@"
 check "review-process residue" \
   'as requested|per (the )?review|Codex (found|flagged)|review finding|addressed (the )?feedback' \
-  deck 'vscode/*.js' vscode/media scripts
+  deck 'vscode/*.js' vscode/media scripts "$@"
 check "assistant trailers" \
   'Co-Authored-By: Claude|Generated with \[Claude' .
 check "gendered owner" \
