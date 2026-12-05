@@ -54,7 +54,7 @@ class BoardTest(ProjectTest):
         board.land("acme/2", time.time(), fields, {"PVTI_1": row}, replace=True)
         board.watch("acme/2")
         began = time.time() - 1  # a sync of acme/2 already under way when it leaves the list
-        board.forget_gone({"acme/1"})
+        board.forget_gone({"acme/1"}, time.time())
         self.assertEqual(sorted(path.name for path in folder.iterdir()), ["acme-1.json"])
         self.assertNotIn("acme/2", board.CACHE)
         self.assertNotIn("acme/2", board.watched())

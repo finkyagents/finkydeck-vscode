@@ -227,7 +227,7 @@ def boards(cfg, max_age=None):
     with BOARD_LOCK:
         if LISTED["boards"] is not None and time.time() - LISTED["at"] < (BOARDS_AGE if max_age is None else max_age):
             return {"boards": list(LISTED["boards"]), "problems": list(LISTED["problems"])}
-    found, problems = [], []
+    began, found, problems = time.time(), [], []
     for login in owners(cfg):
         try:
             owner = graphql(BOARDS_QUERY, login=login).get("repositoryOwner")
@@ -241,20 +241,23 @@ def boards(cfg, max_age=None):
     with BOARD_LOCK:
         LISTED.update(at=time.time(), boards=found, problems=problems)
     if not problems:
-        forget_gone({board["key"] for board in found})
+        forget_gone({board["key"] for board in found}, began)
     return {"boards": list(found), "problems": problems}
 
 
-def forget_gone(keys):
+def forget_gone(keys, began):
     """Forget the boards that left the list (deleted, or of an owner no project names any more): their
     saved copies, their rows in memory and their watch, so the loop reads them no more. A board's items
     stay on disk only while the deck may still read it. A read of one already under way when it left
     keeps nothing either (see land). Only after a list that read every owner, so an owner that failed to
-    answer keeps its copies."""
+    answer keeps its copies.
+
+    The list began at `began`. A board dropped after that is still forgotten, even when the list names
+    it: the list read the owners as they were before, so it does not clear that board's mark in GONE."""
     kept = {disk(key).name for key in keys}
     with BOARD_LOCK:
         drop([key for key in {*CACHE, *WATCHED} if key not in keys])
-        for key in [key for key in GONE if key in keys]:
+        for key in [key for key, at in GONE.items() if key in keys and at < began]:
             del GONE[key]  # on the list again
         prune(config.HOME / "boards", lambda name: name not in kept)
 
@@ -430,6 +433,18 @@ def load_disk(key):
         return None
 
 
+def from_disk(key, began):
+    """The board's saved copy, put in the cache unless forget_gone or forget dropped the board after
+    `began`, when the read of the copy began: then it is only returned, as land returns such a read."""
+    entry = load_disk(key)
+    if entry is None:
+        return None
+    with BOARD_LOCK:
+        if GONE.get(key, 0) >= began:
+            return entry
+        return CACHE.setdefault(key, entry)
+
+
 def save_disk(key, entry):
     folder = disk(key).parent
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -473,19 +488,22 @@ def land(key, began, fields, items=None, replace=False, changed=True):
     return entry
 
 
-def sync(key, full=False):
+def sync(key, full=False, cfg=None):
     """Bring one board up to date: a stamp check, then a delta or a full read when it changed. Returns
     the entry. The first read of a board raises a Hold when GitHub refuses; later ones keep the rows and
-    record the error, which shows the board as stale."""
+    record the error, which shows the board as stale.
+
+    With `cfg`, as the loop calls it, the owner is checked again once the read's turn comes: a reload may
+    have removed it while the read waited. Such a board is forgotten unread, and None returned."""
     with FETCH_LOCK:
+        if cfg is not None and not may_read(cfg, key):
+            forget([key])
+            return None
+        began = time.time()
         with BOARD_LOCK:
             entry = CACHE.get(key)
         if entry is None:
-            entry = load_disk(key)
-            if entry is not None:
-                with BOARD_LOCK:
-                    entry = CACHE.setdefault(key, entry)
-        began = time.time()
+            entry = from_disk(key, began)
         try:
             if entry is not None and not full and began - entry["full_at"] < FULL_EVERY:
                 stamp = stamp_of(entry["project"]["id"])
@@ -528,10 +546,8 @@ def entry_for(key):
     with BOARD_LOCK:
         entry = CACHE.get(key)
     if entry is None:
-        entry = load_disk(key)
+        entry = from_disk(key, time.time())
         if entry is not None:
-            with BOARD_LOCK:
-                entry = CACHE.setdefault(key, entry)
             WAKE.set()  # the copy from disk is checked on the loop's next pass
         else:
             entry = sync(key, full=True)
@@ -945,7 +961,7 @@ def board_loop(cfg, stop):
             if entry is not None and time.time() - entry["checked"] < STAMP_EVERY:
                 continue
             try:
-                sync(key)
+                sync(key, cfg=cfg)
             except tools.Stopping:
                 return
             except Exception as error:  # noqa: BLE001 -- reported, and the loop goes on
