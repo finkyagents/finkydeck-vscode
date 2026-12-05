@@ -364,8 +364,12 @@ class TaskCallTest(ApiTest):
         # A review held for Codex's window runs nothing yet, so stopping cuts nothing short.
         reviewing["review_hold"] = "five_hour window at 80% used"
         tasks.save(reviewing)
-        with patch("deck.web.stop_deck", lambda server: None):
+        asked = threading.Event()
+        with patch("deck.web.stop_deck", lambda server: asked.set()):
             self.assertEqual(call("/api/shutdown", "POST")[0], 200)
+            # The handler starts the stop in a thread after it answers: wait for it, or the real
+            # stop_deck could run once the patch is gone and stop the server this test goes on to use.
+            self.assertTrue(asked.wait(5))
         web.SHUTTING.clear()
         del reviewing["review_hold"]
         tasks.save(reviewing)
