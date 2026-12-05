@@ -1035,10 +1035,12 @@ class ServeTest(ApiTest):
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
         self.sign_in()
-        reaped = []
+        reaped, looked_up = [], []
         printed = io.StringIO()
-        # It starts with neither Claude nor Codex on its PATH: the tasks that need one are held instead.
+        # It starts with neither Claude nor Codex on its PATH: the tasks that need one are held instead. It
+        # looks up no host name: a slow lookup between bind and listen leaves the port bound but unanswered.
         with patch("deck.web.shutil.which", lambda name: None if name in ("claude", "codex") else f"/bin/{name}"), \
+                patch("socket.getfqdn", lambda name="": looked_up.append(name) or name), \
                 patch("deck.web.loop", lambda cfg: None), patch("deck.web.limits_loop", lambda cfg: None), \
                 patch("deck.board.board_loop", lambda cfg, stop: None), patch("deck.keep.loop", lambda cfg, stop: None), \
                 patch("deck.tools.reap", lambda path: reaped.append(path) or [4242]), contextlib.redirect_stdout(printed):
@@ -1049,6 +1051,8 @@ class ServeTest(ApiTest):
             deadline = time.time() + 5
             while not pid.exists() and time.time() < deadline:
                 time.sleep(0.02)
+            self.assertTrue(pid.exists(), "serve did not listen on its port within 5 seconds")
+            self.assertEqual(looked_up, [])
             # The deck answers once it serves, and it serves only after the pid file, the reaping and the
             # children file, so its first answer is the sign that all three are done.
             self.assertEqual(self.request(port, "GET", "/api/state"), 200)
