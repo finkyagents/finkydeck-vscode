@@ -274,8 +274,12 @@ def prune(folder, kept):
         print(f"Saved boards not pruned: {folder} {reason}", file=sys.stderr, flush=True)
         return
     try:
-        with os.scandir(handle) as entries:
-            names = [entry.name for entry in entries]
+        try:
+            with os.scandir(handle) as entries:
+                names = [entry.name for entry in entries]
+        except OSError as error:  # out of descriptors, say: the list the caller asked for still stands
+            print(f"Saved boards not pruned: {folder} {error}", file=sys.stderr, flush=True)
+            return
         for name in names:
             if not SAVED.fullmatch(name) or name in kept:
                 continue
