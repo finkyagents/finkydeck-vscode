@@ -64,6 +64,17 @@ test("every file a harness page loads is there", () => {
   }
 });
 
+test("every harness page denies <base> and form targets, as the extension's webviews do", () => {
+  for (const page of fs.readdirSync(harness).filter((name) => name.endsWith(".html"))) {
+    const found = /<meta http-equiv="Content-Security-Policy" content="([^"]*)">/.exec(read(path.join(harness, page)));
+    assert.ok(found, `${page} sets a Content-Security-Policy`);
+    const directives = found[1].split(";").map((part) => part.trim());
+    for (const directive of ["default-src 'none'", "base-uri 'none'", "form-action 'none'"]) {
+      assert.ok(directives.includes(directive), `${page} has ${directive}`);
+    }
+  }
+});
+
 test("the harness's saved deck answers stay out of git", () => {
   const ignored = read(path.join(root, "..", ".gitignore")).split("\n").map((line) => line.trim());
   assert.ok(ignored.includes("vscode/test/harness/zz-*.json"));
