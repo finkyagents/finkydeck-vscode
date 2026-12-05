@@ -24,6 +24,21 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: sh scripts/check.sh lint
 
+  hooks:
+    name: pre-commit hooks
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # no-commit-to-branch guards local commits; a push to main checks out main, which it would refuse.
+      - run: uvx pre-commit@4.7.0 run --all-files --show-diff-on-failure
+        env:
+          SKIP: no-commit-to-branch
+
   test:
     name: tests
     runs-on: macos-15
@@ -81,7 +96,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [lint, test, commits, extension]
+    needs: [lint, hooks, test, commits, extension]
     runs-on: ubuntu-24.04
     permissions: {}
     steps:

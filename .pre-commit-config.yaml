@@ -1,0 +1,80 @@
+# The gate's fast checks, run when you commit; the tests stay in `sh scripts/check.sh`.
+# Install once per clone (prek reads this file too):
+#   uv tool install pre-commit==4.7.0
+#   pre-commit install
+# CI runs `pre-commit run --all-files`. Revisions are pinned to commits, with the tag beside each.
+minimum_pre_commit_version: "4.7.0"
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]  # two trailing spaces are a Markdown line break
+        exclude: ^vscode/media/codicon-LICENSE\.txt$  # third-party text, kept as published
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: check-added-large-files
+        args: [--maxkb=5120]
+      - id: detect-private-key
+      - id: check-executables-have-shebangs
+      - id: no-commit-to-branch
+        args: [--branch, main]
+
+  # The same commands as `sh scripts/check.sh lint`, so the versions are those in uv.lock.
+  - repo: local
+    hooks:
+      - id: ruff
+        name: ruff check
+        entry: uv run --locked ruff check
+        language: unsupported
+        files: (\.py|^pyproject\.toml|^uv\.lock)$
+        pass_filenames: false
+      - id: ty
+        name: ty check
+        entry: uv run --locked ty check --error-on-warning
+        language: unsupported
+        files: (\.py|^pyproject\.toml|^uv\.lock)$
+        pass_filenames: false
+      - id: lint-public
+        name: lint-public
+        entry: sh scripts/lint-public.sh
+        language: unsupported
+        always_run: true  # it searches every file, not only the staged ones
+        pass_filenames: false
+      - id: lint-platform
+        name: lint-platform
+        entry: sh scripts/lint-platform.sh
+        language: unsupported
+        files: ^deck/
+        pass_filenames: false
+      - id: commit-attribution
+        name: no tool attribution in the commit message
+        entry: sh scripts/lint-commits.sh --message
+        language: unsupported
+        stages: [commit-msg]
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # frozen: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: c7d31dc612dffdd4d3b2f2b88b9660d3ab057ee8  # frozen: v1.33.1
+    hooks:
+      - id: zizmor
+        files: ^\.github/workflows/
+
+  # Runs the koalaman/shellcheck image, so it needs Docker.
+  - repo: https://github.com/koalaman/shellcheck-precommit
+    rev: fa7775332effdcc0cc63c567b64307237ac8f875  # frozen: v0.12.0
+    hooks:
+      - id: shellcheck
+        files: ^scripts/.*\.sh$

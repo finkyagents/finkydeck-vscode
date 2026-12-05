@@ -15,7 +15,20 @@ Run `sh scripts/check.sh` before every commit; it must exit 0. It runs:
 - once `vscode/package.json` exists, the extension's `npm run check` (`tsc`, then ESLint) and `npm test`.
 
 `sh scripts/check.sh lint`, `test` or `vscode` runs one part. CI runs the lint and type check on Linux,
-the tests on macOS, and `scripts/lint-commits.sh` on the pull request's commits.
+the tests on macOS, `pre-commit run --all-files`, and `scripts/lint-commits.sh` on the pull request's
+commits.
+
+## Pre-commit hooks
+
+`.pre-commit-config.yaml` runs the gate's fast checks when you commit: ruff, ty and both repository
+lints through `uv run --locked`, file hygiene, gitleaks, zizmor and shellcheck. Its commit-msg hook
+runs `scripts/lint-commits.sh --message` on the message. The tests are not a hook; run the gate.
+Install once per clone with `uv tool install pre-commit==4.7.0`, then `pre-commit install`
+(prek reads the same file). [CONTRIBUTING.md](CONTRIBUTING.md#pre-commit-hooks) lists every hook.
+
+The hooks need a writable pre-commit cache and network access to build their tools. A sandbox
+that denies them makes a hook fail, and a failing hook refuses the commit: do not get past it with
+`--no-verify`; report the failure instead.
 
 ## Size
 
