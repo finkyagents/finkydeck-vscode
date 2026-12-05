@@ -79,3 +79,26 @@ test("the harness's saved deck answers stay out of git", () => {
   const ignored = read(path.join(root, "..", ".gitignore")).split("\n").map((line) => line.trim());
   assert.ok(ignored.includes("vscode/test/harness/zz-*.json"));
 });
+
+// One rule's declarations in a stylesheet, as written: `selector { ... }` on a line of its own.
+function rule(/** @type {string} */ css, /** @type {string} */ selector) {
+  const found = new RegExp(`^${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`, "m").exec(css);
+  assert.ok(found, `${selector} has a rule`);
+  return found[1];
+}
+
+test("a board card's header shortens a long repository name and keeps the task badge whole", () => {
+  const css = read(path.join(root, "media", "board.css"));
+  const top = rule(css, ".bcard-top");
+  // The name and badge share one row only in a flex header; without it the min-width and flex rules below do nothing.
+  assert.match(top, /display: flex/, "the header lays out the name and badge as one row");
+  assert.match(top, /min-width: 0/, "the header is no wider than its card");
+  const repo = rule(css, ".bcard-top .repo");
+  assert.match(repo, /min-width: 0/, "the name can shrink below its text's width");
+  assert.match(repo, /overflow: hidden/, "the name's overflow is cut off at the ellipsis");
+  assert.match(repo, /text-overflow: ellipsis/);
+  assert.match(repo, /white-space: nowrap/);
+  assert.match(rule(css, ".bcard-top .badge"), /flex: none/, "the badge never shrinks past its border");
+  // The shortened name can still be read in full on hover.
+  assert.match(read(path.join(root, "media", "board.js")), /el\("span", \{ class: "repo", title: row\.repo,/);
+});

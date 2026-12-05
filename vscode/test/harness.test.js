@@ -77,3 +77,15 @@ test("the harness's sidebar checks each message the way the extension does", asy
   await settle();
   assert.equal(harness.notices.at(-1).text, "Runs openTask for task #41");
 });
+
+test("the harness's board has a card whose long repository name sits beside a deck task badge", async () => {
+  const { toView, send } = page("board");
+  send({ command: "ready", filter: {} });
+  await settle();
+  const board = toView.find((m) => m.command === "board");
+  assert.ok(board, "the board is drawn");
+  assert.ok(board.project.repos.length > 1, "the board shows each card's repository");
+  const rows = board.view.columns.flatMap((/** @type {any} */ c) => c.rows);
+  const long = rows.find((/** @type {any} */ r) => String(r.repo).split("/")[1].length > 30 && board.badges[r.item]);
+  assert.ok(long, "a card with a long repository name has a task badge");
+});

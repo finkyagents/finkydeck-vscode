@@ -80,9 +80,11 @@ body { background: var(--vscode-editor-background); overflow: hidden; }
 .bcard[data-flow]:hover, .bcard[data-flow]:focus-visible { opacity: 1; }
 .chip.guarded { border-color: var(--vscode-editorWarning-foreground, var(--state-ask)); }
 .chip.guarded .codicon { font-size: 12px; color: var(--vscode-editorWarning-foreground, var(--state-ask)); }
-.bcard-top { display: flex; align-items: center; gap: var(--space-2); color: var(--muted); font-size: 0.9em; }
-.bcard-top .repo { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bcard-top .badge { margin-left: auto; }
+/* A long repository name shortens to an ellipsis and the badge keeps its full width inside the card. The header
+   is a grid item of the card: without min-width: 0 its track would widen to the whole name instead. */
+.bcard-top { display: flex; min-width: 0; align-items: center; gap: var(--space-2); color: var(--muted); font-size: 0.9em; }
+.bcard-top .repo { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bcard-top .badge { flex: none; margin-left: auto; }
 .bcard-title { font-weight: 600; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .bcard-foot { display: flex; align-items: center; gap: var(--space-3); color: var(--muted); font-size: 0.9em; }
 .bcard-foot .meter { flex: 1; max-width: 90px; }
