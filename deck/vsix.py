@@ -34,7 +34,15 @@ TYPES = """<?xml version="1.0" encoding="utf-8"?>
 PACKAGED_AS = {"LICENSE": "LICENSE.txt"}
 FOLDER = "vscode"  # the extension's folder in its repository, which relative README links start from
 PLACEHOLDER = "<!-- SCREENSHOT "
-INLINE = re.compile(r"""(!?)\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\s*<?([^\s()<>]+)>?((?:\s+(?:"[^"]*"|'[^']*'))?)\s*\)""")
+# A link's address as Markdown reads it: in angle brackets, where spaces and parentheses may stand, or bare, where
+# parentheses must be escaped or balanced, two deep here. An image whose address goes deeper is refused unread.
+DESTINATION = r"<(?:[^<>\n\\]|\\.)*>|(?:[^\s()\\]|\\.|\((?:[^\s()\\]|\\.|\((?:[^\s()\\]|\\.)*\))*\))+"
+INLINE = re.compile(rf"""(!?)\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\s*({DESTINATION})((?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?)\s*\)""")
+IMAGE_START = re.compile(r"(?<!\\)!\[")
+ESCAPED = re.compile(r"\\([!-/:-@\[-`{-~])")  # a backslash before ASCII punctuation, which Markdown drops
+# What Markdown shows as code, not as HTML: fenced blocks, then code spans.
+FENCED = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,}).*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*$|\Z)", re.MULTILINE | re.DOTALL)
+CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", re.DOTALL)
 IMG = re.compile(r"""(<img\b[^>]*?\ssrc\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.IGNORECASE)
 DEFINITION = re.compile(r"^( {0,3}\[[^\]]+\]:[ \t]*<?)([^\s>]+)", re.MULTILINE)
 REFERENCE_IMAGE = re.compile(r"!\[[^\]]*\](?!\()")
@@ -140,26 +148,38 @@ def readme(text, package):
         raise ValueError("The .vsix was not built: write each README image inline, as ![alt](url), so its address can be checked")
     tree = f"{links(package)['github']}/%s/v{package['version']}/"
     pages, files = tree % "blob", tree % "raw"
-    images = []
+    images, read = [], []
 
     def image(url):
-        images.append(absolute(url, files))
-        return images[-1]
+        target = absolute(url, files)
+        images.append(ESCAPED.sub(r"\1", target))
+        return target
 
     def inline(match):
-        bang, label, url, title = match.groups()
+        bang, label, destination, title = match.groups()
+        angle = destination.startswith("<")
+        url = destination[1:-1] if angle else destination
+        read.append(bang)
         target = image(url) if bang else absolute(url, pages)
-        return f"{bang}[{INLINE.sub(inline, label)}]({target}{title})"
+        return f"{bang}[{INLINE.sub(inline, label)}]({f'<{target}>' if angle else target}{title})"
 
     def tag(match):
         double, single, bare = match.groups()[1:]
         return f'{match[1]}"{image(double or single or bare or "")}"'
 
+    original = text
     text = INLINE.sub(inline, text)
+    if len(IMAGE_START.findall(original)) > read.count("!"):
+        raise ValueError("The .vsix was not built: a README image's address could not be read; write it as ![alt](https://...)")
     text = IMG.sub(tag, text)
     text = DEFINITION.sub(lambda match: match[1] + absolute(match[2], pages), text)
-    check_images(images, svg_element=re.search(r"<svg\b", text, re.IGNORECASE) is not None)
+    check_images(images, svg_element=re.search(r"<svg\b", outside_code(original), re.IGNORECASE) is not None)
     return text
+
+
+def outside_code(text):
+    """The README without its fenced code blocks and code spans, whose HTML Markdown shows as text."""
+    return CODE_SPAN.sub("", FENCED.sub("", text))
 
 
 def absolute(url, tree):
