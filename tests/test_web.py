@@ -770,6 +770,35 @@ class LoopTest(ApiTest):
         self.assertTrue(web.reads_often([{"state": "working", "rate_limited": "resets at 5"}]))
         self.assertFalse(web.reads_often([{"state": "working"}]))
 
+    def test_the_loop_reads_a_first_starts_labels_before_it_takes_the_task_lock(self):
+        self.widgets()
+        tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
+        held = []
+
+        def free():
+            taken = tasks.LOCK.acquire(timeout=0)
+            held.append(not taken)
+            if taken:
+                tasks.LOCK.release()
+
+        def label_list(args):
+            other = threading.Thread(target=free)
+            other.start()
+            other.join()
+            return json.dumps([{"name": name} for name in self.fake.repo_labels])
+
+        class Done(Exception):
+            pass
+
+        def sleep(seconds):
+            raise Done
+        with patch.object(self.fake, "gh_answer", label_list), patch("deck.tools.sessions", lambda: []), \
+                patch("deck.web.claude_quota", lambda cfg, age: tools._admission | {"hold": None}), \
+                patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), patch("deck.web.time.sleep", sleep), \
+                self.assertRaises(Done):
+            web.loop(self.cfg)
+        self.assertEqual((held, tasks.load_all()[0]["state"]), ([False], "working"))
+
     def test_a_failing_pass_keeps_the_loop_alive_and_shows_why(self):
         class Done(Exception):
             pass

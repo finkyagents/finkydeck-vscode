@@ -1464,10 +1464,21 @@ class TasksTest(ProjectTest):
                                          "--repo=acme/widgets"]])  # same kind: no relabel
         self.assertEqual(tasks.STARTING, set())
 
+    def test_run_names_a_missing_label_and_its_fix_before_it_edits_the_issue(self):
+        self.widgets()
+        self.github.issue(5, "Research or build", "kind:implementation")
+        self.fake.repo_labels.remove("kind:research")
+        with self.assertRaises(tools.Hold) as held:
+            tasks.run_issue(self.cfg, self.card(5), "research", me="me")
+        self.assertEqual(str(held.exception), "acme/widgets lacks the label kind:research that the deck sets on issues. Fix it "
+                         "with Create labels under Setup in the sidebar (or `python3 -m deck labels widgets`), then Run it again.")
+        self.assertEqual((self.edits(), tasks.load_all(), tasks.STARTING), ([], [], set()))
+
     def test_run_relabels_with_the_kind_labels_config_names(self):
         self.widgets()
         self.cfg = self.cfg | {"labels": config.DEFAULTS["labels"] | {"research": "type:research", "implementation": "type:build"}}
         self.github.issue(9, "Build it", "type:research", "kind:research")
+        self.fake.repo_labels += ["type:research", "type:build"]
         tasks.run_issue(self.cfg, self.card(9), "dev")
         edit, = self.edits()
         self.assertIn("--add-label=type:build", edit)

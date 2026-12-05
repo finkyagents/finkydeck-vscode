@@ -885,7 +885,8 @@ test("a project's setup gaps offer Trust folder and Create labels, and the sideb
   assert.equal(model.sidebarMessage({ command: "trustFolder", id: "trust-web-1" }, known).check.folder, "/work/shared");
   assert.equal(model.sidebarMessage({ command: "createLabels", id: "labels-web" }, known).check.project, "web");
   assert.equal(model.sidebarMessage({ command: "createLabels", id: "trust-web-1" }, known), null);
-  assert.equal(model.sidebarMessage({ command: "trustFolder", id: "trust-web-2" }, known), null);
+  assert.equal(model.sidebarMessage({ command: "trustFolder", id: "trust-web-2" }, known), null);  // Create labels asks the deck for what its confirm showed: that repository, those labels.
+  assert.deepEqual(model.labelsCommand(rows[1]), ["labels", "web", "--repo=o/web", "--label=parked", "--json"]);
 });
 
 test("a held task's sidebar card lists Retry as a button beside its reason", () => {
