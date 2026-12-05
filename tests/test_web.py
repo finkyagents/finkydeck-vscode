@@ -10,6 +10,7 @@ if importlib.util.find_spec("deck.web") is None:
     raise unittest.SkipTest("deck/web.py is not here yet")
 
 import contextlib
+import errno
 import http.client
 import io
 import json
@@ -511,6 +512,25 @@ class BoardCallTest(ApiTest):
         self.assertIn("Its card could not be read", made["problems"][0])
         self.assertEqual(made["start_error"], "Its card could not be read, so it did not start; run it from the board")
         github.fail.clear()
+
+    def test_a_new_issue_is_answered_when_a_disk_error_stops_its_card_being_shown(self):
+        self.widgets()
+        call = self.api()
+        good = {"owner": "acme", "number": 1, "repo": "acme/widgets", "title": "Find out", "body": "Why?", "kind": "research",
+                "status": "s_ready"}
+
+        def disk_full(*_):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        # The card is read, but its task files are not: the issue is still answered with its number and URL.
+        with patch("deck.board.decorate", disk_full):
+            code, made = call("/api/board/item", "POST", good)
+            self.assertEqual((code, made["issue"]["number"], made["issue"]["url"], made["row"], made["task"]),
+                             (200, 1, "https://github.com/acme/widgets/issues/1", None, None))
+            self.assertIn("No space left on device", made["problems"][-1])
+            code, made = call("/api/board/item", "POST", good | {"title": "Go", "start": "research"})
+            self.assertEqual((code, made["issue"]["number"], made["row"], made["task"]), (200, 2, None, None))
+            self.assertIn("No space left on device", made["start_error"])
 
     def test_run_from_a_card_reads_it_again_relabels_and_asks_before_a_takeover(self):
         self.widgets()
