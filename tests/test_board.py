@@ -9,8 +9,10 @@ import unittest
 if importlib.util.find_spec("deck.board") is None:
     raise unittest.SkipTest("deck/board.py is not here yet")
 
+import errno
 import io
 import json
+import os
 import threading
 import time
 import tomllib
@@ -80,6 +82,52 @@ class BoardTest(ProjectTest):
             self.assertEqual(board.boards(self.cfg)["problems"], [])
         self.assertEqual(sorted(path.name for path in elsewhere.iterdir()), ["a.json", "other-1.json"])
         self.assertIn("is a link", said.getvalue())
+
+    def test_a_boards_folder_that_cannot_be_read_still_lists_the_boards(self):
+        self.widgets()
+        folder = config.HOME / "boards"
+        folder.mkdir(parents=True)
+        (folder / "acme-2.json").write_text("{}", encoding="utf-8")
+        opened = []
+        real_open, real_scandir = board.system.open_no_follow, os.scandir
+
+        def recorded(*args, **kwargs):
+            opened.append(real_open(*args, **kwargs))
+            return opened[-1]
+
+        def refused(path):
+            if isinstance(path, int):
+                raise OSError(errno.EMFILE, "Too many open files")
+            return real_scandir(path)
+        with (patch.object(board.system, "open_no_follow", recorded), patch.object(os, "scandir", refused),
+              patch.object(os, "close", wraps=os.close) as closed,
+              patch("sys.stderr", new_callable=io.StringIO) as said):
+            listed = board.boards(self.cfg)
+        self.assertEqual((listed["problems"], [entry["key"] for entry in listed["boards"]]), ([], ["acme/1"]))
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), ["acme-2.json"])
+        self.assertIn("Too many open files", said.getvalue())
+        self.assertIn(opened[0], [call.args[0] for call in closed.call_args_list])
+
+    def test_a_link_put_in_place_of_the_boards_folder_while_pruning_prunes_only_the_folder_opened(self):
+        self.widgets()
+        folder = config.HOME / "boards"
+        folder.mkdir(parents=True)
+        (folder / "acme-2.json").write_text("{}", encoding="utf-8")
+        elsewhere = Path(self.temp.name) / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "acme-2.json").write_text("{}", encoding="utf-8")
+        moved = folder.with_name("boards-moved")
+        real_scandir = os.scandir
+
+        def swapped(path):
+            listing = real_scandir(path)
+            if isinstance(path, int) and not moved.exists():  # the folder is open: swap a link in for it
+                folder.rename(moved)
+                folder.symlink_to(elsewhere, target_is_directory=True)
+            return listing
+        with patch.object(os, "scandir", swapped), patch("sys.stderr", new_callable=io.StringIO):
+            self.assertEqual(board.boards(self.cfg)["problems"], [])
+        self.assertEqual(([path.name for path in elsewhere.iterdir()], list(moved.iterdir())), (["acme-2.json"], []))
 
     def test_only_saved_board_copies_are_pruned(self):
         self.widgets()
