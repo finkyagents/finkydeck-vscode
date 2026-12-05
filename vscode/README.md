@@ -7,8 +7,6 @@ run, the reviewer's findings and diff are on one page, and you decide whether it
 **Status:** macOS only (public preview); Windows next. Linux and WSL are not supported. On Windows
 and Linux the extension shows one message and starts nothing.
 
-<!-- SCREENSHOT vscode-overview: the sidebar beside the board, dark theme, made-up data -->
-
 ## What you can do
 
 - **Delegate work** from your GitHub Project board in an editor tab, from the **New task** form, or from a
