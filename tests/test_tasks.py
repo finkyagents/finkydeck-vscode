@@ -1,0 +1,1998 @@
+"""The task records and the state machine that moves them: queue, sessions, tests, Codex rounds, Accept,
+Merge, Resolve, Fix checks and Retry, the briefs each session gets, and what a public project keeps out of
+what it pushes, and the deck.system calls it makes. Claude, Codex and gh are faked; git runs for real, against
+a bare repository as origin."""
+
+import importlib.util
+import unittest
+
+if importlib.util.find_spec("deck.tasks") is None:
+    raise unittest.SkipTest("deck/tasks.py is not here yet")
+
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+
+from support import DeckTest, FakeGitHub
+
+from deck import config, events, system, tasks, tools
+
+
+class TasksTest(DeckTest):
+    def setUp(self):
+        super().setUp()
+        root = Path(self.temp.name).resolve()
+        origin, self.repo = root / "origin.git", root / "repo"
+        for args in (["git", "init", "-q", "--bare", "-b", "main", origin], ["git", "init", "-q", "-b", "main", self.repo]):
+            subprocess.run(args, check=True)
+        (self.repo / "README.md").write_text("start\n", encoding="utf-8")
+        for args in (["config", "user.email", "deck@example.invalid"], ["config", "user.name", "Deck test"],
+                     ["add", "-A"], ["commit", "-qm", "start"], ["remote", "add", "origin", origin],
+                     ["push", "-q", "origin", "main"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True)
+        self.cfg = config.DEFAULTS | {"projects": {"demo": config.PROJECT | {"path": self.repo, "test": "make test"}}}
+        self.fake = self.fake_tools()
+        self.fake.github = self.github = FakeGitHub()  # the board acme/1, of the repository acme/widgets
+        environment = patch.dict(os.environ)  # Claude's folder is ~/.claude unless a test moves it
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        self.addCleanup(tools.ISSUES.clear)
+        self.addCleanup(tools.STOPPING.clear)
+        # The usage readings and event revisions are the process's own; each test starts from none.
+        for kept in (tools._admission, tools._codex, events.REVS, events.STATE):
+            patcher = patch.dict(kept)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        tools._codex["at"] = 1  # a first Codex read was tried and found nothing, so reviews may start
+
+    def widgets(self):
+        """A second project that runs its own skills, in the repository on the fake board."""
+        self.cfg["projects"]["widgets"] = self.cfg["projects"]["demo"] | {
+            "workflows": {"research": "research-topic", "dev": "implement-issue"}, "repo": "acme/widgets"}
+
+    def card(self, number):
+        """Issue `number` on the fake board, as Run reads its card: the fields run_issue looks at."""
+        content = self.github.items[f"PVTI_{number}"]["content"]
+        return {"type": "ISSUE", "number": number, "title": content["title"], "state": content["state"],
+                "repo": content["repository"]["nameWithOwner"],
+                "trusted": content["authorAssociation"] in ("OWNER", "MEMBER", "COLLABORATOR"),
+                "labels": [label["name"] for label in content["labels"]["nodes"]],
+                "assignees": [person["login"] for person in content["assignees"]["nodes"]],
+                "sub": {"total": content["subIssuesSummary"]["total"], "completed": content["subIssuesSummary"]["completed"]}}
+
+    def edits(self):
+        return [args for args in self.fake.gh if args[:2] == ["issue", "edit"]]
+
+    @staticmethod
+    def node(number, title, *labels, author="OWNER"):
+        """An open issue as GitHub's GraphQL API lists it."""
+        return {"number": number, "title": title, "url": f"https://github.com/o/r/issues/{number}",
+                "authorAssociation": author, "labels": {"nodes": [{"name": label} for label in labels]},
+                "assignees": {"nodes": []}, "milestone": None, "parent": None,
+                "subIssuesSummary": {"total": 0, "completed": 0}, "issueFieldValues": {"nodes": []}}
+
+    def tick(self, state=None, hold=None, listed_at=None, **session):
+        """One pass in which every launched session reports `state`."""
+        listing = [{"id": f"id{index}", "sessionId": f"uuid-{index}", "name": item["name"], "kind": "background",
+                    "state": state, **session} for index, item in enumerate(self.fake.launched)] if state else []
+        tasks.tick(self.cfg, listing, hold, listed_at)
+        return tasks.load_all()
+
+    def to_merged(self, task, path="a.txt"):
+        """Run a started task through tests, Codex, Accept and Merge."""
+        tree = tasks.work(task)
+        (tree / path).parent.mkdir(parents=True, exist_ok=True)
+        (tree / path).write_text("done\n", encoding="utf-8")
+        (tree / tasks.REPORT).write_text("Did the work.\n", encoding="utf-8")
+        for state in ("testing", "reviewing", "ready"):
+            task = next(item for item in self.tick("done") if item["id"] == task["id"])
+            self.assertEqual(task["state"], state)
+        tasks.accept(self.cfg, task)
+        tasks.merge(self.cfg, task)
+        return task
+
+    def transcript(self, uuid, *rows):
+        """Write a session's transcript under a fake home; returns that home, for Path.home."""
+        projects = Path(self.temp.name) / "fake-home" / ".claude" / "projects" / "-x"
+        projects.mkdir(parents=True, exist_ok=True)
+        (projects / f"{uuid}.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        return Path(self.temp.name) / "fake-home"
+
+    @staticmethod
+    def said(at, *content):
+        return {"type": "assistant", "isSidechain": False, "timestamp": at, "message": {"content": list(content)}}
+
+    @staticmethod
+    def typed(at, text):
+        return {"type": "user", "isSidechain": False, "origin": {"kind": "human"}, "timestamp": at,
+                "message": {"role": "user", "content": text}}
+
+    def edit(self, task, text):
+        tree = tasks.work(task)
+        (tree / "a.txt").write_text(text, encoding="utf-8")
+        (tree / tasks.REPORT).write_text("Did the work.\n", encoding="utf-8")
+
+    def public(self):
+        """demo becomes a public code repository, acme/code, whose dev tickets are acme/widgets' issues on
+        the fake board; widgets still runs that repository's research."""
+        self.widgets()
+        self.cfg["projects"]["demo"] |= {"repo": "acme/code", "issues_repo": "acme/widgets"}
+
+    def deny(self, *lines):
+        (config.HOME / "deny").mkdir(parents=True, exist_ok=True)
+        (config.HOME / "deny" / "demo.txt").write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+
+    def ready_public(self, title="#5 Build the parser", issue=5, **extra):
+        """A public task, ready to Accept, whose commit adds parser.py."""
+        task = tasks.add(self.cfg, "demo", "dev", title, "Work GitHub issue.", issue=issue, **extra)
+        task = next(item for item in self.tick() if item["id"] == task["id"])
+        tree = tasks.work(task)
+        (tree / "parser.py").write_text("x = 1\n", encoding="utf-8")
+        (tree / tasks.REPORT).write_text("# Add the parser\n\nConfig files need reading.\n", encoding="utf-8")
+        for _ in ("testing", "reviewing", "ready"):
+            task = next(item for item in self.tick("done") if item["id"] == task["id"])
+        self.assertEqual(task["state"], "ready")
+        return task
+
+    def revise_with_stop_failing(self, listed):
+        """Run a task to a Codex REVISE while `claude stop` fails and Claude lists `listed`."""
+        self.fake.verdicts = ["REVISE"]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        self.tick("done")
+        self.tick("done")
+        with patch("deck.tools.stop", side_effect=tools.Hold("`claude stop` timed out")), \
+                patch("deck.tools.sessions", return_value=listed):
+            task, = self.tick("done")
+        return task
+
+    @staticmethod
+    def read_only(folder, git=False):
+        """A settings file that keeps `folder` read-only, with a private part of it denied to reads too."""
+        deny = [f"Edit(/{folder}/**)", f"Read(/{folder}/private/**)"] + ([f"Read(/{folder}/.git/**)"] if git else [])
+        return {"permissions": {"deny": deny},
+                "sandbox": {"enabled": True, "allowUnsandboxedCommands": False, "failIfUnavailable": True,
+                            "filesystem": {"denyRead": [f"{folder}/private", *([f"{folder}/.git"] if git else [])],
+                                           "denyWrite": [str(folder)]}}}
+
+    def conflicting_pr(self):
+        """A task whose pull request is open while main has changed the same line of a.txt."""
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        tasks.accept(self.cfg, task)
+        (self.repo / "a.txt").write_text("main\n", encoding="utf-8")
+        for args in (["add", "-A"], ["commit", "-qm", "main moved"], ["push", "-q", "origin", "main"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True)
+        self.fake.pr_view["mergeable"] = "CONFLICTING"
+        task["pr_checked"] = 0
+        tasks.save(task)
+        task, = self.tick()
+        return task
+
+    def git_in(self, task, *args, check=True):
+        return subprocess.run(["git", *args], cwd=tasks.work(task), capture_output=True, text=True, check=check)
+
+    def failing_pr(self):
+        """A task whose pull request is open and has one failing check, links, and one passing."""
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        tasks.accept(self.cfg, task)
+        self.fake.pr_view["statusCheckRollup"] = [
+            {"name": "links`; rm -rf $(x)", "conclusion": "FAILURE", "detailsUrl": "https://github.com/o/r/actions/runs/11/job/22"},
+            {"name": "unit", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/o/r/actions/runs/11/job/23"},
+            {"context": "ci/outside", "state": "ERROR", "detailsUrl": "https://ci.example/build/5; echo"}]
+        task["pr_checked"] = 0
+        tasks.save(task)
+        task, = self.tick()
+        return task
+
+    def rate_limited_job(self):
+        """A job state in which session id0 stopped at the 5-hour limit; returns the message and the fake home."""
+        job = Path(self.temp.name) / "fake-home" / ".claude" / "jobs" / "id0"
+        job.mkdir(parents=True)
+        limit = "You've hit your 5-hour limit · resets 5:30pm (Europe/Warsaw)"
+        (job / "state.json").write_text(json.dumps({"state": "blocked", "detail": limit}), encoding="utf-8")
+        return limit, Path(self.temp.name) / "fake-home"
+
+    @staticmethod
+    def windows(five_hour, resets, read_at, weekly=20):
+        """A Claude usage reading, as tools._admission keeps it, with the 5-hour and weekly windows."""
+        return {"limits": [{"kind": "five_hour", "used": five_hour, "resets": resets},
+                           {"kind": "seven_day", "used": weekly, "resets": read_at + 86400}],
+                "read_at": read_at, "stale": False}
+
+    def write_config(self, text):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        (config.HOME / "config.toml").write_text(text, encoding="utf-8")
+
+    def test_task_runs_from_queue_to_merge(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.assertEqual(task["state"], "working")
+        self.assertIn("make test", self.fake.launched[0]["prompt"])
+        self.assertEqual(self.fake.launched[0]["cwd"], tasks.work(task))
+        self.assertEqual(tasks.work(task), self.repo / ".claude/worktrees/deck-1")
+        self.assertEqual(tools.git("status", "--porcelain", cwd=self.repo), "")  # main checkout stays clean
+        self.edit(task, "one\n")
+        task, = self.tick("working")
+        self.assertEqual(task["state"], "working")
+        task, = self.tick("done")
+        self.assertEqual(task["state"], "testing")
+        self.assertEqual(tasks.report(task), "Did the work.\n")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["tests"]["passed"]), ("reviewing", True))
+        self.assertIn("`make test` on these commits and it exited 0 (passed)", self.fake.reviews[0])
+        self.assertNotIn("ran 3 tests", self.fake.reviews[0])  # test output never reaches Codex
+        self.assertEqual(tasks.tree_git(self.cfg, task, "status", "--porcelain"), "")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["review"]["verdict"]), ("ready", "APPROVED"))
+        with self.assertRaises(tools.Hold):
+            tasks.merge(self.cfg, task)
+        tasks.accept(self.cfg, task)
+        self.assertEqual((task["state"], task["pr"]), ("pr_open", "https://github.com/o/r/pull/7"))
+        self.assertIn(task["branch"], tools.git("ls-remote", "--heads", "origin", cwd=self.repo))
+        self.assertEqual(self.fake.gh[-1][self.fake.gh[-1].index("--base") + 1], "main")
+        tasks.merge(self.cfg, task)
+        self.assertEqual(task["state"], "merged")
+        self.assertFalse(tasks.work(task).exists())
+
+    def test_a_public_project_pushes_nothing_private(self):
+        self.public()
+        task = tasks.add(self.cfg, "demo", "dev", "#5 Build the parser for REF-A5", "Work GitHub issue #5.", issue=5)
+        task, = self.tick()
+        self.assertEqual(task["branch"], "deck/1")  # no title in a public branch
+        brief = self.fake.launched[0]["prompt"]
+        self.assertIn("GitHub issue #5 of acme/widgets, a private repository: read it with `gh issue view 5 --repo acme/widgets`", brief)
+        self.assertIn("This repository is public", brief)
+        self.assertIn("Its first line is `# ` and the pull request's title", brief)
+        tree = tasks.work(task)
+        (tree / "notes").mkdir()
+        (tree / "notes" / "REF-A5.txt").write_text("fine\n", encoding="utf-8")
+        (tree / "parser.py").write_text("x = 1\n# from REF-A5\n++ REF-A6 looks like a header in the diff\n", encoding="utf-8")
+        tools.git("add", "-A", cwd=tree)
+        tools.git("commit", "-qm", "Add the parser\n\nAnswers REF-A5", cwd=tree)
+        (tree / tasks.REPORT).write_text("# Add the parser\n\n## Why the change\nConfig files need reading.\n", encoding="utf-8")
+        for state in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+            self.assertEqual(task["state"], state)
+
+        def pushed():
+            return task["branch"] in tools.git("ls-remote", "--heads", "origin", cwd=self.repo)
+        # No deny list: Accept refuses, and the task stays ready.
+        with self.assertRaisesRegex(tools.Hold, "Public project demo has no deny list"):
+            tasks.accept(self.cfg, task)
+        self.assertEqual((task["state"], pushed()), ("ready", False))
+        self.deny("# reference IDs", "", r"REF-[A-J]\d")
+        (config.HOME / "deny" / "bad.txt").write_text("(\n", encoding="utf-8")
+        self.cfg["projects"]["bad"] = self.cfg["projects"]["widgets"]
+        with self.assertRaisesRegex(tools.Hold, "Line 1 of the deny list .* is not a regular expression"):
+            tasks.deny_patterns(self.cfg, task | {"project": "bad"})
+        # The scan holds the task and names each place, never what matched.
+        with self.assertRaises(tools.Hold):
+            tasks.accept(self.cfg, task)
+        task = tasks.get(task["id"])
+        self.assertEqual((task["state"], task["held_from"], pushed()), ("held", "ready", False))
+        self.assertRegex(task["reason"], r"commit [0-9a-f]{10}, parser.py:2; commit [0-9a-f]{10}, parser.py:3")
+        self.assertIn("line 3", task["reason"])
+        self.assertIn("the message of commit", task["reason"])
+        self.assertRegex(task["reason"], r"commit [0-9a-f]{10}, the path of file 1 in `git diff --name-only")
+        self.assertNotIn("REF-A5", task["reason"])
+        # The branch is what is scanned and pushed, wherever the worktree's HEAD points.
+        tools.git("checkout", "-q", "--detach", task["base"], cwd=tree)
+        task["state"] = "ready"
+        with self.assertRaisesRegex(tools.Hold, "parser.py:2"):
+            tasks.accept(self.cfg, task)
+        self.assertFalse(pushed())
+        tools.git("checkout", "-q", task["branch"], cwd=tree)
+        # Text one commit adds and a later one takes out is still pushed in the history: it holds too.
+        tools.git("reset", "-q", "--soft", task["base"], cwd=tree)
+        tools.git("rm", "-q", "--cached", "notes/REF-A5.txt", cwd=tree)
+        (tree / "parser.py").write_text("x = 1\n# see REF-C2\n", encoding="utf-8")
+        tools.git("add", "parser.py", cwd=tree)
+        tools.git("commit", "-qm", "Add the parser", cwd=tree)
+        (tree / "parser.py").write_text("x = 1\n", encoding="utf-8")
+        tools.git("commit", "-qam", "Tidy", cwd=tree)
+        self.assertEqual(tasks.tree_git(self.cfg, task, "diff", "--no-ext-diff", task["base"], "HEAD", "--", "parser.py", tree=False).count("REF-C2"), 0)
+        found = tasks.scan(self.cfg, task)
+        self.assertEqual(len(found), 1)
+        self.assertRegex(found[0], r"^commit [0-9a-f]{10}, parser.py:2$")
+        # A pure rename and an empty file have no +++ line; git's name list still shows their paths.
+        tools.git("mv", "parser.py", "REF-D1.py", cwd=tree)
+        (tree / "REF-E2.txt").write_text("", encoding="utf-8")
+        tools.git("add", "REF-E2.txt", cwd=tree)
+        tools.git("commit", "-qm", "Move", cwd=tree)
+        found = tasks.scan(self.cfg, task)
+        self.assertEqual(len(found), 3, found)
+        for number in (1, 2):
+            self.assertRegex(" ".join(found), rf"the path of file {number} in `git diff --name-only")
+        self.assertNotRegex(" ".join(found), "REF-D1|REF-E2")
+        tools.git("reset", "-q", "--hard", "HEAD~1", cwd=tree)
+        self.assertEqual(tasks.scan(self.cfg, task, "Fix acme/widgets#5", "Fine\nAs REF-B2 says"),
+                         ["the pull request's title", "the pull request's body, line 2", *tasks.scan(self.cfg, task)])
+        # Cleaned up, as Retry's session would.
+        tools.git("reset", "-q", "--soft", task["base"], cwd=tree)
+        (tree / "parser.py").write_text("x = 1\n", encoding="utf-8")
+        tools.git("add", "parser.py", cwd=tree)
+        tools.git("commit", "-qm", "Add the parser", cwd=tree)
+        task["state"] = "ready"
+        report = tasks.folder(task) / "report.md"
+        kept = report.read_text(encoding="utf-8")
+        report.write_text("Did the work.\n", encoding="utf-8")  # no title line: held, nothing pushed
+        with self.assertRaisesRegex(tools.Hold, "did not start with a `# <title>` line"):
+            tasks.accept(self.cfg, task)
+        self.assertEqual((task["state"], pushed()), ("held", False))
+        report.write_text(kept, encoding="utf-8")
+        task["state"] = "ready"
+        self.assertEqual(tasks.scan(self.cfg, task), [])
+        tasks.accept(self.cfg, task)
+        self.assertEqual((task["state"], pushed()), ("pr_open", True))
+        create, = [args for args in self.fake.gh if args[:2] == ["pr", "create"]]
+        self.assertEqual(create[create.index("--title") + 1], "Add the parser")
+        body = (tasks.folder(task) / "pr.md").read_text(encoding="utf-8")
+        ledger = tasks.ledger_line(tasks.ledger(self.cfg, task, task["pr_head"]))  # of the commit pushed, not the round
+        self.assertEqual(body, f"{ledger}\n\n## Why the change\nConfig files need reading.\n")  # the ledger; no Closes, no issue, no prompt
+        comment, = [args for args in self.fake.gh if args[:2] == ["issue", "comment"]]
+        self.assertEqual(comment, ["issue", "comment", "5", "--body=Pull request: https://github.com/o/r/pull/7", "--repo=acme/widgets"])
+        # The squash commit may take the pull request's text as it is now: Merge reads it again.
+        self.fake.pr_view |= {"title": "Add the parser", "body": "Answers REF-A5"}
+        with self.assertRaisesRegex(tools.Hold, "the pull request's body, line 1. Edit the pull request on GitHub"):
+            tasks.merge(self.cfg, task)
+        self.fake.pr_view["body"] = "Config files need reading."
+        # Merged, the deck closes the private issue itself, then unblocks as usual: only once GitHub says
+        # the pull request merged, not while a merge queue holds it.
+        tasks.merge(self.cfg, task)
+        self.assertEqual(task["unblock"], "pending")
+        self.fake.issue_states = {5: "CLOSED"}
+        tasks.unblock(self.cfg, task)
+        self.assertEqual((task["unblock"], task["unblock_error"]), ("pending", "The pull request is open, not merged yet"))
+        self.assertEqual([args for args in self.fake.gh if args[:2] == ["issue", "close"]], [])
+        self.fake.pr_view["state"] = "MERGED"
+        tasks.unblock(self.cfg, task)
+        close, = [args for args in self.fake.gh if args[:2] == ["issue", "close"]]
+        self.assertEqual(close, ["issue", "close", "5", "--comment=Merged in https://github.com/o/r/pull/7.", "--repo=acme/widgets"])
+        self.assertEqual((task["unblock"], task["issue_closed"]), ("done", True))
+
+    def test_a_public_accept_checks_what_it_knows_and_what_it_pushes(self):
+        self.public()
+        self.deny(r"REF-[A-J]\d")
+        # The task's own issue reference and title are denied without being on the list.
+        task = self.ready_public(issue_title="Read every config file through the parser")
+        tree = tasks.work(task)
+        (tree / "parser.py").write_text("x = 1\r\n# REF-B12\r\n", encoding="utf-8")
+        tools.git("commit", "-qam", "Fix #5: read every config file through the parser", cwd=tree)
+        self.deny(r"REF-[A-J]\d", r"^# REF-B12$")  # a whole-line rule holds on a CRLF file too
+        found = tasks.scan(self.cfg, task)
+        self.assertEqual(len(found), 2, found)
+        self.assertRegex(" ".join(found), r"the message of commit [0-9a-f]{10}, line 1.*parser.py:2")
+        patterns = tasks.deny_patterns(self.cfg, task)
+        for text in ("see #5.", "Read every config file through the parser, now"):
+            self.assertTrue(any(pattern.search(text) for pattern in patterns), text)
+        self.assertFalse(any(pattern.search("#50 and #15") for pattern in patterns))
+        self.assertEqual(tasks.text_matches(lambda line: "#5" in line, "Fixes #5", ""), ["the pull request's title"])
+        tools.git("reset", "-q", "--hard", "HEAD~1", cwd=tree)
+        # A pull request the session opened for this commit is taken over only once its own text passes.
+        head = tasks.tree_git(self.cfg, task, "rev-parse", "HEAD").strip()
+        self.fake.open_prs = [{"url": "https://github.com/o/r/pull/9", "isCrossRepository": False, "headRefOid": head,
+                               "title": "Add the parser", "body": "See issue #5"}]
+        with self.assertRaisesRegex(tools.Hold, "the open pull request's body, line 1"):
+            tasks.accept(self.cfg, task)
+        self.assertNotIn(task["branch"], tools.git("ls-remote", "--heads", "origin", cwd=self.repo))
+        # A tag is never pushed with the branch, whatever push.followTags says.
+        self.fake.open_prs, task["state"] = [], "ready"
+        tools.git("config", "push.followTags", "true", cwd=self.repo)
+        tools.git("tag", "-a", "-m", "Closes REF-A5", "v1", head, cwd=self.repo)
+        tasks.accept(self.cfg, task)
+        self.assertEqual(task["state"], "pr_open")
+        self.assertNotIn("v1", tools.git("ls-remote", "--tags", "origin", cwd=self.repo))
+        # The issue's repository is the one recorded when the task was queued.
+        self.cfg["projects"]["demo"]["issues_repo"] = "acme/elsewhere"
+        self.assertEqual(tasks.issues_of(self.cfg, task), "acme/widgets")
+        comment, = [args for args in self.fake.gh if args[:2] == ["issue", "comment"]]
+        self.assertIn("--repo=acme/widgets", comment)
+
+    def test_a_public_accept_refuses_a_local_base_and_renames_a_titled_branch(self):
+        self.cfg["projects"]["demo"]["base"] = "main"
+        task = tasks.add(self.cfg, "demo", "dev", "#5 Build the parser", "Work GitHub issue.", issue=5)
+        task, = self.tick()
+        self.assertEqual(task["branch"], "deck/1-5-build-the-parser")  # queued before the project went public
+        tree = tasks.work(task)
+        (tree / "parser.py").write_text("x = 1\n", encoding="utf-8")
+        tools.git("add", "parser.py", cwd=tree)
+        tools.git("commit", "-qm", "Add the parser", cwd=tree)  # the deck's own commit would carry "#5 ..."
+        (tree / tasks.REPORT).write_text("# Add the parser\n\nConfig files need reading.\n", encoding="utf-8")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        self.public()
+        self.deny("nothing-here")
+        with self.assertRaisesRegex(tools.Hold, "A public project's base is a branch of its remote, such as origin/main, not main"):
+            tasks.accept(self.cfg, task)
+        self.cfg["projects"]["demo"]["base"] = "origin/main"
+        tools.git("commit", "--allow-empty", "-qm", "local only", cwd=self.repo)
+        local = tools.git("rev-parse", "HEAD", cwd=self.repo).strip()
+        with self.assertRaisesRegex(tools.Hold, "is on no branch of origin"):
+            tasks.accept(self.cfg, task | {"base": local})
+        tasks.accept(self.cfg, task)
+        self.assertEqual(task["branch"], "deck/1")
+        heads = tools.git("ls-remote", "--heads", "origin", cwd=self.repo)
+        self.assertIn("refs/heads/deck/1\n", heads)
+        self.assertNotIn("build-the-parser", heads)
+        self.assertIn("This repository is public", tasks.resolve_brief(self.cfg, task | {"resolving": {"ref": "origin/main", "sha": "abc"}, "pr": "u"}))
+
+    def test_a_private_projects_pull_request_closes_its_issue_and_falls_back_to_the_prompt(self):
+        task = {"id": 3, "project": "demo", "title": "#4 Add", "prompt": "Make a.txt", "issue": 4}
+        self.assertEqual(tasks.pr_text(self.cfg, task), ("#4 Add", "Closes #4.\n\nMake a.txt"))
+        tasks.folder(task).mkdir(parents=True)
+        (tasks.folder(task) / "report.md").write_text("Fixes #9 too.\n", encoding="utf-8")
+        self.assertEqual(tasks.pr_text(self.cfg, task), ("#4 Add", "Closes #4.\n\nFixes issue #9 too.\n"))
+        self.assertEqual(tasks.branch_name(self.cfg, task), "deck/3-4-add")
+
+    def test_each_round_records_its_net_lines_by_kind(self):
+        kinds = {"deck/tasks.py": "src", "vscode/media/ui.css": "src", "tests/test_deck.py": "tests", "test_cli.py": "tests",
+                 "vscode/test/model.test.js": "tests", "src/pay_test.go": "tests", "vscode/test/fixtures/settings.json": "test data",
+                 "tests/golden.csv": "test data", "README.md": "other", "uv.lock": "other", "specs/section-a-phase-0.md": "other"}
+        for path, kind in kinds.items():
+            self.assertEqual(tasks.line_kind(path, 100), kind, path)
+        self.assertEqual(tasks.line_kind("tests/test_deck.py", 200_000), "tests")  # a long test is still tests
+        self.assertEqual(tasks.line_kind("research/run.log", 30_000), "test data")  # run output that is not code
+        self.assertEqual((tasks.line_kind("src/limits.mts", 9), tasks.line_kind("src/limits.test.cts", 9)), ("src", "tests"))
+        # The base holds a 30 KB log that the branch deletes: its removed lines count as test data too.
+        (self.repo / "old.log").write_text("y" * 9 + "\n" * 1 + ("z" * 9 + "\n") * 2999, encoding="utf-8")
+        for args in (["add", "old.log"], ["commit", "-qm", "log"], ["push", "-q", "origin", "main"]):
+            tools.git(*args, cwd=self.repo)
+        tasks.add(self.cfg, "demo", "dev", "Add a parser", "Write it")
+        task, = self.tick()
+        tree = tasks.work(task)
+        for path, text in {"app.py": "a = 1\nb = 2\n", "tests/test_app.py": "assert True\n",
+                           "tests/fixtures/cases.json": "[]\n", "notes.txt": "x\n" * 12_000, "README.md": "start\nmore\n"}.items():
+            (tree / path).parent.mkdir(parents=True, exist_ok=True)
+            (tree / path).write_text(text, encoding="utf-8")
+        (tree / "old.log").unlink()
+        (tree / tasks.REPORT).write_text("Did it.\n", encoding="utf-8")
+        self.fake.test_runs = [1]  # the first round fails its tests: a second round follows
+        task, = self.tick("done")
+        expected = {"src": [2, 0], "tests": [1, 0], "test data": [12_001, 3000], "other": [1, 0]}
+        self.assertEqual(task["lines"], {"1": expected})
+        (tree / "app.py").write_text("a = 1\n", encoding="utf-8")
+        (tree / tasks.REPORT).write_text("Fixed it.\n", encoding="utf-8")
+        task, = self.tick("done")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        self.assertEqual(task["lines"]["2"]["src"], [1, 0])
+        line = "+1/\u22120 src · +1/\u22120 tests · +12001/\u22123000 test data · +1/\u22120 other"
+        self.assertEqual(tasks.ledger_line(task["lines"]["2"]), line)
+        self.assertEqual(task["lines"]["1"], expected)  # each round keeps its own
+        # Accept counts the exact commit it pushes: here, one the owner added after the round.
+        (tree / "more.py").write_text("c = 3\nd = 4\n", encoding="utf-8")
+        tools.git("add", "more.py", cwd=tree)
+        tools.git("commit", "-qm", "More", cwd=tree)
+        pushed = line.replace("+1/\u22120 src", "+3/\u22120 src")
+        self.deny("test data")  # a deny list that matches the line itself: the line is left out, not the PR
+        self.assertEqual(tasks.pushed_ledger(self.cfg, task, "HEAD"), {})
+        (config.HOME / "deny" / "demo.txt").unlink()
+        # A pull request the session opened is taken over, and the line goes on top of its own body.
+        head = tasks.tree_git(self.cfg, task, "rev-parse", "HEAD").strip()
+        self.fake.open_prs = [{"url": "https://github.com/o/r/pull/9", "isCrossRepository": False, "headRefOid": head, "title": "T", "body": ""}]
+        self.fake.pr_view["body"] = f"{line}\n\nThe session's own words."
+        tasks.accept(self.cfg, task)
+        self.assertEqual((tasks.folder(task) / "pr.md").read_text(encoding="utf-8"), f"{pushed}\n\nThe session's own words.")  # the old line replaced
+        edit, = [args for args in self.fake.gh if args[:2] == ["pr", "edit"]]
+        self.assertEqual(edit[:4], ["pr", "edit", "https://github.com/o/r/pull/9", "--body-file"])
+        # A new pull request starts with the line too.
+        self.assertEqual(tasks.pr_text(self.cfg, task, tasks.ledger(self.cfg, task, head))[1].splitlines()[:2], [pushed, ""])
+
+    def test_accept_takes_over_a_pull_request_the_session_opened(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        self.assertEqual(task["state"], "ready")
+        head = tasks.tree_git(self.cfg, task, "rev-parse", "HEAD").strip()
+        # Asked to "create PR", the session opened one. A fork's branch of the same name is listed too.
+        self.fake.open_prs = [{"url": "https://github.com/o/r/pull/8", "isCrossRepository": True, "headRefOid": head},
+                              {"url": "https://github.com/o/r/pull/9", "isCrossRepository": False, "headRefOid": head}]
+        tasks.accept(self.cfg, task)
+        self.assertEqual((task["state"], task["pr"], task["pr_head"]), ("pr_open", "https://github.com/o/r/pull/9", head))
+        self.assertNotIn("create", [args[1] for args in self.fake.gh if args[0] == "pr"])
+        self.assertIn(task["branch"], tools.git("ls-remote", "--heads", "origin", cwd=self.repo))
+
+    def test_a_finished_task_never_asks_for_the_answer_its_session_waited_on(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        task, = self.tick("blocked", waitingFor="your input")
+        self.assertEqual(tasks.waiting(task), "your input")
+        # The owner merged the pull request from another session and moved the task on by hand, so the
+        # question was never cleared on the way. A copy keeps it as it was.
+        task.update(state="pr_open", pr="https://github.com/o/r/pull/7", pr_checked=0)
+        stale = dict(task, state="merged")
+        tasks.save(task)
+        self.fake.pr_view["state"] = "MERGED"
+        task, = self.tick("blocked")
+        self.assertEqual(task["state"], "merged")
+        self.assertFalse({"waiting", "waiting_since", "asked", "asked_card"} & set(task))
+        self.assertEqual(stale["waiting"], "your input")  # stored before finish() cleared it
+        for shown in (task, stale):
+            self.assertEqual(tasks.waiting(shown), "")
+
+    def test_accept_never_takes_over_a_fork_or_a_different_commit(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        head = tasks.tree_git(self.cfg, task, "rev-parse", "HEAD").strip()
+        self.fake.open_prs = [{"url": "https://github.com/o/r/pull/8", "isCrossRepository": True, "headRefOid": head},
+                              {"url": "https://github.com/o/r/pull/9", "isCrossRepository": False, "headRefOid": "0" * 40}]
+        tasks.accept(self.cfg, task)
+        self.assertEqual(task["pr"], "https://github.com/o/r/pull/7")  # the deck opened its own
+        tasks.merge(self.cfg, task)
+        merged, = [args for args in self.fake.gh if args[:2] == ["pr", "merge"]]
+        self.assertEqual(merged[merged.index("--match-head-commit") + 1], head)
+
+    def test_slots_pause_and_quota_hold_limit_what_starts(self):
+        self.cfg["max_parallel"] = 2
+        for number in range(3):
+            tasks.add(self.cfg, "demo", "research", f"Question {number}", "Find out")
+        self.assertEqual([t["state"] for t in self.tick(hold="session window at 80% used")], ["queued"] * 3)
+        (config.HOME / "paused").touch()
+        self.assertEqual([t["state"] for t in self.tick()], ["queued"] * 3)
+        (config.HOME / "paused").unlink()
+        self.assertEqual([t["state"] for t in self.tick()], ["working", "working", "queued"])
+        self.assertEqual([t["state"] for t in self.tick("working")], ["working", "working", "queued"])
+        self.assertIn("docs/research/question-0.md", self.fake.launched[0]["prompt"])
+
+    def test_codex_revise_reruns_then_hands_over_at_the_round_limit(self):
+        self.cfg["review_rounds"] = 2
+        self.fake.verdicts = ["REVISE", "REVISE"]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        self.tick("done")
+        self.tick("done")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["round"], len(self.fake.launched)), ("working", 2, 2))
+        self.assertIn("Wrong", self.fake.launched[1]["prompt"])
+        self.edit(task, "two\n")
+        self.tick("done")
+        self.tick("done")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["review"]["verdict"], len(self.fake.launched)), ("ready", "REVISE", 2))
+
+    def test_a_revision_round_only_closes_findings_and_codex_only_checks_them(self):
+        self.cfg |= {"review_rounds": 3, "codex_effort": "high", "codex_recheck_effort": "medium"}
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": "implement-issue"}, "models": {"dev": "opus", "revise": "sonnet"},
+                                         "efforts": {"dev": "high"}}
+        self.fake.verdicts = ["REVISE"]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        first = self.fake.launched[0]["prompt"]
+        self.assertIn("Use the implement-issue skill", first)
+        self.assertIn("never two runs at the same time", first)  # the deck runs the suite; the session runs it once
+        self.assertNotIn("revision round", first)
+        self.edit(task, "one\n")
+        self.tick("done")
+        self.tick("done")
+        task, = self.tick("done")  # REVISE: round 2
+        reviewed = task["reviewed"]["head"]
+        self.assertIn(f"commits {task['base']}..{reviewed}", self.fake.reviews[0])
+        self.assertIn("Do not run the test suite", self.fake.reviews[0])
+        again = self.fake.launched[1]
+        # The new session revises: it does not start the skill over, and it may decline a finding with a reason.
+        self.assertEqual((again["model"], again["effort"]), ("sonnet", "high"))
+        self.assertNotIn("Use the implement-issue skill", again["prompt"])
+        for words in ("This is a revision round", "no reviewer subagents", "## Codex findings", '"claim": "Wrong"',
+                      "is not to be built"):
+            self.assertIn(words, " ".join(again["prompt"].split()), words)
+        # A session started again in the same round (a Retry) is still told what the round is for.
+        self.assertIn('"claim": "Wrong"', tasks.brief(self.cfg, task, "\nAn earlier attempt at this task stopped."))
+        self.edit(task, "two\n")
+        self.tick("done")
+        self.tick("done")
+        task, = self.tick("done")
+        check = self.fake.reviews[1]  # Codex checks the revision against its findings, not the whole change again
+        for words in ("Goal: check a revision", f"git diff {reviewed} {task['head']}", '"claim": "Wrong"', "Did the work.",
+                      "do not review it again"):
+            self.assertIn(words, check, words)
+        self.assertNotIn("for every changed file", check)
+        self.assertEqual(self.fake.review_args, [("", "high"), ("", "medium")])
+        self.assertEqual((task["state"], task["round"], task["review"]["verdict"]), ("ready", 2, "APPROVED"))
+
+    def test_a_round_whose_earlier_review_is_gone_or_whose_base_moved_is_reviewed_whole(self):
+        self.fake.verdicts = ["REVISE"]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in range(3):
+            task, = self.tick("done")
+        self.assertEqual(tasks.reviewed_before(self.cfg, task | {"round": 1}), None)  # the same round, run again
+        self.edit(task, "two\n")
+        tasks.tree_git(self.cfg, task, "add", "-A")
+        tasks.tree_git(self.cfg, task, "commit", "-qm", "two")
+        later = task | {"head": tasks.tree_git(self.cfg, task, "rev-parse", "HEAD").strip()}
+        self.assertEqual(tasks.reviewed_before(self.cfg, later)[0], task["reviewed"]["head"])
+        self.assertEqual(tasks.reviewed_before(self.cfg, later | {"base": later["head"]}), None)  # a Resolve moved the base
+        (tasks.folder(task) / "review-1.json").unlink()
+        self.assertEqual(tasks.reviewed_before(self.cfg, later), None)
+
+    def test_a_revision_that_only_declines_in_its_report_is_still_checked_against_the_findings(self):
+        self.cfg["review_rounds"] = 3
+        self.fake.verdicts = ["REVISE"]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in range(3):
+            task, = self.tick("done")  # REVISE: round 2
+        head = task["head"]
+        # Round 2 changes no file: its report declines the finding. The deck takes the report out of the
+        # worktree before it commits, so the branch stays where Codex last read it.
+        (tasks.work(task) / tasks.REPORT).write_text("## Codex findings\n- Wrong: not taken, a.txt is what the task asks for.\n", encoding="utf-8")
+        for _ in range(3):
+            task, = self.tick("done")
+        check = self.fake.reviews[1]
+        self.assertEqual((task["head"], task["state"], task["round"]), (head, "ready", 2))
+        for words in ("Goal: check a revision", "changed no file", '"claim": "Wrong"', "not taken, a.txt is what the task asks for"):
+            self.assertIn(words, check, words)
+        self.assertNotIn("git diff", check)
+        self.assertNotIn("for every changed file", check)
+
+    def test_a_long_report_keeps_its_findings_section_for_the_revision_check(self):
+        answers = "## Codex findings\n- Wrong: declined, the task never asks for it.\n"
+        self.assertEqual(tasks.answered("short\n" + answers), "short\n" + answers)
+        said = tasks.answered("n" * 12_600 + "\n" + answers)
+        self.assertEqual((len(said), said.endswith(answers), said.startswith("nnn"), "[...]" in said), (tasks.SAID_MOST, True, True, True))
+        self.assertEqual(tasks.answered("n" * 13_000), "n" * tasks.SAID_MOST)  # no such section: the start, as before
+        huge = tasks.answered("n" * 100 + "\n## Codex findings\n" + "f" * 20_000)
+        self.assertEqual(huge, ("## Codex findings\n" + "f" * 20_000)[:tasks.SAID_MOST])  # the section alone is past the limit
+
+    def test_a_spec_revision_round_does_not_start_the_spec_skill_or_its_questions_again(self):
+        self.cfg["projects"]["demo"] |= {"workflows": {"spec": "write-spec"}}
+        task = tasks.add(self.cfg, "demo", "spec", "Section A, Phase 1", "Section A, Phase 1", spec_path="specs/section-a-phase-1.md")
+        first = tasks.brief(self.cfg, task | {"branch": "deck/1"})
+        self.assertTrue(first.startswith("/write-spec Section A, Phase 1\n"))
+        self.assertIn("Ask the owner each question", first)
+        note = "\nCodex reviewed your earlier work on this branch and asked for a revision."
+        again = tasks.brief(self.cfg, task | {"branch": "deck/1", "round": 2, "revision": note})
+        self.assertFalse(again.startswith("/"))
+        self.assertNotIn("Ask the owner each question", again)
+        for words in ("This is a revision round", "specs/section-a-phase-1.md", "Spec decision, not researched", "only when the note cannot",
+                      "Codex reviewed your earlier work"):
+            self.assertIn(words, " ".join(again.split()), words)
+
+    def test_revise_on_critical_brings_warnings_to_you_instead_of_starting_a_round(self):
+        self.cfg |= {"review_rounds": 3, "revise_on": "critical"}
+        self.fake.verdicts = ["REVISE"]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in range(3):
+            task, = self.tick("done")
+        self.assertEqual((task["state"], task["round"], task["review"]["verdict"], len(self.fake.launched)), ("ready", 1, "REVISE", 1))
+        warning = {"findings": [{"severity": "warning"}, {"severity": "suggestion"}]}
+        self.assertFalse(tasks.sends_back(self.cfg, warning))
+        self.assertTrue(tasks.sends_back(self.cfg, {"findings": [{"severity": "critical"}]}))
+        self.assertTrue(tasks.sends_back(self.cfg | {"revise_on": "warning"}, warning))
+        self.assertFalse(tasks.sends_back(self.cfg | {"revise_on": "warning"}, {"findings": [{"severity": "suggestion"}]}))
+
+    def test_a_new_round_stops_the_old_session_and_still_hears_what_you_told_it(self):
+        self.cfg["review_rounds"] = 3
+        self.fake.verdicts = ["REVISE", "REVISE"]
+        self.cfg["projects"]["demo"] = self.cfg["projects"]["demo"] | {"workflows": {"decision": "decision-brief"}}
+        tasks.add(self.cfg, "demo", "decision", "#29 Pick a format", "Work GitHub issue #29.")
+        task, = self.tick()
+        round_one = [self.typed("2026-11-22T10:00:00Z", "brief"), self.typed("2026-11-22T10:05:00Z", "Pick A")]
+        home = self.transcript("uuid-0", *round_one)
+        self.edit(task, "one\n")
+        with patch.object(Path, "home", lambda: home):
+            self.tick("done")  # tests
+            self.tick("done")  # Codex, round 1
+            task, = self.tick("done")  # REVISE: round 2 starts in a new session
+        self.assertEqual((task["round"], task["session_id"], task["earlier"], self.fake.stopped), (2, "id1", ["uuid-0"], ["id0"]))
+        self.assertIn("> Pick A", self.fake.reviews[0])
+        revision = self.fake.launched[1]["prompt"]  # the new session acts on your answer, never asks it again
+        self.assertIn("in their words:\n> Pick A\n", revision)
+        self.assertIn("has already answered in an earlier session", revision)
+        self.assertNotIn("Change no file until", revision)
+
+        # You were still attached to round 1's session and answered there, pasting part of it; round 2 says nothing.
+        self.transcript("uuid-0", *round_one, self.typed("2026-11-22T10:20:00Z",
+                        '<pasted_content id="ab12">\nLicence: Apache-2.0\n</pasted_content id="ab12">'))
+        self.transcript("uuid-1", self.typed("2026-11-22T10:15:00Z", "revise"), self.typed("2026-11-22T10:25:00Z", "Finish"))
+        self.edit(task, "two\n")
+        with patch.object(Path, "home", lambda: home):
+            self.tick("done")  # tests
+            task, = self.tick("done")  # Codex, round 2
+        self.assertEqual([item["text"] for item in task["messages"]], ["Pick A", "Licence: Apache-2.0", "Finish"])
+        self.assertIn("> Pick A\n> Licence: Apache-2.0\n> Finish", self.fake.reviews[1])
+        self.assertNotIn("pasted_content", self.fake.reviews[1])
+
+        # The REVISE starts round 3; both earlier sessions are stopped, and a transcript gone keeps its words.
+        with patch.object(Path, "home", lambda: home):
+            task, = self.tick("done")
+        self.assertEqual((task["round"], task["earlier"], self.fake.stopped), (3, ["uuid-0", "uuid-1"], ["id0", "id1"]))
+        (Path(home) / ".claude/projects/-x/uuid-0.jsonl").unlink()
+        self.edit(task, "three\n")
+        with patch.object(Path, "home", lambda: home):
+            self.tick("done")
+            task, = self.tick("done")
+        self.assertIn("Licence: Apache-2.0", self.fake.reviews[2])
+
+    def test_a_session_gone_from_the_list_does_not_hold_the_new_round(self):
+        task = self.revise_with_stop_failing([])
+        self.assertEqual((task["state"], task["round"], len(self.fake.launched)), ("working", 2, 2))
+
+    def test_a_session_listed_as_stopped_does_not_hold_the_new_round(self):
+        task = self.revise_with_stop_failing([{"id": "id0", "state": "stopped"}])
+        self.assertEqual((task["state"], task["round"], len(self.fake.launched)), ("working", 2, 2))
+
+    def test_a_session_that_will_not_stop_holds_the_round_and_retry_reads_the_review_again(self):
+        task = self.revise_with_stop_failing([{"id": "id0", "state": "done"}])
+        self.assertEqual((task["state"], task["held_from"], task["round"], len(self.fake.launched)), ("held", "reviewing", 1, 1))
+        self.assertIn("Could not stop the earlier session id0", task["reason"])
+        self.assertEqual(task["session_id"], "id0")  # still the one it follows
+        tasks.retry(self.cfg, task)
+        self.assertEqual((task["state"], len(self.fake.reviews)), ("reviewing", 1))  # Codex is not run again
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["round"], len(self.fake.launched), self.fake.stopped), ("working", 2, 2, ["id0"]))
+        self.assertIn("Wrong", self.fake.launched[1]["prompt"])
+
+    def test_each_stage_starts_on_the_model_and_effort_its_project_names(self):
+        self.cfg["projects"]["demo"] |= {"models": {"dev": "claude-opus-5-5", "tickets": "fable"}, "efforts": {"dev": "high"},
+                                         "workflows": {"tickets": "cut-work"}}
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.assertEqual((self.fake.launched[0]["model"], self.fake.launched[0]["effort"]), ("claude-opus-5-5", "high"))
+        self.assertEqual((task["model"], task["effort"]), ("claude-opus-5-5", "high"))
+        # A command that runs the tickets skill is a tickets stage; any other command, and a stage left
+        # empty, start on Claude Code's own settings and say nothing about a model.
+        cases = {"/cut-work specs/section-a-phase-1.md": ("tickets", ("fable", "")), "/cut-work": ("tickets", ("fable", "")),
+                 "/cut-work-old x": ("command", ("", "")), "/pick-work": ("command", ("", ""))}
+        for prompt, (stage, chosen) in cases.items():
+            command = {"kind": "command", "project": "demo", "prompt": prompt}
+            self.assertEqual((tasks.stage(self.cfg, command), tasks.profile(self.cfg, command)), (stage, chosen), prompt)
+        research = {"kind": "research", "project": "demo", "prompt": "q"}
+        self.assertEqual(tasks.profile(self.cfg, research), ("", ""))
+
+    def test_sessions_get_the_projects_add_dirs_and_its_settings_from_the_deck_home(self):
+        shared = (Path(self.temp.name) / "shared").resolve()
+        shared.mkdir()
+        settings = config.HOME / "settings" / "demo.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps(self.read_only(shared)), encoding="utf-8")
+        self.cfg["projects"]["demo"] |= {"add_dirs": [str(shared)], "settings": str(settings)}
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+        self.assertEqual((self.fake.launched[0]["add_dirs"], self.fake.launched[0]["settings"]), ([str(shared)], str(settings.resolve())))
+        project = self.cfg["projects"]["demo"]
+        inside = self.repo / "s.json"
+        inside.write_text("{}", encoding="utf-8")
+        in_tasks = config.HOME / "tasks" / "s.json"
+        in_tasks.write_text("{}", encoding="utf-8")
+        checkout = config.HOME / "clone"
+        (checkout / ".git").mkdir(parents=True)
+        (checkout / "s.json").write_text("{}", encoding="utf-8")
+        for change, refusal in (({"add_dirs": ["relative/dir"]}, "add_dirs: relative/dir is not a folder"),
+                                ({"add_dirs": [str(shared / "gone")]}, "is not a folder"),
+                                ({"add_dirs": ["~no-such-user-here/m"]}, "add_dirs: ~no-such-user-here/m names no home folder"),
+                                ({"settings": ""}, "add_dirs needs a settings file that keeps those folders read-only"),
+                                ({"settings": str(inside)}, "is not in the deck's home"),
+                                ({"settings": str(in_tasks)}, "outside every repository, project and task folder"),
+                                ({"settings": str(checkout / "s.json")}, "outside every repository"),
+                                ({"settings": str(settings.parent / "none.json")}, "is not a JSON file"),
+                                ({"settings": str(settings.parent)}, "is not a JSON file")):
+            with self.assertRaisesRegex(tools.Hold, refusal):
+                tasks.access(self.cfg, project | change)
+        settings.write_text("[1]", encoding="utf-8")
+        with self.assertRaisesRegex(tools.Hold, "holds no JSON object"):
+            tasks.access(self.cfg, project)
+        # Folders alone are writable: the file must keep each read-only, with a strict sandbox.
+        loose = self.read_only(shared)
+        loose["sandbox"] |= {"allowUnsandboxedCommands": True}
+        del loose["sandbox"]["failIfUnavailable"]
+        loose["permissions"]["deny"] = [f"Read(/{shared}/**)"]
+        settings.write_text(json.dumps(loose), encoding="utf-8")
+        with self.assertRaises(tools.Hold) as held:
+            tasks.access(self.cfg, project)
+        self.assertEqual(str(held.exception).split("does not keep add_dirs read-only: ", 1)[1].split("; "), [
+            f"no permissions.deny rule Edit(/{shared}/**)",
+            "sandbox.allowUnsandboxedCommands is not false", "sandbox.failIfUnavailable is not true"])
+        # A git checkout's objects hold every file the rules hide: its .git is denied too.
+        (shared / ".git").mkdir()
+        self.assertEqual(tasks.read_only_gaps(self.read_only(shared), shared),
+                         [f"no permissions.deny rule Read(/{shared}/.git/**)", f"sandbox.filesystem.denyRead does not hold {shared}/.git"])
+        self.assertEqual(tasks.read_only_gaps(self.read_only(shared, git=True), shared), [])
+        above = tasks.read_only_gaps(self.read_only(shared.parent), shared)  # a folder above covers Edit and denyWrite
+        self.assertEqual([gap for gap in above if ".git" not in gap], [])
+        self.assertEqual(tasks.access(self.cfg, config.PROJECT | {"path": self.repo}), ([], ""))
+        self.assertEqual(config.problems_of({"projects": {"p": {"path": "~/p", "add_dirs": "~/m"}}}),
+                         ["[projects.p]: add_dirs is a list of up to 50 folders"])
+
+    def test_usage_is_counted_for_the_current_session_and_every_earlier_one(self):
+        def reply(model, message_id, output, cached=0, sidechain=False):
+            return {"type": "assistant", "isSidechain": sidechain, "message": {"id": message_id, "model": model, "usage": {
+                "input_tokens": 10, "cache_creation_input_tokens": 100, "cache_read_input_tokens": cached, "output_tokens": output}}}
+        home = self.transcript("uuid-1", reply("claude-fable-5-2", "m1", 500, 2000), reply("claude-fable-5-2", "m3", 1500))
+        subagents = home / ".claude/projects/-x/uuid-1/subagents"
+        subagents.mkdir(parents=True)
+        (subagents / "agent-a1.jsonl").write_text(
+            json.dumps(reply("claude-opus-5-5", "s1", 40_000, 1_200_000, True)) + "\n", encoding="utf-8")
+        self.transcript("uuid-0", reply("claude-opus-5-5", "e1", 2000))
+        task = {"kind": "dev", "session_uuid": "uuid-1", "earlier": ["uuid-0", "uuid-gone"]}
+        with patch.object(Path, "home", lambda: home):
+            tasks.count_usage(task)
+        self.assertEqual(sorted(task["usage"]), ["uuid-0", "uuid-1"])  # a session with no transcript is skipped
+        self.assertEqual(task["usage"]["uuid-1"], {
+            "claude-fable-5-2": {"input": 20, "cache_write": 200, "cache_read": 2000, "output": 2000},
+            "claude-opus-5-5": {"input": 10, "cache_write": 100, "cache_read": 1_200_000, "output": 40_000}})
+        # An earlier session's count stands once taken; the current one's is read again for a later turn.
+        (home / ".claude/projects/-x/uuid-0.jsonl").unlink()
+        with patch.object(Path, "home", lambda: home):
+            tasks.count_usage(task)
+        self.assertEqual(task["usage"]["uuid-0"]["claude-opus-5-5"]["output"], 2000)
+
+    def test_a_queued_tickets_command_keeps_its_stage_when_the_skill_is_renamed(self):
+        self.cfg["projects"]["demo"] |= {"models": {"tickets": "fable", "command": "haiku"}, "workflows": {"tickets": "cut-work"}}
+        queued = tasks.add(self.cfg, "demo", "command", "Tickets: Section A, Phase 1", "/cut-work specs/section-a-phase-1.md")
+        other = tasks.add(self.cfg, "demo", "command", "Next", "/pick-work")
+        self.assertEqual((queued["stage"], other["stage"]), ("tickets", "command"))
+        self.cfg["projects"]["demo"]["workflows"] = {"tickets": "cut-tickets"}
+        self.assertEqual(tasks.profile(self.cfg, queued), ("fable", ""))
+        self.tick()
+        self.assertEqual([item["model"] for item in self.fake.launched], ["fable", "haiku"])
+        # A task queued before stages were kept is worked out from its prompt, as before.
+        self.assertEqual(tasks.stage(self.cfg, {"kind": "command", "project": "demo", "prompt": "/cut-tickets x"}), "tickets")
+
+    def test_a_transcript_that_cannot_be_read_keeps_the_answers_recorded(self):
+        home = self.transcript("uuid-7", self.typed("2026-11-22T10:00:00Z", "brief"), self.typed("2026-11-22T10:05:00Z", "Pick A"))
+        task = {"session_uuid": "uuid-7", "messages": []}
+        with patch.object(Path, "home", lambda: home):
+            tasks.hear(task)
+            self.assertEqual([item["text"] for item in task["messages"]], ["Pick A"])
+            with patch.object(Path, "open", side_effect=FileNotFoundError("removed")):  # found, then gone
+                self.assertEqual(tools.heard("uuid-7"), (None, 0.0))
+                self.assertEqual(tasks.hear(task), ([], 0.0))
+            self.assertEqual([item["text"] for item in task["messages"]], ["Pick A"])
+            task["earlier"], task["session_uuid"] = ["uuid-7"], "uuid-8"  # an earlier session, its transcript gone
+            (home / ".claude/projects/-x/uuid-7.jsonl").unlink()
+            tasks.hear(task)
+        self.assertEqual([item["text"] for item in task["messages"]], ["Pick A"])
+
+    def test_failing_tests_go_back_to_claude_and_skip_codex(self):
+        self.cfg["review_rounds"] = 2
+        self.fake.test_runs = [1, 1]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        self.tick("done")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["round"], task["tests"]["passed"]), ("working", 2, False))
+        self.assertIn("FAILED: test_a", self.fake.launched[1]["prompt"])
+        self.assertNotIn("## Codex findings", self.fake.launched[1]["prompt"])  # no review yet: no findings to answer
+        self.edit(task, "two\n")
+        self.tick("done")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["tests"]["passed"], len(self.fake.launched)), ("ready", False, 2))
+        self.assertEqual(self.fake.reviews, [])  # Codex never saw a failing change
+
+    def test_waiting_missing_and_unchanged_sessions(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        task, = self.tick("blocked", waitingFor="permission prompt")
+        self.assertEqual((task["state"], task["waiting"], task["session_id"]), ("working", "permission prompt", "id0"))
+        task, = self.tick("done")  # finished without touching a file
+        self.assertEqual((task["state"], task["held_from"]), ("held", "working"))
+        self.assertNotIn("waiting", task)
+        tasks.retry(self.cfg, task)
+        task, = self.tick()
+        self.assertEqual((task["state"], len(self.fake.launched)), ("working", 2))
+        self.assertIn("earlier attempt", self.fake.launched[1]["prompt"])
+        task["launched"] -= 200
+        tasks.save(task)
+        task, = self.tick()  # no session of that name in the listing
+        self.assertEqual(task["state"], "held")
+        tasks.reject(self.cfg, task)
+        self.assertEqual(task["state"], "rejected")
+        self.assertIn(task["branch"], tools.git("branch", "--list", task["branch"], cwd=self.repo))
+
+    def test_session_cannot_plant_a_report_link_or_a_git_directory(self):
+        secret = Path(self.temp.name) / "secret"
+        secret.write_text("private key\n", encoding="utf-8")
+        for plant in ("report", "hardlink", "git"):
+            tasks.add(self.cfg, "demo", "dev", f"Task {plant}", "Create a.txt")
+            task = self.tick()[-1]
+            tree = tasks.work(task)
+            (tree / "a.txt").write_text("one\n", encoding="utf-8")
+            if plant == "report":
+                (tree / tasks.REPORT).symlink_to(secret)
+            elif plant == "hardlink":
+                (tree / tasks.REPORT).hardlink_to(secret)
+            else:
+                (tree / ".git").unlink()
+                subprocess.run(["git", "init", "-q", tree], check=True)
+                hook = tree / ".git/hooks/pre-commit"
+                hook.write_text(f"#!/bin/sh\ntouch {secret}.ran\n", encoding="utf-8")
+                hook.chmod(0o755)
+            task = self.tick("done")[-1]
+            # A planted .git is ignored: the real repository is used and the hook never runs.
+            self.assertEqual(task["state"], "testing" if plant == "git" else "held", plant)
+            self.assertEqual(tasks.report(task), "")
+        self.assertFalse(Path(f"{secret}.ran").exists())
+
+    def test_command_runs_as_written_then_you_answer_in_the_session(self):
+        tasks.add(self.cfg, "demo", "command", "Next issue", "/pick-work")
+        task, = self.tick()
+        self.assertEqual(self.fake.launched[0]["prompt"], "/pick-work")  # no deck brief around it
+        task, = self.tick("blocked", waitingFor="dialog open")
+        self.assertEqual((task["waiting"], task["session_uuid"]), ("dialog open", "uuid-0"))
+        self.assertEqual(tasks.waiting(task), "dialog open")
+        home = self.transcript("uuid-0", self.typed("2026-11-22T10:00:00Z", "/pick-work"),
+                               self.said("2026-11-22T10:00:05Z", {"type": "text", "text": "Pick one"}),
+                               self.said("2026-11-22T10:00:06Z", {"type": "tool_use", "id": "ask1", "name": "AskUserQuestion",
+                                         "input": {"questions": [{"question": "Which issue?", "options": [
+                                             {"label": "#12", "description": "REF-D1"}]}]}}),
+                               {"type": "assistant", "isSidechain": True, "message": {"content": [{"type": "text", "text": "subagent"}]}},
+                               {"type": "pr-link", "prUrl": "https://github.com/o/r/pull/9", "prNumber": 9})
+        with patch.object(Path, "home", lambda: home):
+            task, = self.tick("done")
+        self.assertEqual(task["state"], "answered")
+        self.assertIn("Which issue?\n  - #12: REF-D1", task["last"])
+        self.assertNotIn("subagent", task["last"])
+        self.assertEqual(task["pulls"], ["https://github.com/o/r/pull/9"])
+        self.assertEqual(task["heard"], 0)  # the brief is not your words
+        with patch.object(Path, "home", lambda: home):
+            task, = self.tick("done")  # nothing new: it stays yours
+        self.assertEqual((task["state"], self.fake.stopped, len(self.fake.launched)), ("answered", [], 1))
+
+        # You attach and reply; the same session runs again under its own id.
+        with patch.object(Path, "home", lambda: home):
+            task, = self.tick("running")
+            self.assertEqual(task["state"], "working")
+            task, = self.tick("done")
+        self.assertEqual((task["state"], self.fake.stopped, len(self.fake.launched)), ("answered", [], 1))
+        (tasks.work(task) / "left.txt").write_text("unsaved\n", encoding="utf-8")
+        with self.assertRaises(tools.Hold):
+            tasks.close(self.cfg, task)  # uncommitted work is never removed by Close
+        (tasks.work(task) / "left.txt").unlink()
+        tasks.close(self.cfg, task)
+        self.assertEqual(task["state"], "closed")
+        self.assertFalse(tasks.work(task).exists())
+        with self.assertRaises(tools.Hold):
+            tasks.add(self.cfg, "demo", "command", "Bad", "--dangerously-skip-permissions")
+
+    def test_a_turn_you_started_and_that_finished_between_passes_is_picked_up(self):
+        tasks.add(self.cfg, "demo", "command", "Next issue", "/pick-work")
+        self.tick()
+        home = self.transcript("uuid-0", self.typed("2026-11-22T10:00:00Z", "/pick-work"),
+                               self.said("2026-11-22T10:00:05Z", {"type": "text", "text": "Done one"}))
+        with patch.object(Path, "home", lambda: home):
+            task, = self.tick("done")
+        self.assertEqual(task["state"], "answered")
+        # Your words are in, but Claude has not answered them: the session may not show as running yet.
+        self.transcript("uuid-0", self.typed("2026-11-22T10:00:00Z", "/pick-work"),
+                        self.said("2026-11-22T10:00:05Z", {"type": "text", "text": "Done one"}),
+                        self.typed("2026-11-22T10:01:00Z", "Now the next"))
+        with patch.object(Path, "home", lambda: home):
+            task, = self.tick("done")
+            self.assertEqual(task["state"], "answered")
+            self.transcript("uuid-0", self.typed("2026-11-22T10:00:00Z", "/pick-work"),
+                            self.said("2026-11-22T10:00:05Z", {"type": "text", "text": "Done one"}),
+                            self.typed("2026-11-22T10:01:00Z", "Now the next"),
+                            self.said("2026-11-22T10:01:30Z", {"type": "text", "text": "Done two"}))
+            task, = self.tick("done")
+            self.assertEqual(task["state"], "working")
+            task, = self.tick("done")
+        self.assertEqual((task["state"], task["last"], task["heard"]), ("answered", "Done two", 1))
+        self.assertEqual([item["text"] for item in task["messages"]], ["Now the next"])
+
+    def test_time_waiting_on_you_does_not_count_against_the_stage_limit(self):
+        self.cfg["stage_minutes"] = 10
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        task, = self.tick("blocked", waitingFor="input needed")
+        task["launched"] -= 3600
+        task["waiting_since"] -= 3600 - 60
+        tasks.save(task)
+        task, = self.tick("running")  # you answered after an hour; it had worked one minute before
+        self.assertEqual((task["state"], self.fake.stopped), ("working", []))
+        self.assertAlmostEqual(task["waited"], 3540, delta=5)
+
+    def test_a_session_past_the_stage_limit_without_a_report_is_stopped_and_held(self):
+        self.cfg["stage_minutes"] = 10
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        (tasks.work(task) / "a.txt").write_text("half\n", encoding="utf-8")
+        task["launched"] -= 700
+        tasks.save(task)
+        task, = self.tick("working")
+        self.assertEqual((task["state"], task["held_from"], self.fake.stopped), ("held", "working", ["id0"]))
+        self.assertEqual(task["reason"], "The session ran longer than 10 minutes and was stopped")
+
+    def test_a_session_past_the_stage_limit_after_its_report_goes_on_to_tests(self):
+        # A session can write DECK_REPORT.md and still be writing its last message when the stage limit
+        # runs out: its work is done, so the task goes on rather than being held.
+        self.cfg["stage_minutes"] = 10
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        task["launched"] -= 700
+        tasks.save(task)
+        task, = self.tick("working")
+        self.assertEqual((task["state"], self.fake.stopped, task["overran"]), ("testing", ["id0"], 10))
+        self.assertEqual(tasks.report(task), "Did the work.\n")
+        task, = self.tick("done")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], len(self.fake.launched)), ("ready", 1))
+
+    def test_retry_collects_a_held_session_that_had_written_its_report(self):
+        self.cfg["stage_minutes"] = 10
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        task["launched"] -= 700
+        tasks.save(task)
+        task, = self.tick("working")
+        self.assertEqual(task["state"], "held")
+        self.edit(task, "one\n")  # attached after the hold, you let it finish
+        tasks.retry(self.cfg, task)
+        self.assertEqual((task["state"], task["collect"], self.fake.stopped), ("queued", True, ["id0", "id0"]))
+        self.assertNotIn("reason", task)
+        task, = self.tick(hold="Claude 5h window 95%")  # tests and Codex use no Claude quota
+        self.assertEqual((task["state"], len(self.fake.launched)), ("testing", 1))
+        self.assertNotIn("collect", task)
+        self.assertEqual(tasks.report(task), "Did the work.\n")
+        task, = self.tick("done")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["review"]["verdict"], len(self.fake.launched)), ("ready", "APPROVED", 1))
+
+    def test_retry_does_not_collect_while_the_session_still_works_in_the_worktree(self):
+        self.cfg["stage_minutes"] = 10
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        task["launched"] -= 700
+        tasks.save(task)
+        task, = self.tick("working")
+        self.edit(task, "one\n")
+        with patch("deck.tools.stop", side_effect=tools.Hold("`claude stop` timed out")), \
+                patch("deck.tools.sessions", return_value=[{"id": "id0", "state": "working"}]), \
+                self.assertRaises(tools.Hold):
+            tasks.retry(self.cfg, task)
+        self.assertEqual(task["state"], "held")
+        self.assertTrue((tasks.work(task) / tasks.REPORT).exists())  # the report is still there to collect
+
+    def test_retry_of_a_report_that_changed_nothing_keeps_the_task_held_with_why(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        task["launched"] -= 200
+        tasks.save(task)
+        task, = self.tick()  # missing from the listing
+        self.assertEqual(task["state"], "held")
+        (tasks.work(task) / tasks.REPORT).write_text("Nothing to do.\n", encoding="utf-8")
+        tasks.retry(self.cfg, task)
+        task, = self.tick()
+        self.assertEqual((task["state"], len(self.fake.launched)), ("held", 1))
+        self.assertIn("without changing any file", task["reason"])
+        tasks.retry(self.cfg, task)  # the report was taken, so a second Retry runs the task again
+        self.assertEqual(task["state"], "queued")
+        self.assertNotIn("collect", task)
+        task, = self.tick()
+        self.assertEqual((task["state"], len(self.fake.launched)), ("working", 2))
+
+    def test_collecting_a_report_on_retry_waits_for_a_free_slot(self):
+        self.cfg.update(stage_minutes=10, max_parallel=1)
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        task["launched"] -= 700
+        tasks.save(task)
+        task, = self.tick("working")
+        self.edit(task, "one\n")
+        tasks.add(self.cfg, "demo", "dev", "Another", "Create b.txt")
+        held, other = self.tick("working")
+        self.assertEqual((held["state"], other["state"]), ("held", "working"))
+        tasks.retry(self.cfg, held)
+        held, other = self.tick("working")
+        self.assertEqual((held["state"], other["state"]), ("queued", "working"))  # one slot, and it is taken
+        self.assertEqual(sum(map(tasks.uses_slot, (held, other))), 1)
+        other["launched"] = time.time()
+        tasks.save(other)
+        held, other = self.tick("done")  # the other session finishes without a change, freeing the slot
+        self.assertEqual(other["state"], "held")
+        held, other = self.tick()  # slots are counted at the start of a pass
+        self.assertEqual(held["state"], "testing")
+
+    def test_retry_clears_what_the_stopped_session_was_waiting_on(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        task, = self.tick("blocked", waitingFor="permission prompt")
+        task["launched"] -= 200
+        tasks.save(task)
+        task, = self.tick()  # gone from the listing while it waited
+        self.assertEqual((task["state"], task["waiting"]), ("held", "permission prompt"))
+        self.edit(task, "one\n")  # you finished it in the session
+        tasks.retry(self.cfg, task)
+        task, = self.tick()
+        self.assertEqual(task["state"], "testing")
+        self.assertFalse({"waiting", "waiting_since", "asked"} & set(task))
+        self.assertTrue(tasks.uses_slot(task))
+
+    def test_a_report_that_cannot_be_collected_lets_the_next_retry_run_a_new_session(self):
+        self.cfg["stage_minutes"] = 10
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        (tasks.work(task) / "a.txt").write_text("one\n", encoding="utf-8")
+        (tasks.work(task) / tasks.REPORT).write_text("x" * 200_001, encoding="utf-8")
+        task["launched"] -= 700
+        tasks.save(task)
+        task, = self.tick("working")
+        self.assertEqual((task["state"], task["uncollected"]), ("held", True))
+        self.assertIn("larger than 200,000 bytes", task["reason"])
+        self.assertNotIn("overran", task)  # its work did not go on
+        tasks.retry(self.cfg, task)
+        self.assertEqual(task["state"], "queued")
+        self.assertNotIn("collect", task)
+        task, = self.tick()
+        self.assertEqual((task["state"], len(self.fake.launched)), ("working", 2))
+        self.assertNotIn("uncollected", task)
+        self.assertTrue((tasks.work(task) / tasks.REPORT).exists())  # left for the new session to rewrite
+
+    def test_a_dev_brief_asks_for_a_report_that_reads_as_a_visual_pull_request(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        tasks.add(self.cfg, "demo", "research", "Read up", "What changed in 3.14?")
+        self.tick()
+        dev, research = (launched["prompt"] for launched in self.fake.launched)
+        # The report becomes the pull request's body, so it opens with the visual-pr outline.
+        for part in ("## Why the change", "## Special things to note", "## Change outline", "file tree"):
+            self.assertIn(part, dev)
+        self.assertNotIn("## Why the change", research)  # a research note's pull request carries the note
+        for brief in (dev, research):  # a question about the code's shape shows that shape
+            self.assertIn("code shape, flow or structure", brief)
+            self.assertIn("preview", brief)
+
+    def test_resolve_merges_the_base_and_lands_on_the_same_pull_request(self):
+        task = self.conflicting_pr()
+        self.assertEqual((task["state"], task["conflicts"]), ("pr_open", True))
+        tasks.resolve(self.cfg, task)
+        main = tools.git("rev-parse", "origin/main", cwd=self.repo).strip()
+        self.assertEqual((task["state"], task["round"], task["resolving"]), ("queued", 2, {"ref": "origin/main", "sha": main}))
+        task, = self.tick()
+        self.assertEqual((task["state"], len(self.fake.launched), self.fake.stopped), ("working", 2, ["id0"]))
+        brief = self.fake.launched[1]["prompt"]
+        self.assertIn("conflicts with origin/main", brief)
+        self.assertIn(f"`git merge {main}`", brief)
+        self.assertIn("Run `make test`", brief)
+        self.assertNotIn("Implement the change below", brief)
+        # The session merges and resolves the conflict, keeping both lines.
+        self.git_in(task, "merge", "origin/main", check=False)
+        (tasks.work(task) / "a.txt").write_text("main\none\n", encoding="utf-8")
+        self.git_in(task, "add", "a.txt")
+        self.git_in(task, "commit", "-q", "--no-edit")
+        (tasks.work(task) / tasks.REPORT).write_text("Kept both lines of a.txt.\n", encoding="utf-8")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["base"]), ("testing", main))
+        self.assertNotIn("resolving", task)
+        reviews = len(self.fake.reviews)
+        task, = self.tick("done")  # the tests passed: Claude's merge is not sent to Codex
+        self.assertEqual((task["state"], len(self.fake.reviews)), ("ready", reviews))
+        tasks.accept(self.cfg, task)  # GitHub need not list the new head yet: the task's own PR is kept
+        self.assertEqual((task["state"], task["pr"], task["pr_head"]), ("pr_open", "https://github.com/o/r/pull/7", task["head"]))
+        self.assertEqual(tools.git("rev-parse", f"origin/{task['branch']}", cwd=self.repo).strip(), task["head"])
+        self.assertEqual(sum(args[:2] == ["pr", "create"] for args in self.fake.gh), 1)
+        tasks.merge(self.cfg, task)
+        self.assertEqual(task["state"], "merged")
+        self.assertEqual(self.fake.gh[-1][self.fake.gh[-1].index("--match-head-commit") + 1], task["head"])
+
+    def test_a_resolve_that_leaves_conflicts_is_held(self):
+        task = self.conflicting_pr()
+        tasks.resolve(self.cfg, task)
+        task, = self.tick()
+        self.git_in(task, "merge", "origin/main", check=False)
+        (tasks.work(task) / tasks.REPORT).write_text("Could not decide.\n", encoding="utf-8")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["held_from"]), ("held", "working"))
+        self.assertIn("unresolved in a.txt", task["reason"])
+        tasks.retry(self.cfg, task)  # a new session tries the merge again, with the same brief
+        task, = self.tick()
+        self.assertIn(f"`git merge {task['resolving']['sha']}`", self.fake.launched[-1]["prompt"])
+        self.assertIn("earlier attempt", self.fake.launched[-1]["prompt"])
+
+    def test_resolve_merges_the_base_the_pull_request_has_now(self):
+        task = self.conflicting_pr()
+        subprocess.run(["git", "push", "-q", "origin", "main:release"], cwd=self.repo, check=True)
+        self.fake.pr_view["baseRefName"] = "release"  # retargeted on GitHub after the deck opened it
+        tasks.resolve(self.cfg, task)
+        release = tools.git("rev-parse", "origin/release", cwd=self.repo).strip()
+        self.assertEqual(task["resolving"], {"ref": "origin/release", "sha": release})
+        task, = self.tick()
+        self.assertIn("conflicts with origin/release", self.fake.launched[-1]["prompt"])
+
+    def test_resolve_briefs_the_commit_it_fetched_even_when_the_ref_moves_on(self):
+        task = self.conflicting_pr()
+        tasks.resolve(self.cfg, task)
+        fetched = task["resolving"]["sha"]
+        (self.repo / "later.txt").write_text("later\n", encoding="utf-8")
+        for args in (["add", "-A"], ["commit", "-qm", "later"], ["push", "-q", "origin", "main"], ["fetch", "-q", "origin"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True)
+        task, = self.tick()
+        self.assertIn(f"`git merge {fetched}`", self.fake.launched[-1]["prompt"])
+        self.assertNotIn("git merge origin/main", self.fake.launched[-1]["prompt"])
+
+    def test_resolve_and_its_accept_refuse_a_pull_request_that_closed(self):
+        task = self.conflicting_pr()
+        self.fake.pr_view["state"] = "CLOSED"
+        with self.assertRaises(tools.Hold) as refused:
+            tasks.resolve(self.cfg, task)
+        self.assertIn("is closed", str(refused.exception))
+        self.assertEqual(task["state"], "pr_open")
+        self.fake.pr_view["state"] = "OPEN"
+        tasks.resolve(self.cfg, task)
+        task, = self.tick()
+        self.git_in(task, "merge", task["resolving"]["sha"], check=False)
+        (tasks.work(task) / "a.txt").write_text("main\none\n", encoding="utf-8")
+        self.git_in(task, "commit", "-qam", "merge")
+        (tasks.work(task) / tasks.REPORT).write_text("Kept both.\n", encoding="utf-8")
+        for _ in ("testing", "ready"):
+            task, = self.tick("done")
+        self.assertEqual(task["state"], "ready")
+        pushed = tools.git("rev-parse", f"origin/{task['branch']}", cwd=self.repo).strip()
+        self.fake.pr_view["state"] = "CLOSED"  # closed on GitHub while the resolve ran
+        with self.assertRaises(tools.Hold):
+            tasks.accept(self.cfg, task)
+        self.assertEqual(task["state"], "ready")
+        self.assertEqual(tools.git("rev-parse", f"origin/{task['branch']}", cwd=self.repo).strip(), pushed)  # not pushed
+
+    def test_the_resolve_brief_quotes_what_the_owner_said_before(self):
+        task = self.conflicting_pr()
+        task["messages"] = [{"at": 1.0, "text": "Keep the per-key limit.", "session": "uuid-0"}]
+        tasks.save(task)
+        tasks.resolve(self.cfg, task)
+        with patch("deck.tasks.hear", return_value=([], 0.0)):
+            task, = self.tick()
+        self.assertIn("> Keep the per-key limit.", self.fake.launched[-1]["prompt"])
+
+    def test_a_resolve_that_did_not_merge_the_base_is_held(self):
+        task = self.conflicting_pr()
+        tasks.resolve(self.cfg, task)
+        task, = self.tick()
+        self.edit(task, "rewrote it instead\n")
+        task, = self.tick("done")
+        self.assertEqual(task["state"], "held")
+        self.assertIn("did not merge origin/main", task["reason"])
+
+    def test_a_merge_gh_refuses_for_conflicts_offers_resolve(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        tasks.accept(self.cfg, task)
+        with self.assertRaises(tools.Hold):
+            tasks.resolve(self.cfg, task)
+        self.fake.merge_error = ("X Pull request o/r#7 is not mergeable: the merge commit cannot be cleanly created.")
+        with self.assertRaises(tools.Hold) as refused:
+            tasks.merge(self.cfg, task)
+        self.assertIn("Resolve has Claude merge the base", str(refused.exception))
+        task, = tasks.load_all()
+        self.assertEqual((task["state"], task["conflicts"]), ("pr_open", True))
+        self.fake.merge_error = "X Pull request o/r#7 is not mergeable: checks are failing"
+        task.pop("conflicts")
+        tasks.save(task)
+        with self.assertRaises(tools.Hold):
+            tasks.merge(self.cfg, task)
+        self.assertNotIn("conflicts", tasks.load_all()[0])  # failing checks: Resolve would not help
+
+    def test_fix_checks_briefs_the_failed_checks_and_lands_on_the_same_pull_request(self):
+        task = self.failing_pr()
+        self.assertEqual((task["state"], task["checks"]), ("pr_open", "failing"))
+        pushed = task["pr_head"]
+        tasks.fix(self.cfg, task)
+        self.assertEqual((task["state"], task["round"]), ("queued", 2))
+        self.assertEqual(task["fixing"], {"head": pushed, "checks": [{"name": "links rm -rf (x)", "run": "11", "job": "22"},
+                                                                    {"name": "ci/outside"}]})
+        task, = self.tick()
+        brief = self.fake.launched[-1]["prompt"]
+        self.assertIn("- links rm -rf (x): `gh run view 11 --job 22 --log-failed`", brief)
+        self.assertIn("\n- ci/outside\n", brief)
+        self.assertNotIn("ci.example", brief)
+        self.assertIn(f"commit {pushed}", brief)
+        self.assertIn("Run `make test`", brief)
+        self.assertNotIn("Implement the change below", brief)
+        self.edit(task, "one\nfixed\n")
+        reviews = len(self.fake.reviews)
+        task, = self.tick("done")
+        self.assertEqual(task["state"], "testing")
+        self.assertNotIn("fixing", task)
+        task, = self.tick("done")  # the tests passed: the fix is not sent to Codex
+        self.assertEqual((task["state"], len(self.fake.reviews)), ("ready", reviews))
+        tasks.accept(self.cfg, task)
+        self.assertEqual((task["state"], task["pr_head"], "checks" in task), ("pr_open", task["head"], False))
+        self.assertNotEqual(task["head"], pushed)
+        self.assertEqual(tools.git("rev-parse", f"origin/{task['branch']}", cwd=self.repo).strip(), task["head"])
+        self.assertEqual(sum(args[:2] == ["pr", "create"] for args in self.fake.gh), 1)
+
+    def test_a_fix_checks_session_that_changes_nothing_leaves_the_pull_request_open(self):
+        task = self.failing_pr()
+        tasks.fix(self.cfg, task)
+        task, = self.tick()
+        (tasks.work(task) / tasks.REPORT).write_text("links failed because the service was down.\n", encoding="utf-8")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["unfixed"], "fixing" in task), ("pr_open", 2, False))
+        self.assertIn("the service was down", tasks.report(task))
+        self.assertEqual(task["checks"], "failing")  # the checks still fail: Fix checks can be asked again
+
+    def test_fix_checks_refuses_without_a_failing_check_or_an_open_pull_request(self):
+        task = self.failing_pr()
+        self.fake.pr_view["statusCheckRollup"] = [{"name": "unit", "conclusion": "SUCCESS"}]
+        with self.assertRaises(tools.Hold) as refused:
+            tasks.fix(self.cfg, task)
+        self.assertIn("does not report a failing check", str(refused.exception))
+        self.fake.pr_view["state"] = "CLOSED"
+        with self.assertRaises(tools.Hold) as refused:
+            tasks.fix(self.cfg, task)
+        self.assertIn("is closed", str(refused.exception))
+        self.assertEqual((task["state"], task["round"]), ("pr_open", 1))
+
+    def test_the_pr_check_clears_conflicts_github_no_longer_reports(self):
+        task = self.conflicting_pr()
+        self.fake.pr_view["mergeable"] = "MERGEABLE"
+        task["pr_checked"] = 0
+        tasks.save(task)
+        task, = self.tick()
+        self.assertNotIn("conflicts", task)
+        with self.assertRaisesRegex(tools.Hold, "does not report merge conflicts"):
+            tasks.resolve(self.cfg, task)
+
+    def test_ticket_opens_an_issue_and_queues_development(self):
+        task = tasks.add(self.cfg, "demo", "research", "Pick a library", "Compare them")
+        with self.assertRaises(tools.Hold):
+            tasks.ticket(self.cfg, task, "Use library X")
+        (tasks.folder(task) / "report.md").write_text("Library X wins.\n", encoding="utf-8")
+        tasks.ticket(self.cfg, task, "Use library X")
+        research, dev = tasks.load_all()
+        self.assertEqual((dev["kind"], dev["issue"], dev["state"]), ("dev", 12, "queued"))
+        self.assertIn("Library X wins.", dev["prompt"])
+        self.assertEqual(research["tickets"], [{"url": "https://github.com/o/r/issues/12", "task": 2}])
+        self.assertEqual(tasks.report(research), "Library X wins.\n")
+
+    def test_finished_tasks_are_removed_after_keep_finished_days_and_their_ids_stay_used(self):
+        day = 86400
+        made = [tasks.add(self.cfg, "demo", "research", f"Task {n}", "Look") for n in range(5)]
+        states = ["merged", "rejected", "closed", "merged", "working"]
+        for task, state in zip(made, states, strict=False):
+            task["state"] = state
+            tasks.save(task)
+        made[3]["unblock"] = "pending"  # still unblocking its tickets
+        tasks.save(made[3])
+        now = time.time() + 31 * day
+        self.assertEqual(tasks.retire(self.cfg | {"keep_finished_days": 0}, now), [])  # 0 keeps everything
+        self.assertEqual(tasks.retire(self.cfg, now - 2 * day), [])  # 29 days: not yet
+        with tasks.LOCK:
+            self.assertEqual(tasks.retire(self.cfg, now), [1, 2, 3])
+        self.assertEqual([task["id"] for task in tasks.load_all()], [4, 5])
+        self.assertFalse(tasks.folder(made[0]).exists())
+        # Once the newest are removed too, the highest id stays used: a new task never takes #5's branch name.
+        for task in tasks.load_all():
+            task["state"] = "closed"
+            task.pop("unblock", None)
+            tasks.save(task)
+        self.assertEqual(tasks.retire(self.cfg, time.time() + 31 * day), [4, 5])
+        self.assertEqual(tasks.load_all(), [])
+        self.assertEqual(tasks.add(self.cfg, "demo", "research", "Next", "Look")["id"], 6)
+
+    def test_changes_list_untracked_files_and_keep_gits_bytes(self):
+        (self.repo / "crlf.txt").write_bytes(b"a\r\nb\r\n")
+        for args in (["add", "crlf.txt"], ["commit", "-qm", "crlf"], ["push", "-q", "origin", "main"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True)
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        tree = tasks.work(task)
+        # Still working: nothing is committed or added, and the list shows it anyway.
+        (tree / "crlf.txt").write_bytes(b"a\r\nc\r\n")
+        (tree / "new.txt").write_text("x\ny", encoding="utf-8")
+        (tree / "docs").mkdir()
+        (tree / "docs" / "blob.bin").write_bytes(b"\0\1")
+        (tree / "link").symlink_to(self.repo / "README.md")
+        self.assertEqual(tasks.changes(self.cfg, task), [
+            {"status": "M", "path": "crlf.txt", "old_path": None, "added": 1, "removed": 1},
+            {"status": "A", "path": "docs/blob.bin", "old_path": None, "added": None, "removed": None},
+            {"status": "A", "path": "link", "old_path": None, "added": None, "removed": None},
+            {"status": "A", "path": "new.txt", "old_path": None, "added": 2, "removed": 0}])
+        # Line endings survive on both sides, so the diff shows the one line that changed.
+        self.assertEqual(tasks.read_base(self.cfg, task, "crlf.txt"), "a\r\nb\r\n")
+        self.assertEqual(tasks.read_work(self.cfg, task, "crlf.txt"), "a\r\nc\r\n")
+        # A name that is not UTF-8 keeps its bytes, through the list and back to git.
+        name = os.fsdecode(b"caf\xe9.txt")
+        listed = {"--name-status": b"M\0caf\xe9.txt\0", "--numstat": b"1\t0\tcaf\xe9.txt\0"}
+        asked = []
+
+        def fake(cfg, task, *args, timeout=60, raw=False, tree=True):
+            asked.append(args)
+            return next((out for flag, out in listed.items() if flag in args), b"")
+        with patch("deck.tasks.tree_git", fake):
+            self.assertEqual(tasks.changes(self.cfg, task)[0]["path"], name)
+            self.assertIsNone(tasks.read_base(self.cfg, task, name))
+        self.assertEqual(os.fsencode(asked[-1][-1]), b"caf\xe9.txt")
+        self.assertIn("\\udce9", json.dumps({"path": name}))
+        # A link put where the worktree was leads nowhere, even to a copy of the same files.
+        moved = Path(self.temp.name) / "moved"
+        tree.rename(moved)
+        tree.symlink_to(moved)
+        with self.assertRaises(tools.Hold) as refused:
+            tasks.read_work(self.cfg, task, "new.txt")
+        self.assertIn("passes through a link", str(refused.exception))
+        # Nor does git list, count or diff what the link leads to.
+        for listing in (lambda: tasks.changes(self.cfg, task),
+                        lambda: tasks.tree_git(self.cfg, task, "diff", task["base"])):
+            with self.assertRaises(tools.Hold) as refused:
+                listing()
+            self.assertIn("passes through a link", str(refused.exception))
+        # A link put there after the deck opened the worktree, before git starts, leads nowhere either:
+        # git runs in the folder the deck opened, not at its path.
+        tree.unlink()
+        moved.rename(tree)
+        elsewhere = Path(self.temp.name) / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "secret.txt").write_text("not the session's\n", encoding="utf-8")
+        opened = tasks.open_work
+
+        def swapped(cfg, task):
+            handle = opened(cfg, task)
+            tree.rename(moved)
+            tree.symlink_to(elsewhere)
+            return handle
+        read = []
+
+        def recorded(*args, **kw):
+            read.append(self.fake.real_run(*args, **kw))
+            return read[-1]
+        with patch("deck.tasks.open_work", swapped), patch("deck.tools.run", recorded), self.assertRaises(tools.Hold):
+            tasks.tree_git(self.cfg, task, "ls-files", "--others", "-z", raw=True)  # the link is still there after
+        listed = read[0].split(b"\0")
+        self.assertIn(b"new.txt", listed)
+        self.assertNotIn(b"secret.txt", listed)
+        # And a link put there while git ran, and left there, makes the deck refuse what git read.
+        tree.unlink()
+        moved.rename(tree)
+
+        def during(*args, **kw):
+            out = self.fake.real_run(*args, **kw)
+            tree.rename(moved)
+            tree.symlink_to(elsewhere)
+            return out
+        with patch("deck.tools.run", during), self.assertRaises(tools.Hold) as refused:
+            tasks.tree_git(self.cfg, task, "ls-files", "--others", "-z", raw=True)
+        self.assertIn("replaced while git ran", str(refused.exception))
+        tree.unlink()
+        (tree.parent).rename(Path(self.temp.name) / "worktrees")
+        tree.parent.symlink_to(Path(self.temp.name) / "worktrees")  # .claude/worktrees itself is a link now
+        (Path(self.temp.name) / "worktrees" / tree.name).symlink_to(moved)
+        with self.assertRaises(tools.Hold):
+            tasks.read_work(self.cfg, task, "new.txt")
+
+    def test_briefs_name_the_owner_and_the_deck_without_a_pronoun(self):
+        self.cfg["projects"]["demo"] |= {"workflows": {"decision": "decision-brief", "spec": "write-spec"}}
+        tasks.add(self.cfg, "demo", "decision", "Pick a format", "Which format?")
+        tasks.add(self.cfg, "demo", "spec", "Spec A1", "Section A, Phase 1")
+        self.cfg["max_parallel"] = 2
+        self.tick()
+        decision, spec = (item["prompt"] for item in self.fake.launched)
+        self.assertIn("You run under FinkyDeck", decision)
+        self.assertIn("the owner answers in this session", decision)
+        self.assertIn("then the answer and what changed", decision)
+        self.assertIn("the owner answers it in this session", spec)
+        for brief in (decision, spec, tasks.REVISION):
+            self.assertNotRegex(brief, r"(?i)\b(he|his|him)\b")
+
+    def test_run_relabels_assigns_and_asks_before_a_takeover(self):
+        self.widgets()
+        self.github.issue(5, "Research or build", "kind:implementation")
+        self.github.issue(6, "Someone else's", "kind:research", assignees=("alice", "me"))
+        self.github.issue(9, "Parked", "kind:research", "parked")
+        self.github.issue(10, "Written outside", "kind:research", author="NONE")
+        self.github.issue(28, "Section A", "kind:research", sub=(7, 7))
+        for number in (9, 10, 28):
+            with self.assertRaises(tools.Hold, msg=number):
+                tasks.run_issue(self.cfg, self.card(number), "research", me="me")
+        self.assertEqual(self.edits(), [])
+        # Run as research on an implementation ticket: its kind label changes in the same call that assigns it.
+        board = {"key": "acme/1", "project_id": "PVT_acme1", "item_id": "PVTI_5"}
+        task = tasks.run_issue(self.cfg, self.card(5), "research", me="me", board=board)
+        self.assertEqual(self.edits(), [["issue", "edit", "5", "--add-label=kind:research", "--remove-label=kind:implementation",
+                                         "--add-assignee=@me", "--repo=acme/widgets"]])
+        self.assertEqual((task["kind"], task["issue"], task["project"], task["title"], task["board"], task["board_sync"]["to"]),
+                         ("research", 5, "widgets", "#5 Research or build", board, "queued"))
+        self.assertNotIn("Research or build", task["prompt"])  # the issue's own text stays out of the prompt
+        with self.assertRaisesRegex(tools.Hold, f"Task #{task['id']} is already working issue #5"):
+            tasks.run_issue(self.cfg, self.card(5), "dev", me="me")
+        # Someone else is assigned: the caller is told who, and nobody is unassigned until it confirms them.
+        self.fake.gh.clear()
+        with self.assertRaises(tasks.Taken) as caught:
+            tasks.run_issue(self.cfg, self.card(6), "research", me="me")
+        self.assertEqual(caught.exception.assignees, ["alice"])
+        with self.assertRaises(tasks.Taken):
+            tasks.run_issue(self.cfg, self.card(6), "research", takeover=["bob"], me="me")
+        self.assertEqual(self.edits(), [])
+        tasks.run_issue(self.cfg, self.card(6), "research", takeover=["Alice"], me="me")
+        self.assertEqual(self.edits(), [["issue", "edit", "6", "--add-assignee=@me", "--remove-assignee=alice",
+                                         "--repo=acme/widgets"]])  # same kind: no relabel
+        self.assertEqual(tasks.STARTING, set())
+
+    def test_run_relabels_with_the_kind_labels_config_names(self):
+        self.widgets()
+        self.cfg = self.cfg | {"labels": config.DEFAULTS["labels"] | {"research": "type:research", "implementation": "type:build"}}
+        self.github.issue(9, "Build it", "type:research", "kind:research")
+        tasks.run_issue(self.cfg, self.card(9), "dev")
+        edit, = self.edits()
+        self.assertIn("--add-label=type:build", edit)
+        self.assertIn("--remove-label=type:research", edit)
+        self.assertNotIn("--remove-label=kind:research", edit)  # no kind label of this deck
+
+    def test_a_public_projects_dev_tickets_run_in_its_code_project(self):
+        self.public()
+        self.github.issue(5, "Build the ledger", "kind:implementation")
+        task = tasks.run_issue(self.cfg, self.card(5), "dev")
+        self.assertEqual((task["project"], task["issue"]), ("demo", 5))
+        self.assertIn("Read it with `gh issue view 5 --repo acme/widgets`", task["prompt"])
+        edit, = self.edits()
+        self.assertIn("--repo=acme/widgets", edit)
+        # Research on the same issue runs in the repository's own project, and is refused while the ticket is worked.
+        self.assertEqual((tasks.runs_in(self.cfg, "ACME/widgets", "research"), tasks.runs_in(self.cfg, "acme/code", "dev")),
+                         ("widgets", None))
+        with self.assertRaisesRegex(tools.Hold, f"Task #{task['id']} is already working issue #5"):
+            tasks.run_issue(self.cfg, self.card(5), "research")
+        # With no project of its own, the issues repository runs dev tickets only.
+        del self.cfg["projects"]["widgets"]
+        self.assertEqual(tasks.run_refusal(self.cfg, self.card(5), "research"),
+                         "demo only runs acme/widgets's dev tickets; add acme/widgets as a project to run its research issues")
+
+    def test_the_module_names_no_skill_of_its_own(self):
+        # Every skill a session runs is one a project names under workflows, or a command typed as written.
+        source = Path(tasks.__file__).read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"(?<![\w./~{}-])/[a-z][a-z0-9]*(?:-[a-z0-9]+)+", source), [])
+
+    def test_project_workflows_hand_each_case_to_the_projects_skill(self):
+        self.widgets()
+        self.cfg["codex_model"], self.cfg["codex_effort"] = "gpt-6.2-sol", "high"
+        tasks.add(self.cfg, "widgets", "research", "Research REF-C3", "Answer REF-C3", issue=8)
+        tasks.add(self.cfg, "widgets", "dev", "Implement a slice", "Follow the spec", issue=9)
+        tasks.add(self.cfg, "demo", "research", "Plain question", "Why")
+        research, development, plain = self.tick()
+        research_brief, development_brief, plain_brief = [item["prompt"] for item in self.fake.launched]
+        self.assertIn("Use the research-topic skill", research_brief)
+        self.assertIn("research IDs you answered", research_brief)
+        self.assertIn("Use the implement-issue skill", development_brief)
+        self.assertIn("make test", development_brief)
+        for brief, issue in ((research_brief, "#8"), (development_brief, "#9")):
+            self.assertIn(issue, brief)
+            self.assertIn("replace the skill's steps", brief)
+            self.assertIn("Do not push", brief)
+        self.assertNotIn("skill", plain_brief)
+        self.assertIn("docs/research/plain-question.md", plain_brief)
+        for task in (research, development, plain):
+            self.edit(task, task["title"])
+        self.assertEqual([task["state"] for task in self.tick("done")], ["testing", "testing", "testing"])
+        self.assertEqual([task["state"] for task in self.tick("done")], ["reviewing"] * 3)
+        self.assertEqual(self.fake.review_args, [("gpt-6.2-sol", "high")] * 3)
+        self.assertIn("You are finished when every changed file has been checked", self.fake.reviews[0])
+        self.assertEqual([task["state"] for task in self.tick("done")], ["ready"] * 3)
+        self.assertEqual(self.fake.gh, [])
+
+    def test_a_review_cut_short_by_a_restart_runs_again(self):
+        # The deck restarted while Codex ran: an empty result left by an older deck starts the review again.
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        while task["state"] != "reviewing":
+            task, = self.tick("done")
+        self.assertEqual(len(self.fake.reviews), 1)
+        tasks.review_file(task).write_text("", encoding="utf-8")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], len(self.fake.reviews)), ("reviewing", 2))
+        task, = self.tick("done")
+        self.assertEqual(task["state"], "ready")
+
+    def test_a_spec_queued_by_hand_names_its_section_and_phase(self):
+        self.widgets()
+        self.cfg["projects"]["widgets"]["workflows"] |= {"spec": "write-spec"}
+        for prompt in ("Write the spec", "Section A", "Section A, Phase 9", "Section AB, Phase 1", "Section A, Phase 1 and 2"):
+            with self.assertRaises(tools.Hold, msg=prompt) as caught:
+                tasks.add(self.cfg, "widgets", "spec", "Spec", prompt)
+            self.assertIn("written as 'Section <letter>, Phase <number>'", str(caught.exception))
+        spec = tasks.add(self.cfg, "widgets", "spec", "Spec B3", " section b , phase 3 ")
+        self.assertEqual((spec["prompt"], spec["spec_path"], spec.get("epic")),
+                         ("Section B, Phase 3", "specs/section-b-phase-3.md", None))
+        with self.assertRaises(tools.Hold):  # already being written
+            tasks.add(self.cfg, "widgets", "spec", "Again", "Section B, Phase 3")
+        tasks.add(self.cfg, "widgets", "dev", "Behind it", "Implement it")
+        self.cfg["max_parallel"] = 2
+        spec, dev = self.tick()  # neither blocks the queue
+        self.assertEqual((spec["state"], dev["state"]), ("working", "working"))
+        self.assertTrue(self.fake.launched[0]["prompt"].startswith("/write-spec Section B, Phase 3\n\n"))
+        self.assertIn("Write the spec at specs/section-b-phase-3.md", self.fake.launched[0]["prompt"])
+        self.assertNotIn("Research epic", self.fake.launched[0]["prompt"])
+
+    def test_merge_moves_the_tickets_it_unblocked_to_ready(self):
+        self.widgets()
+        tasks.add(self.cfg, "widgets", "dev", "#40 Build the parser", "Work issue 40", issue=40)
+        task, = self.tick()
+        self.fake.issue_states = {40: "OPEN", 41: "CLOSED", 50: "OPEN"}
+        self.fake.issue_nodes = [self.node(number, "Ticket", "kind:implementation", "blocked") for number in range(42, 49)]
+        self.fake.issue_nodes.append(self.node(49, "Ticket", "kind:implementation", "blocked", author="NONE"))
+        task = self.to_merged(task)
+        self.assertEqual(task["unblock"], "pending")
+        task, = self.tick()  # GitHub has not closed #40 yet
+        self.assertEqual((task["state"], task["unblock"], task["unblock_error"]), ("merged", "pending", "Issue #40 is still open"))
+
+        def row(number, body, *labels):
+            return {"number": number, "body": body, "labels": [{"name": label} for label in ("blocked", *labels)]}
+        self.fake.blocked_rows = [
+            row(42, "**Epic:** #30\n**Blocked by:** Build the parser, #40; Add settings, #41\n", "kind:implementation"),
+            row(43, "**Blocked by:** Build the parser, #40; Work with no ticket yet\n", "kind:implementation"),
+            row(44, "**Blocked by:** #40; #50\n", "kind:implementation"),
+            row(45, "**Blocked by:** #40\n", "kind:decision"),
+            row(46, "**Blocked by:** #40\n", "kind:spike", "parked"),
+            row(47, "No blocked-by line at all\n", "kind:implementation"),
+            row(48, "**Blocked by:** #40\n", "kind:spike"),
+            row(49, "**Blocked by:** #40\n", "kind:implementation"),  # written outside the collaborators
+        ]
+        self.fake.issue_states[40] = "CLOSED"
+        task = self.tick()[0]  # checked at most once a minute
+        self.assertEqual(task["unblock"], "pending")
+        task["unblock_checked"] = 0
+        tasks.save(task)
+        task, = self.tick()
+        self.assertEqual((task["unblock"], task["unblocked"]), ("done", [42, 48]))
+        edits = [args[2] for args in self.fake.gh if args[:2] == ["issue", "edit"]]
+        self.assertEqual(edits, ["42", "48"])
+        # Every call names the project's repository, never gh's default for the checkout.
+        self.assertIn(["issue", "edit", "42", "--remove-label", "blocked", "--add-label", "ready-for-agent", "--repo=acme/widgets"], self.fake.gh)
+        self.assertTrue(all("--repo=acme/widgets" in args for args in self.fake.gh if args[0] == "issue" or args[:2] in (["pr", "list"], ["pr", "create"])))
+        tasks.add(self.cfg, "demo", "dev", "No issue", "Do it")
+        self.assertNotIn("unblock", self.to_merged(self.tick()[-1]))
+
+    def test_prepare_runs_before_the_tests_and_shares_their_cache(self):
+        self.cfg["projects"]["demo"]["prepare"] = "uv sync --locked"
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        self.tick("done")
+        self.assertEqual(self.fake.prepares, ["uv sync --locked"])
+        profile = tools.sandbox_profile(["/tmp/x"], network=True)
+        self.assertNotIn("(deny network*)", profile)
+        self.assertIn("(deny file-write*)", profile)  # only the network rules lift
+        self.assertIn("(deny network*)", tools.sandbox_profile(["/tmp/x"]))
+
+    def test_a_pull_request_closes_only_its_own_issue(self):
+        cases = {
+            "The two issues it draws on are closed: #48 REF-B10": "The two issues it draws on are closed: issue #48 REF-B10",
+            "Fixes #12, closes org/app#7, resolved https://github.com/o/r/issues/3":
+                "Fixes issue #12, closes issue org/app#7, resolved issue https://github.com/o/r/issues/3",
+            "**Closed:** #5 and FIXED\n#8": "**Closed:** issue #5 and FIXED\nissue #8",
+        }
+        for text, want in cases.items():
+            self.assertEqual(tasks.no_closing(text), want)
+            self.assertFalse(tasks.CLOSING.search(want), want)
+        for text in ["closes the gap in #9", "Prefixes #4", "a closed issue, #4", "the fix (#7)", "disclosed #3"]:
+            self.assertEqual(tasks.no_closing(text), text)
+
+    def test_a_pull_request_body_keeps_its_code_as_written(self):
+        text = ("Closed: #48 is done. Run `git commit -m \"Fixes #42\"` or ``closes #7``, then fixed #5.\n\n"
+                "```sh\ngit commit -m \"Resolves #9\"\n```\n"
+                "~~~\nfixes #10\n~~~\n\n"
+                "And resolved #12.\n")
+        self.assertEqual(tasks.no_closing(text),
+                         "Closed: issue #48 is done. Run `git commit -m \"Fixes #42\"` or ``closes #7``, then fixed issue #5.\n\n"
+                         "```sh\ngit commit -m \"Resolves #9\"\n```\n"
+                         "~~~\nfixes #10\n~~~\n\n"
+                         "And resolved issue #12.\n")
+
+    def test_a_pull_request_body_fails_closed_where_code_is_in_doubt(self):
+        # Each of these GitHub reads as prose (or may): the keyword is rewritten, never kept.
+        for text in ["    closes #11\n",                                   # indented: in a list it is a paragraph
+                     "- item\n\n  ```\n  x\n\nfixes #3\n```\n",            # a fence under a list item ends with it
+                     "```\nfixes #13 in an unclosed fence\n",
+                     "```js`\nfixes #3\n```\n",                           # a backtick after ``` makes no fence
+                     "\\`fixes #3\\`",                                       # escaped backticks open no span
+                     "# a `x\nfixes #3 `",                                  # a span does not cross lines
+                     "<div>\n```\n</div>\n\nfixes #3\n```\n",              # a fence inside raw HTML is text
+                     "<!--\n`--> fixes #3 `",
+                     '<a title="`">fixes #3<a title="`">',
+                     "```\nx\n  ```\nfixes #3\n```\n",                      # the first closer ends it, indented or not
+                     "~~~\nx\n   ~~~~\nfixes #3\n~~~\n",
+                     "```\r\nx\r\n```\r\nfixes #3\r\n```\r\n",                # \r\n and a lone \r end lines too
+                     "```\rx\r```\rfixes #3\r```\r",
+                     # In a table GitHub splits a row at "|" before it pairs backticks: these keywords are prose.
+                     "| a | b |\n|---|---|\n| `x | fixes #3 | y` |\n",
+                     "| `a | b` c `fixes #5` |\n",                          # cell 2 pairs "b`" with "` c": fixes is out
+                     "x | `fixes #5`"]:
+            self.assertFalse(tasks.CLOSING.search(tasks.no_closing(text)), text)
+        # A span on a line with no "|" is still code, even next to a table.
+        self.assertEqual(tasks.no_closing("| t |\n|---|\n\n`fixes #5` stays\n"), "| t |\n|---|\n\n`fixes #5` stays\n")
+        # An indented closer still ends a block kept as written.
+        self.assertEqual(tasks.no_closing("```\nfixes #9\n  ```\nfixes #3\n"), "```\nfixes #9\n  ```\nfixes issue #3\n")
+        self.assertEqual(tasks.no_closing("closes&nbsp;#3, fixes GH-4, resolves https://www.github.com/o/r/issues/5"),
+                         "closes&nbsp;issue #3, fixes issue GH-4, resolves issue https://www.github.com/o/r/issues/5")
+        # A lone backtick opens no span: the prose after it is still prose.
+        self.assertEqual(tasks.no_closing("a ` tick, then closes #3"), "a ` tick, then closes issue #3")
+        # A span ends with its paragraph, so two stray ticks a blank line apart hide nothing between them.
+        self.assertEqual(tasks.no_closing("a ` tick\n\ncloses #3, and ` again"), "a ` tick\n\ncloses issue #3, and ` again")
+
+    def test_a_session_waiting_on_you_holds_no_slot(self):
+        self.cfg["max_parallel"] = 2
+        for title in ("One", "Two", "Three"):
+            tasks.add(self.cfg, "demo", "dev", title, "Create a.txt")
+        self.tick()
+        self.assertEqual([task["state"] for task in tasks.load_all()], ["working", "working", "queued"])
+        self.tick("blocked", waitingFor="input needed")  # both now wait on you
+        self.assertEqual(sum(map(tasks.uses_slot, tasks.load_all())), 0)
+        self.tick("blocked", waitingFor="input needed")
+        self.assertEqual([task["state"] for task in tasks.load_all()], ["working"] * 3)
+        self.assertEqual(len(self.fake.launched), 3)
+
+    def test_a_waiting_session_shows_what_it_asked(self):
+        home = Path(self.temp.name) / "fake-home" / ".claude"
+        projects, job = home / "projects" / "-x", home / "jobs" / "id0"
+        projects.mkdir(parents=True)
+        job.mkdir(parents=True)
+        # An open AskUserQuestion is not in the transcript yet; after a resume the last assistant row
+        # is Claude Code's own filler.
+        (projects / "uuid-0.jsonl").write_text("".join(json.dumps(row) + "\n" for row in (
+            {"type": "assistant", "isSidechain": False, "message": {"content": [{"type": "text", "text": "Here is the brief"}]}},
+            {"type": "assistant", "isSidechain": False, "message": {"model": "<synthetic>", "content": [
+                {"type": "text", "text": "No response requested."}]}})), encoding="utf-8")
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+        with patch.object(Path, "home", lambda: Path(self.temp.name) / "fake-home"):
+            task, = self.tick("blocked", waitingFor="input needed")
+            self.assertEqual(task["asked"], "Here is the brief")  # the job state has no dialog yet
+            diagram = "\n".join(f" step {n}" for n in range(60))  # a preview longer than the sidebar's 600 characters
+            (job / "state.json").write_text(json.dumps({"needs": "answer: Which parts…", "block": {"questions": [
+                {"question": "Which parts are in the cut?", "options": [{"label": "Parser", "description": "REF-A3"}]},
+                {"question": "Accept the risk?", "options": [{"label": "Yes", "description": "Record it", "preview": diagram}]}]}}), encoding="utf-8")
+            task, = self.tick("blocked", waitingFor="input needed")
+        self.assertIn("Which parts are in the cut?\n  - Parser: REF-A3\n\nAccept the risk?\n\n  - Yes: Record it",
+                      task["asked"])
+        self.assertIn("step 59", task["asked"])
+        # The task page shows the previews; the sidebar card, which keeps only the end of what it is given,
+        # gets the questions without them, so the question and its options stay on the card.
+        self.assertEqual(task["asked_card"], "Which parts are in the cut?\n  - Parser: REF-A3\n\nAccept the risk?\n  - Yes: Record it")
+        self.edit(task, "one\n")
+        task, = self.tick("done")
+        self.assertFalse({"asked", "asked_card"} & set(task))
+
+    def test_a_rate_limited_session_is_told_to_continue_once_the_limit_resets(self):
+        # Claude Code leaves a session that hit a usage limit blocked, as it does one waiting for your
+        # answer, and never retries it by itself.
+        limit, home = self.rate_limited_job()
+        woke = []
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+        now = time.time()
+        used_up = self.windows(100, now + 3600, now + 5)
+        with patch.object(Path, "home", lambda: home), patch("deck.tools.wake", lambda *args: woke.append(args)):
+            with patch.dict(tools._admission, used_up):
+                task, = self.tick("blocked", waitingFor="input needed")
+            self.assertEqual((task["state"], task["rate_limited"], woke), ("working", limit, []))
+            self.assertNotIn("waiting", task)
+            self.assertEqual(tasks.waiting(task), "")
+            self.assertTrue(tasks.uses_slot(task))
+            # A reading from before the limit was hit says nothing about whether it has reset.
+            with patch.dict(tools._admission, self.windows(3, None, task["limited_since"] - 60)):
+                self.tick("blocked")
+            self.assertEqual(woke, [])
+            (config.HOME / "paused").write_text("", encoding="utf-8")
+            with patch.dict(tools._admission, self.windows(100, now - 1, now + 5)):
+                self.tick("blocked")  # the window has reset, but the queue is paused
+                self.assertEqual(woke, [])
+                (config.HOME / "paused").unlink()
+                task, = self.tick("blocked")
+            self.assertEqual(woke, [(tasks.work(task), "uuid-0", "id0")])
+            self.assertEqual((task["wakes"], task["history"][-1]["text"]),
+                             (1, "Usage limit reset: told the session to continue"))
+            # Seen running for a moment as its request went out, then at the limit again: the backoff
+            # holds, so a newer reading with room does not wake it again inside WAKE_AFTER.
+            task, = self.tick("running")
+            self.assertEqual((task["wakes"], "rate_limited" in task), (1, False))
+            with patch.dict(tools._admission, self.windows(1, now + 18000, time.time() + 1)):
+                task, = self.tick("blocked")
+                self.assertEqual((len(woke), task["rate_limited"]), (1, limit))
+                task["woken"] -= tasks.WAKE_AFTER + 1
+                tasks.save(task)
+                task, = self.tick("blocked")
+            self.assertEqual((len(woke), task["wakes"]), (2, 2))
+            self.assertEqual(tasks.wake_delay(task), 2 * tasks.WAKE_AFTER)
+            task, = self.tick("running")
+            self.assertEqual(task["wakes"], 2)  # running, but not yet past its retry delay
+            task["woken"] -= 2 * tasks.WAKE_AFTER
+            tasks.save(task)
+            task, = self.tick("running")
+        self.assertEqual(task["state"], "working")
+        for key in ("rate_limited", "limited_since", "woken", "wakes", "waiting_since"):
+            self.assertNotIn(key, task)
+        self.assertIn("waited", task)  # the time it stood at the limit does not count against stage_minutes
+
+    def test_a_rejected_rate_limited_task_lets_the_limits_loop_go_idle(self):
+        _limit, home = self.rate_limited_job()
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+        with patch.object(Path, "home", lambda: home):
+            task, = self.tick("blocked")
+        self.assertIn("rate_limited", task)
+        tasks.reject(self.cfg, task)
+        task, = tasks.load_all()
+        self.assertEqual(task["state"], "rejected")
+
+    def test_a_copy_a_wake_could_not_stop_is_stopped_before_retry_or_reject(self):
+        _limit, home = self.rate_limited_job()
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+
+        def wake(*args):
+            raise tools.Copied("Waking session id0 started a copy, c0ffee00, that could not be stopped", "c0ffee00")
+        with patch.object(Path, "home", lambda: home), patch("deck.tools.wake", wake), \
+                patch.dict(tools._admission, self.windows(2, None, time.time() + 5)):
+            task, = self.tick("blocked")
+        self.assertEqual((task["state"], task["stray"]), ("held", "c0ffee00"))
+        self.assertIn("started a copy, c0ffee00", task["reason"])
+        def stop(session):
+            raise tools.Hold(f"`claude stop {session}` failed")
+        with patch("deck.tools.stop", stop), patch("deck.tools.sessions", lambda: [{"id": "c0ffee00", "state": "working"}]):
+            with self.assertRaisesRegex(tools.Hold, "Could not stop the copy c0ffee00"):
+                tasks.retry(self.cfg, task)
+            with self.assertRaisesRegex(tools.Hold, "Could not stop the copy c0ffee00"):
+                tasks.reject(self.cfg, task)
+        self.assertEqual(tasks.load_all()[0]["state"], "held")
+        self.assertTrue(tasks.work(task).exists())  # nothing removed the worktree under the copy
+        tasks.retry(self.cfg, task)
+        self.assertEqual(self.fake.stopped[-1], "c0ffee00")
+        self.assertNotIn("stray", task)
+        self.assertEqual(task["state"], "queued")
+
+    def test_a_full_codex_window_holds_new_reviews_until_it_resets(self):
+        resets = time.time() + 3600
+        tools._codex.update(windows=[{"source": "codex", "kind": "five_hour", "model": None, "name": "5h", "used": 82,
+                                      "resets": resets}], read_at=time.time(), at=time.time())
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        self.tick("done")
+        task, = self.tick("done")  # the tests passed; Codex would review next
+        reason = f"Codex 5h window 82%, resets {datetime.fromtimestamp(resets).astimezone():%H:%M}"
+        self.assertEqual((task["state"], task["review_hold"], self.fake.reviews), ("reviewing", reason, []))
+        self.assertFalse(tasks.uses_slot(task))
+        task, = self.tick("done")
+        self.assertEqual((task["state"], self.fake.reviews), ("reviewing", []))  # still held
+        tools._codex["windows"][0]["used"] = 50
+        task, = self.tick("done")
+        self.assertEqual((task["state"], len(self.fake.reviews), "review_hold" in task), ("reviewing", 1, False))
+        task, = self.tick("done")
+        self.assertEqual(task["state"], "ready")
+
+    def test_held_reviews_take_a_free_slot_again_one_at_a_time(self):
+        self.cfg["max_parallel"] = 1
+        tools._codex.update(windows=[{"source": "codex", "kind": "five_hour", "model": None, "name": "5h", "used": 82,
+                                      "resets": time.time() + 3600}])
+        def in_use():
+            return sum(map(tasks.uses_slot, tasks.load_all()))
+        tasks.add(self.cfg, "demo", "dev", "First", "Create a.txt")
+        tasks.add(self.cfg, "demo", "dev", "Second", "Create a.txt")
+        self.tick()
+        self.edit(tasks.get(1), "one\n")
+        self.tick("done")
+        self.tick("done")  # #1's review is held, which frees its slot
+        self.tick("done")  # so #2 starts
+        self.edit(tasks.get(2), "two\n")
+        self.tick("done")
+        first, second = self.tick("done")
+        self.assertEqual([(task["state"], bool(task.get("review_hold"))) for task in (first, second)],
+                         [("reviewing", True), ("reviewing", True)])
+        self.assertEqual((in_use(), self.fake.reviews), (0, []))
+        tools._codex["windows"][0]["used"] = 50  # the window has room again; there is one slot for two reviews
+        first, second = self.tick("done")
+        self.assertEqual((first.get("review_hold"), second["review_hold"], len(self.fake.reviews), in_use()),
+                         (None, "no free slot, 1 of 1 in use", 1, 1))
+        first, second = self.tick("done")  # #1 still holds its slot as its review is read
+        self.assertEqual((first["state"], len(self.fake.reviews), in_use()), ("ready", 1, 0))
+        first, second = self.tick("done")
+        self.assertEqual((second.get("review_hold"), len(self.fake.reviews)), (None, 2))
+        # A queued task never takes the slot a review resumes into in the same pass.
+        self.assertLessEqual(in_use(), 1)
+
+    def test_reviews_wait_for_the_first_codex_reading(self):
+        tools._codex["at"] = 0  # the deck just started; the limits loop has not read Codex yet
+        self.assertEqual(tools.codex_hold(75), "Codex usage not read yet")
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+        self.edit(tasks.get(1), "one\n")
+        self.tick("done")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["review_hold"], self.fake.reviews), ("reviewing", "Codex usage not read yet", []))
+        # The first read is tried and fails: the fallback is to hold nothing.
+        with patch("deck.tools.rollout_limits", lambda *args: None):
+            reading = tools.codex_limits(0, probe=lambda: (_ for _ in ()).throw(tools.Hold("no answer")))
+        self.assertEqual((reading["windows"], reading["error"], tools.codex_hold(75)), ([], "no answer", None))
+        task, = self.tick("done")
+        self.assertEqual((len(self.fake.reviews), "review_hold" in task), (1, False))
+
+    def test_a_project_a_task_still_needs_stays_and_a_vanished_one_never_stops_the_pass(self):
+        self.write_config(f'[projects.demo]\npath = {config.toml_string(str(self.repo))}\n')
+        merged = tasks.add(self.cfg, "demo", "dev", "#40 Done already", "Work issue 40", issue=40)
+        merged.update(state="merged", unblock="pending", unblock_since=time.time())
+        tasks.save(merged)
+        with self.assertRaisesRegex(ValueError, "Project demo has unfinished task #1"):
+            config.remove_project("demo")  # its tickets still wait to be unblocked
+        # Moving the checkout is refused while a task works in the old one.
+        with self.assertRaisesRegex(ValueError, "before moving its checkout"):
+            config.set_value("project", "path", "/elsewhere", project="demo")
+        merged["unblock"] = "done"
+        tasks.save(merged)
+        config.set_value("project", "path", "/elsewhere", project="demo")
+        # A project gone by a hand edit: its tasks hold or give up, and the pass goes on for the others.
+        merged["unblock"] = "pending"
+        tasks.save(merged)
+        working = tasks.add(self.cfg, "demo", "dev", "Mid-way", "Do it")
+        working["state"] = "testing"
+        tasks.save(working)
+        self.cfg["projects"]["other"] = self.cfg["projects"]["demo"]
+        tasks.add(self.cfg, "other", "research", "Next", "Find out")
+        del self.cfg["projects"]["demo"]
+        first, second, third = self.tick()
+        self.assertEqual((first["unblock"], first["unblock_error"]), ("gave up", "Project demo is no longer in config.toml"))
+        self.assertEqual((second["state"], second["reason"]), ("held", "Project demo is no longer in config.toml; add it back to go on with this task"))
+        self.assertEqual(third["state"], "working")  # started in the same pass
+
+
+class SystemTest(unittest.TestCase):
+    """The calls deck.tasks makes through deck.system: opening a name inside a folder without following a
+    link, and running a command inside a folder given as an open descriptor."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+
+    def folder(self, path):
+        handle = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, handle)
+        return handle
+
+    def test_open_no_follow_reads_a_name_inside_a_folder_and_refuses_a_link_there(self):
+        (self.root / "plain.txt").write_text("plain\n", encoding="utf-8")
+        (self.root / "link.txt").symlink_to(self.root / "plain.txt")
+        handle = self.folder(self.root)
+        opened = system.open_no_follow("plain.txt", os.O_RDONLY, dir_fd=handle)
+        with os.fdopen(opened, "rb") as file:
+            self.assertEqual(file.read(), b"plain\n")
+        with self.assertRaises(OSError):
+            system.open_no_follow("link.txt", os.O_RDONLY, dir_fd=handle)
+
+    def test_in_folder_runs_the_command_in_the_open_folder_whatever_its_path_leads_to_now(self):
+        work, moved = self.root / "work", self.root / "moved"
+        work.mkdir()
+        handle = self.folder(work)
+        work.rename(moved)  # the path no longer leads to the folder; the descriptor still does
+        work.symlink_to(self.root)
+        shown = subprocess.run(system.in_folder(handle, ["pwd", "-P"]), pass_fds=(handle,), capture_output=True,
+                               text=True, encoding="utf-8", check=True).stdout.strip()
+        self.assertEqual(shown, str(moved))
+
+    def test_in_folder_finds_its_program_on_the_default_search_path_when_path_is_unset(self):
+        work = self.root / "work"
+        work.mkdir()
+        handle = self.folder(work)
+        environment = {key: value for key, value in os.environ.items() if key != "PATH"}
+        with patch.dict(os.environ, environment, clear=True):
+            command = system.in_folder(handle, ["pwd", "-P"])
+        shown = subprocess.run(command, pass_fds=(handle,), capture_output=True, text=True, encoding="utf-8",
+                               check=True, env=environment).stdout.strip()
+        self.assertEqual(shown, str(work))

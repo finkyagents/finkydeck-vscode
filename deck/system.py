@@ -1,15 +1,16 @@
 """The calls that tie the deck to one operating system. Every other module reaches them through here, so a
 port to another platform has this one module to change.
 
-Today: an exclusive lock on a file, opening a file without following a symbolic link at its path, whether
-a process runs and when it began, starting a command in a process group of its own and ending that group,
-starting a command in a sandbox and what that sandbox blocks, and waiting until a pipe has something to
-read."""
+Today: an exclusive lock on a file, opening a file without following a symbolic link at its path, running
+a command inside a folder given as an open descriptor, whether a process runs and when it began, starting a
+command in a process group of its own and ending that group, starting a command in a sandbox and what that
+sandbox blocks, and waiting until a pipe has something to read."""
 import contextlib
 import fcntl
 import os
 import select
 import subprocess
+import sys
 import time
 
 # Ways out of the test sandbox through other processes, which its profile denies: launchd jobs, opening
@@ -19,10 +20,23 @@ BLOCKED_SERVICES = ["com.apple.coreservices.launchservicesd", "com.apple.coreser
                     "com.apple.SecurityServer", "com.apple.securityd"]
 
 
-def open_no_follow(path, flags, mode=0o600):
+def open_no_follow(path, flags, mode=0o600, dir_fd=None):
     """os.open that refuses a symbolic link at `path`: a file the deck writes or trusts is never one that
-    someone pointed elsewhere. A file it creates gets `mode`, 0600 unless asked otherwise."""
-    return os.open(path, flags | os.O_NOFOLLOW, mode)
+    someone pointed elsewhere. A file it creates gets `mode`, 0600 unless asked otherwise. With `dir_fd`,
+    `path` is a name inside the folder open as that descriptor."""
+    return os.open(path, flags | os.O_NOFOLLOW, mode, dir_fd=dir_fd)
+
+
+# Runs a command inside a folder given as an open descriptor. macOS has no chdir into /dev/fd/N, and a
+# preexec_fn is not safe in the deck's threads, so a Python of its own does the fchdir, then becomes the
+# command.
+IN_FOLDER = "import os, sys; fd = int(sys.argv[1]); os.fchdir(fd); os.close(fd); os.execvp(sys.argv[2], sys.argv[2:])"
+
+
+def in_folder(handle, args):
+    """The command line that runs `args` inside the folder open as the descriptor `handle`, which the
+    caller passes to the child (pass_fds) and closes itself."""
+    return [sys.executable, "-I", "-S", "-c", IN_FOLDER, str(handle), *args]
 
 
 @contextlib.contextmanager
