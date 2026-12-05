@@ -21,7 +21,7 @@ and `scripts/lint-commits.sh` on the pull request's commits.
 ## Pre-commit hooks
 
 `.pre-commit-config.yaml` runs the gate's fast checks when you commit: ruff, ty and both repository
-lints through `uv run --locked`, file hygiene, gitleaks, zizmor and shellcheck. Its commit-msg hook
+lints through `uv run --locked`, file hygiene, gitleaks and zizmor. Its commit-msg hook
 runs `scripts/lint-commits.sh --message` on the message. The tests are not a hook; run the gate.
 Install once per clone with `uv tool install pre-commit==4.7.0`, then `pre-commit install`
 (prek reads the same file). [CONTRIBUTING.md](CONTRIBUTING.md#pre-commit-hooks) lists every hook.

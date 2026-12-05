@@ -20,8 +20,8 @@ repository is public.
 
 `.pre-commit-config.yaml` runs, at commit time: whitespace, line-ending and file-format
 checks, a private-key and secret scan (gitleaks), `ruff check`, `ty check`,
-`scripts/lint-public.sh`, `scripts/lint-platform.sh`, zizmor on the workflows, shellcheck on
-`scripts/*.sh`, and a refusal of commits to `main`. A commit-msg hook runs
+`scripts/lint-public.sh`, `scripts/lint-platform.sh`, zizmor on the workflows,
+and a refusal of commits to `main`. A commit-msg hook runs
 `scripts/lint-commits.sh --message`, so a message with a tool-attribution line is refused.
 The tests stay in `sh scripts/check.sh`. Install with pre-commit 4.7 (prek works too):
 
@@ -32,7 +32,7 @@ The tests stay in `sh scripts/check.sh`. Install with pre-commit 4.7 (prek works
 `pre-commit install` sets up both the pre-commit and the commit-msg hook. Install the tool
 with `uv tool install` rather than running it through `uvx`: the hook script remembers the
 interpreter that installed it, and `uvx` keeps that interpreter in a cache that can be
-cleared. The shellcheck hook runs in Docker. CI runs every hook on every pull request, and
+cleared. CI runs every hook on every pull request, and
 then `pre-commit run --all-files --hook-stage manual`: a checkout stages nothing for the
 commit-time gitleaks hook, so a second gitleaks hook scans the committed history instead.
 
