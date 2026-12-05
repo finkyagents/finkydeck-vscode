@@ -194,10 +194,35 @@ class VsixTest(DeckTest):
                            ("![x](https://example.com/a.SVG?v=1)", "SVG"), ("<svg><circle/></svg>", "SVG"),
                            ("![x](https://img.shields.io.example.com/a.svg)", "SVG"), ("![x](https://img.shields.io:8443/a.svg)", "SVG"),
                            ("![x](https://github.com/o/r/raw/main/a.svg)", "SVG"),
-                           ("![x][logo]\n\n[logo]: https://example.com/a.png", "inline")):
+                           ("![x][logo]\n\n[logo]: https://example.com/a.png", "inline"),
+                           ("![Board](http://example.com/board(dark).png)", "https"),
+                           ("![Board](<http://example.com/board (dark).png>)", "https"),
+                           ("![Board](<media/Board (dark).svg>)", "SVG"),
+                           ("![x](https://example.com/a(((b))).png)", "could not be read"),
+                           ("```\nexample\n```\n<svg><circle/></svg>", "SVG")):
             (self.source / "README.md").write_text(f"# FinkyDeck\n{text}\n", encoding="utf-8")
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, said):
                 vsix.build(self.out)
+
+    def test_package_rewrites_image_addresses_with_parentheses_or_angle_brackets(self):
+        (self.source / "README.md").write_text(
+            "# FinkyDeck\n![Board](<media/Board (dark).png>) ![Form](media/form(dark).png \"Dark\") "
+            "![Page](media/a\\(b.png) [Setup](<docs/set up.md>)\n", encoding="utf-8")
+        with zipfile.ZipFile(vsix.build(self.out)) as archive:
+            readme = archive.read("extension/README.md").decode()
+            version = json.loads(archive.read("extension/package.json"))["version"]
+        pages = f"https://github.com/finkyagents/finkydeck-vscode/blob/v{version}/vscode/"
+        files = f"https://github.com/finkyagents/finkydeck-vscode/raw/v{version}/vscode/"
+        self.assertEqual(readme, (
+            f"# FinkyDeck\n![Board](<{files}media/Board (dark).png>) ![Form]({files}media/form(dark).png \"Dark\") "
+            f"![Page]({files}media/a\\(b.png) [Setup](<{pages}docs/set up.md>)\n"))
+
+    def test_package_allows_svg_shown_as_code(self):
+        text = ("# FinkyDeck\nWrite `<svg>` or ``a `<svg>` b`` inline.\n\n```html\n<svg><circle/></svg>\n```\n\n"
+                "~~~~\n<SVG viewBox=\"0 0 1 1\"/>\n~~~~\n")
+        (self.source / "README.md").write_text(text, encoding="utf-8")
+        with zipfile.ZipFile(vsix.build(self.out)) as archive:
+            self.assertEqual(archive.read("extension/README.md").decode(), text)
 
     def test_package_allows_svg_badges_from_the_hosts_vsce_trusts(self):
         badges = ("![v](https://img.shields.io/visual-studio-marketplace/v/finkyagents.finkydeck.svg)\n"
