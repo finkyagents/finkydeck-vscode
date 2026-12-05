@@ -142,6 +142,46 @@ class CommitLintTest(LintRepo):
         self.assertNotEqual(self.run_script("lint-commits.sh", "nosuchref..HEAD").returncode, 0)
 
 
+class CommitMessageHookTest(LintRepo):
+    """lint-commits.sh --message, the commit-msg hook: it checks the message file git hands the hook."""
+
+    def check(self, message):
+        self.write("message.txt", message)
+        return self.run_script("lint-commits.sh", "--message", "message.txt")
+
+    def test_attribution_lines_fail(self):
+        for line in (TOOL_TRAILER, GENERATED_LINE, GENERATED_TRAILER):
+            with self.subTest(line=line):
+                result = self.check(f"Add a module\n\n{line}\n")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(line, result.stdout)
+
+    def test_sign_off_and_description_pass(self):
+        for message in (f"Add a module\n\n{SIGN_OFF}\n", TOOL_DESCRIPTION):
+            with self.subTest(message=message):
+                result = self.check(message)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_comments_and_diff_below_scissors_pass(self):
+        scissors = "# ------------------------ >8 ------------------------\n"
+        message = f"Add a module\n\n# {TOOL_TRAILER}\n{scissors}{TOOL_TRAILER}\n"
+        result = self.check(message)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_git_refuses_a_commit_through_the_hook(self):
+        hook = self.repo / ".git" / "hooks" / "commit-msg"
+        hook.write_text('#!/bin/sh\nexec sh scripts/lint-commits.sh --message "$1"\n', encoding="utf-8")
+        hook.chmod(0o755)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git("commit", "-q", "--allow-empty", "-m", f"Add a module\n\n{TOOL_TRAILER}")
+        self.git("commit", "-q", "--allow-empty", "-m", "Add a module")
+
+    def test_hook_config_runs_the_shared_script(self):
+        config = (ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+        self.assertIn("entry: sh scripts/lint-commits.sh --message", config)
+        self.assertIn("stages: [commit-msg]", config)
+
+
 class RuffConfigTest(unittest.TestCase):
     def test_no_path_turns_off_the_complexity_limit(self):
         config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
