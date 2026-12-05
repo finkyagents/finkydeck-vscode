@@ -19,7 +19,6 @@ import subprocess
 import threading
 import time
 import urllib.parse
-import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -235,8 +234,10 @@ class TaskCallTest(ApiTest):
         task["session_id"] = "id0"
         tasks.save(task)
         fake = REDACT_CASES["cases"][2]  # a fake GitHub token, in a line
-        # Claude's own transcript is left as it is; what the task page reads is redacted.
-        with patch("deck.tools.logs", lambda session: f"● Read .env\n{fake['text']}\n"):
+        # Claude's own transcript is left as it is; what the task page reads is redacted. The log is read
+        # only with claude on the PATH, which this test gives it, installed on this machine or not.
+        with patch("deck.tools.logs", lambda session: f"● Read .env\n{fake['text']}\n"), \
+                patch("deck.web.shutil.which", lambda name: f"/bin/{name}"):
             self.assertEqual(call(f"/api/task/{task['id']}/log"), (200, {"text": f"● Read .env\n{fake['redacted']}\n"}))
 
     def test_a_tasks_page_its_changes_and_files_and_nothing_outside_its_worktree(self):
@@ -1003,6 +1004,17 @@ class EventStreamTest(ApiTest):
 
 
 class ServeTest(ApiTest):
+    def request(self, port, method, path):
+        """The status of a signed-in call to the deck on `port`. http.client, unlike urllib, goes straight to
+        127.0.0.1 and never through a proxy the environment or the Mac's network settings name."""
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            connection.request(method, path, body=b"{}" if method == "POST" else None,
+                               headers={"Authorization": f"Bearer {TOKEN}"})
+            return connection.getresponse().status
+        finally:
+            connection.close()
+
     def test_serve_refuses_to_start_without_gh_or_git_and_only_them(self):
         config.HOME.mkdir(parents=True, exist_ok=True)
         for missing in ("gh", "git"):
@@ -1032,27 +1044,18 @@ class ServeTest(ApiTest):
                 patch("deck.tools.reap", lambda path: reaped.append(path) or [4242]), contextlib.redirect_stdout(printed):
             serving = threading.Thread(target=web.serve, args=(self.cfg, port), daemon=True)
             serving.start()
+            # deck.pid is written once the port listens, so the test never connects to a port nobody listens
+            # on: a Mac that drops those connections, rather than refusing them, leaves the client waiting.
+            deadline = time.time() + 5
+            while not pid.exists() and time.time() < deadline:
+                time.sleep(0.02)
             # The deck answers once it serves, and it serves only after the pid file, the reaping and the
             # children file, so its first answer is the sign that all three are done.
-            headers = {"Authorization": f"Bearer {TOKEN}"}
-            deadline = time.time() + 5
-            while True:
-                try:
-                    with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/api/state", headers=headers),
-                                                timeout=5) as response:
-                        self.assertEqual(response.status, 200)
-                    break
-                except OSError:  # not bound yet
-                    if time.time() > deadline:
-                        raise
-                    time.sleep(0.02)
+            self.assertEqual(self.request(port, "GET", "/api/state"), 200)
             self.assertEqual((pid.read_text(encoding="utf-8"), pid.stat().st_mode & 0o777), (f"{os.getpid()}\n", 0o600))
             # What the last deck left running is ended before this one starts work of its own.
             self.assertEqual((reaped, tools.CHILDREN_FILE), ([config.HOME / "children.json"], config.HOME / "children.json"))
-            request = urllib.request.Request(f"http://127.0.0.1:{port}/api/shutdown", data=b"{}", method="POST",
-                                             headers=headers)
-            with urllib.request.urlopen(request) as response:
-                self.assertEqual(response.status, 200)
+            self.assertEqual(self.request(port, "POST", "/api/shutdown"), 200)
             serving.join(5)
         self.assertFalse(serving.is_alive())
         self.assertFalse(pid.exists())
