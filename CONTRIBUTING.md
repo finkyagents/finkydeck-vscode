@@ -9,10 +9,32 @@ repository is public.
 - One issue per pull request. Keep a change under 400 changed source and test lines.
 - Put the tests in their own commit, before the change they cover.
 - The gate (lint, type check and tests) passes before review.
+- Install the pre-commit hooks once per clone; they run the gate's fast checks and the
+  commit-message check when you commit (see below).
 - Comments explain why the code is the way it is, in plain words. They do not tell the
   history of a change or name the tools, reviews or tickets behind it.
 - The pull-request description becomes the squash commit message. Use the template's
   headings, and leave out tool-attribution lines.
+
+## Pre-commit hooks
+
+`.pre-commit-config.yaml` runs, at commit time: whitespace, line-ending and file-format
+checks, a private-key and secret scan (gitleaks), `ruff check`, `ty check`,
+`scripts/lint-public.sh`, `scripts/lint-platform.sh`, zizmor on the workflows,
+and a refusal of commits to `main`. A commit-msg hook runs
+`scripts/lint-commits.sh --message`, so a message with a tool-attribution line is refused.
+The tests stay in `sh scripts/check.sh`. Install with pre-commit 4.7 (prek works too):
+
+    uv tool install pre-commit==4.7.0
+    pre-commit install
+    pre-commit run --all-files
+
+`pre-commit install` sets up both the pre-commit and the commit-msg hook. Install the tool
+with `uv tool install` rather than running it through `uvx`: the hook script remembers the
+interpreter that installed it, and `uvx` keeps that interpreter in a cache that can be
+cleared. CI runs every hook on every pull request, and
+then `pre-commit run --all-files --hook-stage manual`: a checkout stages nothing for the
+commit-time gitleaks hook, so a second gitleaks hook scans the committed history instead.
 
 ## Developer Certificate of Origin
 
