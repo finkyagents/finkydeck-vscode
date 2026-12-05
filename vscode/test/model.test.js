@@ -687,10 +687,38 @@ test("the page offers only the deck's own actions, Attach only for a sound sessi
   const linked = model.taskPage(detail({ pr: "https://github.com/o/r/pull/9", tickets_task: 7,
     pulls: ["https://github.com/o/r/pull/9", "https://github.com/o/r/pull/12", "https://github.com/o/r/pull/12",
             "https://example.com/x", "javascript:alert(1)", "http://github.com/o/r/pull/3", "https://a b", 5] }));
-  assert.deepEqual(linked.pulls, [{ url: "https://github.com/o/r/pull/12", label: "Open pull request #12" },
-                                  { url: "https://example.com/x", label: "Open linked pull request" }]);
+  assert.deepEqual(linked.pulls, [{ url: "https://github.com/o/r/pull/12", label: "Open pull request #12" }]);
   assert.equal(linked.ticketsTask, 7);
   assert.equal(model.taskPage(detail({ tickets_task: "7; rm" })).ticketsTask, null);
+});
+
+test("a pull request link is offered and opened only when it is a GitHub pull request", () => {
+  const good = "https://github.com/acme/app/pull/87";
+  const bad = ["https://gitlab.com/acme/app/pull/87", "https://github.com.evil.example/acme/app/pull/87",
+    "https://evil.example/github.com/acme/app/pull/87", "http://github.com/acme/app/pull/87", "https://github.com/acme/app/issues/87",
+    "https://github.com/acme/app/pull/87/files", "https://github.com/acme/app/pull/87?x=1", "https://github.com/acme/app/pull/87#top",
+    "https://github.com/acme/app/pull/0", "https://github.com/acme/app/pull/x", "https://github.com/acme/../pull/87",
+    "https://github.com/acme/app/pull/87 ", " https://github.com/acme/app/pull/87", "https://github.com/acme/app/pull/87\n",
+    "https://github.com/acme/a pp/pull/87", "https://github.com/acme/app/pull/87\nhttps://evil.example/", "https://user@github.com/acme/app/pull/87",
+    "https://github.com:8443/acme/app/pull/87", "https://GITHUB.com/acme/app/pull/87", "https://github.com/acme/app/pull/87/../../../x"];
+  const card = (pr) => model.sidebarMessage({ command: "openPullRequest", id: 1 }, { tasks: [task(1, "ready", { pr })] });
+  const shown = model.taskPage(detail({ pr: good, pulls: [good] }));
+  assert.equal(shown.pr, good);
+  assert.deepEqual(shown.pulls, []);  // its own pr has its own button
+  assert.equal(model.taskCard(task(1, "ready", { pr: good })).pr, true);
+  assert.equal(card(good).task.pr, good);
+  assert.deepEqual(model.pageMessage({ command: "openPullRequest" }, detail({ pr: good })), { command: "openPullRequest" });
+  const other = detail({ pulls: [good] });
+  assert.deepEqual(model.taskPage(other).pulls, [{ url: good, label: "Open pull request #87" }]);
+  assert.deepEqual(model.pageMessage({ command: "openPullRequest", url: good }, other), { command: "openPullRequest", url: good });
+  for (const url of bad) {
+    const page = model.taskPage(detail({ pr: url, pulls: [url] }));
+    assert.deepEqual([page.pr, page.pulls], ["", []], url);
+    assert.equal(model.taskCard(task(1, "ready", { pr: url })).pr, false, url);
+    assert.equal(card(url), null, url);
+    assert.equal(model.pageMessage({ command: "openPullRequest" }, detail({ pr: url })), null, url);
+    assert.equal(model.pageMessage({ command: "openPullRequest", url }, detail({ pulls: [url] })), null, url);
+  }
 });
 
 test("worktree paths stay inside the worktree, as the deck's file route checks them", () => {
@@ -771,7 +799,7 @@ test("a page's webview may send only known commands, about its own task's action
   const cut = detail({ tickets_task: 16, pulls: ["https://github.com/o/r/pull/12"] });
   assert.deepEqual(model.pageMessage({ command: "openTicketTask", id: 16 }, cut), { command: "openTicketTask", id: 16 });
   assert.equal(model.pageMessage({ command: "openTicketTask", id: "16" }, cut), null);
-  assert.deepEqual(model.pageMessage({ command: "openPullRequest" }, cut), { command: "openPullRequest" });
+  assert.equal(model.pageMessage({ command: "openPullRequest" }, cut), null);  // it has no pr of its own
   assert.deepEqual(model.pageMessage({ command: "openPullRequest", url: "https://github.com/o/r/pull/12" }, cut),
                    { command: "openPullRequest", url: "https://github.com/o/r/pull/12" });
   assert.equal(model.pageMessage({ command: "openPullRequest", url: "https://evil.example/" }, cut), null);  // not one of its own
