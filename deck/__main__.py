@@ -179,6 +179,8 @@ def parser():
                    ).add_argument("--json", action="store_true")
     labels = sub.add_parser("labels", help="create the labels the deck sets that a project's issues repository lacks")
     labels.add_argument("project")
+    labels.add_argument("--repo", help="the issues repository a confirm showed: nothing is created if it is another now")
+    labels.add_argument("--label", action="append", help="a label a confirm showed: only those are created")
     labels.add_argument("--json", action="store_true")
     sub.add_parser("init", help="write a commented config.toml if there is none").add_argument("--port", type=int)
     project = sub.add_parser("add-project", help="add a git checkout to config.toml as a project")
@@ -220,7 +222,7 @@ def doctor_command(args):
 
 
 def labels_command(cfg, args):
-    repo, created = preflight.create_labels(cfg, args.project)
+    repo, created = preflight.create_labels(cfg, args.project, args.repo, args.label)
     print(json.dumps({"ok": True, "repo": repo, "created": created}) if args.json else
           f"Created in {repo}: {', '.join(created)}" if created else f"{repo} has every label the deck sets")
 

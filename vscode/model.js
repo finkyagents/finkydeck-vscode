@@ -284,6 +284,13 @@ function setupFix(action) {
   return null;
 }
 
+// The `deck labels` arguments for a Create labels row: the repository and labels its confirm showed, so the
+// deck creates nothing else, even if config.toml changed since Setup was checked.
+/** @param {any} check A Create labels row of setupRows. @returns {string[]} */
+function labelsCommand(check) {
+  return ["labels", check.project, `--repo=${check.repo}`, ...check.labels.map((label) => `--label=${label}`), "--json"];
+}
+
 // `deck doctor --json`'s report as the sidebar's Setup checklist: one row per failing check, with its fix.
 // `missing` is set when no Python 3.11 or newer was found, so doctor could not run. A row whose fix is a
 // command of the extension names it in `action`, a SIDEBAR_COMMANDS entry.
@@ -1523,7 +1530,7 @@ module.exports = {
   REDACTION_KINDS, redact,
   taskSections, icon, validSession, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
   offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, parsePid,
-  pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, setupRows, plistWorkingDirectory,
+  pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, setupRows, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf,
   KINDS, kindChoices, taskForm, specPrompt, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
   taskCard, boardChoices, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage,

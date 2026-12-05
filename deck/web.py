@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs
 
-from . import board, config, events, keep, redact, system, tasks, tokens, tools
+from . import board, config, events, keep, preflight, redact, system, tasks, tokens, tools
 from .tools import Hold
 
 ROOT = Path(__file__).resolve().parents[1]  # the checkout the deck runs from
@@ -130,10 +130,12 @@ def loop(cfg):
             waiting = any(task["state"] == "queued" for task in tasks.load_all())
             # Work starts only on a reading at most limits_often_seconds old; otherwise the limits loop reads it.
             quota = claude_quota(cfg, cfg["limits_often_seconds"]) if waiting else tools._admission
+            hold = quota["hold"] if waiting else None
+            labels = preflight.survey(cfg, tasks.first_starts(cfg, hold))  # gh, before the lock
             with tasks.LOCK:
                 if SHUTTING.is_set():
                     return
-                tasks.tick(cfg, listing, quota["hold"] if waiting else None, listed_at)
+                tasks.tick(cfg, listing, hold, listed_at, labels)
             before = json.dumps(STATUS, sort_keys=True, default=str)
             STATUS.update(listing=listing, windows=quota["windows"], hold=quota["hold"], error="")
             retire(cfg)

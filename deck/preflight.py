@@ -7,7 +7,7 @@ import os
 import shlex
 from pathlib import Path
 
-from . import config, tools
+from . import config, redact, system, tools
 from .tools import Hold
 
 
@@ -68,15 +68,24 @@ def unlabelled(repo, missing):
     return f"{repo} lacks the label{'s' if len(missing) > 1 else ''} {', '.join(missing)} that the deck sets on issues."
 
 
+def unread(repo):
+    return f"The deck could not read {repo}'s labels, so it cannot tell whether {repo} has those it sets on issues."
+
+
 def check(name, label, ok, fix="", detail="", action=None):
     return {"id": name, "label": label, "ok": bool(ok), "fix": "" if ok else fix, "detail": detail,
             "action": {} if ok else action or {}}
 
 
 def trust_checks(name, project, record):
-    """One check per folder. An unreadable record passes, saying so: a start it refuses names the folder."""
+    """One check per folder. An unreadable record passes, saying so: a start it refuses names the folder.
+    An add_dirs entry that is not a folder is a mistake in config.toml, which no trust prompt fixes."""
     found = []
     for number, folder in enumerate(folders(project)):
+        if number and not (folder.is_absolute() and folder.is_dir()):
+            found.append(check(f"trust-{name}-{number}", f"Project {name}: add_dirs: {folder} is not a folder", False,
+                               f"correct add_dirs under [projects.{name}] in {config.HOME / 'config.toml'}"))
+            continue
         ok = record is None or trusted(folder, record)
         found.append(check(f"trust-{name}-{number}", f"Project {name}: Claude Code trusts {folder}" if ok else untrusted(folder),
                            ok, f"cd {shlex.quote(str(folder))} && claude",
@@ -86,33 +95,69 @@ def trust_checks(name, project, record):
 
 
 def label_check(cfg, name, repo):
+    """Whether `repo` has the deck's labels. Labels that cannot be read fail too, with gh's own words as
+    the detail: a gh that does not start needs installing, one that does may need signing in."""
     label = f"Project {name}: {repo} has the labels the deck sets"
     try:
         missing = missing_labels(cfg, repo)
+    except OSError as error:
+        return check(f"labels-{name}", unread(repo), False, system.INSTALL["gh"], redact.redact(f"gh did not run: {error}"))
     except (Hold, ValueError, KeyError, TypeError) as error:
-        return check(f"labels-{name}", label, False, "gh auth status", f"The deck could not read {repo}'s labels: {error}")
+        return check(f"labels-{name}", unread(repo), False, "gh auth status", str(error))
     return check(f"labels-{name}", unlabelled(repo, missing) if missing else label, not missing,
                  f"python3 -m deck labels {name}", action={"kind": "labels", "project": name, "repo": repo, "labels": missing})
 
 
-def checks(cfg, name):
-    """Each of a project's setup checks, as doctor lists them."""
+def reading(cfg, name):
+    """What a label check of project `name` is read for: its issues repository and the deck's labels. The
+    runner reads it before it takes tasks.LOCK, and a start under the lock uses it only while both hold."""
+    return (name, config.issues_of(cfg["projects"][name]), tuple(deck_labels(cfg)))
+
+
+def survey(cfg, names):
+    """The label check of each project named, read outside tasks.LOCK, so a slow GitHub never holds it."""
+    return {reading(cfg, name): label_check(cfg, name, reading(cfg, name)[1])
+            for name in names if config.issues_of(cfg["projects"][name])}
+
+
+def surveyed(cfg, name, labels):
+    """Whether a start may check project `name` now: with no reading given (None), it reads its own."""
+    return labels is None or not config.issues_of(cfg["projects"][name]) or reading(cfg, name) in labels
+
+
+def checks(cfg, name, labels=None):
+    """Each of a project's setup checks, as doctor lists them; the label check from `labels` (survey) if given."""
     project = cfg["projects"][name]
     found = trust_checks(name, project, accepted())
     repo = config.issues_of(project)
-    return [*found, label_check(cfg, name, repo)] if repo else found
+    if not repo:
+        return found
+    return [*found, labels[reading(cfg, name)] if labels is not None else label_check(cfg, name, repo)]
 
 
 FIXES = {"trust": "Trust folder", "labels": "Create labels"}
 
 
-def require(cfg, name):
-    """Hold a task's first start on the first gap a check finds. Labels that could not be read hold nothing:
-    a task that needs them fails on its own gh call."""
-    for item in checks(cfg, name):
-        if not item["ok"] and item["action"]:
-            raise Hold(f"{item['label']} Fix it with {FIXES[item['action']['kind']]} under Setup in the sidebar "
-                       f"(or `{item['fix']}`), then Retry.")
+def held(item, then="Retry"):
+    """A failed check as the reason a start holds: its sentence and its one fix, without gh's or Claude
+    Code's own output, which doctor shows as the check's detail."""
+    kind = item["action"].get("kind")
+    how = f"{FIXES[kind]} under Setup in the sidebar (or `{item['fix']}`)" if kind in FIXES else f"`{item['fix']}`"
+    return f"{item['label']} Fix it with {how}, then {then}."
+
+
+def require(cfg, name, labels=None):
+    """Hold a task's first start on the first check that fails."""
+    for item in checks(cfg, name, labels):
+        if not item["ok"]:
+            raise Hold(held(item))
+
+
+def require_labels(cfg, name, repo):
+    """Refuse a Run that would put a label on an issue of `repo` before any gh edit, when the label check fails."""
+    item = label_check(cfg, name, repo)
+    if not item["ok"]:
+        raise Hold(held(item, "Run it again"))
 
 
 def unchecked(project):
@@ -122,18 +167,25 @@ def unchecked(project):
         return ""
     named = ", ".join(str(folder) for folder in folders(project))
     return (f"Claude Code did not start, and the deck could not read whether it trusts {named}. If it does not, "
-            "run `claude` in each folder and accept its prompt, then Retry.")
+            "run `claude` in each folder and accept its prompt, then Retry. deck.log has Claude Code's own words.")
 
 
-def create_labels(cfg, name):
-    """Create the deck's labels the project's issues repository lacks, and only those: (repo, created)."""
+def create_labels(cfg, name, confirmed_repo=None, confirmed=None):
+    """Create the deck's labels the project's issues repository lacks, and only those: (repo, created).
+    With what a confirm showed, `confirmed_repo` and the labels `confirmed`, it creates none unless the
+    repository is still that one and each is still a label the deck sets, and only those still missing."""
     project = cfg["projects"].get(name)
     if project is None:
         raise ValueError(f"There is no project named {name}")
     repo = config.issues_of(project)
     if not repo:
         raise ValueError(f"Project {name} has no GitHub repository for its issues")
-    missing = missing_labels(cfg, repo)
+    if confirmed_repo is not None and confirmed_repo.lower() != repo.lower():
+        raise ValueError(f"Project {name}'s issues repository is {repo} now, not {confirmed_repo}; check Setup again")
+    unknown = [label for label in confirmed or () if label not in deck_labels(cfg)]
+    if unknown:
+        raise ValueError(f"{', '.join(unknown)} is not a label the deck sets now; check Setup again")
+    missing = [label for label in missing_labels(cfg, repo) if confirmed is None or label in confirmed]
     for label in missing:
         tools.run(["gh", "label", "create", f"--repo={repo}", "--", label])
     return repo, missing

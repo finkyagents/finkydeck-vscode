@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import threading
 import time
 from pathlib import Path, PurePosixPath
@@ -642,6 +643,8 @@ def run_issue(cfg, row, kind, takeover=(), me=None, board=None, guard=None):
         STARTING.add(key)
     try:
         labels = [] if label_kind(cfg, row["labels"]) == kind else [kind_labels(cfg)[kind]]
+        if labels:  # a label the repository lacks would fail the gh edit with gh's own words
+            preflight.require_labels(cfg, project, row.get("repo") or "")
         stale = [label for label in row["labels"] if labels and label in issue_kinds(cfg)]
         tools.edit_issue(cfg["projects"][project]["path"], number, add_labels=labels, remove_labels=stale, repo=row.get("repo") or "",
                          add_assignees=["@me"], remove_assignees=others)
@@ -1026,10 +1029,13 @@ def ignore(repo):
             file.write("\n/.claude/worktrees/\n")
 
 
-def start(cfg, task, note=""):
+def start(cfg, task, note="", labels=None):
+    """Start the task's session; a first start makes its worktree once add_dirs and the project's setup
+    checks pass. `labels` are the label checks the runner read before it took LOCK (preflight.survey)."""
     project = cfg["projects"][task["project"]]
+    add_dirs, settings = access(cfg, project)
     if not work(task).exists():
-        preflight.require(cfg, task["project"])
+        preflight.require(cfg, task["project"], labels)
         # Inside the project, where Claude Code keeps its own background worktrees: a folder you
         # already trust, so the session starts without a trust prompt.
         task["worktree"] = str(project["path"] / ".claude" / "worktrees" / f"deck-{task['id']}")
@@ -1046,7 +1052,6 @@ def start(cfg, task, note=""):
     task["session"] = f"deck-{task['id']}-{int(time.time())}"
     since = time.time()
     model, effort = profile(cfg, task)
-    add_dirs, settings = access(cfg, project)
     try:
         session_id = tools.launch(work(task), task["session"], brief(cfg, task, note), project["permission_mode"], model,
                                   effort, add_dirs, settings)
@@ -1054,7 +1059,8 @@ def start(cfg, task, note=""):
         unchecked = preflight.unchecked(project)
         if not unchecked:
             raise
-        raise Hold(f"{unchecked} {error}") from error
+        print(f"Task #{task['id']}: {redact.redact(str(error))}", file=sys.stderr, flush=True)
+        raise Hold(unchecked) from error
     task.update(state="working", launched=time.time(), since=since, session_id=session_id, model=model, effort=effort)
     for key in ("reason", "waiting", "waiting_since", "waited", "asked", "asked_card", "heard", "session_uuid", "held_from", "overran", "uncollected",
                 "rate_limited", "limited_since", "woken", "wakes"):
@@ -1724,13 +1730,24 @@ def check_pr(cfg, task):
         finish(cfg, task, "merged" if pull["state"] == "MERGED" else "rejected")
 
 
-def tick(cfg, listing, hold=None, listed_at=None):
-    """One pass over every task. `hold` is the reason no new work may start, if any.
+def first_starts(cfg, hold=None):
+    """The projects of the queued tasks the next pass may start for the first time, whose labels the runner
+    reads before it takes LOCK: none while new work is held or paused, or every slot is in use."""
+    found = load_all()
+    if hold or (config.HOME / "paused").exists() or sum(map(uses_slot, found)) >= cfg["max_parallel"]:
+        return []
+    return list(dict.fromkeys(task["project"] for task in found if task["state"] == "queued" and not task.get("collect")
+                              and task["project"] in cfg["projects"] and not work(task).exists()))
+
+
+def tick(cfg, listing, hold=None, listed_at=None, labels=None):
+    """One pass over every task. `hold` is the reason no new work may start, if any. `labels` are the label
+    checks read for it (first_starts): a first start they do not cover waits for the next pass.
 
     A session started after `listing` was read is left for the next pass, so a stale
     listing cannot report it as already finished or stopped."""
     tasks = load_all()
-    run = {"listing": listing, "hold": hold, "listed_at": time.time() if listed_at is None else listed_at,
+    run = {"listing": listing, "hold": hold, "labels": labels, "listed_at": time.time() if listed_at is None else listed_at,
            "paused": (config.HOME / "paused").exists(), "slots": cfg["max_parallel"] - sum(map(uses_slot, tasks))}
     for task in tasks:
         before = json.dumps(task, sort_keys=True)
@@ -1759,7 +1776,7 @@ def move(cfg, task, run):
         step(cfg, task, run["listing"])
         if resuming and uses_slot(task):
             run["slots"] -= 1
-    elif run["slots"] > 0 and not run["paused"] and (task.get("collect") or not run["hold"]):
+    elif run["slots"] > 0 and not run["paused"] and (task.get("collect") or not run["hold"]) and labels_read(cfg, task, run):
         # Collecting a stopped session's report runs tests and Codex, never Claude, so a Claude
         # usage hold does not keep it waiting. The slot is taken before the work starts, so work
         # that fails to start still uses it in this pass.
@@ -1767,7 +1784,13 @@ def move(cfg, task, run):
         if task.pop("collect", None):
             collect_report(cfg, task)
         else:
-            start(cfg, task, task.pop("note", ""))
+            start(cfg, task, task.pop("note", ""), run["labels"])
+
+
+def labels_read(cfg, task, run):
+    """Whether the pass may start a queued task: one it collects, or that has its worktree, or whose project's
+    labels it read. Any other waits for a pass that reads them, so no gh call runs under LOCK."""
+    return bool(task.get("collect")) or work(task).exists() or preflight.surveyed(cfg, task["project"], run["labels"])
 
 
 def orphaned(task):

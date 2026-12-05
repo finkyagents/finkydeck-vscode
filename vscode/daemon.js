@@ -477,15 +477,15 @@ function create(context, { call, readState, settings, changed, signIn }) {
     vscode.window.showInformationMessage(`Accept Claude Code's trust prompt for ${check.folder}, then Check setup again.`);
   }
 
-  // Setup's Create labels: after a confirm, `deck labels` creates the labels the project's issues
-  // repository lacks, and only those, then Setup is checked again.
+  // Setup's Create labels: after a confirm, `deck labels` creates the labels it showed that the project's
+  // issues repository still lacks, in the repository it showed, then Setup is checked again.
   async function createLabels(check) {
     const go = await vscode.window.showWarningMessage(`Create ${check.labels.join(", ")} in ${check.repo}?`,
                                                       { modal: true, detail: "The deck sets these labels on issues." }, "Create labels");
     if (go !== "Create labels") return null;
     let made = null;
     try {
-      made = JSON.parse((await deckCommand(["labels", check.project, "--json"])).stdout);
+      made = JSON.parse((await deckCommand(model.labelsCommand(check))).stdout);
       vscode.window.showInformationMessage(made.created.length ? `Created in ${made.repo}: ${made.created.join(", ")}.`
                                                                : `${made.repo} has every label the deck sets.`);
     } catch (error) {
