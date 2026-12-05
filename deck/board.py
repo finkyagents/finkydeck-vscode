@@ -55,7 +55,7 @@ FETCH_LOCK = threading.Lock()
 WAKE = threading.Event()  # set to run the loop's next pass now
 CACHE = {}  # "owner/n" -> the board as last read
 WATCHED = {}  # "owner/n" -> watched until
-GONE = {}  # "owner/n" -> when forget_gone dropped it: a read that began before then keeps nothing
+GONE = {}  # "owner/n" -> when forget_gone or forget dropped it: a read that began before then keeps nothing
 LISTED: dict[str, Any] = {"at": 0, "boards": None, "problems": []}
 VIEWER: dict[str, str | None] = {"login": None}
 
@@ -194,10 +194,14 @@ def owners(cfg):
     return sorted({repo.split("/")[0] for repo in repos(cfg)})
 
 
+def may_read(cfg, key):
+    """Whether the deck may read the board `key` under `cfg`: its owner owns a deck project's repository."""
+    return split(key)[0].lower() in owners(cfg)
+
+
 def allowed_key(cfg, key):
-    owner, _ = split(key)
-    if owner.lower() not in owners(cfg):
-        raise Hold(f"{owner} owns no repository of a deck project")
+    if not may_read(cfg, key):
+        raise Hold(f"{split(key)[0]} owns no repository of a deck project")
     return key
 
 
@@ -248,19 +252,34 @@ def forget_gone(keys):
     keeps nothing either (see land). Only after a list that read every owner, so an owner that failed to
     answer keeps its copies."""
     kept = {disk(key).name for key in keys}
-    now = time.time()
     with BOARD_LOCK:
-        for key in [key for key in {*CACHE, *WATCHED} if key not in keys]:
-            CACHE.pop(key, None)
-            WATCHED.pop(key, None)
-            GONE[key] = now
+        drop([key for key in {*CACHE, *WATCHED} if key not in keys])
         for key in [key for key in GONE if key in keys]:
             del GONE[key]  # on the list again
-        prune(config.HOME / "boards", kept)
+        prune(config.HOME / "boards", lambda name: name not in kept)
 
 
-def prune(folder, kept):
-    """Delete the saved board copies in `folder` whose names are not in `kept`. The folder is opened
+def forget(keys):
+    """Forget the boards `keys` as forget_gone forgets one that left the list: their saved copies, their
+    rows in memory and their watch, and what a read of one already under way finds. The loop calls it
+    for a watched board whose owner no deck project names any more, without waiting for the next list."""
+    doomed = {disk(key).name for key in keys}
+    with BOARD_LOCK:
+        drop(keys)
+        prune(config.HOME / "boards", lambda name: name in doomed)
+
+
+def drop(keys):
+    """Take boards out of memory and the watch, and note when in GONE (see land). Under BOARD_LOCK."""
+    now = time.time()
+    for key in keys:
+        CACHE.pop(key, None)
+        WATCHED.pop(key, None)
+        GONE[key] = now
+
+
+def prune(folder, doomed):
+    """Delete the saved board copies in `folder` whose names `doomed` is true of. The folder is opened
     without following a link and each name is deleted inside that open folder, so a link put at the
     folder, or in place of it while this runs, never deletes files elsewhere. Only names disk() gives
     a board are deleted: any other file in the folder is not the deck's to remove."""
@@ -281,7 +300,7 @@ def prune(folder, kept):
             print(f"Saved boards not pruned: {folder} {error}", file=sys.stderr, flush=True)
             return
         for name in names:
-            if not SAVED.fullmatch(name) or name in kept:
+            if not SAVED.fullmatch(name) or not doomed(name):
                 continue
             try:
                 os.unlink(name, dir_fd=handle)
@@ -426,8 +445,8 @@ def land(key, began, fields, items=None, replace=False, changed=True):
     `items` merged by id (or, with replace, in place of them all). A card written or dropped here after
     the read began keeps what the write left. Returns the entry.
 
-    A read that began before forget_gone dropped the board neither caches nor saves what it found: the
-    entry is only returned. One that began after it is a new read, and the board is kept again."""
+    A read that began before forget_gone or forget dropped the board neither caches nor saves what it
+    found: the entry is only returned. One that began after it is a new read, and the board is kept again."""
     with BOARD_LOCK:
         if GONE.get(key, 0) >= began:
             current = CACHE.get(key) or {"items": {}, "written": {}}
@@ -445,7 +464,7 @@ def land(key, began, fields, items=None, replace=False, changed=True):
                     rows.pop(item, None)
         entry = CACHE[key] = current | fields | {"items": rows, "written": written}
     if changed:
-        with BOARD_LOCK:  # under the lock, so forget_gone can't delete the file between the check and the write
+        with BOARD_LOCK:  # under the lock, so no forget can delete the file between the check and the write
             newest = CACHE.get(key)
             if newest is None:  # forgotten since: nothing goes back on disk
                 return entry
@@ -910,13 +929,17 @@ def drain(cfg):
 
 
 def board_loop(cfg, stop):
-    """The board's own thread: Status syncs first, then each watched board that is due a stamp check."""
+    """The board's own thread: Status syncs first, then each watched board that is due a stamp check.
+    A watched board whose owner left `cfg` (reload changes it in place) is forgotten instead of read."""
     while not stop.is_set():
         try:
             drain(cfg)
         except Exception as error:  # noqa: BLE001 -- keep the loop alive
             print(f"Board status sync: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
         for key in watched():
+            if not may_read(cfg, key):
+                forget([key])
+                continue
             with BOARD_LOCK:
                 entry = CACHE.get(key)
             if entry is not None and time.time() - entry["checked"] < STAMP_EVERY:
