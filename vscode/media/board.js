@@ -231,7 +231,7 @@
     },
       el("div", { class: "bcard-top" },
         el("span", { class: "num", text: row.number ? `#${row.number}` : "Draft" }),
-        repos.size > 1 && row.repo ? el("span", { class: "repo", text: row.repo.split("/")[1] }) : null,
+        repos.size > 1 && row.repo ? el("span", { class: "repo", title: row.repo, text: row.repo.split("/")[1] }) : null,
         badge(row)),
       el("p", { class: "bcard-title", text: row.title }),
       el("div", { class: "chips" },

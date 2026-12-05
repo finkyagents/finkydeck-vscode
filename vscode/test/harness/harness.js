@@ -164,6 +164,9 @@
     card(3, "Marketing site refresh", "ready", { repo: "acme/site", labels: ["kind:research"], sub: { total: 1, completed: 0 }, more: { actions: ["move", "priority"] } }),
     card(27, "Rename the marketing site footer links", "backlog", { repo: "acme/site", priority: "Low",
                                                                    parent: { number: 3, title: "Marketing site refresh", repo: "acme/site" } }),
+    // A long repository name beside a task badge: the name shortens, the badge stays inside the card.
+    card(7, "Cache the price feed for five minutes", "review", { repo: "acme/customer-billing-dashboard-service", priority: "Medium",
+                                                               more: { task: { id: 43, state: "reviewing" }, actions: ["move", "priority"] } }),
     card(28, "Password reset emails land in spam", "ready", { parent: epicA, priority: "Urgent", assignees: ["kim-l"], labels: ["kind:implementation", "blocked"],
       flow: flow("blocked", { blockers: [{ number: 29, state: "OPEN" }, { number: 31, state: "CLOSED" }], untracked: ["Your own test sessions on the staging mail relay (owner-run, no ticket)"] }),
       more: { actions: ["move", "priority"] } }),
@@ -180,7 +183,7 @@
   ];
   if (variant === "empty") rows = []; // a new board: its columns, no cards
   const project = { key: "acme/7", id: "PVT_x", owner: "acme", number: 7, title: "Launch plan", url: "https://github.com/orgs/acme/projects/7", closed: false,
-                    repos: ["acme/app", "acme/site"] };
+                    repos: ["acme/app", "acme/site", "acme/customer-billing-dashboard-service"] };
   let filter = {};
   const pending = new Map();
   // A board need not have a Status field, and a card can have no status: as board.js reads them.
