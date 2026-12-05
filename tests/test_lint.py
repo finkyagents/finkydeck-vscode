@@ -210,6 +210,44 @@ class CommitMessageHookTest(LintRepo):
         self.assertIn("stages: [commit-msg]", config)
 
 
+def pre_commit(config):
+    """The pre-commit on PATH when it is at least the version the config asks for, else None."""
+    tool = shutil.which("pre-commit")
+    minimum = re.search(r'^minimum_pre_commit_version: "([\d.]+)"$', config, re.MULTILINE)
+    if tool is None or minimum is None:
+        return None
+    found = subprocess.run([tool, "--version"], capture_output=True, text=True).stdout.split()[-1:]
+    version = [int(part) for part in found[0].split(".")] if found else []
+    return tool if version >= [int(part) for part in minimum.group(1).split(".")] else None
+
+
+class InstalledHookTest(LintRepo):
+    """`pre-commit install`, as the contributing guide gives it, with the repository's config."""
+
+    def setUp(self):
+        config = (ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+        tool = pre_commit(config)
+        if tool is None:
+            self.skipTest("needs pre-commit, at the config's minimum version, on PATH")
+        super().setUp()
+        # Only the local hooks: the others are cloned over the network, and the message check is local.
+        header, repos = config.split("\nrepos:\n", 1)
+        [local] = [block for block in re.split(r"\n(?=  - repo: )", repos) if block.startswith("  - repo: local\n")]
+        self.write(".pre-commit-config.yaml", f"{header}\nrepos:\n{local}\n")
+        # The commit-time hooks lint this repository's own files, which the throwaway repository lacks.
+        commit_time = [
+            hook for hook in re.findall(r"^      - id: (\S+)$", local, re.MULTILINE) if hook != "commit-attribution"
+        ]
+        self.env |= {"PRE_COMMIT_HOME": str(self.repo / ".git" / "pre-commit"), "SKIP": ",".join(commit_time)}
+        self.git("add", ".")
+        subprocess.run([tool, "install"], cwd=self.repo, env=self.env, check=True, capture_output=True)
+
+    def test_git_refuses_attribution_and_keeps_a_sign_off(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git("commit", "-q", "-m", f"Add the lints\n\n{TOOL_TRAILER}")
+        self.git("commit", "-q", "-m", f"Add the lints\n\n{SIGN_OFF}")
+
+
 def hooks(hook_id):
     """The lines of each hook with this id in .pre-commit-config.yaml, read without a YAML parser."""
     config = (ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
