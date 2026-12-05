@@ -10,14 +10,16 @@ if importlib.util.find_spec("deck.vsix") is None:
 import json
 import re
 import shutil
+import struct
 import sys
 import zipfile
+from argparse import Namespace
 from pathlib import Path
 from unittest.mock import patch
 
 from support import REDACT_CASES, ROOT, DeckTest
 
-from deck import vsix
+from deck import __main__, vsix
 
 DECK = Path(vsix.__file__).resolve().parent
 
@@ -72,7 +74,7 @@ class VsixTest(DeckTest):
             "__main__.py", "board.py", "config.py", "events.py", "keep.py", "redact.py", "system.py", "tasks.py", "tokens.py",
             "tools.py", "vsix.py", "web.py", "findings.schema.json", "VERSION")}
         self.assertEqual(names, {"[Content_Types].xml", "extension.vsixmanifest", "extension/package.json",
-                                 "extension/README.md", "extension/extension.js", "extension/model.js", "extension/daemon.js",
+                                 "extension/README.md", "extension/CHANGELOG.md", "extension/LICENSE.txt", "extension/extension.js", "extension/model.js", "extension/daemon.js",
                                  "extension/form.js", "extension/panel.js", "extension/runtime.js", "extension/changes.js",
                                  "extension/live.js", "extension/signin.js", "extension/sidebar.js", "extension/board.js",
                                  "extension/settings.js", "extension/webview.js",
@@ -87,6 +89,7 @@ class VsixTest(DeckTest):
         self.assertEqual({p.relative_to(DECK).as_posix() for p in vsix.runtime_files()},
                          {p.name for p in DECK.glob("*.py")} | {"findings.schema.json"})
         self.assertTrue(icon.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertEqual(struct.unpack(">II", icon[16:24]), (256, 256))  # the PNG header's width and height
         self.assertIn(f"<Icon>extension/{package['icon']}</Icon>", manifest)
         self.assertIn(f'Version="{package["version"]}" Publisher="{package["publisher"]}"', manifest)
         self.assertEqual(built, self.out / f"finkydeck-{package['version']}.vsix")
@@ -134,10 +137,65 @@ class VsixTest(DeckTest):
 
     def test_the_manifest_escapes_what_package_json_says(self):
         package = {"name": "x", "version": "1.0.0", "publisher": "p", "displayName": "A & <B>", "description": '"quoted"',
-                   "icon": "media/icon.png", "engines": {"vscode": "^1.90.0"}}
+                   "icon": "media/icon.png", "engines": {"vscode": "^1.90.0"}, "keywords": ["a&b", "c"],
+                   "repository": {"type": "git", "url": "https://github.com/o/r.git"}}
         manifest = vsix.manifest(package)
         self.assertIn("<DisplayName>A &amp; &lt;B&gt;</DisplayName>", manifest)
         self.assertIn("&quot;quoted&quot;", manifest)
+        self.assertIn("<Tags>a&amp;b,c</Tags>", manifest)
+        self.assertIn("<GalleryFlags>Public</GalleryFlags>", manifest)
+
+    def test_the_manifest_carries_what_vsce_writes(self):
+        built = vsix.build(self.out)
+        with zipfile.ZipFile(built) as archive:
+            manifest = archive.read("extension.vsixmanifest").decode()
+            package = json.loads(archive.read("extension/package.json"))
+        github = "https://github.com/finkyagents/finkydeck-vscode"
+        self.assertIn(f"<Tags>{','.join(package['keywords'])}</Tags>", manifest)
+        self.assertIn("<GalleryFlags>Public Preview</GalleryFlags>", manifest)
+        self.assertIn("<License>extension/LICENSE.txt</License>", manifest)
+        for key, value in (("Links.Source", f"{github}.git"), ("Links.Getstarted", f"{github}.git"), ("Links.GitHub", github),
+                           ("Links.Support", f"{github}/issues"), ("Links.Learn", f"{github}#readme"),
+                           ("GitHubFlavoredMarkdown", "true"), ("Content.Pricing", "Free")):
+            self.assertIn(f'<Property Id="Microsoft.VisualStudio.Services.{key}" Value="{value}"/>', manifest)
+        for kind, path in (("Content.License", "LICENSE.txt"), ("Content.Changelog", "CHANGELOG.md"), ("Content.Details", "README.md")):
+            self.assertIn(f'<Asset Type="Microsoft.VisualStudio.Services.{kind}" Path="extension/{path}" Addressable="true"/>', manifest)
+
+    def test_package_refuses_screenshot_placeholder(self):
+        (self.source / "README.md").write_text("# FinkyDeck\n\n<!-- SCREENSHOT the board -->\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "screenshot placeholder"):
+            vsix.build(self.out)
+        self.assertEqual(list(self.out.iterdir()), [])
+        # `deck vscode --package-only` stops on it too, and the command line prints the reason.
+        with patch("deck.config.HOME", self.out), self.assertRaisesRegex(ValueError, "screenshot placeholder"):
+            __main__.vscode_command(Namespace(package_only=True, checkout=False))
+
+    def test_package_readme_links_absolute(self):
+        (self.source / "README.md").write_text(
+            "# FinkyDeck\n[Docs](docs/setup.md#start) [root](../SECURITY.md) [top](/CONTRIBUTING.md) [here](#use) "
+            "[site](https://example.com/a) [mail](mailto:x@example.com)\n"
+            "![Board](media/board.png \"The board\") [![badge](media/b.png)](LICENSE)\n"
+            '<img alt="x" src="media/page.png"> <IMG src=media/form.png>\n'
+            "[ref]: docs/ref.md\n", encoding="utf-8")
+        with zipfile.ZipFile(vsix.build(self.out)) as archive:
+            readme = archive.read("extension/README.md").decode()
+            version = json.loads(archive.read("extension/package.json"))["version"]
+        pages = f"https://github.com/finkyagents/finkydeck-vscode/blob/v{version}/"
+        files = f"https://github.com/finkyagents/finkydeck-vscode/raw/v{version}/"
+        self.assertEqual(readme, (
+            f"# FinkyDeck\n[Docs]({pages}vscode/docs/setup.md#start) [root]({pages}SECURITY.md) [top]({pages}CONTRIBUTING.md) [here](#use) "
+            "[site](https://example.com/a) [mail](mailto:x@example.com)\n"
+            f'![Board]({files}vscode/media/board.png "The board") [![badge]({files}vscode/media/b.png)]({pages}vscode/LICENSE)\n'
+            f'<img alt="x" src="{files}vscode/media/page.png"> <IMG src="{files}vscode/media/form.png">\n'
+            f"[ref]: {pages}vscode/docs/ref.md\n"))
+        # An image that is not https, an SVG image or an <svg> element, and an image by reference stop the build.
+        for text, said in (("![x](http://example.com/a.png)", "https"), ('<img src="//example.com/a.png">', "https"),
+                           ("![x](data:image/png;base64,AAAA)", "https"), ("![x](media/deck.svg)", "SVG"),
+                           ("![x](https://example.com/a.SVG?v=1)", "SVG"), ("<svg><circle/></svg>", "SVG"),
+                           ("![x][logo]\n\n[logo]: https://example.com/a.png", "inline")):
+            (self.source / "README.md").write_text(f"# FinkyDeck\n{text}\n", encoding="utf-8")
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, said):
+                vsix.build(self.out)
 
 
 if __name__ == "__main__":
