@@ -208,6 +208,15 @@ function readsTokenHash(version) {
   return Boolean(found) && (Number(found[1]) > 0 || Number(found[2]) >= 12);
 }
 
+// The deck runs only on macOS in this release: its process, sandbox and login calls are macOS's. Elsewhere
+// the extension says so and starts nothing. The words are the deck's own refusal in deck/__main__.py.
+const MACOS_ONLY = "FinkyDeck runs on macOS in this release. Windows support is next.";
+
+/** @param {unknown} platform process.platform */
+function runsHere(platform) {
+  return platform === "darwin";
+}
+
 // Where Start looks for a Python 3.11 or newer, in order: the finkydeck.python setting, versioned names
 // on PATH, the usual install folders (Homebrew, then uv's ~/.local/bin), and last python3, which on a
 // Mac is often the system's 3.9.
@@ -1487,7 +1496,7 @@ function redact(text, known = []) {
 }
 
 module.exports = {
-  readsTokenHash,
+  readsTokenHash, MACOS_ONLY, runsHere,
   REDACTION_KINDS, redact,
   taskSections, icon, validSession, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
   offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, parsePid,

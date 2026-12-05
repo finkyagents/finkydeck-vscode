@@ -4,7 +4,8 @@ Run coding agents on the issues of a GitHub Project, from VS Code. FinkyDeck giv
 worktree, so several run while you keep working on your own branch. When one finishes, its report, test
 run, the reviewer's findings and diff are on one page, and you decide whether it becomes a pull request.
 
-**Status:** macOS only (public preview); Windows next. Linux and WSL are not supported.
+**Status:** macOS only (public preview); Windows next. Linux and WSL are not supported. On Windows
+and Linux the extension shows one message and starts nothing.
 
 <!-- SCREENSHOT vscode-overview: the sidebar beside the board, dark theme, made-up data -->
 
@@ -38,11 +39,6 @@ installs it.
 - A local git checkout of the project you want to work on, with its remote on GitHub.
 
 ## Get started
-
-The extension's entry module, `vscode/extension.js`, is not in the repository yet, so no `.vsix` can be
-built from a checkout today and the steps below apply once a working `.vsix` is available. Until then,
-run the deck from the command line ([Try the deck](https://github.com/finkyagents/finkydeck-vscode/blob/main/README.md#try-the-deck)) and look at the views in
-the browser harness ([Screenshots](https://github.com/finkyagents/finkydeck-vscode/blob/main/CONTRIBUTING.md#screenshots)).
 
 1. Install the extension from its `.vsix`: **Extensions: Install from VSIX…**, or
    `code --install-extension finkydeck-<version>.vsix`. Reload the window.
@@ -132,6 +128,7 @@ run agents on a repository, and to report a vulnerability.
 
 ## More
 
+- [Setup and documentation](https://github.com/finkyagents/finkydeck-vscode#readme)
 - [The board](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/board.md)
 - [Public code, private issues](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/public-private.md)
 - [The deck's API and command line](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/api.md)
