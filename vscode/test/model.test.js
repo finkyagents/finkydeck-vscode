@@ -868,6 +868,32 @@ test("Setup lists each failing check with its fix, and nothing once all pass", (
   assert.equal(running.setup.length, 2);
 });
 
+test("a project's setup gaps offer Trust folder and Create labels, and the sidebar acts only on a row Setup lists", () => {
+  const report = { ok: false, checks: [
+    { id: "trust-web-1", label: "Claude Code does not trust /work/shared yet.", ok: false, fix: "cd /work/shared && claude",
+      action: { kind: "trust", folder: "/work/shared" } },
+    { id: "labels-web", label: "o/web lacks the label parked.", ok: false, fix: "python3 -m deck labels web",
+      action: { kind: "labels", project: "web", repo: "o/web", labels: ["parked"] } },
+    { id: "trust-web-2", label: "Claude Code does not trust shared yet.", ok: false, fix: "cd shared && claude",
+      action: { kind: "trust", folder: "shared" } },
+  ] };
+  const rows = model.setupRows({ report });
+  assert.deepEqual(rows.map((c) => [c.fix, c.action]), [["Trust folder", "trustFolder"], ["Create labels", "createLabels"],
+                                                         ["cd shared && claude", undefined]]);
+  assert.deepEqual([rows[0].folder, rows[1].project, rows[1].repo, rows[1].labels], ["/work/shared", "web", "o/web", ["parked"]]);
+  const known = { tasks: [], setup: rows };
+  assert.equal(model.sidebarMessage({ command: "trustFolder", id: "trust-web-1" }, known).check.folder, "/work/shared");
+  assert.equal(model.sidebarMessage({ command: "createLabels", id: "labels-web" }, known).check.project, "web");
+  assert.equal(model.sidebarMessage({ command: "createLabels", id: "trust-web-1" }, known), null);
+  assert.equal(model.sidebarMessage({ command: "trustFolder", id: "trust-web-2" }, known), null);
+});
+
+test("a held task's sidebar card lists Retry as a button beside its reason", () => {
+  const card = model.taskCard(task(1, "held", { status: "Held: the deck lacks a label", actions: ["retry", "reject"] }));
+  assert.deepEqual(card.actions.filter((a) => a.primary).map((a) => a.label), ["Retry"]);
+  assert.equal(model.taskCard(task(2, "ready", { actions: ["accept", "retry"] })).actions[1].primary, false);
+});
+
 test("the LaunchAgent's WorkingDirectory is read from the plist deck install writes", () => {
   const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">

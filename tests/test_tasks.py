@@ -1522,7 +1522,8 @@ class TasksTest(ProjectTest):
         self.assertEqual(self.fake.review_args, [("gpt-6.2-sol", "high")] * 3)
         self.assertIn("You are finished when every changed file has been checked", self.fake.reviews[0])
         self.assertEqual([task["state"] for task in self.tick("done")], ["ready"] * 3)
-        self.assertEqual(self.fake.gh, [])
+        # gh only read the repository's labels, when each issue's task first started.
+        self.assertEqual({call[0] for call in self.fake.gh}, {"label"})
 
     def test_a_review_cut_short_by_a_restart_runs_again(self):
         # The deck restarted while Codex ran: an empty result left by an older deck starts the review again.
