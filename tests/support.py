@@ -50,6 +50,13 @@ class DeckTest(unittest.TestCase):
         config.HOME.mkdir(parents=True, exist_ok=True)
         (config.HOME / "config.toml").write_text(text, encoding="utf-8")
 
+    def sign_in(self):
+        """Pair the fake token with the deck's home, as the extension's Start does."""
+        from deck import tokens  # here, not at the top, as in fake_tools
+
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        tokens.pair(TOKEN, "test")
+
     def fake_tools(self):
         """Stand FakeTools in for deck.tools' launch, run, stop, start_review and start_tests while the test runs."""
         from deck import tools  # here, not at the top: the config, redaction and token tests need none of it
