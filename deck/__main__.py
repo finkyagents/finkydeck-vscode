@@ -1,0 +1,276 @@
+"""FinkyDeck: queue work for Claude background sessions and review it in one place."""
+import sys
+
+# Before any of the deck's own imports: deck.system, which every module reaches, holds macOS's calls, and
+# elsewhere importing it would end the deck with a traceback.
+if sys.platform != "darwin":
+    sys.exit("FinkyDeck runs on macOS in this release. Windows support is next.")
+
+from . import system  # it imports on an older Python too, so the check below can name the install
+
+# macOS's own python3 is older, and may be the one that runs this.
+if sys.version_info < (3, 11):  # noqa: UP036 -- before the other imports, which need 3.11 (tomllib)
+    sys.exit(f"The deck needs Python 3.11 or newer; {sys.executable} is {sys.version.split()[0]}. "
+             f"Install one: {system.INSTALL['python']}.")
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+from . import config, redact, tasks, tokens, tools, vsix, web
+
+LABEL = web.LABEL
+
+
+def working_directory(root=None):
+    """Where launchd starts the deck. A deck run from the copy VS Code keeps in <home>/runtime/<version>
+    starts from runtime/current, so the next version VS Code installs is the one launchd starts. The path
+    is built, not read back: getcwd and resolve() both see through the link."""
+    root = root or Path(__file__).resolve().parents[1]
+    runtime = config.HOME / "runtime"
+    if (root / "deck" / "VERSION").is_file() and root.parent == runtime.resolve():
+        return runtime / "current"
+    return root
+
+
+def install():
+    """Keep the deck and its loop running whenever you are logged in. Its PATH holds the folders of the
+    commands it needs and of each agent command line found, so a task that needs an agent finds it. Each
+    folder is made absolute: launchd starts the deck in another folder, where a relative one names nothing."""
+    found = {name: shutil.which(name) for name in (*web.NEEDED, *web.AGENTS)}
+    missing = [name for name in web.NEEDED if not found[name]]
+    if missing:
+        raise ValueError(f"`deck install` puts the folders of {', '.join(web.NEEDED)} on the deck's PATH, and cannot "
+                         f"find {', '.join(missing)} on this one")
+    folders = [str(Path(where).absolute().parent) for where in found.values() if where]
+    environment = {"PATH": os.pathsep.join(dict.fromkeys([*folders, *system.SYSTEM_PATH])), "FINKYDECK_HOME": str(config.HOME)}
+    path = system.install_service(LABEL, [sys.executable, "-m", "deck", "serve"], working_directory(), environment,
+                                  config.HOME / "deck.log")
+    print(f"Installed {path}")
+
+
+def check(name, label, ok, fix="", detail=""):
+    return {"id": name, "label": label, "ok": bool(ok), "fix": "" if ok else fix, "detail": detail}
+
+
+def command(args, timeout=20):
+    """A command's exit code and its output, both streams; (None, why) when it could not run."""
+    try:
+        done = subprocess.run(args, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return None, str(error)
+    return done.returncode, done.stdout + done.stderr
+
+
+def github_scopes():
+    """Whether gh is signed in to github.com with the project scope, as (check). Only the scopes line of
+    `gh auth status` is read; the token it masks is never asked for."""
+    code, said = command(["gh", "auth", "status", "--hostname", "github.com"])
+    label = "GitHub CLI signed in, with the project scope"
+    if code is None:
+        return check("gh-auth", label, False, "gh auth login -s project", redact.redact(f"gh did not run: {said}"))
+    if "Logged in to github.com" not in said:
+        return check("gh-auth", label, False, "gh auth login -s project", "gh is not signed in to github.com")
+    scopes = re.search(r"Token scopes:\s*(.*)", said)
+    if not scopes:  # a fine-grained token or an app: scopes are not listed, and project access may be granted
+        return check("gh-auth", label, True, detail="gh lists no token scopes; project access is not checked")
+    listed = set(re.findall(r"'([^']+)'", scopes[1]))
+    return check("gh-auth", label, "project" in listed, "gh auth refresh -s project",
+                 f"scopes: {', '.join(sorted(listed)) or 'none'}")
+
+
+def github_remote(name, project):
+    """Whether a project's remote is on GitHub, as (check). The fix points a remote that exists elsewhere
+    at GitHub with set-url, since git refuses to add a remote by a name it already has."""
+    folder, remote = project["path"], project["remote"]
+    verb = "set-url" if command(["git", "-C", str(folder), "remote", "get-url", remote], 10)[0] == 0 else "add"
+    return check(f"project-{name}", f"Project {name}: {folder} on GitHub", project["repo"],
+                 f"git -C {folder} remote {verb} {remote} https://github.com/OWNER/NAME.git",
+                 project["repo"] or f"its {remote} remote is not on github.com")
+
+
+def doctor():
+    """What the deck needs and whether it has it, each with how to fix it: Python, the commands it runs,
+    gh's project scope, config.toml and each project's checkout and GitHub remote. Reads no secret."""
+    version = ".".join(map(str, sys.version_info[:3]))
+    checks = [check("python", f"Python {version} ({sys.executable})", sys.version_info >= (3, 11),
+                    system.INSTALL["python"])]
+    for name in web.NEEDED:
+        found = shutil.which(name)
+        checks.append(check(f"tool-{name}", f"{name} on PATH", found, system.INSTALL[name], found or f"no {name} on the deck's PATH"))
+    if shutil.which("gh"):
+        checks.append(github_scopes())
+    path, cfg = config.HOME / "config.toml", None
+    if not path.is_file():
+        checks.append(check("config", f"Settings in {path}", False, "python3 -m deck init", "there is no config.toml"))
+    else:
+        try:
+            cfg = config.load()
+            checks.append(check("config", f"Settings in {path}", True))
+        except (OSError, ValueError) as error:
+            checks.append(check("config", f"Settings in {path}", False, f"fix {path}", str(error)))
+    if cfg is not None and not cfg["projects"]:
+        checks.append(check("projects", "At least one project", False,
+                            "FinkyDeck: Add workspace folder as project, or python3 -m deck add-project <path>"))
+    for name, project in (cfg or {}).get("projects", {}).items():
+        folder = project["path"]
+        code, said = command(["git", "-C", str(folder), "rev-parse", "--is-inside-work-tree"], 10)
+        if code != 0:
+            checks.append(check(f"project-{name}", f"Project {name}: a git checkout at {folder}", False,
+                                f"clone it to {folder}, or remove [projects.{name}] from {path}", said.strip()[:200]))
+            continue
+        checks.append(github_remote(name, project))
+    return {"ok": all(item["ok"] for item in checks), "version": web.VERSION, "home": str(config.HOME),
+            "python": sys.executable, "platform": sys.platform, "install": system.INSTALL, "checks": checks}
+
+
+def config_command(args):
+    """deck config get|set|remove-project. With --json a refusal is {"ok": false, "error"} and exit code 1."""
+    if args.config_action == "get":
+        found = config.get()
+        if args.json:
+            print(json.dumps(found))
+        else:
+            print(found["path"])
+            for line in found["problems"]:
+                print(f"FIX  {line}")
+        return
+    try:
+        if args.config_action == "set":
+            try:
+                change = json.loads(args.change)
+            except ValueError:
+                change = None
+            if not isinstance(change, dict) or not {"scope", "key", "value"} <= set(change) or set(change) - {
+                    "scope", "project", "board", "key", "value"}:
+                raise ValueError('Send {"scope", "key", "value"} and, for a project or a board, "project" or "board"')
+            item = config.set_value(change["scope"], change["key"], change["value"], change.get("project"), change.get("board"))
+            answer = {"ok": True, "scope": item.scope, "key": item.key, "apply": item.apply}
+        else:
+            config.remove_project(args.name)
+            answer = {"ok": True, "removed": args.name}
+    except ValueError as problem:
+        if not args.json:
+            raise
+        print(json.dumps({"ok": False, "error": str(problem)}))
+        sys.exit(1)
+    print(json.dumps(answer) if args.json else "Saved. A running deck takes it on FinkyDeck: Settings, or its next start.")
+
+
+def parser():
+    """The command line's actions and their arguments."""
+    deck = argparse.ArgumentParser(prog="deck", description=__doc__)
+    sub = deck.add_subparsers(dest="action", required=True)
+    sub.add_parser("serve", help="run the API the VS Code extension reads, and the task loop").add_argument("--port", type=int)
+    sub.add_parser("install", help="start the deck at login (macOS LaunchAgent)")
+    sub.add_parser("list", help="print every task's id, state and title")
+    code = sub.add_parser("vscode", help="build the VS Code extension and install it with `code`")
+    code.add_argument("--checkout", action="store_true",
+                      help="make Start run this checkout, with this Python, instead of the deck the extension carries")
+    code.add_argument("--package-only", action="store_true", help="only write the .vsix, to share it")
+    sub.add_parser("reap", help="end the reviews and test runs a deck that was killed left running")
+    sub.add_parser("doctor", help="check what the deck needs: Python, commands, gh scopes, config and projects"
+                   ).add_argument("--json", action="store_true")
+    sub.add_parser("init", help="write a commented config.toml if there is none").add_argument("--port", type=int)
+    project = sub.add_parser("add-project", help="add a git checkout to config.toml as a project")
+    project.add_argument("path")
+    project.add_argument("--name", help="the project's name; the checkout's folder name by default")
+    project.add_argument("--json", action="store_true")
+    settings = sub.add_parser("config", help="read or change config.toml, as the Settings tab in VS Code does")
+    which = settings.add_subparsers(dest="config_action", required=True)
+    which.add_parser("get", help="the schema, what config.toml sets and its problems").add_argument("--json", action="store_true")
+    change = which.add_parser("set", help="set one setting, or with value null go back to its default")
+    change.add_argument("--json", action="store_true", help="answer in JSON")
+    change.add_argument("change", help='JSON: {"scope": "deck|project|board_status", "project"?, "board"?, "key", "value"}')
+    drop = which.add_parser("remove-project", help="remove a [projects.<name>] block")
+    drop.add_argument("name")
+    drop.add_argument("--json", action="store_true")
+    paired = sub.add_parser("pair", help="let a client sign in: reads its token on standard input and keeps only its hash")
+    paired.add_argument("--label", help="the client's name, one per VS Code profile; pairing it again replaces it")
+    paired.add_argument("--revoke", metavar="LABEL", help="stop the client paired as LABEL signing in")
+    paired.add_argument("--list", action="store_true", help="name the paired clients")
+    paired.add_argument("--unless-revoked", action="store_true",
+                        help="refuse a label --revoke dropped (the extension pairing by itself); without it the mark is cleared")
+    paired.add_argument("--json", action="store_true")
+    add = sub.add_parser("add", help="queue a task")
+    add.add_argument("project")
+    add.add_argument("kind", choices=tasks.KINDS)
+    add.add_argument("title")
+    add.add_argument("prompt", help="what to do, or - to read it from standard input")
+    return deck
+
+
+def doctor_command(args):
+    report = doctor()
+    if args.json:
+        print(json.dumps(report))
+        return
+    for item in report["checks"]:
+        print(("ok   " if item["ok"] else "FIX  ") + item["label"] + (f" - {item['fix']}" if item["fix"] else ""))
+    sys.exit(0 if report["ok"] else 1)
+
+
+def init_command(args):
+    path, written = config.init(args.port)
+    print(f"Wrote {path}" if written else f"{path} already exists; it was left as it is")
+
+
+def add_project_command(args):
+    added = config.add_project(args.path, args.name)
+    print(json.dumps(added) if args.json else
+          f"Added the project {added['name']} ({added['path']}). Restart the deck to load it.")
+
+
+def list_command(_args):
+    for line in tasks.summary():
+        print(line)
+
+
+def vscode_command(args):
+    if not (vsix.SOURCE / "package.json").is_file():
+        raise ValueError("`deck vscode` packages the extension from a FinkyDeck checkout, and this is not one")
+    if args.package_only:
+        target = vsix.build(config.HOME, args.checkout)
+        print(f"Wrote {target}. Install it with: code --install-extension {target}")
+        return
+    target, into = vsix.install(config.HOME, checkout=args.checkout)
+    print(f"Installed {target} into the VS Code profiles {', '.join(into)}; "
+          "reload VS Code windows (Developer: Reload Window) to load it.")
+
+
+def reap_command(_args):
+    ended = tools.reap(config.HOME / "children.json")
+    print(f"Ended pid {', '.join(map(str, ended))}" if ended else "Nothing was left running")
+
+
+# The actions that do not read config.toml, so they run before there is one, or while it is wrong.
+WITHOUT_CONFIG = {"doctor": doctor_command, "init": init_command, "add-project": add_project_command,
+                  "config": config_command, "pair": tokens.command, "list": list_command, "vscode": vscode_command,
+                  "reap": reap_command}
+
+
+def main():
+    args = parser().parse_args()
+    config.HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if args.action in WITHOUT_CONFIG:
+        return WITHOUT_CONFIG[args.action](args)
+    cfg = config.load()
+    if args.action == "serve":
+        web.serve(cfg, args.port)
+    elif args.action == "install":
+        install()
+    else:
+        task = tasks.add(cfg, args.project, args.kind, args.title,
+                         sys.stdin.read() if args.prompt == "-" else args.prompt)
+        print(f"Queued task #{task['id']}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (tools.Hold, OSError, ValueError) as problem:
+        sys.exit(str(problem))
