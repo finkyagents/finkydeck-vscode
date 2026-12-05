@@ -1,0 +1,84 @@
+# FinkyDeck's settings. Every setting is optional; the commented values are the defaults.
+# VS Code's FinkyDeck: Settings tab edits this file, and comments other than these are not kept.
+
+# Work
+# max_parallel = 3                 # Sessions, test runs and Codex reviews running at once; one waiting on you holds none
+# stop_at_percent = 75             # No new work once a subscription window is this full
+# stage_minutes = 90               # A working session is stopped after this long
+# review_rounds = 3                # Codex rounds before the work goes to you regardless
+# codex_model = ""                 # The model Codex reviews with; empty: Codex's own default, e.g. "gpt-6.2-sol"
+# codex_effort = ""                # Codex reasoning effort; empty: the model's default, e.g. "high"
+# codex_recheck_effort = ""        # Codex reasoning effort when it checks a revision against its earlier findings; empty: codex_effort, e.g. "medium"
+# revise_on = "warning"            # The least serious Codex finding that sends work back for a revision; the rest come to you with the work
+# port = 8770                      # The port the deck's API listens on, on 127.0.0.1
+
+# Timing
+# loop_seconds = 20                # How often the deck moves its tasks along
+# limits_often_seconds = 300       # How old a usage reading may be while VS Code watches or work waits
+# limits_idle_seconds = 1800       # How old a usage reading may be otherwise
+# night = "20:00-08:00"            # At night a window that resets before morning may be used up; empty turns this off
+# test_timeout_minutes = 20        # A project's test run is stopped after this long
+# codex_timeout_minutes = 30       # A Codex review is stopped after this long
+# unblock_give_up_minutes = 60     # After a merge, how long the deck keeps trying to unblock the tickets it waited on
+# keep_finished_days = 30          # A finished task's folder (report, test output, reviews) is removed after this many days; 0 keeps it
+
+# Board
+# board_watch_seconds = 120        # A board stays watched this long after VS Code last read it
+# board_check_seconds = 30         # How often a watched board is checked for changes (1 point)
+# board_full_minutes = 15          # A watched board is read whole at least this often
+# board_list_minutes = 10          # How often the list of boards is read again
+# board_fields.status = "Status"   # The board's single-select field that holds a card's column
+# board_fields.priority = "Priority" # The organization's issue field that holds Priority
+# board_fields.size = "Size"       # The board's single-select field that holds Size
+
+# Labels
+# labels.blocked = "blocked"       # An issue that waits on others; Run refuses it
+# labels.parked = "parked"         # An issue set aside; Run refuses it
+# labels.ready = "ready-for-agent" # What an unblocked ticket is labelled after its blockers close
+# labels.guarded = "guarded"       # A ticket that reaches risk limits, a broker, credentials or capital; Run ready leaves it to its own Run
+# labels.research = "kind:research" # A research issue
+# labels.implementation = "kind:implementation" # An implementation issue, run as development
+# labels.spike = "kind:spike"      # A spike, run as development
+# labels.decision = "kind:decision" # An owner decision
+# labels.section = "section:"      # The prefix of a research epic's section label, e.g. section:C
+
+[projects.example]
+path = "~/projects/example"        # The project's git checkout
+# base = "origin/main"             # What a task's branch starts from, and the pull request's base
+# notes_dir = "docs/research"      # Where research notes are written
+# test = ""                        # The command a dev task must make pass, e.g. "make test"
+# prepare = ""                     # Runs before the tests, with network; it should run no worktree code, e.g. "uv sync --locked --no-install-project --no-build"
+# review = true                    # Send finished work to Codex
+# permission_mode = "auto"         # The permission mode of the background sessions
+# sandbox_read = []                # More folders under your home the tests may read
+# add_dirs = []                    # More folders the sessions may read, each passed as --add-dir
+# settings = ""                    # A Claude Code settings file in the deck's home that the sessions load with --settings, e.g. "~/.finkydeck/settings/example.json"
+# remote = "origin"                # The git remote tasks fetch from and push to
+# merge_method = "squash"          # How Merge merges a task's pull request
+# branch_prefix = "deck/"          # What a task's branch name starts with, before <id>-<title>
+# issues_repo = ""                 # The repository its dev tickets come from, when not its own; set, the project is treated as public, e.g. "owner/repo"
+# workflows.research = ""          # The project's own skill that runs a research task; empty: the deck's brief, e.g. "research-section"
+# workflows.dev = ""               # The project's own skill that runs a dev task; empty: the deck's brief
+# workflows.spec = ""              # The project's own skill that runs a spec task, e.g. "to-spec"
+# workflows.tickets = ""           # The project's own skill that runs a tickets task, e.g. "to-tickets"
+# workflows.decision = ""          # The project's own skill that runs a decision task
+# models.research = ""             # The Claude model a research session runs on, an alias or a full id; empty: Claude Code's default, e.g. "opus"
+# models.dev = ""                  # The Claude model a dev session runs on, an alias or a full id; empty: Claude Code's default, e.g. "opus"
+# models.spec = ""                 # The Claude model a spec session runs on, an alias or a full id; empty: Claude Code's default, e.g. "opus"
+# models.tickets = ""              # The Claude model a tickets session runs on, an alias or a full id; empty: Claude Code's default, e.g. "opus"
+# models.decision = ""             # The Claude model a decision session runs on, an alias or a full id; empty: Claude Code's default, e.g. "opus"
+# models.command = ""              # The Claude model any other command runs on; empty: Claude Code's default, e.g. "opus"
+# models.revise = ""               # The Claude model a revision round runs on, after a Codex review or failed tests; empty: the stage's own, e.g. "sonnet"
+# efforts.research = ""            # The effort a research session runs at: low, medium, high, xhigh or max; empty: the model's default, e.g. "high"
+# efforts.dev = ""                 # The effort a dev session runs at: low, medium, high, xhigh or max; empty: the model's default, e.g. "high"
+# efforts.spec = ""                # The effort a spec session runs at: low, medium, high, xhigh or max; empty: the model's default, e.g. "high"
+# efforts.tickets = ""             # The effort a tickets session runs at: low, medium, high, xhigh or max; empty: the model's default, e.g. "high"
+# efforts.decision = ""            # The effort a decision session runs at: low, medium, high, xhigh or max; empty: the model's default, e.g. "high"
+# efforts.command = ""             # The effort any other command runs at; empty: the model's default, e.g. "high"
+# efforts.revise = ""              # The effort a revision round runs at: low, medium, high, xhigh or max; empty: the stage's own, e.g. "medium"
+
+# The Status a task sets on its board card. A [board_status."<owner>/<n>"] table sets it for one board.
+# [board_status]
+# queued = "In progress"           # Run on a card, or a task queued for an issue
+# accepted = "In review"           # Accept opened the pull request
+# merged = "Done"                  # The pull request merged

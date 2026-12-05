@@ -4,21 +4,29 @@ port to another platform has this one module to change.
 Today: an exclusive lock on a file, opening a file without following a symbolic link at its path, running
 a command inside a folder given as an open descriptor, whether a process runs and when it began, starting a
 command in a process group of its own and ending that group, starting a command in a sandbox and what that
-sandbox blocks, waiting until a pipe has something to read, and whether the deck runs as a login service
-(a launchd LaunchAgent) and unloading that service."""
+sandbox blocks, waiting until a pipe has something to read, how to install each command the deck runs, and
+the deck as a login service (a launchd LaunchAgent): defining and loading it, whether it runs as one, and
+unloading it."""
 import contextlib
 import fcntl
 import os
+import plistlib
 import select
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 # Ways out of the test sandbox through other processes, which its profile denies: launchd jobs, opening
 # apps, AppleEvents, the Keychain.
 BLOCKED_PROGRAMS = ["/bin/launchctl", "/usr/bin/open", "/usr/bin/osascript", "/usr/bin/security"]
 BLOCKED_SERVICES = ["com.apple.coreservices.launchservicesd", "com.apple.coreservices.appleevents",
                     "com.apple.SecurityServer", "com.apple.securityd"]
+
+# How to get each command the deck runs, for doctor's Setup list.
+INSTALL = {"python": "brew install python@3.12", "claude": "brew install --cask claude-code",
+           "codex": "brew install --cask codex", "gh": "brew install gh", "git": "xcode-select --install"}
+SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")  # the folders a login service's PATH ends with
 
 
 def open_no_follow(path, flags, mode=0o600, dir_fd=None):
@@ -112,3 +120,22 @@ def stop_service(label, timeout=30):
         return unload.wait(timeout) == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+def install_service(label, args, cwd, environment, log):
+    """Define the login service `label` and load it: `args` runs in the folder `cwd` with `environment`
+    whenever you are logged in, and again whenever it ends, writing both streams to `log`. Returns the file
+    that defines it; raises OSError when launchctl refuses it."""
+    path = Path.home() / "Library/LaunchAgents" / f"{label}.plist"
+    path.write_bytes(plistlib.dumps({
+        "Label": label, "ProgramArguments": [str(arg) for arg in args], "WorkingDirectory": str(cwd),
+        "RunAtLoad": True, "KeepAlive": True, "EnvironmentVariables": environment,
+        "StandardOutPath": str(log), "StandardErrorPath": str(log)}))
+    try:
+        done = subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)], capture_output=True, text=True,
+                              encoding="utf-8", timeout=60, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired as error:
+        raise OSError("`launchctl bootstrap` gave no answer in 60 seconds") from error
+    if done.returncode:
+        raise OSError(f"`launchctl bootstrap` failed: {(done.stderr or done.stdout).strip()[-400:]}")
+    return path
