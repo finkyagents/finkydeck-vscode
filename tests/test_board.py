@@ -9,6 +9,7 @@ import unittest
 if importlib.util.find_spec("deck.board") is None:
     raise unittest.SkipTest("deck/board.py is not here yet")
 
+import io
 import json
 import threading
 import time
@@ -66,6 +67,31 @@ class BoardTest(ProjectTest):
         self.assertIn("acme/2", board.CACHE)
         self.assertEqual(sorted(path.name for path in folder.iterdir()), ["acme-1.json", "acme-2.json"])
         self.assertNotIn("acme/2", board.GONE)
+
+    def test_a_link_at_the_boards_folder_prunes_nothing(self):
+        self.widgets()
+        elsewhere = Path(self.temp.name) / "elsewhere"
+        elsewhere.mkdir()
+        for name in ("a.json", "other-1.json"):
+            (elsewhere / name).write_text("{}", encoding="utf-8")
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        (config.HOME / "boards").symlink_to(elsewhere, target_is_directory=True)
+        with patch("sys.stderr", new_callable=io.StringIO) as said:
+            self.assertEqual(board.boards(self.cfg)["problems"], [])
+        self.assertEqual(sorted(path.name for path in elsewhere.iterdir()), ["a.json", "other-1.json"])
+        self.assertIn("is a link", said.getvalue())
+
+    def test_only_saved_board_copies_are_pruned(self):
+        self.widgets()
+        folder = config.HOME / "boards"
+        folder.mkdir(parents=True)
+        for name in ("acme-1.json", "acme-2.json", "notes.json", "acme-1.json.7.tmp", "-x-1.json"):
+            (folder / name).write_text("{}", encoding="utf-8")
+        (folder / "acme-3.json").mkdir()  # a folder with a saved copy's name is not one
+        with patch("sys.stderr", new_callable=io.StringIO):
+            self.assertEqual(board.boards(self.cfg)["problems"], [])
+        self.assertEqual(sorted(path.name for path in folder.iterdir()),
+                         ["-x-1.json", "acme-1.json", "acme-1.json.7.tmp", "acme-3.json", "notes.json"])
 
     def test_status_names_come_from_board_status_then_the_defaults(self):
         self.write_config('[board_status]\nmerged = "Shipped"\n[board_status."Acme/1"]\naccepted = "Review"\n')
