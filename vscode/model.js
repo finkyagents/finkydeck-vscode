@@ -499,6 +499,16 @@ function formMessage(message) {
 
 const SAID_LIMIT = 600;
 
+// A pull request on github.com, and nothing else: the links a task carries come from its session,
+// which may have read hostile text, so a button never opens another site, scheme or GitHub page.
+// The owner and repository take the characters GitHub allows; a repository of only dots is refused.
+const PULL_REQUEST = /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.+\/)[A-Za-z0-9._-]{1,100}\/pull\/([1-9][0-9]{0,8})$/;
+
+// The url as given when it is a GitHub pull request, else "".
+function pullRequest(url) {
+  return typeof url === "string" && PULL_REQUEST.test(url) ? url : "";
+}
+
 // One task as a sidebar card: what it is, where it stands, what it last said, and the buttons it may show.
 function taskCard(task) {
   const said = task.waiting ? task.asked : task.state === "answered" ? task.last : "";
@@ -510,7 +520,7 @@ function taskCard(task) {
     actions: (task.actions || []).filter((name) => Object.hasOwn(TASK_ACTIONS, name))
       .map((name) => ({ name, label: TASK_ACTIONS[name].short, primary: TASK_ACTIONS[name].primary })),
     attach: Boolean(task.attachable && validSession(task.session_id)),
-    pr: /^https:\/\//.test(task.pr || ""), worktree: Boolean(task.worktree),
+    pr: Boolean(pullRequest(task.pr)), worktree: Boolean(task.worktree),
   };
 }
 
@@ -563,7 +573,7 @@ function sidebarMessage(message, known) {
       && (task.actions || []).includes(message.action) ? { command, task, action: message.action } : null;
   }
   if (command === "attach") return task.attachable && validSession(task.session_id) ? { command, task } : null;
-  if (command === "openPullRequest") return /^https:\/\//.test(task.pr || "") ? { command, task } : null;
+  if (command === "openPullRequest") return pullRequest(task.pr) ? { command, task } : null;
   if (command === "openWorktree") return task.worktree ? { command, task } : null;
   return { command, task };
 }
@@ -1118,7 +1128,7 @@ function taskPage(task) {
     actions: (task.actions || []).filter((name) => Object.hasOwn(TASK_ACTIONS, name))
       .map((name) => ({ name, ...TASK_ACTIONS[name] })),
     attach: Boolean(task.attachable && validSession(task.session_id)),
-    pr: /^https:\/\//.test(task.pr || "") ? task.pr : "",
+    pr: pullRequest(task.pr),
     // Where else the page can go, each from the task's own data: pull requests its session linked
     // (a command task opens its own), and the task Cut tickets queued.
     pulls: linkedPulls(task),
@@ -1129,14 +1139,10 @@ function taskPage(task) {
   };
 }
 
-// The https pull request links a task's session made, other than its own pr, each with a label.
+// The GitHub pull requests a task's session linked, other than its own pr, each with a label.
 function linkedPulls(task) {
-  const urls = Array.isArray(task.pulls) ? task.pulls : [];
-  return [...new Set(urls.filter((url) => typeof url === "string" && /^https:\/\/[^\s]+$/.test(url) && url !== task.pr))]
-    .map((url) => {
-      const number = /\/pull\/([0-9]{1,9})$/.exec(url);
-      return { url, label: number ? `Open pull request #${number[1]}` : "Open linked pull request" };
-    });
+  const urls = Array.isArray(task.pulls) ? task.pulls.filter((url) => pullRequest(url) && url !== task.pr) : [];
+  return [...new Set(urls)].map((url) => ({ url, label: `Open pull request #${PULL_REQUEST.exec(url)[1]}` }));
 }
 
 // A path inside a worktree, as the deck's file route takes it (tasks.parts_of): relative, no '..',
@@ -1273,7 +1279,7 @@ function pageMessage(message, task) {
   }
   if (command === "openPullRequest") {
     // No url: the task's own pr. A url: one of the pull requests its session linked, and nothing else.
-    if (message.url === undefined) return { command };
+    if (message.url === undefined) return pullRequest(task.pr) ? { command } : null;
     const linked = taskPage(task).pulls.find((p) => p.url === message.url);
     return linked ? { command, url: linked.url } : null;
   }
