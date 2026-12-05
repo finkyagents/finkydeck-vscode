@@ -105,6 +105,10 @@ The name before the colon is the file's name; the rest says what to capture. To 
 5. **Change a picture with the view.** A pull request that changes how a view looks replaces its
    screenshots in the same pull request.
 
+`sh scripts/lint-public.sh --history` runs the public lint's name and home-path checks over
+every commit on every ref, with the private folders and the commit messages. It is not in the
+gate; maintainers run it before the repository is made public.
+
 ## Developer Certificate of Origin
 
 Contributions are accepted under the Developer Certificate of Origin 1.1

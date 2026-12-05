@@ -18,6 +18,11 @@ Run `sh scripts/check.sh` before every commit; it must exit 0. It runs:
 the tests on macOS, `pre-commit run --all-files` and its manual stage (gitleaks on the committed history),
 and `scripts/lint-commits.sh` on the pull request's commits.
 
+`sh scripts/lint-public.sh --history` is not part of the gate. It searches every commit on every ref
+instead of the files: lines added or removed, paths under the private folders `.gitignore` lists, and
+commit messages. Run it after `git fetch --all` before the repository is made public: a line a later
+commit removed is still in its history.
+
 ## Pre-commit hooks
 
 `.pre-commit-config.yaml` runs the gate's fast checks when you commit: ruff, ty and both repository
