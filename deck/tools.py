@@ -321,8 +321,15 @@ SUPERVISOR_RESTART = "claude daemon stop --any --keep-workers"
 
 
 def supervisor_pid(pass_env=()):
-    """The pid of Claude Code's running supervisor, from `claude daemon status`; None when none runs."""
-    output = run(["claude", "daemon", "status"], env=agent_env("claude", pass_env))
+    """The pid of Claude Code's running supervisor, from `claude daemon status`; None when none runs.
+    Claude Code starts its supervisor on demand and ends it once idle, and then `daemon status` says
+    "not running" and exits 1: that is no supervisor, not a failure."""
+    try:
+        output = run(["claude", "daemon", "status"], env=agent_env("claude", pass_env))
+    except Hold as error:
+        if re.search(r"` failed: not running\b", str(error)):
+            return None
+        raise
     found = re.search(r"^\s*pid:\s+(\d+)\b", output, re.MULTILINE)
     return int(found[1]) if found else None
 
