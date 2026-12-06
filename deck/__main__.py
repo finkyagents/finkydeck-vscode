@@ -132,9 +132,10 @@ def doctor():
         if code != 0:
             checks.append(check(f"project-{name}", f"Project {name}: a git checkout at {folder}", False,
                                 f"clone it to {folder}, or remove [projects.{name}] from {path}", said.strip()[:200]))
-            continue
-        checks.append(github_remote(name, project))
-        checks += preflight.checks(cfg, name)
+        else:
+            checks.append(github_remote(name, project))
+            checks += preflight.checks(cfg, name)
+        # A risky setting stays risky while the checkout is missing, so its warning shows either way.
         checks += warnings(name, project)
     return {"ok": all(item["ok"] for item in checks), "version": web.VERSION, "home": str(config.HOME),
             "python": sys.executable, "platform": sys.platform, "install": system.INSTALL, "checks": checks}
