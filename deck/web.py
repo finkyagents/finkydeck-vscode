@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs
 
-from . import board, config, events, keep, preflight, redact, system, tasks, tokens, tools
+from . import board, config, events, github, keep, preflight, redact, system, tasks, tokens, tools
 from .tools import Hold
 
 ROOT = Path(__file__).resolve().parents[1]  # the checkout the deck runs from
@@ -830,6 +830,73 @@ DECK_CALLS = {("GET", "/api/state"): lambda cfg, sent: state_view(cfg), ("POST",
               ("POST", "/api/resume"): lambda cfg, sent: pause(False), ("POST", "/api/shutdown"): shutdown}
 
 
+class SignIn:
+    """The device flow under way, and why the last one ended without a sign-in."""
+    device: github.Device | None = None
+    error = ""
+    lock = threading.Lock()
+
+
+SIGNIN = SignIn()
+
+
+def signin_view(cfg=None, sent=None):
+    """GET /api/signin: whether the deck is signed in to GitHub, and the code to enter while a sign-in waits for it.
+    Read under the lock a finished sign-in keeps its tokens under, so no answer shows both."""
+    with SIGNIN.lock:
+        device, error, signed = SIGNIN.device, SIGNIN.error, github.status()
+    waiting = device is not None and device.expires > time.time()
+    return signed | {"error": error, "pending": {"user_code": device.user_code, "verification_uri": device.uri,
+                                                           "expires": device.expires} if waiting else None}
+
+
+def start_signin(cfg, sent):
+    """POST /api/signin: start GitHub's device flow, unless one waits for its code already. A thread of the deck's
+    polls GitHub until the code is entered or lapses, then keeps the tokens in the Keychain."""
+    not_stopping()
+    with SIGNIN.lock:
+        if SIGNIN.device is None or SIGNIN.device.expires <= time.time():
+            flow = github.DeviceFlow(cfg["github_app_client_id"])
+            SIGNIN.device, SIGNIN.error = flow.start(), ""
+            threading.Thread(target=finish_signin, args=(flow, SIGNIN.device), daemon=True).start()
+    events.bump("signin")
+    return signin_view()
+
+
+def finish_signin(flow, device):
+    """Poll until the code is entered, and keep the tokens unless a sign-out or a newer start replaced this flow.
+    However it ends, the code it waited for is no longer shown."""
+    error = "The sign-in stopped on an error the deck did not expect"
+    try:
+        pair = flow.poll(device, lambda seconds: tools.STOPPING.wait(seconds) or SIGNIN.device is not device)
+        with SIGNIN.lock:
+            if SIGNIN.device is device:
+                github.sign_in(pair)
+                SIGNIN.device = None
+        error = ""
+    except (Hold, tools.Stopping) as problem:
+        error = str(problem)
+    finally:
+        with SIGNIN.lock:
+            if SIGNIN.device is device:
+                SIGNIN.device, SIGNIN.error = None, error
+        events.bump("signin")
+
+
+def signout(cfg, sent):
+    """POST /api/signout: drop the tokens from the Keychain, and forget a sign-in that waits for its code."""
+    with SIGNIN.lock:
+        SIGNIN.device, SIGNIN.error = None, ""
+    github.sign_out()
+    events.bump("signin")
+    return signin_view()
+
+
+# Outside tasks.LOCK: they wait on GitHub and the Keychain.
+SIGNIN_CALLS = {("GET", "/api/signin"): signin_view, ("POST", "/api/signin"): start_signin,
+                ("POST", "/api/signout"): signout}
+
+
 class DeckServer(ThreadingHTTPServer):
     cfg: dict[str, Any]  # the settings serve started with; the handlers read them
 
@@ -877,6 +944,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path in BOARD_ROUTES.get(method, ()):
                 body = board_answer(cfg, method, path, params, sent)
+            elif (method, path) in SIGNIN_CALLS:
+                body = SIGNIN_CALLS[method, path](cfg, sent)
             else:
                 with tasks.LOCK:
                     body = deck_call(cfg, method, path, params, sent)

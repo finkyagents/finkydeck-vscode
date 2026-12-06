@@ -12,6 +12,9 @@
 # revise_on = "warning"            # The least serious Codex finding that sends work back for a revision; the rest come to you with the work
 # port = 8770                      # The port the deck's API listens on, on 127.0.0.1
 
+# GitHub
+# github_app_client_id = ""        # The client id of the GitHub App that deck signin signs in with; empty: no sign-in, e.g. "Iv23liExample0000"
+
 # Timing
 # loop_seconds = 20                # How often the deck moves its tasks along
 # limits_often_seconds = 300       # How old a usage reading may be while VS Code watches or work waits

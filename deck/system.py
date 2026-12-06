@@ -5,13 +5,14 @@ Today: an exclusive lock on a file, opening a file without following a symbolic 
 a command inside a folder given as an open descriptor, whether a process runs, when it began and the
 environment it was started with, starting a command in a process group of its own and ending that group,
 starting a command in a sandbox and what that sandbox blocks, waiting until a pipe has something to read,
-how to install each command the deck runs, and the deck as a login service (a launchd LaunchAgent):
-defining and loading it, whether it runs as one, and unloading it."""
+how to install each command the deck runs, the deck as a login service (a launchd LaunchAgent):
+defining and loading it, whether it runs as one, and unloading it, and a secret kept in the login Keychain."""
 import contextlib
 import ctypes
 import fcntl
 import os
 import plistlib
+import re
 import select
 import subprocess
 import sys
@@ -166,3 +167,49 @@ def install_service(label, args, cwd, environment, log):
     if done.returncode:
         raise OSError(f"`launchctl bootstrap` failed: {(done.stderr or done.stdout).strip()[-400:]}")
     return path
+
+
+KEYCHAIN_MISSING = 44  # what `security` exits with when the Keychain has no such item
+KEYCHAIN_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")  # `security -i` splits its line on spaces
+
+
+def security(args, line=None):
+    """`security` with `args`, `line` on its standard input; an OSError when it cannot run."""
+    try:
+        return subprocess.run(["security", *args], input=line, capture_output=True, text=True, encoding="utf-8",
+                              timeout=30, stdin=None if line is not None else subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise OSError(f"The Keychain could not be reached: {error}") from None
+
+
+def failed(done, verb, hidden=None):
+    said = done.stderr.replace(hidden, "<secret>") if hidden else done.stderr
+    return OSError(f"`security {verb}` failed: {said.strip()[-200:]}")
+
+
+def keychain_read(service, account):
+    """The secret the login Keychain keeps as `service` and `account`, or None when it keeps none."""
+    done = security(["find-generic-password", "-s", service, "-a", account, "-w"])
+    if done.returncode == KEYCHAIN_MISSING:
+        return None
+    if done.returncode:
+        raise failed(done, "find-generic-password")
+    return done.stdout.removesuffix("\n")
+
+
+def keychain_write(service, account, secret):
+    """Keep `secret` in the login Keychain as `service` and `account`, in place of what it kept. The secret goes
+    to `security` on its standard input, as hex, never on a command line that ps shows."""
+    if not (KEYCHAIN_NAME.fullmatch(service) and KEYCHAIN_NAME.fullmatch(account)):
+        raise ValueError(f"Not a Keychain name the deck uses: {service} {account}")
+    hexed = secret.encode().hex()
+    done = security(["-i"], f"add-generic-password -U -s {service} -a {account} -X {hexed}\n")
+    if done.returncode:
+        raise failed(done, "add-generic-password", hexed)
+
+
+def keychain_delete(service, account):
+    """Drop what the login Keychain keeps as `service` and `account`, if it keeps anything."""
+    done = security(["delete-generic-password", "-s", service, "-a", account])
+    if done.returncode not in (0, KEYCHAIN_MISSING):
+        raise failed(done, "delete-generic-password")

@@ -19,9 +19,10 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
-from . import config, preflight, redact, tasks, tokens, tools, vsix, web
+from . import config, github, preflight, redact, tasks, tokens, tools, vsix, web
 
 LABEL = web.LABEL
 
@@ -101,11 +102,31 @@ def warnings(name, project):
             for key, sentence in config.risks(project)]
 
 
+SET_CLIENT_ID = """python3 -m deck config set '{"scope": "deck", "key": "github_app_client_id", "value": "<client id>"}'"""
+
+
+def github_signin(cfg):
+    """The GitHub App's client id and the sign-in, as checks that warn while missing: the deck's GitHub calls still
+    go through gh, so neither stops a start yet. Reads whether the Keychain holds a sign-in, never a token."""
+    def warn(name, label, fix, detail=""):
+        return {"id": name, "label": label, "ok": True, "warn": True, "fix": fix, "detail": detail}
+    app, signin = "GitHub App client id (github_app_client_id)", "Signed in to GitHub with the App"
+    if not cfg["github_app_client_id"]:
+        return [warn("github-app", app, SET_CLIENT_ID, "deck signin needs it")]
+    try:
+        signed = github.status()["signed_in"]
+    except tools.Hold as problem:
+        return [check("github-app", app, True), warn("github-signin", signin, "python3 -m deck signin", str(problem))]
+    return [check("github-app", app, True),
+            check("github-signin", signin, True) if signed else warn("github-signin", signin, "python3 -m deck signin")]
+
+
 def doctor():
     """What the deck needs and whether it has it, each with how to fix it: Python, the commands it runs,
-    gh's project scope, config.toml and each project's checkout, GitHub remote and setup: Claude Code trusts
-    its folders and its issues repository has the deck's labels (preflight). A setting whose value risks
-    something, such as bypassPermissions, is a warning that passes. Reads no secret."""
+    gh's project scope, config.toml, the GitHub App's client id and sign-in, and each project's checkout, GitHub
+    remote and setup: Claude Code trusts its folders and its issues repository has the deck's labels
+    (preflight). A setting whose value risks something, such as bypassPermissions, is a warning that passes.
+    Shows no secret."""
     version = ".".join(map(str, sys.version_info[:3]))
     checks = [check("python", f"Python {version} ({sys.executable})", sys.version_info >= (3, 11),
                     system.INSTALL["python"])]
@@ -123,6 +144,8 @@ def doctor():
             checks.append(check("config", f"Settings in {path}", True))
         except (OSError, ValueError) as error:
             checks.append(check("config", f"Settings in {path}", False, f"fix {path}", str(error)))
+    if cfg is not None:
+        checks += github_signin(cfg)
     if cfg is not None and not cfg["projects"]:
         checks.append(check("projects", "At least one project", False,
                             "FinkyDeck: Add workspace folder as project, or python3 -m deck add-project <path>"))
@@ -214,6 +237,9 @@ def parser():
     paired.add_argument("--unless-revoked", action="store_true",
                         help="refuse a label --revoke dropped (the extension pairing by itself); without it the mark is cleared")
     paired.add_argument("--json", action="store_true")
+    sub.add_parser("signin", help="sign in to GitHub in a browser with the FinkyDeck App; the tokens go to the Keychain"
+                   ).add_argument("--status", action="store_true", help="say whether you are signed in, and until when")
+    sub.add_parser("signout", help="drop the GitHub sign-in from the Keychain")
     add = sub.add_parser("add", help="queue a task")
     add.add_argument("project")
     add.add_argument("kind", choices=tasks.KINDS)
@@ -267,6 +293,34 @@ def vscode_command(args):
           "reload VS Code windows (Developer: Reload Window) to load it.")
 
 
+def when(seconds):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(seconds))
+
+
+def signin_command(args):
+    """deck signin: GitHub's device flow, the code shown here and entered in a browser. --status reads the Keychain."""
+    if args.status:
+        found = github.status()
+        if not found["signed_in"]:
+            print(f"Not signed in to GitHub; {github.SIGN_IN}")
+        elif found["refresh_expires"]:
+            print(f"Signed in to GitHub, renewed until {when(found['refresh_expires'])}")
+        else:
+            print("Signed in to GitHub" + (f" until {when(found['expires'])}" if found["expires"] else ""))
+        return
+    flow = github.DeviceFlow(config.load()["github_app_client_id"])
+    device = flow.start()
+    print(f"Open {device.uri} and enter the code {device.user_code}. Waiting for GitHub...", flush=True)
+    github.sign_in(flow.poll(device))
+    print("Signed in to GitHub. The tokens are in your login Keychain.")
+
+
+def signout_command(_args):
+    github.sign_out()
+    print("Signed out: the Keychain no longer holds FinkyDeck's GitHub tokens. GitHub lists the App's authorization "
+          "under Settings > Applications until you revoke it there.")
+
+
 def reap_command(_args):
     ended = tools.reap(config.HOME / "children.json")
     print(f"Ended pid {', '.join(map(str, ended))}" if ended else "Nothing was left running")
@@ -275,7 +329,7 @@ def reap_command(_args):
 # The actions that do not read config.toml, so they run before there is one, or while it is wrong.
 WITHOUT_CONFIG = {"doctor": doctor_command, "init": init_command, "add-project": add_project_command,
                   "config": config_command, "pair": tokens.command, "list": list_command, "vscode": vscode_command,
-                  "reap": reap_command}
+                  "reap": reap_command, "signin": signin_command, "signout": signout_command}
 
 
 def main():
