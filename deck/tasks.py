@@ -2172,14 +2172,16 @@ def checked_message(cfg, task):
 def merge_pull(task, project, message):
     """Ask GitHub to merge the pull request once its required checks pass; gh merges one with nothing
     pending at once. A repository that does not allow auto-merge gets a plain merge, which fails while
-    the checks still run."""
+    the checks still run. So does a pull request whose last check passed after gh read its status:
+    GitHub will not schedule a merge for one that can merge now."""
     # Merge only the commit the deck pushed, never one added to the pull request before Merge.
     match = ["--match-head-commit", task["pr_head"]] if task.get("pr_head") else []
     command = ["gh", "pr", "merge", task["pr"], f"--{project['merge_method']}", *match, *message]
     try:
         tools.run([*command, "--auto"], cwd=project["path"], timeout=120)
     except Hold as error:
-        if not re.search(r"auto.?merge is not allowed|protected branch rules not configured", str(error), re.IGNORECASE):
+        if not re.search(r"auto.?merge is not allowed|protected branch rules not configured|is in clean status",
+                         str(error), re.IGNORECASE):
             raise
         tools.run(command, cwd=project["path"], timeout=120)
 

@@ -50,7 +50,7 @@ At most 4 labels are paired at once; `python3 -m deck pair --list` names them.
 | `GET /api/task/<id>/changes` | The files changed since the task's base commit, untracked ones too, with lines added and removed |
 | `GET /api/task/<id>/file?side=base\|work&path=` | One changed file, as it was at the base commit or as it is in the worktree. Links, `..`, absolute paths and files over 1 MB are refused |
 | `POST /api/task/<id>/accept` | Push the branch and open the pull request |
-| `POST /api/task/<id>/merge` | Merge the pull request with the project's `merge_method`; while its required checks run, GitHub merges it once they pass and the task stays open until then |
+| `POST /api/task/<id>/merge` | Merge the pull request with the project's `merge_method`. In a repository that allows auto-merge, GitHub merges it once its required checks pass, and the task stays open until then. Elsewhere it is a plain merge, which fails while the checks still run |
 | `POST /api/task/<id>/reject` | Stop the work and remove the worktree; the branch stays, so nothing committed is lost |
 | `POST /api/task/<id>/retry` | Try a held task again |
 | `POST /api/task/<id>/resolve` | Queue a session that merges the pull request's base into the branch and resolves the conflicts |
