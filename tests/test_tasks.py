@@ -1326,6 +1326,43 @@ class TasksTest(ProjectTest):
         self.assertEqual(tasks.load_all(), [])
         self.assertEqual(tasks.add(self.cfg, "demo", "research", "Next", "Look")["id"], 6)
 
+    def test_retire_keeps_the_issue_of_each_task_it_removes_and_nothing_else(self):
+        self.widgets()
+        rejected = tasks.add(self.cfg, "widgets", "dev", "Fix it", "Fix", issue=31)
+        loose = tasks.add(self.cfg, "demo", "research", "Look around", "Look")  # no issue
+        for task in (rejected, loose):
+            task["state"] = "rejected"
+            tasks.save(task)
+        later = time.time() + 31 * 86400
+        self.assertEqual(tasks.retired_issues(), set())
+        with tasks.LOCK:
+            self.assertEqual(tasks.retire(self.cfg, later), [1, 2])
+        self.assertEqual(tasks.retired_issues(), {("acme/widgets", 31)})
+        kept = config.HOME / "tasks" / tasks.RETIRED_ISSUES
+        self.assertEqual(json.loads(kept.read_text(encoding="utf-8")), {"issues": [["acme/widgets", 31]]})
+        self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
+
+        # A task with no issue adds nothing; a later retire keeps what an earlier one recorded, once each.
+        alone = tasks.add(self.cfg, "demo", "research", "Alone", "Look")
+        again = tasks.add(self.cfg, "widgets", "dev", "Fix it again", "Fix", issue=31)
+        other = tasks.add(self.cfg, "widgets", "dev", "Other", "Fix", issue=40)
+        other["issues_repo"] = "Acme/Planning"  # as recorded when it was queued, whatever the project says now
+        tasks.save(other)
+        for task in (alone, again, other):
+            task["state"] = "closed"
+            tasks.save(task)
+        with tasks.LOCK:
+            self.assertEqual(tasks.retire(self.cfg, later), [3, 4, 5])
+        self.assertEqual(tasks.retired_issues(), {("acme/widgets", 31), ("acme/planning", 40)})
+        self.assertEqual(len(json.loads(kept.read_text(encoding="utf-8"))["issues"]), 2)
+
+        # Entries that are not a repository and a number are skipped; a file that cannot be read is empty.
+        kept.write_text(json.dumps({"issues": [["acme/widgets", 31], ["x", "7"], [5, 5], ["x", True], "x"]}),
+                        encoding="utf-8")
+        self.assertEqual(tasks.retired_issues(), {("acme/widgets", 31)})
+        kept.write_text("not json", encoding="utf-8")
+        self.assertEqual(tasks.retired_issues(), set())
+
     def test_changes_list_untracked_files_and_keep_gits_bytes(self):
         (self.repo / "crlf.txt").write_bytes(b"a\r\nb\r\n")
         for args in (["add", "crlf.txt"], ["commit", "-qm", "crlf"], ["push", "-q", "origin", "main"]):

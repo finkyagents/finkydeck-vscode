@@ -9,6 +9,7 @@ if importlib.util.find_spec("deck.keep") is None:
     raise unittest.SkipTest("deck/keep.py is not here yet")
 
 import threading
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -169,6 +170,28 @@ class KeepTest(ProjectTest):
         keep.path().symlink_to(victim)
         keep.save({})
         self.assertEqual((victim.read_text(encoding="utf-8"), keep.path().is_symlink()), ("keep me", False))
+
+    def test_a_ticket_whose_rejected_task_was_retired_is_not_started(self):
+        self.cfg["max_parallel"] = 5
+        for number in (31, 32):
+            self.ticket(number)
+        # You ran #31 by hand and rejected its task; the ticket stays open and ready. Long after, its record
+        # is retired.
+        task = tasks.add(self.cfg, "widgets", "dev", "Ticket 31", "Fix", issue=31)
+        task["state"] = "rejected"
+        tasks.save(task)
+        with tasks.LOCK:
+            self.assertEqual(tasks.retire(self.cfg, time.time() + 31 * 86400), [task["id"]])
+        self.assertEqual(tasks.load_all(), [])
+        board.view(self.cfg, "acme/1")
+        keep.switch(self.cfg, "PVTI_30", True)
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.issues(), [32])
+        self.assertEqual(keep.load()["PVTI_30"]["started"], ["PVTI_32"])
+        # Only that record keeps #31 out: without it, the next pass starts #31.
+        (config.HOME / "tasks" / tasks.RETIRED_ISSUES).unlink()
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.issues(), [31, 32])
 
     def test_a_ticket_no_longer_under_the_epic_is_not_started(self):
         self.ticket(31)
