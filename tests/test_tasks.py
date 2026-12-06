@@ -831,11 +831,15 @@ class TasksTest(ProjectTest):
         research = {"kind": "research", "project": "demo", "prompt": "q"}
         self.assertEqual(tasks.profile(self.cfg, research), ("", ""))
 
-    def test_sessions_and_reviews_get_the_projects_pass_env(self):
+    def test_sessions_get_every_projects_pass_env_and_reviews_their_own(self):
+        # Claude Code's one supervisor gives every background session its environment, whichever claude
+        # command started it; Codex is the deck's own child.
         self.cfg["projects"]["demo"]["pass_env"] = ["NODE_OPTIONS"]
+        self.cfg["projects"]["other"] = self.cfg["projects"]["demo"] | {"pass_env": ["HTTPS_PROXY", "NODE_OPTIONS"]}
+        self.assertEqual(tasks.passed_env(self.cfg), ["HTTPS_PROXY", "NODE_OPTIONS"])
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
-        self.assertEqual(self.fake.launched[0]["pass_env"], ["NODE_OPTIONS"])
+        self.assertEqual(self.fake.launched[0]["pass_env"], ["HTTPS_PROXY", "NODE_OPTIONS"])
         self.edit(task, "one\n")
         self.tick("done")
         self.tick("done")
@@ -2201,9 +2205,9 @@ class TasksTest(ProjectTest):
             task, = self.tick("blocked")
         self.assertEqual((task["state"], task["stray"]), ("held", "c0ffee00"))
         self.assertIn("started a copy, c0ffee00", task["reason"])
-        def stop(session):
+        def stop(session, pass_env=()):
             raise tools.Hold(f"`claude stop {session}` failed")
-        with patch("deck.tools.stop", stop), patch("deck.tools.sessions", lambda: [{"id": "c0ffee00", "state": "working"}]):
+        with patch("deck.tools.stop", stop), patch("deck.tools.sessions", lambda *_: [{"id": "c0ffee00", "state": "working"}]):
             with self.assertRaisesRegex(tools.Hold, "Could not stop the copy c0ffee00"):
                 tasks.retry(self.cfg, task)
             with self.assertRaisesRegex(tools.Hold, "Could not stop the copy c0ffee00"):

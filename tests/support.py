@@ -62,7 +62,7 @@ class DeckTest(unittest.TestCase):
         from deck import tools  # here, not at the top: the config, redaction and token tests need none of it
 
         fake = FakeTools(tools)
-        for name, stand_in in (("launch", fake.launch), ("run", fake.run), ("stop", fake.stopped.append),
+        for name, stand_in in (("launch", fake.launch), ("run", fake.run), ("stop", fake.stop),
                                ("start_review", fake.start_review), ("start_tests", fake.start_tests)):
             patcher = patch(f"deck.tools.{name}", stand_in)
             patcher.start()
@@ -188,6 +188,9 @@ class FakeTools:
                               "effort": effort, "add_dirs": list(add_dirs), "settings": settings,
                               "pass_env": list(pass_env)})
         return f"id{len(self.launched) - 1}"
+
+    def stop(self, session_id, pass_env=()):
+        self.stopped.append(session_id)
 
     def start_review(self, cwd, result, prompt, model, effort="", timeout=None, pass_env=()):
         self.review_args.append((model, effort))

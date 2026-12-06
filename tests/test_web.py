@@ -237,7 +237,7 @@ class TaskCallTest(ApiTest):
         fake = REDACT_CASES["cases"][2]  # a fake GitHub token, in a line
         # Claude's own transcript is left as it is; what the task page reads is redacted. The log is read
         # only with claude on the PATH, which this test gives it, installed on this machine or not.
-        with patch("deck.tools.logs", lambda session: f"● Read .env\n{fake['text']}\n"), \
+        with patch("deck.tools.logs", lambda session, pass_env=(): f"● Read .env\n{fake['text']}\n"), \
                 patch("deck.web.shutil.which", lambda name: f"/bin/{name}"):
             self.assertEqual(call(f"/api/task/{task['id']}/log"), (200, {"text": f"● Read .env\n{fake['redacted']}\n"}))
 
@@ -390,7 +390,7 @@ class TaskCallTest(ApiTest):
         def tick(*_):
             ticked.append(True)
             raise SystemExit  # past the loop's own catch, so a wrong pass ends the test, not hangs it
-        with patch("deck.tools.sessions", lambda: []), patch("deck.tasks.tick", tick):
+        with patch("deck.tools.sessions", lambda *_: []), patch("deck.tasks.tick", tick):
             web.loop(self.cfg)
         self.assertEqual(ticked, [])
 
@@ -784,11 +784,12 @@ class LoopTest(ApiTest):
     def test_the_loops_read_their_ages_and_pass_from_config(self):
         # The loop's pass and the age of the reading work starts on; the limits loop's two ages.
         self.cfg = self.cfg | {"loop_seconds": 7, "limits_often_seconds": 120, "limits_idle_seconds": 900, "night": "01:00-06:00"}
+        self.cfg["projects"]["demo"]["pass_env"] = ["HTTPS_PROXY"]  # the usage probe reaches Claude as a session does
         tasks.add(self.cfg, "demo", "research", "Question", "Find out")
         asked, slept = [], []
 
-        def admission(cap, max_age, night):
-            asked.append((max_age, night))
+        def admission(cap, max_age, night, pass_env=()):
+            asked.append((max_age, night, pass_env))
             return tools._admission | {"at": 1, "hold": "wait"}
 
         class Done(Exception):
@@ -797,17 +798,17 @@ class LoopTest(ApiTest):
         def sleep(seconds):
             slept.append(seconds)
             raise Done
-        with patch("deck.tools.admission", admission), patch("deck.tools.sessions", lambda: []), \
+        with patch("deck.tools.admission", admission), patch("deck.tools.sessions", lambda *_: []), \
                 patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), \
                 patch("deck.web.time.sleep", sleep), self.assertRaises(Done):
             web.loop(self.cfg)
-        self.assertEqual((asked, slept), ([(120, (60, 360))], [7]))
+        self.assertEqual((asked, slept), ([(120, (60, 360), ["HTTPS_PROXY"])], [7]))
         self.assertEqual((web.STATUS["hold"], tasks.load_all()[0]["state"]), ("wait", "queued"))
         with patch.dict(web.STATUS, {"hold": None}):
             self.assertEqual(web.queue_reason(self.cfg, [{"state": "queued"}]), "Starts on the next pass, within 7 seconds.")
         ages = []
 
-        def codex(age):
+        def codex(cfg, age):
             ages.append(age)
             web.SHUTTING.set()
         with patch("deck.web.codex_quota", codex), patch("deck.web.claude_quota", lambda cfg, age: ages.append(age)):
@@ -838,7 +839,7 @@ class LoopTest(ApiTest):
 
         def sleep(seconds):
             raise Done
-        with patch.object(self.fake, "gh_answer", label_list), patch("deck.tools.sessions", lambda: []), \
+        with patch.object(self.fake, "gh_answer", label_list), patch("deck.tools.sessions", lambda *_: []), \
                 patch("deck.web.claude_quota", lambda cfg, age: tools._admission | {"hold": None}), \
                 patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), patch("deck.web.time.sleep", sleep), \
                 self.assertRaises(Done):
@@ -852,7 +853,7 @@ class LoopTest(ApiTest):
         def sleep(seconds):
             raise Done
         fake = REDACT_CASES["cases"][2]
-        with patch("deck.tools.sessions", lambda: (_ for _ in ()).throw(ValueError(fake["text"]))), \
+        with patch("deck.tools.sessions", lambda *_: (_ for _ in ()).throw(ValueError(fake["text"]))), \
                 patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), patch("deck.web.time.sleep", sleep), \
                 patch.dict(web.STATUS), contextlib.redirect_stderr(io.StringIO()) as printed, self.assertRaises(Done):
             web.loop(self.cfg)
@@ -880,7 +881,7 @@ class AgentTest(ApiTest):
                 for name in ("sessions", "launch", "stop"):
                     stack.enter_context(patch(f"deck.tools.{name}", absent("claude")))
             else:
-                stack.enter_context(patch("deck.tools.sessions", lambda: list(listing)))
+                stack.enter_context(patch("deck.tools.sessions", lambda *_: list(listing)))
             stack.enter_context(patch("deck.tools.admission", lambda *_: tools._admission | {"at": 1, "hold": None}))
             stack.enter_context(patch.dict(web.STATUS))
             with self.which(*missing), patch("deck.web.time.sleep", sleep), self.assertRaises(Done):

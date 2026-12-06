@@ -133,6 +133,7 @@ class ClaimsTest(unittest.TestCase):
             self.assertIn(f"`{key}`", text)
         for prefix in (*tools.GITHUB_ENV, *(prefix for own in tools.AGENT_OWN.values() for prefix in own)):
             self.assertIn(f"`{prefix}*`", text)
+        self.assertIn(f"`{tools.SUPERVISOR_RESTART}`", text)
 
     def test_redaction_names_what_keeps_its_text(self):
         redaction = section(read("SECURITY.md"), "Redaction")
