@@ -404,10 +404,91 @@ class CommandTest(ToolsTest):
         self.assertNotIn(fake["text"], str(failed.exception))
 
 
+class AgentEnvironmentTest(ToolsTest):
+    """What a session or review is given of the deck's environment."""
+
+    def deck_environment(self, **more):
+        """The deck's environment for one test: a fake claude first on PATH, which writes the environment it
+        was started with to env.txt in its folder, and a GitHub token among the rest."""
+        bin_dir = Path(self.temp.name) / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        fake = bin_dir / "claude"
+        fake.write_text("#!/bin/sh\nenv > env.txt\necho 'backgrounded · ab12 · deck-1'\n", encoding="utf-8")
+        fake.chmod(0o755)
+        return {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(Path.home()), "LANG": "en_US.UTF-8",
+                "GH_TOKEN": "gho_" + "F" * 36, "GITHUB_TOKEN": "ghp_" + "F" * 36, "GH_HOST": "example.invalid",
+                "AWS_SECRET_ACCESS_KEY": "aws-fake", "CLAUDE_CONFIG_DIR": "/claude-home",
+                "ANTHROPIC_BASE_URL": "https://proxy.invalid", "CODEX_HOME": "/codex-home", **more}
+
+    def session_environment(self):
+        names = {}
+        for line in (self.repo / "env.txt").read_text(encoding="utf-8").splitlines():
+            name, _, value = line.partition("=")
+            names[name] = value
+        return names
+
+    def test_a_launched_session_gets_no_github_token_from_the_deck(self):
+        with patch.dict(os.environ, self.deck_environment(), clear=True):
+            self.assertEqual(tools.launch(self.repo, "deck-1", "Do it", "auto"), "ab12")
+        seen = self.session_environment()
+        for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "AWS_SECRET_ACCESS_KEY", "CODEX_HOME"):
+            self.assertNotIn(name, seen)
+        self.assertEqual((seen["LANG"], seen["CLAUDE_CONFIG_DIR"], seen["ANTHROPIC_BASE_URL"]),
+                         ("en_US.UTF-8", "/claude-home", "https://proxy.invalid"))
+        self.assertTrue(seen["PATH"].startswith(str(Path(self.temp.name) / "bin")))
+
+    def test_a_project_passes_more_names_but_never_a_github_one(self):
+        deck = self.deck_environment(NODE_OPTIONS="--max-old-space-size=4096", gh_token="lower", GITHUB_ENTERPRISE_TOKEN="x")
+        with patch.dict(os.environ, deck, clear=True):
+            tools.launch(self.repo, "deck-1", "Do it", "auto",
+                         pass_env=["NODE_OPTIONS", "GITHUB_TOKEN", "GH_TOKEN", "gh_token", "GITHUB_ENTERPRISE_TOKEN", "UNSET"])
+        seen = self.session_environment()
+        self.assertEqual(seen["NODE_OPTIONS"], "--max-old-space-size=4096")
+        for name in ("GITHUB_TOKEN", "GH_TOKEN", "gh_token", "GITHUB_ENTERPRISE_TOKEN", "UNSET"):
+            self.assertNotIn(name, seen)
+
+    def test_each_agent_gets_its_own_settings_and_not_the_others(self):
+        deck = self.deck_environment(OPENAI_BASE_URL="https://openai.invalid", PROJECT_FLAG="1")
+        with patch.dict(os.environ, deck, clear=True):
+            claude, codex = tools.agent_env("claude", ["PROJECT_FLAG"]), tools.agent_env("codex")
+        self.assertEqual((claude["CLAUDE_CONFIG_DIR"], claude["PROJECT_FLAG"]), ("/claude-home", "1"))
+        self.assertFalse({"CODEX_HOME", "OPENAI_BASE_URL"} & set(claude))
+        self.assertEqual((codex["CODEX_HOME"], codex["OPENAI_BASE_URL"]), ("/codex-home", "https://openai.invalid"))
+        self.assertFalse({"CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL", "PROJECT_FLAG", "GH_TOKEN"} & set(codex))
+
+    def test_a_wake_a_review_and_the_usage_readers_get_the_same_environment(self):
+        started = []
+
+        def spawn(args, cwd=None, timeout=60, env=None, **output):
+            started.append((args[:2], env))
+            return subprocess.CompletedProcess(args, 0, "backgrounded · ab12 · deck-1\n", "")
+
+        def start_group(args, env=None, **options):
+            started.append((args[:2], env))
+            raise OSError("not started")
+        result = Path(self.temp.name) / "review.json"
+        with patch.dict(os.environ, self.deck_environment(PROJECT_FLAG="1"), clear=True), \
+                patch("deck.tools.spawn", spawn), patch("deck.system.start_group", start_group), inline_threads():
+            tools.wake(self.repo, "ab12-uuid", "ab12", pass_env=["PROJECT_FLAG", "GH_TOKEN"])
+            tools.start_review(self.repo, result, "Review", "", "", pass_env=["PROJECT_FLAG"])
+            tools.run(tools.USAGE, env=tools.agent_env("claude"))
+            with self.assertRaises(OSError):
+                tools.app_server_limits()
+        stop, resume, review, usage, server = started
+        self.assertEqual((stop, resume[0], review[0], server[0]),
+                         ((["claude", "stop"], None), ["claude", "--bg"], ["codex", "exec"], ["codex", "app-server"]))
+        self.assertEqual(resume[1], tools.agent_env("claude", ["PROJECT_FLAG"], environ=self.deck_environment(PROJECT_FLAG="1")))
+        for (_, env), own in ((resume, "CLAUDE_CONFIG_DIR"), (review, "CODEX_HOME"), (usage, "CLAUDE_CONFIG_DIR"),
+                              (server, "CODEX_HOME")):
+            self.assertNotIn("GH_TOKEN", env)
+            self.assertIn(own, env)
+        self.assertEqual((resume[1]["PROJECT_FLAG"], review[1]["PROJECT_FLAG"]), ("1", "1"))
+
+
 class ReviewTest(ToolsTest):
     def test_codex_gets_model_and_effort_on_the_command_line(self):
         captured = []
-        with patch("deck.tools.run", lambda args, cwd=None, timeout=60: captured.append(args)), inline_threads():
+        with patch("deck.tools.run", lambda args, cwd=None, timeout=60, env=None: captured.append(args)), inline_threads():
             result = Path(self.temp.name) / "review.json"
             result.write_text("{}", encoding="utf-8")
             tools.start_review(self.repo, result, "Review", "gpt-6.2-sol", "high")
@@ -422,7 +503,7 @@ class ReviewTest(ToolsTest):
         result = Path(self.temp.name) / "review-1.json"
 
         def codex(writes):
-            def run(args, cwd=None, timeout=60):
+            def run(args, cwd=None, timeout=60, env=None):
                 partial = Path(args[args.index("-o") + 1])
                 self.assertNotEqual(partial, result)  # Codex never writes the result file itself
                 partial.write_text(writes, encoding="utf-8")  # Codex creates its output file when it starts
@@ -457,7 +538,7 @@ class ReviewTest(ToolsTest):
             {"severity": "critical", "file": "a.py", "line": 3, "claim": f"Hardcodes {secret}", "why_it_matters": "Leaks", "fix": None}]}
         seen = []
 
-        def codex(args, cwd=None, timeout=60):
+        def codex(args, cwd=None, timeout=60, env=None):
             partial = Path(args[args.index("-o") + 1])
             seen.append(partial)
             partial.write_text(json.dumps(quoted), encoding="utf-8")

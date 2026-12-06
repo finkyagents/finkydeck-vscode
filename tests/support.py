@@ -167,6 +167,7 @@ class FakeTools:
         self.launched, self.reviews, self.gh, self.stopped = [], [], [], []
         self.verdicts = []  # one per Codex round; APPROVED once the list is empty
         self.review_args = []  # (model, effort) per Codex round
+        self.review_env = []  # the project's pass_env per Codex round
         self.issue_nodes = []  # what GitHub's GraphQL API returns for open issues
         self.test_runs = []  # one exit code per test run; 0 once the list is empty
         self.issue_states = {}  # issue number -> OPEN or CLOSED, for gh issue view
@@ -182,13 +183,15 @@ class FakeTools:
         self.passes_before_auto = False  # the last required check passes after gh read the status, before --auto
         self.repo_labels = [value for key, value in config.DEFAULTS["labels"].items() if key != "section"]  # gh label list
 
-    def launch(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings=""):
+    def launch(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=()):
         self.launched.append({"cwd": cwd, "name": name, "prompt": prompt, "mode": mode, "model": model,
-                              "effort": effort, "add_dirs": list(add_dirs), "settings": settings})
+                              "effort": effort, "add_dirs": list(add_dirs), "settings": settings,
+                              "pass_env": list(pass_env)})
         return f"id{len(self.launched) - 1}"
 
-    def start_review(self, cwd, result, prompt, model, effort="", timeout=None):
+    def start_review(self, cwd, result, prompt, model, effort="", timeout=None, pass_env=()):
         self.review_args.append((model, effort))
+        self.review_env.append(list(pass_env))
         self.timeouts.append(("review", timeout))
         verdict = self.verdicts.pop(0) if self.verdicts else "APPROVED"
         findings = [] if verdict == "APPROVED" else [{
