@@ -14,7 +14,9 @@ and Linux the extension shows one message and starts nothing.
 - **Keep several tasks moving.** One sidebar shows the deck, the agents' usage limits, and what is
   queued, working or waiting for you. Attach to a session in a terminal when it asks a question.
 - **Review and ship on your terms.** Read the report, the test run, the reviewer's findings and a read-only
-  diff of each file. **Accept** opens a pull request; **Merge** merges it when you say so.
+  diff of each file. **Accept** opens a pull request; **Merge** merges it when you say so. Where the
+  repository allows auto-merge, it merges once its required checks pass; elsewhere it is a plain merge,
+  which fails while they still run.
 
 ## Agents
 

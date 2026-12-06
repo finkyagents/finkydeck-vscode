@@ -177,6 +177,9 @@ class FakeTools:
         self.github = None  # a fake board with answer(body), for gh api graphql --input <file>
         self.pr_view = {"state": "OPEN", "statusCheckRollup": [], "mergeable": "MERGEABLE", "baseRefName": "main"}
         self.merge_error = ""  # what gh pr merge fails with, if anything
+        self.checks_pending = False  # required checks still run: --auto waits for them, a plain merge is refused
+        self.auto_merge_allowed = True  # whether the repository allows auto-merge
+        self.passes_before_auto = False  # the last required check passes after gh read the status, before --auto
         self.repo_labels = [value for key, value in config.DEFAULTS["labels"].items() if key != "section"]  # gh label list
 
     def launch(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings=""):
@@ -223,9 +226,10 @@ class FakeTools:
             self.repo_labels.append(args[-1])
             return ""
         if args[1:4] == ["pr", "merge", "https://github.com/o/r/pull/7"]:
-            if self.merge_error:
-                raise self.hold(f"`gh pr merge` failed: {self.merge_error}")
-            return ""
+            return self.merge(args)
+        if command == ("pr", "create"):
+            self.pr_view["state"] = "OPEN"
+            self.pr_view.pop("autoMergeRequest", None)
         printed = {("issue", "edit"): "", ("issue", "list"): self.blocked_rows, ("pr", "list"): self.open_prs,
                    ("pr", "view"): self.pr_view,
                    ("label", "list"): [{"name": name} for name in self.repo_labels]}
@@ -234,6 +238,28 @@ class FakeTools:
         if args[1] == "api":
             return json.dumps([{"data": {"repository": {"issues": {"nodes": self.issue_nodes}}}}])
         return {"pr": "https://github.com/o/r/pull/7\n", "issue": "https://github.com/o/r/issues/12\n"}[args[1]]
+
+    def merge(self, args):
+        """gh pr merge as GitHub answers it: with --auto, a pull request whose required checks still run
+        waits for them, and one with nothing pending merges at once."""
+        auto = "--auto" in args
+        if self.merge_error:
+            raise self.hold(f"`gh pr merge` failed: {self.merge_error}")
+        if auto and not self.auto_merge_allowed:
+            raise self.hold("`gh pr merge` failed: GraphQL: Auto merge is not allowed for this repository "
+                            "(enablePullRequestAutoMerge)")
+        if auto and self.passes_before_auto:
+            self.checks_pending = False
+            raise self.hold("`gh pr merge` failed: GraphQL: Pull request Pull request is in clean status "
+                            "(enablePullRequestAutoMerge)")
+        if self.checks_pending:
+            if not auto:
+                raise self.hold("`gh pr merge` failed: X Pull request o/r#7 is not mergeable: "
+                                "the base branch policy prohibits the merge.")
+            self.pr_view["autoMergeRequest"] = {"mergeMethod": "SQUASH"}
+            return ""
+        self.pr_view["state"] = "MERGED"
+        return ""
 
 
 class FakeGitHub:

@@ -1852,7 +1852,7 @@ def check_pr(cfg, task):
     closed."""
     task["pr_checked"] = time.time()
     try:
-        pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "state,statusCheckRollup,mergeable,headRefOid"],
+        pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "state,statusCheckRollup,mergeable,autoMergeRequest,headRefOid"],
                                     cwd=cfg["projects"][task["project"]]["path"]))
     except (Hold, ValueError):
         task["checks"] = "unavailable"
@@ -1865,6 +1865,8 @@ def check_pr(cfg, task):
         task["conflicts"] = True
     elif pull.get("mergeable") == "MERGEABLE":
         task.pop("conflicts", None)
+    if not pull.get("autoMergeRequest"):
+        task.pop("auto_merge", None)  # merged, or turned off on GitHub
     if pull["state"] in ("MERGED", "CLOSED"):
         finish(cfg, task, "merged" if pull["state"] == "MERGED" else "rejected")
     elif task["checks"] == "failing":
@@ -2278,19 +2280,10 @@ def link_issue(cfg, task):
 
 def merge(cfg, task):
     require(task, "pr_open")
-    if is_public(cfg, task):
-        # The squash commit may be made of the pull request's title and body as they are now, edited on
-        # GitHub or not: read them again.
-        patterns = deny_patterns(cfg, task)
-        pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "title,body"], cwd=cfg["projects"][task["project"]]["path"]))
-        found = text_matches(lambda line: any(pattern.search(line) for pattern in patterns), pull.get("title") or "", pull.get("body") or "")
-        if found:
-            raise Hold("The deny list matched in " + "; ".join(found[:20]) + ". Edit the pull request on GitHub, then Merge.")
-    # Merge only the commit the deck pushed, never one added to the pull request afterwards.
-    match = ["--match-head-commit", task["pr_head"]] if task.get("pr_head") else []
+    message = checked_message(cfg, task)
     project = cfg["projects"][task["project"]]
     try:
-        tools.run(["gh", "pr", "merge", task["pr"], f"--{project['merge_method']}", *match], cwd=project["path"], timeout=120)
+        merge_pull(task, project, message)
     except Hold as error:
         # gh's words for a pull request that conflicts with its base; failing checks or a protected
         # branch are "not mergeable" too, and Resolve would not help them.
@@ -2300,8 +2293,55 @@ def merge(cfg, task):
             raise Hold("The pull request conflicts with its base. Resolve has Claude merge the base into the "
                        f"branch. {error}") from error
         raise
-    finish(cfg, task, "merged")
+    try:
+        state = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "state"], cwd=project["path"])).get("state")
+    except (Hold, ValueError):
+        state = None  # the merge went through; the next pull request poll reads where it stands
+    if state == "MERGED":
+        finish(cfg, task, "merged")
+    else:
+        # GitHub merges it once the required checks pass. The poll keeps the task open until then, and
+        # drops auto_merge if GitHub turns it off.
+        task.update(auto_merge=True, pr_checked=0)
     save(task)
+
+
+def checked_message(cfg, task):
+    """The commit text a public project's merge passes to gh: the pull request's title and body as they are
+    now, edited on GitHub or not, once the deny list passes them. GitHub may make the commit later, once
+    the checks pass, and then takes this text rather than an edit made in between. Other projects, and
+    a rebase, keep GitHub's own message."""
+    if not is_public(cfg, task):
+        return []
+    patterns = deny_patterns(cfg, task)
+    pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "title,body"], cwd=cfg["projects"][task["project"]]["path"]))
+    title, body = pull.get("title") or "", pull.get("body") or ""
+    found = text_matches(lambda line: any(pattern.search(line) for pattern in patterns), title, body)
+    if found:
+        raise Hold("The deny list matched in " + "; ".join(found[:20]) + ". Edit the pull request on GitHub, then Merge.")
+    method = cfg["projects"][task["project"]]["merge_method"]
+    if method == "squash":
+        return [f"--subject={title} (#{task['pr'].rstrip('/').rsplit('/', 1)[-1]})", f"--body={body}"]
+    if method == "merge":
+        return ["--body=" + "\n\n".join(part for part in (title, body) if part)]
+    return []
+
+
+def merge_pull(task, project, message):
+    """Ask GitHub to merge the pull request once its required checks pass; gh merges one with nothing
+    pending at once. A repository that does not allow auto-merge gets a plain merge, which fails while
+    the checks still run. So does a pull request whose last check passed after gh read its status:
+    GitHub will not schedule a merge for one that can merge now."""
+    # Merge only the commit the deck pushed, never one added to the pull request before Merge.
+    match = ["--match-head-commit", task["pr_head"]] if task.get("pr_head") else []
+    command = ["gh", "pr", "merge", task["pr"], f"--{project['merge_method']}", *match, *message]
+    try:
+        tools.run([*command, "--auto"], cwd=project["path"], timeout=120)
+    except Hold as error:
+        if not re.search(r"auto.?merge is not allowed|protected branch rules not configured|is in clean status",
+                         str(error), re.IGNORECASE):
+            raise
+        tools.run(command, cwd=project["path"], timeout=120)
 
 
 def reject(cfg, task):

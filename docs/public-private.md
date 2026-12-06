@@ -69,7 +69,9 @@ The scan also runs for a project that is not public but has a deny list.
 - Exactly the commit it scanned, to the task's branch, with no tags and no submodules.
 - Only to a base that is a branch of the remote.
 - A pull request the session opened itself is taken over only once its title and body pass the scan, and
-  Merge scans them again, since a squash commit may be made of them.
+  Merge scans them again, since a squash commit may be made of them. It passes the text it scanned as the
+  commit's message, so a merge GitHub makes later, once the required checks pass, cannot take an edit made
+  in between.
 
 ## What this does not cover
 
