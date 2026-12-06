@@ -42,11 +42,45 @@ kept.
 | `stop_at_percent` | `75` | No new work starts once a usage window is this full. Running sessions are never interrupted |
 | `stage_minutes` | `90` | A working session is stopped after this long; time spent waiting for you does not count |
 | `review_rounds` | `3` | Rounds of work, including the first, before failed tests or the reviewer's findings come to you. `3` allows two revisions automatically and `1` allows none. **Send back** always asks for one more round |
-| `codex_model` | empty | The model the Codex reviewer uses; empty is Codex's own default |
-| `codex_effort` | empty | The reviewer's reasoning effort; empty is the model's default |
-| `codex_recheck_effort` | empty | The reviewer's effort when it checks a revision against its earlier findings; empty is `codex_effort` |
 | `revise_on` | `warning` | The least serious finding that sends work back for a revision; `critical` sends back only critical ones |
 | `port` | `8770` | The port the deck's API listens on, on 127.0.0.1. Applies after a restart |
+
+### Roles
+
+Two roles do a task: the **worker** does the work, and the **reviewer** reviews it before it comes to you.
+Each role names an agent, and a model and effort as that agent names them; the deck does not check model
+names. A project can set any of these for itself in its own block, such as `reviewer.agent = "copilot"`
+under `[projects.<name>]`; what it leaves unset is the deck's. A project that picks another agent for a
+role does not take the deck's model for that role.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `worker.agent` | `claude` | The agent that does a task's work: `claude` or `copilot` |
+| `worker.model` | empty | The worker's model; empty is the agent's default. A stage's own model under `models` comes first |
+| `worker.effort` | empty | The worker's effort; empty is the model's default. A stage's own effort under `efforts` comes first |
+| `reviewer.agent` | `codex` | The agent that reviews finished work: `claude`, `codex` or `copilot`. Empty sends the work to you with no review |
+| `reviewer.model` | empty | The reviewer's model; empty is the agent's default |
+| `reviewer.effort` | empty | The reviewer's effort; empty is the model's default |
+| `reviewer.recheck_effort` | empty | The reviewer's effort when it checks a revision against its earlier findings; empty is `reviewer.effort` |
+
+Changing a role's agent, in the Settings tab or with `deck config set`, clears that role's model wherever
+the agent changed: a model named for one agent means nothing to another. For now the deck runs `claude` as
+the worker and `codex` as the reviewer, as found on its `PATH`, whatever the roles and `agents` name; the
+models, efforts and an empty reviewer agent apply already.
+
+A `config.toml` written before the roles still loads as it did: `codex_model`, `codex_effort` and
+`codex_recheck_effort` are read as the reviewer's model and efforts, and a project's `review = false` as an
+empty reviewer agent. The next change from the Settings tab or `deck config set` rewrites them that way.
+
+### Agents
+
+The program each agent runs as. A name is looked up on the deck's `PATH`.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `agents.claude.command` | `claude` | The program that runs Claude Code |
+| `agents.codex.command` | `codex` | The program that runs Codex |
+| `agents.copilot.command` | `copilot` | The program that runs the Copilot CLI |
 
 ### Timing
 
@@ -103,7 +137,6 @@ Each project is a `[projects.<name>]` table. **FinkyDeck: Add workspace folder a
 | `notes_dir` | `docs/research` | Where research notes are written |
 | `test` | empty | The command a development task must make pass, such as `make test` |
 | `prepare` | empty | Runs before the tests, with the network open. Give it a command that runs no code from the worktree, such as `uv sync --locked --no-install-project --no-build` |
-| `review` | `true` | Send finished work to the reviewer. With it on and Codex missing, the task waits, naming the install command |
 | `permission_mode` | `auto` | The permission mode of the worker's background sessions. `bypassPermissions` lets a session run any command with no prompt: the Settings tab warns under it, and `doctor` lists it as a warning that does not fail |
 | `sandbox_read` | `[]` | More folders under your home that the tests may read |
 | `add_dirs` | `[]` | More folders the worker's sessions may read. Needs `settings`: see below |
@@ -114,6 +147,7 @@ Each project is a `[projects.<name>]` table. **FinkyDeck: Add workspace folder a
 | `fix_checks_rounds` | `1` | How many Fix checks rounds the deck starts on its own for one pull request, each the first time its checks fail on a new head commit. `0` leaves every round to the **Fix checks** button |
 | `branch_prefix` | `deck/` | What a task's branch name starts with |
 | `issues_repo` | empty | The repository the project's tickets come from, when it is not the project's own. Setting it makes the project public: see [public code, private issues](public-private.md) |
+| `worker.*`, `reviewer.*` | the deck's | The project's own roles: see [Roles](#roles). With a reviewer agent and Codex missing, a finished task waits, naming the install command |
 
 ### Extra folders for the worker
 
@@ -153,8 +187,8 @@ the reviewer's findings, which can run on a cheaper model than the first).
 | Setting | What it sets |
 |---|---|
 | `workflows.research`, `workflows.dev`, `workflows.spec`, `workflows.tickets`, `workflows.decision` | The skill that runs that kind of task. Empty runs the deck's brief; spec and decision tasks need one |
-| `models.research`, `models.dev`, `models.spec`, `models.tickets`, `models.decision`, `models.command`, `models.revise` | The worker model: an alias such as `opus` or a full id. Empty is the worker's default; for `revise`, the stage's own |
-| `efforts.research`, `efforts.dev`, `efforts.spec`, `efforts.tickets`, `efforts.decision`, `efforts.command`, `efforts.revise` | `low`, `medium`, `high`, `xhigh` or `max`. Empty is the model's default; for `revise`, the stage's own |
+| `models.research`, `models.dev`, `models.spec`, `models.tickets`, `models.decision`, `models.command`, `models.revise` | The worker model: an alias such as `opus` or a full id. Empty is `worker.model`; for `revise`, the stage's own |
+| `efforts.research`, `efforts.dev`, `efforts.spec`, `efforts.tickets`, `efforts.decision`, `efforts.command`, `efforts.revise` | `low`, `medium`, `high`, `xhigh` or `max`. Empty is `worker.effort`; for `revise`, the stage's own |
 
 ## Board status
 

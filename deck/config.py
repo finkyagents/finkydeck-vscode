@@ -49,8 +49,37 @@ STAGES = (*WORKFLOWS, "command")
 # A model alias (opus, fable, sonnet, haiku, opus[1m]) or a full id; never a leading "-", which claude would read as a flag.
 MODEL = r"(?:[A-Za-z0-9][A-Za-z0-9_.\[\]-]{0,79})?"
 EFFORT = r"(?:low|medium|high|xhigh|max)?"
+# The agents a role can run on, by the name a setting gives each. A role's model and effort are free text:
+# each agent names its own models.
+AGENTS = {"claude": "Claude Code", "codex": "Codex", "copilot": "the Copilot CLI"}
+WORKERS = ("claude", "copilot")
+ROLES = ("worker", "reviewer")
+ROLE_MODEL = r"(?:[A-Za-z0-9][A-Za-z0-9_.:\[\]-]{0,79})?"
+ROLE_EFFORT = r"(?:[A-Za-z0-9][A-Za-z0-9_-]{0,39})?"
 TRANSITIONS = ("queued", "accepted", "merged")
 BYPASS = "bypassPermissions lets a session run any command with no prompt"
+
+
+def role_settings(scope):
+    """The [worker] and [reviewer] settings of a scope: the deck's, or a project's own, which override them."""
+    unset = "" if scope == "deck" else "; unset: the deck's"
+    return (
+        Setting("worker.agent", scope, "choice", "claude", f"The agent that does a task's work{unset}", "Roles", choices=WORKERS),
+        Setting("worker.model", scope, "str", "", f"The worker's model, as its agent names it; empty: the agent's default{unset}",
+                "Roles", pattern=ROLE_MODEL, example="opus"),
+        Setting("worker.effort", scope, "str", "", f"The worker's effort; empty: the model's default{unset}", "Roles",
+                pattern=ROLE_EFFORT, example="high"),
+        Setting("reviewer.agent", scope, "str", "codex", f"The agent that reviews finished work: claude, codex or copilot; "
+                f"empty: no review{unset}", "Roles", pattern=f"(?:{'|'.join(AGENTS)})?"),
+        Setting("reviewer.model", scope, "str", "", f"The reviewer's model, as its agent names it; empty: the agent's default{unset}",
+                "Roles", pattern=ROLE_MODEL, example="gpt-6.2-sol"),
+        Setting("reviewer.effort", scope, "str", "", f"The reviewer's effort; empty: the model's default{unset}", "Roles",
+                pattern=ROLE_EFFORT, example="high"),
+        Setting("reviewer.recheck_effort", scope, "str", "",
+                f"The reviewer's effort when it checks a revision against its earlier findings; empty: reviewer.effort{unset}",
+                "Roles", pattern=ROLE_EFFORT, example="medium"),
+    )
+
 
 SCHEMA = (
     # The deck
@@ -59,17 +88,13 @@ SCHEMA = (
     Setting("stop_at_percent", "deck", "int", 75, "No new work once a subscription window is this full", "Work", min=1, max=100),
     Setting("stage_minutes", "deck", "int", 90, "A working session is stopped after this long", "Work", min=1, max=1440),
     Setting("review_rounds", "deck", "int", 3, "Codex rounds before the work goes to you regardless", "Work", min=1, max=10),
-    Setting("codex_model", "deck", "str", "", "The model Codex reviews with; empty: Codex's own default", "Work",
-            pattern=r"[A-Za-z0-9_.:-]{0,80}", example="gpt-6.2-sol"),
-    Setting("codex_effort", "deck", "str", "", "Codex reasoning effort; empty: the model's default", "Work",
-            pattern=r"[A-Za-z0-9_-]{0,40}", example="high"),
-    Setting("codex_recheck_effort", "deck", "str", "",
-            "Codex reasoning effort when it checks a revision against its earlier findings; empty: codex_effort", "Work",
-            pattern=r"[A-Za-z0-9_-]{0,40}", example="medium"),
     Setting("revise_on", "deck", "choice", "warning",
             "The least serious Codex finding that sends work back for a revision; the rest come to you with the work", "Work",
             choices=("warning", "critical")),
     Setting("port", "deck", "int", 8770, "The port the deck's API listens on, on 127.0.0.1", "Work", "restart", min=1024, max=65535),
+    *role_settings("deck"),
+    *(Setting(f"agents.{name}.command", "deck", "str", name, f"The program that runs {AGENTS[name]}: a name on the deck's PATH, or a full path",
+              "Agents", pattern=r"[^\x00-\x1f\x7f-][^\x00-\x1f\x7f]{0,1023}") for name in AGENTS),
     Setting("loop_seconds", "deck", "int", 20, "How often the deck moves its tasks along", "Timing", min=5, max=600),
     Setting("limits_often_seconds", "deck", "int", 300,
             "How old a usage reading may be while VS Code watches or work waits", "Timing", min=60, max=3600),
@@ -119,7 +144,6 @@ SCHEMA = (
             example="make test"),
     Setting("prepare", "project", "str", "", "Runs before the tests, with network; it should run no worktree code", "Project",
             pattern=r"[^\x00]{0,2000}", example="uv sync --locked --no-install-project --no-build"),
-    Setting("review", "project", "bool", True, "Send finished work to Codex", "Project"),
     Setting("permission_mode", "project", "choice", "auto", f"The permission mode of the background sessions; {BYPASS}", "Project",
             choices=("auto", "acceptEdits", "default", "plan", "dontAsk", "bypassPermissions"), warn=(("bypassPermissions", BYPASS),)),
     Setting("sandbox_read", "project", "list", [], "More folders under your home the tests may read", "Project",
@@ -144,21 +168,22 @@ SCHEMA = (
     Setting("issues_repo", "project", "str", "",
             "The repository its dev tickets come from, when not its own; set, the project is treated as public", "Git",
             pattern=r"(?:[A-Za-z0-9-]+/[A-Za-z0-9._-]+)?", example="owner/repo"),
+    *role_settings("project"),
     *(Setting(f"workflows.{kind}", "project", "str", "", f"The project's own skill that runs a {kind} task; empty: the deck's brief"
               if kind in ("research", "dev") else f"The project's own skill that runs a {kind} task", "Workflows",
               pattern=SKILL, example={"research": "research-section", "spec": "to-spec", "tickets": "to-tickets"}.get(kind, ""))
       for kind in WORKFLOWS),
     *(Setting(f"models.{stage}", "project", "str", "",
-              f"The Claude model a {stage} session runs on, an alias or a full id; empty: Claude Code's default"
-              if stage != "command" else "The Claude model any other command runs on; empty: Claude Code's default",
+              f"The Claude model a {stage} session runs on, an alias or a full id; empty: the worker's model"
+              if stage != "command" else "The Claude model any other command runs on; empty: the worker's model",
               "Models", pattern=MODEL, example="opus")
       for stage in STAGES),
     Setting("models.revise", "project", "str", "",
             "The Claude model a revision round runs on, after a Codex review or failed tests; empty: the stage's own",
             "Models", pattern=MODEL, example="sonnet"),
     *(Setting(f"efforts.{stage}", "project", "str", "",
-              f"The effort a {stage} session runs at: low, medium, high, xhigh or max; empty: the model's default"
-              if stage != "command" else "The effort any other command runs at; empty: the model's default",
+              f"The effort a {stage} session runs at: low, medium, high, xhigh or max; empty: the worker's effort"
+              if stage != "command" else "The effort any other command runs at; empty: the worker's effort",
               "Effort", pattern=EFFORT, example="high")
       for stage in STAGES),
     Setting("efforts.revise", "project", "str", "",
@@ -172,8 +197,13 @@ SCHEMA = (
 )
 SETTINGS = {(item.scope, item.key): item for item in SCHEMA}
 SCOPES = ("deck", "project", "board_status")
-# The tables a dotted key lives in, per scope: labels and board_fields for the deck, workflows for a project.
-TABLES = {scope: {item.key.split(".")[0] for item in SCHEMA if item.scope == scope and "." in item.key} for scope in SCOPES}
+# The tables a dotted key lives in, per scope, nested ones by their dotted path: labels and agents.claude for
+# the deck, workflows for a project. TOP has only the outer ones.
+TABLES = {scope: {".".join(item.key.split(".")[:depth]) for item in SCHEMA if item.scope == scope
+                  for depth in range(1, item.key.count(".") + 1)} for scope in SCOPES}
+TOP = {scope: {table for table in tables if "." not in table} for scope, tables in TABLES.items()}
+# Keys from before the roles, read as the role settings they became; the next write moves them there.
+LEGACY = {"codex_model": "model", "codex_effort": "effort", "codex_recheck_effort": "recheck_effort"}
 RESTART = tuple(item.key for item in SCHEMA if item.scope == "deck" and item.apply == "restart")
 RETIRED = {"issues": "the board lists a project's issues now, once its repository is on a GitHub project"}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")  # a project name, a bare TOML key
@@ -185,14 +215,12 @@ def nest(scope, flat):
     unset workflow names no skill."""
     out = {}
     for key, value in flat.items():
-        table, _, sub = key.partition(".")
-        if sub:
-            if value != "":
-                out.setdefault(table, {})[sub] = value
-            else:
-                out.setdefault(table, {})
-        else:
-            out[key] = value
+        *tables, last = key.split(".")
+        inner = out
+        for table in tables:
+            inner = inner.setdefault(table, {})
+        if value != "" or not tables:
+            inner[last] = value
     return out
 
 
@@ -200,8 +228,35 @@ def defaults(scope):
     return nest(scope, {item.key: copy.deepcopy(item.default) for item in SCHEMA if item.scope == scope and item.key != "path"})
 
 
-DEFAULTS = defaults("deck") | {"board_status": {}}  # board_status: the option names config.toml changes
-PROJECT = defaults("project")
+def own_roles(flat):
+    """The role settings a scope's table sets, by role. Empty text leaves a model or effort unset; an empty
+    reviewer agent is no review."""
+    return {role: {key.partition(".")[2]: value for key, value in flat.items()
+                   if key.partition(".")[0] == role and (value != "" or key == f"{role}.agent")} for role in ROLES}
+
+
+def roles(deck, own):
+    """A project's roles: the deck's, with what the project sets on top. A project that gives a role
+    another agent does not take the deck's model for it, which names a model of the deck's agent."""
+    found = {}
+    for role in ROLES:
+        base = deck[role]
+        if own[role].get("agent", base["agent"]) != base["agent"]:
+            base = base | {"model": ""}
+        found[role] = base | own[role]
+    return found
+
+
+def deep(base, over):
+    """Table `over` on table `base`, the tables inside them merged too."""
+    return base | {key: deep(base[key], value) if isinstance(value, dict) and isinstance(base.get(key), dict) else value
+                   for key, value in over.items()}
+
+
+ROLE_DEFAULTS = {role: {item.key.partition(".")[2]: item.default for item in SCHEMA
+                        if item.scope == "deck" and item.key.partition(".")[0] == role} for role in ROLES}
+DEFAULTS = defaults("deck") | ROLE_DEFAULTS | {"board_status": {}}  # board_status: the option names config.toml changes
+PROJECT = defaults("project") | ROLE_DEFAULTS  # a project that sets no role runs the deck's
 STATUS = {item.key: item.default for item in SCHEMA if item.scope == "board_status"}
 
 
@@ -210,7 +265,10 @@ TAKES = {"night": 'two times, "HH:MM-HH:MM", or empty', "branch_prefix": "letter
          "remote": "a git remote's name", "path": "a folder", "labels": "a label of 1 to 50 characters, with no comma",
          "workflows": "a skill's name (lower case letters, digits and -), or empty", "board_fields": "a field's name",
          "queued": "a Status option's name", "accepted": "a Status option's name", "merged": "a Status option's name",
-         "codex_model": "a model's name, or empty", "codex_effort": "an effort such as high, or empty",
+         "worker.model": "a model's name or id, or empty", "reviewer.model": "a model's name or id, or empty",
+         "worker.effort": "an effort such as high, or empty", "reviewer.effort": "an effort such as high, or empty",
+         "reviewer.recheck_effort": "an effort such as high, or empty",
+         "reviewer.agent": "claude, codex or copilot, or empty for no review", "agents": "a program's name or full path",
          "models": "a model's alias (opus, fable, sonnet, haiku) or full id, or empty",
          "efforts": "low, medium, high, xhigh or max, or empty",
          "base": "a branch, such as origin/main", "issues_repo": "a GitHub repository as owner/name, or empty", "notes_dir": "a folder in the repository",
@@ -275,23 +333,41 @@ def type_problem(item, value):
     return ""
 
 
-def flatten(scope, table, where):
-    """A scope's table from config.toml as {dotted key: value}: a table of dotted keys (labels, workflows)
-    is opened into its keys. Keys SCHEMA does not name are kept; problems_of names them."""
+def flatten(scope, table, where, prefix=""):
+    """A scope's table from config.toml as {dotted key: value}: a table of dotted keys (labels, workflows,
+    agents.claude) is opened into its keys. Keys SCHEMA does not name are kept; problems_of names them."""
     flat = {}
     for key, value in table.items():
-        if key in TABLES[scope]:
+        path = f"{prefix}{key}"
+        if path in TABLES[scope]:
             if not isinstance(value, dict):
-                raise ValueError(f"{where}: {key} is a table")
-            for sub, inner in value.items():
-                flat[f"{key}.{sub}"] = inner
+                raise ValueError(f"{where}: {path} is a table")
+            flat |= flatten(scope, value, where, f"{path}.")
         else:
-            flat[key] = value
+            flat[path] = value
     return flat
+
+
+def migrate(raw):
+    """Move the keys from before the roles to the role settings they became, in raw itself, and return it:
+    Codex's model and efforts to the reviewer's, while the reviewer is Codex, and a project's review =
+    false to a reviewer agent of "". A role setting already set wins."""
+    reviewer = raw.get("reviewer", {})
+    if isinstance(reviewer, dict) and any(old in raw for old in LEGACY):
+        moved = {new: raw.pop(old) for old, new in LEGACY.items() if old in raw}
+        if reviewer.get("agent", "codex") == "codex":
+            raw["reviewer"] = moved | reviewer
+    projects = raw.get("projects")
+    for project in projects.values() if isinstance(projects, dict) else ():
+        movable = isinstance(project, dict) and type(project.get("review")) is bool and isinstance(project.get("reviewer", {}), dict)
+        if movable and not project.pop("review"):
+            project["reviewer"] = {"agent": ""} | project.get("reviewer", {})
+    return raw
 
 
 def problems_of(raw):
     """Every problem with a parsed config.toml, one sentence each: unknown keys and bad values."""
+    raw = migrate(copy.deepcopy(raw))
     deck = {key: value for key, value in raw.items() if key not in ("projects", "board_status")}
     return (scope_problems("deck", deck, "config.toml") + project_problems(raw.get("projects", {}))
             + board_status_problems(raw.get("board_status", {})))
@@ -407,21 +483,26 @@ def load(raw=None):
     found = problems_of(raw)  # first: it checks the shape (projects is a table of tables) the rest relies on
     if found:
         raise ValueError("; ".join(found))
+    raw = migrate(copy.deepcopy(raw))
     for name, project in raw.get("projects", {}).items():
         for key in set(RETIRED) & set(project):
             print(f"Project {name}: '{key}' is ignored; {RETIRED[key]}", file=sys.stderr, flush=True)
+    flat = flatten("deck", {key: value for key, value in raw.items() if key not in ("projects", "board_status")}, "")
+    deck = nest("deck", flat)
+    tables = {table: deep(DEFAULTS[table], deck.pop(table, {})) for table in TOP["deck"]}
+    deck_roles = {role: DEFAULTS[role] | own for role, own in own_roles(flat).items()}
     projects = {}
     for name, project in raw.get("projects", {}).items():
-        project = nest("project", flatten("project", {key: value for key, value in project.items() if key not in RETIRED}, name))
-        merged = PROJECT | project | {table: PROJECT[table] | project.get(table, {}) for table in TABLES["project"]}
+        flat = flatten("project", {key: value for key, value in project.items() if key not in RETIRED}, name)
+        project = nest("project", flat)
+        merged = (PROJECT | project | {table: PROJECT[table] | project.get(table, {}) for table in TOP["project"]}
+                  | roles(deck_roles, own_roles(flat)))
         path = Path(project["path"]).expanduser()
         projects[name] = merged | {"path": path, "repo": remote_repo(str(path), merged["remote"]),
                                    "push_repo": remote_repo(str(path), merged["remote"], push=True)}
-    deck = nest("deck", flatten("deck", {key: value for key, value in raw.items() if key not in ("projects", "board_status")}, ""))
-    tables = {table: DEFAULTS[table] | deck.pop(table, {}) for table in TABLES["deck"]}
     # GitHub logins ignore case, and the board names its boards in lower case.
     board_status = {key.lower() if isinstance(value, dict) else key: value for key, value in raw.get("board_status", {}).items()}
-    return DEFAULTS | deck | tables | {"board_status": board_status, "projects": projects}
+    return DEFAULTS | deck | tables | deck_roles | {"board_status": board_status, "projects": projects}
 
 
 def night(cfg):
@@ -618,6 +699,7 @@ def rewrite(change):
             raise ValueError(f"{path} is not valid TOML ({error}); fix it by hand first") from None
         if not isinstance(raw.get("projects", {}), dict) or not all(isinstance(p, dict) for p in raw.get("projects", {}).values()):
             raise ValueError(f"{path}: projects is a table of [projects.<name>] blocks; fix it by hand first")
+        migrate(raw)
         change(raw)
         for project in raw.get("projects", {}).values():
             for key in RETIRED:
@@ -685,21 +767,41 @@ def set_value(scope, key, value, project=None, board=None):
 
     def change(raw):
         table = scope_table(raw, scope, project, board, create=value is not None)
-        name, _, sub = key.partition(".")
-        if sub:
-            inner = table.get(name)
-            if not isinstance(inner, dict):
-                inner = table[name] = {}
-            if value is None:
-                inner.pop(sub, None)
-            else:
-                inner[sub] = value
-        elif value is None:
-            table.pop(key, None)
+        role, _, sub = key.partition(".")
+        before = role_agents(raw, role) if role in ROLES and sub == "agent" else None
+        *names, last = key.split(".")
+        for name in names:
+            if not isinstance(table.get(name), dict):
+                table[name] = {}
+            table = table[name]
+        if value is None:
+            table.pop(last, None)
         else:
-            table[key] = value
+            table[last] = value
+        if before is not None:
+            clear_models(raw, role, before)
     rewrite(change)
     return item
+
+
+def role_agents(raw, role):
+    """A role's agent in a parsed config.toml, as {"": the deck's, name: each project's}."""
+    def own(table):
+        inner = table.get(role) if isinstance(table, dict) else None
+        return inner.get("agent") if isinstance(inner, dict) else None
+    deck = own(raw)
+    deck = SETTINGS["deck", f"{role}.agent"].default if deck is None else deck
+    projects = raw.get("projects") or {}
+    return {"": deck} | {name: deck if own(project) is None else own(project) for name, project in projects.items()}
+
+
+def clear_models(raw, role, before):
+    """Drop the role's model wherever its agent changed: a model names one agent's model."""
+    for name, agent in role_agents(raw, role).items():
+        table = raw if name == "" else raw["projects"][name]
+        inner = table.get(role)
+        if agent != before.get(name) and isinstance(inner, dict):
+            inner.pop("model", None)
 
 
 def open_tasks(name):
@@ -761,6 +863,7 @@ def values_of(raw):
         except ValueError:
             return {}
         return {key: value for key, value in flat.items() if (scope, key) in SETTINGS}
+    raw = migrate(copy.deepcopy(raw))
     status = raw.get("board_status") if isinstance(raw.get("board_status"), dict) else {}
     return {"deck": known("deck", {key: value for key, value in raw.items() if key not in ("projects", "board_status")}),
             "projects": {name: known("project", project) for name, project in (raw.get("projects") or {}).items()

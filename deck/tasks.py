@@ -1256,10 +1256,10 @@ def stage(cfg, task):
 
 
 def profile(cfg, task):
-    """The model and effort the project gives the task's stage; empty leaves it to Claude Code."""
+    """The model and effort the project gives the task's stage, else its worker's; empty leaves it to Claude Code."""
     project, name = cfg["projects"][task["project"]], stage(cfg, task)
-    models, efforts = project.get("models", {}), project.get("efforts", {})
-    model, effort = models.get(name, ""), efforts.get(name, "")
+    models, efforts, worker = project.get("models", {}), project.get("efforts", {}), project.get("worker", {})
+    model, effort = models.get(name) or worker.get("model", ""), efforts.get(name) or worker.get("effort", "")
     if revising(task):  # closing listed findings needs less than the first round did, if the project says so
         model, effort = models.get("revise") or model, efforts.get("revise") or effort
     return model, effort
@@ -1467,7 +1467,7 @@ def after_tests(cfg, task):
     # A Resolve's round and a Fix checks round are not reviewed: Codex reviewed the change before its pull
     # request opened, and a whole new review of it for a merge or a small fix would start the revision
     # rounds again. GitHub's checks run again on the push. A later round is reviewed.
-    if cfg["projects"][task["project"]]["review"] and task.get("unreviewed") != task["round"]:
+    if cfg["projects"][task["project"]]["reviewer"]["agent"] and task.get("unreviewed") != task["round"]:
         begin_review(cfg, task)
     else:
         task["state"] = "ready"
@@ -1562,8 +1562,9 @@ Task: {task['title']}
         task["review_hold"] = held
         return
     task.pop("review_hold", None)
-    effort = (earlier and cfg["codex_recheck_effort"]) or cfg["codex_effort"]
-    tools.start_review(work(task), review_file(task), prompt, cfg["codex_model"], effort,
+    reviewer = cfg["projects"][task["project"]]["reviewer"]
+    effort = (earlier and reviewer["recheck_effort"]) or reviewer["effort"]
+    tools.start_review(work(task), review_file(task), prompt, reviewer["model"], effort,
                        timeout=cfg["codex_timeout_minutes"] * 60, pass_env=cfg["projects"][task["project"]]["pass_env"])
 
 
