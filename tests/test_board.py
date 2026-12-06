@@ -513,6 +513,39 @@ class BoardTest(ProjectTest):
         self.assertEqual((made["issue"]["number"], made["row"]), (9, None))
         self.assertIn("GitHub's answer was not what the deck expected", made["problems"][0])
 
+    def test_a_new_issue_is_answered_when_the_deck_stops_or_the_disk_fails_while_its_card_is_placed(self):
+        self.widgets()
+        github = self.github
+        board.view(self.cfg, "acme/1")
+        good = {"key": "acme/1", "repo": "acme/widgets", "title": "Find out", "body": "Why?", "kind": "research",
+                "status": "s_ready"}
+
+        def stopping(github, variables):
+            raise tools.Stopping
+
+        def disk_full(github, variables):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        # A stop or a disk error before GitHub makes the issue raises, and nothing is made.
+        for operation, failure, raised in (("RepoLabel", stopping, tools.Stopping), ("RepoLabel", disk_full, OSError)):
+            with patch.object(FakeGitHub, operation, failure), self.assertRaises(raised):
+                board.create(self.cfg, **good)
+        self.assertNotIn("BoardCreate", github.ops())
+        # After it, the issue is still answered with its number and URL, and the failure is named.
+        with patch.object(FakeGitHub, "BoardMove", stopping):
+            made = board.create(self.cfg, **(good | {"title": "Stopped"}))
+        self.assertEqual((made["issue"]["number"], made["issue"]["url"], made["issue"]["item"], made["row"]),
+                         (1, "https://github.com/acme/widgets/issues/1", "PVTI_1", None))
+        self.assertEqual(len(made["problems"]), 1)
+        self.assertIn("deck stopped", made["problems"][0])
+        with patch.object(FakeGitHub, "BoardItem", disk_full):
+            made = board.create(self.cfg, **(good | {"title": "Disk full"}))
+        self.assertEqual((made["issue"]["number"], made["issue"]["url"], made["row"]),
+                         (2, "https://github.com/acme/widgets/issues/2", None))
+        self.assertEqual(github.status(2), "Ready")
+        self.assertEqual(len(made["problems"]), 1)
+        self.assertIn("No space left on device", made["problems"][0])
+
     def test_a_ticket_shows_where_it_stands_and_why_run_ready_leaves_it_out(self):
         self.widgets()
         github = self.github

@@ -768,7 +768,8 @@ def create(cfg, key, repo, title, body="", kind="", priority=None, parent=None, 
     parent set as it is created, then its Status. Returns {issue, row, problems}: once GitHub has made
     the issue it is always returned, with its number and URL, so a client never makes it twice. Finding
     its card, setting its Status and reading the card are each reported in `problems` when they fail,
-    with `row` None when the card could not be read."""
+    with `row` None when the card could not be read. A stop of the deck or a disk error while the card
+    is placed is reported the same way: raised, it would lose the issue's number and URL."""
     allowed_key(cfg, key)
     entry = entry_for(key)
     labels = checked_new(cfg, repo, title, body, kind)
@@ -781,6 +782,10 @@ def create(cfg, key, repo, title, body="", kind="", priority=None, parent=None, 
         row = place(key, entry, fields, issue, made, status, problems)
     except (AttributeError, KeyError, TypeError, ValueError) as error:  # the issue exists either way
         problems.append(f"GitHub's answer was not what the deck expected: {type(error).__name__}: {error}")
+    except tools.Stopping:
+        problems.append("The deck stopped before its card was placed; refresh the board")
+    except OSError as error:
+        problems.append(f"Its card could not be placed: {error}")
     return {"issue": made, "row": row, "problems": problems}
 
 
