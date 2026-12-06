@@ -128,13 +128,14 @@ def stop_children(grace=5):
         end_group(child, signal.SIGKILL)  # anything it started is gone too, even when it already exited
 
 
-def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None):
+def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None):
     """A command's standard output: text, or the bytes as they are with raw (file contents, paths).
-    `shown` names the command in errors, in place of its first three arguments."""
+    `shown` names the command in errors, in place of its first three arguments. `env`, when given, is the
+    command's whole environment; else it gets the deck's."""
     args = [str(arg) for arg in args]
     shown = redact(shown or " ".join(args[:3]))  # the command's own arguments can hold a secret
     try:
-        done = spawn(args, cwd, timeout, pass_fds=pass_fds, **({} if raw else {"text": True, "encoding": "utf-8"}))
+        done = spawn(args, cwd, timeout, env, pass_fds=pass_fds, **({} if raw else {"text": True, "encoding": "utf-8"}))
     except subprocess.TimeoutExpired as error:
         raise Hold(f"`{shown}` gave no answer in {timeout} seconds") from error
     if done.returncode:
@@ -150,6 +151,24 @@ def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None):
 
 def git(*args, cwd, timeout=60):
     return run(["git", *args], cwd, timeout)
+
+
+# What a session or review is given of the deck's environment. The deck's own gh calls need its GitHub
+# sign-in, and whatever else is exported where the deck starts; an agent working through code it was
+# handed gets only what it runs on: these names, its own settings and a project's pass_env.
+AGENT_BASE = ("PATH", "HOME", "USER", "LANG", "TERM", "TMPDIR", "SHELL")
+AGENT_OWN = {"claude": ("CLAUDE_", "ANTHROPIC_"), "codex": ("CODEX_", "OPENAI_")}
+# Never passed, even when pass_env names one: gh and git take a token from these, so an agent could push
+# or call GitHub's API as you. The match ignores case, as one tool or another may.
+GITHUB_ENV = ("GH_", "GITHUB_")
+
+
+def agent_env(agent, pass_env=(), environ=None):
+    """The environment `agent` (claude or codex) is started with, from the deck's own (`environ`)."""
+    environ = os.environ if environ is None else environ
+    named = {*AGENT_BASE, *pass_env}
+    return {key: value for key, value in environ.items()
+            if (key in named or key.startswith(AGENT_OWN[agent])) and not key.upper().startswith(GITHUB_ENV)}
 
 
 # GitHub issues. The board (deck/board.py) lists them now; this full read of a repository's open
@@ -306,20 +325,22 @@ def started(output):
     return found[1]
 
 
-def launch(cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings=""):
+def launch(cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=()):
     """Start a background session and return its id. --bg has to be the first flag. An empty model or
     effort leaves it to Claude Code's own settings. Each of `add_dirs` is one more folder the session may
     reach (--add-dir), and `settings` a settings file it loads on top of the others (--settings). --add-dir
-    takes several values, so each comes before --name, never right before the prompt."""
+    takes several values, so each comes before --name, never right before the prompt. The session's
+    environment is agent_env's, with the project's `pass_env`."""
     dirs = [arg for folder in add_dirs for arg in ("--add-dir", str(folder))]
     return started(run(["claude", "--bg", *dirs, *(["--settings", str(settings)] if settings else []),
                         "--name", name, "--permission-mode", mode,
-                        *(["--model", model] if model else []), *(["--effort", effort] if effort else []), prompt], cwd))
+                        *(["--model", model] if model else []), *(["--effort", effort] if effort else []), prompt], cwd,
+                       env=agent_env("claude", pass_env)))
 
 
 def claude_home():
     """Claude Code's own folder, where it keeps transcripts and background jobs: CLAUDE_CONFIG_DIR when
-    set (the sessions the deck starts inherit the deck's environment), else ~/.claude."""
+    set (agent_env passes it to the sessions the deck starts), else ~/.claude."""
     configured = os.environ.get("CLAUDE_CONFIG_DIR")
     return Path(configured).expanduser() if configured else Path.home() / ".claude"
 
@@ -580,7 +601,7 @@ class Copied(Hold):
         self.copy = copy
 
 
-def wake(cwd, session_uuid, session_id, words="continue"):
+def wake(cwd, session_uuid, session_id, words="continue", pass_env=()):
     """Send `words` to a background session as its next turn, under its own id.
 
     Claude Code has no command that writes to a running background session, so it is stopped and then
@@ -589,7 +610,7 @@ def wake(cwd, session_uuid, session_id, words="continue"):
     the deck could not follow. One that starts anyway has already been told `words` in the worktree, so
     it is stopped at once and the wake is a Hold; if it can't be stopped, Copied names it for later."""
     stop(session_id)
-    output = run(["claude", "--bg", "--resume", session_uuid, words], cwd)
+    output = run(["claude", "--bg", "--resume", session_uuid, words], cwd, env=agent_env("claude", pass_env))
     found = re.search(r"^(?:backgrounded · |note: woke session )(\S+)", output, re.MULTILINE)
     if not found:
         raise Hold(f"`claude --bg --resume` did not say which session it woke: {output.strip()[-300:]}")
@@ -623,7 +644,7 @@ def scrubbed(value):
     return value
 
 
-def start_review(cwd, result, prompt, model, effort="", timeout=1800):
+def start_review(cwd, result, prompt, model, effort="", timeout=1800, pass_env=()):
     """Run Codex in a thread, for at most `timeout` seconds. It leaves `result`, or a .error file beside it."""
     # Codex creates its output file when it starts. It writes beside `result`, and only once it has
     # finished is that read, checked against the schema and redacted (Codex quotes the change it read,
@@ -639,7 +660,7 @@ def start_review(cwd, result, prompt, model, effort="", timeout=1800):
 
     def work():
         try:
-            run(args, cwd, timeout=timeout)
+            run(args, cwd, timeout=timeout, env=agent_env("codex", pass_env))
             if not partial.exists() or not partial.stat().st_size:
                 raise Hold("Codex finished without writing its findings")
             review = scrubbed(read_review(partial))
@@ -932,7 +953,7 @@ def admission(cap, max_age=300, night=NIGHT):
             return _admission
         now, report, fresh = datetime.now().astimezone(), None, False
         try:
-            raw = run(USAGE)
+            raw = run(USAGE, env=agent_env("claude"))
             events = [json.loads(line) for line in raw.splitlines()]
             report = next((event["usage_report"] for event in events
                            if isinstance(event, dict) and event.get("usage_report")), None)
@@ -1063,7 +1084,7 @@ def app_server_limits(timeout=15):
         if STOPPING.is_set():
             raise Stopping("The deck is stopping")
         child = system.start_group(["codex", "app-server"], cwd=tempfile.gettempdir(), stdin=subprocess.PIPE,
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=agent_env("codex"))
         CHILDREN[child] = time.time()
         list_children()
 

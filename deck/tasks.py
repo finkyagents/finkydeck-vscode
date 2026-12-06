@@ -1122,7 +1122,7 @@ def start(cfg, task, note="", labels=None):
     model, effort = profile(cfg, task)
     try:
         session_id = tools.launch(work(task), task["session"], brief(cfg, task, note), project["permission_mode"], model,
-                                  effort, add_dirs, settings)
+                                  effort, add_dirs, settings, project["pass_env"])
     except Hold as error:
         unchecked = preflight.unchecked(project)
         if not unchecked:
@@ -1546,7 +1546,7 @@ Task: {task['title']}
     task.pop("review_hold", None)
     effort = (earlier and cfg["codex_recheck_effort"]) or cfg["codex_effort"]
     tools.start_review(work(task), review_file(task), prompt, cfg["codex_model"], effort,
-                       timeout=cfg["codex_timeout_minutes"] * 60)
+                       timeout=cfg["codex_timeout_minutes"] * 60, pass_env=cfg["projects"][task["project"]]["pass_env"])
 
 
 SAID_MOST = 12_000  # characters of the author's report a revision check is given
@@ -1683,7 +1683,7 @@ def wake_rate_limited(cfg, task):
     if not tools.has_room(tools._admission, since):
         return
     try:
-        tools.wake(work(task), task["session_uuid"], task["session_id"])
+        tools.wake(work(task), task["session_uuid"], task["session_id"], pass_env=cfg["projects"][task["project"]]["pass_env"])
     except tools.Copied as error:
         task["stray"] = error.copy  # stopped before anything else works in or removes the worktree
         raise

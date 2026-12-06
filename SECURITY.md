@@ -57,11 +57,14 @@ files keeps its original content.
   profile stays out until Reset sign-in is run in it.
 - **The deck holds no other credential.** The `gh`, worker and reviewer sign-ins stay in their own
   keychain entries, and the deck never reads them.
-- **Worker and reviewer sessions inherit the deck's environment.** The deck starts them without changing
-  it, so whatever is exported where the deck starts reaches them, credentials included: your shell's
-  environment for `deck serve`, VS Code's for **Start the deck**, launchd's for `deck install`. Start the
-  deck where nothing is exported that you would not hand an agent. Test runs are different: they get only
-  `PATH`, `HOME`, `USER`, `LANG` and their own `TMPDIR` (see [the test sandbox](#the-test-sandbox)).
+- **Worker and reviewer sessions get an allow-listed environment.** Of what is exported where the deck
+  starts (your shell for `deck serve`, VS Code for **Start the deck**, launchd for `deck install`), the
+  deck starts the worker's `claude` and the reviewer's `codex` with only `PATH`, `HOME`, `USER`, `LANG`,
+  `TERM`, `TMPDIR` and `SHELL`, that agent's own variables (`CLAUDE_*` and `ANTHROPIC_*` for the worker,
+  `CODEX_*` and `OPENAI_*` for the reviewer), and the names in the project's `pass_env`. Every `GH_*` and
+  `GITHUB_*` variable is left out, even one `pass_env` names, so a `GH_TOKEN` the deck's own `gh` uses is
+  not handed to an agent. Test runs get less still: only `PATH`, `HOME`, `USER`, `LANG` and their own
+  `TMPDIR` (see [the test sandbox](#the-test-sandbox)).
 - **`config.toml` holds no secrets.** A value shaped like a token or key, or a key named like one, is
   refused.
 
