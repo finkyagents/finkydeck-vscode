@@ -10,6 +10,7 @@ if importlib.util.find_spec("deck.web") is None:
     raise unittest.SkipTest("deck/web.py is not here yet")
 
 import contextlib
+import errno
 import http.client
 import io
 import json
@@ -511,6 +512,36 @@ class BoardCallTest(ApiTest):
         self.assertIn("Its card could not be read", made["problems"][0])
         self.assertEqual(made["start_error"], "Its card could not be read, so it did not start; run it from the board")
         github.fail.clear()
+
+    def test_a_new_issue_is_answered_when_a_disk_error_stops_its_card_being_shown(self):
+        self.widgets()
+        call = self.api()
+        good = {"owner": "acme", "number": 1, "repo": "acme/widgets", "title": "Find out", "body": "Why?", "kind": "research",
+                "status": "s_ready"}
+
+        def disk_full(*_):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        # The card is read, but its task files are not: the issue is still answered with its number and URL.
+        with patch("deck.board.decorate", disk_full):
+            code, made = call("/api/board/item", "POST", good)
+            self.assertEqual((code, made["issue"]["number"], made["issue"]["url"], made["row"], made["task"]),
+                             (200, 1, "https://github.com/acme/widgets/issues/1", None, None))
+            self.assertIn("No space left on device", made["problems"][-1])
+            code, made = call("/api/board/item", "POST", good | {"title": "Go", "start": "research"})
+            self.assertEqual((code, made["issue"]["number"], made["row"], made["task"]), (200, 2, None, None))
+            self.assertIn("No space left on device", made["start_error"])
+
+    def test_a_new_issue_is_answered_when_the_deck_stops_as_it_starts(self):
+        self.widgets()
+        call = self.api()
+        good = {"owner": "acme", "number": 1, "repo": "acme/widgets", "title": "Go", "body": "Why?", "kind": "research",
+                "status": "s_ready", "start": "research"}
+        with patch("deck.tasks.run_issue", lambda *_, **__: (_ for _ in ()).throw(tools.Stopping("The deck stopped this command"))):
+            code, made = call("/api/board/item", "POST", good)
+        self.assertEqual((code, made["issue"]["number"], made["issue"]["url"], made["row"]["number"], made["task"],
+                          made["start_error"]), (200, 1, "https://github.com/acme/widgets/issues/1", 1, None,
+                                                 "The deck stopped this command"))
 
     def test_run_from_a_card_reads_it_again_relabels_and_asks_before_a_takeover(self):
         self.widgets()
@@ -1102,6 +1133,80 @@ class ServeTest(ApiTest):
         self.assertIn("Ended 1 command(s) the last deck left running: pid 4242", printed.getvalue())
         self.assertIn(f"FinkyDeck API at http://127.0.0.1:{port}/api/", printed.getvalue())
         self.assertNotIn(TOKEN, printed.getvalue())
+
+    def test_a_stopping_deck_answers_a_new_issue_before_it_ends(self):
+        self.widgets()
+        self.sign_in()
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        ended, placing, answered = threading.Event(), threading.Event(), {}
+
+        class Paired(FakeServer):
+            """serving()'s server, whose requests come over socket pairs, each in a daemon thread as a
+            ThreadingHTTPServer's are, so this runs where no port may be bound."""
+
+            def __init__(self, address, handler):
+                super().__init__(None)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def serve_forever(self):
+                self.stopped.wait(10)
+
+        servers = []
+
+        def server(address, handler):
+            servers.append(Paired(address, handler))
+            return servers[0]
+
+        def status_write(github, variables):
+            # The Status write, a command the deck ends as it stops; it gives the deck time to end first.
+            placing.set()
+            tools.STOPPING.wait(5)
+            answered["after_the_deck_ended"] = ended.wait(0.5)
+            raise tools.Stopping("The deck stopped this command")
+
+        def serve():
+            web.serving(self.cfg, PORT)
+            ended.set()
+
+        def create():
+            connection = self.connect(servers[0])
+            connection.request("POST", "/api/board/item", body=json.dumps(good).encode(),
+                               headers={"Authorization": f"Bearer {TOKEN}"})
+            response = connection.getresponse()
+            answered["code"], answered["body"] = response.status, json.loads(response.read())
+
+        good = {"owner": "acme", "number": 1, "repo": "acme/widgets", "title": "Find out", "body": "Why?", "kind": "research",
+                "status": "s_ready"}
+        with patch("deck.web.DeckServer", server), patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), \
+                patch("deck.web.loop", lambda cfg: None), patch("deck.web.limits_loop", lambda cfg: None), \
+                patch("deck.board.board_loop", lambda cfg, stop: None), patch("deck.keep.loop", lambda cfg, stop: None), \
+                patch("deck.tools.reap", lambda path: []), patch.dict(web.DECK, managed=False), \
+                patch.object(FakeGitHub, "BoardMove", status_write), contextlib.redirect_stdout(io.StringIO()):
+            serving = threading.Thread(target=serve, daemon=True)
+            serving.start()
+            deadline = time.time() + 5
+            while not servers and time.time() < deadline:
+                time.sleep(0.02)
+            creating = threading.Thread(target=create, daemon=True)
+            creating.start()
+            self.assertTrue(placing.wait(10), "the new issue's Status was never written")
+            stop = self.connect(servers[0])
+            stop.request("POST", "/api/shutdown", body=b"{}", headers={"Authorization": f"Bearer {TOKEN}"})
+            self.assertEqual(stop.getresponse().status, 200)
+            serving.join(15)
+            creating.join(15)
+        self.assertFalse(serving.is_alive())
+        # The deck ended only once it had answered: had it ended first, its process would have taken the
+        # request's thread with it, and the client would make the issue again.
+        self.assertFalse(answered["after_the_deck_ended"])
+        self.assertEqual((answered["code"], answered["body"]["issue"]["number"], answered["body"]["issue"]["url"],
+                          answered["body"]["row"]), (200, 1, "https://github.com/acme/widgets/issues/1", None))
+        self.assertIn("deck stopped", answered["body"]["problems"][0])
 
     def test_a_pid_file_another_deck_wrote_is_left_alone(self):
         config.HOME.mkdir(parents=True, exist_ok=True)

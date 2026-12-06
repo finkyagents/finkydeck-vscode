@@ -51,6 +51,32 @@ SIGN_IN = tokens.Checker()  # the bearer check, against the hashes in token.hash
 # Set, under tasks.LOCK, once /api/shutdown is accepted: from then on the loop starts no test run or
 # review and the API takes no action, so a stop never cuts short work it did not warn about.
 SHUTTING = threading.Event()
+CREATE_GRACE = 10  # seconds a stopping deck waits, once its commands have ended, for new issues to be answered
+
+
+class Creating:
+    """The requests creating an issue. A stopping deck waits for them to send their answers before it
+    ends: their threads are daemons, and a client that never heard back would make the issue again."""
+
+    def __init__(self):
+        self.count, self.changed = 0, threading.Condition()
+
+    def __enter__(self):
+        with self.changed:
+            self.count += 1
+
+    def __exit__(self, *_):
+        with self.changed:
+            self.count -= 1
+            self.changed.notify_all()
+
+    def wait(self, timeout):
+        """Whether every one has answered within `timeout` seconds."""
+        with self.changed:
+            return self.changed.wait_for(lambda: not self.count, timeout)
+
+
+CREATING = Creating()
 STATUS: dict[str, Any] = {"listing": [], "windows": [], "hold": "Quota not read yet", "error": ""}
 TONES = {"working": "active", "testing": "active", "reviewing": "active", "ready": "good", "answered": "good", "merged": "good", "held": "warn",
          "APPROVED": "good", "REVISE": "warn", "passing": "good", "failing": "warn", "busy": "active",
@@ -671,7 +697,9 @@ def new_item(cfg, sent):
             answer["start_error"] = "Its card could not be read, so it did not start; run it from the board"
         elif start:
             answer["task"] = run_card(cfg, made["row"]["item"], start, None)
-    except (Hold, AttributeError, KeyError, TypeError, ValueError) as problem:
+    # Decorating the card reads the deck's task files, and starting it runs commands a stopping deck ends:
+    # neither failure may lose the issue.
+    except (Hold, AttributeError, KeyError, TypeError, ValueError, OSError, tools.Stopping) as problem:
         if start:
             answer["start_error"] = str(problem)
         else:
@@ -829,6 +857,12 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def api(self, method, sent=None):
+        # A new issue's answer is sent inside CREATING, so a stopping deck waits for it.
+        new_issue = method == "POST" and self.path.partition("?")[0] == "/api/board/item"
+        with CREATING if new_issue else contextlib.nullcontext():
+            self.call_api(method, sent)
+
+    def call_api(self, method, sent):
         cfg, sent = self.deck_server.cfg, sent or {}
         path, _, query = self.path.partition("?")
         # A path that is not UTF-8 arrives percent-encoded byte by byte, and keeps those bytes.
@@ -1033,6 +1067,9 @@ def serving(cfg, port):
             # Codex reviews and test runs end with the deck rather than running on unwatched; they leave no
             # result, so the deck runs them again once it starts.
             tools.stop_children()
+            if not CREATING.wait(CREATE_GRACE):
+                print("The deck stopped before it answered every new issue; refresh the board to find them",
+                      file=sys.stderr, flush=True)
             with tools.CHILDREN_LOCK:
                 tools.CHILDREN_FILE = None
             children.unlink(missing_ok=True)
