@@ -985,7 +985,7 @@ const held = JSON.parse(require("node:fs").readFileSync(require("node:path").joi
 test("the Settings tab is drawn from the schema: every setting once, with its value, default and error", () => {
   const view = model.settingsView(held, { restart: ["port"], errors: { "deck::max_parallel": "max_parallel is a whole number from 1 to 20" }, running: true });
   const deckFields = view.deck.flatMap((g) => g.fields);
-  assert.deepEqual(view.deck.map((g) => g.title), ["Work", "Roles", "Agents", "Timing", "Board", "Labels"]);
+  assert.deepEqual(view.deck.map((g) => g.title), ["Work", "Roles", "Agents", "GitHub", "Timing", "Board", "Labels"]);
   assert.equal(deckFields.length, held.schema.filter((s) => s.scope === "deck").length);
   const max = deckFields.find((f) => f.key === "max_parallel");
   assert.deepEqual([max.text, max.set, max.placeholder, max.min, max.max, max.error, max.type],

@@ -86,6 +86,12 @@ under `[projects.<name>]`, such as `agents.codex.command = "/opt/codex/bin/codex
 | `agents.codex.command` | `codex` | The program that runs Codex |
 | `agents.copilot.command` | `copilot` | The program that runs the Copilot CLI |
 
+### GitHub
+
+| Setting | Default | What it does |
+|---|---|---|
+| `github_app_client_id` | empty | The client id of the GitHub App that `deck signin` signs in with. It is not a secret, and the deck needs no client secret with it. Empty: there is no sign-in, and `deck doctor` lists setting it as a step, then `deck signin` |
+
 ### Timing
 
 | Setting | Default | What it does |

@@ -23,6 +23,9 @@
 # agents.codex.command = "codex"   # The program that runs Codex: a name on the deck's PATH, or a full path
 # agents.copilot.command = "copilot" # The program that runs the Copilot CLI: a name on the deck's PATH, or a full path
 
+# GitHub
+# github_app_client_id = ""        # The client id of the GitHub App that deck signin signs in with; empty: no sign-in, e.g. "Iv23liExample0000"
+
 # Timing
 # loop_seconds = 20                # How often the deck moves its tasks along
 # limits_often_seconds = 300       # How old a usage reading may be while VS Code watches or work waits

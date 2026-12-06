@@ -79,6 +79,7 @@ def api_calls():
     """Each call the deck answers, as "METHOD /api/path", with a task's id written <id>."""
     calls = {f"{method} {path}" for method, path in web.DECK_CALLS}
     calls |= {f"{method} {path}" for method, paths in web.BOARD_ROUTES.items() for path in paths}
+    calls |= {f"{method} {path}" for method, path in web.SIGNIN_CALLS}
     calls |= {"GET /api/events", "GET /api/task/<id>"}
     actions = re.search(r"\(\?:/\(([^)]+)\)\)", web.TASK_PATH.pattern)
     assert actions is not None

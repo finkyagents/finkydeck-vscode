@@ -8,6 +8,7 @@ import socket
 import threading
 import time
 import unittest
+import urllib.parse
 import urllib.request
 from unittest.mock import Mock, patch
 
@@ -24,8 +25,9 @@ RATE = {"X-RateLimit-Limit": "5000", "X-RateLimit-Remaining": "4990", "X-RateLim
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         double, sent = self.server, self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        form = self.headers.get("Content-Type") == "application/x-www-form-urlencoded"
         double.seen.append({"method": self.command, "path": self.path, "headers": self.headers,
-                            "body": json.loads(sent) if sent else None})
+                            "body": dict(urllib.parse.parse_qsl(sent.decode())) if form else json.loads(sent) if sent else None})
         if not double.answers:  # GitHub out of reach: the connection closes with no answer
             return
         answer = double.answers.pop(0)
@@ -177,6 +179,13 @@ class GitHubTest(unittest.TestCase):
         with self.assertRaises(tools.Stopping):
             client(double).rest("GET", "/user")
         self.assertEqual(double.seen, [])
+
+    def test_a_token_refused_with_401_is_told_to_its_provider(self):
+        made = client(Double((401, {"message": "Bad credentials"}, {})))
+        made.auth.refused.side_effect = tools.Hold("the provider's own trouble")
+        with self.assertRaisesRegex(github.Refused, "Bad credentials"):
+            made.rest("GET", "/user")
+        made.auth.refused.assert_called_once_with(PLAIN)
 
     def test_the_gh_provider_reads_gh_auth_token_and_cannot_tell_its_expiry(self):
         with patch("deck.tools.run", side_effect=[f"{SHAPED}\n", "", FileNotFoundError(2, "No such file")]) as run:

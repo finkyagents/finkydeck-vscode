@@ -178,6 +178,17 @@
    "pattern": "[^\\x00-\\x1f\\x7f-][^\\x00-\\x1f\\x7f]{0,1023}"
   },
   {
+   "key": "github_app_client_id",
+   "scope": "deck",
+   "type": "str",
+   "help": "The client id of the GitHub App that deck signin signs in with; empty: no sign-in",
+   "group": "GitHub",
+   "apply": "live",
+   "pattern": "[A-Za-z0-9._-]{0,64}",
+   "example": "Iv23liExample0000",
+   "default": ""
+  },
+  {
    "key": "loop_seconds",
    "scope": "deck",
    "type": "int",

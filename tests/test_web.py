@@ -121,10 +121,10 @@ class SignInTest(ApiTest):
         self.tick()
         # Neither a missing token, a wrong one, nor a cookie holding the token opens the API.
         reads = ("/api/state", "/api/events", "/api/task/1", "/api/task/1/log", "/api/task/1/changes",
-                 "/api/task/1/file?side=work&path=a.txt", "/api/boards", "/api/board?owner=acme&number=1")
+                 "/api/task/1/file?side=work&path=a.txt", "/api/boards", "/api/board?owner=acme&number=1", "/api/signin")
         writes = ("/api/task/1/reject", "/api/task", "/api/task/1/ticket", "/api/board/item", "/api/board/move",
                   "/api/board/priority", "/api/board/run", "/api/board/run-ready", "/api/board/keep-going",
-                  "/api/board/spec", "/api/config/reload", "/api/pause", "/api/shutdown")
+                  "/api/board/spec", "/api/config/reload", "/api/pause", "/api/shutdown", "/api/signin", "/api/signout")
         sent = {"project": "demo", "kind": "dev", "title": "T", "prompt": "P", "phase": 1, "force": True,
                 "item": "PVTI_5", "owner": "acme", "number": 1, "repo": "acme/widgets"}
         for token, cookie in ((None, None), ("wrong", None), (None, TOKEN)):
