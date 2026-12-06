@@ -1,8 +1,10 @@
 """Signing in to GitHub with the public App's device flow, against a local double of GitHub's sign-in and a
-Keychain kept in memory: start and poll, sign in, restart, refresh, two refreshes at once, a refused refresh,
-`deck signin` and `deck signout`, the API's sign-in calls, and no token in state, logs, answers or files."""
+Keychain kept in memory: start and poll, sign in, restart, refresh, two refreshes at once, a failed refresh, a
+sign-in per deck home, sign-out reaching a client, `deck signin` and `deck signout`, the API's sign-in calls, and no
+token in state, logs, answers or files."""
 
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -10,6 +12,8 @@ import subprocess
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -36,6 +40,20 @@ RENEWED = (200, {"access_token": NEW, "expires_in": 28800, "refresh_token": NEWE
 
 def oauth_error(code):
     return 200, {"error": code, "error_description": f"{code} for {DEVICE}"}, {}
+
+
+class Cut(urllib.request.HTTPSHandler):
+    """GitHub's sign-in answering 400 with a body the connection cuts short."""
+
+    def https_open(self, req):
+        class Body(io.BytesIO):
+            def read(self, *args):
+                raise http.client.IncompleteRead(b"{", 10)
+        raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", None, Body())  # type: ignore[arg-type]
+
+
+def waiting(interval=0):
+    return github.Device(DEVICE, "ABCD-1234", "https://github.com/login/device", time.time() + 900, interval)
 
 
 class Keychain(unittest.TestCase):
@@ -109,17 +127,64 @@ class SignInTest(Keychain, DeckTest):
         self.assertEqual(double.seen[0]["body"], {"client_id": CLIENT, "grant_type": "refresh_token", "refresh_token": REFRESH})
         self.assertEqual((github.stored().access, github.stored().refresh), (NEW, NEWER))
 
-    def test_a_refused_refresh_drops_both_tokens_and_one_that_does_not_reach_github_keeps_them(self):
+    def test_every_failed_refresh_drops_both_tokens(self):
+        for failure in ((), ((200, b"<html>", {}),), ((200, {"access_token": ""}, {}),), (oauth_error("bad_refresh_token"),)):
+            self.lapsing()
+            with self.assertRaisesRegex(tools.Hold, "dropped; sign in with") as caught:
+                github.DeviceToken(CLIENT, self.flow(*failure)[0]).token()
+            self.assertNotIn(REFRESH, str(caught.exception))
+            self.assertEqual((self.keychain, github.status()["signed_in"]), ({}, False))
         self.lapsing()
-        with self.assertRaisesRegex(tools.Hold, "Could not reach GitHub"):
-            github.DeviceToken(CLIENT, self.flow()[0]).token()
-        self.assertEqual(github.stored().refresh, REFRESH)
-        with self.assertRaisesRegex(tools.Hold, "dropped; sign in with") as caught:
-            github.DeviceToken(CLIENT, self.flow(oauth_error("bad_refresh_token"))[0]).token()
-        self.assertNotIn(REFRESH, str(caught.exception))
-        self.assertEqual((self.keychain, github.status()["signed_in"]), ({}, False))
+        with self.assertRaisesRegex(tools.Hold, "Could not reach GitHub to sign in.*dropped"):
+            github.DeviceToken(CLIENT, github.DeviceFlow(CLIENT, BASE, handlers=(Cut(),))).token()
         with self.assertRaisesRegex(tools.Hold, "not signed in"):
             github.DeviceToken(CLIENT).token()
+
+    def test_each_deck_home_keeps_its_own_sign_in_so_one_lock_guards_each_refresh_token(self):
+        self.lapsing()
+        with patch("deck.config.HOME", Path(self.temp.name) / "other"):
+            self.assertFalse(github.status()["signed_in"])
+            with self.assertRaisesRegex(tools.Hold, "not signed in"):
+                github.DeviceToken(CLIENT, self.flow()[0]).token()
+            github.sign_in(github.Pair(NEW, None, None, None))
+        self.assertEqual((len(self.keychain), github.stored().access), (2, ACCESS))
+
+    def test_a_client_stops_sending_a_token_once_signed_out_and_sends_the_next_sign_in(self):
+        github.sign_in(github.Pair(ACCESS, None, None, None))  # a token that does not lapse
+        api = Double((200, {}, {}), (200, {}, {}))
+        made = github.Client(github.DeviceToken(CLIENT), "https://api.example.test", handlers=(api,))
+        made.rest("GET", "/user")
+        github.sign_out()
+        with self.assertRaisesRegex(tools.Hold, "not signed in"):
+            made.rest("GET", "/user")
+        github.sign_in(github.Pair(NEW, None, None, None))
+        made.rest("GET", "/user")
+        self.assertEqual([seen["headers"]["Authorization"] for seen in api.seen], [f"Bearer {ACCESS}", f"Bearer {NEW}"])
+
+    def test_the_sign_in_status_never_shows_a_sign_in_with_the_code_it_was_waiting_for(self):
+        device, flow = waiting(), self.flow(SIGNED)[0]
+        worker, status = threading.Thread(target=web.finish_signin, args=(flow, device)), github.status
+
+        def racing():  # the sign-in finishes while the answer is being put together
+            worker.start()
+            worker.join(0.5)
+            return status()
+        with patch.object(web, "SIGNIN", web.SignIn()):
+            web.SIGNIN.device = device
+            with patch("deck.github.status", racing):
+                seen = web.signin_view()
+            worker.join(10)
+            self.assertEqual((web.signin_view()["signed_in"], web.SIGNIN.device), (True, None))
+        self.assertFalse(seen["signed_in"] and seen["pending"], seen)
+
+    def test_an_answer_cut_short_ends_the_api_sign_in_with_its_reason_and_no_code(self):
+        device = waiting()
+        with patch.object(web, "SIGNIN", web.SignIn()):
+            web.SIGNIN.device = device
+            web.finish_signin(github.DeviceFlow(CLIENT, BASE, handlers=(Cut(),)), device)
+            self.assertIsNone(web.SIGNIN.device)
+            self.assertRegex(web.SIGNIN.error, "^Could not reach GitHub to sign in")
+            self.assertIsNone(web.signin_view()["pending"])
 
     def test_a_token_github_refuses_early_is_refreshed_on_the_next_call(self):
         github.sign_in(github.Pair(ACCESS, time.time() + 28800, REFRESH, time.time() + 3600))
