@@ -52,6 +52,7 @@ path = "~/projects/example"        # The project's git checkout
 # permission_mode = "auto"         # The permission mode of the background sessions
 # sandbox_read = []                # More folders under your home the tests may read
 # add_dirs = []                    # More folders the sessions may read, each passed as --add-dir
+# pass_env = []                    # More environment variables the sessions and reviews get from the deck's; never a GH_ or GITHUB_ one, e.g. ["NODE_OPTIONS", "HTTPS_PROXY"]
 # settings = ""                    # A Claude Code settings file in the deck's home that the sessions load with --settings, e.g. "~/.finkydeck/settings/example.json"
 # remote = "origin"                # The git remote tasks fetch from and push to
 # merge_method = "squash"          # How Merge merges a task's pull request

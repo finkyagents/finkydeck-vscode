@@ -930,6 +930,20 @@ class TasksTest(ProjectTest):
         research = {"kind": "research", "project": "demo", "prompt": "q"}
         self.assertEqual(tasks.profile(self.cfg, research), ("", ""))
 
+    def test_sessions_get_every_projects_pass_env_and_reviews_their_own(self):
+        # Claude Code's one supervisor gives every background session its environment, whichever claude
+        # command started it; Codex is the deck's own child.
+        self.cfg["projects"]["demo"]["pass_env"] = ["NODE_OPTIONS"]
+        self.cfg["projects"]["other"] = self.cfg["projects"]["demo"] | {"pass_env": ["HTTPS_PROXY", "NODE_OPTIONS"]}
+        self.assertEqual(tasks.passed_env(self.cfg), ["HTTPS_PROXY", "NODE_OPTIONS"])
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.assertEqual(self.fake.launched[0]["pass_env"], ["HTTPS_PROXY", "NODE_OPTIONS"])
+        self.edit(task, "one\n")
+        self.tick("done")
+        self.tick("done")
+        self.assertEqual(self.fake.review_env, [["NODE_OPTIONS"]])
+
     def test_sessions_get_the_projects_add_dirs_and_its_settings_from_the_deck_home(self):
         shared = (Path(self.temp.name) / "shared").resolve()
         shared.mkdir()
@@ -2225,7 +2239,7 @@ class TasksTest(ProjectTest):
         self.tick()
         now = time.time()
         used_up = self.windows(100, now + 3600, now + 5)
-        with patch.object(Path, "home", lambda: home), patch("deck.tools.wake", lambda *args: woke.append(args)):
+        with patch.object(Path, "home", lambda: home), patch("deck.tools.wake", lambda *args, **passed: woke.append(args + tuple(passed.items()))):
             with patch.dict(tools._admission, used_up):
                 task, = self.tick("blocked", waitingFor="input needed")
             self.assertEqual((task["state"], task["rate_limited"], woke), ("working", limit, []))
@@ -2242,7 +2256,7 @@ class TasksTest(ProjectTest):
                 self.assertEqual(woke, [])
                 (config.HOME / "paused").unlink()
                 task, = self.tick("blocked")
-            self.assertEqual(woke, [(tasks.work(task), "uuid-0", "id0")])
+            self.assertEqual(woke, [(tasks.work(task), "uuid-0", "id0", ("pass_env", []))])
             self.assertEqual((task["wakes"], task["history"][-1]["text"]),
                              (1, "Usage limit reset: told the session to continue"))
             # Seen running for a moment as its request went out, then at the limit again: the backoff
@@ -2283,16 +2297,16 @@ class TasksTest(ProjectTest):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         self.tick()
 
-        def wake(*args):
+        def wake(*args, **passed):
             raise tools.Copied("Waking session id0 started a copy, c0ffee00, that could not be stopped", "c0ffee00")
         with patch.object(Path, "home", lambda: home), patch("deck.tools.wake", wake), \
                 patch.dict(tools._admission, self.windows(2, None, time.time() + 5)):
             task, = self.tick("blocked")
         self.assertEqual((task["state"], task["stray"]), ("held", "c0ffee00"))
         self.assertIn("started a copy, c0ffee00", task["reason"])
-        def stop(session):
+        def stop(session, pass_env=()):
             raise tools.Hold(f"`claude stop {session}` failed")
-        with patch("deck.tools.stop", stop), patch("deck.tools.sessions", lambda: [{"id": "c0ffee00", "state": "working"}]):
+        with patch("deck.tools.stop", stop), patch("deck.tools.sessions", lambda *_: [{"id": "c0ffee00", "state": "working"}]):
             with self.assertRaisesRegex(tools.Hold, "Could not stop the copy c0ffee00"):
                 tasks.retry(self.cfg, task)
             with self.assertRaisesRegex(tools.Hold, "Could not stop the copy c0ffee00"):

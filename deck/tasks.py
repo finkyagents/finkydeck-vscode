@@ -1128,13 +1128,13 @@ def start(cfg, task, note="", labels=None):
         # Asked before any session has touched the worktree.
         task["gitdir"] = tools.git("rev-parse", "--absolute-git-dir", cwd=work(task)).strip()
         task["base"] = tree_git(cfg, task, "rev-parse", "HEAD").strip()
-    leave(task)
+    leave(cfg, task)
     task["session"] = f"deck-{task['id']}-{int(time.time())}"
     since = time.time()
     model, effort = profile(cfg, task)
     try:
         session_id = tools.launch(work(task), task["session"], brief(cfg, task, note), project["permission_mode"], model,
-                                  effort, add_dirs, settings)
+                                  effort, add_dirs, settings, passed_env(cfg))
     except Hold as error:
         unchecked = preflight.unchecked(project)
         if not unchecked:
@@ -1145,6 +1145,12 @@ def start(cfg, task, note="", labels=None):
     for key in ("reason", "waiting", "waiting_since", "waited", "asked", "asked_card", "heard", "session_uuid", "held_from", "overran", "uncollected",
                 "rate_limited", "limited_since", "woken", "wakes"):
         task.pop(key, None)
+
+
+def passed_env(cfg):
+    """What every claude command the deck runs gets of its environment beyond agent_env's own names: each
+    project's pass_env, since Claude Code's one supervisor gives every background session its environment."""
+    return sorted({name for project in cfg["projects"].values() for name in project["pass_env"]})
 
 
 def access(cfg, project):
@@ -1275,41 +1281,41 @@ def count_usage(task):
             counted[uuid] = found
 
 
-def leave(task):
+def leave(cfg, task):
     """Stop the session the task followed, before a new one starts in the same worktree.
 
     Stopped, it takes no more answers the deck would not follow; what you told it is heard first and
     still read later (hear), in case you reach it anyway. Raises Hold while it may still be running,
     so two sessions never work on one worktree."""
-    halt_stray(task)
+    halt_stray(cfg, task)
     if not task.get("session_id"):
         return
     hear(task)
     if task.get("session_uuid") and task["session_uuid"] not in task.setdefault("earlier", []):
         task["earlier"].append(task["session_uuid"])
-    halt(task, "earlier session")
+    halt(cfg, task, "earlier session")
     task.pop("session_id", None)
     task.pop("session_uuid", None)
 
 
-def halt(task, which="session", session_id=None):
+def halt(cfg, task, which="session", session_id=None):
     """Stop the task's session, or `session_id`. Raises Hold unless it stopped or Claude lists it as gone,
     stopped or failed."""
     session_id = session_id or task["session_id"]
     try:
-        tools.stop(session_id)
+        tools.stop(session_id, passed_env(cfg))
     except Hold as error:
-        session = next((item for item in tools.sessions() if item.get("id") == session_id), None)
+        session = next((item for item in tools.sessions(passed_env(cfg)) if item.get("id") == session_id), None)
         if session and session.get("state") not in ("stopped", "failed"):
             raise Hold(f"Could not stop the {which} {session_id}, which still works in this "
                        f"task's worktree: {error}") from error
 
 
-def halt_stray(task):
+def halt_stray(cfg, task):
     """Stop the copy a wake started and could not stop then (tools.Copied), before another session
     starts in the worktree, its work is collected, or the worktree is removed."""
     if task.get("stray"):
-        halt(task, "copy", task["stray"])
+        halt(cfg, task, "copy", task["stray"])
         task.pop("stray")
 
 
@@ -1558,7 +1564,7 @@ Task: {task['title']}
     task.pop("review_hold", None)
     effort = (earlier and cfg["codex_recheck_effort"]) or cfg["codex_effort"]
     tools.start_review(work(task), review_file(task), prompt, cfg["codex_model"], effort,
-                       timeout=cfg["codex_timeout_minutes"] * 60)
+                       timeout=cfg["codex_timeout_minutes"] * 60, pass_env=cfg["projects"][task["project"]]["pass_env"])
 
 
 SAID_MOST = 12_000  # characters of the author's narrative a revision check is given; its findings section comes whole
@@ -1720,7 +1726,7 @@ def wake_rate_limited(cfg, task):
     if not tools.has_room(tools._admission, since):
         return
     try:
-        tools.wake(work(task), task["session_uuid"], task["session_id"])
+        tools.wake(work(task), task["session_uuid"], task["session_id"], pass_env=passed_env(cfg))
     except tools.Copied as error:
         task["stray"] = error.copy  # stopped before anything else works in or removes the worktree
         raise
@@ -1817,7 +1823,7 @@ def follow_session(cfg, task, session):
         raise Hold(f"The background session {session['state']}")
     elif time.time() - task["launched"] - task.get("waited", 0) > cfg["stage_minutes"] * 60:
         # Time spent waiting for the owner does not count against stage_minutes.
-        tools.stop(session["id"])
+        tools.stop(session["id"], passed_env(cfg))
         if not reported(task):
             raise Hold(f"The session ran longer than {cfg['stage_minutes']} minutes and was stopped")
         # It had already written its report and was only wrapping up: the work goes on as if
@@ -1857,7 +1863,7 @@ def step_reviewing(cfg, task):
     if not sends_back(cfg, review) or not revises(cfg, task):
         task["state"] = "ready"
         return
-    leave(task)  # before the round moves on: a session that won't stop holds the task in this round
+    leave(cfg, task)  # before the round moves on: a session that won't stop holds the task in this round
     task["round"] += 1
     task["revision"] = findings_note(review["findings"])
     start(cfg, task, task["revision"])
@@ -1878,7 +1884,7 @@ def step_testing(cfg, task):
     elif not revises(cfg, task):
         task["state"] = "ready"  # yours to judge; the card shows the tests failing
     else:
-        leave(task)
+        leave(cfg, task)
         kept = kept_answers(cfg, task)  # before the round moves on: it reads the round that failed
         task["round"] += 1
         task["revision"] = tests_note(outcome, kept)
@@ -2385,10 +2391,10 @@ def merge_pull(task, project, message):
 def reject(cfg, task):
     """Stop the work and remove the worktree. The branch stays, so nothing committed is lost."""
     require(task, "queued", "working", "testing", "reviewing", "ready", "held", "answered")
-    halt_stray(task)
+    halt_stray(cfg, task)
     if task.get("session_id") and task["state"] == "working":
         with contextlib.suppress(Hold):
-            tools.stop(task["session_id"])
+            tools.stop(task["session_id"], passed_env(cfg))
     finish(cfg, task, "rejected")
     save(task)
 
@@ -2410,7 +2416,7 @@ def finished_result(task):
 
 def retry(cfg, task):
     require(task, "held")
-    halt_stray(task)
+    halt_stray(cfg, task)
     if finished_result(task):
         # The round's Codex review or test run is done; only what came after it (stopping the
         # earlier session for the next round) failed. The next pass reads the result again.
@@ -2423,7 +2429,7 @@ def retry(cfg, task):
         # attached to it since, so nothing writes to the worktree while it is tested and reviewed.
         # The runner collects it once a slot is free, as tests and Codex use one.
         if task.get("session_id"):
-            halt(task)
+            halt(cfg, task)
         for key in ("waiting", "waiting_since", "asked", "asked_card", "rate_limited", "limited_since", "woken", "wakes"):  # what the stopped session was waiting on
             task.pop(key, None)
         task.update(state="queued", collect=True)

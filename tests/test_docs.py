@@ -126,12 +126,14 @@ def node_floor():
 class ClaimsTest(unittest.TestCase):
     """What the documents promise matches what the deck does."""
 
-    def test_sessions_inherit_the_decks_environment(self):
-        text = read("SECURITY.md")
-        self.assertIn("inherit the deck's environment", text)
-        self.assertNotIn("inherit none", text)
-        for key in {*tools.TEST_ENV, "TMPDIR"}:
-            self.assertIn(f"`{key}`", section(text, "Secrets"))
+    def test_sessions_get_only_the_environment_the_security_policy_names(self):
+        text = section(read("SECURITY.md"), "Secrets")
+        self.assertNotIn("inherit the deck's environment", text)
+        for key in {*tools.TEST_ENV, *tools.AGENT_BASE, "pass_env"}:
+            self.assertIn(f"`{key}`", text)
+        for prefix in (*tools.GITHUB_ENV, *(prefix for own in tools.AGENT_OWN.values() for prefix in own)):
+            self.assertIn(f"`{prefix}*`", text)
+        self.assertIn(f"`{tools.SUPERVISOR_RESTART}`", text)
 
     def test_redaction_names_what_keeps_its_text(self):
         redaction = section(read("SECURITY.md"), "Redaction")
