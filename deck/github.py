@@ -1,12 +1,7 @@
-"""GitHub's REST and GraphQL APIs over urllib, for the deck's own calls: JSON in and out, the token from an
-AuthProvider, every failure a tools.Hold whose text is redacted, and the rate-limit headers kept on each reply.
-
-The token goes to the API's own origin and nowhere else: over HTTPS (plain HTTP only to this machine, as a
-test's double is), in the Authorization header and never the URL, and not along a redirect that leaves the
-origin. A call that GitHub refuses with 401 asks the provider once more, since a token can be revoked or
-replaced before the time it said it lasts."""
+"""GitHub's REST and GraphQL APIs over urllib: JSON in and out, the token from an AuthProvider, every failure a
+tools.Hold with the token redacted, and each reply's rate-limit headers kept. The token goes over HTTPS in a header,
+only to the API's own origin, and is dropped when refused with 401, as one can be revoked before it lapses."""
 import http.client
-import ipaddress
 import json
 import threading
 import time
@@ -21,10 +16,9 @@ from .redact import mark, redact
 API = "https://api.github.com"
 VERSION = "2022-11-28"  # the REST API version the deck is written against
 HEADERS = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": VERSION, "User-Agent": "finkydeck"}
-TIMEOUT = 30
 MARGIN = 60  # a token this close to its expiry is replaced before a call, so none lapses on the way
-DETAIL_MOST = 400  # of what GitHub said, as tools.run keeps of a command's output
-DEFAULT_PORTS = {"https": 443, "http": 80}
+DETAIL_MOST = 400  # of an error's text, as tools.run keeps of a command's output
+NOT_JSON = object()
 
 
 class Token(NamedTuple):
@@ -67,7 +61,7 @@ class Rate(NamedTuple):
 
 class Reply(NamedTuple):
     status: int
-    data: Any  # the JSON body; None when there is none, as with 204. A GraphQL reply's is its "data".
+    data: Any  # the JSON body, None when there is none; a GraphQL reply's "data"
     rate: Rate
     headers: dict[str, str]  # by lowercase name
 
@@ -80,149 +74,99 @@ class Refused(tools.Hold):
         self.status, self.rate = status, rate
 
 
+def number(text):
+    return int(text) if text and text.isdecimal() else None
+
+
 def rate_of(headers):
-    def number(name):
-        try:
-            return int(headers.get(name, ""))
-        except ValueError:
-            return None
-    return Rate(number("x-ratelimit-limit"), number("x-ratelimit-remaining"), number("x-ratelimit-used"),
-                number("x-ratelimit-reset"), headers.get("x-ratelimit-resource", ""), number("retry-after"))
+    return Rate(*(number(headers.get(f"x-ratelimit-{name}")) for name in ("limit", "remaining", "used", "reset")),
+                headers.get("x-ratelimit-resource", ""), number(headers.get("retry-after")))
 
 
 def origin(url):
+    """The scheme, host and port a URL goes to, or None when its port is not a number."""
     parts = urllib.parse.urlsplit(url)
-    return parts.scheme, (parts.hostname or "").lower(), parts.port or DEFAULT_PORTS.get(parts.scheme)
-
-
-def loopback(host):
-    if host == "localhost":
-        return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        return parts.scheme, (parts.hostname or "").lower(), parts.port or {"https": 443, "http": 80}.get(parts.scheme)
     except ValueError:
-        return False
+        return None
 
 
 def checked_base(base):
-    """The API's root URL, if a token may be sent there: HTTPS, or plain HTTP to this machine."""
+    """The API's root URL, if a token may be sent there: HTTPS, with no user, query or fragment."""
     parts = urllib.parse.urlsplit(base)
-    if parts.username or parts.password or parts.query or parts.fragment or not parts.hostname:
-        raise ValueError(f"Not a GitHub API root: {redact(base)}")
-    if parts.scheme != "https" and not (parts.scheme == "http" and loopback(parts.hostname)):
-        raise ValueError(f"A GitHub token is sent over HTTPS only, not to {redact(base)}")
+    if parts.scheme != "https" or not parts.hostname or "@" in parts.netloc or parts.query or parts.fragment:
+        raise ValueError(f"A GitHub token is sent to an HTTPS API root only, not to {redact(base)}")
     return base.rstrip("/")
 
 
 def scrub(text, token):
     """text with the token in it hidden, whatever its shape, and every other secret redact knows of."""
-    if token:
-        text = text.replace(token, mark("github"))
-    return redact(text)
+    return redact(text.replace(token, mark("github")))[:DETAIL_MOST]
 
 
 def said(payload, raw):
     """What GitHub said went wrong: the messages of a JSON error body, else the body's text."""
-    if isinstance(payload, dict):
-        errors = payload.get("errors") if isinstance(payload.get("errors"), list) else []
-        messages = [payload.get("message"), *(error.get("message") if isinstance(error, dict) else error
-                                              for error in errors)]
-        if any(messages):
-            return "; ".join(str(message) for message in messages if message)
-    return raw.decode(errors="replace").strip()
+    errors = payload.get("errors") if isinstance(payload, dict) else None
+    messages = [payload.get("message")] if isinstance(payload, dict) else []
+    messages += [error.get("message") for error in errors if isinstance(error, dict)] if isinstance(errors, list) else []
+    return "; ".join(str(message) for message in messages if message) or raw.decode(errors="replace").strip()
 
 
 def parsed(raw):
     try:
         return json.loads(raw) if raw.strip() else None
     except ValueError:
-        return None
+        return NOT_JSON
 
 
 class SameOrigin(urllib.request.HTTPRedirectHandler):
-    """Follows a redirect, with the token, only to the origin the call went to; any other is refused."""
+    """Follows a redirect with the token only on the call's origin, and refuses others unnamed: a URL can hold a token."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if origin(newurl) != origin(req.full_url):
             fp.close()
-            raise Refused(f"GitHub redirected a call to {redact(newurl)}, which the deck does not follow with its "
-                          f"token", code, rate_of(headers))
+            raise Refused(f"GitHub redirected a call ({code}) off its origin, which the deck does not follow with "
+                          f"its token", code, rate_of(headers))
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        auth = req.unredirected_hdrs.get("Authorization")
-        if new is not None and auth:
-            new.add_unredirected_header("Authorization", auth)
+        if new is not None:
+            new.add_unredirected_header("Authorization", req.unredirected_hdrs["Authorization"])
         return new
 
 
 class Client:
-    """Calls to GitHub's API with the token `auth` gives. `handlers` are added to urllib's opener: a test
-    passes its double's there."""
+    """Calls to GitHub's API with the token `auth` gives; `handlers` go to urllib's opener, as a test's double does."""
 
-    def __init__(self, auth: AuthProvider, base=API, timeout=TIMEOUT, handlers=()):
+    def __init__(self, auth: AuthProvider, base=API, timeout=30, handlers=()):
         self.auth, self.base, self.timeout = auth, checked_base(base), timeout
-        # Plain HTTP goes to this machine only, and never by way of a proxy the environment names, which
-        # would see the token.
-        direct = (urllib.request.ProxyHandler({}),) if self.base.startswith("http:") else ()
-        self.opener = urllib.request.build_opener(SameOrigin(), *direct, *handlers)
+        self.opener = urllib.request.build_opener(SameOrigin(), *handlers)
         self.lock = threading.Lock()
         self.held: Token | None = None
 
     def rest(self, method, path, body=None):
         """A REST call: `path` from the API's root, such as /repos/acme/widgets/issues; `body` sent as JSON."""
-        return self.call(method.upper(), path, body)
+        return self.call(method.upper(), path, body, False)
 
     def graphql(self, query, variables=None):
-        """A GraphQL call. Its reply's data is the "data" GitHub sent; any "errors" make it a Refused, as gh
-        api graphql fails on them."""
-        reply = self.call("POST", "/graphql", {"query": query, "variables": variables or {}})
-        payload = reply.data if isinstance(reply.data, dict) else {}
-        if payload.get("errors") or not isinstance(payload.get("data"), dict):
-            raise Refused(self.scrubbed(f"GitHub refused POST /graphql: {said(payload, b'no data')}"), reply.status,
-                          reply.rate)
-        return reply._replace(data=payload["data"])
+        """A GraphQL call, whose reply's data is GitHub's "data"; any "errors" make it a Refused, as with gh."""
+        return self.call("POST", "/graphql", {"query": query, "variables": variables or {}}, True)
 
-    def call(self, method, path, body):
-        url = self.url(path)
-        token, fresh = self.token()
-        try:
-            return self.send(method, url, body, token)
-        except Refused as error:
-            if error.status != 401 or fresh:
-                raise
-        self.forget(token)
-        token, _ = self.token()
-        return self.send(method, url, body, token)
-
-    def url(self, path):
-        if not path.startswith("/") or path.startswith("//"):
-            raise ValueError(f"A GitHub API path starts with one /: {redact(path)}")
-        url = self.base + path
-        if origin(url) != origin(self.base):
-            raise ValueError(f"{redact(path)} leaves {self.base}")
-        return url
+    def call(self, method, path, body, graphql):
+        if not path.startswith("/"):  # which keeps it on the root's host, as the root has no user, query or fragment
+            raise ValueError(f"A GitHub API path starts with /: {redact(path)}")
+        return self.send(method, self.base + path, body, self.token(), graphql)
 
     def token(self):
-        """The token to send, and whether it was asked for just now."""
         with self.lock:
             held = self.held
-            if held is not None and (held.expires is None or held.expires - time.time() > MARGIN):
-                return held.value, False
-            held = self.auth.token()
-            if not held.value or not held.value.isascii() or not held.value.isprintable() or " " in held.value:
-                raise tools.Hold("The GitHub token provider gave no usable token")
-            self.held = held
-            return held.value, True
+            if held is None or (held.expires is not None and held.expires - time.time() <= MARGIN):
+                held = self.auth.token()
+                if not held.value or not held.value.isascii() or not held.value.isprintable() or " " in held.value:
+                    raise tools.Hold("The GitHub token provider gave no usable token")
+                self.held = held
+            return held.value
 
-    def forget(self, token):
-        with self.lock:
-            if self.held is not None and self.held.value == token:
-                self.held = None
-
-    def scrubbed(self, text):
-        held = self.held
-        return scrub(text, held.value if held else "")[:DETAIL_MOST * 2]
-
-    def send(self, method, url, body, token):
+    def send(self, method, url, body, token, graphql):
         if tools.STOPPING.is_set():
             raise tools.Stopping("The deck is stopping")
         shown = f"{method} {url[len(self.base):].split('?')[0]}"
@@ -234,28 +178,30 @@ class Client:
             with self.opener.open(request, timeout=self.timeout) as answer:
                 status, headers, raw = answer.status, answer.headers, answer.read()
         except urllib.error.HTTPError as error:
+            if error.code == 401:
+                with self.lock:  # the next call asks the provider again, unless another call already has
+                    self.held = None if self.held and self.held.value == token else self.held
             raise self.refused(shown, error, token) from None
         except (OSError, http.client.HTTPException) as error:
-            raise tools.Hold(self.unreached(shown, error, token)) from None
-        headers = {name.lower(): value for name, value in headers.items()}
-        payload = parsed(raw)
-        if payload is None and raw.strip():
+            reason = error.reason if isinstance(error, urllib.error.URLError) else error
+            raise tools.Hold(scrub(f"Could not reach GitHub for {shown}: {reason}", token)) from None
+        reply = Reply(status, parsed(raw), rate_of(headers), {name.lower(): value for name, value in headers.items()})
+        if reply.data is NOT_JSON:
             raise tools.Hold(f"GitHub's answer to {shown} is not JSON")
-        return Reply(status, payload, rate_of(headers), headers)
+        return self.data_of(reply, shown, token) if graphql else reply
+
+    def data_of(self, reply, shown, token):
+        """A GraphQL reply with its "data" as its data, or a Refused for its errors redacted of the call's token."""
+        payload = reply.data if isinstance(reply.data, dict) else {}
+        if payload.get("errors") or not isinstance(payload.get("data"), dict):
+            raise Refused(scrub(f"GitHub refused {shown}: {said(payload, b'no data')}", token), reply.status, reply.rate)
+        return reply._replace(data=payload["data"])
 
     def refused(self, shown, error, token):
-        headers = {name.lower(): value for name, value in error.headers.items()} if error.headers else {}
-        try:
-            raw = error.read() or b""
-        except (OSError, http.client.HTTPException):
-            raw = b""
-        finally:
-            error.close()
-        detail = scrub(said(parsed(raw), raw), token)[:DETAIL_MOST]
-        return Refused(scrub(f"GitHub refused {shown} ({error.code}): {detail}", token), error.code, rate_of(headers))
-
-    def unreached(self, shown, error, token):
-        reason = error.reason if isinstance(error, urllib.error.URLError) else error
-        if isinstance(reason, TimeoutError):
-            return f"GitHub gave no answer to {shown} in {self.timeout} seconds"
-        return scrub(f"Could not reach GitHub for {shown}: {reason}", token)[:DETAIL_MOST]
+        with error:
+            try:
+                raw = error.read()
+            except (OSError, http.client.HTTPException):
+                raw = b""
+        return Refused(scrub(f"GitHub refused {shown} ({error.code}): {said(parsed(raw), raw)}", token), error.code,
+                       rate_of(error.headers or {}))
