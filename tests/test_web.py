@@ -417,7 +417,8 @@ class TaskCallTest(ApiTest):
 
     def test_a_fix_checks_round_the_deck_started_names_the_failed_checks(self):
         checks = [{"name": "tests"}, {"name": "lint", "run": "1", "job": "2"}]
-        started = {"state": "queued", "round": 2, "fixing": {"head": "abc", "checks": checks, "auto": True}}
+        started = {"state": "queued", "round": 2, "fixing": {"head": "abc", "checks": checks},
+                   "auto_fix": {"round": 2, "checks": ["tests", "lint"]}}
         pressed = {"state": "queued", "round": 2, "fixing": {"head": "abc", "checks": checks}}
         self.assertEqual(web.fix_notes(started), ["Fix checks started: tests, lint failed"])
         self.assertEqual(web.fix_notes(pressed), ["Fixes the pull request's failing checks: tests, lint"])

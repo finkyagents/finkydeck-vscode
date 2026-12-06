@@ -120,9 +120,10 @@ class TasksTest(ProjectTest):
     def git_in(self, task, *args, check=True):
         return subprocess.run(["git", *args], cwd=tasks.work(task), capture_output=True, text=True, check=check)
 
-    def failing_pr(self, rounds=0):
+    def failing_pr(self, rounds=0, head=None, read=True):
         """A task whose pull request is open and has one failing check, links, and one passing. `rounds` is
-        how many Fix checks rounds the deck may start on its own."""
+        how many Fix checks rounds the deck may start on its own; GitHub reports the checks for `head`, by
+        default the commit Accept pushed. Without `read`, the task is returned before a pass reads them."""
         self.cfg["projects"]["demo"]["fix_checks_rounds"] = rounds
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
@@ -130,13 +131,32 @@ class TasksTest(ProjectTest):
         for _ in ("testing", "reviewing", "ready"):
             task, = self.tick("done")
         tasks.accept(self.cfg, task)
+        self.fake.pr_view["headRefOid"] = head or task["pr_head"]
         self.fake.pr_view["statusCheckRollup"] = [
             {"name": "links`; rm -rf $(x)", "conclusion": "FAILURE", "detailsUrl": "https://github.com/o/r/actions/runs/11/job/22"},
             {"name": "unit", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/o/r/actions/runs/11/job/23"},
             {"context": "ci/outside", "state": "ERROR", "detailsUrl": "https://ci.example/build/5; echo"}]
         task["pr_checked"] = 0
         tasks.save(task)
+        if not read:
+            return task
         task, = self.tick()
+        return task
+
+    def read_pr(self, head):
+        """A pass that reads the pull request again, GitHub now reporting its checks for `head`."""
+        self.fake.pr_view["headRefOid"] = head
+        task, = tasks.load_all()
+        task["pr_checked"] = 0
+        tasks.save(task)
+        task, = self.tick()
+        return task
+
+    def unfixed(self):
+        """The queued Fix checks round starts and finishes without changing the branch."""
+        task, = self.tick()
+        (tasks.work(task) / tasks.REPORT).write_text("links failed because the service was down.\n", encoding="utf-8")
+        task, = self.tick("done")
         return task
 
     def rate_limited_job(self):
@@ -1310,8 +1330,8 @@ class TasksTest(ProjectTest):
     def test_checks_that_turn_failing_start_fix_checks_once_and_the_cap_stops_the_next_head(self):
         task = self.failing_pr(rounds=1)
         pushed = task["pr_head"]
-        self.assertEqual((task["state"], task["round"], task["fixing"]["head"], task["fixing"]["auto"]),
-                         ("queued", 2, pushed, True))
+        self.assertEqual((task["state"], task["round"], task["fixing"]["head"], task["auto_fix"]["round"]),
+                         ("queued", 2, pushed, 2))
         self.assertEqual(task["history"][-1]["text"], "Fix checks started: links rm -rf (x), ci/outside failed")
         task, = self.tick()
         self.assertIn(f"fail on the branch's head, commit {pushed}", self.fake.launched[-1]["prompt"])
@@ -1320,21 +1340,65 @@ class TasksTest(ProjectTest):
             task, = self.tick("done")
         tasks.accept(self.cfg, task)
         self.assertNotEqual(task["pr_head"], pushed)
-        task, = self.tick()  # the checks fail on the new head too: the one round is spent
+        task = self.read_pr(task["pr_head"])  # the checks fail on the new head too: the one round is spent
         self.assertEqual((task["state"], task["checks"], task["round"], len(self.fake.launched)), ("pr_open", "failing", 2, 2))
         self.assertIn("fix", web.allowed(task))
         tasks.fix(self.cfg, task)  # the button still starts a round
-        self.assertEqual((task["state"], task["round"], "auto" in task["fixing"]), ("queued", 3, False))
+        self.assertEqual((task["state"], task["round"], "auto_fix" in task), ("queued", 3, False))
+        self.assertEqual(web.fix_notes(task), ["Fixes the pull request's failing checks: links rm -rf (x), ci/outside"])
+
+    def test_fix_checks_waits_while_github_reports_a_head_the_branch_here_is_not_on(self):
+        task = self.failing_pr(rounds=1, head="0" * 40)  # pushed from elsewhere, or a push GitHub has not seen
+        self.assertEqual((task["state"], task["checks"], task["round"], task.get("fixed_on_own", 0)),
+                         ("pr_open", "failing", 1, 0))
+        task = self.read_pr(task["pr_head"])  # the round was left for the head the branch is on
+        self.assertEqual((task["state"], task["round"], task["fixed_on_own"]), ("queued", 2, 1))
+
+    def test_fix_checks_does_not_return_to_a_head_it_already_tried(self):
+        task = self.failing_pr(rounds=3)
+        first = task["pr_head"]
+        task = self.unfixed()
+        self.assertEqual(task["state"], "pr_open")
+        self.git_in(task, "commit", "--allow-empty", "-m", "Pushed from elsewhere")
+        second = self.git_in(task, "rev-parse", "HEAD").stdout.strip()
+        task = self.read_pr(second)
+        self.assertEqual((task["state"], task["round"]), ("queued", 3))
+        task = self.unfixed()
+        self.git_in(task, "reset", "--hard", first)
+        task = self.read_pr(first)  # back on the first head, which had its round
+        self.assertEqual((task["state"], task["round"], task["fixed_on_own"]), ("pr_open", 3, 2))
+
+    def test_an_automatic_fix_checks_round_is_saved_with_its_count_in_one_write(self):
+        task = self.failing_pr(rounds=1, read=False)
+        tasks.check_pr(self.cfg, task)  # what the pass saves afterwards is not on disk yet
+        task, = tasks.load_all()
+        self.assertEqual((task["state"], task["fixed_on_own"], task["fixed_heads"], task["auto_fix"]["round"]),
+                         ("queued", 1, [task["pr_head"]], 2))
+        self.assertEqual(task["history"][-1]["text"], "Fix checks started: links rm -rf (x), ci/outside failed")
+
+    def test_the_task_page_names_an_automatic_round_after_its_session_is_collected(self):
+        task = self.failing_pr(rounds=1)
+        task, = self.tick()
+        self.edit(task, "one\nfixed\n")
+        task, = self.tick("done")
+        self.assertNotIn("fixing", task)
+        self.assertIn("Fix checks started: links rm -rf (x), ci/outside failed", web.task_view(task)["notes"])
+        task, = self.tick("done")
+        self.assertEqual(task["state"], "ready")
+        self.assertIn("Fix checks started: links rm -rf (x), ci/outside failed", web.task_view(task)["notes"])
+
+    def test_the_task_page_names_an_automatic_round_that_changed_nothing(self):
+        self.failing_pr(rounds=1)
+        task = self.unfixed()
+        self.assertEqual(web.task_view(task)["notes"][:2], [
+            "Fix checks started: links rm -rf (x), ci/outside failed",
+            "The Fix checks session changed nothing on the branch; its report says why"])
 
     def test_fix_checks_starts_once_for_a_head_however_many_rounds_are_left(self):
         task = self.failing_pr(rounds=3)
-        task, = self.tick()
-        (tasks.work(task) / tasks.REPORT).write_text("links failed because the service was down.\n", encoding="utf-8")
-        task, = self.tick("done")
+        task = self.unfixed()
         self.assertEqual((task["state"], task["unfixed"]), ("pr_open", 2))
-        task["pr_checked"] = 0
-        tasks.save(task)
-        task, = self.tick()  # the same head still fails: no second round for it
+        task = self.read_pr(task["pr_head"])  # the same head still fails: no second round for it
         self.assertEqual((task["state"], task["checks"], task["round"], len(self.fake.launched)), ("pr_open", "failing", 2, 2))
 
     def test_no_fix_checks_rounds_leaves_a_failing_pull_request_open_with_the_button(self):
@@ -1355,7 +1419,7 @@ class TasksTest(ProjectTest):
             task, = self.tick("done")
         tasks.accept(self.cfg, task)
         subprocess.run(["git", "worktree", "remove", "--force", str(tasks.work(task))], cwd=self.repo, check=True)
-        self.fake.pr_view["statusCheckRollup"] = [{"name": "unit", "conclusion": "FAILURE"}]
+        self.fake.pr_view |= {"headRefOid": task["pr_head"], "statusCheckRollup": [{"name": "unit", "conclusion": "FAILURE"}]}
         task, = self.tick()
         self.assertEqual((task["state"], task["checks"], task["round"]), ("pr_open", "failing", 1))
         self.assertEqual(task["history"][-1]["text"],
