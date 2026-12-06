@@ -202,6 +202,11 @@ class ClaimsTest(unittest.TestCase):
         self.assertIn("Undo can overwrite it", read("docs/board.md"))
         self.assertIn("guards no write", read("docs/api.md"))
 
+    def test_merge_names_what_waiting_for_the_checks_needs(self):
+        for path, text in (("docs/api.md", read("docs/api.md")), ("vscode/README.md", read("vscode/README.md"))):
+            self.assertIn("auto-merge", text, path)
+            self.assertIn("plain merge", text, path)
+
     def test_contributing_names_the_node_the_lockfile_needs(self):
         self.assertIn(f"Node.js {node_floor()} or newer", read("CONTRIBUTING.md"))
         self.assertRegex(read(".github/workflows/ci.yml"), r"node-version: 22\b")

@@ -313,10 +313,13 @@ def ready_status(task):
 
 
 def pr_status(task):
-    """Where a task with an open pull request stands: its conflicts, or its checks."""
+    """Where a task with an open pull request stands: its conflicts, or its checks, and whether GitHub merges
+    it once they pass."""
     if task.get("conflicts"):
         return "warn", "Pull request conflicts with its base"
     checks = task.get("checks", "not read yet")
+    if task.get("auto_merge"):
+        return TONES.get(checks, "neutral"), f"Merges when the required checks pass; checks {checks}"
     return TONES.get(checks, "neutral"), f"Pull request open, checks {checks}"
 
 

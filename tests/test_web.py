@@ -894,6 +894,25 @@ class AgentTest(ApiTest):
         task, = self.pass_()
         self.assertEqual((task["state"], len(self.fake.launched)), ("working", 1))
 
+    def test_a_merge_that_waits_for_the_required_checks_says_so_on_the_card_and_the_page(self):
+        call = self.api()
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            self.tick("done")
+        self.assertEqual(call("/api/task/1/accept", "POST")[1]["state"], "pr_open")
+        self.fake.checks_pending = True
+        code, shown = call("/api/task/1/merge", "POST")
+        self.assertEqual((code, shown["state"]), (200, "pr_open"))
+        self.assertEqual(call("/api/task/1")[1]["status"], "Merges when the required checks pass; checks not read yet")
+        task, = tasks.load_all()
+        task["checks"] = "failing"
+        self.assertEqual(web.status(task), ("warn", "Merges when the required checks pass; checks failing"))
+        self.assertIn("fix", web.allowed(task))  # a fix pushed to the branch merges once its checks pass
+        task["conflicts"] = True
+        self.assertEqual(web.status(task), ("warn", "Pull request conflicts with its base"))
+
     def test_a_review_with_no_codex_is_held_naming_it_and_retry_runs_it(self):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
