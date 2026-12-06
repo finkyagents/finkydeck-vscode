@@ -1356,12 +1356,41 @@ class TasksTest(ProjectTest):
         self.assertEqual(tasks.retired_issues(), {("acme/widgets", 31), ("acme/planning", 40)})
         self.assertEqual(len(json.loads(kept.read_text(encoding="utf-8"))["issues"]), 2)
 
-        # Entries that are not a repository and a number are skipped; a file that cannot be read is empty.
+        # Entries that are not a repository and a number are skipped.
         kept.write_text(json.dumps({"issues": [["acme/widgets", 31], ["x", "7"], [5, 5], ["x", True], "x"]}),
                         encoding="utf-8")
         self.assertEqual(tasks.retired_issues(), {("acme/widgets", 31)})
-        kept.write_text("not json", encoding="utf-8")
-        self.assertEqual(tasks.retired_issues(), set())
+
+    def test_a_retirement_history_that_cannot_be_read_is_an_error_and_retire_keeps_it(self):
+        self.widgets()
+        task = tasks.add(self.cfg, "widgets", "dev", "Fix it", "Fix", issue=31)
+        task["state"] = "rejected"
+        tasks.save(task)
+        kept = config.HOME / "tasks" / tasks.RETIRED_ISSUES
+        self.assertEqual(tasks.retired_issues(), set())  # none yet: nothing retired
+        later = time.time() + 31 * 86400
+        for text in ("not json", '["acme/widgets", 7]', '{"issues": "acme/widgets"}'):
+            kept.write_text(text, encoding="utf-8")
+            with self.subTest(text=text):
+                self.assertRaises(ValueError, tasks.retired_issues)
+                with tasks.LOCK:
+                    self.assertRaises(ValueError, tasks.retire, self.cfg, later)
+                # Nothing removed, and the history left as it was for someone to look at.
+                self.assertEqual([each["id"] for each in tasks.load_all()], [task["id"]])
+                self.assertEqual(kept.read_text(encoding="utf-8"), text)
+        kept.write_text('{"issues": [["acme/widgets", 7]]}', encoding="utf-8")
+        kept.chmod(0)
+        try:
+            self.assertRaises(PermissionError, tasks.retired_issues)
+            with tasks.LOCK:
+                self.assertRaises(PermissionError, tasks.retire, self.cfg, later)
+        finally:
+            kept.chmod(0o600)
+        self.assertEqual([each["id"] for each in tasks.load_all()], [task["id"]])
+        # Readable again, retire adds to what it held.
+        with tasks.LOCK:
+            self.assertEqual(tasks.retire(self.cfg, later), [task["id"]])
+        self.assertEqual(tasks.retired_issues(), {("acme/widgets", 7), ("acme/widgets", 31)})
 
     def test_changes_list_untracked_files_and_keep_gits_bytes(self):
         (self.repo / "crlf.txt").write_bytes(b"a\r\nb\r\n")

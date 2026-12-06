@@ -193,6 +193,28 @@ class KeepTest(ProjectTest):
         keep.tick(self.cfg, self.stop)
         self.assertEqual(self.issues(), [31, 32])
 
+    def test_a_retirement_history_that_cannot_be_read_starts_nothing(self):
+        self.ticket(31)
+        board.view(self.cfg, "acme/1")
+        keep.switch(self.cfg, "PVTI_30", True)
+        kept = config.HOME / "tasks" / tasks.RETIRED_ISSUES
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        # It might name #31; until it can be read, the pass starts nothing and says why on the band.
+        kept.write_text("not json", encoding="utf-8")
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.issues(), [])
+        self.assertIn("Keep going could not read this epic", keep.load()["PVTI_30"]["log"][-1]["text"])
+        kept.write_text('{"issues": []}', encoding="utf-8")
+        kept.chmod(0)
+        try:
+            keep.tick(self.cfg, self.stop)
+        finally:
+            kept.chmod(0o600)
+        self.assertEqual(self.issues(), [])
+        # Read again, it lets the ticket start.
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.issues(), [31])
+
     def test_a_ticket_no_longer_under_the_epic_is_not_started(self):
         self.ticket(31)
         self.ticket(39, parent=None)  # under no epic
