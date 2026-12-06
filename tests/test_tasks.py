@@ -1360,6 +1360,33 @@ class TasksTest(ProjectTest):
         for task in (dev, research):  # the rules every brief has: commit on the deck's branch, never push
             self.assertIn("Commit your work on this branch. Do not push", tasks.brief(self.cfg, task))
 
+    def test_with_review_off_the_built_in_briefs_promise_no_codex_review(self):
+        self.cfg["projects"]["demo"]["review"] = False  # finished work goes straight to Ready
+        for kind in ("dev", "research"):
+            _, job = tasks.job_of(self.cfg, tasks.add(self.cfg, "demo", kind, "Pick a library", "Compare them"), False)
+            self.assertIn("Start no reviewer, neither a review subagent nor a review command. Run no production", job)
+            self.assertNotIn("Codex", job)
+
+    def test_a_research_task_with_no_skill_runs_its_built_in_brief_to_ready(self):
+        tasks.add(self.cfg, "demo", "research", "Pick a library", "Compare them")
+        task, = self.tick()
+        brief = self.fake.launched[0]["prompt"]
+        for words in ("write the result as a Markdown note at docs/research/pick-a-library.md", "Start no reviewer",
+                      "`## Assumptions`", "`## Not checked`", "Commit your work on this branch. Do not push"):
+            self.assertIn(words, brief, words)
+        tree = tasks.work(task)
+        (tree / "docs/research").mkdir(parents=True, exist_ok=True)
+        (tree / "docs/research/pick-a-library.md").write_text("# Pick a library\n\n## Proposed tickets\n- Use X.\n",
+                                                              encoding="utf-8")
+        report = "Compared two libraries.\n\n## Assumptions\nNone.\n\n## Not checked\nNone.\n"
+        (tree / tasks.REPORT).write_text(report, encoding="utf-8")
+        for _ in range(3):
+            task, = self.tick("done")
+        self.assertEqual((task["state"], task["review"]["verdict"]), ("ready", "APPROVED"))
+        self.assertEqual(tasks.report(task), report)
+        self.assertIn("docs/research/pick-a-library.md", tools.git("show", "--name-only", "--format=", task["head"], cwd=tree))
+        self.assertEqual(tasks.tree_git(self.cfg, task, "status", "--porcelain"), "")
+
     def test_a_skill_or_a_revision_round_brings_no_built_in_workflow(self):
         self.cfg["projects"]["demo"]["workflows"] = {"dev": "build-it"}
         dev = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt") | {"branch": "deck/1"}
