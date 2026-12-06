@@ -418,7 +418,7 @@
    "scope": "project",
    "type": "choice",
    "default": "auto",
-   "help": "The permission mode of the background sessions",
+   "help": "The permission mode of the background sessions; bypassPermissions lets a session run any command with no prompt",
    "group": "Project",
    "apply": "live",
    "choices": [
@@ -428,7 +428,10 @@
     "plan",
     "dontAsk",
     "bypassPermissions"
-   ]
+   ],
+   "warn": {
+    "bypassPermissions": "bypassPermissions lets a session run any command with no prompt"
+   }
   },
   {
    "key": "sandbox_read",
@@ -761,7 +764,8 @@
    },
    "docs": {
     "path": "/tmp/docs-site",
-    "review": false
+    "review": false,
+    "permission_mode": "bypassPermissions"
    }
   },
   "board_status": {

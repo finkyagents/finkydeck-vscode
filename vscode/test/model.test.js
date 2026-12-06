@@ -1018,6 +1018,26 @@ test("the Settings tab is drawn from the schema: every setting once, with its va
                                                boardStatus: { all: [], boards: [] } });
 });
 
+test("the Settings tab warns under a permission mode of bypassPermissions, and under no other", () => {
+  const sentence = "bypassPermissions lets a session run any command with no prompt";
+  const mode = (view, name) => view.projects.find((p) => p.name === name).fields.find((f) => f.key === "permission_mode");
+  const view = model.settingsView(held);
+  assert.deepEqual([mode(view, "docs").text, mode(view, "docs").warning], ["bypassPermissions", sentence]);
+  assert.deepEqual([mode(view, "app").text, mode(view, "app").warning], ["auto", ""]); // unset: the default, auto
+  for (const choice of ["auto", "acceptEdits", "default", "plan", "dontAsk", "bypassPermissions"]) {
+    const projects = { ...held.values.projects, docs: { ...held.values.projects.docs, permission_mode: choice } };
+    const shown = mode(model.settingsView({ ...held, values: { ...held.values, projects } }), "docs");
+    assert.equal(shown.warning, choice === "bypassPermissions" ? sentence : "", choice);
+  }
+  // Every other field, and a schema that names no warning, carries none.
+  const fields = [...view.deck.flatMap((g) => g.fields), ...view.projects.flatMap((p) => p.fields)];
+  assert.deepEqual(fields.filter((f) => f.warning).map((f) => f.id), ["project:docs:permission_mode"]);
+  const plain = held.schema.map((s) => ({ ...s, warn: undefined }));
+  assert.equal(mode(model.settingsView({ ...held, schema: plain }), "docs").warning, "");
+  const odd = held.schema.map((s) => (s.key === "permission_mode" ? { ...s, warn: ["bypassPermissions"] } : s));
+  assert.equal(mode(model.settingsView({ ...held, schema: odd }), "docs").warning, "");
+});
+
 test("settingsMessage lets through only keys of the schema, projects config.toml has and boards the tab shows", () => {
   const set = (extra) => model.settingsMessage({ command: "set", ...extra }, held);
   assert.deepEqual(set({ scope: "deck", key: "max_parallel", value: 5 }),
