@@ -1713,7 +1713,8 @@ def check_pr(cfg, task):
     closed."""
     task["pr_checked"] = time.time()
     try:
-        pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "state,statusCheckRollup,mergeable,autoMergeRequest"],
+        pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json",
+                                     "state,statusCheckRollup,mergeable,autoMergeRequest,headRefOid"],
                                     cwd=cfg["projects"][task["project"]]["path"]))
     except (Hold, ValueError):
         task["checks"] = "unavailable"
@@ -1726,10 +1727,27 @@ def check_pr(cfg, task):
         task["conflicts"] = True
     elif pull.get("mergeable") == "MERGEABLE":
         task.pop("conflicts", None)
-    if not pull.get("autoMergeRequest"):
-        task.pop("auto_merge", None)
+    keep_auto_merge(cfg, task, pull)
     if pull["state"] in ("MERGED", "CLOSED"):
         finish(cfg, task, "merged" if pull["state"] == "MERGED" else "rejected")
+
+
+def keep_auto_merge(cfg, task, pull):
+    """Follow the auto-merge a Merge turned on: drop it once GitHub has, and turn it off while the branch's
+    head is a commit the deck did not push, so GitHub never merges one that nobody reviewed."""
+    if not pull.get("autoMergeRequest"):
+        task.pop("auto_merge", None)
+        return
+    if pull["state"] != "OPEN" or not task.get("pr_head") or pull.get("headRefOid") in (None, task["pr_head"]):
+        return
+    try:
+        tools.run(["gh", "pr", "merge", task["pr"], "--disable-auto"], cwd=cfg["projects"][task["project"]]["path"])
+    except Hold as error:
+        task["auto_merge_off"] = f"Auto-merge is still on, though the branch has a commit the deck did not push: {error}"
+        return
+    task.pop("auto_merge", None)
+    task["auto_merge_off"] = ("Auto-merge turned off: the branch has a commit the deck did not push, and Merge "
+                              "merges only the commit the deck pushed")
 
 
 def first_starts(cfg, hold=None):
@@ -2122,17 +2140,11 @@ def link_issue(cfg, task):
 
 def merge(cfg, task):
     require(task, "pr_open")
-    if is_public(cfg, task):
-        # The squash commit may be made of the pull request's title and body as they are now, edited on
-        # GitHub or not: read them again.
-        patterns = deny_patterns(cfg, task)
-        pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "title,body"], cwd=cfg["projects"][task["project"]]["path"]))
-        found = text_matches(lambda line: any(pattern.search(line) for pattern in patterns), pull.get("title") or "", pull.get("body") or "")
-        if found:
-            raise Hold("The deny list matched in " + "; ".join(found[:20]) + ". Edit the pull request on GitHub, then Merge.")
+    message = checked_message(cfg, task)
     project = cfg["projects"][task["project"]]
+    task.pop("auto_merge_off", None)
     try:
-        merge_pull(task, project)
+        merge_pull(task, project, message)
     except Hold as error:
         # gh's words for a pull request that conflicts with its base; failing checks or a protected
         # branch are "not mergeable" too, and Resolve would not help them.
@@ -2155,13 +2167,35 @@ def merge(cfg, task):
     save(task)
 
 
-def merge_pull(task, project):
+def checked_message(cfg, task):
+    """The commit text a public project's merge passes to gh: the pull request's title and body as they are
+    now, edited on GitHub or not, once the deny list passes them. GitHub may make the commit later, once
+    the checks pass, and then takes this text rather than an edit made in between. Other projects, and
+    a rebase, keep GitHub's own message."""
+    if not is_public(cfg, task):
+        return []
+    patterns = deny_patterns(cfg, task)
+    pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "title,body"], cwd=cfg["projects"][task["project"]]["path"]))
+    title, body = pull.get("title") or "", pull.get("body") or ""
+    found = text_matches(lambda line: any(pattern.search(line) for pattern in patterns), title, body)
+    if found:
+        raise Hold("The deny list matched in " + "; ".join(found[:20]) + ". Edit the pull request on GitHub, then Merge.")
+    method = cfg["projects"][task["project"]]["merge_method"]
+    if method == "squash":
+        return [f"--subject={title} (#{task['pr'].rstrip('/').rsplit('/', 1)[-1]})", f"--body={body}"]
+    if method == "merge":
+        return ["--body=" + "\n\n".join(part for part in (title, body) if part)]
+    return []
+
+
+def merge_pull(task, project, message):
     """Ask GitHub to merge the pull request once its required checks pass; gh merges one with nothing
     pending at once. A repository that does not allow auto-merge gets a plain merge, which fails while
     the checks still run."""
-    # Merge only the commit the deck pushed, never one added to the pull request afterwards.
+    # Merge only the commit the deck pushed, never one added to the pull request afterwards. GitHub holds
+    # auto-merge to it only when it is turned on: the pull request poll turns it off if the head moves.
     match = ["--match-head-commit", task["pr_head"]] if task.get("pr_head") else []
-    command = ["gh", "pr", "merge", task["pr"], f"--{project['merge_method']}", *match]
+    command = ["gh", "pr", "merge", task["pr"], f"--{project['merge_method']}", *match, *message]
     try:
         tools.run([*command, "--auto"], cwd=project["path"], timeout=120)
     except Hold as error:
