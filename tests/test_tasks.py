@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 from support import ProjectTest
 
-from deck import config, system, tasks, tools
+from deck import config, system, tasks, tools, web
 
 
 class TasksTest(ProjectTest):
@@ -120,8 +120,10 @@ class TasksTest(ProjectTest):
     def git_in(self, task, *args, check=True):
         return subprocess.run(["git", *args], cwd=tasks.work(task), capture_output=True, text=True, check=check)
 
-    def failing_pr(self):
-        """A task whose pull request is open and has one failing check, links, and one passing."""
+    def failing_pr(self, rounds=0):
+        """A task whose pull request is open and has one failing check, links, and one passing. `rounds` is
+        how many Fix checks rounds the deck may start on its own."""
+        self.cfg["projects"]["demo"]["fix_checks_rounds"] = rounds
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
         self.edit(task, "one\n")
@@ -1278,6 +1280,86 @@ class TasksTest(ProjectTest):
             tasks.fix(self.cfg, task)
         self.assertIn("is closed", str(refused.exception))
         self.assertEqual((task["state"], task["round"]), ("pr_open", 1))
+
+    def test_an_open_pull_request_is_read_each_minute_while_its_checks_run_and_each_five_once_they_pass(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        tasks.accept(self.cfg, task)
+        self.fake.pr_view["statusCheckRollup"] = [{"name": "unit", "conclusion": ""}]
+
+        def read_after(seconds):
+            """Whether a pass reads the pull request `seconds` after the last read, and its checks then."""
+            task, = tasks.load_all()
+            task["pr_checked"] = time.time() - seconds
+            tasks.save(task)
+            reads = sum(args[:2] == ["pr", "view"] for args in self.fake.gh)
+            task, = self.tick()
+            return sum(args[:2] == ["pr", "view"] for args in self.fake.gh) > reads, task.get("checks")
+
+        self.assertEqual(self.tick()[0]["checks"], "running")  # not read yet: read on the first pass
+        self.assertEqual(read_after(50), (False, "running"))
+        self.assertEqual(read_after(70), (True, "running"))
+        self.fake.pr_view["statusCheckRollup"] = [{"name": "unit", "conclusion": "SUCCESS"}]
+        self.assertEqual(read_after(70), (True, "passing"))
+        self.assertEqual(read_after(290), (False, "passing"))
+        self.assertEqual(read_after(310), (True, "passing"))
+
+    def test_checks_that_turn_failing_start_fix_checks_once_and_the_cap_stops_the_next_head(self):
+        task = self.failing_pr(rounds=1)
+        pushed = task["pr_head"]
+        self.assertEqual((task["state"], task["round"], task["fixing"]["head"], task["fixing"]["auto"]),
+                         ("queued", 2, pushed, True))
+        self.assertEqual(task["history"][-1]["text"], "Fix checks started: links rm -rf (x), ci/outside failed")
+        task, = self.tick()
+        self.assertIn(f"fail on the branch's head, commit {pushed}", self.fake.launched[-1]["prompt"])
+        self.edit(task, "one\nfixed\n")
+        for _ in ("testing", "ready"):
+            task, = self.tick("done")
+        tasks.accept(self.cfg, task)
+        self.assertNotEqual(task["pr_head"], pushed)
+        task, = self.tick()  # the checks fail on the new head too: the one round is spent
+        self.assertEqual((task["state"], task["checks"], task["round"], len(self.fake.launched)), ("pr_open", "failing", 2, 2))
+        self.assertIn("fix", web.allowed(task))
+        tasks.fix(self.cfg, task)  # the button still starts a round
+        self.assertEqual((task["state"], task["round"], "auto" in task["fixing"]), ("queued", 3, False))
+
+    def test_fix_checks_starts_once_for_a_head_however_many_rounds_are_left(self):
+        task = self.failing_pr(rounds=3)
+        task, = self.tick()
+        (tasks.work(task) / tasks.REPORT).write_text("links failed because the service was down.\n", encoding="utf-8")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["unfixed"]), ("pr_open", 2))
+        task["pr_checked"] = 0
+        tasks.save(task)
+        task, = self.tick()  # the same head still fails: no second round for it
+        self.assertEqual((task["state"], task["checks"], task["round"], len(self.fake.launched)), ("pr_open", "failing", 2, 2))
+
+    def test_no_fix_checks_rounds_leaves_a_failing_pull_request_open_with_the_button(self):
+        task = self.failing_pr(rounds=0)
+        self.assertEqual((task["state"], task["checks"], task["round"], "fixing" in task), ("pr_open", "failing", 1, False))
+        self.assertEqual(web.allowed(task)[0], "fix")
+        task["pr_checked"] = 0
+        tasks.save(task)
+        task, = self.tick()
+        self.assertEqual((task["state"], len(self.fake.launched)), ("pr_open", 1))
+
+    def test_fix_checks_that_cannot_start_leaves_the_pull_request_open_and_says_why(self):
+        self.cfg["projects"]["demo"]["fix_checks_rounds"] = 1
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        tasks.accept(self.cfg, task)
+        subprocess.run(["git", "worktree", "remove", "--force", str(tasks.work(task))], cwd=self.repo, check=True)
+        self.fake.pr_view["statusCheckRollup"] = [{"name": "unit", "conclusion": "FAILURE"}]
+        task, = self.tick()
+        self.assertEqual((task["state"], task["checks"], task["round"]), ("pr_open", "failing", 1))
+        self.assertEqual(task["history"][-1]["text"],
+                         "Fix checks did not start: The task's worktree is gone, so there is no branch to fix")
 
     def test_the_pr_check_clears_conflicts_github_no_longer_reports(self):
         task = self.conflicting_pr()
