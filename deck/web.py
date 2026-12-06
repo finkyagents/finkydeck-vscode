@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs
 
-from . import board, config, events, keep, redact, system, tasks, tokens, tools
+from . import board, config, events, keep, preflight, redact, system, tasks, tokens, tools
 from .tools import Hold
 
 ROOT = Path(__file__).resolve().parents[1]  # the checkout the deck runs from
@@ -51,6 +51,32 @@ SIGN_IN = tokens.Checker()  # the bearer check, against the hashes in token.hash
 # Set, under tasks.LOCK, once /api/shutdown is accepted: from then on the loop starts no test run or
 # review and the API takes no action, so a stop never cuts short work it did not warn about.
 SHUTTING = threading.Event()
+CREATE_GRACE = 10  # seconds a stopping deck waits, once its commands have ended, for new issues to be answered
+
+
+class Creating:
+    """The requests creating an issue. A stopping deck waits for them to send their answers before it
+    ends: their threads are daemons, and a client that never heard back would make the issue again."""
+
+    def __init__(self):
+        self.count, self.changed = 0, threading.Condition()
+
+    def __enter__(self):
+        with self.changed:
+            self.count += 1
+
+    def __exit__(self, *_):
+        with self.changed:
+            self.count -= 1
+            self.changed.notify_all()
+
+    def wait(self, timeout):
+        """Whether every one has answered within `timeout` seconds."""
+        with self.changed:
+            return self.changed.wait_for(lambda: not self.count, timeout)
+
+
+CREATING = Creating()
 STATUS: dict[str, Any] = {"listing": [], "windows": [], "hold": "Quota not read yet", "error": ""}
 TONES = {"working": "active", "testing": "active", "reviewing": "active", "ready": "good", "answered": "good", "merged": "good", "held": "warn",
          "APPROVED": "good", "REVISE": "warn", "passing": "good", "failing": "warn", "busy": "active",
@@ -130,10 +156,12 @@ def loop(cfg):
             waiting = any(task["state"] == "queued" for task in tasks.load_all())
             # Work starts only on a reading at most limits_often_seconds old; otherwise the limits loop reads it.
             quota = claude_quota(cfg, cfg["limits_often_seconds"]) if waiting else tools._admission
+            hold = quota["hold"] if waiting else None
+            labels = preflight.survey(cfg, tasks.first_starts(cfg, hold))  # gh, before the lock
             with tasks.LOCK:
                 if SHUTTING.is_set():
                     return
-                tasks.tick(cfg, listing, quota["hold"] if waiting else None, listed_at)
+                tasks.tick(cfg, listing, hold, listed_at, labels)
             before = json.dumps(STATUS, sort_keys=True, default=str)
             STATUS.update(listing=listing, windows=quota["windows"], hold=quota["hold"], error="")
             retire(cfg)
@@ -325,16 +353,20 @@ def others(mine):
 
 
 def fix_notes(task):
-    """The notes of a Fix checks round (what it fixes while it runs, and that it changed nothing when it
-    did not), or what you said when you sent this round's work back."""
-    if task.get("fixing"):
-        return ["Fixes the pull request's failing checks: " + ", ".join(check["name"] for check in task["fixing"]["checks"])]
+    """What you asked for when sending work back, or what a Fix checks round fixes and whether it changed anything.
+    A round the deck started when the checks failed, not one you pressed, stays named after it finishes,
+    until another Fix checks round starts."""
+    found = []
+    if task.get("auto_fix"):
+        found.append(f"Fix checks started: {', '.join(task['auto_fix']['checks'])} failed")
+    elif task.get("fixing"):
+        found.append("Fixes the pull request's failing checks: " + ", ".join(check["name"] for check in task["fixing"]["checks"]))
     if task.get("unfixed") == task.get("round") and task.get("state") == "pr_open":
-        return ["The Fix checks session changed nothing on the branch; its report says why"]
+        found.append("The Fix checks session changed nothing on the branch; its report says why")
     sent = task.get("sent_back") or {}
     if sent.get("text") and sent.get("round") == task.get("round"):
-        return [f"You sent it back: {sent['text']}"]
-    return []
+        found.append(f"You sent it back: {sent['text']}")
+    return found
 
 
 def notes(task, cfg=None):
@@ -673,7 +705,9 @@ def new_item(cfg, sent):
             answer["start_error"] = "Its card could not be read, so it did not start; run it from the board"
         elif start:
             answer["task"] = run_card(cfg, made["row"]["item"], start, None)
-    except (Hold, AttributeError, KeyError, TypeError, ValueError) as problem:
+    # Decorating the card reads the deck's task files, and starting it runs commands a stopping deck ends:
+    # neither failure may lose the issue.
+    except (Hold, AttributeError, KeyError, TypeError, ValueError, OSError, tools.Stopping) as problem:
         if start:
             answer["start_error"] = str(problem)
         else:
@@ -833,6 +867,12 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def api(self, method, sent=None):
+        # A new issue's answer is sent inside CREATING, so a stopping deck waits for it.
+        new_issue = method == "POST" and self.path.partition("?")[0] == "/api/board/item"
+        with CREATING if new_issue else contextlib.nullcontext():
+            self.call_api(method, sent)
+
+    def call_api(self, method, sent):
         cfg, sent = self.deck_server.cfg, sent or {}
         path, _, query = self.path.partition("?")
         # A path that is not UTF-8 arrives percent-encoded byte by byte, and keeps those bytes.
@@ -1037,6 +1077,9 @@ def serving(cfg, port):
             # Codex reviews and test runs end with the deck rather than running on unwatched; they leave no
             # result, so the deck runs them again once it starts.
             tools.stop_children()
+            if not CREATING.wait(CREATE_GRACE):
+                print("The deck stopped before it answered every new issue; refresh the board to find them",
+                      file=sys.stderr, flush=True)
             with tools.CHILDREN_LOCK:
                 tools.CHILDREN_FILE = None
             children.unlink(missing_ok=True)

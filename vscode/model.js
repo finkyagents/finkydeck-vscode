@@ -208,6 +208,15 @@ function readsTokenHash(version) {
   return Boolean(found) && (Number(found[1]) > 0 || Number(found[2]) >= 12);
 }
 
+// The deck runs only on macOS in this release: its process, sandbox and login calls are macOS's. Elsewhere
+// the extension says so and starts nothing. The words are the deck's own refusal in deck/__main__.py.
+const MACOS_ONLY = "FinkyDeck runs on macOS in this release. Windows support is next.";
+
+/** @param {unknown} platform process.platform */
+function runsHere(platform) {
+  return platform === "darwin";
+}
+
 // Where Start looks for a Python 3.11 or newer, in order: the finkydeck.python setting, versioned names
 // on PATH, the usual install folders (Homebrew, then uv's ~/.local/bin), and last python3, which on a
 // Mac is often the system's 3.9.
@@ -260,11 +269,34 @@ function pythonInstall(platform) {
   return PYTHON_INSTALL[platform] || "Install Python 3.11 or newer";
 }
 
+// A project's setup gap the extension fixes itself: Trust folder opens a terminal running claude there, so
+// you accept its prompt; Create labels runs `deck labels` after a confirm. Each takes only what it needs
+// from the check, or null when the check does not carry it in the shape expected.
+function setupFix(action) {
+  if (!action || typeof action !== "object") return null;
+  if (action.kind === "trust" && typeof action.folder === "string" && action.folder.startsWith("/") && !action.folder.includes("\0")) {
+    return { action: "trustFolder", fix: "Trust folder", folder: action.folder };
+  }
+  if (action.kind === "labels" && !projectNameProblem(action.project) && typeof action.repo === "string"
+      && Array.isArray(action.labels) && action.labels.length && action.labels.every((l) => typeof l === "string")) {
+    return { action: "createLabels", fix: "Create labels", project: action.project, repo: action.repo, labels: action.labels };
+  }
+  return null;
+}
+
+// The `deck labels` arguments for a Create labels row: the repository and labels its confirm showed, so the
+// deck creates nothing else, even if config.toml changed since Setup was checked.
+/** @param {any} check A Create labels row of setupRows. @returns {string[]} */
+function labelsCommand(check) {
+  return ["labels", check.project, `--repo=${check.repo}`, ...check.labels.map((label) => `--label=${label}`), "--json"];
+}
+
 // `deck doctor --json`'s report as the sidebar's Setup checklist: one row per failing check, with its fix.
 // `missing` is set when no Python 3.11 or newer was found, so doctor could not run. A row whose fix is a
 // command of the extension names it in `action`, a SIDEBAR_COMMANDS entry.
 /** @param {{ report?: any, missing?: boolean, platform?: string, error?: string } | null} setup
- *  @returns {{ id: string, label: string, fix: string, detail: string, action?: string }[]} */
+ *  @returns {{ id: string, label: string, fix: string, detail: string, action?: string, folder?: string,
+ *              project?: string, repo?: string, labels?: string[] }[]} */
 function setupRows(setup) {
   if (!setup) return [];
   /** @type {any[]} */
@@ -281,7 +313,8 @@ function setupRows(setup) {
   }
   return failing.map((c) => ({
     id: String(c.id).replace(/[^A-Za-z0-9_-]/g, "-"), label: c.label, fix: String(c.fix || ""), detail: String(c.detail || ""),
-    ...(c.id === "projects" ? { action: "addProject" } : c.id === "doctor" ? { action: "doctor" } : {}) }));
+    ...(c.id === "projects" ? { action: "addProject" } : c.id === "doctor" ? { action: "doctor" } : {}),
+    ...setupFix(c.action) }));
 }
 
 // The deck's own section of the sidebar: whether it runs, its slots, what to update, Setup, the usage
@@ -518,7 +551,8 @@ function taskCard(task) {
     updated: task.updated || 0, issue: task.issue || null, icon: icon(task),
     said: typeof said === "string" ? (said.length > SAID_LIMIT ? "…" + said.slice(-SAID_LIMIT) : said) : "",
     actions: (task.actions || []).filter((name) => Object.hasOwn(TASK_ACTIONS, name))
-      .map((name) => ({ name, label: TASK_ACTIONS[name].short, primary: TASK_ACTIONS[name].primary })),
+      // A held card's status is its reason, and Retry is what clears it: a button beside it, not in More.
+      .map((name) => ({ name, label: TASK_ACTIONS[name].short, primary: TASK_ACTIONS[name].primary || (name === "retry" && task.state === "held") })),
     attach: Boolean(task.attachable && validSession(task.session_id)),
     pr: Boolean(pullRequest(task.pr)), worktree: Boolean(task.worktree),
   };
@@ -550,16 +584,21 @@ function sidebarModel(input) {
 }
 
 const SIDEBAR_COMMANDS = new Set(["ready", "start", "stop", "restart", "forceStop", "showLog", "doctor", "addProject", "reinstall", "openSettings",
-  "pause", "resume", "refresh", "newTask", "openBoard", "pickBoard", "openTask", "act", "attach", "openPullRequest", "openWorktree"]);
+  "pause", "resume", "refresh", "newTask", "openBoard", "pickBoard", "openTask", "act", "attach", "openPullRequest", "openWorktree",
+  "trustFolder", "createLabels"]);
 const TASK_COMMANDS = new Set(["openTask", "act", "attach", "openPullRequest", "openWorktree"]);
 
 // A message from the sidebar's webview, checked: a task it names must be in the state the extension
 // read, and allow what is asked of it; a board must be one the deck listed. Returns the message as
 // used, with the task itself, or null.
-/** @param {{ tasks?: any[], boards?: any }} known @returns {any} */
+/** @param {{ tasks?: any[], boards?: any, setup?: any[] }} known @returns {any} */
 function sidebarMessage(message, known) {
   if (!message || typeof message !== "object" || !SIDEBAR_COMMANDS.has(message.command)) return null;
   const { command } = message;
+  if (command === "trustFolder" || command === "createLabels") {
+    const check = (known.setup || []).find((row) => row.action === command && row.id === message.id);
+    return check ? { command, check } : null;
+  }
   if (command === "openBoard" || command === "pickBoard") {
     const key = typeof message.key === "string" ? message.key : "";
     if (!key) return command === "openBoard" ? { command, key: "" } : null;
@@ -1488,11 +1527,11 @@ function redact(text, known = []) {
 }
 
 module.exports = {
-  readsTokenHash,
+  readsTokenHash, MACOS_ONLY, runsHere,
   REDACTION_KINDS, redact,
   taskSections, icon, validSession, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
   offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, parsePid,
-  pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, setupRows, plistWorkingDirectory,
+  pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, setupRows, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf,
   KINDS, kindChoices, taskForm, specPrompt, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
   taskCard, boardChoices, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage,

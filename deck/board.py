@@ -47,6 +47,7 @@ NAMES = dict(config.DEFAULTS["board_fields"])  # the fields that hold a card's S
 FIRST_NAMES = dict(config.DEFAULTS["board_fields"])
 STALE_AFTER = 90  # a board last synced longer ago than this shows as stale
 BODY_LIMIT = 4096  # the first part of an issue's body a row carries
+ENTRY_LIMIT = 200  # the text a row keeps of each entry on its Blocked by line
 MAX_PAGES = 50  # 5,000 items
 TITLE_LIMIT, NEW_BODY_LIMIT = 256, 65536
 
@@ -55,7 +56,7 @@ FETCH_LOCK = threading.Lock()
 WAKE = threading.Event()  # set to run the loop's next pass now
 CACHE = {}  # "owner/n" -> the board as last read
 WATCHED = {}  # "owner/n" -> watched until
-GONE = {}  # "owner/n" -> when forget_gone dropped it: a read that began before then keeps nothing
+GONE = {}  # "owner/n" -> when forget_gone or forget dropped it: a read that began before then keeps nothing
 LISTED: dict[str, Any] = {"at": 0, "boards": None, "problems": []}
 VIEWER: dict[str, str | None] = {"login": None}
 
@@ -194,10 +195,14 @@ def owners(cfg):
     return sorted({repo.split("/")[0] for repo in repos(cfg)})
 
 
+def may_read(cfg, key):
+    """Whether the deck may read the board `key` under `cfg`: its owner owns a deck project's repository."""
+    return split(key)[0].lower() in owners(cfg)
+
+
 def allowed_key(cfg, key):
-    owner, _ = split(key)
-    if owner.lower() not in owners(cfg):
-        raise Hold(f"{owner} owns no repository of a deck project")
+    if not may_read(cfg, key):
+        raise Hold(f"{split(key)[0]} owns no repository of a deck project")
     return key
 
 
@@ -223,7 +228,7 @@ def boards(cfg, max_age=None):
     with BOARD_LOCK:
         if LISTED["boards"] is not None and time.time() - LISTED["at"] < (BOARDS_AGE if max_age is None else max_age):
             return {"boards": list(LISTED["boards"]), "problems": list(LISTED["problems"])}
-    found, problems = [], []
+    began, found, problems = time.time(), [], []
     for login in owners(cfg):
         try:
             owner = graphql(BOARDS_QUERY, login=login).get("repositoryOwner")
@@ -237,30 +242,48 @@ def boards(cfg, max_age=None):
     with BOARD_LOCK:
         LISTED.update(at=time.time(), boards=found, problems=problems)
     if not problems:
-        forget_gone({board["key"] for board in found})
+        forget_gone({board["key"] for board in found}, began)
     return {"boards": list(found), "problems": problems}
 
 
-def forget_gone(keys):
+def forget_gone(keys, began):
     """Forget the boards that left the list (deleted, or of an owner no project names any more): their
     saved copies, their rows in memory and their watch, so the loop reads them no more. A board's items
     stay on disk only while the deck may still read it. A read of one already under way when it left
     keeps nothing either (see land). Only after a list that read every owner, so an owner that failed to
-    answer keeps its copies."""
+    answer keeps its copies.
+
+    The list began at `began`. A board dropped after that is still forgotten, even when the list names
+    it: the list read the owners as they were before, so it does not clear that board's mark in GONE."""
     kept = {disk(key).name for key in keys}
-    now = time.time()
     with BOARD_LOCK:
-        for key in [key for key in {*CACHE, *WATCHED} if key not in keys]:
-            CACHE.pop(key, None)
-            WATCHED.pop(key, None)
-            GONE[key] = now
-        for key in [key for key in GONE if key in keys]:
+        drop([key for key in {*CACHE, *WATCHED} if key not in keys])
+        for key in [key for key, at in GONE.items() if key in keys and at < began]:
             del GONE[key]  # on the list again
-        prune(config.HOME / "boards", kept)
+        prune(config.HOME / "boards", lambda name: name not in kept)
 
 
-def prune(folder, kept):
-    """Delete the saved board copies in `folder` whose names are not in `kept`. The folder is opened
+def forget(keys):
+    """Forget the boards `keys` as forget_gone forgets one that left the list: their saved copies, their
+    rows in memory and their watch, and what a read of one already under way finds. The loop calls it
+    for a watched board whose owner no deck project names any more, without waiting for the next list."""
+    doomed = {disk(key).name for key in keys}
+    with BOARD_LOCK:
+        drop(keys)
+        prune(config.HOME / "boards", lambda name: name in doomed)
+
+
+def drop(keys):
+    """Take boards out of memory and the watch, and note when in GONE (see land). Under BOARD_LOCK."""
+    now = time.time()
+    for key in keys:
+        CACHE.pop(key, None)
+        WATCHED.pop(key, None)
+        GONE[key] = now
+
+
+def prune(folder, doomed):
+    """Delete the saved board copies in `folder` whose names `doomed` is true of. The folder is opened
     without following a link and each name is deleted inside that open folder, so a link put at the
     folder, or in place of it while this runs, never deletes files elsewhere. Only names disk() gives
     a board are deleted: any other file in the folder is not the deck's to remove."""
@@ -281,7 +304,7 @@ def prune(folder, kept):
             print(f"Saved boards not pruned: {folder} {error}", file=sys.stderr, flush=True)
             return
         for name in names:
-            if not SAVED.fullmatch(name) or name in kept:
+            if not SAVED.fullmatch(name) or not doomed(name):
                 continue
             try:
                 os.unlink(name, dir_fd=handle)
@@ -355,7 +378,27 @@ def row_of(node):
         "updated": content.get("updatedAt") or node.get("updatedAt"),
         "trusted": content.get("authorAssociation") in tools.TRUSTED,
         "url": content.get("url"), "body": (content.get("body") or "")[:BODY_LIMIT],
+        "blocked_by": blockers_of(content.get("body")),
     }
+
+
+def blockers_of(body):
+    """The entries of a ticket's Blocked by line, read from its whole body ([] when it has none): the
+    row's `body` is only a preview, and a line past it still holds the ticket back. Every reference is
+    kept; each entry's text is cut to ENTRY_LIMIT characters. None when the line names a number too long
+    to read: its blockers are unknown, so the ticket stays out of Run ready, and the rest of the board
+    still loads."""
+    try:
+        entries = tools.blockers(body or "") or []
+    except ValueError:
+        return None
+    return [entry | {"text": entry["text"][:ENTRY_LIMIT]} for entry in entries]
+
+
+def blockers_read(row):
+    """Whether a row carries its Blocked by entries: one saved before rows kept them does not, nor one
+    whose line the deck could not read (None)."""
+    return isinstance(row.get("blocked_by"), list)
 
 
 def pages(project_id, query=None):
@@ -406,9 +449,23 @@ def load_disk(key):
     try:
         entry = json.loads(disk(key).read_text(encoding="utf-8"))
         entry["items"] = {row["item"]: row for row in entry["items"]}
+        if not all("blocked_by" in row for row in entry["items"].values()):
+            entry["full_at"] = 0  # saved before rows kept their blockers: the next sync reads the board whole
         return {"names": FIRST_NAMES} | entry | {"checked": 0, "error": "", "written": {}}
     except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def from_disk(key, began):
+    """The board's saved copy, put in the cache unless forget_gone or forget dropped the board after
+    `began`, when the read of the copy began: then it is only returned, as land returns such a read."""
+    entry = load_disk(key)
+    if entry is None:
+        return None
+    with BOARD_LOCK:
+        if GONE.get(key, 0) >= began:
+            return entry
+        return CACHE.setdefault(key, entry)
 
 
 def save_disk(key, entry):
@@ -426,8 +483,8 @@ def land(key, began, fields, items=None, replace=False, changed=True):
     `items` merged by id (or, with replace, in place of them all). A card written or dropped here after
     the read began keeps what the write left. Returns the entry.
 
-    A read that began before forget_gone dropped the board neither caches nor saves what it found: the
-    entry is only returned. One that began after it is a new read, and the board is kept again."""
+    A read that began before forget_gone or forget dropped the board neither caches nor saves what it
+    found: the entry is only returned. One that began after it is a new read, and the board is kept again."""
     with BOARD_LOCK:
         if GONE.get(key, 0) >= began:
             current = CACHE.get(key) or {"items": {}, "written": {}}
@@ -445,7 +502,7 @@ def land(key, began, fields, items=None, replace=False, changed=True):
                     rows.pop(item, None)
         entry = CACHE[key] = current | fields | {"items": rows, "written": written}
     if changed:
-        with BOARD_LOCK:  # under the lock, so forget_gone can't delete the file between the check and the write
+        with BOARD_LOCK:  # under the lock, so no forget can delete the file between the check and the write
             newest = CACHE.get(key)
             if newest is None:  # forgotten since: nothing goes back on disk
                 return entry
@@ -454,19 +511,22 @@ def land(key, began, fields, items=None, replace=False, changed=True):
     return entry
 
 
-def sync(key, full=False):
+def sync(key, full=False, cfg=None):
     """Bring one board up to date: a stamp check, then a delta or a full read when it changed. Returns
     the entry. The first read of a board raises a Hold when GitHub refuses; later ones keep the rows and
-    record the error, which shows the board as stale."""
+    record the error, which shows the board as stale.
+
+    With `cfg`, as the loop calls it, the owner is checked again once the read's turn comes: a reload may
+    have removed it while the read waited. Such a board is forgotten unread, and None returned."""
     with FETCH_LOCK:
+        if cfg is not None and not may_read(cfg, key):
+            forget([key])
+            return None
+        began = time.time()
         with BOARD_LOCK:
             entry = CACHE.get(key)
         if entry is None:
-            entry = load_disk(key)
-            if entry is not None:
-                with BOARD_LOCK:
-                    entry = CACHE.setdefault(key, entry)
-        began = time.time()
+            entry = from_disk(key, began)
         try:
             if entry is not None and not full and began - entry["full_at"] < FULL_EVERY:
                 stamp = stamp_of(entry["project"]["id"])
@@ -509,10 +569,8 @@ def entry_for(key):
     with BOARD_LOCK:
         entry = CACHE.get(key)
     if entry is None:
-        entry = load_disk(key)
+        entry = from_disk(key, time.time())
         if entry is not None:
-            with BOARD_LOCK:
-                entry = CACHE.setdefault(key, entry)
             WAKE.set()  # the copy from disk is checked on the loop's next pass
         else:
             entry = sync(key, full=True)
@@ -564,7 +622,7 @@ def flow(cfg, row, task, states):
     labels, names = set(row.get("labels") or ()), cfg["labels"]
     state = ("parked" if names["parked"] in labels else "blocked" if names["blocked"] in labels
              else "ready" if names["ready"] in labels else "")
-    entries = tools.blockers(row.get("body")) or []
+    entries = row.get("blocked_by") or []  # never the body: it is cut, and a later Blocked by line would be missed
     own = (row.get("repo") or "").lower()
     refs = sorted({(ref["repo"] if ref["repo"] != own else None, ref["number"]) for entry in entries for ref in entry["refs"]},
                   key=lambda ref: (ref[0] or "", ref[1]))
@@ -578,7 +636,7 @@ def refusal(cfg, row, task, found):
     """Why Run ready on its epic leaves this ticket out, or None when it starts it. On top of
     tasks.ready_refusal: no pull request of it is open, nobody but you is assigned, and every blocker on
     its Blocked by line is closed on this board. One that is open, not on this board, or has no ticket yet keeps it out, whatever its
-    label says."""
+    label says, and so does a row whose Blocked by line the deck has not read."""
     number = row.get("number")
     if not found:
         return f"Issue #{number} is not an open ticket"
@@ -592,6 +650,9 @@ def refusal(cfg, row, task, found):
     others = [person for person in row.get("assignees") or () if person.lower() != me]
     if others:
         return f"Issue #{number} is assigned to {', '.join(others)}; run it from its card"
+    if not blockers_read(row):
+        return (f"Issue #{number} has a Blocked by line the deck cannot read; fix the line" if "blocked_by" in row
+                else f"Issue #{number} has a Blocked by line the deck has not read yet; refresh the board")
     waiting = [f"{b['repo'] or ''}#{b['number']}" for b in found["blockers"] if b["state"] != "CLOSED"]
     if waiting:
         return f"Issue #{number} still waits on {', '.join(waiting)}"
@@ -733,7 +794,8 @@ def create(cfg, key, repo, title, body="", kind="", priority=None, parent=None, 
     parent set as it is created, then its Status. Returns {issue, row, problems}: once GitHub has made
     the issue it is always returned, with its number and URL, so a client never makes it twice. Finding
     its card, setting its Status and reading the card are each reported in `problems` when they fail,
-    with `row` None when the card could not be read."""
+    with `row` None when the card could not be read. A stop of the deck or a disk error while the card
+    is placed is reported the same way: raised, it would lose the issue's number and URL."""
     allowed_key(cfg, key)
     entry = entry_for(key)
     labels = checked_new(cfg, repo, title, body, kind)
@@ -746,6 +808,10 @@ def create(cfg, key, repo, title, body="", kind="", priority=None, parent=None, 
         row = place(key, entry, fields, issue, made, status, problems)
     except (AttributeError, KeyError, TypeError, ValueError) as error:  # the issue exists either way
         problems.append(f"GitHub's answer was not what the deck expected: {type(error).__name__}: {error}")
+    except tools.Stopping:
+        problems.append("The deck stopped before its card was placed; refresh the board")
+    except OSError as error:
+        problems.append(f"Its card could not be placed: {error}")
     return {"issue": made, "row": row, "problems": problems}
 
 
@@ -910,19 +976,23 @@ def drain(cfg):
 
 
 def board_loop(cfg, stop):
-    """The board's own thread: Status syncs first, then each watched board that is due a stamp check."""
+    """The board's own thread: Status syncs first, then each watched board that is due a stamp check.
+    A watched board whose owner left `cfg` (reload changes it in place) is forgotten instead of read."""
     while not stop.is_set():
         try:
             drain(cfg)
         except Exception as error:  # noqa: BLE001 -- keep the loop alive
             print(f"Board status sync: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
         for key in watched():
+            if not may_read(cfg, key):
+                forget([key])
+                continue
             with BOARD_LOCK:
                 entry = CACHE.get(key)
             if entry is not None and time.time() - entry["checked"] < STAMP_EVERY:
                 continue
             try:
-                sync(key)
+                sync(key, cfg=cfg)
             except tools.Stopping:
                 return
             except Exception as error:  # noqa: BLE001 -- reported, and the loop goes on

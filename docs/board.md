@@ -1,0 +1,109 @@
+# The board
+
+The board is a GitHub Project (v2), opened in a VS Code editor tab. From it you run issues as tasks,
+move cards, set priorities and add issues. The deck reads and writes the board with `gh api graphql`, so
+`gh` must be signed in with the `project` scope (`gh auth login -s project`).
+
+<!-- SCREENSHOT board-grouped: the board grouped by epic, dark theme, made-up data -->
+
+## Opening a board
+
+**Open board** in the sidebar, or **FinkyDeck: Open board** and **FinkyDeck: Pick board…**, opens a
+board in its own tab; open tabs come back after a reload. The picker lists the open projects of the
+owners of your configured repositories. A board can span several repositories: each card's repository
+maps to the deck project that works it, and cards from a repository no project works are shown dimmed.
+
+## Columns, cards and filters
+
+- **Columns** are the board's Status options, in board order. Cards sort by Priority, then newest first.
+  Done shows its 20 newest (`finkydeck.doneShown`), with **Show all** for the rest.
+- **A card** shows its number, title, priority, kind, size, sub-issue progress, assignees and pull
+  request, and a badge for the deck task on it: a pulse while it works, `?` when it waits for you, and a
+  check when it is ready for review.
+- **Where a ticket stands.** An open ticket also shows **Ready**, **Blocked by #12, #14** (its open
+  blockers), **Parked** or **Guarded**, from its labels (see [Labels](settings.md#labels)) and from the
+  `**Blocked by:**` line in its description. `owner/repo#7` there names another repository's issue. In
+  every column but Done, ready tickets come first and blocked and parked ones last, dimmed.
+- **Filters:** search by number or title, assignee (anyone, you, unassigned), kind, priority, milestone
+  and epic.
+- **Group by epic** splits the columns into one band per parent epic, with its progress. A band's title
+  opens the epic. Each band's Done shows its 3 newest (`finkydeck.laneDoneShown`). Epics whose cards are
+  all done fold into one line at the end.
+- **By readiness**, with Group by epic, lays each band out by when a ticket can start instead of by
+  Status: Working, Ready, Next, later rounds, Waits elsewhere, Not triaged, Parked and Done. These are
+  not Statuses, so cards cannot be dropped there.
+
+## Acting on a card
+
+- **Move:** drag a card to another column, or focus it and press `M` (**Move to**), or `Alt+←` and
+  `Alt+→`. It moves at once and goes back if GitHub refuses. The notice that follows has **Undo**, which
+  first checks that the board tab still shows the card where the move put it. A change made on GitHub
+  that the tab has not read yet is not seen, and Undo can overwrite it. Priority works the same way.
+- **The drawer:** click a card, or press Enter, for its Status, Priority, labels, assignees, parent,
+  sub-issues, pull requests and description, with **Run**, **Open task**, **Attach**, **Move to**,
+  **Priority** and **Open on GitHub**. An epic's drawer lists all its sub-issues on the board, whatever
+  the filters hide.
+- **Run** a card as research, development or a decision. The deck asks first, because it assigns the
+  issue to you. It reads the card again, sets its `kind:` label to match, moves it to *In progress* and
+  queues the task. If someone else is assigned, it asks again before taking the issue over.
+- **Add an issue:** `+` on a column opens a form: title, repository, kind, priority, parent epic,
+  description, and whether to start it at once. **Create issue** asks first.
+- **Write spec** on a finished research epic queues a spec task for one phase. Spec tasks need the
+  project's own spec skill (`workflows.spec`).
+
+## Run ready and Keep going
+
+**Run ready** on an epic's band queues, as development, a batch of the tickets under it that are open,
+labelled ready and `kind:implementation`, not guarded, with no open pull request, assigned to nobody but
+you, and whose Blocked by line names only issues closed on this board. A batch holds at most 50 tickets;
+on an epic with more, the rest are not in the request and not in its answer, so press Run ready again
+for them. It lists the batch and asks first. Each ticket is read again just before it starts, and one
+that no longer qualifies is skipped, with the reason. At most `max_parallel` run at once; the rest wait in
+the queue. The deck spends at most 90 seconds on a batch: the tickets it has not reached by then are
+skipped, named in the answer; press it again for those.
+
+**Keep going** is a switch on an epic's band. While it is on, the deck does what Run ready would every
+30 seconds, from its copy of the board, so the next tickets start soon after a merge unblocks them. It
+keeps at most `max_parallel` of the epic's tickets queued, working or waiting for an answer. A task
+waiting for your review, or with its pull request open, does not count, so the epic goes on while you
+review; you still accept and merge each one. Lowest numbers start first. It never starts a ticket that
+already had a deck task, so one you rejected or closed stays as you left it. That holds after the task's
+folder is removed (`keep_finished_days`): the deck keeps the repository and number of each removed task's
+issue in `tasks/retired_issues.json` in its home. While that file cannot be read, Keep going starts
+nothing and says why on the epic's band, and no task folder is removed. A ticket that fails to start
+is tried again after 10 minutes. Nothing starts while the deck is paused or stopping. The switches are
+kept in `keep_going.json` in the deck's home, so they survive a restart.
+
+## Status follows the task
+
+When a task is queued from an issue, its card moves to *In progress*. Accept moves it to *In review*, and
+the merge moves it to *Done*. Reject and Close leave it alone. A failed update is noted in the task's
+history and does not stop the task. To use other Status names, see
+[Board status](settings.md#board-status).
+
+The pull request Accept opens closes the task's own issue and no other: any other closing keyword in its
+body gets the word "issue" after it, which still links the issue without closing it.
+
+Priority is the organization's issue field, not a board field, so it is the same on every board an issue
+is on.
+
+## Keeping in sync
+
+GitHub cannot push board changes to the deck, so the deck checks each board VS Code read in the last two
+minutes (`board_watch_seconds`):
+
+- every 30 seconds (`board_check_seconds`) it reads a 1-point stamp: the board's update time and item
+  count, and the newest issue and pull request in its repositories;
+- a changed stamp reads the items updated since the day before;
+- a changed count, or 15 minutes (`board_full_minutes`), reads the whole board again.
+
+A change made on github.com therefore shows within about 30 seconds. An open board tab is read at least
+once a minute (`finkydeck.boardPollSeconds`), which keeps the deck watching it. Rows are kept in
+`boards/` in the deck's home (mode 0600), so a board opens at once after a restart; a board's copy is
+removed when the board leaves the list.
+
+## What the deck writes to GitHub
+
+Only the writes behind Run, Write spec, Create issue, Move, Priority, Accept, Merge and Create ticket, the
+Status updates that follow a task, and after a merge the `ready` label on the tickets it unblocked.
+Worker sessions are told not to push. A command task writes whatever its own skill writes.

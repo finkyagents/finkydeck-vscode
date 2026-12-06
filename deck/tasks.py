@@ -11,12 +11,13 @@ import os
 import re
 import shutil
 import stat
+import sys
 import threading
 import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from . import config, events, redact, system, tools
+from . import config, events, preflight, redact, system, tools
 from .tools import Hold
 
 LOCK = threading.RLock()
@@ -47,6 +48,7 @@ LABELS = {"queued": "Queued", "working": "Working", "testing": "Running tests", 
           "held": "Held", "pr_open": "PR open", "merged": "Merged", "rejected": "Rejected",
           "answered": "Claude replied", "closed": "Closed"}
 REPORT = "DECK_REPORT.md"
+RETIRED_ISSUES = "retired_issues.json"  # in the tasks folder: the issues of the tasks retire removed
 WAKE_AFTER = 600  # seconds before a woken session that is still rate limited is woken again; doubles each time
 WAKE_MOST = 3600
 # A session can write anything into its worktree. These switch off the git settings that run commands.
@@ -451,9 +453,48 @@ def retire(cfg, now=None):
     if not old:
         return []
     config.write_private(root / "last_id", f"{next_id(root) - 1}\n", replace=True)  # never through a link
+    remember_issues(cfg, old)  # before any folder goes, so a failed write removes nothing
     for task in old:
         shutil.rmtree(folder(task), ignore_errors=True)
     return [task["id"] for task in old]
+
+
+def remember_issues(cfg, old):
+    """Add the issues of the tasks in `old` to RETIRED_ISSUES. Keep going never starts a ticket that had a
+    task, and a retired task's record is gone, so this file is what still says the ticket had one. It
+    holds only each issue's repository and number. Under LOCK."""
+    known = retired_issues()
+    issues = {(issue_repo(cfg, task), task["issue"]) for task in old if task.get("issue")}
+    issues = {pair for pair in issues if pair[0]} - known  # no repository: no ticket on any board
+    if issues:
+        text = json.dumps({"issues": [list(pair) for pair in sorted(known | issues)]}, indent=1)
+        config.write_private(config.HOME / "tasks" / RETIRED_ISSUES, text + "\n", replace=True)
+
+
+def retired_issues():
+    """The issues of the tasks retire removed: {(repository lower-cased, number)}; none when retire has
+    removed none. An entry that is not a repository and a number is skipped. A file that cannot be read,
+    or is not that list, raises OSError or ValueError: read as empty, it would let Keep going start those
+    tickets and the next retire write over them."""
+    try:
+        data = json.loads((config.HOME / "tasks" / RETIRED_ISSUES).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    pairs = data.get("issues") if isinstance(data, dict) else None
+    if not isinstance(pairs, list):
+        raise ValueError(f"{RETIRED_ISSUES} holds no list of issues")
+    return {(pair[0].lower(), pair[1]) for pair in pairs
+            if isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str) and pair[0]
+            and type(pair[1]) is int and pair[1] > 0}
+
+
+def issue_repo(cfg, task):
+    """The repository, lower-cased, a task's issue is numbered in; its project's own when the task
+    predates issues_repo, or "" when the project is gone."""
+    if task.get("issues_repo"):
+        return task["issues_repo"].lower()
+    project = cfg["projects"].get(task["project"])
+    return config.issues_of(project).lower() if project else ""
 
 
 def issues_of(cfg, task):
@@ -642,6 +683,8 @@ def run_issue(cfg, row, kind, takeover=(), me=None, board=None, guard=None):
         STARTING.add(key)
     try:
         labels = [] if label_kind(cfg, row["labels"]) == kind else [kind_labels(cfg)[kind]]
+        if labels:  # a label the repository lacks would fail the gh edit with gh's own words
+            preflight.require_labels(cfg, project, row.get("repo") or "")
         stale = [label for label in row["labels"] if labels and label in issue_kinds(cfg)]
         tools.edit_issue(cfg["projects"][project]["path"], number, add_labels=labels, remove_labels=stale, repo=row.get("repo") or "",
                          add_assignees=["@me"], remove_assignees=others)
@@ -970,13 +1013,21 @@ def fix(cfg, task):
     the branch (Codex does not review the fix), and Accept pushes it to the same pull request. A session
     that finds nothing this branch can fix leaves the pull request as it is."""
     require(task, "pr_open")
-    if not work(task).exists():
-        raise Hold("The task's worktree is gone, so there is no branch to fix")
     project = cfg["projects"][task["project"]]
     try:
         pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "state,statusCheckRollup"], cwd=project["path"]))
     except ValueError as error:
         raise Hold("GitHub did not describe the pull request") from error
+    queue_fix(cfg, task, pull)
+
+
+def queue_fix(cfg, task, pull, auto=None):
+    """Queue Fix checks for the failing checks of `pull`, the task's pull request as gh pr view describes it.
+    `auto` is the head commit GitHub reports for a round the deck starts on its own: that round is queued
+    only while the branch here is on that commit, and returns False otherwise."""
+    require(task, "pr_open")
+    if not work(task).exists():
+        raise Hold("The task's worktree is gone, so there is no branch to fix")
     if pull.get("state") != "OPEN":
         raise Hold(f"The pull request is {str(pull.get('state', 'not open')).lower()}")
     checks = []
@@ -990,9 +1041,21 @@ def fix(cfg, task):
     if not checks:
         raise Hold("GitHub does not report a failing check on this pull request")
     head = tree_git(cfg, task, "rev-parse", "--verify", f"refs/heads/{task['branch']}^{{commit}}", tree=False).strip()
+    if auto and auto != head:
+        # The checks failed on a commit the branch here is not on: a push GitHub has not seen yet, or one
+        # made elsewhere. Fixing this branch would fix another commit, so the round waits for one that is.
+        return False
     task.update(state="queued", fixing={"checks": checks[:20], "head": head}, round=task["round"] + 1)
     task.pop("unfixed", None)
+    task.pop("auto_fix", None)
+    if auto:
+        # Saved with the queued state, so a deck that stops here still counts the round against the cap.
+        names = [check["name"] for check in task["fixing"]["checks"]]
+        task.update(auto_fix={"round": task["round"], "checks": names}, fixed_on_own=task.get("fixed_on_own", 0) + 1,
+                    fixed_heads=[*task.get("fixed_heads", []), head])
+        task.setdefault("history", []).append({"at": time.time(), "text": f"Fix checks started: {', '.join(names)} failed"})
     save(task)
+    return True
 
 
 def pull_request(cfg, task):
@@ -1026,9 +1089,13 @@ def ignore(repo):
             file.write("\n/.claude/worktrees/\n")
 
 
-def start(cfg, task, note=""):
+def start(cfg, task, note="", labels=None):
+    """Start the task's session; a first start makes its worktree once add_dirs and the project's setup
+    checks pass. `labels` are the label checks the runner read before it took LOCK (preflight.survey)."""
     project = cfg["projects"][task["project"]]
+    add_dirs, settings = access(cfg, project)
     if not work(task).exists():
+        preflight.require(cfg, task["project"], labels)
         # Inside the project, where Claude Code keeps its own background worktrees: a folder you
         # already trust, so the session starts without a trust prompt.
         task["worktree"] = str(project["path"] / ".claude" / "worktrees" / f"deck-{task['id']}")
@@ -1045,9 +1112,15 @@ def start(cfg, task, note=""):
     task["session"] = f"deck-{task['id']}-{int(time.time())}"
     since = time.time()
     model, effort = profile(cfg, task)
-    add_dirs, settings = access(cfg, project)
-    session_id = tools.launch(work(task), task["session"], brief(cfg, task, note), project["permission_mode"], model, effort,
-                              add_dirs, settings)
+    try:
+        session_id = tools.launch(work(task), task["session"], brief(cfg, task, note), project["permission_mode"], model,
+                                  effort, add_dirs, settings)
+    except Hold as error:
+        unchecked = preflight.unchecked(project)
+        if not unchecked:
+            raise
+        print(f"Task #{task['id']}: {redact.redact(str(error))}", file=sys.stderr, flush=True)
+        raise Hold(unchecked) from error
     task.update(state="working", launched=time.time(), since=since, session_id=session_id, model=model, effort=effort)
     for key in ("reason", "waiting", "waiting_since", "waited", "asked", "asked_card", "heard", "session_uuid", "held_from", "overran", "uncollected",
                 "rate_limited", "limited_since", "woken", "wakes"):
@@ -1617,8 +1690,14 @@ def step(cfg, task, listing):
         step_testing(cfg, task)
     elif state == "merged" and task.get("unblock") == "pending" and time.time() - task.get("unblock_checked", 0) > 60:
         unblock(cfg, task)
-    elif state == "pr_open" and time.time() - task.get("pr_checked", 0) > 300:
+    elif state == "pr_open" and time.time() - task.get("pr_checked", 0) > pr_wait(task):
         check_pr(cfg, task)
+
+
+def pr_wait(task):
+    """Seconds between two reads of an open pull request: one minute while its checks run or were never
+    read, so a failure is seen soon after it happens, and five minutes otherwise."""
+    return 60 if task.get("checks", "running") == "running" else 300
 
 
 def step_working(cfg, task, listing):
@@ -1759,7 +1838,7 @@ def check_pr(cfg, task):
     closed."""
     task["pr_checked"] = time.time()
     try:
-        pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "state,statusCheckRollup,mergeable"],
+        pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "state,statusCheckRollup,mergeable,headRefOid"],
                                     cwd=cfg["projects"][task["project"]]["path"]))
     except (Hold, ValueError):
         task["checks"] = "unavailable"
@@ -1774,15 +1853,45 @@ def check_pr(cfg, task):
         task.pop("conflicts", None)
     if pull["state"] in ("MERGED", "CLOSED"):
         finish(cfg, task, "merged" if pull["state"] == "MERGED" else "rejected")
+    elif task["checks"] == "failing":
+        fix_on_own(cfg, task, pull)
 
 
-def tick(cfg, listing, hold=None, listed_at=None):
-    """One pass over every task. `hold` is the reason no new work may start, if any.
+def fix_on_own(cfg, task, pull):
+    """Start Fix checks, as its button does, the first time the checks fail on a head commit, for at most
+    the project's fix_checks_rounds rounds a pull request. A head is tried once, even if the branch comes
+    back to it: a round that could fix nothing leaves it failing, and trying it again would only repeat
+    that round. Past the cap, or when the round cannot start, the task stays open with the button."""
+    head = pull.get("headRefOid")
+    if (not head or head in task.get("fixed_heads", [])
+            or task.get("fixed_on_own", 0) >= cfg["projects"][task["project"]]["fix_checks_rounds"]):
+        return
+    try:
+        queue_fix(cfg, task, pull, auto=head)
+    except Hold as error:
+        task["fixed_heads"] = [*task.get("fixed_heads", []), head]
+        task.setdefault("history", []).append(
+            {"at": time.time(), "text": f"Fix checks did not start: {redact.redact(str(error))}"})
+
+
+def first_starts(cfg, hold=None):
+    """The projects of the queued tasks the next pass may start for the first time, whose labels the runner
+    reads before it takes LOCK: none while new work is held or paused, or every slot is in use."""
+    found = load_all()
+    if hold or (config.HOME / "paused").exists() or sum(map(uses_slot, found)) >= cfg["max_parallel"]:
+        return []
+    return list(dict.fromkeys(task["project"] for task in found if task["state"] == "queued" and not task.get("collect")
+                              and task["project"] in cfg["projects"] and not work(task).exists()))
+
+
+def tick(cfg, listing, hold=None, listed_at=None, labels=None):
+    """One pass over every task. `hold` is the reason no new work may start, if any. `labels` are the label
+    checks read for it (first_starts): a first start they do not cover waits for the next pass.
 
     A session started after `listing` was read is left for the next pass, so a stale
     listing cannot report it as already finished or stopped."""
     tasks = load_all()
-    run = {"listing": listing, "hold": hold, "listed_at": time.time() if listed_at is None else listed_at,
+    run = {"listing": listing, "hold": hold, "labels": labels, "listed_at": time.time() if listed_at is None else listed_at,
            "paused": (config.HOME / "paused").exists(), "slots": cfg["max_parallel"] - sum(map(uses_slot, tasks))}
     for task in tasks:
         before = json.dumps(task, sort_keys=True)
@@ -1811,7 +1920,7 @@ def move(cfg, task, run):
         step(cfg, task, run["listing"])
         if resuming and uses_slot(task):
             run["slots"] -= 1
-    elif run["slots"] > 0 and not run["paused"] and (task.get("collect") or not run["hold"]):
+    elif run["slots"] > 0 and not run["paused"] and (task.get("collect") or not run["hold"]) and labels_read(cfg, task, run):
         # Collecting a stopped session's report runs tests and Codex, never Claude, so a Claude
         # usage hold does not keep it waiting. The slot is taken before the work starts, so work
         # that fails to start still uses it in this pass.
@@ -1819,7 +1928,13 @@ def move(cfg, task, run):
         if task.pop("collect", None):
             collect_report(cfg, task)
         else:
-            start(cfg, task, task.pop("note", ""))
+            start(cfg, task, task.pop("note", ""), run["labels"])
+
+
+def labels_read(cfg, task, run):
+    """Whether the pass may start a queued task: one it collects, or that has its worktree, or whose project's
+    labels it read. Any other waits for a pass that reads them, so no gh call runs under LOCK."""
+    return bool(task.get("collect")) or work(task).exists() or preflight.surveyed(cfg, task["project"], run["labels"])
 
 
 def orphaned(task):

@@ -94,6 +94,12 @@ class ProjectTest(DeckTest):
         environment.start()
         self.addCleanup(environment.stop)
         os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        # Claude Code trusts the test's folder, so a task starts; a test of trust writes its own record.
+        self.trust_record = root / "claude.json"
+        self.trust(root)
+        patcher = patch("deck.preflight.trust_file", lambda: self.trust_record)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.addCleanup(tools.ISSUES.clear)
         self.addCleanup(tools.STOPPING.clear)
         # The usage readings and event revisions are the process's own; each test starts from none.
@@ -102,6 +108,11 @@ class ProjectTest(DeckTest):
             patcher.start()
             self.addCleanup(patcher.stop)
         tools._codex["at"] = 1  # a first Codex read was tried and found nothing, so reviews may start
+
+    def trust(self, *folders):
+        """Claude Code's trust record, trusting `folders` and no other."""
+        record = {"projects": {str(folder): {"hasTrustDialogAccepted": True} for folder in folders}}
+        self.trust_record.write_text(json.dumps(record), encoding="utf-8")
 
     def widgets(self):
         """A second project that runs its own skills, in the repository on the fake board."""
@@ -166,6 +177,7 @@ class FakeTools:
         self.github = None  # a fake board with answer(body), for gh api graphql --input <file>
         self.pr_view = {"state": "OPEN", "statusCheckRollup": [], "mergeable": "MERGEABLE", "baseRefName": "main"}
         self.merge_error = ""  # what gh pr merge fails with, if anything
+        self.repo_labels = [value for key, value in config.DEFAULTS["labels"].items() if key != "section"]  # gh label list
 
     def launch(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings=""):
         self.launched.append({"cwd": cwd, "name": name, "prompt": prompt, "mode": mode, "model": model,
@@ -207,12 +219,16 @@ class FakeTools:
             if int(args[3]) not in self.issue_states:
                 raise self.hold(f"no issue {args[3]}")
             return json.dumps({"state": self.issue_states[int(args[3])]})
+        if command == ("label", "create"):
+            self.repo_labels.append(args[-1])
+            return ""
         if args[1:4] == ["pr", "merge", "https://github.com/o/r/pull/7"]:
             if self.merge_error:
                 raise self.hold(f"`gh pr merge` failed: {self.merge_error}")
             return ""
         printed = {("issue", "edit"): "", ("issue", "list"): self.blocked_rows, ("pr", "list"): self.open_prs,
-                   ("pr", "view"): self.pr_view}
+                   ("pr", "view"): self.pr_view,
+                   ("label", "list"): [{"name": name} for name in self.repo_labels]}
         if command in printed:
             return printed[command] if isinstance(printed[command], str) else json.dumps(printed[command])
         if args[1] == "api":

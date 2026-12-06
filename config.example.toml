@@ -55,6 +55,7 @@ path = "~/projects/example"        # The project's git checkout
 # settings = ""                    # A Claude Code settings file in the deck's home that the sessions load with --settings, e.g. "~/.finkydeck/settings/example.json"
 # remote = "origin"                # The git remote tasks fetch from and push to
 # merge_method = "squash"          # How Merge merges a task's pull request
+# fix_checks_rounds = 1            # Fix checks rounds the deck starts on its own when a pull request's checks fail; 0: only the button
 # branch_prefix = "deck/"          # What a task's branch name starts with, before <id>-<title>
 # issues_repo = ""                 # The repository its dev tickets come from, when not its own; set, the project is treated as public, e.g. "owner/repo"
 # workflows.research = ""          # The project's own skill that runs a research task; empty: the deck's brief, e.g. "research-section"

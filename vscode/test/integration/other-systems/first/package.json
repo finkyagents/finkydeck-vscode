@@ -1,0 +1,10 @@
+{
+  "name": "finkydeck-test-first",
+  "publisher": "finkyagents",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Test only: starts before FinkyDeck in the off-macOS test run, to watch what its activation shows.",
+  "engines": { "vscode": "^1.90.0" },
+  "activationEvents": ["*"],
+  "main": "./extension.js"
+}

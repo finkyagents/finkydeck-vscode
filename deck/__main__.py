@@ -21,7 +21,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import config, redact, tasks, tokens, tools, vsix, web
+from . import config, preflight, redact, tasks, tokens, tools, vsix, web
 
 LABEL = web.LABEL
 
@@ -95,7 +95,8 @@ def github_remote(name, project):
 
 def doctor():
     """What the deck needs and whether it has it, each with how to fix it: Python, the commands it runs,
-    gh's project scope, config.toml and each project's checkout and GitHub remote. Reads no secret."""
+    gh's project scope, config.toml and each project's checkout, GitHub remote and setup: Claude Code trusts
+    its folders and its issues repository has the deck's labels (preflight). Reads no secret."""
     version = ".".join(map(str, sys.version_info[:3]))
     checks = [check("python", f"Python {version} ({sys.executable})", sys.version_info >= (3, 11),
                     system.INSTALL["python"])]
@@ -124,6 +125,7 @@ def doctor():
                                 f"clone it to {folder}, or remove [projects.{name}] from {path}", said.strip()[:200]))
             continue
         checks.append(github_remote(name, project))
+        checks += preflight.checks(cfg, name)
     return {"ok": all(item["ok"] for item in checks), "version": web.VERSION, "home": str(config.HOME),
             "python": sys.executable, "platform": sys.platform, "install": system.INSTALL, "checks": checks}
 
@@ -175,6 +177,11 @@ def parser():
     sub.add_parser("reap", help="end the reviews and test runs a deck that was killed left running")
     sub.add_parser("doctor", help="check what the deck needs: Python, commands, gh scopes, config and projects"
                    ).add_argument("--json", action="store_true")
+    labels = sub.add_parser("labels", help="create the labels the deck sets that a project's issues repository lacks")
+    labels.add_argument("project")
+    labels.add_argument("--repo", help="the issues repository a confirm showed: nothing is created if it is another now")
+    labels.add_argument("--label", action="append", help="a label a confirm showed: only those are created")
+    labels.add_argument("--json", action="store_true")
     sub.add_parser("init", help="write a commented config.toml if there is none").add_argument("--port", type=int)
     project = sub.add_parser("add-project", help="add a git checkout to config.toml as a project")
     project.add_argument("path")
@@ -212,6 +219,12 @@ def doctor_command(args):
     for item in report["checks"]:
         print(("ok   " if item["ok"] else "FIX  ") + item["label"] + (f" - {item['fix']}" if item["fix"] else ""))
     sys.exit(0 if report["ok"] else 1)
+
+
+def labels_command(cfg, args):
+    repo, created = preflight.create_labels(cfg, args.project, args.repo, args.label)
+    print(json.dumps({"ok": True, "repo": repo, "created": created}) if args.json else
+          f"Created in {repo}: {', '.join(created)}" if created else f"{repo} has every label the deck sets")
 
 
 def init_command(args):
@@ -263,6 +276,8 @@ def main():
         web.serve(cfg, args.port)
     elif args.action == "install":
         install()
+    elif args.action == "labels":
+        labels_command(cfg, args)
     else:
         task = tasks.add(cfg, args.project, args.kind, args.title,
                          sys.stdin.read() if args.prompt == "-" else args.prompt)

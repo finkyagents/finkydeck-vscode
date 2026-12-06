@@ -1,0 +1,491 @@
+// FinkyDeck in VS Code: the deck, its tasks and the usage limits in one sidebar, a GitHub Project as a
+// board in an editor tab, the deck's config.toml as a Settings tab, a status bar entry, a notice when a task needs you, a page per task with its
+// diffs, and `claude attach` in a VS Code terminal. The deck itself keeps running on its own
+// (python3 -m deck serve); this only reads its JSON interface and asks it to act. It hears what changed from the
+// deck's event stream (live.js), and polls only while that is down.
+"use strict";
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const vscode = require("vscode");
+const model = require("./model");
+const daemon = require("./daemon");
+const form = require("./form");
+const changesView = require("./changes");
+const panel = require("./panel");
+const live = require("./live");
+const sidebar = require("./sidebar");
+const boards = require("./board");
+const settingsTab = require("./settings");
+const signin = require("./signin");
+
+const SEEN = "finkydeck.announced";
+const ACTIONS = {
+  accept: { label: "Accept", confirm: (t) => `Accept task #${t.id}? This pushes ${t.branch} and opens a pull request.` },
+  merge: { label: "Merge", confirm: (t) => `Merge the pull request of task #${t.id}?\n${t.pr}` },
+  reject: { label: "Reject", confirm: (t) => `Reject task #${t.id}? Its session is stopped and its worktree removed, uncommitted changes included. The branch stays.` },
+  close: { label: "Close", confirm: (t) => `Close task #${t.id}? Its worktree is removed; the deck refuses while it holds uncommitted changes.` },
+  cut: { label: "Cut tickets", confirm: (t) => `Cut tickets from task #${t.id}'s spec? The tickets skill publishes them to GitHub.` },
+  retry: { label: "Retry" },
+  fix: { label: "Fix checks", confirm: (t) => `Fix the failing checks of task #${t.id}? A new Claude session reads the failed jobs' logs and fixes ${t.branch} in its worktree. The project's tests check it, Codex does not review it, and Accept pushes it to the same pull request.` },
+  resolve: { label: "Resolve", confirm: (t) => `Resolve the merge conflicts of task #${t.id}? A new Claude session merges the base into ${t.branch} in its worktree. The project's tests check it, Codex does not review it again, and Accept pushes it to the same pull request.` },
+};
+
+const LIVE_POLL_SECONDS = 60; // while the stream is up, a slow read anyway: uptime, and a safety net
+/** @type {ReturnType<typeof signin.create> | null} */
+let signIn = null; // the window's sign-in (signin.js), set up in activate
+let ready = Promise.resolve(); // until the integration tests' token is stored, no call signs in
+
+function settings() {
+  const cfg = vscode.workspace.getConfiguration("finkydeck");
+  const home = cfg.get("home") || process.env.FINKYDECK_HOME || path.join(os.homedir(), ".finkydeck");
+  return { url: cfg.get("url").replace(/\/+$/, ""), home: home.replace(/^~(?=$|\/)/, os.homedir()),
+           poll: Math.max(5, cfg.get("pollSeconds")), notify: cfg.get("notify"), claude: cfg.get("claudeCommand") };
+}
+
+// The deck's JSON interface, signed in with this window's token from SecretStorage (signin.js). A refusal
+// keeps the deck's status and body on the error, for the 409 that names what Stop would cut short. Its text
+// is redacted.
+/** @returns {Promise<any>} */
+async function call(method, route, sent = undefined, { timeout = method === "GET" ? 8000 : 180000 } = {}) {
+  const { url } = settings();
+  const tokens = await bearers();
+  for (let i = 0; ; i++) {
+    /** @type {Record<string, string>} */
+    const headers = { Authorization: `Bearer ${tokens[i]}` };
+    if (sent !== undefined) headers["Content-Type"] = "application/json";
+    const response = await fetch(url + route, {
+      method, headers, body: sent === undefined ? undefined : JSON.stringify(sent),
+      signal: AbortSignal.timeout(timeout),
+    });
+    if (response.status === 401 && i + 1 < tokens.length) continue; // refused before it did anything
+    /** @type {any} */
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw Object.assign(new Error(model.redact(body.error || `The deck answered ${response.status}`)), { status: response.status, body });
+    }
+    signIn.accepted(tokens[i]);
+    return body;
+  }
+}
+
+/** @returns {Promise<string[]>} */
+async function bearers() {
+  await ready;
+  const tokens = signIn ? await signIn.bearers() : [];
+  if (!tokens.length) {
+    throw Object.assign(new Error(`This window is not paired with the deck in ${settings().home} yet; Start pairs it`), { code: "NO_TOKEN" });
+  }
+  return tokens;
+}
+
+// GET /api/events, the deck's event stream, for live.js. No timeout: it stays open; live.js aborts it.
+/** @param {AbortSignal} signal */
+async function openEvents(signal) {
+  const [bearer] = await bearers();
+  return fetch(settings().url + "/api/events", { headers: { Authorization: `Bearer ${bearer}`, Accept: "text/event-stream" }, signal });
+}
+
+// GET /api/state, checked to be the deck's. With no token yet, the port decides: refused is a stopped
+// deck, while anything that answers is a deck started with another home, or not a deck.
+/** @returns {Promise<any>} */
+// A deck that refuses this window's sign-in, or one this window has no token for yet, gets paired once
+// (at most every 30 s) and asked again: a second profile, or a token.hash removed by hand, pairs by itself.
+async function readState(again = true) {
+  let state;
+  try {
+    state = await call("GET", "/api/state");
+  } catch (error) {
+    if (error.code !== "NO_TOKEN" && error.status !== 401) throw error;
+    if (error.code === "NO_TOKEN") {
+      try {
+        await fetch(settings().url + "/api/state", { signal: AbortSignal.timeout(3000) });
+      } catch (reach) {
+        if (model.offlineReason(reach) === "stopped") throw reach;
+      }
+    }
+    let paired;
+    try {
+      paired = again && signIn !== null && (await signIn.repair());
+    } catch (problem) {
+      throw Object.assign(new Error(model.redact(`${error.message}. Pairing failed: ${problem.message}`)), { status: error.status, code: error.code });
+    }
+    if (paired) return readState(false);
+    if (error.status === 401 && signIn && (await signIn.paired())) {
+      throw Object.assign(new Error(`The deck at ${settings().url} does not know this window's sign-in, though ${settings().home} ` +
+        "pairs it: that deck runs with another home folder (finkydeck.home), or run FinkyDeck: Reset sign-in"), { status: 401 });
+    }
+    throw error;
+  }
+  if (!model.isState(state)) throw new Error(`${settings().url} answered, but not with the deck's state`);
+  return state;
+}
+
+// On another system the deck can't run: say so once, start nothing, and keep only Start, to say it again.
+function unsupported(context) {
+  const tell = () => {
+    vscode.window.showWarningMessage(model.MACOS_ONLY);
+    return model.MACOS_ONLY;
+  };
+  context.subscriptions.push(vscode.commands.registerCommand("finkydeck.start", tell));
+  tell();
+  return { unsupported: model.MACOS_ONLY };
+}
+
+function activate(context) {
+  // A test run alone may name another system, to check what the extension does there.
+  const test = context.extensionMode === vscode.ExtensionMode.Test;
+  if (!model.runsHere((test && process.env.FINKYDECK_TEST_PLATFORM) || process.platform)) return unsupported(context);
+  // The latest read of /api/state, or why there is none: "stopped" or "unanswering", and the error.
+  const current = { state: /** @type {any} */ (null), offline: /** @type {string | null} */ ("stopped"), problem: "" };
+  const deck = daemon.create(context, { call, readState, settings, changed: () => side.update(), signIn: () => signIn });
+  signIn = signin.create({ secrets: context.secrets, home: () => settings().home,
+                           label: signin.profileLabel(context.globalStorageUri.fsPath),
+                           pairWith: (label, token, options) => deck.pair(label, token, options), revokeWith: (label) => deck.revoke(label) });
+  // The integration tests sign in with a fake token, passed through SecretStorage like any other. Only a
+  // test run (ExtensionMode.Test, which an installed extension never is) takes it from the environment.
+  const testToken = test ? process.env.FINKYDECK_TEST_TOKEN : undefined;
+  ready = testToken ? signIn.store(testToken) : Promise.resolve();
+  const newTask = form.create(context, { call, state: () => current.state, refresh: () => refresh(), openTask: (t) => openTask(t),
+                                         startDeck: () => vscode.commands.executeCommand("finkydeck.start") });
+  const changes = changesView.create(context, { call });
+  const pages = panel.create(context, { call, act: (name, task) => act(name, task),
+                                        attach: (id, session, cwd) => attach(id, session, cwd), refresh: () => refresh(), changes });
+  const board = boards.create(context, { call, state: () => current.state, openTask: (t) => openTask(t),
+                                         attach: (id, session, cwd) => attach(id, session, cwd), refresh: () => refresh(),
+                                         changed: () => side.update() });
+  const config = settingsTab.create(context, { deck, refresh: () => refresh() });
+  const side = sidebar.create(context, { snapshot, known: () => ({ tasks: current.state ? current.state.tasks : [], boards: board.listed().answer,
+                                                                     setup: model.setupRows(deck.info().setup) }),
+                                         run: (message) => fromSidebar(message) });
+  const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
+  bar.show();
+  const terminals = new Map(); // deck home and task id -> {terminal, session}: the terminal and the session it attached to
+  const attaching = new Map(); // deck home and task id -> how many Attaches were asked for it, so only the latest acts
+  let timer;
+  let updates = {}; // task id -> updated, to refresh open task pages and diffs
+  let reading = /** @type {Promise<void> | null} */ (null);
+  let again = false;
+  // Going live, the stream itself asks for a read; going back to polling, read now to show it. A board
+  // topic reads that board again; any other topic, the state.
+  const stream = live.create({ open: openEvents, changed: (topics) => heard(topics),
+                               linked: (mode) => { schedule(); if (mode !== "live") refresh(); side.update(); } });
+
+  function heard(topics) {
+    if (topics.includes("*")) {
+      refresh();
+      board.boardChanged("*");
+      return;
+    }
+    if (topics.some((topic) => !topic.startsWith("board:"))) refresh();
+    for (const topic of topics) if (topic.startsWith("board:")) board.boardChanged(topic.slice("board:".length));
+  }
+
+  // What the sidebar shows now.
+  function snapshot() {
+    const info = deck.info();
+    const listed = board.listed();
+    return model.sidebarModel({ state: current.state, offline: current.offline, error: current.problem, url: settings().url,
+                                now: Date.now() / 1000, versions: info.versions, setup: info.setup,
+                                link: current.state ? stream.mode : "", boards: listed.answer, board: board.picked(),
+                                boardsError: listed.error });
+  }
+
+  // A sidebar button, checked by model.sidebarMessage: the same commands as the palette, so their
+  // questions come first.
+  function fromSidebar(message) {
+    switch (message.command) {
+      case "openBoard":
+        return board.open(message.key);
+      case "pickBoard":
+        return board.pick(message.key);
+      case "openTask":
+        return openTask(message.task);
+      case "act":
+        return act(message.action, message.task);
+      case "attach":
+        return attach(message.task.id, message.task.session_id, message.task.worktree);
+      case "openPullRequest":
+        return vscode.env.openExternal(vscode.Uri.parse(message.task.pr));
+      case "openWorktree":
+        return openWorktree(message.task);
+      case "trustFolder":
+        return deck.trustFolder(message.check);
+      case "createLabels":
+        return deck.createLabels(message.check);
+      default:
+        return vscode.commands.executeCommand(`finkydeck.${message.command}`);
+    }
+  }
+
+  // One read of /api/state at a time: a call while one runs asks for one more read after it, which
+  // the caller waits for too, so an action's own refresh still shows what it did.
+  function refresh() {
+    if (reading) {
+      again = true;
+      return reading;
+    }
+    reading = (async () => {
+      do {
+        again = false;
+        await readOnce();
+      } while (again);
+    })().finally(() => { reading = null; });
+    return reading;
+  }
+
+  async function readOnce() {
+    let state = null, offline = null, problem = "";
+    try {
+      state = await readState();
+    } catch (error) {
+      offline = model.offlineReason(error);
+      problem = error.message;
+    }
+    const cameUp = Boolean(state) && !current.state;
+    const moved = Boolean(state) !== Boolean(current.state) || (state && current.state && state.deck.started !== current.state.deck.started);
+    Object.assign(current, { state, offline, problem });
+    deck.update(state, offline);
+    if (state) stream.kick();
+    if (cameUp) board.list(true);
+    side.update();
+    board.stateChanged();
+    if (moved) config.stateChanged(); // the deck started or stopped: what the tab says waits for a restart
+    const shown = model.statusBar(state, offline, stream.mode);
+    bar.text = shown.text;
+    bar.tooltip = new vscode.MarkdownString(shown.tooltip);
+    bar.command = shown.command;
+    if (!state) return;
+    vscode.commands.executeCommand("setContext", "finkydeck.paused", state.runner.paused);
+    for (const task of state.tasks) {
+      if (updates[task.id] !== undefined && updates[task.id] !== task.updated) {
+        pages.moved(task.id);
+        changes.moved(task.id);
+      }
+      updates[task.id] = task.updated;
+    }
+    announce(state);
+  }
+
+  // A notice when a task newly needs you. Every VS Code window runs this; the record of what was
+  // announced is shared between them, and only the focused window speaks.
+  function announce(state) {
+    const recorded = context.globalState.get(SEEN);
+    const seen = new Set(recorded || []);
+    const fresh = model.announcements(state.tasks, seen);
+    if (!fresh.length || (recorded && !vscode.window.state.focused)) return;
+    for (const task of fresh) seen.add(model.seenKey(task));
+    const live = new Set(state.tasks.map(model.seenKey));
+    context.globalState.update(SEEN, [...seen].filter((key) => live.has(key)));
+    if (!recorded || !settings().notify) return; // the first run only records what already waits
+    const { home } = settings(); // a notice may be clicked after the window moved to another deck home
+    for (const task of fresh) {
+      const choices = [task.attachable && model.validSession(task.session_id) ? "Attach" : null, "Open"].filter(Boolean);
+      vscode.window.showInformationMessage(`Deck #${task.id} ${task.title}: ${task.status}`, ...choices).then((choice) => {
+        if (choice === "Attach") attach(task.id, task.session_id, task.worktree, home);
+        if (choice === "Open") openTask(task);
+      });
+    }
+  }
+
+  async function attach(id, session, cwd, home = settings().home) {
+    // Attach only to the session the deck names now, read once for this. A notice, page or card may carry
+    // an earlier round's session, and attaching there would wake it in the task's worktree. Every deck
+    // home numbers its tasks from 1, so a request is for the home it was made in, and its worktree must match.
+    const key = `${home}\n${id}`;
+    const asked = (attaching.get(key) || 0) + 1;
+    attaching.set(key, asked);
+    let fresh;
+    try {
+      fresh = await readState();
+    } catch (error) {
+      if (attaching.get(key) === asked) {
+        vscode.window.showErrorMessage(`Deck #${id} was not attached: the deck could not be read. ${model.redact(error.message)}`);
+      }
+      return;
+    }
+    if (attaching.get(key) !== asked) return; // a later Attach of the same task answers instead
+    if (home !== settings().home) {
+      vscode.window.showInformationMessage(`Deck #${id} was not attached: it belongs to another deck home than this window's.`);
+      return;
+    }
+    const now = fresh.tasks.find((t) => String(t.id) === String(id) && (t.worktree || "") === (cwd || ""));
+    if (!now || !now.attachable || !model.validSession(now.session_id)) {
+      vscode.window.showInformationMessage(`Deck #${id} has no session to attach to now.`);
+      return;
+    }
+    [session, cwd] = [now.session_id, now.worktree];
+    if (!/^\d+$/.test(String(id)) || !model.validSession(session)) {
+      vscode.window.showErrorMessage("That is not a deck task and session id.");
+      return;
+    }
+    const open = terminals.get(key);
+    let terminal = open && open.terminal.exitStatus === undefined ? open.terminal : undefined;
+    if (terminal && open.session !== session) {
+      // A new round runs in a new session. Typing into the earlier round's terminal would wake that
+      // session instead, which works on in the same worktree, out of the deck's sight.
+      terminal.dispose();
+      terminal = undefined;
+    }
+    if (!terminal) {
+      terminal = vscode.window.createTerminal({
+        ...model.attachTerminal(id, cwd && fs.existsSync(cwd) ? cwd : undefined), iconPath: new vscode.ThemeIcon("layers"),
+      });
+      terminals.set(key, { terminal, session });
+      terminal.sendText(`${settings().claude} attach ${session}`);
+    }
+    terminal.show();
+  }
+
+  function openTask(task) {
+    pages.open(task);
+  }
+
+  // The worktree as a folder of its own, in a new window: only on request, after saying what it lets in.
+  async function openWorktree(task) {
+    if (!task || typeof task.worktree !== "string" || !task.worktree.startsWith("/")) {
+      vscode.window.showInformationMessage("That task has no worktree on this Mac.");
+      return;
+    }
+    const label = "Open in new window";
+    const answer = await vscode.window.showWarningMessage(
+      `Open task #${task.id}'s worktree in a new window?\n${task.worktree}\n\n` +
+      "That lets VS Code and its extensions, git among them, read and run what the agent wrote, including " +
+      "a .git the session could have changed. Keep it in Restricted Mode: don't trust the folder. If you " +
+      "trusted the project folder it sits in, VS Code trusts this one too; use the task page and its diffs instead.",
+      { modal: true }, label);
+    if (answer === label) await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(task.worktree), { forceNewWindow: true });
+  }
+
+  // Commands from the palette have no task; ask for one that allows the action.
+  async function pick(task, allows) {
+    if (task && task.id) return task;
+    const choices = (current.state ? current.state.tasks : []).filter(allows);
+    if (!choices.length) {
+      vscode.window.showInformationMessage("No deck task can do that right now.");
+      return undefined;
+    }
+    /** @type {(vscode.QuickPickItem & { task: any })[]} */
+    const items = choices.map((t) => ({ label: `#${t.id} ${t.title}`, description: t.status, task: t }));
+    const chosen = await vscode.window.showQuickPick(items, { placeHolder: "Which task?" });
+    return chosen && chosen.task;
+  }
+
+  async function act(name, task) {
+    task = await pick(task, (t) => t.actions.includes(name));
+    if (!task) return;
+    const { label, confirm } = ACTIONS[name];
+    if (confirm) {
+      const answer = await vscode.window.showWarningMessage(confirm(task), { modal: true }, label);
+      if (answer !== label) return;
+    }
+    try {
+      await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `${label} task #${task.id}…` },
+        () => call("POST", `/api/task/${task.id}/${name}`));
+    } catch (error) {
+      vscode.window.showErrorMessage(`Deck #${task.id}: ${error.message}`);
+    }
+    await refresh();
+  }
+
+  // The poll: every pollSeconds while there is no live stream, and only now and then while there is.
+  function schedule() {
+    clearInterval(timer);
+    const seconds = stream.mode === "live" ? Math.max(LIVE_POLL_SECONDS, settings().poll) : settings().poll;
+    timer = setInterval(refresh, seconds * 1000);
+  }
+
+  const register = (name, fn) => context.subscriptions.push(vscode.commands.registerCommand(name, fn));
+  register("finkydeck.refresh", refresh);
+  register("finkydeck.resetSignIn", async () => {
+    const home = settings().home;
+    const label = "Reset sign-in";
+    const answer = await vscode.window.showWarningMessage(
+      `Reset the deck's sign-in for ${home}?`,
+      { modal: true, detail: "VS Code makes a new token, keeps it in its SecretStorage and pairs it with the deck, which keeps " +
+                             "only its hash. The old token stops working at once, in every window of this profile." }, label);
+    if (answer !== label) return;
+    try {
+      await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Pairing with the deck…" },
+        () => signIn.reset());
+      vscode.window.showInformationMessage("The deck's sign-in was reset. The old token no longer signs in.");
+    } catch (error) {
+      vscode.window.showErrorMessage(`Deck: the sign-in was not reset: ${model.redact(error.message)}`);
+    }
+    stream.restart();
+    await refresh();
+  });
+  deck.register(refresh);
+  register("finkydeck.openSettings", () => config.open());
+  register("finkydeck.newTask", (prefill) => newTask.open(prefill && typeof prefill === "object" ? prefill : {}));
+  register("finkydeck.newTaskFromSelection", (uri) => newTask.fromSelection(uri));
+  register("finkydeck.openTask", async (task) => {
+    task = await pick(task, () => true);
+    if (task) openTask(task);
+  });
+  register("finkydeck.openWorktree", async (task) => {
+    task = await pick(task, (t) => Boolean(t.worktree));
+    if (task) openWorktree(task);
+  });
+  register("finkydeck.openPullRequest", async (task) => {
+    task = await pick(task, (t) => Boolean(t.pr));
+    if (task) vscode.env.openExternal(vscode.Uri.parse(task.pr));
+  });
+  register("finkydeck.attach", async (task) => {
+    task = await pick(task, (t) => t.attachable && model.validSession(t.session_id));
+    if (task) await attach(task.id, task.session_id, task.worktree, task.home);  // home: the deck home it came from, if not this one
+  });
+  for (const name of Object.keys(ACTIONS)) register(`finkydeck.${name}`, (task) => act(name, task));
+  for (const name of ["pause", "resume"]) {
+    register(`finkydeck.${name}`, async () => {
+      try {
+        await call("POST", `/api/${name}`);
+      } catch (error) {
+        vscode.window.showErrorMessage(`Deck: ${error.message}`);
+      }
+      await refresh();
+    });
+  }
+
+  context.subscriptions.push(
+    bar,
+    vscode.window.onDidCloseTerminal((closed) => {
+      for (const [key, open] of terminals) if (open.terminal === closed) terminals.delete(key);
+    }),
+    vscode.window.onDidChangeWindowState((state) => state.focused && refresh()),
+    context.secrets.onDidChange((event) => {
+      if (event.key.startsWith(`${signin.KEY}:`)) {
+        signIn.forget();
+        stream.restart();
+        refresh();
+      }
+    }),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("finkydeck")) {
+        schedule();
+        refresh();
+        if (event.affectsConfiguration("finkydeck.url") || event.affectsConfiguration("finkydeck.home")) stream.restart();
+        if (event.affectsConfiguration("finkydeck.boardPollSeconds") || event.affectsConfiguration("finkydeck.doneShown")
+          || event.affectsConfiguration("finkydeck.laneDoneShown")) board.settingsChanged();
+      }
+    }),
+    { dispose: () => { clearInterval(timer); stream.dispose(); } },
+  );
+  schedule();
+  ready.then(() => {
+    refresh();
+    stream.start();
+  });
+  // For the tests: queue a task as the New task form does, and send what a task page's, the sidebar's or
+  // a board's webview would.
+  // pairNow pairs this window's token, as Start does, and says only that it did: never the token.
+  return { queueTask: newTask.queue, pageMessage: pages.send, link: () => stream.mode, ready: () => ready,
+           pairNow: () => signIn.ensure(),
+           sidebarMessage: side.send, sidebarResolved: side.resolved, boardMessage: board.send,
+           settingsMessage: config.send, settingsHeld: config.held };
+}
+
+function deactivate() {}
+
+module.exports = { activate, deactivate };

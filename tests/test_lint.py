@@ -75,11 +75,95 @@ class PublicLintTest(LintRepo):
         result = self.run_script("lint-public.sh")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_plan_reference_in_a_document_fails(self):
+        for path in ("README.md", "vscode/README.md", "docs/board.md", "SECURITY.md", "CONTRIBUTING.md"):
+            with self.subTest(path=path):
+                self.write(path, "See " + "research_" + "notes/board.md.\n")
+                result = self.run_script("lint-public.sh")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("private plan references", result.stderr)
+                (self.repo / path).unlink()
+
+    def test_history_narration_in_a_document_fails(self):
+        self.write("docs/settings.md", "Upgrading from before " + "0.12, run Reset sign-in.\n")
+        result = self.run_script("lint-public.sh")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("history narration", result.stderr)
+
     def test_organization_name_alone_fails(self):
         self.write("README.md", "Made by finky" + "agents.\n")
         result = self.run_script("lint-public.sh")
         self.assertEqual(result.returncode, 1)
         self.assertIn("organization name", result.stderr)
+
+
+class PublicHistoryLintTest(LintRepo):
+    """`--history` reads every commit on every ref, so text removed since, or left on another branch, still counts."""
+
+    def commit(self, message, files):
+        for path, text in files.items():
+            if text is None:
+                self.git("rm", "-q", path)
+            else:
+                self.write(path, text)
+                self.git("add", path)
+        self.git("commit", "-q", "-m", message)
+
+    def assert_history_fails(self, label):
+        self.assertEqual(self.run_script("lint-public.sh").returncode, 0)
+        result = self.run_script("lint-public.sh", "--history")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(label, result.stderr)
+        return result
+
+    def test_clean_history_passes(self):
+        self.commit("Add the readme", {"README.md": "See https://github.com/finkyagents/finkydeck-vscode.\n"})
+        result = self.run_script("lint-public.sh", "--history")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_private_name_removed_later_fails(self):
+        self.commit("Add the readme", {"README.md": f"Copied from {PRIVATE_NAME.upper()}.\n"})
+        self.commit("Reword the readme", {"README.md": "A deck.\n"})
+        result = self.assert_history_fails("private names")
+        self.assertIn("Add the readme", result.stdout)
+
+    def test_home_path_in_a_deleted_file_fails(self):
+        self.commit("Add notes", {"notes.txt": "Built in /Users/" + "someone/src.\n", "README.md": "A deck.\n"})
+        self.commit("Drop notes", {"notes.txt": None})
+        self.assert_history_fails("home paths")
+
+    def test_private_folder_committed_then_removed_fails(self):
+        paths = [
+            f"{folder}/x.md" for folder in ("research_notes", "reports", "specs", ".claude/skills", ".agents/skills")
+        ]
+        self.commit("Add files", {"README.md": "A deck.\n", **dict.fromkeys(paths, "x\n")})
+        self.commit("Remove them", dict.fromkeys(paths))
+        result = self.assert_history_fails("private folders")
+        for path in paths:
+            self.assertIn(path, result.stdout)
+
+    def test_private_name_in_a_commit_message_fails(self):
+        self.commit(f"Copy from {PRIVATE_NAME}", {"README.md": "A deck.\n"})
+        self.assert_history_fails("commit messages")
+
+    def test_commit_on_another_branch_fails(self):
+        self.commit("Add the readme", {"README.md": "A deck.\n"})
+        self.git("checkout", "-q", "-b", "side")
+        self.commit("Add a note", {"note.md": f"From {PRIVATE_NAME}.\n"})
+        self.git("checkout", "-q", "-")
+        self.assert_history_fails("private names")
+
+    def test_the_lint_script_itself_is_not_a_hit(self):
+        self.write("README.md", "A deck.\n")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "Add the scripts")
+        result = self.run_script("lint-public.sh", "--history")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_unknown_argument_is_refused(self):
+        result = self.run_script("lint-public.sh", "--everything")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("usage", result.stderr)
 
 
 class PlatformLintTest(LintRepo):
