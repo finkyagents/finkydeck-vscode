@@ -9,6 +9,7 @@ if importlib.util.find_spec("deck.keep") is None:
     raise unittest.SkipTest("deck/keep.py is not here yet")
 
 import threading
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -169,6 +170,50 @@ class KeepTest(ProjectTest):
         keep.path().symlink_to(victim)
         keep.save({})
         self.assertEqual((victim.read_text(encoding="utf-8"), keep.path().is_symlink()), ("keep me", False))
+
+    def test_a_ticket_whose_rejected_task_was_retired_is_not_started(self):
+        self.cfg["max_parallel"] = 5
+        for number in (31, 32):
+            self.ticket(number)
+        # You ran #31 by hand and rejected its task; the ticket stays open and ready. Long after, its record
+        # is retired.
+        task = tasks.add(self.cfg, "widgets", "dev", "Ticket 31", "Fix", issue=31)
+        task["state"] = "rejected"
+        tasks.save(task)
+        with tasks.LOCK:
+            self.assertEqual(tasks.retire(self.cfg, time.time() + 31 * 86400), [task["id"]])
+        self.assertEqual(tasks.load_all(), [])
+        board.view(self.cfg, "acme/1")
+        keep.switch(self.cfg, "PVTI_30", True)
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.issues(), [32])
+        self.assertEqual(keep.load()["PVTI_30"]["started"], ["PVTI_32"])
+        # Only that record keeps #31 out: without it, the next pass starts #31.
+        (config.HOME / "tasks" / tasks.RETIRED_ISSUES).unlink()
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.issues(), [31, 32])
+
+    def test_a_retirement_history_that_cannot_be_read_starts_nothing(self):
+        self.ticket(31)
+        board.view(self.cfg, "acme/1")
+        keep.switch(self.cfg, "PVTI_30", True)
+        kept = config.HOME / "tasks" / tasks.RETIRED_ISSUES
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        # It might name #31; until it can be read, the pass starts nothing and says why on the band.
+        kept.write_text("not json", encoding="utf-8")
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.issues(), [])
+        self.assertIn("Keep going could not read this epic", keep.load()["PVTI_30"]["log"][-1]["text"])
+        kept.write_text('{"issues": []}', encoding="utf-8")
+        kept.chmod(0)
+        try:
+            keep.tick(self.cfg, self.stop)
+        finally:
+            kept.chmod(0o600)
+        self.assertEqual(self.issues(), [])
+        # Read again, it lets the ticket start.
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.issues(), [31])
 
     def test_keep_going_reads_a_blocked_by_line_past_the_body_preview(self):
         self.cfg["max_parallel"] = 5

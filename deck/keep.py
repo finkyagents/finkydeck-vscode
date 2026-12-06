@@ -7,7 +7,7 @@ queued or working at once. A task that waits for your review does not count, so 
 the pull requests wait for you, and you still accept and merge each one. Nothing starts while the deck is
 paused or stopping, and the switch and the pause are checked again just before each ticket is assigned.
 Keep going never starts a ticket that already had a deck task, so one you rejected or closed stays as you
-left it until you run it yourself.
+left it until you run it yourself, even once that task's record is retired (tasks.retired_issues).
 
 The switches are kept in <deck home>/keep_going.json, by the epic's board item id."""
 import json
@@ -153,15 +153,6 @@ def start(cfg, key, head, item, login, guard):
                            guard=guard)
 
 
-def issue_repo(cfg, task):
-    """The repository, lower-cased, a task's issue is numbered in; its project's own when the task
-    predates issues_repo, or "" when the project is gone."""
-    if task.get("issues_repo"):
-        return task["issues_repo"].lower()
-    project = cfg["projects"].get(task["project"])
-    return config.issues_of(project).lower() if project else ""
-
-
 def viewer():
     try:
         return board.viewer()
@@ -226,8 +217,10 @@ def epic(cfg, item, wanted, login, stopping):
         return tasks.runs_in(cfg, row.get("repo"), "dev")
     busy = sum(1 for row in rows if (working.get((project_of(row), row.get("number"))) or {}).get("state") in BUSY)
     room = cfg["max_parallel"] - busy
-    # Every task an issue ever had, in whichever project it ran: matched by the issue's repository.
-    had = {(issue_repo(cfg, task), task.get("issue")) for task in all_tasks if task.get("issue")}
+    # Every task an issue ever had, in whichever project it ran: matched by the issue's repository. Those
+    # retire removed are read after the records, since retire writes them down before it removes any.
+    had = {(tasks.issue_repo(cfg, task), task.get("issue")) for task in all_tasks if task.get("issue")}
+    had |= tasks.retired_issues()
     started = set(wanted.get("started") or ())
     states = board.states_of(entry)
     ready = sorted((row for row in rows
