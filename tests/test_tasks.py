@@ -1337,6 +1337,39 @@ class TasksTest(ProjectTest):
             self.assertIn("code shape, flow or structure", brief)
             self.assertIn("preview", brief)
 
+    def test_the_built_in_dev_and_research_briefs_carry_a_whole_workflow(self):
+        dev = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt") | {"branch": "deck/1"}
+        research = tasks.add(self.cfg, "demo", "research", "Pick a library", "Compare them") | {"branch": "deck/2"}
+        workflow = (
+            "Do the work yourself, in this session: a subagent may search or read for you, but do not leave the work to "
+            "background subagents or end your turn while one still runs, because the deck reads a finished turn as "
+            "finished work. Start no reviewer, neither a review subagent nor a review command: Codex reviews the branch "
+            "once you finish. Run no production build, release, packaging or deploy step. End DECK_REPORT.md with "
+            "`## Assumptions`, what you took to be true without checking it, and `## Not checked`, what you did not run "
+            "or verify and why; write \"None.\" under either when there is nothing.")
+        self.assertEqual(tasks.job_of(self.cfg, dev, False), ("", (
+            "Implement the change below, with tests. Write the tests first and see them fail without the change, then "
+            f"make the change that passes them. {workflow} The deck runs `make test` on your commits when you finish, "
+            "and a failure comes back to you. While you work, run only the tests that cover what you change. Run the "
+            "whole command once, at the end, never two runs at the same time, and finish only when it passes.")))
+        self.assertEqual(tasks.job_of(self.cfg, research, False), ("", (
+            "Research the question below and write the result as a Markdown note at docs/research/pick-a-library.md. "
+            "Cite the primary source for every factual claim, with its URL and the date you read it. Keep what you read "
+            "and what you ran in separate, labelled sentences. End the note with a 'Proposed tickets' section: the "
+            f"implementation tickets this research supports, each with acceptance criteria. {workflow}")))
+        for task in (dev, research):  # the rules every brief has: commit on the deck's branch, never push
+            self.assertIn("Commit your work on this branch. Do not push", tasks.brief(self.cfg, task))
+
+    def test_a_skill_or_a_revision_round_brings_no_built_in_workflow(self):
+        self.cfg["projects"]["demo"]["workflows"] = {"dev": "build-it"}
+        dev = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt") | {"branch": "deck/1"}
+        research = tasks.add(self.cfg, "demo", "research", "Pick a library", "Compare them") | {"branch": "deck/2"}
+        _, skilled = tasks.job_of(self.cfg, dev, False)  # the project's skill owns its workflow and its report
+        _, again = tasks.job_of(self.cfg, research | {"round": 2}, True)  # a revision does only what its note asks
+        for job in (skilled, again):
+            for words in ("## Not checked", "Write the tests first", "Start no reviewer"):
+                self.assertNotIn(words, job, words)
+
     def test_resolve_merges_the_base_and_lands_on_the_same_pull_request(self):
         task = self.conflicting_pr()
         self.assertEqual((task["state"], task["conflicts"]), ("pr_open", True))
