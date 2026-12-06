@@ -1389,7 +1389,8 @@ class TasksTest(ProjectTest):
             self.assertIn("Commit your work on this branch. Do not push", tasks.brief(self.cfg, task))
 
     def test_with_review_off_the_built_in_briefs_promise_no_codex_review(self):
-        self.cfg["projects"]["demo"]["review"] = False  # finished work goes straight to Ready
+        demo = self.cfg["projects"]["demo"]
+        demo["reviewer"] = demo["reviewer"] | {"agent": ""}  # no review: finished work goes straight to Ready
         for kind in ("dev", "research"):
             _, job = tasks.job_of(self.cfg, tasks.add(self.cfg, "demo", kind, "Pick a library", "Compare them"), False)
             self.assertIn("Start no reviewer, neither a review subagent nor a review command. Run no production", job)
