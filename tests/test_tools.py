@@ -460,13 +460,16 @@ class AgentEnvironmentTest(ToolsTest):
         self.assertEqual((codex["CODEX_HOME"], codex["OPENAI_BASE_URL"]), ("/codex-home", "https://openai.invalid"))
         self.assertFalse({"CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL", "PROJECT_FLAG", "GH_TOKEN"} & set(codex))
 
-    def started_commands(self, supervisor="", started=None):
+    def started_commands(self, supervisor="", started=None, status_code=0):
         """Patches spawn and system.start_group to note each command and the environment it got, in
-        `started`. `claude daemon status` prints `supervisor`, and `claude agents` an empty list."""
+        `started`. `claude daemon status` prints `supervisor` and exits with `status_code` (printing
+        `supervisor` on standard error too when it is not 0), and `claude agents` an empty list."""
         started = [] if started is None else started
 
         def spawn(args, cwd=None, timeout=60, env=None, **output):
             started.append((args[:3] if args[:2] == ["claude", "daemon"] else args[:2], env))
+            if args[1] == "daemon" and status_code:
+                return subprocess.CompletedProcess(args, status_code, supervisor, supervisor)
             printed = {"daemon": supervisor, "agents": "[]"}.get(args[1], "backgrounded · ab12 · deck-1\n")
             return subprocess.CompletedProcess(args, 0, printed, "")
 
@@ -514,11 +517,12 @@ class AgentEnvironmentTest(ToolsTest):
 class SupervisorTest(AgentEnvironmentTest):
     """Claude Code's supervisor, not the claude --bg that asks it, gives a background session its environment."""
 
-    def launch(self, supervisor, running="pid:      4242\nuptime:   3m\n", pass_env=(), **deck):
+    def launch(self, supervisor, running="pid:      4242\nuptime:   3m\n", pass_env=(), status_code=0, **deck):
         """Launch with Claude Code's supervisor running with the environment `supervisor`: a dict, or an
-        OSError raised reading it. Returns the commands run and the Hold, or None when it launched."""
+        OSError raised reading it. `claude daemon status` prints `running` and exits with `status_code`.
+        Returns the commands run and the Hold, or None when it launched."""
         started, read = [], []
-        spawn, _ = self.started_commands(running, started)
+        spawn, _ = self.started_commands(running, started, status_code)
 
         def environment(pid):
             read.append(pid)
@@ -556,6 +560,19 @@ class SupervisorTest(AgentEnvironmentTest):
     def test_with_no_supervisor_running_the_launch_goes_ahead_and_its_claude_bg_starts_one(self):
         commands, held = self.launch({}, running="not running\n")
         self.assertEqual((commands, held), ([["claude", "daemon", "status"], ["claude", "--bg"]], None))
+
+    def test_a_daemon_status_that_says_not_running_and_exits_1_lets_the_launch_go_ahead(self):
+        # Claude Code runs its supervisor on demand and ends it once idle; `claude daemon status` then
+        # says so and exits 1, which is the usual state before a deck's first launch.
+        printed = ("not running\n\nbg sessions:\n  sock dir:     /tmp/cc-daemon-501/x\n"
+                   "  control.sock: unreachable (connect ENOENT /tmp/cc-daemon-501/x/control.sock)\n")
+        commands, held = self.launch({}, running=printed, status_code=1)
+        self.assertEqual((commands, held), ([["claude", "daemon", "status"], ["claude", "--bg"]], None))
+
+    def test_any_other_daemon_status_failure_still_holds_the_launch(self):
+        commands, held = self.launch({}, running="error: unknown command 'daemon'\n", status_code=1)
+        self.assertEqual(commands, [["claude", "daemon", "status"]])
+        self.assertIn("`claude daemon status` failed: error: unknown command 'daemon'", held)
 
     def test_a_supervisor_whose_environment_cannot_be_read_holds_the_launch(self):
         for supervisor, said in ((PermissionError(1, "Operation not permitted"), "[Errno 1] Operation not permitted"),
