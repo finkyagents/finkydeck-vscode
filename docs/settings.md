@@ -110,6 +110,7 @@ Each project is a `[projects.<name>]` table. **FinkyDeck: Add workspace folder a
 | `settings` | empty | A worker settings file that the sessions load: a JSON object, inside the deck's home and outside every repository, project and task folder |
 | `remote` | `origin` | The git remote tasks fetch from and push to |
 | `merge_method` | `squash` | How Merge merges a pull request: `squash`, `merge` or `rebase` |
+| `fix_checks_rounds` | `1` | How many Fix checks rounds the deck starts on its own for one pull request, each the first time its checks fail on a new head commit. `0` leaves every round to the **Fix checks** button |
 | `branch_prefix` | `deck/` | What a task's branch name starts with |
 | `issues_repo` | empty | The repository the project's tickets come from, when it is not the project's own. Setting it makes the project public: see [public code, private issues](public-private.md) |
 

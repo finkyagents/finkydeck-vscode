@@ -48,6 +48,7 @@ LABELS = {"queued": "Queued", "working": "Working", "testing": "Running tests", 
           "held": "Held", "pr_open": "PR open", "merged": "Merged", "rejected": "Rejected",
           "answered": "Claude replied", "closed": "Closed"}
 REPORT = "DECK_REPORT.md"
+RETIRED_ISSUES = "retired_issues.json"  # in the tasks folder: the issues of the tasks retire removed
 WAKE_AFTER = 600  # seconds before a woken session that is still rate limited is woken again; doubles each time
 WAKE_MOST = 3600
 # A session can write anything into its worktree. These switch off the git settings that run commands.
@@ -452,9 +453,48 @@ def retire(cfg, now=None):
     if not old:
         return []
     config.write_private(root / "last_id", f"{next_id(root) - 1}\n", replace=True)  # never through a link
+    remember_issues(cfg, old)  # before any folder goes, so a failed write removes nothing
     for task in old:
         shutil.rmtree(folder(task), ignore_errors=True)
     return [task["id"] for task in old]
+
+
+def remember_issues(cfg, old):
+    """Add the issues of the tasks in `old` to RETIRED_ISSUES. Keep going never starts a ticket that had a
+    task, and a retired task's record is gone, so this file is what still says the ticket had one. It
+    holds only each issue's repository and number. Under LOCK."""
+    known = retired_issues()
+    issues = {(issue_repo(cfg, task), task["issue"]) for task in old if task.get("issue")}
+    issues = {pair for pair in issues if pair[0]} - known  # no repository: no ticket on any board
+    if issues:
+        text = json.dumps({"issues": [list(pair) for pair in sorted(known | issues)]}, indent=1)
+        config.write_private(config.HOME / "tasks" / RETIRED_ISSUES, text + "\n", replace=True)
+
+
+def retired_issues():
+    """The issues of the tasks retire removed: {(repository lower-cased, number)}; none when retire has
+    removed none. An entry that is not a repository and a number is skipped. A file that cannot be read,
+    or is not that list, raises OSError or ValueError: read as empty, it would let Keep going start those
+    tickets and the next retire write over them."""
+    try:
+        data = json.loads((config.HOME / "tasks" / RETIRED_ISSUES).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    pairs = data.get("issues") if isinstance(data, dict) else None
+    if not isinstance(pairs, list):
+        raise ValueError(f"{RETIRED_ISSUES} holds no list of issues")
+    return {(pair[0].lower(), pair[1]) for pair in pairs
+            if isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str) and pair[0]
+            and type(pair[1]) is int and pair[1] > 0}
+
+
+def issue_repo(cfg, task):
+    """The repository, lower-cased, a task's issue is numbered in; its project's own when the task
+    predates issues_repo, or "" when the project is gone."""
+    if task.get("issues_repo"):
+        return task["issues_repo"].lower()
+    project = cfg["projects"].get(task["project"])
+    return config.issues_of(project).lower() if project else ""
 
 
 def issues_of(cfg, task):
@@ -973,13 +1013,21 @@ def fix(cfg, task):
     the branch (Codex does not review the fix), and Accept pushes it to the same pull request. A session
     that finds nothing this branch can fix leaves the pull request as it is."""
     require(task, "pr_open")
-    if not work(task).exists():
-        raise Hold("The task's worktree is gone, so there is no branch to fix")
     project = cfg["projects"][task["project"]]
     try:
         pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "state,statusCheckRollup"], cwd=project["path"]))
     except ValueError as error:
         raise Hold("GitHub did not describe the pull request") from error
+    queue_fix(cfg, task, pull)
+
+
+def queue_fix(cfg, task, pull, auto=None):
+    """Queue Fix checks for the failing checks of `pull`, the task's pull request as gh pr view describes it.
+    `auto` is the head commit GitHub reports for a round the deck starts on its own: that round is queued
+    only while the branch here is on that commit, and returns False otherwise."""
+    require(task, "pr_open")
+    if not work(task).exists():
+        raise Hold("The task's worktree is gone, so there is no branch to fix")
     if pull.get("state") != "OPEN":
         raise Hold(f"The pull request is {str(pull.get('state', 'not open')).lower()}")
     checks = []
@@ -993,9 +1041,21 @@ def fix(cfg, task):
     if not checks:
         raise Hold("GitHub does not report a failing check on this pull request")
     head = tree_git(cfg, task, "rev-parse", "--verify", f"refs/heads/{task['branch']}^{{commit}}", tree=False).strip()
+    if auto and auto != head:
+        # The checks failed on a commit the branch here is not on: a push GitHub has not seen yet, or one
+        # made elsewhere. Fixing this branch would fix another commit, so the round waits for one that is.
+        return False
     task.update(state="queued", fixing={"checks": checks[:20], "head": head}, round=task["round"] + 1)
     task.pop("unfixed", None)
+    task.pop("auto_fix", None)
+    if auto:
+        # Saved with the queued state, so a deck that stops here still counts the round against the cap.
+        names = [check["name"] for check in task["fixing"]["checks"]]
+        task.update(auto_fix={"round": task["round"], "checks": names}, fixed_on_own=task.get("fixed_on_own", 0) + 1,
+                    fixed_heads=[*task.get("fixed_heads", []), head])
+        task.setdefault("history", []).append({"at": time.time(), "text": f"Fix checks started: {', '.join(names)} failed"})
     save(task)
+    return True
 
 
 def pull_request(cfg, task):
@@ -1562,8 +1622,14 @@ def step(cfg, task, listing):
         step_testing(cfg, task)
     elif state == "merged" and task.get("unblock") == "pending" and time.time() - task.get("unblock_checked", 0) > 60:
         unblock(cfg, task)
-    elif state == "pr_open" and time.time() - task.get("pr_checked", 0) > 300:
+    elif state == "pr_open" and time.time() - task.get("pr_checked", 0) > pr_wait(task):
         check_pr(cfg, task)
+
+
+def pr_wait(task):
+    """Seconds between two reads of an open pull request: one minute while its checks run or were never
+    read, so a failure is seen soon after it happens, and five minutes otherwise."""
+    return 60 if task.get("checks", "running") == "running" else 300
 
 
 def step_working(cfg, task, listing):
@@ -1713,7 +1779,7 @@ def check_pr(cfg, task):
     closed."""
     task["pr_checked"] = time.time()
     try:
-        pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "state,statusCheckRollup,mergeable,autoMergeRequest"],
+        pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "state,statusCheckRollup,mergeable,autoMergeRequest,headRefOid"],
                                     cwd=cfg["projects"][task["project"]]["path"]))
     except (Hold, ValueError):
         task["checks"] = "unavailable"
@@ -1730,6 +1796,25 @@ def check_pr(cfg, task):
         task.pop("auto_merge", None)  # merged, or turned off on GitHub
     if pull["state"] in ("MERGED", "CLOSED"):
         finish(cfg, task, "merged" if pull["state"] == "MERGED" else "rejected")
+    elif task["checks"] == "failing":
+        fix_on_own(cfg, task, pull)
+
+
+def fix_on_own(cfg, task, pull):
+    """Start Fix checks, as its button does, the first time the checks fail on a head commit, for at most
+    the project's fix_checks_rounds rounds a pull request. A head is tried once, even if the branch comes
+    back to it: a round that could fix nothing leaves it failing, and trying it again would only repeat
+    that round. Past the cap, or when the round cannot start, the task stays open with the button."""
+    head = pull.get("headRefOid")
+    if (not head or head in task.get("fixed_heads", [])
+            or task.get("fixed_on_own", 0) >= cfg["projects"][task["project"]]["fix_checks_rounds"]):
+        return
+    try:
+        queue_fix(cfg, task, pull, auto=head)
+    except Hold as error:
+        task["fixed_heads"] = [*task.get("fixed_heads", []), head]
+        task.setdefault("history", []).append(
+            {"at": time.time(), "text": f"Fix checks did not start: {redact.redact(str(error))}"})
 
 
 def first_starts(cfg, hold=None):

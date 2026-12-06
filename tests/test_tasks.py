@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 from support import ProjectTest
 
-from deck import config, system, tasks, tools
+from deck import config, system, tasks, tools, web
 
 
 class TasksTest(ProjectTest):
@@ -120,21 +120,43 @@ class TasksTest(ProjectTest):
     def git_in(self, task, *args, check=True):
         return subprocess.run(["git", *args], cwd=tasks.work(task), capture_output=True, text=True, check=check)
 
-    def failing_pr(self):
-        """A task whose pull request is open and has one failing check, links, and one passing."""
+    def failing_pr(self, rounds=0, head=None, read=True):
+        """A task whose pull request is open and has one failing check, links, and one passing. `rounds` is
+        how many Fix checks rounds the deck may start on its own; GitHub reports the checks for `head`, by
+        default the commit Accept pushed. Without `read`, the task is returned before a pass reads them."""
+        self.cfg["projects"]["demo"]["fix_checks_rounds"] = rounds
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
         self.edit(task, "one\n")
         for _ in ("testing", "reviewing", "ready"):
             task, = self.tick("done")
         tasks.accept(self.cfg, task)
+        self.fake.pr_view["headRefOid"] = head or task["pr_head"]
         self.fake.pr_view["statusCheckRollup"] = [
             {"name": "links`; rm -rf $(x)", "conclusion": "FAILURE", "detailsUrl": "https://github.com/o/r/actions/runs/11/job/22"},
             {"name": "unit", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/o/r/actions/runs/11/job/23"},
             {"context": "ci/outside", "state": "ERROR", "detailsUrl": "https://ci.example/build/5; echo"}]
         task["pr_checked"] = 0
         tasks.save(task)
+        if not read:
+            return task
         task, = self.tick()
+        return task
+
+    def read_pr(self, head):
+        """A pass that reads the pull request again, GitHub now reporting its checks for `head`."""
+        self.fake.pr_view["headRefOid"] = head
+        task, = tasks.load_all()
+        task["pr_checked"] = 0
+        tasks.save(task)
+        task, = self.tick()
+        return task
+
+    def unfixed(self):
+        """The queued Fix checks round starts and finishes without changing the branch."""
+        task, = self.tick()
+        (tasks.work(task) / tasks.REPORT).write_text("links failed because the service was down.\n", encoding="utf-8")
+        task, = self.tick("done")
         return task
 
     def rate_limited_job(self):
@@ -1364,6 +1386,130 @@ class TasksTest(ProjectTest):
         self.assertIn("is closed", str(refused.exception))
         self.assertEqual((task["state"], task["round"]), ("pr_open", 1))
 
+    def test_an_open_pull_request_is_read_each_minute_while_its_checks_run_and_each_five_once_they_pass(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        tasks.accept(self.cfg, task)
+        self.fake.pr_view["statusCheckRollup"] = [{"name": "unit", "conclusion": ""}]
+
+        def read_after(seconds):
+            """Whether a pass reads the pull request `seconds` after the last read, and its checks then."""
+            task, = tasks.load_all()
+            task["pr_checked"] = time.time() - seconds
+            tasks.save(task)
+            reads = sum(args[:2] == ["pr", "view"] for args in self.fake.gh)
+            task, = self.tick()
+            return sum(args[:2] == ["pr", "view"] for args in self.fake.gh) > reads, task.get("checks")
+
+        self.assertEqual(self.tick()[0]["checks"], "running")  # not read yet: read on the first pass
+        self.assertEqual(read_after(50), (False, "running"))
+        self.assertEqual(read_after(70), (True, "running"))
+        self.fake.pr_view["statusCheckRollup"] = [{"name": "unit", "conclusion": "SUCCESS"}]
+        self.assertEqual(read_after(70), (True, "passing"))
+        self.assertEqual(read_after(290), (False, "passing"))
+        self.assertEqual(read_after(310), (True, "passing"))
+
+    def test_checks_that_turn_failing_start_fix_checks_once_and_the_cap_stops_the_next_head(self):
+        task = self.failing_pr(rounds=1)
+        pushed = task["pr_head"]
+        self.assertEqual((task["state"], task["round"], task["fixing"]["head"], task["auto_fix"]["round"]),
+                         ("queued", 2, pushed, 2))
+        self.assertEqual(task["history"][-1]["text"], "Fix checks started: links rm -rf (x), ci/outside failed")
+        task, = self.tick()
+        self.assertIn(f"fail on the branch's head, commit {pushed}", self.fake.launched[-1]["prompt"])
+        self.edit(task, "one\nfixed\n")
+        for _ in ("testing", "ready"):
+            task, = self.tick("done")
+        tasks.accept(self.cfg, task)
+        self.assertNotEqual(task["pr_head"], pushed)
+        task = self.read_pr(task["pr_head"])  # the checks fail on the new head too: the one round is spent
+        self.assertEqual((task["state"], task["checks"], task["round"], len(self.fake.launched)), ("pr_open", "failing", 2, 2))
+        self.assertIn("fix", web.allowed(task))
+        tasks.fix(self.cfg, task)  # the button still starts a round
+        self.assertEqual((task["state"], task["round"], "auto_fix" in task), ("queued", 3, False))
+        self.assertEqual(web.fix_notes(task), ["Fixes the pull request's failing checks: links rm -rf (x), ci/outside"])
+
+    def test_fix_checks_waits_while_github_reports_a_head_the_branch_here_is_not_on(self):
+        task = self.failing_pr(rounds=1, head="0" * 40)  # pushed from elsewhere, or a push GitHub has not seen
+        self.assertEqual((task["state"], task["checks"], task["round"], task.get("fixed_on_own", 0)),
+                         ("pr_open", "failing", 1, 0))
+        task = self.read_pr(task["pr_head"])  # the round was left for the head the branch is on
+        self.assertEqual((task["state"], task["round"], task["fixed_on_own"]), ("queued", 2, 1))
+
+    def test_fix_checks_does_not_return_to_a_head_it_already_tried(self):
+        task = self.failing_pr(rounds=3)
+        first = task["pr_head"]
+        task = self.unfixed()
+        self.assertEqual(task["state"], "pr_open")
+        self.git_in(task, "commit", "--allow-empty", "-m", "Pushed from elsewhere")
+        second = self.git_in(task, "rev-parse", "HEAD").stdout.strip()
+        task = self.read_pr(second)
+        self.assertEqual((task["state"], task["round"]), ("queued", 3))
+        task = self.unfixed()
+        self.git_in(task, "reset", "--hard", first)
+        task = self.read_pr(first)  # back on the first head, which had its round
+        self.assertEqual((task["state"], task["round"], task["fixed_on_own"]), ("pr_open", 3, 2))
+
+    def test_an_automatic_fix_checks_round_is_saved_with_its_count_in_one_write(self):
+        task = self.failing_pr(rounds=1, read=False)
+        tasks.check_pr(self.cfg, task)  # what the pass saves afterwards is not on disk yet
+        task, = tasks.load_all()
+        self.assertEqual((task["state"], task["fixed_on_own"], task["fixed_heads"], task["auto_fix"]["round"]),
+                         ("queued", 1, [task["pr_head"]], 2))
+        self.assertEqual(task["history"][-1]["text"], "Fix checks started: links rm -rf (x), ci/outside failed")
+
+    def test_the_task_page_names_an_automatic_round_after_its_session_is_collected(self):
+        task = self.failing_pr(rounds=1)
+        task, = self.tick()
+        self.edit(task, "one\nfixed\n")
+        task, = self.tick("done")
+        self.assertNotIn("fixing", task)
+        self.assertIn("Fix checks started: links rm -rf (x), ci/outside failed", web.task_view(task)["notes"])
+        task, = self.tick("done")
+        self.assertEqual(task["state"], "ready")
+        self.assertIn("Fix checks started: links rm -rf (x), ci/outside failed", web.task_view(task)["notes"])
+
+    def test_the_task_page_names_an_automatic_round_that_changed_nothing(self):
+        self.failing_pr(rounds=1)
+        task = self.unfixed()
+        self.assertEqual(web.task_view(task)["notes"][:2], [
+            "Fix checks started: links rm -rf (x), ci/outside failed",
+            "The Fix checks session changed nothing on the branch; its report says why"])
+
+    def test_fix_checks_starts_once_for_a_head_however_many_rounds_are_left(self):
+        task = self.failing_pr(rounds=3)
+        task = self.unfixed()
+        self.assertEqual((task["state"], task["unfixed"]), ("pr_open", 2))
+        task = self.read_pr(task["pr_head"])  # the same head still fails: no second round for it
+        self.assertEqual((task["state"], task["checks"], task["round"], len(self.fake.launched)), ("pr_open", "failing", 2, 2))
+
+    def test_no_fix_checks_rounds_leaves_a_failing_pull_request_open_with_the_button(self):
+        task = self.failing_pr(rounds=0)
+        self.assertEqual((task["state"], task["checks"], task["round"], "fixing" in task), ("pr_open", "failing", 1, False))
+        self.assertEqual(web.allowed(task)[0], "fix")
+        task["pr_checked"] = 0
+        tasks.save(task)
+        task, = self.tick()
+        self.assertEqual((task["state"], len(self.fake.launched)), ("pr_open", 1))
+
+    def test_fix_checks_that_cannot_start_leaves_the_pull_request_open_and_says_why(self):
+        self.cfg["projects"]["demo"]["fix_checks_rounds"] = 1
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        tasks.accept(self.cfg, task)
+        subprocess.run(["git", "worktree", "remove", "--force", str(tasks.work(task))], cwd=self.repo, check=True)
+        self.fake.pr_view |= {"headRefOid": task["pr_head"], "statusCheckRollup": [{"name": "unit", "conclusion": "FAILURE"}]}
+        task, = self.tick()
+        self.assertEqual((task["state"], task["checks"], task["round"]), ("pr_open", "failing", 1))
+        self.assertEqual(task["history"][-1]["text"],
+                         "Fix checks did not start: The task's worktree is gone, so there is no branch to fix")
+
     def test_the_pr_check_clears_conflicts_github_no_longer_reports(self):
         task = self.conflicting_pr()
         self.fake.pr_view["mergeable"] = "MERGEABLE"
@@ -1410,6 +1556,72 @@ class TasksTest(ProjectTest):
         self.assertEqual(tasks.retire(self.cfg, time.time() + 31 * day), [4, 5])
         self.assertEqual(tasks.load_all(), [])
         self.assertEqual(tasks.add(self.cfg, "demo", "research", "Next", "Look")["id"], 6)
+
+    def test_retire_keeps_the_issue_of_each_task_it_removes_and_nothing_else(self):
+        self.widgets()
+        rejected = tasks.add(self.cfg, "widgets", "dev", "Fix it", "Fix", issue=31)
+        loose = tasks.add(self.cfg, "demo", "research", "Look around", "Look")  # no issue
+        for task in (rejected, loose):
+            task["state"] = "rejected"
+            tasks.save(task)
+        later = time.time() + 31 * 86400
+        self.assertEqual(tasks.retired_issues(), set())
+        with tasks.LOCK:
+            self.assertEqual(tasks.retire(self.cfg, later), [1, 2])
+        self.assertEqual(tasks.retired_issues(), {("acme/widgets", 31)})
+        kept = config.HOME / "tasks" / tasks.RETIRED_ISSUES
+        self.assertEqual(json.loads(kept.read_text(encoding="utf-8")), {"issues": [["acme/widgets", 31]]})
+        self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
+
+        # A task with no issue adds nothing; a later retire keeps what an earlier one recorded, once each.
+        alone = tasks.add(self.cfg, "demo", "research", "Alone", "Look")
+        again = tasks.add(self.cfg, "widgets", "dev", "Fix it again", "Fix", issue=31)
+        other = tasks.add(self.cfg, "widgets", "dev", "Other", "Fix", issue=40)
+        other["issues_repo"] = "Acme/Planning"  # as recorded when it was queued, whatever the project says now
+        tasks.save(other)
+        for task in (alone, again, other):
+            task["state"] = "closed"
+            tasks.save(task)
+        with tasks.LOCK:
+            self.assertEqual(tasks.retire(self.cfg, later), [3, 4, 5])
+        self.assertEqual(tasks.retired_issues(), {("acme/widgets", 31), ("acme/planning", 40)})
+        self.assertEqual(len(json.loads(kept.read_text(encoding="utf-8"))["issues"]), 2)
+
+        # Entries that are not a repository and a number are skipped.
+        kept.write_text(json.dumps({"issues": [["acme/widgets", 31], ["x", "7"], [5, 5], ["x", True], "x"]}),
+                        encoding="utf-8")
+        self.assertEqual(tasks.retired_issues(), {("acme/widgets", 31)})
+
+    def test_a_retirement_history_that_cannot_be_read_is_an_error_and_retire_keeps_it(self):
+        self.widgets()
+        task = tasks.add(self.cfg, "widgets", "dev", "Fix it", "Fix", issue=31)
+        task["state"] = "rejected"
+        tasks.save(task)
+        kept = config.HOME / "tasks" / tasks.RETIRED_ISSUES
+        self.assertEqual(tasks.retired_issues(), set())  # none yet: nothing retired
+        later = time.time() + 31 * 86400
+        for text in ("not json", '["acme/widgets", 7]', '{"issues": "acme/widgets"}'):
+            kept.write_text(text, encoding="utf-8")
+            with self.subTest(text=text):
+                self.assertRaises(ValueError, tasks.retired_issues)
+                with tasks.LOCK:
+                    self.assertRaises(ValueError, tasks.retire, self.cfg, later)
+                # Nothing removed, and the history left as it was for someone to look at.
+                self.assertEqual([each["id"] for each in tasks.load_all()], [task["id"]])
+                self.assertEqual(kept.read_text(encoding="utf-8"), text)
+        kept.write_text('{"issues": [["acme/widgets", 7]]}', encoding="utf-8")
+        kept.chmod(0)
+        try:
+            self.assertRaises(PermissionError, tasks.retired_issues)
+            with tasks.LOCK:
+                self.assertRaises(PermissionError, tasks.retire, self.cfg, later)
+        finally:
+            kept.chmod(0o600)
+        self.assertEqual([each["id"] for each in tasks.load_all()], [task["id"]])
+        # Readable again, retire adds to what it held.
+        with tasks.LOCK:
+            self.assertEqual(tasks.retire(self.cfg, later), [task["id"]])
+        self.assertEqual(tasks.retired_issues(), {("acme/widgets", 7), ("acme/widgets", 31)})
 
     def test_changes_list_untracked_files_and_keep_gits_bytes(self):
         (self.repo / "crlf.txt").write_bytes(b"a\r\nb\r\n")
