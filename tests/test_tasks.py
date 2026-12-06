@@ -537,7 +537,9 @@ class TasksTest(ProjectTest):
         self.assertEqual((task["state"], task["review"]["verdict"], len(self.fake.launched)), ("ready", "REVISE", 2))
 
     def test_a_revision_round_only_closes_findings_and_codex_only_checks_them(self):
-        self.cfg |= {"review_rounds": 3, "codex_effort": "high", "codex_recheck_effort": "medium"}
+        self.cfg["review_rounds"] = 3
+        demo = self.cfg["projects"]["demo"]
+        demo["reviewer"] = demo["reviewer"] | {"effort": "high", "recheck_effort": "medium"}
         self.cfg["projects"]["demo"] |= {"workflows": {"dev": "implement-issue"}, "models": {"dev": "opus", "revise": "sonnet"},
                                          "efforts": {"dev": "high"}}
         self.fake.verdicts = ["REVISE"]
@@ -929,6 +931,20 @@ class TasksTest(ProjectTest):
             self.assertEqual((tasks.stage(self.cfg, command), tasks.profile(self.cfg, command)), (stage, chosen), prompt)
         research = {"kind": "research", "project": "demo", "prompt": "q"}
         self.assertEqual(tasks.profile(self.cfg, research), ("", ""))
+        # A stage that names no model or effort takes the worker's.
+        self.cfg["projects"]["demo"]["worker"] = config.ROLE_DEFAULTS["worker"] | {"model": "sonnet", "effort": "low"}
+        self.assertEqual((tasks.profile(self.cfg, research), tasks.profile(self.cfg, command | {"prompt": "/cut-work"})),
+                         (("sonnet", "low"), ("fable", "low")))
+
+    def test_a_project_with_no_reviewer_agent_skips_the_review(self):
+        self.cfg["projects"]["demo"]["reviewer"] = config.ROLE_DEFAULTS["reviewer"] | {"agent": "", "model": "gpt-6.2-sol"}
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        task, = self.tick("done")
+        self.assertEqual(task["state"], "testing")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], self.fake.review_args), ("ready", []))
 
     def test_sessions_get_every_projects_pass_env_and_reviews_their_own(self):
         # Claude Code's one supervisor gives every background session its environment, whichever claude
@@ -2021,7 +2037,8 @@ class TasksTest(ProjectTest):
 
     def test_project_workflows_hand_each_case_to_the_projects_skill(self):
         self.widgets()
-        self.cfg["codex_model"], self.cfg["codex_effort"] = "gpt-6.2-sol", "high"
+        for name in ("demo", "widgets"):  # each project's own reviewer
+            self.cfg["projects"][name]["reviewer"] = config.ROLE_DEFAULTS["reviewer"] | {"model": "gpt-6.2-sol", "effort": "high"}
         tasks.add(self.cfg, "widgets", "research", "Research REF-C3", "Answer REF-C3", issue=8)
         tasks.add(self.cfg, "widgets", "dev", "Implement a slice", "Follow the spec", issue=9)
         tasks.add(self.cfg, "demo", "research", "Plain question", "Why")

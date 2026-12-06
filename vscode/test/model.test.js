@@ -978,14 +978,14 @@ test("a runner without runner.limits shows no limit rows, whatever its older run
   assert.doesNotMatch(model.statusBar(state, null, "live", 1000).tooltip, /% used/);
 });
 
-// The Settings tab: config get's answer, as the made-up fixture holds it (tests/test_deck.py keeps its
+// The Settings tab: config get's answer, as the made-up fixture holds it (tests/test_config.py keeps its
 // schema the deck's own).
 const held = JSON.parse(require("node:fs").readFileSync(require("node:path").join(__dirname, "fixtures", "settings.json"), "utf8"));
 
 test("the Settings tab is drawn from the schema: every setting once, with its value, default and error", () => {
   const view = model.settingsView(held, { restart: ["port"], errors: { "deck::max_parallel": "max_parallel is a whole number from 1 to 20" }, running: true });
   const deckFields = view.deck.flatMap((g) => g.fields);
-  assert.deepEqual(view.deck.map((g) => g.title), ["Work", "Timing", "Board", "Labels"]);
+  assert.deepEqual(view.deck.map((g) => g.title), ["Work", "Roles", "Agents", "Timing", "Board", "Labels"]);
   assert.equal(deckFields.length, held.schema.filter((s) => s.scope === "deck").length);
   const max = deckFields.find((f) => f.key === "max_parallel");
   assert.deepEqual([max.text, max.set, max.placeholder, max.min, max.max, max.error, max.type],
@@ -1000,9 +1000,14 @@ test("the Settings tab is drawn from the schema: every setting once, with its va
   assert.deepEqual(view.projects.map((p) => [p.name, p.path]), [["app", "/tmp/app"], ["docs", "/tmp/docs-site"]]);
   const app = Object.fromEntries(view.projects[0].fields.map((f) => [f.key, f]));
   assert.ok(!app.path);
-  assert.deepEqual([app.merge_method.text, app.merge_method.choices, app.review.checked, app["workflows.spec"].text],
-                   ["rebase", ["squash", "merge", "rebase"], true, "to-spec"]);
-  assert.equal(view.projects[1].fields.find((f) => f.key === "review").checked, false);
+  assert.deepEqual([app.merge_method.text, app.merge_method.choices, app["workflows.spec"].text], ["rebase", ["squash", "merge", "rebase"], "to-spec"]);
+  // Each role is drawn for the deck and for each project; an empty reviewer agent is no review, and says so.
+  assert.deepEqual([app["reviewer.agent"].text, app["reviewer.model"].text, app["worker.agent"].choices, app["worker.agent"].group],
+                   ["copilot", "gpt-6.2-sol", ["claude", "copilot"], "Roles"]);
+  const docsReviewer = view.projects[1].fields.find((f) => f.key === "reviewer.agent");
+  assert.deepEqual([docsReviewer.set, docsReviewer.text, docsReviewer.placeholder], [true, "", "(empty)"]);
+  assert.equal(deckFields.find((f) => f.key === "worker.model").text, "opus");
+  assert.equal(deckFields.find((f) => f.key === "agents.copilot.command").placeholder, "copilot");
   assert.equal(app.sandbox_read.type, "list");
   assert.deepEqual([app.test.placeholder, app.base.placeholder], ["e.g. make test", "origin/main"]); // an example says so
   // Board status: for every board, then each board the deck read, its choices its Status options.

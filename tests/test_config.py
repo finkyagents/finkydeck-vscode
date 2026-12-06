@@ -25,7 +25,7 @@ class ConfigTest(DeckTest):
         fake = REDACT_CASES["cases"][19]["text"]  # GITHUB_TOKEN=…
         config.init()
         with self.assertRaisesRegex(ValueError, "looks like a secret"):
-            config.set_value("deck", "codex_model", "sk-proj-" + "FAKE" * 10)
+            config.set_value("deck", "reviewer.model", "sk-proj-" + "FAKE" * 10)
         config.add_project(self.repo, "demo")
         with self.assertRaisesRegex(ValueError, r"test holds what looks like a secret \(assignment\)"):
             config.set_value("project", "test", f"{fake} make test", "demo")
@@ -109,7 +109,7 @@ class ConfigTest(DeckTest):
         self.write_config(good)
         with contextlib.redirect_stderr(io.StringIO()):
             loaded = config.load()
-        self.assertEqual((loaded["codex_effort"], loaded["projects"]["f"]["workflows"], loaded["projects"]["f"]["prepare"]),
+        self.assertEqual((loaded["reviewer"]["effort"], loaded["projects"]["f"]["workflows"], loaded["projects"]["f"]["prepare"]),
                          ("high", {"research": "research-section", "spec": "to-spec", "tickets": "to-tickets"}, "uv sync --locked"))
         self.assertNotIn("issues", loaded["projects"]["f"])  # retired: the board lists issues
         for bad in ('workflows = { command = "x" }', 'workflows = { dev = "Bad Name; rm" }'):
@@ -157,8 +157,8 @@ class ConfigTest(DeckTest):
         self.assertEqual({key: value for key, value in example.items() if key not in ("path", "repo", "push_repo")}, config.PROJECT)
         # Every setting set to something other than its default round-trips through render.
         raw = {"max_parallel": 5, "night": "", "port": 8781, "labels": {"blocked": "waits", "section": "area:"},
-               "board_fields": {"status": "Stage"},
-               "projects": {"p": {"path": "~/p", "review": False, "sandbox_read": ["~/x", "~/y"], "merge_method": "rebase",
+               "board_fields": {"status": "Stage"}, "worker": {"agent": "copilot"}, "agents": {"copilot": {"command": "/opt/bin/copilot"}},
+               "projects": {"p": {"path": "~/p", "reviewer": {"agent": ""}, "sandbox_read": ["~/x", "~/y"], "merge_method": "rebase",
                                   "workflows": {"research": "research-section"}, "branch_prefix": ""}},
                "board_status": {"merged": "Shipped", "acme/1": {"queued": "Doing"}}}
         rendered = config.render(raw)
@@ -168,6 +168,10 @@ class ConfigTest(DeckTest):
         loaded = config.load(tomllib.loads(rendered))
         self.assertEqual((loaded["labels"]["blocked"], loaded["labels"]["parked"], loaded["projects"]["p"]["workflows"]),
                          ("waits", "parked", {"research": "research-section"}))
+
+    def test_the_settings_tabs_fixture_holds_the_decks_own_schema(self):
+        fixture = Path(__file__).resolve().parents[1] / "vscode/test/fixtures/settings.json"
+        self.assertEqual(json.loads(fixture.read_text(encoding="utf-8"))["schema"], config.schema_json())
 
     def test_a_value_a_setting_warns_of_is_in_its_help_its_schema_and_a_projects_risks(self):
         for item in config.SCHEMA:  # config.toml and the Settings tab's help carry each warning
@@ -218,7 +222,9 @@ class ConfigTest(DeckTest):
                    ("deck", "labels.blocked", "a,b", {}), ("deck", "labels.blocked", "", {}),
                    ("project", "merge_method", "fast-forward", {"project": "demo"}),
                    ("project", "branch_prefix", "../up", {"project": "demo"}), ("project", "branch_prefix", "-x", {"project": "demo"}),
-                   ("project", "remote", "a b", {"project": "demo"}), ("project", "review", "yes", {"project": "demo"}),
+                   ("project", "remote", "a b", {"project": "demo"}), ("project", "reviewer.agent", "gemini", {"project": "demo"}),
+                   ("project", "worker.agent", "codex", {"project": "demo"}), ("deck", "agents.claude.command", "-x", {}),
+                   ("deck", "agents.gemini.command", "gemini", {}),
                    ("project", "sandbox_read", "~/x", {"project": "demo"}), ("project", "workflows.dev", "Bad; rm", {"project": "demo"}),
                    ("project", "test", "make", {"project": "ghost"}), ("project", "path", None, {"project": "demo"}),
                    ("project", "max_parallel", 3, {"project": "demo"}), ("board_status", "merged", "X", {"board": "acme"}),
@@ -236,6 +242,79 @@ class ConfigTest(DeckTest):
                          ["config.toml: unknown setting shiny", "config.toml: max_parallel is a whole number from 1 to 20"])
         with self.assertRaises(ValueError):
             config.load()
+
+    def test_a_project_picks_its_own_roles_and_config_get_shows_them(self):
+        self.write_config('reviewer.model = "gpt-6.2-sol"\nreviewer.effort = "high"\n[projects.a]\npath = "~/a"\n'
+                          '[projects.b]\npath = "~/b"\nreviewer = { agent = "copilot" }\n[projects.c]\npath = "~/c"\n')
+        config.set_value("project", "reviewer.model", "gpt-6.2-sol-mini", project="a")
+        config.set_value("project", "reviewer.agent", "claude", project="c")
+        config.set_value("project", "reviewer.model", "opus", project="c")
+        config.set_value("project", "worker.model", "sonnet", project="c")
+        self.assertEqual(config.get()["values"]["projects"]["c"],
+                         {"path": "~/c", "reviewer.agent": "claude", "reviewer.model": "opus", "worker.model": "sonnet"})
+        loaded = config.load()
+        self.assertEqual((loaded["worker"], loaded["reviewer"]), ({"agent": "claude", "model": "", "effort": ""},
+                         {"agent": "codex", "model": "gpt-6.2-sol", "effort": "high", "recheck_effort": ""}))
+        reviewers = {name: project["reviewer"] for name, project in loaded["projects"].items()}
+        # A project on the deck's agent takes the deck's model; one on another agent does not.
+        self.assertEqual(reviewers, {"a": {"agent": "codex", "model": "gpt-6.2-sol-mini", "effort": "high", "recheck_effort": ""},
+                                     "b": {"agent": "copilot", "model": "", "effort": "high", "recheck_effort": ""},
+                                     "c": {"agent": "claude", "model": "opus", "effort": "high", "recheck_effort": ""}})
+        self.assertEqual(loaded["projects"]["c"]["worker"], {"agent": "claude", "model": "sonnet", "effort": ""})
+        self.assertEqual(loaded["agents"], {"claude": {"command": "claude"}, "codex": {"command": "codex"},
+                                            "copilot": {"command": "copilot"}})
+        # An empty reviewer agent is no review, for the deck or one project.
+        config.set_value("project", "reviewer.agent", "", project="a")
+        self.assertEqual(config.load()["projects"]["a"]["reviewer"]["agent"], "")
+        for bad in ('agents = { gemini = { command = "gemini" } }', 'agents.claude = "claude"', 'worker = { agent = "codex" }',
+                    'reviewer = { model = "-x" }', 'agents.claude.command = ""'):
+            self.write_config(bad + "\n")
+            with self.assertRaises(ValueError, msg=bad):
+                config.load()
+
+    def test_changing_a_roles_agent_clears_the_models_it_named(self):
+        self.write_config('reviewer = { model = "gpt-6.2-sol", effort = "high" }\n[projects.a]\npath = "~/a"\n'
+                          'reviewer = { model = "gpt-6.2-sol-mini" }\n[projects.b]\npath = "~/b"\n'
+                          'reviewer = { agent = "claude", model = "opus" }\n')
+        config.set_value("deck", "reviewer.agent", "codex")  # the same agent: every model stays
+        self.assertEqual(config.get()["values"]["projects"]["a"]["reviewer.model"], "gpt-6.2-sol-mini")
+        config.set_value("deck", "reviewer.agent", "copilot")
+        values = config.get()["values"]
+        # The deck's and project a's models named Codex models; project b keeps its own agent and model.
+        self.assertEqual((values["deck"], values["projects"]["a"], values["projects"]["b"]),
+                         ({"reviewer.agent": "copilot", "reviewer.effort": "high"}, {"path": "~/a"},
+                          {"path": "~/b", "reviewer.agent": "claude", "reviewer.model": "opus"}))
+        config.set_value("project", "reviewer.agent", None, project="b")  # back to the deck's agent
+        self.assertEqual(config.get()["values"]["projects"]["b"], {"path": "~/b"})
+        config.set_value("project", "worker.model", "opus", project="a")
+        config.set_value("project", "worker.agent", "copilot", project="a")
+        self.assertEqual(config.get()["values"]["projects"]["a"], {"path": "~/a", "worker.agent": "copilot"})
+
+    def test_an_old_config_reads_as_the_claude_worker_and_codex_reviewer(self):
+        old = ('codex_model = "gpt-6.2-sol"\ncodex_effort = "high"\ncodex_recheck_effort = "medium"\n'
+               '[projects.a]\npath = "~/a"\nreview = false\n[projects.b]\npath = "~/b"\nreview = true\n')
+        self.write_config(old)
+        loaded = config.load()
+        self.assertEqual((loaded["worker"]["agent"], loaded["reviewer"]),
+                         ("claude", {"agent": "codex", "model": "gpt-6.2-sol", "effort": "high", "recheck_effort": "medium"}))
+        self.assertEqual((loaded["projects"]["a"]["reviewer"]["agent"], loaded["projects"]["b"]["reviewer"]),
+                         ("", loaded["reviewer"]))
+        found = config.get()
+        self.assertEqual((found["problems"], found["values"]["deck"], found["values"]["projects"]["a"]),
+                         ([], {"reviewer.model": "gpt-6.2-sol", "reviewer.effort": "high", "reviewer.recheck_effort": "medium"},
+                          {"path": "~/a", "reviewer.agent": ""}))
+        # The next write moves the old keys to the roles, and the file means what it did.
+        config.set_value("deck", "max_parallel", 4)
+        parsed = tomllib.loads((config.HOME / "config.toml").read_text(encoding="utf-8"))
+        self.assertEqual((parsed["reviewer"], parsed["projects"]["a"], parsed["projects"]["b"]),
+                         ({"model": "gpt-6.2-sol", "effort": "high", "recheck_effort": "medium"},
+                          {"path": "~/a", "reviewer": {"agent": ""}}, {"path": "~/b"}))
+        self.assertNotIn("codex_model", parsed)
+        self.assertEqual(config.load()["projects"], loaded["projects"])
+        # A role set already wins, and Codex's model is no other reviewer's.
+        self.assertEqual(config.load({"codex_model": "gpt-6.2-sol", "reviewer": {"model": "gpt-7"}})["reviewer"]["model"], "gpt-7")
+        self.assertEqual(config.load({"codex_model": "gpt-6.2-sol", "reviewer": {"agent": "claude"}})["reviewer"]["model"], "")
+        self.assertEqual(config.problems_of({"codex_effort": "high!"}), ["config.toml: reviewer.effort is an effort such as high, or empty"])
 
     def test_config_set_keeps_unknown_tables_and_the_file_it_replaces(self):
         original = ('# my notes\nmax_parallel = 4\nshiny = { a = 1 }\n\n[projects.demo]\npath = "~/demo"\nissues = true\n'
