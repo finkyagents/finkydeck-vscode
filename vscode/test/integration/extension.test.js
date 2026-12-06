@@ -515,4 +515,37 @@ describe("FinkyDeck extension", () => {
       await settings.update("url", deck.url, vscode.ConfigurationTarget.Global);
     }
   });
+
+  it("sends nothing, and no token, to a URL that is not a loopback one, says so once, and starts nothing", async () => {
+    const settings = vscode.workspace.getConfiguration("finkydeck");
+    // 127.1 is a short form the URL parser turns into 127.0.0.1, so a request would reach the fake deck and
+    // be recorded; the extension must refuse it as written.
+    const elsewhere = deck.url.replace("127.0.0.1", "127.1");
+    const refused = "finkydeck.url must be http://127.0.0.1, http://[::1] or http://localhost with a port";
+    const original = vscode.window.showErrorMessage;
+    /** @type {string[]} */
+    const errors = [];
+    vscode.window.showErrorMessage = /** @type {any} */ (async (/** @type {string} */ message) => { errors.push(message); return undefined; });
+    let calls = deck.calls.length;
+    try {
+      await settings.update("url", elsewhere, vscode.ConfigurationTarget.Global);
+      // A read already on its way to the old URL ends within this refresh, which waits for it.
+      await vscode.commands.executeCommand("finkydeck.refresh");
+      calls = deck.calls.length;
+      const streams = deck.streams.length;
+      await vscode.commands.executeCommand("finkydeck.pause");
+      await vscode.commands.executeCommand("finkydeck.refresh");
+      assert.equal(errors.filter((e) => e.startsWith(refused)).length, 1, errors.join("\n"));
+      await vscode.commands.executeCommand("finkydeck.start");
+      assert.equal(errors.filter((e) => e.startsWith(refused)).length, 2, errors.join("\n"));  // Start says it again
+      await new Promise((resolve) => setTimeout(resolve, 1500));  // the event stream's first reconnect
+      assert.deepEqual(deck.calls.slice(calls), []);
+      assert.equal(deck.streams.length, streams);
+    } finally {
+      vscode.window.showErrorMessage = original;
+      await settings.update("url", deck.url, vscode.ConfigurationTarget.Global);
+    }
+    await until(() => deck.calls.length > calls, "a call once the URL is a loopback one again");
+    for (const call of deck.calls.slice(calls)) assert.equal(call.auth, BEARER);
+  });
 });

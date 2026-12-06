@@ -1102,3 +1102,39 @@ test("only macOS runs the deck, and elsewhere the extension says what the deck i
   const main = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "..", "deck", "__main__.py"), "utf8");
   assert.ok(main.includes(`sys.exit("${model.MACOS_ONLY}")`));
 });
+
+test("the extension starts nothing off macOS or in a remote window, and says which", () => {
+  assert.equal(model.refusal({ platform: "darwin", remote: undefined }), null);
+  assert.equal(model.refusal({ platform: "darwin", remote: "" }), null);
+  for (const remote of ["ssh-remote", "wsl", "dev-container", "codespaces"]) {
+    assert.equal(model.refusal({ platform: "darwin", remote }), model.REMOTE_WINDOW, remote);
+  }
+  assert.equal(model.refusal({ platform: "win32", remote: undefined }), model.MACOS_ONLY);
+  assert.equal(model.refusal({ platform: "linux", remote: "ssh-remote" }), model.MACOS_ONLY);
+  assert.match(model.REMOTE_WINDOW, /local window/);
+});
+
+test("the deck's URL is taken only as a loopback address with a port", () => {
+  const taken = {
+    "http://127.0.0.1:8770": "http://127.0.0.1:8770",
+    "http://127.0.0.1:8770/": "http://127.0.0.1:8770",
+    "http://127.0.0.1:8781//": "http://127.0.0.1:8781",
+    "http://[::1]:8770": "http://[::1]:8770",
+    "http://localhost:8770/": "http://localhost:8770",
+    "http://127.0.0.1:1": "http://127.0.0.1:1",
+    "http://127.0.0.1:65535": "http://127.0.0.1:65535",
+  };
+  for (const [url, base] of Object.entries(taken)) assert.equal(model.loopbackUrl(url), base, url);
+  const refused = [
+    "http://127.0.0.1", "http://localhost", "http://[::1]", "http://127.0.0.1:", "http://127.0.0.1:0", "http://127.0.0.1:65536",
+    "http://127.0.0.1:123456", "https://127.0.0.1:8770", "HTTP://127.0.0.1:8770", "ws://127.0.0.1:8770",
+    "http://deck.example.com:8770", "http://10.0.0.5:8770", "http://0.0.0.0:8770", "http://127.0.0.2:8770",
+    "http://127.1:8770", "http://0x7f000001:8770", "http://[::ffff:127.0.0.1]:8770", "http://[0:0:0:0:0:0:0:1]:8770",
+    "http://127.0.0.1.example.com:8770", "http://localhost.example.com:8770", "http://example.com:8770#@127.0.0.1:8770",
+    "http://user:pass@127.0.0.1:8770", "http://127.0.0.1:8770@example.com", "http://127.0.0.1:8770/api",
+    "http://127.0.0.1:8770?to=example.com", "http://127.0.0.1:8770#x", " http://127.0.0.1:8770", "http://127.0.0.1:8770 ",
+    "http://127.0.0.1:8770\n", "//127.0.0.1:8770", "127.0.0.1:8770", "", undefined, null, 8770,
+  ];
+  for (const url of refused) assert.equal(model.loopbackUrl(url), null, JSON.stringify(url));
+  assert.match(model.URL_REFUSED, /^finkydeck\.url must be http:\/\/127\.0\.0\.1, http:\/\/\[::1\] or http:\/\/localhost with a port/);
+});
