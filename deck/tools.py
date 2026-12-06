@@ -627,17 +627,13 @@ def rate_limited(session_id):
     return detail if isinstance(detail, str) and LIMIT_HIT.search(detail) else ""
 
 
-WAKE_WINDOWS = {"five_hour", "seven_day"}  # /usage's session and weekly_all, the windows quota() reads too
-
-
 def has_room(limits, since, now=None):
     """Whether Claude's usage windows have room again for a session rate limited at `since`: a reading
-    taken after that, with the five-hour and weekly windows in it, in which no window is used up unless
-    its reset has already passed. A reading that lacks a window says nothing about that window."""
+    taken after that, with at least one window in it, in which no window is used up unless its reset has
+    already passed. A reading that lacks a window says nothing about that window: a subscription with no
+    five-hour limit reports only its weekly ones, and those alone decide."""
     now = time.time() if now is None else now
-    if limits["stale"] or (limits["read_at"] or 0) <= since:
-        return False
-    if not WAKE_WINDOWS <= {row["kind"] for row in limits["limits"]}:
+    if limits["stale"] or (limits["read_at"] or 0) <= since or not limits["limits"]:
         return False
     return all(row["used"] < 100 or (row["resets"] and row["resets"] <= now) for row in limits["limits"])
 

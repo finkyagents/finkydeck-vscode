@@ -841,15 +841,27 @@ class ClaudeQuotaTest(ToolsTest):
             tools.quota(noon, limits | {"limits": [scoped]}, 100)
         self.assertIn("lacks its weekly window", str(refused.exception))
 
-    def test_a_reading_without_the_window_that_ran_out_wakes_nothing(self):
+    def test_a_fresh_reading_with_room_in_every_window_wakes_a_limited_session(self):
         now = time.time()
         reading = self.windows(3, None, now)
         self.assertTrue(tools.has_room(reading, now - 60, now))
-        only_weekly = reading | {"limits": [row for row in reading["limits"] if row["kind"] == "seven_day"]}
-        self.assertFalse(tools.has_room(only_weekly, now - 60, now))
+        self.assertFalse(tools.has_room(reading | {"read_at": now - 120}, now - 60, now))
         self.assertFalse(tools.has_room(reading | {"stale": True}, now - 60, now))
         self.assertFalse(tools.has_room(self.windows(100, now + 60, now), now - 60, now))
         self.assertTrue(tools.has_room(self.windows(100, now - 1, now), now - 60, now))
+
+    def test_a_reading_without_a_five_hour_window_wakes_on_the_windows_it_has(self):
+        now = time.time()
+
+        def weekly(used, resets):
+            return {"limits": [{"kind": "seven_day", "used": used, "resets": resets}], "read_at": now, "stale": False}
+        self.assertTrue(tools.has_room(weekly(20, now + 86400), now - 60, now))
+        self.assertFalse(tools.has_room(weekly(100, now + 86400), now - 60, now))
+        self.assertTrue(tools.has_room(weekly(100, now - 1), now - 60, now))
+        scoped = {"kind": "seven_day_fable", "used": 100, "resets": now + 86400}
+        reading = weekly(20, now + 86400)
+        self.assertFalse(tools.has_room(reading | {"limits": [*reading["limits"], scoped]}, now - 60, now))
+        self.assertFalse(tools.has_room(reading | {"limits": []}, now - 60, now))  # no window read says nothing
 
     def test_claude_windows_are_normalized_and_kept_when_stale(self):
         noon = datetime(2026, 11, 21, 12, tzinfo=UTC)
