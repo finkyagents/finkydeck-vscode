@@ -13,6 +13,8 @@
   "keywords": ["Claude Code", "Codex", "task queue", "git worktrees", "code review"],
   "files": ["*.js", "media/**", "README.md"],
   "main": "./extension.js",
+  "extensionKind": ["ui"],
+  "capabilities": { "untrustedWorkspaces": { "supported": false }, "virtualWorkspaces": false },
   "activationEvents": ["onStartupFinished", "onWebviewPanel:finkydeck.board", "onWebviewPanel:finkydeck.settings"],
   "scripts": {
     "check": "tsc -p jsconfig.json && eslint .",
@@ -104,7 +106,7 @@
       "properties": {
         "finkydeck.url": {
           "type": "string", "default": "http://127.0.0.1:8770", "scope": "application",
-          "description": "Where the deck serves. Use 127.0.0.1, as the deck answers only that address."
+          "description": "Where the deck serves: http://127.0.0.1, http://[::1] or http://localhost with a port. FinkyDeck refuses any other URL and sends it nothing, so its sign-in token stays on this machine. The deck answers only 127.0.0.1."
         },
         "finkydeck.home": {
           "type": "string", "default": "", "scope": "application",

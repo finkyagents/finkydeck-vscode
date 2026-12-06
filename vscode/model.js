@@ -217,6 +217,37 @@ function runsHere(platform) {
   return platform === "darwin";
 }
 
+// In a remote window the workspace's folders are on another machine than the deck and its worktrees, so
+// what the extension would pair, start and open there would not be the deck's.
+const REMOTE_WINDOW = "FinkyDeck works only in a local window: this window's folders are on another machine " +
+  "than the deck. Open a local window to use it.";
+
+// Why the extension starts nothing in this window, or null when it runs: the system first, then the window.
+/** @param {{ platform: unknown, remote: unknown }} where remote: vscode.env.remoteName */
+function refusal({ platform, remote }) {
+  if (!runsHere(platform)) return MACOS_ONLY;
+  return remote ? REMOTE_WINDOW : null;
+}
+
+// Every call to the deck carries this window's bearer token, so the token goes wherever finkydeck.url
+// points. Only the loopback address, by one of its three usual names, with a port and nothing else (no
+// user, path, query or https) is taken. The check is on the text as written: a form the URL parser would
+// turn into loopback (127.1, 0x7f000001) is refused too, so what the setting says is where calls go.
+const LOOPBACK_URL = /^http:\/\/(127\.0\.0\.1|\[::1\]|localhost):([0-9]{1,5})\/*$/;
+const URL_REFUSED = "finkydeck.url must be http://127.0.0.1, http://[::1] or http://localhost with a port, such as " +
+  "http://127.0.0.1:8770. FinkyDeck sends the deck nothing, and its sign-in nowhere, until it is.";
+
+// The deck's base URL, "http://<host>:<port>", or null when the setting is not a loopback URL. localhost is
+// sent as 127.0.0.1: the name goes through the system's resolver, which a hosts file can point elsewhere,
+// and the deck answers only a Host header of 127.0.0.1:<port>.
+/** @param {unknown} url @returns {string | null} */
+function loopbackUrl(url) {
+  const found = typeof url === "string" ? LOOPBACK_URL.exec(url) : null;
+  const port = found ? Number(found[2]) : 0;
+  const host = found && found[1] === "localhost" ? "127.0.0.1" : found && found[1];
+  return found && port >= 1 && port <= 65535 ? `http://${host}:${port}` : null;
+}
+
 // Where Start looks for a Python 3.11 or newer, in order: the finkydeck.python setting, versioned names
 // on PATH, the usual install folders (Homebrew, then uv's ~/.local/bin), and last python3, which on a
 // Mac is often the system's 3.9.
@@ -1527,7 +1558,7 @@ function redact(text, known = []) {
 }
 
 module.exports = {
-  readsTokenHash, MACOS_ONLY, runsHere,
+  readsTokenHash, MACOS_ONLY, runsHere, REMOTE_WINDOW, refusal, URL_REFUSED, loopbackUrl,
   REDACTION_KINDS, redact,
   taskSections, icon, validSession, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
   offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, parsePid,

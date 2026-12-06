@@ -198,7 +198,7 @@ gets the sign-in token, which deck home it pairs with, or what Start and the ter
 
 | Setting | Default | What it does |
 |---|---|---|
-| `finkydeck.url` | `http://127.0.0.1:8770` | Where the deck serves. Use 127.0.0.1: the deck answers only that address |
+| `finkydeck.url` | `http://127.0.0.1:8770` | Where the deck serves. Use 127.0.0.1: the deck answers only that address. The extension refuses any URL but `http://127.0.0.1`, `http://[::1]` or `http://localhost` with a port, and sends it nothing, so the sign-in token never leaves the machine |
 | `finkydeck.home` | empty: `FINKYDECK_HOME`, or `~/.finkydeck` | The deck's home folder |
 | `finkydeck.claudeCommand` | `claude` | What the attach terminal runs, as `<command> attach <id>` |
 | `finkydeck.deckDirectory` | empty: the deck the extension carries | A checkout of this repository for Start to run, for development |
