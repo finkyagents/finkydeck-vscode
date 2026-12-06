@@ -1255,10 +1255,17 @@ def stage(cfg, task):
     return "tickets" if skill and re.match(rf"/{re.escape(skill)}(?:\s|$)", task["prompt"]) else "command"
 
 
+def runs(project, role, agent):
+    """The project's settings for a role, while that role names the agent the deck runs for it: Claude
+    works and Codex reviews whatever the roles name, so another agent's model or effort would fail them."""
+    settings = project.get(role, {})
+    return settings if settings.get("agent", agent) == agent else {}
+
+
 def profile(cfg, task):
     """The model and effort the project gives the task's stage, else its worker's; empty leaves it to Claude Code."""
     project, name = cfg["projects"][task["project"]], stage(cfg, task)
-    models, efforts, worker = project.get("models", {}), project.get("efforts", {}), project.get("worker", {})
+    models, efforts, worker = project.get("models", {}), project.get("efforts", {}), runs(project, "worker", "claude")
     model, effort = models.get(name) or worker.get("model", ""), efforts.get(name) or worker.get("effort", "")
     if revising(task):  # closing listed findings needs less than the first round did, if the project says so
         model, effort = models.get("revise") or model, efforts.get("revise") or effort
@@ -1562,9 +1569,9 @@ Task: {task['title']}
         task["review_hold"] = held
         return
     task.pop("review_hold", None)
-    reviewer = cfg["projects"][task["project"]]["reviewer"]
-    effort = (earlier and reviewer["recheck_effort"]) or reviewer["effort"]
-    tools.start_review(work(task), review_file(task), prompt, reviewer["model"], effort,
+    reviewer = runs(cfg["projects"][task["project"]], "reviewer", "codex")
+    effort = (earlier and reviewer.get("recheck_effort")) or reviewer.get("effort", "")
+    tools.start_review(work(task), review_file(task), prompt, reviewer.get("model", ""), effort,
                        timeout=cfg["codex_timeout_minutes"] * 60, pass_env=cfg["projects"][task["project"]]["pass_env"])
 
 

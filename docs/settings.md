@@ -50,8 +50,10 @@ kept.
 Two roles do a task: the **worker** does the work, and the **reviewer** reviews it before it comes to you.
 Each role names an agent, and a model and effort as that agent names them; the deck does not check model
 names. A project can set any of these for itself in its own block, such as `reviewer.agent = "copilot"`
-under `[projects.<name>]`; what it leaves unset is the deck's. A project that picks another agent for a
-role does not take the deck's model for that role.
+under `[projects.<name>]`; what it leaves unset is the deck's, and an empty model or effort is the agent's
+or the model's own default. A project that picks another agent for a role does not take the deck's model
+for that role. In the Settings tab, **Reset** unsets a field, and a field where empty means something
+else, such as **No review**, has a button that sets it empty.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -65,8 +67,9 @@ role does not take the deck's model for that role.
 
 Changing a role's agent, in the Settings tab or with `deck config set`, clears that role's model wherever
 the agent changed: a model named for one agent means nothing to another. For now the deck runs `claude` as
-the worker and `codex` as the reviewer, as found on its `PATH`, whatever the roles and `agents` name; the
-models, efforts and an empty reviewer agent apply already.
+the worker and `codex` as the reviewer, as found on its `PATH`, whatever the roles and `agents` name. An
+empty reviewer agent applies already, and so do a role's model and efforts while it names that agent; a
+role on another agent leaves Claude or Codex on its own defaults.
 
 A `config.toml` written before the roles still loads as it did: `codex_model`, `codex_effort` and
 `codex_recheck_effort` are read as the reviewer's model and efforts, and a project's `review = false` as an
@@ -74,7 +77,8 @@ empty reviewer agent. The next change from the Settings tab or `deck config set`
 
 ### Agents
 
-The program each agent runs as. A name is looked up on the deck's `PATH`.
+The program each agent runs as. A name is looked up on the deck's `PATH`. A project can name its own
+under `[projects.<name>]`, such as `agents.codex.command = "/opt/codex/bin/codex"`.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -147,7 +151,7 @@ Each project is a `[projects.<name>]` table. **FinkyDeck: Add workspace folder a
 | `fix_checks_rounds` | `1` | How many Fix checks rounds the deck starts on its own for one pull request, each the first time its checks fail on a new head commit. `0` leaves every round to the **Fix checks** button |
 | `branch_prefix` | `deck/` | What a task's branch name starts with |
 | `issues_repo` | empty | The repository the project's tickets come from, when it is not the project's own. Setting it makes the project public: see [public code, private issues](public-private.md) |
-| `worker.*`, `reviewer.*` | the deck's | The project's own roles: see [Roles](#roles). With a reviewer agent and Codex missing, a finished task waits, naming the install command |
+| `worker.*`, `reviewer.*`, `agents.*.command` | the deck's | The project's own roles and agent programs: see [Roles](#roles) and [Agents](#agents). With a reviewer agent and Codex missing, a finished task waits, naming the install command |
 
 ### Extra folders for the worker
 

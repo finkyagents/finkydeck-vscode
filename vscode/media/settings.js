@@ -74,13 +74,16 @@
   function fieldNode(field) {
     const reset = field.set ? button("Reset", () => { drafts.delete(field.id); dirty.delete(field.id); send("set", { scope: field.scope, key: field.key, value: null, ...where(field) }); },
                                      { kind: "link", title: `Back to the default, ${field.defaultText || "empty"}` }) : null;
+    // Reset unsets a field (null); this sets it to empty text, which for some fields means something else.
+    const empty = field.empty && !(field.set && field.text === "") ? button(field.empty, () => { drafts.delete(field.id); dirty.delete(field.id); send("set", { scope: field.scope, key: field.key, value: "", ...where(field) }); },
+                                                                         { kind: "link", title: `Set ${field.key} to empty: ${field.empty}` }) : null;
     const range = field.type === "int" && field.min !== undefined ? ` ${field.min} to ${field.max}.` : "";
     return el("div", { class: "setting", "data-type": field.type, "data-set": field.set || null },
       el("div", { class: "setting-head" },
         el("label", { for: field.id, class: "setting-label", text: field.label }),
         el("code", { class: "setting-key", text: field.key }),
         field.apply === "restart" ? el("span", { class: "chip", "data-tone": "ask", text: "restart" }) : null,
-        reset),
+        empty, reset),
       el("p", { class: "setting-help muted", id: `${field.id}-help`, text: `${field.help}.${range}` }),
       control(field),
       field.warning ? el("p", { class: "callout setting-warning", id: `${field.id}-warning` }, icon("warning"), el("span", { text: `${field.warning}.` })) : null,

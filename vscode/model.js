@@ -1451,8 +1451,9 @@ function settingText(item, value) {
 /**
  * The Settings tab as fields, drawn from the schema: the deck's own by group, one card per project, and
  * the Board status for every board and for each board the deck knows. Each field carries its value as
- * text, whether config.toml sets it, its default as a placeholder, the error `set` gave it, and the
- * warning its value carries, such as a permission mode of bypassPermissions.
+ * text, whether config.toml sets it, its default as a placeholder, the error `set` gave it, the
+ * warning its value carries, such as a permission mode of bypassPermissions, and what an empty value
+ * means where that is not unset, such as no review.
  * @param {any} held @param {{ restart?: string[], errors?: Record<string, string>, running?: boolean }} [extra]
  */
 function settingsView(held, { restart = [], errors = {}, running = false } = {}) {
@@ -1469,7 +1470,7 @@ function settingsView(held, { restart = [], errors = {}, running = false } = {})
              checked: item.type === "bool" ? Boolean(value) : undefined,
              choices: options || (Array.isArray(item.choices) ? item.choices.map(String) : undefined),
              defaultText: settingText(item, item.default), min: item.min, max: item.max, error: errors[id] || "",
-             warning: settingWarning(item, value) };
+             warning: settingWarning(item, value), empty: typeof item.empty === "string" ? item.empty : "" };
   };
   const groups = [];
   for (const item of schema.filter((s) => s.scope === "deck")) {

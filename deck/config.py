@@ -36,6 +36,7 @@ class Setting(NamedTuple):
     pattern: str = ""   # a str or list item must match it in full
     example: object = ""  # a placeholder for an empty default: text, or a list for a list setting
     warn: tuple = ()    # (value, sentence) pairs: what a value risks; its help says it too, and doctor and the Settings tab name it
+    empty: str = ""     # what an empty value means, when that is not what unset means: the Settings tab offers it as an action
 
 
 # A git ref part: letters, digits, ., _, - and /, never "..", "//", "/." or a leading "-", "." or "/".
@@ -50,12 +51,13 @@ STAGES = (*WORKFLOWS, "command")
 MODEL = r"(?:[A-Za-z0-9][A-Za-z0-9_.\[\]-]{0,79})?"
 EFFORT = r"(?:low|medium|high|xhigh|max)?"
 # The agents a role can run on, by the name a setting gives each. A role's model and effort are free text:
-# each agent names its own models.
+# each agent names its own models. Neither may start with "-", which an agent would read as a flag, and a
+# model has no space or control character; anything else Codex's old model and effort settings took passes.
 AGENTS = {"claude": "Claude Code", "codex": "Codex", "copilot": "the Copilot CLI"}
 WORKERS = ("claude", "copilot")
 ROLES = ("worker", "reviewer")
-ROLE_MODEL = r"(?:[A-Za-z0-9][A-Za-z0-9_.:\[\]-]{0,79})?"
-ROLE_EFFORT = r"(?:[A-Za-z0-9][A-Za-z0-9_-]{0,39})?"
+ROLE_MODEL = r"(?:[^\s\x00-\x1f\x7f-][^\s\x00-\x1f\x7f]{0,79})?"
+ROLE_EFFORT = r"(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,39})?"
 TRANSITIONS = ("queued", "accepted", "merged")
 BYPASS = "bypassPermissions lets a session run any command with no prompt"
 
@@ -63,22 +65,32 @@ BYPASS = "bypassPermissions lets a session run any command with no prompt"
 def role_settings(scope):
     """The [worker] and [reviewer] settings of a scope: the deck's, or a project's own, which override them."""
     unset = "" if scope == "deck" else "; unset: the deck's"
+    # A project's empty model or effort is the agent's default, where unset is the deck's choice.
+    model, effort, recheck = ("", "", "") if scope == "deck" else ("The agent's default", "The model's default", "Same as effort")
     return (
         Setting("worker.agent", scope, "choice", "claude", f"The agent that does a task's work{unset}", "Roles", choices=WORKERS),
         Setting("worker.model", scope, "str", "", f"The worker's model, as its agent names it; empty: the agent's default{unset}",
-                "Roles", pattern=ROLE_MODEL, example="opus"),
+                "Roles", pattern=ROLE_MODEL, example="opus", empty=model),
         Setting("worker.effort", scope, "str", "", f"The worker's effort; empty: the model's default{unset}", "Roles",
-                pattern=ROLE_EFFORT, example="high"),
+                pattern=ROLE_EFFORT, example="high", empty=effort),
         Setting("reviewer.agent", scope, "str", "codex", f"The agent that reviews finished work: claude, codex or copilot; "
-                f"empty: no review{unset}", "Roles", pattern=f"(?:{'|'.join(AGENTS)})?"),
+                f"empty: no review{unset}", "Roles", pattern=f"(?:{'|'.join(AGENTS)})?", empty="No review"),
         Setting("reviewer.model", scope, "str", "", f"The reviewer's model, as its agent names it; empty: the agent's default{unset}",
-                "Roles", pattern=ROLE_MODEL, example="gpt-6.2-sol"),
+                "Roles", pattern=ROLE_MODEL, example="gpt-6.2-sol", empty=model),
         Setting("reviewer.effort", scope, "str", "", f"The reviewer's effort; empty: the model's default{unset}", "Roles",
-                pattern=ROLE_EFFORT, example="high"),
+                pattern=ROLE_EFFORT, example="high", empty=effort),
         Setting("reviewer.recheck_effort", scope, "str", "",
                 f"The reviewer's effort when it checks a revision against its earlier findings; empty: reviewer.effort{unset}",
-                "Roles", pattern=ROLE_EFFORT, example="medium"),
+                "Roles", pattern=ROLE_EFFORT, example="medium", empty=recheck),
     )
+
+
+def agent_settings(scope):
+    """The [agents.<name>] settings of a scope: the deck's, or a project's own, which override them."""
+    unset, command = ("", "{}") if scope == "deck" else ("; unset: the deck's", "(?:{})?")
+    return tuple(Setting(f"agents.{name}.command", scope, "str", "" if unset else name,
+                         f"The program that runs {AGENTS[name]}: a name on the deck's PATH, or a full path{unset}", "Agents",
+                         pattern=command.format(r"[^\x00-\x1f\x7f-][^\x00-\x1f\x7f]{0,1023}")) for name in AGENTS)
 
 
 SCHEMA = (
@@ -93,8 +105,7 @@ SCHEMA = (
             choices=("warning", "critical")),
     Setting("port", "deck", "int", 8770, "The port the deck's API listens on, on 127.0.0.1", "Work", "restart", min=1024, max=65535),
     *role_settings("deck"),
-    *(Setting(f"agents.{name}.command", "deck", "str", name, f"The program that runs {AGENTS[name]}: a name on the deck's PATH, or a full path",
-              "Agents", pattern=r"[^\x00-\x1f\x7f-][^\x00-\x1f\x7f]{0,1023}") for name in AGENTS),
+    *agent_settings("deck"),
     Setting("loop_seconds", "deck", "int", 20, "How often the deck moves its tasks along", "Timing", min=5, max=600),
     Setting("limits_often_seconds", "deck", "int", 300,
             "How old a usage reading may be while VS Code watches or work waits", "Timing", min=60, max=3600),
@@ -169,6 +180,7 @@ SCHEMA = (
             "The repository its dev tickets come from, when not its own; set, the project is treated as public", "Git",
             pattern=r"(?:[A-Za-z0-9-]+/[A-Za-z0-9._-]+)?", example="owner/repo"),
     *role_settings("project"),
+    *agent_settings("project"),
     *(Setting(f"workflows.{kind}", "project", "str", "", f"The project's own skill that runs a {kind} task; empty: the deck's brief"
               if kind in ("research", "dev") else f"The project's own skill that runs a {kind} task", "Workflows",
               pattern=SKILL, example={"research": "research-section", "spec": "to-spec", "tickets": "to-tickets"}.get(kind, ""))
@@ -229,10 +241,9 @@ def defaults(scope):
 
 
 def own_roles(flat):
-    """The role settings a scope's table sets, by role. Empty text leaves a model or effort unset; an empty
-    reviewer agent is no review."""
-    return {role: {key.partition(".")[2]: value for key, value in flat.items()
-                   if key.partition(".")[0] == role and (value != "" or key == f"{role}.agent")} for role in ROLES}
+    """The role settings a scope's table sets, by role. A key it leaves out is the deck's; empty text is the
+    agent's or the model's default, and an empty reviewer agent is no review."""
+    return {role: {key.partition(".")[2]: value for key, value in flat.items() if key.partition(".")[0] == role} for role in ROLES}
 
 
 def roles(deck, own):
@@ -256,7 +267,7 @@ def deep(base, over):
 ROLE_DEFAULTS = {role: {item.key.partition(".")[2]: item.default for item in SCHEMA
                         if item.scope == "deck" and item.key.partition(".")[0] == role} for role in ROLES}
 DEFAULTS = defaults("deck") | ROLE_DEFAULTS | {"board_status": {}}  # board_status: the option names config.toml changes
-PROJECT = defaults("project") | ROLE_DEFAULTS  # a project that sets no role runs the deck's
+PROJECT = defaults("project") | ROLE_DEFAULTS | {"agents": DEFAULTS["agents"]}  # a project that sets none runs the deck's
 STATUS = {item.key: item.default for item in SCHEMA if item.scope == "board_status"}
 
 
@@ -496,7 +507,7 @@ def load(raw=None):
         flat = flatten("project", {key: value for key, value in project.items() if key not in RETIRED}, name)
         project = nest("project", flat)
         merged = (PROJECT | project | {table: PROJECT[table] | project.get(table, {}) for table in TOP["project"]}
-                  | roles(deck_roles, own_roles(flat)))
+                  | roles(deck_roles, own_roles(flat)) | {"agents": deep(tables["agents"], project.get("agents", {}))})
         path = Path(project["path"]).expanduser()
         projects[name] = merged | {"path": path, "repo": remote_repo(str(path), merged["remote"]),
                                    "push_repo": remote_repo(str(path), merged["remote"], push=True)}
