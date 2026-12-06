@@ -290,14 +290,15 @@ class TasksTest(ProjectTest):
             tasks.merge(self.cfg, task)
         self.fake.pr_view["body"] = "Config files need reading."
         # Merged, the deck closes the private issue itself, then unblocks as usual: only once GitHub says
-        # the pull request merged, not while a merge queue holds it.
+        # the pull request merged, not while it waits for its checks.
+        self.fake.checks_pending = True
         tasks.merge(self.cfg, task)
-        self.assertEqual(task["unblock"], "pending")
-        self.fake.issue_states = {5: "CLOSED"}
-        tasks.unblock(self.cfg, task)
-        self.assertEqual((task["unblock"], task["unblock_error"]), ("pending", "The pull request is open, not merged yet"))
-        self.assertEqual([args for args in self.fake.gh if args[:2] == ["issue", "close"]], [])
+        self.assertEqual(task["state"], "pr_open")
+        self.assertNotIn("unblock", task)
         self.fake.pr_view["state"] = "MERGED"
+        tasks.check_pr(self.cfg, task)
+        self.assertEqual((task["state"], task["unblock"]), ("merged", "pending"))
+        self.fake.issue_states = {5: "CLOSED"}
         tasks.unblock(self.cfg, task)
         close, = [args for args in self.fake.gh if args[:2] == ["issue", "close"]]
         self.assertEqual(close, ["issue", "close", "5", "--comment=Merged in https://github.com/o/r/pull/7.", "--repo=acme/widgets"])
@@ -1127,7 +1128,8 @@ class TasksTest(ProjectTest):
         self.assertEqual(sum(args[:2] == ["pr", "create"] for args in self.fake.gh), 1)
         tasks.merge(self.cfg, task)
         self.assertEqual(task["state"], "merged")
-        self.assertEqual(self.fake.gh[-1][self.fake.gh[-1].index("--match-head-commit") + 1], task["head"])
+        merged = self.merges()[-1]
+        self.assertEqual(merged[merged.index("--match-head-commit") + 1], task["head"])
 
     def test_a_resolve_that_leaves_conflicts_is_held(self):
         task = self.conflicting_pr()
@@ -1227,6 +1229,74 @@ class TasksTest(ProjectTest):
         with self.assertRaises(tools.Hold):
             tasks.merge(self.cfg, task)
         self.assertNotIn("conflicts", tasks.load_all()[0])  # failing checks: Resolve would not help
+
+    def open_pr(self):
+        """A task whose pull request is open."""
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        tasks.accept(self.cfg, task)
+        return task
+
+    def merges(self):
+        return [args for args in self.fake.gh if args[:2] == ["pr", "merge"]]
+
+    def test_merge_waits_for_the_required_checks_and_the_poll_finishes_it(self):
+        task = self.open_pr()
+        self.fake.checks_pending = True
+        tasks.merge(self.cfg, task)
+        merged, = self.merges()
+        self.assertIn("--auto", merged)
+        self.assertEqual(merged[merged.index("--match-head-commit") + 1], task["pr_head"])
+        task, = tasks.load_all()
+        self.assertEqual((task["state"], task["auto_merge"]), ("pr_open", True))
+        self.assertTrue(tasks.work(task).exists())
+        task, = self.tick()  # the next pass reads the pull request again, and GitHub still waits
+        self.assertEqual((task["state"], task["auto_merge"]), ("pr_open", True))
+        self.fake.pr_view["state"] = "MERGED"
+        task["pr_checked"] = 0
+        tasks.save(task)
+        task, = self.tick()
+        self.assertEqual(task["state"], "merged")
+        self.assertFalse(tasks.work(task).exists())
+
+    def test_the_poll_drops_the_wait_once_github_turns_auto_merge_off(self):
+        task = self.open_pr()
+        self.fake.checks_pending = True
+        tasks.merge(self.cfg, task)
+        self.fake.pr_view.pop("autoMergeRequest")
+        task, = tasks.load_all()
+        task["pr_checked"] = 0
+        tasks.save(task)
+        task, = self.tick()
+        self.assertEqual(task["state"], "pr_open")
+        self.assertNotIn("auto_merge", task)
+
+    def test_merge_finishes_a_pull_request_with_nothing_pending_at_once(self):
+        task = self.open_pr()
+        tasks.merge(self.cfg, task)
+        merged, = self.merges()
+        self.assertIn("--auto", merged)
+        self.assertEqual(task["state"], "merged")
+        self.assertNotIn("auto_merge", task)
+
+    def test_merge_falls_back_to_a_plain_merge_where_auto_merge_is_not_allowed(self):
+        task = self.open_pr()
+        self.fake.auto_merge_allowed = False
+        self.fake.checks_pending = True
+        with self.assertRaisesRegex(tools.Hold, "the base branch policy prohibits the merge"):
+            tasks.merge(self.cfg, task)
+        auto, plain = self.merges()
+        self.assertEqual(auto, [*plain, "--auto"])
+        self.assertIn("--squash", plain)
+        task, = tasks.load_all()
+        self.assertEqual(task["state"], "pr_open")
+        self.assertNotIn("auto_merge", task)
+        self.fake.checks_pending = False
+        tasks.merge(self.cfg, task)
+        self.assertEqual(task["state"], "merged")
 
     def test_fix_checks_briefs_the_failed_checks_and_lands_on_the_same_pull_request(self):
         task = self.failing_pr()
