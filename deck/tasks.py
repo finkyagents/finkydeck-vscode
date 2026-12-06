@@ -981,8 +981,10 @@ def fix(cfg, task):
     queue_fix(cfg, task, pull)
 
 
-def queue_fix(cfg, task, pull):
-    """Queue Fix checks for the failing checks of `pull`, the task's pull request as gh pr view describes it."""
+def queue_fix(cfg, task, pull, auto=None):
+    """Queue Fix checks for the failing checks of `pull`, the task's pull request as gh pr view describes it.
+    `auto` is the head commit GitHub reports for a round the deck starts on its own: that round is queued
+    only while the branch here is on that commit, and returns False otherwise."""
     require(task, "pr_open")
     if not work(task).exists():
         raise Hold("The task's worktree is gone, so there is no branch to fix")
@@ -999,9 +1001,21 @@ def queue_fix(cfg, task, pull):
     if not checks:
         raise Hold("GitHub does not report a failing check on this pull request")
     head = tree_git(cfg, task, "rev-parse", "--verify", f"refs/heads/{task['branch']}^{{commit}}", tree=False).strip()
+    if auto and auto != head:
+        # The checks failed on a commit the branch here is not on: a push GitHub has not seen yet, or one
+        # made elsewhere. Fixing this branch would fix another commit, so the round waits for one that is.
+        return False
     task.update(state="queued", fixing={"checks": checks[:20], "head": head}, round=task["round"] + 1)
     task.pop("unfixed", None)
+    task.pop("auto_fix", None)
+    if auto:
+        # Saved with the queued state, so a deck that stops here still counts the round against the cap.
+        names = [check["name"] for check in task["fixing"]["checks"]]
+        task.update(auto_fix={"round": task["round"], "checks": names}, fixed_on_own=task.get("fixed_on_own", 0) + 1,
+                    fixed_heads=[*task.get("fixed_heads", []), head])
+        task.setdefault("history", []).append({"at": time.time(), "text": f"Fix checks started: {', '.join(names)} failed"})
     save(task)
+    return True
 
 
 def pull_request(cfg, task):
@@ -1746,25 +1760,19 @@ def check_pr(cfg, task):
 
 def fix_on_own(cfg, task, pull):
     """Start Fix checks, as its button does, the first time the checks fail on a head commit, for at most
-    the project's fix_checks_rounds rounds a pull request. A head is tried once: a round that could fix
-    nothing leaves it failing, and trying it again would only repeat that round. Past the cap, or when the
-    round cannot start, the task stays open with the button."""
-    head = pull.get("headRefOid") or task.get("pr_head")
-    if head == task.get("failed_head"):
+    the project's fix_checks_rounds rounds a pull request. A head is tried once, even if the branch comes
+    back to it: a round that could fix nothing leaves it failing, and trying it again would only repeat
+    that round. Past the cap, or when the round cannot start, the task stays open with the button."""
+    head = pull.get("headRefOid")
+    if (not head or head in task.get("fixed_heads", [])
+            or task.get("fixed_on_own", 0) >= cfg["projects"][task["project"]]["fix_checks_rounds"]):
         return
-    task["failed_head"] = head
-    if task.get("fixed_on_own", 0) >= cfg["projects"][task["project"]]["fix_checks_rounds"]:
-        return
-    history = task.setdefault("history", [])
     try:
-        queue_fix(cfg, task, pull)
+        queue_fix(cfg, task, pull, auto=head)
     except Hold as error:
-        history.append({"at": time.time(), "text": f"Fix checks did not start: {redact.redact(str(error))}"})
-        return
-    task["fixing"]["auto"] = True
-    task["fixed_on_own"] = task.get("fixed_on_own", 0) + 1
-    failed = ", ".join(check["name"] for check in task["fixing"]["checks"])
-    history.append({"at": time.time(), "text": f"Fix checks started: {failed} failed"})
+        task["fixed_heads"] = [*task.get("fixed_heads", []), head]
+        task.setdefault("history", []).append(
+            {"at": time.time(), "text": f"Fix checks did not start: {redact.redact(str(error))}"})
 
 
 def first_starts(cfg, hold=None):
