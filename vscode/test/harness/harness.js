@@ -67,7 +67,7 @@
                             ? "Where should the rate-limit check sit? Today a request goes:\n\nhandle_request\n  authenticate\n  load_account\n  run_handler\n\n  - Before load_account: Cheapest: refused before any database read\n       handle_request\n         authenticate\n      +  check_rate_limit\n         load_account\n         run_handler\n\n  - Inside run_handler: Per endpoint limits, but each handler must call it\n       run_handler\n      +  check_rate_limit(endpoint)\n         handler(request)"
                             : "I compared three providers against the requirements in docs/auth.md.\n\nWhich should I write up as the recommendation: the hosted one (fastest to ship) or the self-hosted one (no per-user cost)?" }),
     task(39, "ready", { title: "Add rate limiting to the public API", status: "Ready: tests pass and Codex approves", tone: "good", needs_you: true,
-                        actions: ["accept", "reject", "retry"], worktree: "/tmp/app/.claude/worktrees/t39", issue: 18, updated: NOW - 1500 }),
+                        actions: ["accept", "revise", "reject"], worktree: "/tmp/app/.claude/worktrees/t39", issue: 18, updated: NOW - 1500 }),
     task(37, "pr_open", { title: "Retry failed webhook deliveries", status: "Pull request conflicts with its base", tone: "warn", needs_you: true, actions: ["resolve", "merge"],
                           pr: "https://github.com/acme/app/pull/88", updated: NOW - 5400 }),
     task(36, "pr_open", { title: "Link the runbook from the on-call page", status: "Pull request open, checks failing", tone: "warn", needs_you: true, actions: ["fix", "merge"],
