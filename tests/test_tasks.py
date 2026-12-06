@@ -1303,6 +1303,16 @@ class TasksTest(ProjectTest):
         tasks.merge(self.cfg, task)
         self.assertEqual(task["state"], "merged")
 
+    def test_merge_merges_at_once_when_the_checks_pass_before_github_schedules_it(self):
+        task = self.open_pr()
+        self.fake.checks_pending = True
+        self.fake.passes_before_auto = True
+        tasks.merge(self.cfg, task)
+        auto, plain = self.merges()
+        self.assertEqual(auto, [*plain, "--auto"])
+        self.assertIn("--match-head-commit", plain)
+        self.assertEqual(task["state"], "merged")
+
     def test_fix_checks_briefs_the_failed_checks_and_lands_on_the_same_pull_request(self):
         task = self.failing_pr()
         self.assertEqual((task["state"], task["checks"]), ("pr_open", "failing"))

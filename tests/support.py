@@ -179,6 +179,7 @@ class FakeTools:
         self.merge_error = ""  # what gh pr merge fails with, if anything
         self.checks_pending = False  # required checks still run: --auto waits for them, a plain merge is refused
         self.auto_merge_allowed = True  # whether the repository allows auto-merge
+        self.passes_before_auto = False  # the last required check passes after gh read the status, before --auto
         self.repo_labels = [value for key, value in config.DEFAULTS["labels"].items() if key != "section"]  # gh label list
 
     def launch(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings=""):
@@ -246,6 +247,10 @@ class FakeTools:
             raise self.hold(f"`gh pr merge` failed: {self.merge_error}")
         if auto and not self.auto_merge_allowed:
             raise self.hold("`gh pr merge` failed: GraphQL: Auto merge is not allowed for this repository "
+                            "(enablePullRequestAutoMerge)")
+        if auto and self.passes_before_auto:
+            self.checks_pending = False
+            raise self.hold("`gh pr merge` failed: GraphQL: Pull request Pull request is in clean status "
                             "(enablePullRequestAutoMerge)")
         if self.checks_pending:
             if not auto:
