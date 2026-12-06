@@ -63,8 +63,13 @@ files keeps its original content.
   `TERM`, `TMPDIR` and `SHELL`, that agent's own variables (`CLAUDE_*` and `ANTHROPIC_*` for the worker,
   `CODEX_*` and `OPENAI_*` for the reviewer), and the names in the project's `pass_env`. Every `GH_*` and
   `GITHUB_*` variable is left out, even one `pass_env` names, so a `GH_TOKEN` the deck's own `gh` uses is
-  not handed to an agent. Test runs get less still: only `PATH`, `HOME`, `USER`, `LANG` and their own
-  `TMPDIR` (see [the test sandbox](#the-test-sandbox)).
+  not handed to an agent. A background session takes its environment from Claude Code's supervisor, one
+  process shared by every terminal, so every `claude` command the deck runs gets the names of every
+  project's `pass_env`, and before it starts or wakes a session the deck reads the supervisor's
+  environment. One started from another shell that carries a `GH_*` or `GITHUB_*` variable, or lacks a
+  `pass_env` value the deck has, holds the task until you run `claude daemon stop --any --keep-workers`;
+  the deck then starts the next supervisor. Test runs get less still: only `PATH`, `HOME`, `USER`, `LANG`
+  and their own `TMPDIR` (see [the test sandbox](#the-test-sandbox)).
 - **`config.toml` holds no secrets.** A value shaped like a token or key, or a key named like one, is
   refused.
 

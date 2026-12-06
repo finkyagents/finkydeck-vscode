@@ -155,7 +155,10 @@ def git(*args, cwd, timeout=60):
 
 # What a session or review is given of the deck's environment. The deck's own gh calls need its GitHub
 # sign-in, and whatever else is exported where the deck starts; an agent working through code it was
-# handed gets only what it runs on: these names, its own settings and a project's pass_env.
+# handed gets only what it runs on: these names, its own settings and a project's pass_env. A background
+# session takes its environment from Claude Code's supervisor, one process shared by every project, so
+# each claude command the deck runs is given every project's pass_env: whichever starts the supervisor
+# starts it the same way.
 AGENT_BASE = ("PATH", "HOME", "USER", "LANG", "TERM", "TMPDIR", "SHELL")
 AGENT_OWN = {"claude": ("CLAUDE_", "ANTHROPIC_"), "codex": ("CODEX_", "OPENAI_")}
 # Never passed, even when pass_env names one: gh and git take a token from these, so an agent could push
@@ -309,9 +312,47 @@ def unblock(path, labels, repo=""):
 
 # Claude background sessions
 
-def sessions():
+def sessions(pass_env=()):
     """Every Claude Code session on this machine, finished background ones included."""
-    return json.loads(run(["claude", "agents", "--json", "--all"]))
+    return json.loads(run(["claude", "agents", "--json", "--all"], env=agent_env("claude", pass_env)))
+
+
+SUPERVISOR_RESTART = "claude daemon stop --any --keep-workers"
+
+
+def supervisor_pid(pass_env=()):
+    """The pid of Claude Code's running supervisor, from `claude daemon status`; None when none runs."""
+    output = run(["claude", "daemon", "status"], env=agent_env("claude", pass_env))
+    found = re.search(r"^\s*pid:\s+(\d+)\b", output, re.MULTILINE)
+    return int(found[1]) if found else None
+
+
+def check_supervisor(pass_env=()):
+    """Hold unless Claude Code's running supervisor, whose environment every background session gets,
+    carries no GitHub variable and has each `pass_env` name the deck has, with the deck's value. With none
+    running, the claude --bg that follows starts one with agent_env's environment. Names only in what it
+    says: the values can be secrets."""
+    pid = supervisor_pid(pass_env)
+    if pid is None:
+        return
+    try:
+        found = system.environment(pid)
+    except OSError as error:
+        found, problem = {}, str(error)
+    else:
+        problem = "" if found else "the system showed none"
+    if problem:
+        raise Hold(f"Could not read the environment of Claude Code's supervisor (pid {pid}), which every "
+                   f"background session gets: {problem}. Run `{SUPERVISOR_RESTART}` to let the deck start it")
+    wanted = agent_env("claude", pass_env)
+    github = sorted(name for name in found if name.upper().startswith(GITHUB_ENV))
+    differ = sorted(name for name in pass_env if name in wanted and found.get(name) != wanted[name])
+    if github or differ:
+        said = "; ".join([*(["it carries " + ", ".join(github)] if github else []),
+                          *(["it lacks the deck's " + ", ".join(differ)] if differ else [])])
+        raise Hold(f"Claude Code's supervisor (pid {pid}), which gives every background session its environment, "
+                   f"was not started with the deck's: {said}. Run `{SUPERVISOR_RESTART}` (running sessions keep "
+                   "going) and the deck starts the next one with its own")
 
 
 def started(output):
@@ -330,7 +371,8 @@ def launch(cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="
     effort leaves it to Claude Code's own settings. Each of `add_dirs` is one more folder the session may
     reach (--add-dir), and `settings` a settings file it loads on top of the others (--settings). --add-dir
     takes several values, so each comes before --name, never right before the prompt. The session's
-    environment is agent_env's, with the project's `pass_env`."""
+    environment is agent_env's, with `pass_env`, once check_supervisor finds Claude Code's supervisor holds it."""
+    check_supervisor(pass_env)
     dirs = [arg for folder in add_dirs for arg in ("--add-dir", str(folder))]
     return started(run(["claude", "--bg", *dirs, *(["--settings", str(settings)] if settings else []),
                         "--name", name, "--permission-mode", mode,
@@ -608,27 +650,29 @@ def wake(cwd, session_uuid, session_id, words="continue", pass_env=()):
     resumed with no flags: that wakes it under the same id with its saved name, permission mode and
     model. A resume with any flag, or of a session still running, starts a copy under a new id, which
     the deck could not follow. One that starts anyway has already been told `words` in the worktree, so
-    it is stopped at once and the wake is a Hold; if it can't be stopped, Copied names it for later."""
-    stop(session_id)
+    it is stopped at once and the wake is a Hold; if it can't be stopped, Copied names it for later.
+    check_supervisor comes first, so a supervisor that would hand the session a GitHub token stops nothing."""
+    check_supervisor(pass_env)
+    stop(session_id, pass_env)
     output = run(["claude", "--bg", "--resume", session_uuid, words], cwd, env=agent_env("claude", pass_env))
     found = re.search(r"^(?:backgrounded · |note: woke session )(\S+)", output, re.MULTILINE)
     if not found:
         raise Hold(f"`claude --bg --resume` did not say which session it woke: {output.strip()[-300:]}")
     if found[1] != session_id:
         try:
-            stop(found[1])
+            stop(found[1], pass_env)
         except Hold as error:
             raise Copied(f"Waking session {session_id} started a copy, {found[1]}, that could not be stopped: "
                          f"{error}. Retry and Reject stop it first", found[1]) from error
         raise Hold(f"Waking session {session_id} started a copy, {found[1]}, which the deck stopped")
 
 
-def stop(session_id):
-    run(["claude", "stop", session_id])
+def stop(session_id, pass_env=()):
+    run(["claude", "stop", session_id], env=agent_env("claude", pass_env))
 
 
-def logs(session_id):
-    return run(["claude", "logs", session_id])
+def logs(session_id, pass_env=()):
+    return run(["claude", "logs", session_id], env=agent_env("claude", pass_env))
 
 
 # Codex review
@@ -938,8 +982,9 @@ def judge(report, cap, night, now):
     return windows, hold, limits
 
 
-def admission(cap, max_age=300, night=NIGHT):
-    """The last quota reading, refreshed when older than `max_age` seconds. `limits` keeps the last
+def admission(cap, max_age=300, night=NIGHT, pass_env=()):
+    """The last quota reading, refreshed when older than `max_age` seconds. The probe gets the environment
+    a session does, `pass_env` and all, so it reaches Claude through the same proxy. `limits` keeps the last
     windows read, marked stale when the newest probe could not read fresh ones. A reading still fresh
     enough is judged again when the policy (stop_at_percent, night) changed since: a reload of the
     settings takes effect on the next pass, not after the reading ages out."""
@@ -953,7 +998,7 @@ def admission(cap, max_age=300, night=NIGHT):
             return _admission
         now, report, fresh = datetime.now().astimezone(), None, False
         try:
-            raw = run(USAGE, env=agent_env("claude"))
+            raw = run(USAGE, env=agent_env("claude", pass_env))
             events = [json.loads(line) for line in raw.splitlines()]
             report = next((event["usage_report"] for event in events
                            if isinstance(event, dict) and event.get("usage_report")), None)
@@ -1076,7 +1121,7 @@ def rollout_limits(home=None, now=None, days=3, files=5):
     return best
 
 
-def app_server_limits(timeout=15):
+def app_server_limits(timeout=15, pass_env=()):
     """Codex's windows from `codex app-server`, over JSON-RPC on stdio: initialize, the initialized
     notification, then account/rateLimits/read (as `codex app-server generate-ts` describes them,
     codex-cli 0.171). Returns the read's result."""
@@ -1084,7 +1129,7 @@ def app_server_limits(timeout=15):
         if STOPPING.is_set():
             raise Stopping("The deck is stopping")
         child = system.start_group(["codex", "app-server"], cwd=tempfile.gettempdir(), stdin=subprocess.PIPE,
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=agent_env("codex"))
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=agent_env("codex", pass_env))
         CHILDREN[child] = time.time()
         list_children()
 
@@ -1158,11 +1203,11 @@ def end_app_server(child, pipes):
         list_children()
 
 
-def codex_limits(max_age=300, home=None, probe=None):
+def codex_limits(max_age=300, home=None, probe=None, pass_env=()):
     """The last Codex reading, refreshed when older than `max_age` seconds: from the newest rollout,
     or, when that is older than CODEX_STALE, from the app server. A failed probe keeps the last
     reading and marks it stale."""
-    probe = probe or app_server_limits
+    probe = probe or (lambda: app_server_limits(pass_env=pass_env))
     with CODEX_LOCK:
         now = time.time()
         if now - _codex["at"] <= max_age:

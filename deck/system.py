@@ -2,12 +2,13 @@
 port to another platform has this one module to change.
 
 Today: an exclusive lock on a file, opening a file without following a symbolic link at its path, running
-a command inside a folder given as an open descriptor, whether a process runs and when it began, starting a
-command in a process group of its own and ending that group, starting a command in a sandbox and what that
-sandbox blocks, waiting until a pipe has something to read, how to install each command the deck runs, and
-the deck as a login service (a launchd LaunchAgent): defining and loading it, whether it runs as one, and
-unloading it."""
+a command inside a folder given as an open descriptor, whether a process runs, when it began and the
+environment it was started with, starting a command in a process group of its own and ending that group,
+starting a command in a sandbox and what that sandbox blocks, waiting until a pipe has something to read,
+how to install each command the deck runs, and the deck as a login service (a launchd LaunchAgent):
+defining and loading it, whether it runs as one, and unloading it."""
 import contextlib
+import ctypes
 import fcntl
 import os
 import plistlib
@@ -79,6 +80,31 @@ def began_at(pid):
         return time.mktime(time.strptime(shown, "%a %b %d %H:%M:%S %Y")) if shown else None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
+
+
+def environment(pid):
+    """The environment a process of ours was started with, read from the kernel (sysctl KERN_PROCARGS2).
+    An OSError when it cannot be read: no such process, or one that is not ours."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    size = ctypes.c_size_t(1 << 20)  # ARG_MAX on macOS
+    buffer = ctypes.create_string_buffer(size.value)
+    names = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+    if libc.sysctl(names, 3, buffer, ctypes.byref(size), None, 0):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+    raw = buffer.raw[:size.value]
+    # The argument count, the executable's path, NUL padding, the arguments, then the environment.
+    argc, start = int.from_bytes(raw[:4], sys.byteorder), raw.index(b"\0", 4)
+    while start < len(raw) and raw[start] == 0:
+        start += 1
+    found = {}
+    for entry in raw[start:].split(b"\0")[argc:]:
+        if not entry:
+            break
+        name, sep, value = entry.decode("utf-8", "surrogateescape").partition("=")
+        if sep:
+            found[name] = value
+    return found
 
 
 def start_group(args, **options):

@@ -88,7 +88,7 @@ NEEDS = ("ready", "held", "pr_open", "answered")
 def claude_quota(cfg, max_age):
     """tools.admission, and an event when it read again."""
     before = tools._admission["at"]
-    quota = tools.admission(cfg["stop_at_percent"], max_age, config.night(cfg))
+    quota = tools.admission(cfg["stop_at_percent"], max_age, config.night(cfg), tasks.passed_env(cfg))
     if quota["at"] != before:
         events.bump("limits")
     return quota
@@ -147,7 +147,7 @@ def loop(cfg):
             # tells the pass nothing about a working session: it is left as it is, not held as gone, and
             # followed again once Claude is back.
             listed_at = 0.0 if "claude" in missing else time.time()
-            listing = [] if "claude" in missing else tools.sessions()
+            listing = [] if "claude" in missing else tools.sessions(tasks.passed_env(cfg))
             waiting = any(task["state"] == "queued" for task in tasks.load_all())
             # Work starts only on a reading at most limits_often_seconds old; otherwise the limits loop reads it.
             quota = claude_quota(cfg, cfg["limits_often_seconds"]) if waiting else tools._admission
@@ -198,7 +198,7 @@ def limits_loop(cfg):
         # Codex first: reviews wait until its first reading has been tried. Each read on its own, so one
         # that fails never keeps the other from being read.
         # Each lambda is called in the same pass that made it, so the age it reads is this pass's (B023).
-        for name, read in (("Codex", lambda: codex_quota(age)), ("Claude", lambda: claude_quota(cfg, age))):  # noqa: B023
+        for name, read in (("Codex", lambda: codex_quota(cfg, age)), ("Claude", lambda: claude_quota(cfg, age))):  # noqa: B023
             try:
                 read()
             except Exception as error:  # noqa: BLE001 -- the next pass tries again; the limits show as stale meanwhile
@@ -213,10 +213,10 @@ def reads_often(all_tasks):
                                        for task in all_tasks)
 
 
-def codex_quota(max_age):
+def codex_quota(cfg, max_age):
     """tools.codex_limits, and an event when it read again."""
     before = tools._codex["at"]
-    reading = tools.codex_limits(max_age)
+    reading = tools.codex_limits(max_age, pass_env=tasks.passed_env(cfg))
     if reading["at"] != before:
         events.bump("limits")
     return reading
@@ -768,7 +768,7 @@ def task_read(cfg, task, sub, params):
             raise Hold(f"`claude` is not on the deck's PATH, so the session log cannot be read. Install it with "
                        f"`{AGENTS['claude']}`.")
         # Claude owns the transcript, so it is left as it is; what is served is redacted.
-        return {"text": redact.redact(tools.logs(task["session_id"]))}
+        return {"text": redact.redact(tools.logs(task["session_id"], tasks.passed_env(cfg)))}
     if sub == "changes":
         return changes_view(cfg, task)
     return file_view(cfg, task, params.get("side", ""), params.get("path", ""))

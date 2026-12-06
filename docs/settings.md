@@ -107,7 +107,7 @@ Each project is a `[projects.<name>]` table. **FinkyDeck: Add workspace folder a
 | `permission_mode` | `auto` | The permission mode of the worker's background sessions |
 | `sandbox_read` | `[]` | More folders under your home that the tests may read |
 | `add_dirs` | `[]` | More folders the worker's sessions may read. Needs `settings`: see below |
-| `pass_env` | `[]` | More environment variables, by name, that the worker's sessions and the reviewer get from the deck's environment, such as `NODE_OPTIONS` or `HTTPS_PROXY`. `GH_*` and `GITHUB_*` names are never passed: see [SECURITY.md](../SECURITY.md#secrets) |
+| `pass_env` | `[]` | More environment variables, by name, that the worker's sessions and the reviewer get from the deck's environment, such as `NODE_OPTIONS` or `HTTPS_PROXY`. `GH_*` and `GITHUB_*` names are never passed. Claude Code's one supervisor gives every background session its environment, so a session gets the names of every project's `pass_env`: see [SECURITY.md](../SECURITY.md#secrets) |
 | `settings` | empty | A worker settings file that the sessions load: a JSON object, inside the deck's home and outside every repository, project and task folder |
 | `remote` | `origin` | The git remote tasks fetch from and push to |
 | `merge_method` | `squash` | How Merge merges a pull request: `squash`, `merge` or `rebase` |
