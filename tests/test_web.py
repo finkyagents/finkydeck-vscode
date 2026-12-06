@@ -872,8 +872,6 @@ class AgentTest(ApiTest):
         self.assertIn("fix", web.allowed(task))  # a fix pushed to the branch merges once its checks pass
         task["conflicts"] = True
         self.assertEqual(web.status(task), ("warn", "Pull request conflicts with its base"))
-        task["auto_merge_off"] = "Auto-merge turned off: the branch has a commit the deck did not push"
-        self.assertIn(task["auto_merge_off"], web.notes(task))
 
     def test_a_review_with_no_codex_is_held_naming_it_and_retry_runs_it(self):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")

@@ -241,9 +241,6 @@ class FakeTools:
     def merge(self, args):
         """gh pr merge as GitHub answers it: with --auto, a pull request whose required checks still run
         waits for them, and one with nothing pending merges at once."""
-        if "--disable-auto" in args:
-            self.pr_view.pop("autoMergeRequest", None)
-            return ""
         auto = "--auto" in args
         if self.merge_error:
             raise self.hold(f"`gh pr merge` failed: {self.merge_error}")

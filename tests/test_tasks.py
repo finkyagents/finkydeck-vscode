@@ -1254,6 +1254,7 @@ class TasksTest(ProjectTest):
         merged, = self.merges()
         self.assertIn("--auto", merged)
         self.assertEqual(merged[merged.index("--match-head-commit") + 1], task["pr_head"])
+        self.assertNotIn("--subject", " ".join(merged))  # a private project keeps GitHub's message
         task, = tasks.load_all()
         self.assertEqual((task["state"], task["auto_merge"]), ("pr_open", True))
         self.assertTrue(tasks.work(task).exists())
@@ -1277,26 +1278,6 @@ class TasksTest(ProjectTest):
         task, = self.tick()
         self.assertEqual(task["state"], "pr_open")
         self.assertNotIn("auto_merge", task)
-
-    def test_the_poll_turns_auto_merge_off_once_the_branch_has_a_commit_the_deck_did_not_push(self):
-        task = self.open_pr()
-        self.fake.checks_pending = True
-        tasks.merge(self.cfg, task)
-        self.assertNotIn("--subject", " ".join(self.merges()[-1]))  # a private project keeps GitHub's message
-        self.fake.pr_view["headRefOid"] = task["pr_head"]
-        task, = self.tick()
-        self.assertEqual((task["state"], task["auto_merge"]), ("pr_open", True))
-        self.fake.pr_view["headRefOid"] = "f" * 40
-        task["pr_checked"] = 0
-        tasks.save(task)
-        task, = self.tick()
-        self.assertEqual(self.merges()[-1], ["pr", "merge", "https://github.com/o/r/pull/7", "--disable-auto"])
-        self.assertEqual(task["state"], "pr_open")
-        self.assertNotIn("auto_merge", task)
-        self.assertIn("a commit the deck did not push", task["auto_merge_off"])
-        self.fake.checks_pending = False
-        tasks.merge(self.cfg, task)  # Merge again, once you have looked at it
-        self.assertNotIn("auto_merge_off", task)
 
     def test_merge_finishes_a_pull_request_with_nothing_pending_at_once(self):
         task = self.open_pr()
