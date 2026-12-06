@@ -54,7 +54,7 @@ class BoardTest(ProjectTest):
         board.land("acme/2", time.time(), fields, {"PVTI_1": row}, replace=True)
         board.watch("acme/2")
         began = time.time() - 1  # a sync of acme/2 already under way when it leaves the list
-        board.forget_gone({"acme/1"})
+        board.forget_gone({"acme/1"}, time.time())
         self.assertEqual(sorted(path.name for path in folder.iterdir()), ["acme-1.json"])
         self.assertNotIn("acme/2", board.CACHE)
         self.assertNotIn("acme/2", board.watched())
@@ -69,6 +69,117 @@ class BoardTest(ProjectTest):
         self.assertIn("acme/2", board.CACHE)
         self.assertEqual(sorted(path.name for path in folder.iterdir()), ["acme-1.json", "acme-2.json"])
         self.assertNotIn("acme/2", board.GONE)
+
+    def loop_once(self):
+        """One pass of the board loop, run here: it stops where it would wait for the next."""
+        stop = threading.Event()
+        with patch.object(board.WAKE, "wait", lambda timeout=None: stop.set()):
+            board.board_loop(self.cfg, stop)
+
+    def test_a_watched_board_whose_owner_leaves_the_configuration_is_forgotten_unread(self):
+        self.widgets()
+        self.github.issue(1, "Area A", "kind:research")
+        board.view(self.cfg, "acme/1")  # read, saved and watched
+        saved = config.HOME / "boards" / "acme-1.json"
+        self.assertTrue(saved.exists())
+        board.CACHE["acme/1"]["checked"] = 0  # due a stamp check on the loop's next pass
+        del self.cfg["projects"]["widgets"]  # no deck project has a repository of acme's any more
+        self.github.calls.clear()
+        self.loop_once()
+        self.assertEqual(self.github.ops(), [])
+        self.assertNotIn("acme/1", board.CACHE)
+        self.assertNotIn("acme/1", board.WATCHED)
+        self.assertFalse(saved.exists())
+        self.assertIn("acme/1", board.GONE)
+
+    def test_a_read_under_way_when_its_owner_leaves_keeps_nothing(self):
+        self.widgets()
+        self.github.issue(1, "Area A", "kind:research")
+        board.view(self.cfg, "acme/1")
+        saved = config.HOME / "boards" / "acme-1.json"
+        real_pages = board.pages
+
+        def leave_during(*args, **kwargs):
+            del self.cfg["projects"]["widgets"]
+            loop = threading.Thread(target=self.loop_once, daemon=True)
+            loop.start()
+            loop.join(2)
+            return real_pages(*args, **kwargs)
+        with patch("deck.board.pages", leave_during):
+            answered = board.sync("acme/1", full=True)  # a read begun before the owner left
+        self.assertEqual(sorted(answered["items"]), ["PVTI_1"])  # it is answered, but neither cached nor saved
+        self.assertNotIn("acme/1", board.CACHE)
+        self.assertNotIn("acme/1", board.WATCHED)
+        self.assertFalse(saved.exists())
+
+    def test_an_owner_that_leaves_while_the_loop_waits_its_turn_to_read_is_not_read(self):
+        self.widgets()
+        self.github.issue(1, "Area A", "kind:research")
+        board.view(self.cfg, "acme/1")
+        saved = config.HOME / "boards" / "acme-1.json"
+        board.CACHE["acme/1"]["checked"] = 0
+        self.github.calls.clear()
+        real = board.FETCH_LOCK
+        cfg = self.cfg
+
+        class ReloadWhileWaiting:
+            """FETCH_LOCK, taken only after a reload removed acme's project while the loop waited for it."""
+            def __enter__(self):
+                cfg["projects"].pop("widgets", None)
+                return real.__enter__()
+
+            def __exit__(self, *raised):
+                return real.__exit__(*raised)
+        with patch.object(board, "FETCH_LOCK", ReloadWhileWaiting()):
+            self.loop_once()
+        self.assertEqual(self.github.ops(), [])
+        self.assertNotIn("acme/1", board.CACHE)
+        self.assertNotIn("acme/1", board.WATCHED)
+        self.assertFalse(saved.exists())
+
+    def test_a_list_begun_before_the_owner_left_does_not_let_a_read_under_way_keep_the_board(self):
+        self.widgets()
+        self.github.issue(1, "Area A", "kind:research")
+        board.view(self.cfg, "acme/1")
+        saved = config.HOME / "boards" / "acme-1.json"
+        real_graphql, real_pages = board.graphql, board.pages
+
+        def leave_during_list(query, **variables):
+            if query == board.BOARDS_QUERY:  # the list has read the owners already: acme is among them
+                del self.cfg["projects"]["widgets"]
+                self.loop_once()  # forgets acme/1
+            return real_graphql(query, **variables)
+
+        def list_during(*args, **kwargs):
+            with patch("deck.board.graphql", leave_during_list):
+                listed = board.boards(self.cfg, max_age=0)  # answered after acme/1 was forgotten, still naming it
+            self.assertIn("acme/1", [found["key"] for found in listed["boards"]])
+            return real_pages(*args, **kwargs)
+        with patch("deck.board.pages", list_during):
+            board.sync("acme/1", full=True)  # a read begun before the owner left, landing after the list
+        self.assertNotIn("acme/1", board.CACHE)
+        self.assertNotIn("acme/1", board.WATCHED)
+        self.assertFalse(saved.exists())
+
+    def test_a_saved_board_opened_as_its_owner_leaves_is_not_cached(self):
+        self.widgets()
+        self.github.issue(1, "Area A", "kind:research")
+        board.view(self.cfg, "acme/1")
+        saved = config.HOME / "boards" / "acme-1.json"
+        board.CACHE.clear()  # as after a restart: only the saved copy is left
+        real_load = board.load_disk
+
+        def leave_after_reading(key):
+            entry = real_load(key)
+            del self.cfg["projects"]["widgets"]
+            self.loop_once()  # forgets acme/1 before the open puts the rows it read in the cache
+            return entry
+        with patch("deck.board.load_disk", leave_after_reading):
+            answered = board.view(self.cfg, "acme/1")  # begun while acme still had a project
+        self.assertEqual([row["number"] for row in answered["items"]], [1])
+        self.assertNotIn("acme/1", board.CACHE)
+        self.assertNotIn("acme/1", board.WATCHED)
+        self.assertFalse(saved.exists())
 
     def test_a_link_at_the_boards_folder_prunes_nothing(self):
         self.widgets()
