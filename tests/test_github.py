@@ -180,6 +180,13 @@ class GitHubTest(unittest.TestCase):
             client(double).rest("GET", "/user")
         self.assertEqual(double.seen, [])
 
+    def test_a_token_refused_with_401_is_told_to_its_provider(self):
+        made = client(Double((401, {"message": "Bad credentials"}, {})))
+        made.auth.refused.side_effect = tools.Hold("the provider's own trouble")
+        with self.assertRaisesRegex(github.Refused, "Bad credentials"):
+            made.rest("GET", "/user")
+        made.auth.refused.assert_called_once_with(PLAIN)
+
     def test_the_gh_provider_reads_gh_auth_token_and_cannot_tell_its_expiry(self):
         with patch("deck.tools.run", side_effect=[f"{SHAPED}\n", "", FileNotFoundError(2, "No such file")]) as run:
             self.assertEqual(github.GhToken(cwd="/work").token(), github.Token(SHAPED, None))

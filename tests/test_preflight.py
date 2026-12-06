@@ -103,10 +103,12 @@ class PreflightTest(ProjectTest):
     def test_doctor_warns_of_a_project_that_runs_sessions_with_bypass_permissions_and_still_passes(self):
         del self.cfg["projects"]["demo"]
         self.trust(self.repo)
-        self.assertEqual([item for item in self.doctor()["checks"] if item.get("warn")], [])  # auto, the default: no warning
+        def project_warnings(report):  # not the deck's own, such as the GitHub sign-in steps
+            return [item for item in report["checks"] if item.get("warn") and item["id"].startswith("warn-")]
+        self.assertEqual(project_warnings(self.doctor()), [])  # auto, the default: no warning
         self.cfg["projects"]["widgets"]["permission_mode"] = "bypassPermissions"
         report = self.doctor()
-        warned, = [item for item in report["checks"] if item.get("warn")]
+        warned, = project_warnings(report)
         sentence = dict(config.SETTINGS["project", "permission_mode"].warn)["bypassPermissions"]
         self.assertEqual((report["ok"], warned["ok"], warned["id"]), (True, True, "warn-widgets-permission_mode"))
         self.assertEqual(warned["label"], f"Project widgets: {sentence}")

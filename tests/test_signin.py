@@ -90,7 +90,7 @@ class SignInTest(Keychain, DeckTest):
             flow.poll(device._replace(expires=time.time() - 1), lambda seconds: False)
         with self.assertRaises(tools.Stopping):
             flow.poll(device, lambda seconds: True)
-        with self.assertRaisesRegex(tools.Hold, "names no GitHub App"):
+        with self.assertRaisesRegex(tools.Hold, "set github_app_client_id in config.toml"):
             github.DeviceFlow("")
         with self.assertRaisesRegex(tools.Hold, "no code to enter"):
             self.flow((200, {"device_code": DEVICE, "user_code": "A", "verification_uri": "http://x"}, {}))[0].start()
@@ -100,26 +100,40 @@ class SignInTest(Keychain, DeckTest):
         github.sign_in(flow.poll(flow.start(), lambda seconds: False))
         api = Double((200, {"login": "octocat"}, {}))
         # A restart: a new provider and client, which read the Keychain and call no sign-in endpoint.
-        github.Client(github.DeviceToken(), "https://api.example.test", handlers=(api,)).rest("GET", "/user")
+        github.Client(github.DeviceToken(CLIENT), "https://api.example.test", handlers=(api,)).rest("GET", "/user")
         self.assertEqual(api.seen[0]["headers"]["Authorization"], f"Bearer {ACCESS}")
         self.assertEqual(github.status()["signed_in"], True)
         self.lapsing()
         renewing, double = self.flow(RENEWED)
-        self.assertEqual(github.DeviceToken(renewing).token().value, NEW)
+        self.assertEqual(github.DeviceToken(CLIENT, renewing).token().value, NEW)
         self.assertEqual(double.seen[0]["body"], {"client_id": CLIENT, "grant_type": "refresh_token", "refresh_token": REFRESH})
         self.assertEqual((github.stored().access, github.stored().refresh), (NEW, NEWER))
 
     def test_a_refused_refresh_drops_both_tokens_and_one_that_does_not_reach_github_keeps_them(self):
         self.lapsing()
         with self.assertRaisesRegex(tools.Hold, "Could not reach GitHub"):
-            github.DeviceToken(self.flow()[0]).token()
+            github.DeviceToken(CLIENT, self.flow()[0]).token()
         self.assertEqual(github.stored().refresh, REFRESH)
         with self.assertRaisesRegex(tools.Hold, "dropped; sign in with") as caught:
-            github.DeviceToken(self.flow(oauth_error("bad_refresh_token"))[0]).token()
+            github.DeviceToken(CLIENT, self.flow(oauth_error("bad_refresh_token"))[0]).token()
         self.assertNotIn(REFRESH, str(caught.exception))
         self.assertEqual((self.keychain, github.status()["signed_in"]), ({}, False))
         with self.assertRaisesRegex(tools.Hold, "not signed in"):
-            github.DeviceToken().token()
+            github.DeviceToken(CLIENT).token()
+
+    def test_a_token_github_refuses_early_is_refreshed_on_the_next_call(self):
+        github.sign_in(github.Pair(ACCESS, time.time() + 28800, REFRESH, time.time() + 3600))
+        api = Double((401, {"message": "Bad credentials"}, {}), (200, {}, {}))
+        renewing, login = self.flow(RENEWED)
+        made = github.Client(github.DeviceToken(CLIENT, renewing), "https://api.example.test", handlers=(api,))
+        with self.assertRaises(github.Refused):
+            made.rest("GET", "/user")
+        made.rest("GET", "/user")
+        self.assertEqual([seen["headers"]["Authorization"] for seen in api.seen], [f"Bearer {ACCESS}", f"Bearer {NEW}"])
+        self.assertEqual((len(login.seen), github.stored().refresh), (1, NEWER))
+        github.DeviceToken(CLIENT).refused(ACCESS)  # one another process replaced since: left as it is
+        self.assertEqual(github.stored().access, NEW)
+        self.assertEqual(github.DeviceToken(CLIENT).token().value, NEW)
 
     def test_two_refreshes_at_once_rotate_the_pair_once(self):
         self.lapsing()
@@ -129,17 +143,30 @@ class SignInTest(Keychain, DeckTest):
             return RENEWED
         flow, double = self.flow(slow)  # one answer: a second refresh would find GitHub out of reach
         got = []
-        threads = [threading.Thread(target=lambda: got.append(github.DeviceToken(flow).token().value)) for _ in range(2)]
+        threads = [threading.Thread(target=lambda: got.append(github.DeviceToken(CLIENT, flow).token().value)) for _ in range(2)]
         for thread in threads:
             thread.start()
         for thread in threads:
             thread.join(10)
         self.assertEqual((got, len(double.seen)), ([NEW, NEW], 1))
 
+    def test_doctor_lists_the_client_id_then_the_sign_in_as_setup_steps(self):
+        def steps():
+            with patch("deck.__main__.shutil.which", lambda name: None):
+                return {item["id"]: (item["ok"], item.get("warn", False), item["fix"])
+                        for item in cli.doctor()["checks"] if item["id"].startswith("github-")}
+        self.write_config("")
+        self.assertEqual(steps(), {"github-app": (True, True, cli.SET_CLIENT_ID)})
+        self.write_config(f'github_app_client_id = "{CLIENT}"\n')
+        self.assertEqual(steps(), {"github-app": (True, False, ""), "github-signin": (True, True, "python3 -m deck signin")})
+        self.lapsing()
+        self.assertEqual(steps()["github-signin"], (True, False, ""))
+
     def test_deck_signin_shows_the_code_keeps_the_tokens_and_signout_drops_them(self):
         flow, _ = self.flow(STARTED, SIGNED)
+        self.write_config(f'github_app_client_id = "{CLIENT}"\n')
         said = io.StringIO()
-        with patch("deck.github.DeviceFlow", lambda: flow), contextlib.redirect_stdout(said):
+        with patch("deck.github.DeviceFlow", lambda client_id: client_id == CLIENT and flow), contextlib.redirect_stdout(said):
             for args in (["signin"], ["signin", "--status"], ["signout"], ["signin", "--status"]):
                 with patch("sys.argv", ["deck", *args]):
                     cli.main()
@@ -183,8 +210,11 @@ class SignInApiTest(Keychain, ApiTest):
 
     def test_the_api_signs_in_and_out_and_no_token_reaches_state_logs_answers_or_files(self):
         call = self.api()
+        code, refused = call("/api/signin", "POST", {})
+        self.assertEqual((code, refused["error"]), (409, "Name the GitHub App to sign in with: set github_app_client_id in config.toml"))
+        call.server.cfg["github_app_client_id"] = CLIENT
         flow, _ = self.flow(STARTED, SIGNED)
-        patcher = patch("deck.github.DeviceFlow", lambda: flow)
+        patcher = patch("deck.github.DeviceFlow", lambda client_id: client_id == CLIENT and flow)
         patcher.start()
         self.addCleanup(patcher.stop)
         answers = [call("/api/signin"), call("/api/signin", "POST", {})]
