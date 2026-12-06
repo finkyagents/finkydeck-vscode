@@ -93,10 +93,19 @@ def github_remote(name, project):
                  project["repo"] or f"its {remote} remote is not on github.com")
 
 
+def warnings(name, project):
+    """A check per value of the project's settings that risks something: it passes, marked warn, so doctor
+    names the risk without failing on a value the owner may have chosen on purpose."""
+    return [{"id": f"warn-{name}-{key}", "label": f"Project {name}: {sentence}", "ok": True, "warn": True,
+             "fix": f"choose another {key} under [projects.{name}] unless you mean it", "detail": ""}
+            for key, sentence in config.risks(project)]
+
+
 def doctor():
     """What the deck needs and whether it has it, each with how to fix it: Python, the commands it runs,
     gh's project scope, config.toml and each project's checkout, GitHub remote and setup: Claude Code trusts
-    its folders and its issues repository has the deck's labels (preflight). Reads no secret."""
+    its folders and its issues repository has the deck's labels (preflight). A setting whose value risks
+    something, such as bypassPermissions, is a warning that passes. Reads no secret."""
     version = ".".join(map(str, sys.version_info[:3]))
     checks = [check("python", f"Python {version} ({sys.executable})", sys.version_info >= (3, 11),
                     system.INSTALL["python"])]
@@ -126,6 +135,7 @@ def doctor():
             continue
         checks.append(github_remote(name, project))
         checks += preflight.checks(cfg, name)
+        checks += warnings(name, project)
     return {"ok": all(item["ok"] for item in checks), "version": web.VERSION, "home": str(config.HOME),
             "python": sys.executable, "platform": sys.platform, "install": system.INSTALL, "checks": checks}
 
@@ -217,7 +227,8 @@ def doctor_command(args):
         print(json.dumps(report))
         return
     for item in report["checks"]:
-        print(("ok   " if item["ok"] else "FIX  ") + item["label"] + (f" - {item['fix']}" if item["fix"] else ""))
+        mark = "FIX  " if not item["ok"] else "WARN " if item.get("warn") else "ok   "
+        print(mark + item["label"] + (f" - {item['fix']}" if item["fix"] else ""))
     sys.exit(0 if report["ok"] else 1)
 
 

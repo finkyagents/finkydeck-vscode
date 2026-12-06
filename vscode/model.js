@@ -1403,6 +1403,12 @@ function settingLabel(key) {
   return last.charAt(0).toUpperCase() + last.slice(1);
 }
 
+// What a setting's value risks, from the schema's warn ({value: sentence}); "" when it names none.
+function settingWarning(item, value) {
+  const warn = item.warn && typeof item.warn === "object" && !Array.isArray(item.warn) ? item.warn : {};
+  return typeof value === "string" && Object.hasOwn(warn, value) && typeof warn[value] === "string" ? warn[value] : "";
+}
+
 // A value as its field shows it: lists one item a line, numbers as text.
 function settingText(item, value) {
   if (value === undefined || value === null) return "";
@@ -1414,7 +1420,8 @@ function settingText(item, value) {
 /**
  * The Settings tab as fields, drawn from the schema: the deck's own by group, one card per project, and
  * the Board status for every board and for each board the deck knows. Each field carries its value as
- * text, whether config.toml sets it, its default as a placeholder, and the error `set` gave it.
+ * text, whether config.toml sets it, its default as a placeholder, the error `set` gave it, and the
+ * warning its value carries, such as a permission mode of bypassPermissions.
  * @param {any} held @param {{ restart?: string[], errors?: Record<string, string>, running?: boolean }} [extra]
  */
 function settingsView(held, { restart = [], errors = {}, running = false } = {}) {
@@ -1430,7 +1437,8 @@ function settingsView(held, { restart = [], errors = {}, running = false } = {})
              placeholder: has && value === "" ? "(empty)" : item.example ? `e.g. ${settingText(item, item.example)}` : settingText(item, item.default),
              checked: item.type === "bool" ? Boolean(value) : undefined,
              choices: options || (Array.isArray(item.choices) ? item.choices.map(String) : undefined),
-             defaultText: settingText(item, item.default), min: item.min, max: item.max, error: errors[id] || "" };
+             defaultText: settingText(item, item.default), min: item.min, max: item.max, error: errors[id] || "",
+             warning: settingWarning(item, value) };
   };
   const groups = [];
   for (const item of schema.filter((s) => s.scope === "deck")) {
