@@ -232,7 +232,7 @@ def allowed(task, cfg=None):
     if (state == "merged" and task["kind"] == "spec" and not task.get("tickets_task") and cfg
             and cfg["projects"].get(task["project"], {}).get("workflows", {}).get("tickets")):
         found.append("cut")
-    found += [name for name, states in (("accept", ("ready",)), ("merge", ("pr_open",)), ("retry", ("held",)),
+    found += [name for name, states in (("accept", ("ready",)), ("revise", ("ready",)), ("merge", ("pr_open",)), ("retry", ("held",)),
                                         ("close", ("answered",)),
                                         ("reject", ("queued", "working", "testing", "reviewing", "ready", "held", "answered")))
               if state in states]
@@ -325,11 +325,15 @@ def others(mine):
 
 
 def fix_notes(task):
-    """The notes of a Fix checks round: what it fixes while it runs, and that it changed nothing when it did not."""
+    """The notes of a Fix checks round (what it fixes while it runs, and that it changed nothing when it
+    did not), or what you said when you sent this round's work back."""
     if task.get("fixing"):
         return ["Fixes the pull request's failing checks: " + ", ".join(check["name"] for check in task["fixing"]["checks"])]
     if task.get("unfixed") == task.get("round") and task.get("state") == "pr_open":
         return ["The Fix checks session changed nothing on the branch; its report says why"]
+    sent = task.get("sent_back") or {}
+    if sent.get("text") and sent.get("round") == task.get("round"):
+        return [f"You sent it back: {sent['text']}"]
     return []
 
 
@@ -704,7 +708,7 @@ def board_answer(cfg, method, path, params, sent):
         raise Hold("The deck is stopping") from error
 
 
-TASK_PATH = re.compile(r"/api/task/([0-9]+)(?:/(accept|merge|reject|retry|resolve|fix|close|cut|ticket|log|changes|file))?")
+TASK_PATH = re.compile(r"/api/task/([0-9]+)(?:/(accept|merge|reject|retry|revise|resolve|fix|close|cut|ticket|log|changes|file))?")
 TASK_READS = (None, "log", "changes", "file")  # what a GET on a task reads; every other name is a POST
 
 
@@ -743,6 +747,8 @@ def task_action(cfg, task, sub, sent):
     """POST /api/task/<id>/<action>: the action tasks.<action> takes, or a ticket from the report."""
     if sub == "ticket":
         tasks.ticket(cfg, task, text_field(sent, "title").strip() or task["title"])
+    elif sub == "revise":
+        tasks.revise(cfg, task, text_field(sent, "note"))
     else:
         getattr(tasks, sub)(cfg, task)
     return task_view(task, cfg)

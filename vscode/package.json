@@ -51,6 +51,7 @@
       { "command": "finkydeck.accept", "title": "Accept: open pull request", "category": "FinkyDeck", "icon": "$(check)" },
       { "command": "finkydeck.merge", "title": "Merge pull request", "category": "FinkyDeck", "icon": "$(git-merge)" },
       { "command": "finkydeck.retry", "title": "Retry", "category": "FinkyDeck", "icon": "$(debug-restart)" },
+      { "command": "finkydeck.revise", "title": "Send back for another round", "category": "FinkyDeck", "icon": "$(reply)" },
       { "command": "finkydeck.resolve", "title": "Resolve merge conflicts", "category": "FinkyDeck", "icon": "$(git-compare)" },
       { "command": "finkydeck.fix", "title": "Fix failing checks", "category": "FinkyDeck", "icon": "$(wrench)" },
       { "command": "finkydeck.close", "title": "Close task", "category": "FinkyDeck" },

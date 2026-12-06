@@ -1093,6 +1093,7 @@ function takeoverConfirm(row, assignees) {
 const TASK_ACTIONS = {
   cut: { label: "Cut tickets", short: "Cut tickets", primary: true },
   accept: { label: "Accept: open pull request", short: "Accept", primary: true },
+  revise: { label: "Send back for another round", short: "Send back", primary: false },
   resolve: { label: "Resolve merge conflicts", short: "Resolve", primary: true },
   fix: { label: "Fix failing checks", short: "Fix checks", primary: true },
   merge: { label: "Merge pull request", short: "Merge", primary: true },
