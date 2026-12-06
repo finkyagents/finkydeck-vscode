@@ -48,6 +48,7 @@ LABELS = {"queued": "Queued", "working": "Working", "testing": "Running tests", 
           "held": "Held", "pr_open": "PR open", "merged": "Merged", "rejected": "Rejected",
           "answered": "Claude replied", "closed": "Closed"}
 REPORT = "DECK_REPORT.md"
+RETIRED_ISSUES = "retired_issues.json"  # in the tasks folder: the issues of the tasks retire removed
 WAKE_AFTER = 600  # seconds before a woken session that is still rate limited is woken again; doubles each time
 WAKE_MOST = 3600
 # A session can write anything into its worktree. These switch off the git settings that run commands.
@@ -452,9 +453,44 @@ def retire(cfg, now=None):
     if not old:
         return []
     config.write_private(root / "last_id", f"{next_id(root) - 1}\n", replace=True)  # never through a link
+    remember_issues(cfg, old)  # before any folder goes, so a failed write removes nothing
     for task in old:
         shutil.rmtree(folder(task), ignore_errors=True)
     return [task["id"] for task in old]
+
+
+def remember_issues(cfg, old):
+    """Add the issues of the tasks in `old` to RETIRED_ISSUES. Keep going never starts a ticket that had a
+    task, and a retired task's record is gone, so this file is what still says the ticket had one. It
+    holds only each issue's repository and number. Under LOCK."""
+    known = retired_issues()
+    issues = {(issue_repo(cfg, task), task["issue"]) for task in old if task.get("issue")}
+    issues = {pair for pair in issues if pair[0]} - known  # no repository: no ticket on any board
+    if issues:
+        text = json.dumps({"issues": [list(pair) for pair in sorted(known | issues)]}, indent=1)
+        config.write_private(config.HOME / "tasks" / RETIRED_ISSUES, text + "\n", replace=True)
+
+
+def retired_issues():
+    """The issues of the tasks retire removed: {(repository lower-cased, number)}. Anything else in the
+    file is skipped, and a file that cannot be read is an empty one."""
+    try:
+        data = json.loads((config.HOME / "tasks" / RETIRED_ISSUES).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    pairs = data.get("issues") if isinstance(data, dict) else None
+    return {(pair[0].lower(), pair[1]) for pair in (pairs if isinstance(pairs, list) else ())
+            if isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str) and pair[0]
+            and type(pair[1]) is int and pair[1] > 0}
+
+
+def issue_repo(cfg, task):
+    """The repository, lower-cased, a task's issue is numbered in; its project's own when the task
+    predates issues_repo, or "" when the project is gone."""
+    if task.get("issues_repo"):
+        return task["issues_repo"].lower()
+    project = cfg["projects"].get(task["project"])
+    return config.issues_of(project).lower() if project else ""
 
 
 def issues_of(cfg, task):

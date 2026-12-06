@@ -67,7 +67,9 @@ skipped, named in the answer; press it again for those.
 keeps at most `max_parallel` of the epic's tickets queued, working or waiting for an answer. A task
 waiting for your review, or with its pull request open, does not count, so the epic goes on while you
 review; you still accept and merge each one. Lowest numbers start first. It never starts a ticket that
-already had a deck task, so one you rejected or closed stays as you left it. A ticket that fails to start
+already had a deck task, so one you rejected or closed stays as you left it. That holds after the task's
+folder is removed (`keep_finished_days`): the deck keeps the repository and number of each removed task's
+issue in `tasks/retired_issues.json` in its home. A ticket that fails to start
 is tried again after 10 minutes. Nothing starts while the deck is paused or stopping. The switches are
 kept in `keep_going.json` in the deck's home, so they survive a restart.
 
