@@ -169,6 +169,20 @@ class ConfigTest(DeckTest):
         self.assertEqual((loaded["labels"]["blocked"], loaded["labels"]["parked"], loaded["projects"]["p"]["workflows"]),
                          ("waits", "parked", {"research": "research-section"}))
 
+    def test_a_value_a_setting_warns_of_is_in_its_help_its_schema_and_a_projects_risks(self):
+        for item in config.SCHEMA:  # config.toml and the Settings tab's help carry each warning
+            for _, sentence in item.warn:
+                self.assertIn(sentence, item.help, item.key)
+        sentence = dict(config.SETTINGS["project", "permission_mode"].warn)["bypassPermissions"]
+        self.assertRegex(config.EXAMPLE, rf'\n# permission_mode = "auto" +# .*{sentence}\n')
+        schema = {(item["scope"], item["key"]): item for item in config.schema_json()}
+        self.assertEqual(schema["project", "permission_mode"]["warn"], {"bypassPermissions": sentence})
+        self.assertNotIn("warn", schema["project", "merge_method"])
+        self.assertEqual(config.risks(config.PROJECT | {"permission_mode": "bypassPermissions"}),
+                         [("permission_mode", sentence)])
+        for mode in ("auto", "acceptEdits", "default", "plan", "dontAsk"):
+            self.assertEqual(config.risks(config.PROJECT | {"permission_mode": mode}), [], mode)
+
     def test_config_set_checks_every_value_against_the_schema_and_get_reads_it_back(self):
         config.HOME.mkdir(parents=True, exist_ok=True)
         empty = config.get()  # no config.toml yet: not a problem, the deck runs on the defaults

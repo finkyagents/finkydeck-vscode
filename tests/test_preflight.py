@@ -100,6 +100,31 @@ class PreflightTest(ProjectTest):
         task = self.tick()[0]
         self.assertEqual((task["state"], [run["add_dirs"] for run in self.fake.launched]), ("working", [[str(self.shared)]]))
 
+    def test_doctor_warns_of_a_project_that_runs_sessions_with_bypass_permissions_and_still_passes(self):
+        del self.cfg["projects"]["demo"]
+        self.trust(self.repo)
+        self.assertEqual([item for item in self.doctor()["checks"] if item.get("warn")], [])  # auto, the default: no warning
+        self.cfg["projects"]["widgets"]["permission_mode"] = "bypassPermissions"
+        report = self.doctor()
+        warned, = [item for item in report["checks"] if item.get("warn")]
+        sentence = dict(config.SETTINGS["project", "permission_mode"].warn)["bypassPermissions"]
+        self.assertEqual((report["ok"], warned["ok"], warned["id"]), (True, True, "warn-widgets-permission_mode"))
+        self.assertEqual(warned["label"], f"Project widgets: {sentence}")
+        self.assertIn("permission_mode", warned["fix"])
+        out = io.StringIO()
+        with patch("deck.__main__.doctor", return_value=report), contextlib.redirect_stdout(out), \
+                self.assertRaises(SystemExit) as ended:
+            cli.doctor_command(cli.parser().parse_args(["doctor"]))
+        self.assertEqual(ended.exception.code, 0)  # a warning is not a failure
+        self.assertIn(f"WARN Project widgets: {sentence} - {warned['fix']}\n", out.getvalue())
+
+    def test_doctor_warns_of_bypass_permissions_for_a_project_whose_checkout_is_gone(self):
+        del self.cfg["projects"]["demo"]
+        self.cfg["projects"]["widgets"] |= {"path": self.shared, "permission_mode": "bypassPermissions"}
+        checks = {item["id"]: item for item in self.doctor()["checks"]}
+        self.assertFalse(checks["project-widgets"]["ok"])
+        self.assertEqual((checks["warn-widgets-permission_mode"]["ok"], checks["warn-widgets-permission_mode"]["warn"]), (True, True))
+
     def test_an_add_dirs_entry_that_is_no_folder_is_named_as_such_and_not_offered_trust(self):
         gone = self.shared / "gone"
         self.cfg["projects"]["widgets"]["add_dirs"] = [str(gone)]

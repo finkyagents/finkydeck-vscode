@@ -37,7 +37,7 @@
   }
 
   function control(field) {
-    const described = `${field.id}-help ${field.id}-error`;
+    const described = `${field.id}-help ${field.warning ? `${field.id}-warning ` : ""}${field.id}-error`;
     const common = { id: field.id, "data-key": field.id, "aria-describedby": described, "aria-invalid": field.error ? "true" : null };
     const draft = dirty.has(field.id) ? dirty.get(field.id) : field.error && drafts.has(field.id) ? drafts.get(field.id) : null;
     if (field.type === "bool") {
@@ -83,6 +83,7 @@
         reset),
       el("p", { class: "setting-help muted", id: `${field.id}-help`, text: `${field.help}.${range}` }),
       control(field),
+      field.warning ? el("p", { class: "callout setting-warning", id: `${field.id}-warning` }, icon("warning"), el("span", { text: `${field.warning}.` })) : null,
       el("p", { class: "field-error", id: `${field.id}-error`, role: field.error ? "alert" : null, text: field.error }));
   }
 

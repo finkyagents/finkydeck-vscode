@@ -104,7 +104,7 @@ Each project is a `[projects.<name>]` table. **FinkyDeck: Add workspace folder a
 | `test` | empty | The command a development task must make pass, such as `make test` |
 | `prepare` | empty | Runs before the tests, with the network open. Give it a command that runs no code from the worktree, such as `uv sync --locked --no-install-project --no-build` |
 | `review` | `true` | Send finished work to the reviewer. With it on and Codex missing, the task waits, naming the install command |
-| `permission_mode` | `auto` | The permission mode of the worker's background sessions |
+| `permission_mode` | `auto` | The permission mode of the worker's background sessions. `bypassPermissions` lets a session run any command with no prompt: the Settings tab warns under it, and `doctor` lists it as a warning that does not fail |
 | `sandbox_read` | `[]` | More folders under your home that the tests may read |
 | `add_dirs` | `[]` | More folders the worker's sessions may read. Needs `settings`: see below |
 | `pass_env` | `[]` | More environment variables, by name, that the worker's sessions and the reviewer get from the deck's environment, such as `NODE_OPTIONS` or `HTTPS_PROXY`. `GH_*` and `GITHUB_*` names are never passed. Claude Code's one supervisor gives every background session its environment, so a session gets the names of every project's `pass_env`: see [SECURITY.md](../SECURITY.md#secrets) |

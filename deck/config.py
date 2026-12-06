@@ -35,6 +35,7 @@ class Setting(NamedTuple):
     choices: tuple = ()
     pattern: str = ""   # a str or list item must match it in full
     example: object = ""  # a placeholder for an empty default: text, or a list for a list setting
+    warn: tuple = ()    # (value, sentence) pairs: what a value risks; its help says it too, and doctor and the Settings tab name it
 
 
 # A git ref part: letters, digits, ., _, - and /, never "..", "//", "/." or a leading "-", "." or "/".
@@ -49,6 +50,7 @@ STAGES = (*WORKFLOWS, "command")
 MODEL = r"(?:[A-Za-z0-9][A-Za-z0-9_.\[\]-]{0,79})?"
 EFFORT = r"(?:low|medium|high|xhigh|max)?"
 TRANSITIONS = ("queued", "accepted", "merged")
+BYPASS = "bypassPermissions lets a session run any command with no prompt"
 
 SCHEMA = (
     # The deck
@@ -118,8 +120,8 @@ SCHEMA = (
     Setting("prepare", "project", "str", "", "Runs before the tests, with network; it should run no worktree code", "Project",
             pattern=r"[^\x00]{0,2000}", example="uv sync --locked --no-install-project --no-build"),
     Setting("review", "project", "bool", True, "Send finished work to Codex", "Project"),
-    Setting("permission_mode", "project", "choice", "auto", "The permission mode of the background sessions", "Project",
-            choices=("auto", "acceptEdits", "default", "plan", "dontAsk", "bypassPermissions")),
+    Setting("permission_mode", "project", "choice", "auto", f"The permission mode of the background sessions; {BYPASS}", "Project",
+            choices=("auto", "acceptEdits", "default", "plan", "dontAsk", "bypassPermissions"), warn=(("bypassPermissions", BYPASS),)),
     Setting("sandbox_read", "project", "list", [], "More folders under your home the tests may read", "Project",
             pattern=r"[^\x00]{1,1024}"),
     Setting("add_dirs", "project", "list", [], "More folders the sessions may read, each passed as --add-dir", "Project",
@@ -733,9 +735,21 @@ def remove_project(name):
 
 
 def schema_json():
-    """SCHEMA as the Settings tab reads it."""
-    return [{key: list(value) if isinstance(value, tuple) else value for key, value in item._asdict().items()
-             if value not in (None, "", ())} | {"default": item.default} for item in SCHEMA]
+    """SCHEMA as the Settings tab reads it; warn as {value: sentence}."""
+    return [{key: dict(value) if key == "warn" else list(value) if isinstance(value, tuple) else value
+             for key, value in item._asdict().items() if value not in (None, "", ())} | {"default": item.default}
+            for item in SCHEMA]
+
+
+def risks(project):
+    """What a loaded project's settings risk, as (key, sentence) for each value its setting warns of."""
+    found = []
+    for item in SCHEMA:
+        if item.scope == "project" and item.warn:
+            table, _, sub = item.key.partition(".")
+            value = (project.get(table) or {}).get(sub) if sub else project.get(item.key)
+            found += [(item.key, sentence) for warned, sentence in item.warn if value == warned]
+    return found
 
 
 def values_of(raw):
