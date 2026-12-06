@@ -108,7 +108,7 @@ def agent_for(cfg, task):
     if task["state"] == "testing":
         outcome = None if tools.running(tasks.tests_file(task)) else tasks.test_run(task)
         failed = isinstance(outcome, dict) and outcome.get("passed") is False
-        return "claude" if failed and revises(cfg, task) else None
+        return "claude" if failed and tasks.revises(cfg, task) else None
     if task["state"] != "reviewing" or tools.running(tasks.review_file(task)):
         return None
     if not tasks.review_file(task).is_file():
@@ -117,12 +117,7 @@ def agent_for(cfg, task):
         review = tools.read_review(tasks.review_file(task))
     except (Hold, OSError, ValueError):  # the pass that reads it holds the task, saying why
         return None
-    return "claude" if tasks.sends_back(cfg, review) and revises(cfg, task) else None
-
-
-def revises(cfg, task):
-    """Whether a round that did not pass starts another: below review_rounds it does, at the last it is ready."""
-    return task["round"] < cfg["review_rounds"]
+    return "claude" if tasks.sends_back(cfg, review) and tasks.revises(cfg, task) else None
 
 
 def hold_missing(cfg, missing):
@@ -363,9 +358,8 @@ def fix_notes(task):
         found.append("Fixes the pull request's failing checks: " + ", ".join(check["name"] for check in task["fixing"]["checks"]))
     if task.get("unfixed") == task.get("round") and task.get("state") == "pr_open":
         found.append("The Fix checks session changed nothing on the branch; its report says why")
-    sent = task.get("sent_back") or {}
-    if sent.get("text") and sent.get("round") == task.get("round"):
-        found.append(f"You sent it back: {sent['text']}")
+    if note := tasks.sent_back(task).get("text"):
+        found.append(f"You sent it back: {note}")
     return found
 
 
