@@ -2281,6 +2281,23 @@ class TasksTest(ProjectTest):
             self.assertNotIn(key, task)
         self.assertIn("waited", task)  # the time it stood at the limit does not count against stage_minutes
 
+    def test_a_reading_with_only_a_weekly_window_wakes_a_rate_limited_session(self):
+        # A subscription with no 5-hour limit reports only its weekly window.
+        _limit, home = self.rate_limited_job()
+        woke = []
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+        with patch.object(Path, "home", lambda: home), patch("deck.tools.wake", lambda *args, **passed: woke.append(args)):
+            with patch.dict(tools._admission, {"limits": [], "read_at": None, "stale": False}):
+                task, = self.tick("blocked")
+            self.assertEqual(woke, [])
+            now = time.time() + 5
+            weekly = {"limits": [{"kind": "seven_day", "used": 20, "resets": now + 86400}], "read_at": now, "stale": False}
+            with patch.dict(tools._admission, weekly):
+                task, = self.tick("blocked")
+        self.assertEqual(woke, [(tasks.work(task), "uuid-0", "id0")])
+        self.assertEqual(task["wakes"], 1)
+
     def test_a_rejected_rate_limited_task_lets_the_limits_loop_go_idle(self):
         _limit, home = self.rate_limited_job()
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
