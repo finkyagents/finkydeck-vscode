@@ -225,7 +225,7 @@ class FakeTools:
             self.repo_labels.append(args[-1])
             return ""
         if args[1:4] == ["pr", "merge", "https://github.com/o/r/pull/7"]:
-            return self.merge("--auto" in args)
+            return self.merge(args)
         if command == ("pr", "create"):
             self.pr_view["state"] = "OPEN"
             self.pr_view.pop("autoMergeRequest", None)
@@ -238,9 +238,13 @@ class FakeTools:
             return json.dumps([{"data": {"repository": {"issues": {"nodes": self.issue_nodes}}}}])
         return {"pr": "https://github.com/o/r/pull/7\n", "issue": "https://github.com/o/r/issues/12\n"}[args[1]]
 
-    def merge(self, auto):
+    def merge(self, args):
         """gh pr merge as GitHub answers it: with --auto, a pull request whose required checks still run
         waits for them, and one with nothing pending merges at once."""
+        if "--disable-auto" in args:
+            self.pr_view.pop("autoMergeRequest", None)
+            return ""
+        auto = "--auto" in args
         if self.merge_error:
             raise self.hold(f"`gh pr merge` failed: {self.merge_error}")
         if auto and not self.auto_merge_allowed:
