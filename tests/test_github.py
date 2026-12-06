@@ -8,6 +8,7 @@ import socket
 import threading
 import time
 import unittest
+import urllib.parse
 import urllib.request
 from unittest.mock import Mock, patch
 
@@ -24,8 +25,9 @@ RATE = {"X-RateLimit-Limit": "5000", "X-RateLimit-Remaining": "4990", "X-RateLim
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         double, sent = self.server, self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        form = self.headers.get("Content-Type") == "application/x-www-form-urlencoded"
         double.seen.append({"method": self.command, "path": self.path, "headers": self.headers,
-                            "body": json.loads(sent) if sent else None})
+                            "body": dict(urllib.parse.parse_qsl(sent.decode())) if form else json.loads(sent) if sent else None})
         if not double.answers:  # GitHub out of reach: the connection closes with no answer
             return
         answer = double.answers.pop(0)
