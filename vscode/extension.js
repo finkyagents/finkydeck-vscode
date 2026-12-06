@@ -42,7 +42,10 @@ let refusedUrl = /** @type {unknown} */ (undefined); // the finkydeck.url last r
 function settings() {
   const cfg = vscode.workspace.getConfiguration("finkydeck");
   const home = cfg.get("home") || process.env.FINKYDECK_HOME || path.join(os.homedir(), ".finkydeck");
-  return { url: cfg.get("url").replace(/\/+$/, ""), home: home.replace(/^~(?=$|\/)/, os.homedir()),
+  // settings.json can hold any JSON value here. This copy is only for messages and the port; every request
+  // checks the setting itself through deckUrl(), which refuses whatever is not a loopback URL.
+  const url = cfg.get("url");
+  return { url: typeof url === "string" ? url.replace(/\/+$/, "") : "", home: home.replace(/^~(?=$|\/)/, os.homedir()),
            poll: Math.max(5, cfg.get("pollSeconds")), notify: cfg.get("notify"), claude: cfg.get("claudeCommand") };
 }
 

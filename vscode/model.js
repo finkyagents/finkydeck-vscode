@@ -237,12 +237,15 @@ const LOOPBACK_URL = /^http:\/\/(127\.0\.0\.1|\[::1\]|localhost):([0-9]{1,5})\/*
 const URL_REFUSED = "finkydeck.url must be http://127.0.0.1, http://[::1] or http://localhost with a port, such as " +
   "http://127.0.0.1:8770. FinkyDeck sends the deck nothing, and its sign-in nowhere, until it is.";
 
-// The deck's base URL, "http://<host>:<port>", or null when the setting is not a loopback URL.
+// The deck's base URL, "http://<host>:<port>", or null when the setting is not a loopback URL. localhost is
+// sent as 127.0.0.1: the name goes through the system's resolver, which a hosts file can point elsewhere,
+// and the deck answers only a Host header of 127.0.0.1:<port>.
 /** @param {unknown} url @returns {string | null} */
 function loopbackUrl(url) {
   const found = typeof url === "string" ? LOOPBACK_URL.exec(url) : null;
   const port = found ? Number(found[2]) : 0;
-  return found && port >= 1 && port <= 65535 ? `http://${found[1]}:${port}` : null;
+  const host = found && found[1] === "localhost" ? "127.0.0.1" : found && found[1];
+  return found && port >= 1 && port <= 65535 ? `http://${host}:${port}` : null;
 }
 
 // Where Start looks for a Python 3.11 or newer, in order: the finkydeck.python setting, versioned names
