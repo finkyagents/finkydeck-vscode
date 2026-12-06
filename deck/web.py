@@ -355,7 +355,10 @@ def others(mine):
 def fix_notes(task):
     """The notes of a Fix checks round: what it fixes while it runs, and that it changed nothing when it did not."""
     if task.get("fixing"):
-        return ["Fixes the pull request's failing checks: " + ", ".join(check["name"] for check in task["fixing"]["checks"])]
+        failed = ", ".join(check["name"] for check in task["fixing"]["checks"])
+        # A round the deck started when the checks failed, not one you pressed.
+        return [f"Fix checks started: {failed} failed" if task["fixing"].get("auto") else
+                f"Fixes the pull request's failing checks: {failed}"]
     if task.get("unfixed") == task.get("round") and task.get("state") == "pr_open":
         return ["The Fix checks session changed nothing on the branch; its report says why"]
     return []

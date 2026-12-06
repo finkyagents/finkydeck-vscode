@@ -973,13 +973,19 @@ def fix(cfg, task):
     the branch (Codex does not review the fix), and Accept pushes it to the same pull request. A session
     that finds nothing this branch can fix leaves the pull request as it is."""
     require(task, "pr_open")
-    if not work(task).exists():
-        raise Hold("The task's worktree is gone, so there is no branch to fix")
     project = cfg["projects"][task["project"]]
     try:
         pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "state,statusCheckRollup"], cwd=project["path"]))
     except ValueError as error:
         raise Hold("GitHub did not describe the pull request") from error
+    queue_fix(cfg, task, pull)
+
+
+def queue_fix(cfg, task, pull):
+    """Queue Fix checks for the failing checks of `pull`, the task's pull request as gh pr view describes it."""
+    require(task, "pr_open")
+    if not work(task).exists():
+        raise Hold("The task's worktree is gone, so there is no branch to fix")
     if pull.get("state") != "OPEN":
         raise Hold(f"The pull request is {str(pull.get('state', 'not open')).lower()}")
     checks = []
@@ -1562,8 +1568,14 @@ def step(cfg, task, listing):
         step_testing(cfg, task)
     elif state == "merged" and task.get("unblock") == "pending" and time.time() - task.get("unblock_checked", 0) > 60:
         unblock(cfg, task)
-    elif state == "pr_open" and time.time() - task.get("pr_checked", 0) > 300:
+    elif state == "pr_open" and time.time() - task.get("pr_checked", 0) > pr_wait(task):
         check_pr(cfg, task)
+
+
+def pr_wait(task):
+    """Seconds between two reads of an open pull request: one minute while its checks run or were never
+    read, so a failure is seen soon after it happens, and five minutes otherwise."""
+    return 60 if task.get("checks", "running") == "running" else 300
 
 
 def step_working(cfg, task, listing):
@@ -1713,7 +1725,7 @@ def check_pr(cfg, task):
     closed."""
     task["pr_checked"] = time.time()
     try:
-        pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "state,statusCheckRollup,mergeable"],
+        pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "state,statusCheckRollup,mergeable,headRefOid"],
                                     cwd=cfg["projects"][task["project"]]["path"]))
     except (Hold, ValueError):
         task["checks"] = "unavailable"
@@ -1728,6 +1740,31 @@ def check_pr(cfg, task):
         task.pop("conflicts", None)
     if pull["state"] in ("MERGED", "CLOSED"):
         finish(cfg, task, "merged" if pull["state"] == "MERGED" else "rejected")
+    elif task["checks"] == "failing":
+        fix_on_own(cfg, task, pull)
+
+
+def fix_on_own(cfg, task, pull):
+    """Start Fix checks, as its button does, the first time the checks fail on a head commit, for at most
+    the project's fix_checks_rounds rounds a pull request. A head is tried once: a round that could fix
+    nothing leaves it failing, and trying it again would only repeat that round. Past the cap, or when the
+    round cannot start, the task stays open with the button."""
+    head = pull.get("headRefOid") or task.get("pr_head")
+    if head == task.get("failed_head"):
+        return
+    task["failed_head"] = head
+    if task.get("fixed_on_own", 0) >= cfg["projects"][task["project"]]["fix_checks_rounds"]:
+        return
+    history = task.setdefault("history", [])
+    try:
+        queue_fix(cfg, task, pull)
+    except Hold as error:
+        history.append({"at": time.time(), "text": f"Fix checks did not start: {redact.redact(str(error))}"})
+        return
+    task["fixing"]["auto"] = True
+    task["fixed_on_own"] = task.get("fixed_on_own", 0) + 1
+    failed = ", ".join(check["name"] for check in task["fixing"]["checks"])
+    history.append({"at": time.time(), "text": f"Fix checks started: {failed} failed"})
 
 
 def first_starts(cfg, hold=None):

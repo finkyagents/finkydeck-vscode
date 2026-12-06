@@ -55,6 +55,10 @@ Failing tests skip the review and go back to the worker with the end of their ou
 `revise_on` go back too. After `review_rounds` rounds the work comes to you as it is. Reject removes the
 worktree and keeps the branch, so nothing committed is lost.
 
+While a pull request's checks run, the deck reads them each minute, and otherwise every five minutes. When
+they fail on a new head commit, it starts **Fix checks** itself, up to `fix_checks_rounds` rounds a pull
+request; after that the button is yours.
+
 The deck never answers a session for you. When a session asks a question, its card moves to **Needs
 you**, and **Attach** opens a terminal on that session.
 
