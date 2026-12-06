@@ -353,12 +353,17 @@ def others(mine):
 
 
 def fix_notes(task):
-    """The notes of a Fix checks round: what it fixes while it runs, and that it changed nothing when it did not."""
-    if task.get("fixing"):
-        return ["Fixes the pull request's failing checks: " + ", ".join(check["name"] for check in task["fixing"]["checks"])]
+    """The notes of a Fix checks round: what it fixes while it runs, and that it changed nothing when it did not.
+    A round the deck started when the checks failed, not one you pressed, stays named after it finishes,
+    until another Fix checks round starts."""
+    found = []
+    if task.get("auto_fix"):
+        found.append(f"Fix checks started: {', '.join(task['auto_fix']['checks'])} failed")
+    elif task.get("fixing"):
+        found.append("Fixes the pull request's failing checks: " + ", ".join(check["name"] for check in task["fixing"]["checks"]))
     if task.get("unfixed") == task.get("round") and task.get("state") == "pr_open":
-        return ["The Fix checks session changed nothing on the branch; its report says why"]
-    return []
+        found.append("The Fix checks session changed nothing on the branch; its report says why")
+    return found
 
 
 def notes(task, cfg=None):
