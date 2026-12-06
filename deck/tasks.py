@@ -766,10 +766,10 @@ def slug(title):
 def built_in(project):
     """How a dev or research session with no skill of its own works: the parts of a project's own workflow
     that hold in any repository. It starts no reviewer of its own, and the reason names Codex only where the
-    project's review is on, since with it off the work goes straight to Ready. The deck reads a finished turn
+    project has a reviewer agent, since with none the work goes straight to Ready. The deck reads a finished turn
     as finished work, so work still running in a background subagent would be collected before it is done.
     The two report headings end the first round's report; a revision's report goes on to answer the note."""
-    review = ": Codex reviews the branch once you finish" if project["review"] else ""
+    review = ": Codex reviews the branch once you finish" if project["reviewer"]["agent"] else ""
     return ("Do the work yourself, in this session: a subagent may search or read for you, but do not leave the work "
             "to background subagents or end your turn while one still runs, because the deck reads a finished turn "
             f"as finished work. Start no reviewer, neither a review subagent nor a review command{review}. Run no "
