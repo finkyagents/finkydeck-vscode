@@ -33,7 +33,7 @@ ignore = [
     "E501",    # long lines: the deck's own style runs past 120 in places, and no formatter is adopted yet
     "S603",    # subprocess without a shell: the deck always passes argument lists, which is the safe form
     "S607",    # git, gh, claude and codex are found on PATH on purpose
-    "SIM300",  # "Yoda conditions": it misreads set comparisons such as `WAKE_WINDOWS <= kinds`
+    "SIM300",  # "Yoda conditions": it misreads comparisons with an upper-case global such as `NAMES != cfg[...]`
 ]
 
 [tool.ruff.lint.per-file-ignores]
