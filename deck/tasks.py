@@ -472,14 +472,18 @@ def remember_issues(cfg, old):
 
 
 def retired_issues():
-    """The issues of the tasks retire removed: {(repository lower-cased, number)}. Anything else in the
-    file is skipped, and a file that cannot be read is an empty one."""
+    """The issues of the tasks retire removed: {(repository lower-cased, number)}; none when retire has
+    removed none. An entry that is not a repository and a number is skipped. A file that cannot be read,
+    or is not that list, raises OSError or ValueError: read as empty, it would let Keep going start those
+    tickets and the next retire write over them."""
     try:
         data = json.loads((config.HOME / "tasks" / RETIRED_ISSUES).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return set()
     pairs = data.get("issues") if isinstance(data, dict) else None
-    return {(pair[0].lower(), pair[1]) for pair in (pairs if isinstance(pairs, list) else ())
+    if not isinstance(pairs, list):
+        raise ValueError(f"{RETIRED_ISSUES} holds no list of issues")
+    return {(pair[0].lower(), pair[1]) for pair in pairs
             if isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str) and pair[0]
             and type(pair[1]) is int and pair[1] > 0}
 
