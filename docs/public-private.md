@@ -71,7 +71,7 @@ The scan also runs for a project that is not public but has a deny list.
 - A pull request the session opened itself is taken over only once its title and body pass the scan, and
   Merge scans them again, since a squash commit may be made of them. It passes the text it scanned as the
   commit's message, so a merge GitHub makes later, once the required checks pass, cannot take an edit made
-  in between; and the deck turns that auto-merge off if the branch gets a commit it did not push.
+  in between.
 
 ## What this does not cover
 

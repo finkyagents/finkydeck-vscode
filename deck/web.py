@@ -338,11 +338,6 @@ def fix_notes(task):
     return []
 
 
-def pr_notes(task):
-    """The notes of an open pull request: a Fix checks round's, and why the deck turned auto-merge off."""
-    return fix_notes(task) + ([task["auto_merge_off"]] if task.get("auto_merge_off") else [])
-
-
 def notes(task, cfg=None):
     """What else to know about a task, one plain line each: the spec it writes, a session stopped at the
     time limit after its report, and the tickets its merge unblocked. Where the page can go (the tickets
@@ -353,7 +348,7 @@ def notes(task, cfg=None):
         found.append(f"Writes {task['spec_path']}{source}")
     if task.get("resolving"):
         found.append(f"Merges {task['resolving']['ref']} into the branch to resolve the pull request's conflicts")
-    found += pr_notes(task)
+    found += fix_notes(task)
     if task.get("collect"):
         found.append("Collects the report its stopped session wrote, once a slot is free")
     if task.get("overran"):

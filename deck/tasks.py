@@ -1713,8 +1713,7 @@ def check_pr(cfg, task):
     closed."""
     task["pr_checked"] = time.time()
     try:
-        pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json",
-                                     "state,statusCheckRollup,mergeable,autoMergeRequest,headRefOid"],
+        pull = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "state,statusCheckRollup,mergeable,autoMergeRequest"],
                                     cwd=cfg["projects"][task["project"]]["path"]))
     except (Hold, ValueError):
         task["checks"] = "unavailable"
@@ -1727,27 +1726,10 @@ def check_pr(cfg, task):
         task["conflicts"] = True
     elif pull.get("mergeable") == "MERGEABLE":
         task.pop("conflicts", None)
-    keep_auto_merge(cfg, task, pull)
+    if not pull.get("autoMergeRequest"):
+        task.pop("auto_merge", None)  # merged, or turned off on GitHub
     if pull["state"] in ("MERGED", "CLOSED"):
         finish(cfg, task, "merged" if pull["state"] == "MERGED" else "rejected")
-
-
-def keep_auto_merge(cfg, task, pull):
-    """Follow the auto-merge a Merge turned on: drop it once GitHub has, and turn it off while the branch's
-    head is a commit the deck did not push, so GitHub never merges one that nobody reviewed."""
-    if not pull.get("autoMergeRequest"):
-        task.pop("auto_merge", None)
-        return
-    if pull["state"] != "OPEN" or not task.get("pr_head") or pull.get("headRefOid") in (None, task["pr_head"]):
-        return
-    try:
-        tools.run(["gh", "pr", "merge", task["pr"], "--disable-auto"], cwd=cfg["projects"][task["project"]]["path"])
-    except Hold as error:
-        task["auto_merge_off"] = f"Auto-merge is still on, though the branch has a commit the deck did not push: {error}"
-        return
-    task.pop("auto_merge", None)
-    task["auto_merge_off"] = ("Auto-merge turned off: the branch has a commit the deck did not push, and Merge "
-                              "merges only the commit the deck pushed")
 
 
 def first_starts(cfg, hold=None):
@@ -2142,7 +2124,6 @@ def merge(cfg, task):
     require(task, "pr_open")
     message = checked_message(cfg, task)
     project = cfg["projects"][task["project"]]
-    task.pop("auto_merge_off", None)
     try:
         merge_pull(task, project, message)
     except Hold as error:
@@ -2192,8 +2173,7 @@ def merge_pull(task, project, message):
     """Ask GitHub to merge the pull request once its required checks pass; gh merges one with nothing
     pending at once. A repository that does not allow auto-merge gets a plain merge, which fails while
     the checks still run."""
-    # Merge only the commit the deck pushed, never one added to the pull request afterwards. GitHub holds
-    # auto-merge to it only when it is turned on: the pull request poll turns it off if the head moves.
+    # Merge only the commit the deck pushed, never one added to the pull request before Merge.
     match = ["--match-head-commit", task["pr_head"]] if task.get("pr_head") else []
     command = ["gh", "pr", "merge", task["pr"], f"--{project['merge_method']}", *match, *message]
     try:
