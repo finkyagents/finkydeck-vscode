@@ -209,6 +209,10 @@ function create(context, { call, readState, settings, changed, signIn }) {
       vscode.window.showInformationMessage("The deck is already running.");
       return true;
     }
+    if (now.error && now.error.code === "BAD_URL") {
+      vscode.window.showErrorMessage(now.error.message); // a deck started for that URL could not be reached
+      return false;
+    }
     if (now.offline !== "stopped") {
       vscode.window.showErrorMessage(`Something holds ${settings().url} but does not answer as the deck ` +
         `(${now.error.message}). Use Force stop if it is a deck that hangs.`);

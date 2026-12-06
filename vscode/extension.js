@@ -37,6 +37,7 @@ const LIVE_POLL_SECONDS = 60; // while the stream is up, a slow read anyway: upt
 /** @type {ReturnType<typeof signin.create> | null} */
 let signIn = null; // the window's sign-in (signin.js), set up in activate
 let ready = Promise.resolve(); // until the integration tests' token is stored, no call signs in
+let refusedUrl = /** @type {unknown} */ (undefined); // the finkydeck.url last refused, so its notice shows once
 
 function settings() {
   const cfg = vscode.workspace.getConfiguration("finkydeck");
@@ -45,12 +46,29 @@ function settings() {
            poll: Math.max(5, cfg.get("pollSeconds")), notify: cfg.get("notify"), claude: cfg.get("claudeCommand") };
 }
 
+// The URL every request to the deck goes to, checked before each one: anything but a loopback URL with a
+// port throws (code BAD_URL) and sends nothing, so the window's token never leaves this machine. The notice
+// shows once for each refused value, not on every poll.
+function deckUrl() {
+  const raw = vscode.workspace.getConfiguration("finkydeck").get("url");
+  const url = model.loopbackUrl(raw);
+  if (url) {
+    refusedUrl = undefined;
+    return url;
+  }
+  if (raw !== refusedUrl) {
+    refusedUrl = raw;
+    vscode.window.showErrorMessage(model.URL_REFUSED);
+  }
+  throw Object.assign(new Error(model.URL_REFUSED), { code: "BAD_URL" });
+}
+
 // The deck's JSON interface, signed in with this window's token from SecretStorage (signin.js). A refusal
 // keeps the deck's status and body on the error, for the 409 that names what Stop would cut short. Its text
 // is redacted.
 /** @returns {Promise<any>} */
 async function call(method, route, sent = undefined, { timeout = method === "GET" ? 8000 : 180000 } = {}) {
-  const { url } = settings();
+  const url = deckUrl();
   const tokens = await bearers();
   for (let i = 0; ; i++) {
     /** @type {Record<string, string>} */
@@ -84,8 +102,9 @@ async function bearers() {
 // GET /api/events, the deck's event stream, for live.js. No timeout: it stays open; live.js aborts it.
 /** @param {AbortSignal} signal */
 async function openEvents(signal) {
+  const url = deckUrl();
   const [bearer] = await bearers();
-  return fetch(settings().url + "/api/events", { headers: { Authorization: `Bearer ${bearer}`, Accept: "text/event-stream" }, signal });
+  return fetch(url + "/api/events", { headers: { Authorization: `Bearer ${bearer}`, Accept: "text/event-stream" }, signal });
 }
 
 // GET /api/state, checked to be the deck's. With no token yet, the port decides: refused is a stopped
@@ -101,7 +120,7 @@ async function readState(again = true) {
     if (error.code !== "NO_TOKEN" && error.status !== 401) throw error;
     if (error.code === "NO_TOKEN") {
       try {
-        await fetch(settings().url + "/api/state", { signal: AbortSignal.timeout(3000) });
+        await fetch(deckUrl() + "/api/state", { signal: AbortSignal.timeout(3000) });
       } catch (reach) {
         if (model.offlineReason(reach) === "stopped") throw reach;
       }
@@ -123,21 +142,23 @@ async function readState(again = true) {
   return state;
 }
 
-// On another system the deck can't run: say so once, start nothing, and keep only Start, to say it again.
-function unsupported(context) {
+// On another system, or in a remote window, the deck can't serve this window: say so once, start nothing,
+// and keep only Start, to say it again.
+function unsupported(context, message) {
   const tell = () => {
-    vscode.window.showWarningMessage(model.MACOS_ONLY);
-    return model.MACOS_ONLY;
+    vscode.window.showWarningMessage(message);
+    return message;
   };
   context.subscriptions.push(vscode.commands.registerCommand("finkydeck.start", tell));
   tell();
-  return { unsupported: model.MACOS_ONLY };
+  return { unsupported: message };
 }
 
 function activate(context) {
   // A test run alone may name another system, to check what the extension does there.
   const test = context.extensionMode === vscode.ExtensionMode.Test;
-  if (!model.runsHere((test && process.env.FINKYDECK_TEST_PLATFORM) || process.platform)) return unsupported(context);
+  const refused = model.refusal({ platform: (test && process.env.FINKYDECK_TEST_PLATFORM) || process.platform, remote: vscode.env.remoteName });
+  if (refused) return unsupported(context, refused);
   // The latest read of /api/state, or why there is none: "stopped" or "unanswering", and the error.
   const current = { state: /** @type {any} */ (null), offline: /** @type {string | null} */ ("stopped"), problem: "" };
   const deck = daemon.create(context, { call, readState, settings, changed: () => side.update(), signIn: () => signIn });
