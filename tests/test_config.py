@@ -158,7 +158,8 @@ class ConfigTest(DeckTest):
         # Every setting set to something other than its default round-trips through render.
         raw = {"max_parallel": 5, "night": "", "port": 8781, "labels": {"blocked": "waits", "section": "area:"},
                "board_fields": {"status": "Stage"}, "worker": {"agent": "copilot"}, "agents": {"copilot": {"command": "/opt/bin/copilot"}},
-               "projects": {"p": {"path": "~/p", "reviewer": {"agent": ""}, "sandbox_read": ["~/x", "~/y"], "merge_method": "rebase",
+               "projects": {"p": {"path": "~/p", "reviewer": {"agent": "", "model": ""}, "agents": {"codex": {"command": "/opt/codex"}},
+                                  "sandbox_read": ["~/x", "~/y"], "merge_method": "rebase",
                                   "workflows": {"research": "research-section"}, "branch_prefix": ""}},
                "board_status": {"merged": "Shipped", "acme/1": {"queued": "Doing"}}}
         rendered = config.render(raw)
@@ -250,19 +251,26 @@ class ConfigTest(DeckTest):
         config.set_value("project", "reviewer.agent", "claude", project="c")
         config.set_value("project", "reviewer.model", "opus", project="c")
         config.set_value("project", "worker.model", "sonnet", project="c")
-        self.assertEqual(config.get()["values"]["projects"]["c"],
-                         {"path": "~/c", "reviewer.agent": "claude", "reviewer.model": "opus", "worker.model": "sonnet"})
+        config.set_value("project", "agents.codex.command", "/opt/codex", project="c")
+        config.set_value("project", "reviewer.effort", "", project="a")  # empty: the model's default, not the deck's
+        self.assertEqual(config.get()["values"]["projects"]["c"], {"path": "~/c", "reviewer.agent": "claude", "reviewer.model": "opus",
+                                                                   "worker.model": "sonnet", "agents.codex.command": "/opt/codex"})
         loaded = config.load()
         self.assertEqual((loaded["worker"], loaded["reviewer"]), ({"agent": "claude", "model": "", "effort": ""},
                          {"agent": "codex", "model": "gpt-6.2-sol", "effort": "high", "recheck_effort": ""}))
         reviewers = {name: project["reviewer"] for name, project in loaded["projects"].items()}
         # A project on the deck's agent takes the deck's model; one on another agent does not.
-        self.assertEqual(reviewers, {"a": {"agent": "codex", "model": "gpt-6.2-sol-mini", "effort": "high", "recheck_effort": ""},
+        self.assertEqual(reviewers, {"a": {"agent": "codex", "model": "gpt-6.2-sol-mini", "effort": "", "recheck_effort": ""},
                                      "b": {"agent": "copilot", "model": "", "effort": "high", "recheck_effort": ""},
                                      "c": {"agent": "claude", "model": "opus", "effort": "high", "recheck_effort": ""}})
         self.assertEqual(loaded["projects"]["c"]["worker"], {"agent": "claude", "model": "sonnet", "effort": ""})
         self.assertEqual(loaded["agents"], {"claude": {"command": "claude"}, "codex": {"command": "codex"},
                                             "copilot": {"command": "copilot"}})
+        self.assertEqual((loaded["projects"]["a"]["agents"], loaded["projects"]["c"]["agents"]),
+                         (loaded["agents"], loaded["agents"] | {"codex": {"command": "/opt/codex"}}))
+        # Model ids are free text, as each agent names them; only a leading "-", a space or a control character is refused.
+        config.set_value("deck", "worker.model", "vendor/model:free")
+        self.assertEqual(config.load()["projects"]["a"]["worker"]["model"], "vendor/model:free")
         # An empty reviewer agent is no review, for the deck or one project.
         config.set_value("project", "reviewer.agent", "", project="a")
         self.assertEqual(config.load()["projects"]["a"]["reviewer"]["agent"], "")
@@ -315,6 +323,9 @@ class ConfigTest(DeckTest):
         self.assertEqual(config.load({"codex_model": "gpt-6.2-sol", "reviewer": {"model": "gpt-7"}})["reviewer"]["model"], "gpt-7")
         self.assertEqual(config.load({"codex_model": "gpt-6.2-sol", "reviewer": {"agent": "claude"}})["reviewer"]["model"], "")
         self.assertEqual(config.problems_of({"codex_effort": "high!"}), ["config.toml: reviewer.effort is an effort such as high, or empty"])
+        # Every value the old keys took that a model or effort could be still loads.
+        old = config.load({"codex_model": ".local-model", "codex_effort": "_fast", "codex_recheck_effort": "9"})["reviewer"]
+        self.assertEqual((old["model"], old["effort"], old["recheck_effort"]), (".local-model", "_fast", "9"))
 
     def test_config_set_keeps_unknown_tables_and_the_file_it_replaces(self):
         original = ('# my notes\nmax_parallel = 4\nshiny = { a = 1 }\n\n[projects.demo]\npath = "~/demo"\nissues = true\n'

@@ -1007,6 +1007,10 @@ test("the Settings tab is drawn from the schema: every setting once, with its va
   const docsReviewer = view.projects[1].fields.find((f) => f.key === "reviewer.agent");
   assert.deepEqual([docsReviewer.set, docsReviewer.text, docsReviewer.placeholder], [true, "", "(empty)"]);
   assert.equal(deckFields.find((f) => f.key === "worker.model").text, "opus");
+  // Where an empty value is not the same as unset, the field offers it as an action of its own.
+  const deckReviewer = deckFields.find((f) => f.key === "reviewer.agent");
+  assert.deepEqual([deckReviewer.set, deckReviewer.empty, app["worker.model"].empty, app["reviewer.recheck_effort"].empty, deckFields.find((f) => f.key === "worker.model").empty],
+                   [false, "No review", "The agent's default", "Same as effort", ""]);
   assert.equal(deckFields.find((f) => f.key === "agents.copilot.command").placeholder, "copilot");
   assert.equal(app.sandbox_read.type, "list");
   assert.deepEqual([app.test.placeholder, app.base.placeholder], ["e.g. make test", "origin/main"]); // an example says so
@@ -1101,6 +1105,36 @@ test("the Settings webview turns a field's text into a value as settingInput doe
   const fs = require("node:fs");
   assert.equal(body(fs.readFileSync(settingsScript, "utf8"), "input"),
                body(fs.readFileSync(require.resolve("../model.js"), "utf8"), "settingInput"));
+});
+
+test("the Settings webview's empty action sets a field to empty text, where Reset unsets it",
+     { skip: !require("node:fs").existsSync(settingsScript) && "media/settings.js is not here" }, () => {
+  // The script runs on stand-ins for DeckUI and the page: each button it draws is kept, to be pressed.
+  const sent = [];
+  const buttons = [];
+  /** @type {any} */
+  let listen = null;
+  const node = () => ({ value: "", addEventListener() {} });
+  const ui = { el: node, append() {}, icon: node, section: node, keepFocus: (_root, draw) => draw(),
+               send: (command, body = {}) => sent.push({ command, ...body }),
+               button: (label, run) => { buttons.push({ label, run }); return node(); } };
+  const root = { removeAttribute() {}, replaceChildren() {}, append() {} };
+  const page = require("node:vm").createContext({ document: { getElementById: () => root }, Map });
+  Object.assign(page, { window: page, DeckUI: ui, addEventListener: (_kind, run) => { listen = run; } });
+  require("node:vm").runInContext(require("node:fs").readFileSync(settingsScript, "utf8"), page);
+  listen({ data: { command: "render", view: model.settingsView(held) } });
+  const press = (label, key, where) => {
+    const found = buttons.filter((b) => b.label === label);
+    for (const b of found) b.run();
+    const hit = sent.filter((m) => m.command === "set" && m.key === key && m.project === where);
+    sent.length = 0;
+    return [found.length > 0, hit.map((m) => m.value)];
+  };
+  // The deck's reviewer agent is unset: No review sets it empty, and it has no Reset.
+  assert.deepEqual(press("No review", "reviewer.agent", undefined), [true, [""]]);
+  // A project's reviewer agent already empty offers no No review, only Reset, which unsets it.
+  assert.deepEqual(press("Reset", "reviewer.agent", "docs"), [true, [null]]);
+  assert.equal(buttons.filter((b) => b.label === "No review").length, 2); // the deck's and the app's, not the docs'
 });
 
 test("a card's kind comes from the deck's labels, and Done shows finkydeck.doneShown cards", () => {

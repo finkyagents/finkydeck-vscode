@@ -935,6 +935,9 @@ class TasksTest(ProjectTest):
         self.cfg["projects"]["demo"]["worker"] = config.ROLE_DEFAULTS["worker"] | {"model": "sonnet", "effort": "low"}
         self.assertEqual((tasks.profile(self.cfg, research), tasks.profile(self.cfg, command | {"prompt": "/cut-work"})),
                          (("sonnet", "low"), ("fable", "low")))
+        # The worker's model names another agent's model while the deck still runs Claude: Claude's default.
+        self.cfg["projects"]["demo"]["worker"]["agent"] = "copilot"
+        self.assertEqual(tasks.profile(self.cfg, research), ("", ""))
 
     def test_a_project_with_no_reviewer_agent_skips_the_review(self):
         self.cfg["projects"]["demo"]["reviewer"] = config.ROLE_DEFAULTS["reviewer"] | {"agent": "", "model": "gpt-6.2-sol"}
@@ -945,6 +948,15 @@ class TasksTest(ProjectTest):
         self.assertEqual(task["state"], "testing")
         task, = self.tick("done")
         self.assertEqual((task["state"], self.fake.review_args), ("ready", []))
+
+    def test_a_reviewer_the_deck_does_not_run_yet_leaves_codex_on_its_own_defaults(self):
+        self.cfg["projects"]["demo"]["reviewer"] = {"agent": "claude", "model": "opus", "effort": "max", "recheck_effort": "low"}
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        while task["state"] != "reviewing":
+            task, = self.tick("done")
+        self.assertEqual(self.fake.review_args, [("", "")])  # Codex still reviews, and opus is no Codex model
 
     def test_sessions_get_every_projects_pass_env_and_reviews_their_own(self):
         # Claude Code's one supervisor gives every background session its environment, whichever claude

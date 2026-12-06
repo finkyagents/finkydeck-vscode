@@ -88,7 +88,7 @@
    "help": "The worker's model, as its agent names it; empty: the agent's default",
    "group": "Roles",
    "apply": "live",
-   "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_.:\\[\\]-]{0,79})?",
+   "pattern": "(?:[^\\s\\x00-\\x1f\\x7f-][^\\s\\x00-\\x1f\\x7f]{0,79})?",
    "example": "opus",
    "default": ""
   },
@@ -99,7 +99,7 @@
    "help": "The worker's effort; empty: the model's default",
    "group": "Roles",
    "apply": "live",
-   "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_-]{0,39})?",
+   "pattern": "(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,39})?",
    "example": "high",
    "default": ""
   },
@@ -111,7 +111,8 @@
    "help": "The agent that reviews finished work: claude, codex or copilot; empty: no review",
    "group": "Roles",
    "apply": "live",
-   "pattern": "(?:claude|codex|copilot)?"
+   "pattern": "(?:claude|codex|copilot)?",
+   "empty": "No review"
   },
   {
    "key": "reviewer.model",
@@ -120,7 +121,7 @@
    "help": "The reviewer's model, as its agent names it; empty: the agent's default",
    "group": "Roles",
    "apply": "live",
-   "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_.:\\[\\]-]{0,79})?",
+   "pattern": "(?:[^\\s\\x00-\\x1f\\x7f-][^\\s\\x00-\\x1f\\x7f]{0,79})?",
    "example": "gpt-6.2-sol",
    "default": ""
   },
@@ -131,7 +132,7 @@
    "help": "The reviewer's effort; empty: the model's default",
    "group": "Roles",
    "apply": "live",
-   "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_-]{0,39})?",
+   "pattern": "(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,39})?",
    "example": "high",
    "default": ""
   },
@@ -142,7 +143,7 @@
    "help": "The reviewer's effort when it checks a revision against its earlier findings; empty: reviewer.effort",
    "group": "Roles",
    "apply": "live",
-   "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_-]{0,39})?",
+   "pattern": "(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,39})?",
    "example": "medium",
    "default": ""
   },
@@ -620,8 +621,9 @@
    "help": "The worker's model, as its agent names it; empty: the agent's default; unset: the deck's",
    "group": "Roles",
    "apply": "live",
-   "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_.:\\[\\]-]{0,79})?",
+   "pattern": "(?:[^\\s\\x00-\\x1f\\x7f-][^\\s\\x00-\\x1f\\x7f]{0,79})?",
    "example": "opus",
+   "empty": "The agent's default",
    "default": ""
   },
   {
@@ -631,8 +633,9 @@
    "help": "The worker's effort; empty: the model's default; unset: the deck's",
    "group": "Roles",
    "apply": "live",
-   "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_-]{0,39})?",
+   "pattern": "(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,39})?",
    "example": "high",
+   "empty": "The model's default",
    "default": ""
   },
   {
@@ -643,7 +646,8 @@
    "help": "The agent that reviews finished work: claude, codex or copilot; empty: no review; unset: the deck's",
    "group": "Roles",
    "apply": "live",
-   "pattern": "(?:claude|codex|copilot)?"
+   "pattern": "(?:claude|codex|copilot)?",
+   "empty": "No review"
   },
   {
    "key": "reviewer.model",
@@ -652,8 +656,9 @@
    "help": "The reviewer's model, as its agent names it; empty: the agent's default; unset: the deck's",
    "group": "Roles",
    "apply": "live",
-   "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_.:\\[\\]-]{0,79})?",
+   "pattern": "(?:[^\\s\\x00-\\x1f\\x7f-][^\\s\\x00-\\x1f\\x7f]{0,79})?",
    "example": "gpt-6.2-sol",
+   "empty": "The agent's default",
    "default": ""
   },
   {
@@ -663,8 +668,9 @@
    "help": "The reviewer's effort; empty: the model's default; unset: the deck's",
    "group": "Roles",
    "apply": "live",
-   "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_-]{0,39})?",
+   "pattern": "(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,39})?",
    "example": "high",
+   "empty": "The model's default",
    "default": ""
   },
   {
@@ -674,8 +680,39 @@
    "help": "The reviewer's effort when it checks a revision against its earlier findings; empty: reviewer.effort; unset: the deck's",
    "group": "Roles",
    "apply": "live",
-   "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_-]{0,39})?",
+   "pattern": "(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,39})?",
    "example": "medium",
+   "empty": "Same as effort",
+   "default": ""
+  },
+  {
+   "key": "agents.claude.command",
+   "scope": "project",
+   "type": "str",
+   "help": "The program that runs Claude Code: a name on the deck's PATH, or a full path; unset: the deck's",
+   "group": "Agents",
+   "apply": "live",
+   "pattern": "(?:[^\\x00-\\x1f\\x7f-][^\\x00-\\x1f\\x7f]{0,1023})?",
+   "default": ""
+  },
+  {
+   "key": "agents.codex.command",
+   "scope": "project",
+   "type": "str",
+   "help": "The program that runs Codex: a name on the deck's PATH, or a full path; unset: the deck's",
+   "group": "Agents",
+   "apply": "live",
+   "pattern": "(?:[^\\x00-\\x1f\\x7f-][^\\x00-\\x1f\\x7f]{0,1023})?",
+   "default": ""
+  },
+  {
+   "key": "agents.copilot.command",
+   "scope": "project",
+   "type": "str",
+   "help": "The program that runs the Copilot CLI: a name on the deck's PATH, or a full path; unset: the deck's",
+   "group": "Agents",
+   "apply": "live",
+   "pattern": "(?:[^\\x00-\\x1f\\x7f-][^\\x00-\\x1f\\x7f]{0,1023})?",
    "default": ""
   },
   {
