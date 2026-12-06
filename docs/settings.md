@@ -41,7 +41,7 @@ kept.
 | `max_parallel` | `3` | Sessions, test runs and reviews running at once. A session waiting for your answer holds no slot |
 | `stop_at_percent` | `75` | No new work starts once a usage window is this full. Running sessions are never interrupted |
 | `stage_minutes` | `90` | A working session is stopped after this long; time spent waiting for you does not count |
-| `review_rounds` | `3` | Rounds of work, including the first, before failed tests or the reviewer's findings come to you as they are instead of going back for a revision. `3` allows two revisions; `1` allows none |
+| `review_rounds` | `3` | Rounds of work, including the first, before failed tests or the reviewer's findings come to you. `3` allows two revisions automatically and `1` allows none. **Send back** always asks for one more round |
 | `codex_model` | empty | The model the Codex reviewer uses; empty is Codex's own default |
 | `codex_effort` | empty | The reviewer's reasoning effort; empty is the model's default |
 | `codex_recheck_effort` | empty | The reviewer's effort when it checks a revision against its earlier findings; empty is `codex_effort` |

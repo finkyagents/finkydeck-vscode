@@ -41,6 +41,14 @@ test("a pull request with failing checks offers Fix checks before Merge", () => 
   assert.equal(model.taskPage(shown).actions[0].label, "Fix failing checks");
 });
 
+test("ready work offers Send back between Accept and Reject", () => {
+  const shown = task(1, "ready", { actions: ["accept", "revise", "reject"] });
+  assert.deepEqual(model.taskCard(shown).actions.map((a) => [a.name, a.label, a.primary]),
+                   [["accept", "Accept", true], ["revise", "Send back", false], ["reject", "Reject", false]]);
+  assert.equal(model.sidebarMessage({ command: "act", id: 1, action: "revise" }, { tasks: [shown] }).action, "revise");
+  assert.equal(model.taskPage(shown).actions[1].label, "Send back for another round");
+});
+
 test("a sidebar card offers the deck's own actions, Attach only for a sound session, and keeps what was said short", () => {
   const card = model.taskCard(task(1, "ready", { actions: ["accept", "reject", "bogus"], attachable: true, session_id: "5292589e",
                                                  pr: "https://github.com/o/r/pull/9", worktree: "/w" }));

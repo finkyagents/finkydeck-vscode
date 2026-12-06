@@ -905,9 +905,13 @@ def public_rules(cfg, task):
   holds the task when one names something private.""")
 
 
+def quote_note(note):
+    return "".join(f"\n> {line}" for line in note.splitlines())
+
+
 def quoted(task):
     """What the owner told the task's sessions, as quoted lines."""
-    return "".join(f"\n> {line}" for item in task.get("messages", []) for line in item["text"].splitlines())
+    return "".join(quote_note(item["text"]) for item in task.get("messages", []))
 
 
 def told_before(task):
@@ -1094,7 +1098,11 @@ def start(cfg, task, note="", labels=None):
     checks pass. `labels` are the label checks the runner read before it took LOCK (preflight.survey)."""
     project = cfg["projects"][task["project"]]
     add_dirs, settings = access(cfg, project)
-    if not work(task).exists():
+    if sent_back(task):
+        # The queue can wait long enough for the worktree to disappear. Recreating it from
+        # the base would reset the branch whose commits the owner asked us to revise.
+        os.close(open_work(cfg, task))
+    elif not work(task).exists():
         preflight.require(cfg, task["project"], labels)
         # Inside the project, where Claude Code keeps its own background worktrees: a folder you
         # already trust, so the session starts without a trust prompt.
@@ -1473,8 +1481,12 @@ def begin_review(cfg, task):
     }.get(task["kind"], "- the change is correct and does what the task asks, and no more;\n"
                         "- the tests cover the behaviour the task asks for.")
     hear(task)  # read again: you may have answered in any of its sessions while the tests ran
-    words = "".join(f"\n> {line}" for item in task.get("messages", []) for line in item["text"].splitlines())
+    words = quoted(task)
     owner = f"\n\nThe owner's answer, as typed to the session:{words}" if task["kind"] == "decision" and words else ""
+    if note := sent_back(task).get("text"):
+        owner += ("\n\nCheck that the revision meets the owner's request below, even if it concerns lines left "
+                  "unchanged. The request takes precedence where it differs from the original task or earlier "
+                  f"findings:{quote_note(note)}")
     earlier = reviewed_before(cfg, task)
     if earlier:
         # A revision is checked against the findings it answers. A whole new review of a large change
@@ -1496,8 +1508,8 @@ Context: {read} Do not run the test suite: your sandbox is read-only.{test_summa
 What to check:
 - each earlier finding: the revision closes it, or the author's report below declines it for a reason that holds (the finding was wrong, or it asks for more than the task states). Report one that is still open, with its severity;
 - the lines the revision changed: they introduce no defect that affects correctness or the task's stated requirements.
-What the revision left unchanged was reviewed before: do not review it again, and report a new finding there only when it is critical.
-You are finished when every earlier finding and every changed line has been checked.
+What the revision left unchanged was reviewed before. Outside the owner's request, do not review it again and report a new finding there only when it is critical.
+Finish after checking every earlier finding, every changed line and any request from the owner.
 
 Output: the JSON schema you were given. Set verdict to REVISE only when a finding is critical or a warning.
 
@@ -1579,6 +1591,76 @@ def sends_back(cfg, review):
     """Whether a review's findings start a revision round: one is at least as serious as revise_on."""
     least = SEVERITIES.index(cfg["revise_on"])
     return any(SEVERITIES.index(finding["severity"]) >= least for finding in review["findings"])
+
+
+def findings_note(findings):
+    """The note of a revision round that answers a Codex review."""
+    return ("\nCodex reviewed your earlier work on this branch. Close each finding "
+            "below that shows a defect against the task's stated requirements, with a test that fails without "
+            "the fix. A finding that is wrong, or that asks for more than the task states, is not to be built: "
+            f"leave the code as it is. Rewrite {REPORT} for the whole change, and end it with `{ANSWERS}`: "
+            "each finding, and either the commit that closes it or why it was not taken. Codex then "
+            "checks the revision against these findings and any request from the owner.\n" + json.dumps(findings, indent=1))
+
+
+def tests_note(outcome):
+    """The note of a revision round that fixes a failed test run."""
+    tail = "\n".join(outcome["output"].splitlines()[-80:])
+    return (f"\nThe deck ran `{outcome['command']}` on your commits and it failed "
+            f"(exit code {outcome['code']}). Fix the cause and rewrite {REPORT}. The last lines of "
+            f"its output:\n{tail}")
+
+
+NOTE_MOST = 4_000  # characters of what you say when you send work back
+
+
+def sent_back(task):
+    """The owner's request for this round, including one sent back on the findings or tests alone."""
+    sent = task.get("sent_back") or {}
+    return sent if sent.get("round") == task.get("round") else {}
+
+
+def revises(cfg, task):
+    """Only automatic rounds can start another round without asking the owner."""
+    return task["round"] < cfg["review_rounds"] and not sent_back(task)
+
+
+def came_with(task):
+    """The note for what ready work came to you with: this round's failed test run, or the findings of
+    this round's Codex review; "" when neither."""
+    tests, review = task.get("tests") or {}, task.get("review") or {}
+    try:
+        if tests.get("round") == task["round"] and not tests.get("passed"):
+            return tests_note(json.loads(tests_file(task).read_text(encoding="utf-8")))
+        if review.get("round") == task["round"]:
+            findings = tools.read_review(review_file(task))["findings"]
+            return findings_note(findings) if findings else ""
+    except (OSError, ValueError, KeyError) as error:
+        raise Hold(f"Could not read this round's result to send back: {type(error).__name__}: {error}") from error
+    return ""
+
+
+def revise(cfg, task, note=""):
+    """Send ready work back for one revision round at any point. A new session gets what the
+    work came to you with (the failed test run, or the findings of this round's Codex review) and what you
+    say. The round is tested and reviewed like any other, then comes back to you whatever Codex returns."""
+    require(task, "ready")
+    if not work(task).is_dir():
+        raise Hold("The task's worktree is gone, so there is no branch to revise")
+    note = note.strip()
+    if len(note) > NOTE_MOST:
+        raise Hold(f"Say it in at most {NOTE_MOST:,} characters")
+    about = came_with(task)
+    if not about and not note:
+        raise Hold("Nothing came with this work to send back (no failed tests, no Codex findings): say what to change")
+    task.update(state="queued", round=task["round"] + 1)
+    note = redact.redact(note)
+    task["sent_back"] = {"round": task["round"], "text": note}
+    if note:
+        said = "The owner read the work and sent it back. Follow this request wherever it differs from the task or findings:"
+        about = f"\n{said}{quote_note(note)}\n{about}"
+    task["revision"] = about
+    save(task)
 
 
 def wake_delay(task):
@@ -1735,18 +1817,12 @@ def step_reviewing(cfg, task):
     review = tools.read_review(result)
     task["review"] = {"verdict": review["verdict"], "summary": review["summary"], "round": task["round"]}
     task["reviewed"] = {"round": task["round"], "head": task["head"]}
-    if not sends_back(cfg, review) or task["round"] >= cfg["review_rounds"]:
+    if not sends_back(cfg, review) or not revises(cfg, task):
         task["state"] = "ready"
         return
     leave(task)  # before the round moves on: a session that won't stop holds the task in this round
     task["round"] += 1
-    task["revision"] = (
-        "\nCodex reviewed your earlier work on this branch and asked for a revision. Close each finding "
-        "below that shows a defect against the task's stated requirements, with a test that fails without "
-        "the fix. A finding that is wrong, or that asks for more than the task states, is not to be built: "
-        f"leave the code as it is. Rewrite {REPORT} for the whole change, and end it with `{ANSWERS}`: "
-        "each finding, and either the commit that closes it or why it was not taken. Codex then "
-        "checks this revision against these findings only.\n" + json.dumps(review["findings"], indent=1))
+    task["revision"] = findings_note(review["findings"])
     start(cfg, task, task["revision"])
 
 
@@ -1762,15 +1838,12 @@ def step_testing(cfg, task):
     task["tests"] = {"passed": outcome["passed"], "round": task["round"], "seconds": outcome["seconds"]}
     if outcome["passed"]:
         after_tests(cfg, task)
-    elif task["round"] >= cfg["review_rounds"]:
+    elif not revises(cfg, task):
         task["state"] = "ready"  # yours to judge; the card shows the tests failing
     else:
         leave(task)
         task["round"] += 1
-        tail = "\n".join(outcome["output"].splitlines()[-80:])
-        task["revision"] = (f"\nThe deck ran `{outcome['command']}` on your commits and it failed "
-                            f"(exit code {outcome['code']}). Fix the cause and rewrite {REPORT}. The last lines of "
-                            f"its output:\n{tail}")
+        task["revision"] = tests_note(outcome)
         start(cfg, task, task["revision"])
 
 

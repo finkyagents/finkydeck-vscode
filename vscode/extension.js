@@ -28,6 +28,7 @@ const ACTIONS = {
   close: { label: "Close", confirm: (t) => `Close task #${t.id}? Its worktree is removed; the deck refuses while it holds uncommitted changes.` },
   cut: { label: "Cut tickets", confirm: (t) => `Cut tickets from task #${t.id}'s spec? The tickets skill publishes them to GitHub.` },
   retry: { label: "Retry" },
+  revise: { label: "Send back" },
   fix: { label: "Fix checks", confirm: (t) => `Fix the failing checks of task #${t.id}? A new Claude session reads the failed jobs' logs and fixes ${t.branch} in its worktree. The project's tests check it, Codex does not review it, and Accept pushes it to the same pull request.` },
   resolve: { label: "Resolve", confirm: (t) => `Resolve the merge conflicts of task #${t.id}? A new Claude session merges the base into ${t.branch} in its worktree. The project's tests check it, Codex does not review it again, and Accept pushes it to the same pull request.` },
 };
@@ -376,13 +377,23 @@ function activate(context) {
     task = await pick(task, (t) => t.actions.includes(name));
     if (!task) return;
     const { label, confirm } = ACTIONS[name];
+    let body;
+    if (name === "revise") {
+      const note = await vscode.window.showInputBox({
+        title: `Send task #${task.id} back for one more round`,
+        prompt: "What should change? Leave blank to pass on failed tests or findings alone.",
+        validateInput: (value) => [...value.trim()].length > 4000 ? "Use at most 4,000 characters." : undefined,
+      });
+      if (note === undefined) return;
+      body = { note };
+    }
     if (confirm) {
       const answer = await vscode.window.showWarningMessage(confirm(task), { modal: true }, label);
       if (answer !== label) return;
     }
     try {
       await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `${label} task #${task.id}…` },
-        () => call("POST", `/api/task/${task.id}/${name}`));
+        () => call("POST", `/api/task/${task.id}/${name}`, body));
     } catch (error) {
       vscode.window.showErrorMessage(`Deck #${task.id}: ${error.message}`);
     }

@@ -47,13 +47,15 @@ issue or prompt ─▶ Queued ─▶ Working ─▶ Running tests ─▶ Reviewi
 | Working | The worker works in the task's own worktree | Attach when it asks something; Reject |
 | Running tests | The project's `test` command runs in the worktree, in a sandbox | Reject |
 | Reviewing | The reviewer reads the change and the test result | Reject |
-| Ready for you | Report, findings and diff are on the task page | **Accept** opens a pull request; Reject |
+| Ready for you | Report, findings and diff are on the task page | **Accept** opens a pull request, **Send back** asks for another round, **Reject** drops the task |
 | PR open | The pull request's checks, and whether it conflicts with its base | **Merge**; **Resolve** a conflict; **Fix checks** |
 | Held | Something needs a person; the reason is shown | Retry or Reject |
 
 Failing tests skip the review and go back to the worker with the end of their output. Findings at or above
-`revise_on` go back too. After `review_rounds` rounds the work comes to you as it is. Reject removes the
-worktree and keeps the branch, so nothing committed is lost.
+`revise_on` go back too. After `review_rounds` rounds the work comes to you as it is. **Send back** gives
+the worker your note and any failed tests or findings from this round. The next round comes straight
+back to you. You can send it back again. Reject removes the worktree and keeps the branch, so nothing
+committed is lost.
 
 While a pull request's checks run, the deck reads them each minute, and otherwise every five minutes. When
 they fail on a head commit it has not tried before, and the task's branch is on that commit, it starts

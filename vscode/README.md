@@ -66,6 +66,7 @@ The deck keeps running when VS Code is closed.
 | **Open board**, **Pick board…** | Open a GitHub Project board in an editor tab |
 | **Open task**, **Attach in terminal** | Open a task's page, or answer its session in a terminal |
 | **Accept: open pull request**, **Merge pull request** | Ship a task you have reviewed |
+| **Send back for another round** | Ask for changes to ready work. You can leave the note blank if there are failed tests or findings to pass on |
 | **Reject, keep branch**, **Retry**, **Close task** | Drop, retry or finish a task |
 | **Resolve merge conflicts**, **Fix failing checks** | Queue a session that fixes an open pull request |
 | **Cut tickets** | Queue the project's tickets skill on a merged spec |

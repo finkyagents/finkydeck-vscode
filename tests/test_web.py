@@ -258,7 +258,7 @@ class TaskCallTest(ApiTest):
         for _ in ("testing", "reviewing", "ready"):
             self.tick("done")
         code, detail = call("/api/task/1")
-        self.assertEqual((code, detail["actions"], detail["report"]), (200, ["accept", "reject"], "Did the work.\n"))
+        self.assertEqual((code, detail["actions"], detail["report"]), (200, ["accept", "revise", "reject"], "Did the work.\n"))
         self.assertEqual((detail["review"]["verdict"], detail["status"]), ("APPROVED", "Ready to accept, Codex approved"))
         self.assertEqual(detail["tests"], {"passed": True, "round": 1, "seconds": 1, "command": "make test", "code": 0,
                                            "output": "ran 3 tests\nOK"})
@@ -290,6 +290,12 @@ class TaskCallTest(ApiTest):
             self.assertEqual(file("base", "README.md")[0], 409)
 
         self.assertEqual(call("/api/task/1/merge", "POST"), (409, {"error": "Task 1 is ready; this needs pr_open"}))
+        before = tasks.get(1)
+        self.assertEqual(call("/api/task/1/revise", "POST", {"note": 7}), (409, {"error": "note must be text"}))
+        code, sent_back = call("/api/task/1/revise", "POST", {"note": "Add a test."})
+        self.assertEqual((code, sent_back["state"], sent_back["actions"]), (200, "queued", ["reject"]))
+        self.assertIn("You sent it back: Add a test.", sent_back["notes"])
+        tasks.save(before)  # the task as it was, for the calls below
         self.assertEqual(call("/api/task/1/accept", "POST")[1]["state"], "pr_open")
         self.assertEqual(call("/api/task/1")[1]["status"], "Pull request open, checks not read yet")
         self.assertEqual(call("/api/task/9")[0], 409)

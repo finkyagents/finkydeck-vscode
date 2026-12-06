@@ -108,7 +108,7 @@ def agent_for(cfg, task):
     if task["state"] == "testing":
         outcome = None if tools.running(tasks.tests_file(task)) else tasks.test_run(task)
         failed = isinstance(outcome, dict) and outcome.get("passed") is False
-        return "claude" if failed and revises(cfg, task) else None
+        return "claude" if failed and tasks.revises(cfg, task) else None
     if task["state"] != "reviewing" or tools.running(tasks.review_file(task)):
         return None
     if not tasks.review_file(task).is_file():
@@ -117,12 +117,7 @@ def agent_for(cfg, task):
         review = tools.read_review(tasks.review_file(task))
     except (Hold, OSError, ValueError):  # the pass that reads it holds the task, saying why
         return None
-    return "claude" if tasks.sends_back(cfg, review) and revises(cfg, task) else None
-
-
-def revises(cfg, task):
-    """Whether a round that did not pass starts another: below review_rounds it does, at the last it is ready."""
-    return task["round"] < cfg["review_rounds"]
+    return "claude" if tasks.sends_back(cfg, review) and tasks.revises(cfg, task) else None
 
 
 def hold_missing(cfg, missing):
@@ -260,7 +255,7 @@ def allowed(task, cfg=None):
     if (state == "merged" and task["kind"] == "spec" and not task.get("tickets_task") and cfg
             and cfg["projects"].get(task["project"], {}).get("workflows", {}).get("tickets")):
         found.append("cut")
-    found += [name for name, states in (("accept", ("ready",)), ("merge", ("pr_open",)), ("retry", ("held",)),
+    found += [name for name, states in (("accept", ("ready",)), ("revise", ("ready",)), ("merge", ("pr_open",)), ("retry", ("held",)),
                                         ("close", ("answered",)),
                                         ("reject", ("queued", "working", "testing", "reviewing", "ready", "held", "answered")))
               if state in states]
@@ -356,7 +351,7 @@ def others(mine):
 
 
 def fix_notes(task):
-    """The notes of a Fix checks round: what it fixes while it runs, and that it changed nothing when it did not.
+    """What you asked for when sending work back, or what a Fix checks round fixes and whether it changed anything.
     A round the deck started when the checks failed, not one you pressed, stays named after it finishes,
     until another Fix checks round starts."""
     found = []
@@ -366,6 +361,8 @@ def fix_notes(task):
         found.append("Fixes the pull request's failing checks: " + ", ".join(check["name"] for check in task["fixing"]["checks"]))
     if task.get("unfixed") == task.get("round") and task.get("state") == "pr_open":
         found.append("The Fix checks session changed nothing on the branch; its report says why")
+    if note := tasks.sent_back(task).get("text"):
+        found.append(f"You sent it back: {note}")
     return found
 
 
@@ -742,7 +739,7 @@ def board_answer(cfg, method, path, params, sent):
         raise Hold("The deck is stopping") from error
 
 
-TASK_PATH = re.compile(r"/api/task/([0-9]+)(?:/(accept|merge|reject|retry|resolve|fix|close|cut|ticket|log|changes|file))?")
+TASK_PATH = re.compile(r"/api/task/([0-9]+)(?:/(accept|merge|reject|retry|revise|resolve|fix|close|cut|ticket|log|changes|file))?")
 TASK_READS = (None, "log", "changes", "file")  # what a GET on a task reads; every other name is a POST
 
 
@@ -781,6 +778,8 @@ def task_action(cfg, task, sub, sent):
     """POST /api/task/<id>/<action>: the action tasks.<action> takes, or a ticket from the report."""
     if sub == "ticket":
         tasks.ticket(cfg, task, text_field(sent, "title").strip() or task["title"])
+    elif sub == "revise":
+        tasks.revise(cfg, task, text_field(sent, "note"))
     else:
         getattr(tasks, sub)(cfg, task)
     return task_view(task, cfg)
