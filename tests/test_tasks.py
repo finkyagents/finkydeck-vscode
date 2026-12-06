@@ -778,6 +778,25 @@ class TasksTest(ProjectTest):
         task, = self.tick("done")
         self.assertEqual((task["state"], task["round"], len(self.fake.launched)), ("ready", 3, 3))
 
+    def test_send_back_of_a_failed_revision_hands_on_the_findings_and_the_reports_answers(self):
+        task = self.at_the_limit()
+        tasks.revise(self.cfg, task)
+        task, = self.tick()
+        (tasks.work(task) / "a.txt").write_text("two\n", encoding="utf-8")
+        (tasks.work(task) / tasks.REPORT).write_text("Changed a.txt.\n\n## Codex findings\n- Wrong: declined, the task asks for it.\n",
+                                                     encoding="utf-8")
+        self.fake.test_runs = [1]
+        for _ in range(2):
+            task, = self.tick("done")
+        self.assertEqual((task["state"], task["round"], task["tests"]["passed"]), ("ready", 2, False))
+        # The deck took the report out of the worktree: Send back hands its findings section on for the next check.
+        tasks.revise(self.cfg, task)
+        task, = self.tick()
+        brief = self.fake.launched[-1]["prompt"]
+        for words in ("FAILED: test_a", '"claim": "Wrong"', "## Codex findings\n- Wrong: declined, the task asks for it.",
+                      "end the new DECK_REPORT.md with `## Codex findings`"):
+            self.assertIn(words, brief, words)
+
     def test_send_back_holds_if_the_worktree_disappears_in_the_queue(self):
         task = self.at_the_limit()
         tasks.revise(self.cfg, task)
