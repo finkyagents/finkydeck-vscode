@@ -122,6 +122,7 @@ def take_report(task):
     if len(data) > 200_000:
         raise Hold(f"{REPORT} is larger than 200,000 bytes")
     (folder(task) / "report.md").write_text(redact.redact(data.decode(errors="replace")), encoding="utf-8")
+    task["reported"] = task["round"]  # a round that writes none leaves this one in place
     source.unlink()
 
 
@@ -762,6 +763,19 @@ def slug(title):
     return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "task"
 
 
+def research_job(project, task, again):
+    """What a research task with no skill of its own is asked to do; in a revision round, only what the note asks."""
+    note = f"{project['notes_dir']}/{slug(task['title'])}.md"
+    if again:
+        return (f"This is a revision round. The research for this task is already committed on this branch, at "
+                f"{note}; keep its sourcing rules: a primary source with its URL and date for every factual "
+                f"claim. {REVISION}")
+    return (f"Research the question below and write the result as a Markdown note at {note}. Cite the "
+            "primary source for every factual claim, with its URL and the date you read it. Keep what you "
+            "read and what you ran in separate, labelled sentences. End the note with a 'Proposed tickets' "
+            "section: the implementation tickets this research supports, each with acceptance criteria.")
+
+
 def job_of(cfg, task, again):
     """The brief's opening for a task's kind: a typed command the session starts with, if any, and what
     it is asked to do. `again`: the round revises work that is already on the branch."""
@@ -810,11 +824,7 @@ def job_of(cfg, task, again):
             job += ("Record the answer in the owner's terms, never the recommendation in its place. Ask any later "
                     f"question with AskUserQuestion. In {REPORT}, put the brief, then the answer and what changed.")
     elif task["kind"] == "research":
-        job = (f"Research the question below and write the result as a Markdown note at "
-               f"{project['notes_dir']}/{slug(task['title'])}.md. Cite the primary source for every factual "
-               "claim, with its URL and the date you read it. Keep what you read and what you ran in "
-               "separate, labelled sentences. End the note with a 'Proposed tickets' section: the "
-               "implementation tickets this research supports, each with acceptance criteria.")
+        job = research_job(project, task, again)
     else:
         job = "Implement the change below, with tests."
         if again:
@@ -970,6 +980,7 @@ def resolve(cfg, task):
     sha = tools.git("rev-parse", "--verify", f"{base}^{{commit}}", cwd=project["path"]).strip()
     task.update(state="queued", resolving={"ref": base, "sha": sha}, round=task["round"] + 1)
     task.pop("conflicts", None)
+    task.pop("revision", None)  # an earlier round's note: a Retry in a later round must not be handed it
     save(task)
 
 
@@ -1050,6 +1061,7 @@ def queue_fix(cfg, task, pull, auto=None):
         # made elsewhere. Fixing this branch would fix another commit, so the round waits for one that is.
         return False
     task.update(state="queued", fixing={"checks": checks[:20], "head": head}, round=task["round"] + 1)
+    task.pop("revision", None)  # an earlier round's note: a Retry in a later round must not be handed it
     task.pop("unfixed", None)
     task.pop("auto_fix", None)
     if auto:
@@ -1555,20 +1567,45 @@ Task: {task['title']}
                        timeout=cfg["codex_timeout_minutes"] * 60, pass_env=cfg["projects"][task["project"]]["pass_env"])
 
 
-SAID_MOST = 12_000  # characters of the author's report a revision check is given
+SAID_MOST = 12_000  # characters of the author's narrative a revision check is given; its findings section comes whole
 ANSWERS = "## Codex findings"  # the heading a revision's report ends with: each finding and what became of it
 
 
+HEADING = re.compile(rf"^{re.escape(ANSWERS)}[ \t]*$", re.MULTILINE)
+
+
+def answers_at(text):
+    """Where a report's findings section starts: its last line that is the heading alone, or -1. A
+    finding that quotes the heading inside a line does not count."""
+    found = [match.start() for match in HEADING.finditer(text)]
+    return found[-1] if found else -1
+
+
+def kept_answers(cfg, task):
+    """For the note of a round whose tests failed, when the next review checks a revision against earlier
+    findings: those findings, and the answers this round's report gave them. The deck has taken the report
+    out of the worktree, and a round that wrote none leaves an earlier one, which answered other findings."""
+    earlier = reviewed_before(cfg, task)
+    if not earlier:
+        return ""
+    text = report(task) if task.get("reported") == task["round"] else ""
+    at = answers_at(text)
+    said = f"Your report this round answered them so:\n{text[at:].rstrip()}\n" if at >= 0 else ""
+    return (f" Codex then checks this revision against the findings below: end the new {REPORT} with `{ANSWERS}`: "
+            "each finding, and either the commit that closes it or why it was not taken.\n"
+            f"{json.dumps(earlier[1], indent=1)}\n{said}")
+
+
 def answered(text):
-    """The author's report as a revision check reads it, at most SAID_MOST characters. The findings
-    section comes whole (it is what the check judges a declined finding by), and the narrative before it
-    is cut to what room is left."""
+    """The author's report as a revision check reads it. The findings section always comes whole: it is
+    what the check judges a declined finding by. The narrative before it is cut so the two fit in
+    SAID_MOST characters, and a report with no such section is cut to SAID_MOST."""
     if len(text) <= SAID_MOST:
         return text
-    at = text.rfind(ANSWERS)
+    at = answers_at(text)
     if at < 0:
         return text[:SAID_MOST]
-    answers = text[at:][:SAID_MOST]
+    answers = text[at:]
     cut = "\n[...]\n\n"
     room = SAID_MOST - len(answers) - len(cut)
     return text[:room] + cut + answers if room > 0 else answers
@@ -1609,12 +1646,12 @@ def findings_note(findings):
             "checks the revision against these findings and any request from the owner.\n" + json.dumps(findings, indent=1))
 
 
-def tests_note(outcome):
-    """The note of a revision round that fixes a failed test run."""
+def tests_note(outcome, kept):
+    """The note of a revision round that fixes a failed test run; `kept`: kept_answers of the round that failed."""
     tail = "\n".join(outcome["output"].splitlines()[-80:])
     return (f"\nThe deck ran `{outcome['command']}` on your commits and it failed "
-            f"(exit code {outcome['code']}). Fix the cause and rewrite {REPORT}. The last lines of "
-            f"its output:\n{tail}")
+            f"(exit code {outcome['code']}). Fix the cause and rewrite {REPORT}.{kept} "
+            f"The last lines of its output:\n{tail}")
 
 
 NOTE_MOST = 4_000  # characters of what you say when you send work back
@@ -1631,13 +1668,13 @@ def revises(cfg, task):
     return task["round"] < cfg["review_rounds"] and not sent_back(task)
 
 
-def came_with(task):
+def came_with(cfg, task):
     """The note for what ready work came to you with: this round's failed test run, or the findings of
     this round's Codex review; "" when neither."""
     tests, review = task.get("tests") or {}, task.get("review") or {}
     try:
         if tests.get("round") == task["round"] and not tests.get("passed"):
-            return tests_note(json.loads(tests_file(task).read_text(encoding="utf-8")))
+            return tests_note(json.loads(tests_file(task).read_text(encoding="utf-8")), kept_answers(cfg, task))
         if review.get("round") == task["round"]:
             findings = tools.read_review(review_file(task))["findings"]
             return findings_note(findings) if findings else ""
@@ -1656,7 +1693,7 @@ def revise(cfg, task, note=""):
     note = note.strip()
     if len(note) > NOTE_MOST:
         raise Hold(f"Say it in at most {NOTE_MOST:,} characters")
-    about = came_with(task)
+    about = came_with(cfg, task)
     if not about and not note:
         raise Hold("Nothing came with this work to send back (no failed tests, no Codex findings): say what to change")
     task.update(state="queued", round=task["round"] + 1)
@@ -1848,8 +1885,9 @@ def step_testing(cfg, task):
         task["state"] = "ready"  # yours to judge; the card shows the tests failing
     else:
         leave(cfg, task)
+        kept = kept_answers(cfg, task)  # before the round moves on: it reads the round that failed
         task["round"] += 1
-        task["revision"] = tests_note(outcome)
+        task["revision"] = tests_note(outcome, kept)
         start(cfg, task, task["revision"])
 
 
