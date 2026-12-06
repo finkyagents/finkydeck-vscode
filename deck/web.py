@@ -841,11 +841,12 @@ SIGNIN = SignIn()
 
 
 def signin_view(cfg=None, sent=None):
-    """GET /api/signin: whether the deck is signed in to GitHub, and the code to enter while a sign-in waits for it."""
+    """GET /api/signin: whether the deck is signed in to GitHub, and the code to enter while a sign-in waits for it.
+    Read under the lock a finished sign-in keeps its tokens under, so no answer shows both."""
     with SIGNIN.lock:
-        device, error = SIGNIN.device, SIGNIN.error
+        device, error, signed = SIGNIN.device, SIGNIN.error, github.status()
     waiting = device is not None and device.expires > time.time()
-    return github.status() | {"error": error, "pending": {"user_code": device.user_code, "verification_uri": device.uri,
+    return signed | {"error": error, "pending": {"user_code": device.user_code, "verification_uri": device.uri,
                                                            "expires": device.expires} if waiting else None}
 
 
@@ -863,19 +864,23 @@ def start_signin(cfg, sent):
 
 
 def finish_signin(flow, device):
-    """Poll until the code is entered, and keep the tokens unless a sign-out or a newer start replaced this flow."""
-    error = ""
+    """Poll until the code is entered, and keep the tokens unless a sign-out or a newer start replaced this flow.
+    However it ends, the code it waited for is no longer shown."""
+    error = "The sign-in stopped on an error the deck did not expect"
     try:
         pair = flow.poll(device, lambda seconds: tools.STOPPING.wait(seconds) or SIGNIN.device is not device)
         with SIGNIN.lock:
             if SIGNIN.device is device:
                 github.sign_in(pair)
+                SIGNIN.device = None
+        error = ""
     except (Hold, tools.Stopping) as problem:
         error = str(problem)
-    with SIGNIN.lock:
-        if SIGNIN.device is device:
-            SIGNIN.device, SIGNIN.error = None, error
-    events.bump("signin")
+    finally:
+        with SIGNIN.lock:
+            if SIGNIN.device is device:
+                SIGNIN.device, SIGNIN.error = None, error
+        events.bump("signin")
 
 
 def signout(cfg, sent):

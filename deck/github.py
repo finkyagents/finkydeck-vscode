@@ -6,6 +6,7 @@ The user's own token comes from a GitHub App's device flow (DeviceFlow), which n
 github_app_client_id setting, and no client secret. DeviceToken keeps the token and its refresh token in the login Keychain, never in a
 file, and replaces them both near expiry."""
 import contextlib
+import hashlib
 import http.client
 import json
 import threading
@@ -25,7 +26,7 @@ MARGIN = 60  # a token this close to its expiry is replaced before a call, so no
 DETAIL_MOST = 400  # of an error's text, as tools.run keeps of a command's output
 NOT_JSON = object()
 LOGIN = "https://github.com"  # where the device flow's calls go
-KEYCHAIN = ("finkydeck.github", "github.com")  # the Keychain item, as service and account, holding the tokens
+KEYCHAIN = "finkydeck.github"  # the service of the Keychain items holding the tokens, one item for each deck home
 LOCK = "github.lock"  # in the deck's home: held while the tokens are written, replaced or dropped
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 SIGN_IN = "sign in with: python3 -m deck signin"
@@ -37,6 +38,8 @@ class Token(NamedTuple):
 
 
 class AuthProvider(Protocol):
+    cached: bool  # whether a Client may keep the token until near its expiry; False asks before every call
+
     def token(self) -> Token:
         """A token for GitHub's API, or a tools.Hold that says why there is none."""
         ...
@@ -48,6 +51,7 @@ class AuthProvider(Protocol):
 
 class GhToken:
     """The token gh is signed in with, as `gh auth token` prints it. gh does not say when it lapses."""
+    cached = True
 
     def __init__(self, host="github.com", cwd=None):
         self.host, self.cwd = host, cwd
@@ -181,7 +185,7 @@ class Client:
     def token(self):
         with self.lock:
             held = self.held
-            if held is None or (held.expires is not None and held.expires - time.time() <= MARGIN):
+            if held is None or not self.auth.cached or (held.expires is not None and held.expires - time.time() <= MARGIN):
                 held = self.auth.token()
                 if not usable(held.value):
                     raise tools.Hold("The GitHub token provider gave no usable token")
@@ -278,6 +282,15 @@ class DeviceFlow:
         self.base, self.timeout = checked_base(base), timeout
         self.opener = urllib.request.build_opener(NoRedirect(), *handlers)
 
+    def answer(self, request):
+        """The status and body of GitHub's answer, an error status's too."""
+        try:
+            with self.opener.open(request, timeout=self.timeout) as answer:
+                return answer.status, answer.read()
+        except urllib.error.HTTPError as error:
+            with error:
+                return error.code, error.read()
+
     def post(self, path, fields):
         """GitHub's JSON answer to `fields`; an OAuth error in it is a Denied. The code or token sent is redacted."""
         secret = fields.get("device_code") or fields.get("refresh_token") or "\0"
@@ -285,12 +298,8 @@ class DeviceFlow:
         request = urllib.request.Request(self.base + path, data=data, method="POST",  # noqa: S310 checked_base: HTTPS
                                          headers={"Accept": "application/json", "User-Agent": HEADERS["User-Agent"]})
         try:
-            with self.opener.open(request, timeout=self.timeout) as answer:
-                status, raw = answer.status, answer.read()
-        except urllib.error.HTTPError as error:
-            with error:
-                status, raw = error.code, error.read()
-        except (OSError, http.client.HTTPException) as error:
+            status, raw = self.answer(request)
+        except (OSError, http.client.HTTPException) as error:  # an error's body cut short too
             reason = error.reason if isinstance(error, urllib.error.URLError) else error
             raise tools.Hold(scrub(f"Could not reach GitHub to sign in: {reason}", secret)) from None
         got = parsed(raw)
@@ -335,9 +344,15 @@ class DeviceFlow:
         return Pair(access, later(got, "expires_in", now), refresh, later(got, "refresh_token_expires_in", now))
 
 
+def item():
+    """The Keychain item, as service and account, of this deck's home. Two homes keep two sign-ins, so the lock in
+    each home is the only one that guards its refresh token."""
+    return KEYCHAIN, "github.com-" + hashlib.sha256(str(config.HOME.resolve()).encode()).hexdigest()[:16]
+
+
 def keychain(call, *args):
     try:
-        return call(*KEYCHAIN, *args)
+        return call(*item(), *args)
     except OSError as error:
         raise tools.Hold(str(error)) from None
 
@@ -352,7 +367,7 @@ def stored():
     except (ValueError, TypeError):
         pair = None
     if pair is None or not usable(pair.access) or (pair.refresh is not None and not usable(pair.refresh)):
-        raise tools.Hold(f"The Keychain's {KEYCHAIN[0]} item is not the deck's: {SIGN_IN}")
+        raise tools.Hold(f"The Keychain's {KEYCHAIN} item is not the deck's: {SIGN_IN}")
     return pair
 
 
@@ -384,8 +399,10 @@ def status():
 class DeviceToken:
     """The token the device flow signed in with, from the Keychain. Near its expiry, or once GitHub refuses it, the
     refresh token replaces both, under LOCK: GitHub takes a refresh token once, so of two processes or threads that
-    find the token lapsing, one replaces the pair and the other reads the new one. A refresh GitHub refuses drops
-    both; one that does not reach GitHub keeps them, as a refresh token is spent only by an answer."""
+    find the token lapsing, one replaces the pair and the other reads the new one. A refresh that fails drops both,
+    as GitHub may have spent the refresh token on a call whose answer did not arrive. A Client asks for the token
+    before every call, so a sign-out or a new sign-in reaches calls at once."""
+    cached = False
 
     def __init__(self, client_id, flow=None):
         self.client_id, self.flow = client_id, flow
@@ -415,8 +432,8 @@ class DeviceToken:
             raise tools.Hold(f"The GitHub sign-in lapsed; {SIGN_IN}")
         try:
             new = (self.flow or DeviceFlow(self.client_id)).refresh(pair.refresh)
-        except Denied as denied:
+        except tools.Hold as failed:
             keychain(system.keychain_delete)
-            raise tools.Hold(f"{denied}. The GitHub sign-in was dropped; {SIGN_IN}") from None
+            raise tools.Hold(f"{failed}. The GitHub sign-in was dropped; {SIGN_IN}") from None
         keychain(system.keychain_write, json.dumps(new._asdict()))
         return new
