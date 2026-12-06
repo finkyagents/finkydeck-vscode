@@ -118,6 +118,13 @@ class PreflightTest(ProjectTest):
         self.assertEqual(ended.exception.code, 0)  # a warning is not a failure
         self.assertIn(f"WARN Project widgets: {sentence} - {warned['fix']}\n", out.getvalue())
 
+    def test_doctor_warns_of_bypass_permissions_for_a_project_whose_checkout_is_gone(self):
+        del self.cfg["projects"]["demo"]
+        self.cfg["projects"]["widgets"] |= {"path": self.shared, "permission_mode": "bypassPermissions"}
+        checks = {item["id"]: item for item in self.doctor()["checks"]}
+        self.assertFalse(checks["project-widgets"]["ok"])
+        self.assertEqual((checks["warn-widgets-permission_mode"]["ok"], checks["warn-widgets-permission_mode"]["warn"]), (True, True))
+
     def test_an_add_dirs_entry_that_is_no_folder_is_named_as_such_and_not_offered_trust(self):
         gone = self.shared / "gone"
         self.cfg["projects"]["widgets"]["add_dirs"] = [str(gone)]
