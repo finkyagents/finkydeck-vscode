@@ -1120,7 +1120,9 @@ test("the deck's URL is taken only as a loopback address with a port", () => {
     "http://127.0.0.1:8770/": "http://127.0.0.1:8770",
     "http://127.0.0.1:8781//": "http://127.0.0.1:8781",
     "http://[::1]:8770": "http://[::1]:8770",
-    "http://localhost:8770/": "http://localhost:8770",
+    // Sent as 127.0.0.1: no resolver picks where the token goes, and the deck takes only that Host header.
+    "http://localhost:8770/": "http://127.0.0.1:8770",
+    "http://localhost:8781": "http://127.0.0.1:8781",
     "http://127.0.0.1:1": "http://127.0.0.1:1",
     "http://127.0.0.1:65535": "http://127.0.0.1:65535",
   };
