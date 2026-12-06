@@ -855,7 +855,7 @@ def start_signin(cfg, sent):
     not_stopping()
     with SIGNIN.lock:
         if SIGNIN.device is None or SIGNIN.device.expires <= time.time():
-            flow = github.DeviceFlow()
+            flow = github.DeviceFlow(cfg["github_app_client_id"])
             SIGNIN.device, SIGNIN.error = flow.start(), ""
             threading.Thread(target=finish_signin, args=(flow, SIGNIN.device), daemon=True).start()
     events.bump("signin")

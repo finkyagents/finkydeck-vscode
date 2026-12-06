@@ -102,11 +102,31 @@ def warnings(name, project):
             for key, sentence in config.risks(project)]
 
 
+SET_CLIENT_ID = """python3 -m deck config set '{"scope": "deck", "key": "github_app_client_id", "value": "<client id>"}'"""
+
+
+def github_signin(cfg):
+    """The GitHub App's client id and the sign-in, as checks that warn while missing: the deck's GitHub calls still
+    go through gh, so neither stops a start yet. Reads whether the Keychain holds a sign-in, never a token."""
+    def warn(name, label, fix, detail=""):
+        return {"id": name, "label": label, "ok": True, "warn": True, "fix": fix, "detail": detail}
+    app, signin = "GitHub App client id (github_app_client_id)", "Signed in to GitHub with the App"
+    if not cfg["github_app_client_id"]:
+        return [warn("github-app", app, SET_CLIENT_ID, "deck signin needs it")]
+    try:
+        signed = github.status()["signed_in"]
+    except tools.Hold as problem:
+        return [check("github-app", app, True), warn("github-signin", signin, "python3 -m deck signin", str(problem))]
+    return [check("github-app", app, True),
+            check("github-signin", signin, True) if signed else warn("github-signin", signin, "python3 -m deck signin")]
+
+
 def doctor():
     """What the deck needs and whether it has it, each with how to fix it: Python, the commands it runs,
-    gh's project scope, config.toml and each project's checkout, GitHub remote and setup: Claude Code trusts
-    its folders and its issues repository has the deck's labels (preflight). A setting whose value risks
-    something, such as bypassPermissions, is a warning that passes. Reads no secret."""
+    gh's project scope, config.toml, the GitHub App's client id and sign-in, and each project's checkout, GitHub
+    remote and setup: Claude Code trusts its folders and its issues repository has the deck's labels
+    (preflight). A setting whose value risks something, such as bypassPermissions, is a warning that passes.
+    Shows no secret."""
     version = ".".join(map(str, sys.version_info[:3]))
     checks = [check("python", f"Python {version} ({sys.executable})", sys.version_info >= (3, 11),
                     system.INSTALL["python"])]
@@ -124,6 +144,8 @@ def doctor():
             checks.append(check("config", f"Settings in {path}", True))
         except (OSError, ValueError) as error:
             checks.append(check("config", f"Settings in {path}", False, f"fix {path}", str(error)))
+    if cfg is not None:
+        checks += github_signin(cfg)
     if cfg is not None and not cfg["projects"]:
         checks.append(check("projects", "At least one project", False,
                             "FinkyDeck: Add workspace folder as project, or python3 -m deck add-project <path>"))
@@ -286,7 +308,7 @@ def signin_command(args):
         else:
             print("Signed in to GitHub" + (f" until {when(found['expires'])}" if found["expires"] else ""))
         return
-    flow = github.DeviceFlow()
+    flow = github.DeviceFlow(config.load()["github_app_client_id"])
     device = flow.start()
     print(f"Open {device.uri} and enter the code {device.user_code}. Waiting for GitHub...", flush=True)
     github.sign_in(flow.poll(device))

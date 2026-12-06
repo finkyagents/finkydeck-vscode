@@ -48,6 +48,12 @@ kept.
 | `revise_on` | `warning` | The least serious finding that sends work back for a revision; `critical` sends back only critical ones |
 | `port` | `8770` | The port the deck's API listens on, on 127.0.0.1. Applies after a restart |
 
+### GitHub
+
+| Setting | Default | What it does |
+|---|---|---|
+| `github_app_client_id` | empty | The client id of the GitHub App that `deck signin` signs in with. It is not a secret, and the deck needs no client secret with it. Empty: there is no sign-in, and `deck doctor` lists setting it as a step, then `deck signin` |
+
 ### Timing
 
 | Setting | Default | What it does |

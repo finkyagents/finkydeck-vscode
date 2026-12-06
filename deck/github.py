@@ -2,9 +2,10 @@
 tools.Hold with the token redacted, and each reply's rate-limit headers kept. The token goes over HTTPS in a header,
 only to the API's own origin, and is dropped when refused with 401, as one can be revoked before it lapses.
 
-The user's own token comes from the public GitHub App's device flow (DeviceFlow), which needs its client id
-and no client secret. DeviceToken keeps the token and its refresh token in the login Keychain, never in a
+The user's own token comes from a GitHub App's device flow (DeviceFlow), which needs the App's client id, the
+github_app_client_id setting, and no client secret. DeviceToken keeps the token and its refresh token in the login Keychain, never in a
 file, and replaces them both near expiry."""
+import contextlib
 import http.client
 import json
 import threading
@@ -24,7 +25,6 @@ MARGIN = 60  # a token this close to its expiry is replaced before a call, so no
 DETAIL_MOST = 400  # of an error's text, as tools.run keeps of a command's output
 NOT_JSON = object()
 LOGIN = "https://github.com"  # where the device flow's calls go
-CLIENT_ID = ""  # the public FinkyDeck GitHub App's client id, public as a client secret is not; "" until it is named
 KEYCHAIN = ("finkydeck.github", "github.com")  # the Keychain item, as service and account, holding the tokens
 LOCK = "github.lock"  # in the deck's home: held while the tokens are written, replaced or dropped
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
@@ -39,6 +39,10 @@ class Token(NamedTuple):
 class AuthProvider(Protocol):
     def token(self) -> Token:
         """A token for GitHub's API, or a tools.Hold that says why there is none."""
+        ...
+
+    def refused(self, token: str) -> None:
+        """GitHub refused `token` with 401 before the provider expected it to lapse."""
         ...
 
 
@@ -57,6 +61,9 @@ class GhToken:
         if not value:
             raise tools.Hold(f"`gh auth token` printed no token: sign in with gh auth login --hostname {self.host}")
         return Token(value, None)
+
+    def refused(self, token):
+        """Nothing to do: gh gives back the token it holds, and only gh auth login replaces it."""
 
 
 class Rate(NamedTuple):
@@ -196,6 +203,8 @@ class Client:
             if error.code == 401:
                 with self.lock:  # the next call asks the provider again, unless another call already has
                     self.held = None if self.held and self.held.value == token else self.held
+                with contextlib.suppress(tools.Hold):  # GitHub's refusal says more than a provider's trouble
+                    self.auth.refused(token)
             raise self.refused(shown, error, token) from None
         except (OSError, http.client.HTTPException) as error:
             reason = error.reason if isinstance(error, urllib.error.URLError) else error
@@ -262,10 +271,10 @@ class DeviceFlow:
     """GitHub's OAuth device flow for the public App: start gives a code the user enters in a browser, poll waits for
     the tokens, refresh replaces them. Each call is a form POST to `base`, answered with JSON."""
 
-    def __init__(self, client_id=None, base=LOGIN, timeout=30, handlers=()):
-        self.client_id = CLIENT_ID if client_id is None else client_id
-        if not self.client_id:
-            raise tools.Hold("This deck names no GitHub App to sign in with")
+    def __init__(self, client_id, base=LOGIN, timeout=30, handlers=()):
+        if not client_id:
+            raise tools.Hold("Name the GitHub App to sign in with: set github_app_client_id in config.toml")
+        self.client_id = client_id
         self.base, self.timeout = checked_base(base), timeout
         self.opener = urllib.request.build_opener(NoRedirect(), *handlers)
 
@@ -373,13 +382,13 @@ def status():
 
 
 class DeviceToken:
-    """The token the device flow signed in with, from the Keychain. Near its expiry the refresh token replaces both,
-    under LOCK: GitHub takes a refresh token once, so of two processes or threads that find the token lapsing, one
-    replaces the pair and the other reads the new one. A refresh GitHub refuses drops both; one that does not reach
-    GitHub keeps them, as a refresh token is spent only by an answer."""
+    """The token the device flow signed in with, from the Keychain. Near its expiry, or once GitHub refuses it, the
+    refresh token replaces both, under LOCK: GitHub takes a refresh token once, so of two processes or threads that
+    find the token lapsing, one replaces the pair and the other reads the new one. A refresh GitHub refuses drops
+    both; one that does not reach GitHub keeps them, as a refresh token is spent only by an answer."""
 
-    def __init__(self, flow=None):
-        self.flow = flow
+    def __init__(self, client_id, flow=None):
+        self.client_id, self.flow = client_id, flow
 
     def token(self):
         pair = stored()
@@ -387,6 +396,14 @@ class DeviceToken:
             with locked():
                 pair = self.refreshed(stored())  # read again, as another process may have replaced it
         return Token(pair.access, pair.expires)
+
+    def refused(self, token):
+        """Mark the pair lapsed, so the next token() refreshes it: GitHub refused its access token early, as when the
+        App's access changed. A pair another process has replaced since is left as it is."""
+        with locked():
+            pair = stored()
+            if pair is not None and pair.access == token:
+                keychain(system.keychain_write, json.dumps(pair._replace(expires=0)._asdict()))
 
     def refreshed(self, pair: Pair | None) -> Pair:
         if pair is not None and fresh(pair):
@@ -397,7 +414,7 @@ class DeviceToken:
             keychain(system.keychain_delete)
             raise tools.Hold(f"The GitHub sign-in lapsed; {SIGN_IN}")
         try:
-            new = (self.flow or DeviceFlow()).refresh(pair.refresh)
+            new = (self.flow or DeviceFlow(self.client_id)).refresh(pair.refresh)
         except Denied as denied:
             keychain(system.keychain_delete)
             raise tools.Hold(f"{denied}. The GitHub sign-in was dropped; {SIGN_IN}") from None

@@ -56,13 +56,14 @@ files keeps its original content.
 - **FinkyDeck: Reset sign-in** makes a new token and pairs it; the old one stops working at once.
   `python3 -m deck pair --list` names the paired profiles, and `--revoke <label>` drops one. A revoked
   profile stays out until Reset sign-in is run in it.
-- **The GitHub sign-in** comes from the public FinkyDeck GitHub App's device flow: `deck signin`, or the
-  extension through `POST /api/signin`, shows a code you enter on github.com. The App's client id is
-  public, and the deck carries no client secret. The access token and its refresh token are kept
+- **The GitHub sign-in** comes from a GitHub App's device flow: `deck signin`, or the extension through
+  `POST /api/signin`, shows a code you enter on github.com. The App is the one `github_app_client_id`
+  in `config.toml` names; a client id is not a secret, and the deck carries no client secret. The access token and its refresh token are kept
   together in one login Keychain item, `finkydeck.github`, never in a file, a log, the deck's state or an
   API answer. They go to `security` on its standard input, never on a command line. Near its expiry the
-  refresh token replaces both, under a lock in the deck's home, so only one process spends it; a refresh
-  GitHub refuses drops both, and you sign in again. `deck signout` drops them; GitHub lists the App's
+  refresh token replaces both, under a lock in the deck's home, so only one process spends it, as it does
+  at once when GitHub refuses the access token before then; a refresh GitHub refuses drops both, and you
+  sign in again. `deck signout` drops them; GitHub lists the App's
   authorization until you revoke it in your GitHub settings.
 - **The deck holds no other credential.** The `gh`, worker and reviewer sign-ins stay in their own
   keychain entries, and the deck never reads them.

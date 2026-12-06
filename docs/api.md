@@ -42,8 +42,9 @@ At most 4 labels are paired at once; `python3 -m deck pair --list` names them.
 
 ## Signing in to GitHub
 
-The deck signs in to GitHub with the public FinkyDeck GitHub App's device flow and keeps the tokens in
-your login Keychain. No answer carries a token or the device code.
+The deck signs in to GitHub with the device flow of the GitHub App that `github_app_client_id` names, and
+keeps the tokens in your login Keychain. No answer carries a token or the device code. With no client id
+set, `POST /api/signin` answers 409.
 
 | Call | What it does |
 |---|---|
@@ -103,7 +104,7 @@ The same deck, from a checkout of this repository, with a Python 3.11 or newer:
 | `python3 -m deck serve` | Run the API and the task loop in this terminal |
 | `python3 -m deck install` | Start the deck at login, as a macOS LaunchAgent |
 | `python3 -m deck init` | Write a commented `config.toml` if there is none |
-| `python3 -m deck doctor` | Check what the deck needs: Python, `gh` and `git`, `gh`'s `project` scope, `config.toml` and each project: its checkout, its GitHub remote, whether Claude Code trusts its folders, and whether its issues repository has the deck's labels |
+| `python3 -m deck doctor` | Check what the deck needs: Python, `gh` and `git`, `gh`'s `project` scope, `config.toml`, the GitHub App's client id and sign-in (warnings for now) and each project: its checkout, its GitHub remote, whether Claude Code trusts its folders, and whether its issues repository has the deck's labels |
 | `python3 -m deck labels <project>` | Create the labels the deck sets that the project's issues repository lacks, and only those; `--repo` and `--label` hold it to the repository and labels a confirm showed |
 | `python3 -m deck add-project <path>` | Add a git checkout as a project |
 | `python3 -m deck config get\|set\|remove-project` | Read or change `config.toml`, as the Settings tab does |
