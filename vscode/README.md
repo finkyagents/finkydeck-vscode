@@ -86,7 +86,7 @@ settings say where the deck is and how to start it. The ones you are most likely
 
 | Setting | Default | What it does |
 |---|---|---|
-| `finkydeck.url` | `http://127.0.0.1:8770` | Where the deck serves; keep it on 127.0.0.1 |
+| `finkydeck.url` | `http://127.0.0.1:8770` | Where the deck serves; keep it on 127.0.0.1. Any URL but `http://127.0.0.1`, `http://[::1]` or `http://localhost` with a port is refused, and nothing is sent to it |
 | `finkydeck.home` | `FINKYDECK_HOME`, or `~/.finkydeck` | The deck's home folder |
 | `finkydeck.python` | the first Python 3.11 or newer found | The Python that runs the deck |
 | `finkydeck.claudeCommand` | `claude` | What **Attach in terminal** runs |
@@ -117,7 +117,10 @@ terminal, `python3 -m deck doctor` checks the deck's needs and prints the fix fo
 ## Privacy and security
 
 - The deck runs on your Mac and listens on `127.0.0.1` only. The extension signs in to it with a token it
-  keeps in VS Code's SecretStorage; the deck keeps only the token's hash.
+  keeps in VS Code's SecretStorage; the deck keeps only the token's hash. It sends the token only to a
+  `finkydeck.url` on this machine (`127.0.0.1`, `[::1]` or `localhost`, with a port) and refuses any other.
+- The extension runs only in a local window that you trust. In a remote window (SSH, WSL, a container,
+  Codespaces) it shows one message and starts nothing; in Restricted Mode or a virtual workspace it stays off.
 - FinkyDeck sends no telemetry. It talks to GitHub through your `gh`, and the agents talk to their own
   services with their own sign-ins.
 - Secrets in logs, reports and test output are redacted before they are written or shown.

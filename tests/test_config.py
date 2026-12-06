@@ -38,6 +38,16 @@ class ConfigTest(DeckTest):
         self.assertEqual(config.problems_of({"projects": {"demo": {"path": str(self.repo), "test": "make test"}}}), [])
         self.assertFalse([item.key for item in config.SCHEMA if config.SECRET_KEY.fullmatch(item.key)])
 
+    def test_pass_env_takes_environment_variable_names(self):
+        project = {"path": str(self.repo)}
+        # A GitHub name is taken here; the deck drops it when it starts a session.
+        names = ["NODE_OPTIONS", "_private", "GITHUB_TOKEN"]
+        self.assertEqual(config.problems_of({"projects": {"demo": project | {"pass_env": names}}}), [])
+        self.assertEqual(config.load({"projects": {"demo": project}})["projects"]["demo"]["pass_env"], [])
+        for bad in (["A=B"], ["1ABC"], ["A B"], "NODE_OPTIONS"):
+            self.assertEqual(config.problems_of({"projects": {"demo": project | {"pass_env": bad}}}),
+                             ["[projects.demo]: pass_env is a list of up to 50 environment variable names"], bad)
+
     def test_add_project_keeps_every_project_two_windows_add_at_once_and_any_folder_name(self):
         config.HOME.mkdir(parents=True, exist_ok=True)
         rocket = git_checkout(Path(self.temp.name) / "team-🚀")

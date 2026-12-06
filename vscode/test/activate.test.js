@@ -1,0 +1,174 @@
+// activate() in extension.js against a stand-in for the vscode module, which a test outside VS Code can't
+// load: what a window starts depends on vscode.env.remoteName and the settings, which a real test VS Code
+// can't change once the extension is active.
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const Module = require("node:module");
+const childProcess = require("node:child_process");
+const model = require("../model");
+
+const EXTENSION = path.join(__dirname, "..", "extension.js");
+const DEFAULTS = { url: "http://127.0.0.1:8770", home: "", pollSeconds: 30, notify: false, claudeCommand: "echo",
+                   startTimeoutSeconds: 15, boardPollSeconds: 60, doneShown: 5, laneDoneShown: 5, python: "", deckDirectory: "" };
+
+// A vscode module in which every member the test doesn't give a value is a callable stand-in that notes its
+// name when called and returns another stand-in. `used` lists each call by name, in order.
+function fakeVscode({ remoteName, settings }) {
+  /** @type {string[]} */
+  const used = [];
+  /** @type {string[]} */
+  const commands = [];
+  const shown = { warning: /** @type {string[]} */ ([]), error: /** @type {string[]} */ ([]) };
+  const disposable = () => ({ dispose() {} });
+  /** @type {Record<string, any>} */
+  const given = {
+    "env.remoteName": remoteName,
+    ExtensionMode: { Production: 1, Development: 2, Test: 3 },
+    StatusBarAlignment: { Left: 1, Right: 2 },
+    "workspace.getConfiguration": (/** @type {string} */ section) => {
+      used.push("workspace.getConfiguration");
+      return { get: (/** @type {string} */ key) => (section === "finkydeck" ? settings[key] : undefined), update: async () => {} };
+    },
+    "commands.registerCommand": (/** @type {string} */ name) => {
+      used.push("commands.registerCommand");
+      commands.push(name);
+      return disposable();
+    },
+    "window.showWarningMessage": async (/** @type {string} */ message) => {
+      used.push("window.showWarningMessage");
+      shown.warning.push(message);
+      return undefined;
+    },
+    "window.showErrorMessage": async (/** @type {string} */ message) => {
+      used.push("window.showErrorMessage");
+      shown.error.push(message);
+      return undefined;
+    },
+  };
+  /** @param {string} name @returns {any} */
+  function stand(name) {
+    return new Proxy(function () {}, {
+      get(_target, key) {
+        if (typeof key === "symbol" || key === "then") return undefined;  // not a promise, not iterable
+        const member = name ? `${name}.${key}` : key;
+        return member in given ? given[member] : stand(member);
+      },
+      apply() {
+        used.push(name);
+        return stand(`${name}()`);
+      },
+      construct() {
+        used.push(`new ${name}`);
+        return stand(`new ${name}`);
+      },
+    });
+  }
+  return { vscode: stand(""), used, commands, shown };
+}
+
+// activate() on a fresh copy of the extension's modules, with `vscode` the fake and no network. Returns
+// what it answered, and stops whatever it started.
+/** @param {ReturnType<typeof fakeVscode>} fake @param {import("node:test").TestContext} t */
+async function activate(fake, t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-activate-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  /** @type {string[]} */
+  const fetched = [];
+  const restore = { load: /** @type {any} */ (Module)._load, fetch: globalThis.fetch, platform: process.env.FINKYDECK_TEST_PLATFORM,
+                    home: process.env.FINKYDECK_HOME, token: process.env.FINKYDECK_TEST_TOKEN };
+  /** @type {string[]} */
+  const ran = [];
+  // No process starts: a stopped deck makes the extension run `deck doctor`, which would reach GitHub.
+  const refuse = (/** @type {string} */ file, /** @type {any} */ args) => {
+    ran.push([file, ...(Array.isArray(args) ? args : [])].join(" "));
+    return Object.assign(new Error(`${file} is not run in this test`), { code: "ENOENT" });
+  };
+  const processes = {
+    ...childProcess,
+    execFile: (/** @type {string} */ file, /** @type {any} */ args, /** @type {any[]} */ ...rest) => {
+      const done = [args, ...rest].find((item) => typeof item === "function");
+      const error = refuse(file, args);
+      if (done) process.nextTick(done, error);
+    },
+    spawn: (/** @type {string} */ file, /** @type {any} */ args) => { throw refuse(file, args); },
+  };
+  /** @type {any} */ (Module)._load = function (/** @type {string} */ request, /** @type {any[]} */ ...rest) {
+    if (request === "vscode") return fake.vscode;
+    if (request === "child_process" || request === "node:child_process") return processes;
+    return restore.load.call(this, request, ...rest);
+  };
+  globalThis.fetch = /** @type {any} */ (async (/** @type {any} */ url) => {
+    fetched.push(String(url));
+    // As a stopped deck answers: nothing else follows, no pairing either.
+    throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+  });
+  // On macOS whatever runs the test: a test run alone reads FINKYDECK_TEST_PLATFORM.
+  process.env.FINKYDECK_TEST_PLATFORM = "darwin";
+  process.env.FINKYDECK_HOME = home;
+  delete process.env.FINKYDECK_TEST_TOKEN;
+  // Each activation loads extension.js and its modules again, so none keeps state from an earlier one.
+  const own = (/** @type {string} */ file) => path.dirname(file) === path.dirname(EXTENSION);
+  for (const file of Object.keys(require.cache)) if (own(file)) delete require.cache[file];
+  const context = {
+    subscriptions: /** @type {{ dispose(): any }[]} */ ([]),
+    extensionMode: 3,
+    extensionPath: path.dirname(EXTENSION),
+    extensionUri: { fsPath: path.dirname(EXTENSION) },
+    globalStorageUri: { fsPath: path.join(home, "storage") },
+    secrets: { get: async () => undefined, store: async () => {}, delete: async () => {}, onDidChange: () => ({ dispose() {} }) },
+    globalState: { get: () => undefined, update: async () => {}, keys: () => [] },
+    workspaceState: { get: () => undefined, update: async () => {}, keys: () => [] },
+  };
+  t.after(() => {
+    for (const item of context.subscriptions) item.dispose();
+    /** @type {any} */ (Module)._load = restore.load;
+    globalThis.fetch = restore.fetch;
+    for (const [key, value] of [["FINKYDECK_TEST_PLATFORM", restore.platform], ["FINKYDECK_HOME", restore.home], ["FINKYDECK_TEST_TOKEN", restore.token]]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const answer = require(EXTENSION).activate(context);
+  await new Promise((resolve) => setTimeout(resolve, 100));  // the first read and the event stream's first try
+  return { answer, fetched, ran, context };
+}
+
+test("in a remote window on macOS, activation says so once and starts no deck, sign-in or poll", async (t) => {
+  const fake = fakeVscode({ remoteName: "ssh-remote", settings: DEFAULTS });
+  const { answer, fetched, ran, context } = await activate(fake, t);
+  assert.deepEqual(answer, { unsupported: model.REMOTE_WINDOW });
+  assert.deepEqual(fake.shown.warning, [model.REMOTE_WINDOW]);
+  // Only the command that says it again: no settings read, no status bar, sidebar, board or poll.
+  assert.deepEqual(fake.commands, ["finkydeck.start"]);
+  assert.deepEqual(fake.used, ["commands.registerCommand", "window.showWarningMessage"]);
+  assert.equal(context.subscriptions.length, 1);
+  assert.deepEqual(fetched, []);
+  assert.deepEqual(ran, []);
+});
+
+test("in a local window on macOS, activation starts the deck's commands, which the remote one skipped", async (t) => {
+  const fake = fakeVscode({ remoteName: undefined, settings: DEFAULTS });
+  const { answer, fetched } = await activate(fake, t);
+  assert.equal(answer.unsupported, undefined);
+  assert.ok(fake.commands.includes("finkydeck.refresh") && fake.commands.includes("finkydeck.start"), fake.commands.join(" "));
+  assert.ok(fake.used.includes("window.createStatusBarItem"));
+  assert.deepEqual(fake.shown.warning, []);
+  assert.ok(fetched.every((url) => url.startsWith("http://127.0.0.1:8770/")), fetched.join("\n"));
+});
+
+for (const url of [null, 8770, ["http://127.0.0.1:8770"], { host: "127.0.0.1" }]) {
+  test(`a finkydeck.url of ${JSON.stringify(url)} still activates, says once that it is refused, and sends nothing`, async (t) => {
+    const fake = fakeVscode({ remoteName: undefined, settings: { ...DEFAULTS, url } });
+    const { answer, fetched, ran } = await activate(fake, t);
+    assert.equal(answer.unsupported, undefined);
+    assert.ok(fake.commands.includes("finkydeck.refresh"));
+    assert.deepEqual(ran, []);
+    assert.deepEqual(fake.shown.error, [model.URL_REFUSED]);
+    assert.deepEqual(fetched, []);
+  });
+}

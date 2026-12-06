@@ -95,7 +95,8 @@ class ToolsTest(DeckTest):
 class SessionTest(ToolsTest):
     def test_launch_names_a_model_and_effort_only_when_given_them(self):
         seen = []
-        with patch("deck.tools.run", lambda args, cwd=None, **kw: seen.append(args) or "backgrounded · ab12 · deck-1\n"):
+        with patch("deck.tools.run", lambda args, cwd=None, **kw: seen.append(args) or "backgrounded · ab12 · deck-1\n"), \
+                patch("deck.tools.check_supervisor"):
             self.assertEqual(tools.launch(self.repo, "deck-1", "Do it", "auto"), "ab12")
             tools.launch(self.repo, "deck-1", "Do it", "auto", "fable", "high")
             tools.launch(self.repo, "deck-1", "Do it", "auto", "", "", ["/m", "/n"], "/h/s.json")
@@ -129,7 +130,8 @@ class SessionTest(ToolsTest):
         with patch("deck.tools.run", run):
             tools.wake(Path("/w"), "6ad1a447-uuid", "6ad1a447")
             self.assertEqual(fake.stopped, ["6ad1a447"])
-            self.assertEqual(calls, [(["claude", "--bg", "--resume", "6ad1a447-uuid", "continue"], Path("/w"))])
+            self.assertEqual(calls, [(["claude", "daemon", "status"], None),
+                                     (["claude", "--bg", "--resume", "6ad1a447-uuid", "continue"], Path("/w"))])
             printed = ("note: session 6ad1a447 is already running in the background, so this started a copy as "
                        "a56363c6.\nbackgrounded · a56363c6 · deck-5\n")
             with self.assertRaisesRegex(tools.Hold, "started a copy, a56363c6, which the deck stopped") as caught:
@@ -137,7 +139,7 @@ class SessionTest(ToolsTest):
             self.assertNotIsInstance(caught.exception, tools.Copied)
             self.assertEqual(fake.stopped, ["6ad1a447", "6ad1a447", "a56363c6"])  # the copy, at once
 
-            def stop(session):
+            def stop(session, pass_env=()):
                 if session == "a56363c6":
                     raise tools.Hold("`claude stop a56363c6` failed")
             with patch("deck.tools.stop", stop), self.assertRaises(tools.Copied) as caught:
@@ -404,10 +406,192 @@ class CommandTest(ToolsTest):
         self.assertNotIn(fake["text"], str(failed.exception))
 
 
+class AgentEnvironmentTest(ToolsTest):
+    """What a session or review is given of the deck's environment."""
+
+    def deck_environment(self, **more):
+        """The deck's environment for one test: a fake claude first on PATH, which writes the environment it
+        was started with to env.txt in its folder, and a GitHub token among the rest. Asked for the
+        supervisor's status, it says none runs."""
+        bin_dir = Path(self.temp.name) / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        fake = bin_dir / "claude"
+        fake.write_text("#!/bin/sh\n[ \"$1\" = daemon ] && echo 'not running' && exit\n"
+                        "env > env.txt\necho 'backgrounded · ab12 · deck-1'\n", encoding="utf-8")
+        fake.chmod(0o755)
+        return {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(Path.home()), "LANG": "en_US.UTF-8",
+                "GH_TOKEN": "gho_" + "F" * 36, "GITHUB_TOKEN": "ghp_" + "F" * 36, "GH_HOST": "example.invalid",
+                "AWS_SECRET_ACCESS_KEY": "aws-fake", "CLAUDE_CONFIG_DIR": "/claude-home",
+                "ANTHROPIC_BASE_URL": "https://proxy.invalid", "CODEX_HOME": "/codex-home", **more}
+
+    def session_environment(self):
+        names = {}
+        for line in (self.repo / "env.txt").read_text(encoding="utf-8").splitlines():
+            name, _, value = line.partition("=")
+            names[name] = value
+        return names
+
+    def test_a_launched_session_gets_no_github_token_from_the_deck(self):
+        with patch.dict(os.environ, self.deck_environment(), clear=True):
+            self.assertEqual(tools.launch(self.repo, "deck-1", "Do it", "auto"), "ab12")
+        seen = self.session_environment()
+        for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "AWS_SECRET_ACCESS_KEY", "CODEX_HOME"):
+            self.assertNotIn(name, seen)
+        self.assertEqual((seen["LANG"], seen["CLAUDE_CONFIG_DIR"], seen["ANTHROPIC_BASE_URL"]),
+                         ("en_US.UTF-8", "/claude-home", "https://proxy.invalid"))
+        self.assertTrue(seen["PATH"].startswith(str(Path(self.temp.name) / "bin")))
+
+    def test_a_project_passes_more_names_but_never_a_github_one(self):
+        deck = self.deck_environment(NODE_OPTIONS="--max-old-space-size=4096", gh_token="lower", GITHUB_ENTERPRISE_TOKEN="x")
+        with patch.dict(os.environ, deck, clear=True):
+            tools.launch(self.repo, "deck-1", "Do it", "auto",
+                         pass_env=["NODE_OPTIONS", "GITHUB_TOKEN", "GH_TOKEN", "gh_token", "GITHUB_ENTERPRISE_TOKEN", "UNSET"])
+        seen = self.session_environment()
+        self.assertEqual(seen["NODE_OPTIONS"], "--max-old-space-size=4096")
+        for name in ("GITHUB_TOKEN", "GH_TOKEN", "gh_token", "GITHUB_ENTERPRISE_TOKEN", "UNSET"):
+            self.assertNotIn(name, seen)
+
+    def test_each_agent_gets_its_own_settings_and_not_the_others(self):
+        deck = self.deck_environment(OPENAI_BASE_URL="https://openai.invalid", PROJECT_FLAG="1")
+        with patch.dict(os.environ, deck, clear=True):
+            claude, codex = tools.agent_env("claude", ["PROJECT_FLAG"]), tools.agent_env("codex")
+        self.assertEqual((claude["CLAUDE_CONFIG_DIR"], claude["PROJECT_FLAG"]), ("/claude-home", "1"))
+        self.assertFalse({"CODEX_HOME", "OPENAI_BASE_URL"} & set(claude))
+        self.assertEqual((codex["CODEX_HOME"], codex["OPENAI_BASE_URL"]), ("/codex-home", "https://openai.invalid"))
+        self.assertFalse({"CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL", "PROJECT_FLAG", "GH_TOKEN"} & set(codex))
+
+    def started_commands(self, supervisor="", started=None):
+        """Patches spawn and system.start_group to note each command and the environment it got, in
+        `started`. `claude daemon status` prints `supervisor`, and `claude agents` an empty list."""
+        started = [] if started is None else started
+
+        def spawn(args, cwd=None, timeout=60, env=None, **output):
+            started.append((args[:3] if args[:2] == ["claude", "daemon"] else args[:2], env))
+            printed = {"daemon": supervisor, "agents": "[]"}.get(args[1], "backgrounded · ab12 · deck-1\n")
+            return subprocess.CompletedProcess(args, 0, printed, "")
+
+        def start_group(args, env=None, **options):
+            started.append((args[:2], env))
+            raise OSError("not started")
+        return spawn, start_group
+
+    def test_every_claude_command_a_review_and_the_usage_readers_get_the_allowed_environment(self):
+        started, deck = [], self.deck_environment(PROJECT_FLAG="1")
+        spawn, start_group = self.started_commands(started=started)
+        result, codex_read = Path(self.temp.name) / "review.json", []
+        with patch.dict(os.environ, deck, clear=True), patch("deck.tools.spawn", spawn), \
+                patch("deck.system.start_group", start_group), inline_threads(), patch.dict(tools._admission, {"at": 0}):
+            tools.wake(self.repo, "ab12-uuid", "ab12", pass_env=["PROJECT_FLAG", "GH_TOKEN"])
+            tools.sessions(["PROJECT_FLAG"])
+            tools.logs("ab12", ["PROJECT_FLAG"])
+            tools.start_review(self.repo, result, "Review", "", "", pass_env=["PROJECT_FLAG"])
+            tools.admission(90, 0, None, ["PROJECT_FLAG"])
+            with self.assertRaises(OSError):
+                tools.app_server_limits(pass_env=["PROJECT_FLAG"])
+            with patch.dict(tools._codex, {"at": 0}), \
+                    patch("deck.tools.app_server_limits", lambda **passed: codex_read.append(passed) or {}):
+                tools.codex_limits(0, Path(self.temp.name) / "no-codex", pass_env=["PROJECT_FLAG"])
+        commands = [command for command, _ in started]
+        self.assertEqual(commands, [["claude", "daemon", "status"], ["claude", "stop"], ["claude", "--bg"], ["claude", "agents"],
+                                    ["claude", "logs"], ["codex", "exec"], ["claude", "-p"], ["codex", "app-server"]])
+        claude, codex = (tools.agent_env(agent, ["PROJECT_FLAG"], environ=deck) for agent in ("claude", "codex"))
+        for command, env in started:
+            self.assertEqual(env, claude if command[0] == "claude" else codex, command)
+        self.assertNotIn("GH_TOKEN", claude)
+        self.assertEqual((claude["PROJECT_FLAG"], codex["PROJECT_FLAG"], codex_read), ("1", "1", [{"pass_env": ["PROJECT_FLAG"]}]))
+
+    def test_the_usage_probe_reaches_claude_through_a_proxy_a_project_passes(self):
+        started = []
+        spawn, _ = self.started_commands(started=started)
+        deck = self.deck_environment(HTTPS_PROXY="http://proxy.invalid:3128")
+        with patch.dict(os.environ, deck, clear=True), patch("deck.tools.spawn", spawn), patch.dict(tools._admission, {"at": 0}):
+            tools.admission(90, 0, None, ["HTTPS_PROXY"])
+        (command, env), = started
+        self.assertEqual((command, env["HTTPS_PROXY"]), (["claude", "-p"], "http://proxy.invalid:3128"))
+        self.assertFalse({"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"} & set(env))
+
+
+class SupervisorTest(AgentEnvironmentTest):
+    """Claude Code's supervisor, not the claude --bg that asks it, gives a background session its environment."""
+
+    def launch(self, supervisor, running="pid:      4242\nuptime:   3m\n", pass_env=(), **deck):
+        """Launch with Claude Code's supervisor running with the environment `supervisor`: a dict, or an
+        OSError raised reading it. Returns the commands run and the Hold, or None when it launched."""
+        started, read = [], []
+        spawn, _ = self.started_commands(running, started)
+
+        def environment(pid):
+            read.append(pid)
+            if isinstance(supervisor, OSError):
+                raise supervisor
+            return supervisor
+        held = None
+        with patch.dict(os.environ, self.deck_environment(**deck), clear=True), patch("deck.tools.spawn", spawn), \
+                patch("deck.system.environment", environment):
+            try:
+                tools.launch(self.repo, "deck-1", "Do it", "auto", pass_env=pass_env)
+            except tools.Hold as error:
+                held = str(error)
+        self.assertEqual(read, [4242] if "pid:" in running else [])
+        return [command for command, _ in started], held
+
+    def test_a_supervisor_with_a_github_variable_holds_the_launch_and_names_only_the_variable(self):
+        commands, held = self.launch({"PATH": "/bin", "GH_TOKEN": "gho_secret", "github_pat": "pat_secret", "HOME": "/h"})
+        self.assertEqual(commands, [["claude", "daemon", "status"]])  # no claude --bg
+        self.assertIn("carries GH_TOKEN, github_pat", held)
+        self.assertIn(f"Run `{tools.SUPERVISOR_RESTART}`", held)
+        self.assertNotIn("secret", held)
+
+    def test_a_supervisor_without_the_decks_pass_env_value_holds_the_launch(self):
+        deck = {"NODE_OPTIONS": "--max-old-space-size=4096", "HTTPS_PROXY": "http://proxy.invalid:3128"}
+        names = ["NODE_OPTIONS", "HTTPS_PROXY", "UNSET", "GITHUB_TOKEN"]
+        commands, held = self.launch({"PATH": "/bin", "HTTPS_PROXY": "http://other.invalid"}, pass_env=names, **deck)
+        self.assertEqual(commands, [["claude", "daemon", "status"]])
+        self.assertIn("lacks the deck's HTTPS_PROXY, NODE_OPTIONS", held)
+        self.assertNotIn("UNSET", held)
+        self.assertNotIn("other.invalid", held)
+        commands, held = self.launch({"PATH": "/bin", **deck}, pass_env=names, **deck)  # one the deck started
+        self.assertEqual((commands, held), ([["claude", "daemon", "status"], ["claude", "--bg"]], None))
+
+    def test_with_no_supervisor_running_the_launch_goes_ahead_and_its_claude_bg_starts_one(self):
+        commands, held = self.launch({}, running="not running\n")
+        self.assertEqual((commands, held), ([["claude", "daemon", "status"], ["claude", "--bg"]], None))
+
+    def test_a_supervisor_whose_environment_cannot_be_read_holds_the_launch(self):
+        for supervisor, said in ((PermissionError(1, "Operation not permitted"), "[Errno 1] Operation not permitted"),
+                                 ({}, "the system showed none")):
+            commands, held = self.launch(supervisor)
+            self.assertEqual(commands, [["claude", "daemon", "status"]])
+            self.assertIn(f"supervisor (pid 4242), which every background session gets: {said}", held)
+
+    def test_a_wake_checks_the_supervisor_before_it_stops_the_session(self):
+        started = []
+        spawn, _ = self.started_commands("pid: 4242\n", started)
+        with patch.dict(os.environ, self.deck_environment(), clear=True), patch("deck.tools.spawn", spawn), \
+                patch("deck.system.environment", lambda pid: {"PATH": "/bin", "GITHUB_TOKEN": "x"}), \
+                self.assertRaisesRegex(tools.Hold, "carries GITHUB_TOKEN"):
+            tools.wake(self.repo, "ab12-uuid", "ab12")
+        self.assertEqual([command for command, _ in started], [["claude", "daemon", "status"]])
+
+    def test_the_environment_of_a_process_of_ours_is_read_from_the_system(self):
+        script = "import sys, time; print('up', flush=True); time.sleep(10)"
+        child = subprocess.Popen([sys.executable, "-c", script, "", "A=not-env"], stdout=subprocess.PIPE, text=True,
+                                 env={"PATH": "/bin", "GH_TOKEN": "t", "EMPTY": "", "SPACED": "a b=c"})
+        try:
+            child.stdout.readline()
+            found = system.environment(child.pid)
+        finally:
+            child.kill()
+            child.wait()
+            child.stdout.close()
+        self.assertEqual({name: found.get(name) for name in ("PATH", "GH_TOKEN", "EMPTY", "SPACED", "A")},
+                         {"PATH": "/bin", "GH_TOKEN": "t", "EMPTY": "", "SPACED": "a b=c", "A": None})
+
+
 class ReviewTest(ToolsTest):
     def test_codex_gets_model_and_effort_on_the_command_line(self):
         captured = []
-        with patch("deck.tools.run", lambda args, cwd=None, timeout=60: captured.append(args)), inline_threads():
+        with patch("deck.tools.run", lambda args, cwd=None, timeout=60, env=None: captured.append(args)), inline_threads():
             result = Path(self.temp.name) / "review.json"
             result.write_text("{}", encoding="utf-8")
             tools.start_review(self.repo, result, "Review", "gpt-6.2-sol", "high")
@@ -422,7 +606,7 @@ class ReviewTest(ToolsTest):
         result = Path(self.temp.name) / "review-1.json"
 
         def codex(writes):
-            def run(args, cwd=None, timeout=60):
+            def run(args, cwd=None, timeout=60, env=None):
                 partial = Path(args[args.index("-o") + 1])
                 self.assertNotEqual(partial, result)  # Codex never writes the result file itself
                 partial.write_text(writes, encoding="utf-8")  # Codex creates its output file when it starts
@@ -457,7 +641,7 @@ class ReviewTest(ToolsTest):
             {"severity": "critical", "file": "a.py", "line": 3, "claim": f"Hardcodes {secret}", "why_it_matters": "Leaks", "fix": None}]}
         seen = []
 
-        def codex(args, cwd=None, timeout=60):
+        def codex(args, cwd=None, timeout=60, env=None):
             partial = Path(args[args.index("-o") + 1])
             seen.append(partial)
             partial.write_text(json.dumps(quoted), encoding="utf-8")

@@ -107,6 +107,7 @@ Each project is a `[projects.<name>]` table. **FinkyDeck: Add workspace folder a
 | `permission_mode` | `auto` | The permission mode of the worker's background sessions. `bypassPermissions` lets a session run any command with no prompt: the Settings tab warns under it, and `doctor` lists it as a warning that does not fail |
 | `sandbox_read` | `[]` | More folders under your home that the tests may read |
 | `add_dirs` | `[]` | More folders the worker's sessions may read. Needs `settings`: see below |
+| `pass_env` | `[]` | More environment variables, by name, that the worker's sessions and the reviewer get from the deck's environment, such as `NODE_OPTIONS` or `HTTPS_PROXY`. `GH_*` and `GITHUB_*` names are never passed. Claude Code's one supervisor gives every background session its environment, so a session gets the names of every project's `pass_env`: see [SECURITY.md](../SECURITY.md#secrets) |
 | `settings` | empty | A worker settings file that the sessions load: a JSON object, inside the deck's home and outside every repository, project and task folder |
 | `remote` | `origin` | The git remote tasks fetch from and push to |
 | `merge_method` | `squash` | How Merge merges a pull request: `squash`, `merge` or `rebase` |
@@ -197,7 +198,7 @@ gets the sign-in token, which deck home it pairs with, or what Start and the ter
 
 | Setting | Default | What it does |
 |---|---|---|
-| `finkydeck.url` | `http://127.0.0.1:8770` | Where the deck serves. Use 127.0.0.1: the deck answers only that address |
+| `finkydeck.url` | `http://127.0.0.1:8770` | Where the deck serves. Use 127.0.0.1: the deck answers only that address. The extension refuses any URL but `http://127.0.0.1`, `http://[::1]` or `http://localhost` with a port, and sends it nothing, so the sign-in token never leaves the machine |
 | `finkydeck.home` | empty: `FINKYDECK_HOME`, or `~/.finkydeck` | The deck's home folder |
 | `finkydeck.claudeCommand` | `claude` | What the attach terminal runs, as `<command> attach <id>` |
 | `finkydeck.deckDirectory` | empty: the deck the extension carries | A checkout of this repository for Start to run, for development |

@@ -122,6 +122,7 @@ def take_report(task):
     if len(data) > 200_000:
         raise Hold(f"{REPORT} is larger than 200,000 bytes")
     (folder(task) / "report.md").write_text(redact.redact(data.decode(errors="replace")), encoding="utf-8")
+    task["reported"] = task["round"]  # a round that writes none leaves this one in place
     source.unlink()
 
 
@@ -762,6 +763,19 @@ def slug(title):
     return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "task"
 
 
+def research_job(project, task, again):
+    """What a research task with no skill of its own is asked to do; in a revision round, only what the note asks."""
+    note = f"{project['notes_dir']}/{slug(task['title'])}.md"
+    if again:
+        return (f"This is a revision round. The research for this task is already committed on this branch, at "
+                f"{note}; keep its sourcing rules: a primary source with its URL and date for every factual "
+                f"claim. {REVISION}")
+    return (f"Research the question below and write the result as a Markdown note at {note}. Cite the "
+            "primary source for every factual claim, with its URL and the date you read it. Keep what you "
+            "read and what you ran in separate, labelled sentences. End the note with a 'Proposed tickets' "
+            "section: the implementation tickets this research supports, each with acceptance criteria.")
+
+
 def job_of(cfg, task, again):
     """The brief's opening for a task's kind: a typed command the session starts with, if any, and what
     it is asked to do. `again`: the round revises work that is already on the branch."""
@@ -810,11 +824,7 @@ def job_of(cfg, task, again):
             job += ("Record the answer in the owner's terms, never the recommendation in its place. Ask any later "
                     f"question with AskUserQuestion. In {REPORT}, put the brief, then the answer and what changed.")
     elif task["kind"] == "research":
-        job = (f"Research the question below and write the result as a Markdown note at "
-               f"{project['notes_dir']}/{slug(task['title'])}.md. Cite the primary source for every factual "
-               "claim, with its URL and the date you read it. Keep what you read and what you ran in "
-               "separate, labelled sentences. End the note with a 'Proposed tickets' section: the "
-               "implementation tickets this research supports, each with acceptance criteria.")
+        job = research_job(project, task, again)
     else:
         job = "Implement the change below, with tests."
         if again:
@@ -970,6 +980,7 @@ def resolve(cfg, task):
     sha = tools.git("rev-parse", "--verify", f"{base}^{{commit}}", cwd=project["path"]).strip()
     task.update(state="queued", resolving={"ref": base, "sha": sha}, round=task["round"] + 1)
     task.pop("conflicts", None)
+    task.pop("revision", None)  # an earlier round's note: a Retry in a later round must not be handed it
     save(task)
 
 
@@ -1050,6 +1061,7 @@ def queue_fix(cfg, task, pull, auto=None):
         # made elsewhere. Fixing this branch would fix another commit, so the round waits for one that is.
         return False
     task.update(state="queued", fixing={"checks": checks[:20], "head": head}, round=task["round"] + 1)
+    task.pop("revision", None)  # an earlier round's note: a Retry in a later round must not be handed it
     task.pop("unfixed", None)
     task.pop("auto_fix", None)
     if auto:
@@ -1116,13 +1128,13 @@ def start(cfg, task, note="", labels=None):
         # Asked before any session has touched the worktree.
         task["gitdir"] = tools.git("rev-parse", "--absolute-git-dir", cwd=work(task)).strip()
         task["base"] = tree_git(cfg, task, "rev-parse", "HEAD").strip()
-    leave(task)
+    leave(cfg, task)
     task["session"] = f"deck-{task['id']}-{int(time.time())}"
     since = time.time()
     model, effort = profile(cfg, task)
     try:
         session_id = tools.launch(work(task), task["session"], brief(cfg, task, note), project["permission_mode"], model,
-                                  effort, add_dirs, settings)
+                                  effort, add_dirs, settings, passed_env(cfg))
     except Hold as error:
         unchecked = preflight.unchecked(project)
         if not unchecked:
@@ -1133,6 +1145,12 @@ def start(cfg, task, note="", labels=None):
     for key in ("reason", "waiting", "waiting_since", "waited", "asked", "asked_card", "heard", "session_uuid", "held_from", "overran", "uncollected",
                 "rate_limited", "limited_since", "woken", "wakes"):
         task.pop(key, None)
+
+
+def passed_env(cfg):
+    """What every claude command the deck runs gets of its environment beyond agent_env's own names: each
+    project's pass_env, since Claude Code's one supervisor gives every background session its environment."""
+    return sorted({name for project in cfg["projects"].values() for name in project["pass_env"]})
 
 
 def access(cfg, project):
@@ -1263,41 +1281,41 @@ def count_usage(task):
             counted[uuid] = found
 
 
-def leave(task):
+def leave(cfg, task):
     """Stop the session the task followed, before a new one starts in the same worktree.
 
     Stopped, it takes no more answers the deck would not follow; what you told it is heard first and
     still read later (hear), in case you reach it anyway. Raises Hold while it may still be running,
     so two sessions never work on one worktree."""
-    halt_stray(task)
+    halt_stray(cfg, task)
     if not task.get("session_id"):
         return
     hear(task)
     if task.get("session_uuid") and task["session_uuid"] not in task.setdefault("earlier", []):
         task["earlier"].append(task["session_uuid"])
-    halt(task, "earlier session")
+    halt(cfg, task, "earlier session")
     task.pop("session_id", None)
     task.pop("session_uuid", None)
 
 
-def halt(task, which="session", session_id=None):
+def halt(cfg, task, which="session", session_id=None):
     """Stop the task's session, or `session_id`. Raises Hold unless it stopped or Claude lists it as gone,
     stopped or failed."""
     session_id = session_id or task["session_id"]
     try:
-        tools.stop(session_id)
+        tools.stop(session_id, passed_env(cfg))
     except Hold as error:
-        session = next((item for item in tools.sessions() if item.get("id") == session_id), None)
+        session = next((item for item in tools.sessions(passed_env(cfg)) if item.get("id") == session_id), None)
         if session and session.get("state") not in ("stopped", "failed"):
             raise Hold(f"Could not stop the {which} {session_id}, which still works in this "
                        f"task's worktree: {error}") from error
 
 
-def halt_stray(task):
+def halt_stray(cfg, task):
     """Stop the copy a wake started and could not stop then (tools.Copied), before another session
     starts in the worktree, its work is collected, or the worktree is removed."""
     if task.get("stray"):
-        halt(task, "copy", task["stray"])
+        halt(cfg, task, "copy", task["stray"])
         task.pop("stray")
 
 
@@ -1546,23 +1564,48 @@ Task: {task['title']}
     task.pop("review_hold", None)
     effort = (earlier and cfg["codex_recheck_effort"]) or cfg["codex_effort"]
     tools.start_review(work(task), review_file(task), prompt, cfg["codex_model"], effort,
-                       timeout=cfg["codex_timeout_minutes"] * 60)
+                       timeout=cfg["codex_timeout_minutes"] * 60, pass_env=cfg["projects"][task["project"]]["pass_env"])
 
 
-SAID_MOST = 12_000  # characters of the author's report a revision check is given
+SAID_MOST = 12_000  # characters of the author's narrative a revision check is given; its findings section comes whole
 ANSWERS = "## Codex findings"  # the heading a revision's report ends with: each finding and what became of it
 
 
+HEADING = re.compile(rf"^{re.escape(ANSWERS)}[ \t]*$", re.MULTILINE)
+
+
+def answers_at(text):
+    """Where a report's findings section starts: its last line that is the heading alone, or -1. A
+    finding that quotes the heading inside a line does not count."""
+    found = [match.start() for match in HEADING.finditer(text)]
+    return found[-1] if found else -1
+
+
+def kept_answers(cfg, task):
+    """For the note of a round whose tests failed, when the next review checks a revision against earlier
+    findings: those findings, and the answers this round's report gave them. The deck has taken the report
+    out of the worktree, and a round that wrote none leaves an earlier one, which answered other findings."""
+    earlier = reviewed_before(cfg, task)
+    if not earlier:
+        return ""
+    text = report(task) if task.get("reported") == task["round"] else ""
+    at = answers_at(text)
+    said = f"Your report this round answered them so:\n{text[at:].rstrip()}\n" if at >= 0 else ""
+    return (f" Codex then checks this revision against the findings below: end the new {REPORT} with `{ANSWERS}`: "
+            "each finding, and either the commit that closes it or why it was not taken.\n"
+            f"{json.dumps(earlier[1], indent=1)}\n{said}")
+
+
 def answered(text):
-    """The author's report as a revision check reads it, at most SAID_MOST characters. The findings
-    section comes whole (it is what the check judges a declined finding by), and the narrative before it
-    is cut to what room is left."""
+    """The author's report as a revision check reads it. The findings section always comes whole: it is
+    what the check judges a declined finding by. The narrative before it is cut so the two fit in
+    SAID_MOST characters, and a report with no such section is cut to SAID_MOST."""
     if len(text) <= SAID_MOST:
         return text
-    at = text.rfind(ANSWERS)
+    at = answers_at(text)
     if at < 0:
         return text[:SAID_MOST]
-    answers = text[at:][:SAID_MOST]
+    answers = text[at:]
     cut = "\n[...]\n\n"
     room = SAID_MOST - len(answers) - len(cut)
     return text[:room] + cut + answers if room > 0 else answers
@@ -1603,12 +1646,12 @@ def findings_note(findings):
             "checks the revision against these findings and any request from the owner.\n" + json.dumps(findings, indent=1))
 
 
-def tests_note(outcome):
-    """The note of a revision round that fixes a failed test run."""
+def tests_note(outcome, kept):
+    """The note of a revision round that fixes a failed test run; `kept`: kept_answers of the round that failed."""
     tail = "\n".join(outcome["output"].splitlines()[-80:])
     return (f"\nThe deck ran `{outcome['command']}` on your commits and it failed "
-            f"(exit code {outcome['code']}). Fix the cause and rewrite {REPORT}. The last lines of "
-            f"its output:\n{tail}")
+            f"(exit code {outcome['code']}). Fix the cause and rewrite {REPORT}.{kept} "
+            f"The last lines of its output:\n{tail}")
 
 
 NOTE_MOST = 4_000  # characters of what you say when you send work back
@@ -1625,13 +1668,13 @@ def revises(cfg, task):
     return task["round"] < cfg["review_rounds"] and not sent_back(task)
 
 
-def came_with(task):
+def came_with(cfg, task):
     """The note for what ready work came to you with: this round's failed test run, or the findings of
     this round's Codex review; "" when neither."""
     tests, review = task.get("tests") or {}, task.get("review") or {}
     try:
         if tests.get("round") == task["round"] and not tests.get("passed"):
-            return tests_note(json.loads(tests_file(task).read_text(encoding="utf-8")))
+            return tests_note(json.loads(tests_file(task).read_text(encoding="utf-8")), kept_answers(cfg, task))
         if review.get("round") == task["round"]:
             findings = tools.read_review(review_file(task))["findings"]
             return findings_note(findings) if findings else ""
@@ -1650,7 +1693,7 @@ def revise(cfg, task, note=""):
     note = note.strip()
     if len(note) > NOTE_MOST:
         raise Hold(f"Say it in at most {NOTE_MOST:,} characters")
-    about = came_with(task)
+    about = came_with(cfg, task)
     if not about and not note:
         raise Hold("Nothing came with this work to send back (no failed tests, no Codex findings): say what to change")
     task.update(state="queued", round=task["round"] + 1)
@@ -1683,7 +1726,7 @@ def wake_rate_limited(cfg, task):
     if not tools.has_room(tools._admission, since):
         return
     try:
-        tools.wake(work(task), task["session_uuid"], task["session_id"])
+        tools.wake(work(task), task["session_uuid"], task["session_id"], pass_env=passed_env(cfg))
     except tools.Copied as error:
         task["stray"] = error.copy  # stopped before anything else works in or removes the worktree
         raise
@@ -1780,7 +1823,7 @@ def follow_session(cfg, task, session):
         raise Hold(f"The background session {session['state']}")
     elif time.time() - task["launched"] - task.get("waited", 0) > cfg["stage_minutes"] * 60:
         # Time spent waiting for the owner does not count against stage_minutes.
-        tools.stop(session["id"])
+        tools.stop(session["id"], passed_env(cfg))
         if not reported(task):
             raise Hold(f"The session ran longer than {cfg['stage_minutes']} minutes and was stopped")
         # It had already written its report and was only wrapping up: the work goes on as if
@@ -1820,7 +1863,7 @@ def step_reviewing(cfg, task):
     if not sends_back(cfg, review) or not revises(cfg, task):
         task["state"] = "ready"
         return
-    leave(task)  # before the round moves on: a session that won't stop holds the task in this round
+    leave(cfg, task)  # before the round moves on: a session that won't stop holds the task in this round
     task["round"] += 1
     task["revision"] = findings_note(review["findings"])
     start(cfg, task, task["revision"])
@@ -1841,9 +1884,10 @@ def step_testing(cfg, task):
     elif not revises(cfg, task):
         task["state"] = "ready"  # yours to judge; the card shows the tests failing
     else:
-        leave(task)
+        leave(cfg, task)
+        kept = kept_answers(cfg, task)  # before the round moves on: it reads the round that failed
         task["round"] += 1
-        task["revision"] = tests_note(outcome)
+        task["revision"] = tests_note(outcome, kept)
         start(cfg, task, task["revision"])
 
 
@@ -2347,10 +2391,10 @@ def merge_pull(task, project, message):
 def reject(cfg, task):
     """Stop the work and remove the worktree. The branch stays, so nothing committed is lost."""
     require(task, "queued", "working", "testing", "reviewing", "ready", "held", "answered")
-    halt_stray(task)
+    halt_stray(cfg, task)
     if task.get("session_id") and task["state"] == "working":
         with contextlib.suppress(Hold):
-            tools.stop(task["session_id"])
+            tools.stop(task["session_id"], passed_env(cfg))
     finish(cfg, task, "rejected")
     save(task)
 
@@ -2372,7 +2416,7 @@ def finished_result(task):
 
 def retry(cfg, task):
     require(task, "held")
-    halt_stray(task)
+    halt_stray(cfg, task)
     if finished_result(task):
         # The round's Codex review or test run is done; only what came after it (stopping the
         # earlier session for the next round) failed. The next pass reads the result again.
@@ -2385,7 +2429,7 @@ def retry(cfg, task):
         # attached to it since, so nothing writes to the worktree while it is tested and reviewed.
         # The runner collects it once a slot is free, as tests and Codex use one.
         if task.get("session_id"):
-            halt(task)
+            halt(cfg, task)
         for key in ("waiting", "waiting_since", "asked", "asked_card", "rate_limited", "limited_since", "woken", "wakes"):  # what the stopped session was waiting on
             task.pop(key, None)
         task.update(state="queued", collect=True)

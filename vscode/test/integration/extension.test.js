@@ -58,7 +58,7 @@ function fakeDeck() {
   const open = new Set();
   const server = http.createServer((req, res) => {
     if (req.url === "/api/events") {
-      streams.push({ auth: req.headers.authorization });
+      streams.push({ auth: req.headers.authorization, host: req.headers.host });
       res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store" });
       res.write(": connected\n\n");
       open.add(res);
@@ -68,7 +68,7 @@ function fakeDeck() {
     let sent = "";
     req.on("data", (chunk) => { sent += chunk; });
     req.on("end", () => {
-      calls.push({ method: req.method, url: req.url, auth: req.headers.authorization, body: sent ? JSON.parse(sent) : undefined });
+      calls.push({ method: req.method, url: req.url, auth: req.headers.authorization, host: req.headers.host, body: sent ? JSON.parse(sent) : undefined });
       const routes = {
         "GET /api/state": state,
         "GET /api/task/1": detail,
@@ -513,6 +513,59 @@ describe("FinkyDeck extension", () => {
       await assert.rejects(fetch(`${stopping.url}/api/state`));  // nothing listens there now
     } finally {
       await settings.update("url", deck.url, vscode.ConfigurationTarget.Global);
+    }
+  });
+
+  it("sends nothing, and no token, to a URL that is not a loopback one, says so once, and starts nothing", async () => {
+    const settings = vscode.workspace.getConfiguration("finkydeck");
+    // A fake deck of its own, which nothing has called: whatever it records came from the refused URL.
+    // 127.1 is a short form the URL parser turns into 127.0.0.1, so a request would reach it and be
+    // recorded; the extension must refuse it as written.
+    const other = await fakeDeck();
+    const elsewhere = other.url.replace("127.0.0.1", "127.1");
+    const refused = "finkydeck.url must be http://127.0.0.1, http://[::1] or http://localhost with a port";
+    const original = vscode.window.showErrorMessage;
+    /** @type {string[]} */
+    const errors = [];
+    vscode.window.showErrorMessage = /** @type {any} */ (async (/** @type {string} */ message) => { errors.push(message); return undefined; });
+    let calls = deck.calls.length;
+    try {
+      await settings.update("url", elsewhere, vscode.ConfigurationTarget.Global);
+      await vscode.commands.executeCommand("finkydeck.refresh");
+      await vscode.commands.executeCommand("finkydeck.pause");
+      await vscode.commands.executeCommand("finkydeck.refresh");
+      assert.equal(errors.filter((e) => e.startsWith(refused)).length, 1, errors.join("\n"));
+      await vscode.commands.executeCommand("finkydeck.start");
+      assert.equal(errors.filter((e) => e.startsWith(refused)).length, 2, errors.join("\n"));  // Start says it again
+      await new Promise((resolve) => setTimeout(resolve, 1500));  // the event stream's first reconnect
+      assert.deepEqual(other.calls, []);
+      assert.deepEqual(other.streams, []);
+    } finally {
+      vscode.window.showErrorMessage = original;
+      calls = deck.calls.length;
+      await settings.update("url", deck.url, vscode.ConfigurationTarget.Global);
+      other.close();
+    }
+    await until(() => deck.calls.length > calls, "a call once the URL is a loopback one again");
+    for (const call of deck.calls.slice(calls)) assert.equal(call.auth, BEARER);
+  });
+
+  it("sends a localhost URL's calls to 127.0.0.1, with the Host header the deck answers", async () => {
+    const settings = vscode.workspace.getConfiguration("finkydeck");
+    const host = new URL(deck.url).host;  // 127.0.0.1:<port>
+    const calls = deck.calls.length;
+    const streams = deck.streams.length;
+    try {
+      await settings.update("url", deck.url.replace("127.0.0.1", "localhost"), vscode.ConfigurationTarget.Global);
+      await vscode.commands.executeCommand("finkydeck.refresh");
+      await until(() => deck.streams.length > streams, "the event stream again, for the new URL");
+    } finally {
+      await settings.update("url", deck.url, vscode.ConfigurationTarget.Global);
+    }
+    assert.ok(deck.calls.length > calls);
+    for (const call of [...deck.calls.slice(calls), ...deck.streams.slice(streams)]) {
+      assert.equal(call.host, host);
+      assert.equal(call.auth, BEARER);
     }
   });
 });

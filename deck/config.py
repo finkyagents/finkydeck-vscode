@@ -34,7 +34,7 @@ class Setting(NamedTuple):
     max: int | None = None
     choices: tuple = ()
     pattern: str = ""   # a str or list item must match it in full
-    example: str = ""   # a placeholder for an empty default
+    example: object = ""  # a placeholder for an empty default: text, or a list for a list setting
     warn: tuple = ()    # (value, sentence) pairs: what a value risks; its help says it too, and doctor and the Settings tab name it
 
 
@@ -126,6 +126,9 @@ SCHEMA = (
             pattern=r"[^\x00]{1,1024}"),
     Setting("add_dirs", "project", "list", [], "More folders the sessions may read, each passed as --add-dir", "Project",
             pattern=r"[^\x00]{1,1024}"),
+    Setting("pass_env", "project", "list", [],
+            "More environment variables the sessions and reviews get from the deck's; never a GH_ or GITHUB_ one",
+            "Project", pattern=r"[A-Za-z_][A-Za-z0-9_]{0,127}", example=["NODE_OPTIONS", "HTTPS_PROXY"]),
     Setting("settings", "project", "str", "",
             "A Claude Code settings file in the deck's home that the sessions load with --settings", "Project",
             pattern=r"[^\x00]{0,1024}", example="~/.finkydeck/settings/example.json"),
@@ -266,7 +269,7 @@ def type_problem(item, value):
     elif item.type == "list":
         if (not isinstance(value, list) or len(value) > 50
                 or not all(isinstance(part, str) and re.fullmatch(item.pattern, part) for part in value)):
-            return f"{name} is a list of up to 50 folders"
+            return f"{name} is a list of up to 50 {'environment variable names' if name == 'pass_env' else 'folders'}"
     elif not isinstance(value, str) or not re.fullmatch(item.pattern, value):
         return f"{name} is {TAKES.get(name) or TAKES.get(name.split('.')[0]) or 'text of the usual characters'}"
     return ""
