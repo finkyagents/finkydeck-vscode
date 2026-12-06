@@ -150,6 +150,11 @@ on its own model and effort. The kinds are `research`, `dev`, `spec`, `tickets` 
 and effort also take `command` (any other task) and `revise` (a revision round after failed tests or
 the reviewer's findings, which can run on a cheaper model than the first).
 
+With no skill, a research or dev task runs the deck's brief, which carries a whole workflow: a dev
+session writes the tests first, and either kind does its work in the session rather than in background
+subagents, starts no reviewer of its own, runs no production build, commits on the task's branch
+without pushing, and ends its report with `## Assumptions` and `## Not checked`.
+
 | Setting | What it sets |
 |---|---|
 | `workflows.research`, `workflows.dev`, `workflows.spec`, `workflows.tickets`, `workflows.decision` | The skill that runs that kind of task. Empty runs the deck's brief; spec and decision tasks need one |

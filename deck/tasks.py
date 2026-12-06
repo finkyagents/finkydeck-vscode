@@ -763,6 +763,19 @@ def slug(title):
     return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "task"
 
 
+# How a dev or research session with no skill of its own works: the parts of a project's own workflow
+# that hold in any repository. The deck's Codex review follows the session, so it starts no reviewer
+# of its own, and the deck reads a finished turn as finished work, so work still running in a
+# background subagent would be collected before it is done. The two report headings end the first
+# round's report; a revision's report goes on to answer the reviewer's findings.
+BUILT_IN = ("Do the work yourself, in this session: a subagent may search or read for you, but do not leave the work "
+            "to background subagents or end your turn while one still runs, because the deck reads a finished turn "
+            "as finished work. Start no reviewer, neither a review subagent nor a review command: Codex reviews the "
+            "branch once you finish. Run no production build, release, packaging or deploy step. End "
+            f"{REPORT} with `## Assumptions`, what you took to be true without checking it, and `## Not checked`, "
+            "what you did not run or verify and why; write \"None.\" under either when there is nothing.")
+
+
 def research_job(project, task, again):
     """What a research task with no skill of its own is asked to do; in a revision round, only what the note asks."""
     note = f"{project['notes_dir']}/{slug(task['title'])}.md"
@@ -773,7 +786,15 @@ def research_job(project, task, again):
     return (f"Research the question below and write the result as a Markdown note at {note}. Cite the "
             "primary source for every factual claim, with its URL and the date you read it. Keep what you "
             "read and what you ran in separate, labelled sentences. End the note with a 'Proposed tickets' "
-            "section: the implementation tickets this research supports, each with acceptance criteria.")
+            f"section: the implementation tickets this research supports, each with acceptance criteria. {BUILT_IN}")
+
+
+def dev_job(again):
+    """What a dev task with no skill of its own is asked to do; in a revision round, only what the note asks."""
+    if again:
+        return f"This is a revision round. The work for this task is already committed on this branch. {REVISION}"
+    return ("Implement the change below, with tests. Write the tests first and see them fail without the change, "
+            f"then make the change that passes them. {BUILT_IN}")
 
 
 def job_of(cfg, task, again):
@@ -826,9 +847,7 @@ def job_of(cfg, task, again):
     elif task["kind"] == "research":
         job = research_job(project, task, again)
     else:
-        job = "Implement the change below, with tests."
-        if again:
-            job = f"This is a revision round. The work for this task is already committed on this branch. {REVISION}"
+        job = dev_job(again)
     if task["kind"] == "dev" and project["test"]:
         # The deck runs the command itself after every round, so a session that also runs it over and
         # over, or twice at once, only makes a slow suite slower for every other task.
