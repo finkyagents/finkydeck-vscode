@@ -665,8 +665,44 @@ class TasksTest(ProjectTest):
             self.assertIn(words, check, words)
         self.assertEqual((task["state"], task["round"], task["review"]["round"], len(self.fake.launched)), ("ready", 2, 2, 2))
         tasks.revise(self.cfg, task)  # and it can be sent back again, on the findings alone
-        self.assertEqual((task["state"], task["round"], "sent_back" in task), ("queued", 3, False))
+        self.assertEqual((task["state"], task["round"]), ("queued", 3))
         self.assertNotIn("The owner read the work", task["revision"])
+        self.assertNotIn("Take the finding", " ".join(web.notes(task, self.cfg)))
+
+    def test_send_back_returns_after_one_round_even_with_automatic_rounds_left(self):
+        task = self.at_the_limit()
+        self.cfg["review_rounds"] = 5
+        tasks.revise(self.cfg, task)
+        task, = self.tick()
+        self.edit(task, "two\n")
+        self.fake.test_runs = [1]
+        task, = self.tick("done")
+        self.assertIsNone(web.agent_for(self.cfg, task))
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["round"]), ("ready", 2))
+
+        tasks.revise(self.cfg, task, "Cover the empty file. token=example123")
+        task, = self.tick()
+        self.assertNotIn("example123", json.dumps(task))
+        self.assertIn("Cover the empty file.", self.fake.launched[-1]["prompt"])
+        self.edit(task, "three\n")
+        self.fake.verdicts = ["REVISE"]
+        for _ in range(2):
+            task, = self.tick("done")
+        self.assertIsNone(web.agent_for(self.cfg, task))
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["round"], len(self.fake.launched)), ("ready", 3, 3))
+
+    def test_send_back_holds_if_the_worktree_disappears_in_the_queue(self):
+        task = self.at_the_limit()
+        tasks.revise(self.cfg, task)
+        tree = tasks.work(task)
+        subprocess.run(["git", "worktree", "remove", str(tree)], cwd=self.repo, check=True)
+        task, = self.tick()
+        self.assertEqual(task["state"], "held")
+        self.assertIn("worktree", task["reason"])
+        self.assertFalse(tree.exists())
+        self.assertEqual(tools.git("rev-parse", task["branch"], cwd=self.repo).strip(), task["head"])
 
     def test_send_back_hands_over_a_failed_test_run_and_needs_words_when_nothing_came_with_the_work(self):
         self.cfg["review_rounds"] = 1

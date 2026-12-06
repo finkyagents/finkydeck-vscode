@@ -79,6 +79,7 @@ function fakeDeck() {
         "GET /api/task/1/file?side=base&path=src%2Fgone.ts": { text: "old\n", missing: false },
         "GET /api/task/1/log": { text: `output of ${detail.session_id}` },
         "POST /api/pause": { paused: true },
+        "POST /api/task/1/revise": { ...task, state: "queued" },
         "POST /api/config/reload": { applied: [{ scope: "deck", key: "max_parallel" }], restart: [] },
         "POST /api/shutdown": { stopping: true, pid: 4242, managed: false },
         "POST /api/task": { ...task, id: 2, state: "queued", title: "Queued from VS Code" },
@@ -153,6 +154,21 @@ describe("FinkyDeck extension", () => {
   it("reads the deck's state signed in with the token from SecretStorage, never a file", async () => {
     await until(() => deck.calls.some((c) => c.url === "/api/state"), "GET /api/state");
     for (const call of deck.calls) assert.equal(call.auth, BEARER);
+  });
+
+  it("sends the owner's note, allows an empty note and cancels without posting", async () => {
+    const original = vscode.window.showInputBox;
+    const before = deck.calls.length;
+    try {
+      for (const note of ["Cover the empty file.", "", undefined]) {
+        vscode.window.showInputBox = async () => note;
+        await vscode.commands.executeCommand("finkydeck.revise", { id: 1 });
+      }
+    } finally {
+      vscode.window.showInputBox = original;
+    }
+    const sent = deck.calls.slice(before).filter((c) => c.url === "/api/task/1/revise");
+    assert.deepEqual(sent.map((c) => [c.method, c.body]), [["POST", { note: "Cover the empty file." }], ["POST", { note: "" }]]);
   });
 
   const pages = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs)
