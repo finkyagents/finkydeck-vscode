@@ -43,7 +43,8 @@ repository.
 
 ## Secrets
 
-The deck stores no credential of its own but token hashes, and redacts the secret shapes it knows from
+The deck stores no credential of its own but token hashes and, once you sign in to GitHub with it, that
+sign-in in your login Keychain. It redacts the secret shapes it knows from
 its log and the records it keeps (see [Redaction](#redaction)). Text it reads from GitHub and from your
 files keeps its original content.
 
@@ -55,6 +56,14 @@ files keeps its original content.
 - **FinkyDeck: Reset sign-in** makes a new token and pairs it; the old one stops working at once.
   `python3 -m deck pair --list` names the paired profiles, and `--revoke <label>` drops one. A revoked
   profile stays out until Reset sign-in is run in it.
+- **The GitHub sign-in** comes from the public FinkyDeck GitHub App's device flow: `deck signin`, or the
+  extension through `POST /api/signin`, shows a code you enter on github.com. The App's client id is
+  public, and the deck carries no client secret. The access token and its refresh token are kept
+  together in one login Keychain item, `finkydeck.github`, never in a file, a log, the deck's state or an
+  API answer. They go to `security` on its standard input, never on a command line. Near its expiry the
+  refresh token replaces both, under a lock in the deck's home, so only one process spends it; a refresh
+  GitHub refuses drops both, and you sign in again. `deck signout` drops them; GitHub lists the App's
+  authorization until you revoke it in your GitHub settings.
 - **The deck holds no other credential.** The `gh`, worker and reviewer sign-ins stay in their own
   keychain entries, and the deck never reads them.
 - **Worker and reviewer sessions get an allow-listed environment.** Of what is exported where the deck
@@ -136,6 +145,7 @@ Everything lives in the deck's home, `~/.finkydeck` (or `FINKYDECK_HOME`), creat
 | `token.hash` | The paired clients' token hashes, mode 0600 |
 | `deck.log` | The deck's output, redacted, mode 0600, rotated at 5 MB keeping two older files |
 | `deck.pid` | The running deck's pid |
+| `github.lock` | Empty; held while the GitHub sign-in is written, replaced or dropped |
 | `tasks/<id>/` | Each task's record, report, test output and the reviewer's findings; removed `keep_finished_days` after the task finishes |
 | `boards/` | The boards' last-read rows, mode 0600; a board's copy goes when it leaves the list |
 | `keep_going.json` | The Keep going switches |

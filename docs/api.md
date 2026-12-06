@@ -35,10 +35,21 @@ At most 4 labels are paired at once; `python3 -m deck pair --list` names them.
 | Call | What it does |
 |---|---|
 | `GET /api/state` | Every task, the queue, the projects, this deck process (pid, start time, checkout, version, whether launchd runs it) and the usage windows. Each task carries its status line and the `actions` it allows |
-| `GET /api/events` | Server-Sent Events: `event: <topic>` with `data: {"rev": n}` whenever `tasks`, `status`, `limits` or a board (`board:<owner>/<n>`) changes, and a `: ping` comment every 15 seconds. An event says only what changed; read it again. At most 8 streams are open at once, and a ninth gets 429. The stream ends when the deck stops |
+| `GET /api/events` | Server-Sent Events: `event: <topic>` with `data: {"rev": n}` whenever `tasks`, `status`, `limits`, `signin` or a board (`board:<owner>/<n>`) changes, and a `: ping` comment every 15 seconds. An event says only what changed; read it again. At most 8 streams are open at once, and a ninth gets 429. The stream ends when the deck stops |
 | `POST /api/pause`, `POST /api/resume` | Stop or restart taking queued work. Running work goes on |
 | `POST /api/config/reload` | Read `config.toml` again and apply every setting a running deck can change. Answers `{applied: [{scope, key}], restart: [key]}`; `restart` names changes that wait for the next start. A file the deck would refuse gets 409, and the deck keeps what it had |
 | `POST /api/shutdown` `{force?}` | Stop the deck. Without `force`, it answers 409 with the `busy` tasks while a test run or review would be cut short; with it, those end with the deck and run again after it starts |
+
+## Signing in to GitHub
+
+The deck signs in to GitHub with the public FinkyDeck GitHub App's device flow and keeps the tokens in
+your login Keychain. No answer carries a token or the device code.
+
+| Call | What it does |
+|---|---|
+| `GET /api/signin` | `{signed_in, expires, refresh_expires, pending, error}`: whether the Keychain holds a sign-in and when its access and refresh tokens lapse (epoch seconds, `null` when they do not), the `{user_code, verification_uri, expires}` to show while a sign-in waits, and why the last one ended without one |
+| `POST /api/signin` | Start a sign-in, or show the one that waits. Show the `pending.user_code` and open its `verification_uri`; the deck polls GitHub until the code is entered or lapses, then raises the `signin` event |
+| `POST /api/signout` | Drop the tokens from the Keychain and stop a sign-in that waits |
 
 ## Tasks
 
@@ -99,5 +110,7 @@ The same deck, from a checkout of this repository, with a Python 3.11 or newer:
 | `python3 -m deck add <project> <kind> "<title>" "<prompt>"` | Queue a task; `-` as the prompt reads it from standard input |
 | `python3 -m deck list` | Print every task's id, state and title |
 | `python3 -m deck pair` | Pair, list or revoke a client's sign-in |
+| `python3 -m deck signin` | Sign in to GitHub: enter the code it shows at the address it names; `--status` says whether you are signed in and until when |
+| `python3 -m deck signout` | Drop the GitHub sign-in from the Keychain |
 | `python3 -m deck reap` | End the reviews and test runs a killed deck left running |
 | `python3 -m deck vscode` | Build the extension as a `.vsix` and install it with `code` |
