@@ -1,5 +1,6 @@
-"""The reviewer interface: which reviewer a project's role picks, and a stand-in reviewer driving the review
-and revision rounds through it the way Codex does. Claude and gh are faked; git runs for real."""
+"""The reviewer interface: which reviewer a project's role picks, a stand-in reviewer driving the review
+and revision rounds through it the way Codex does, and Copilot's review, whose reply is checked and repaired
+here. Claude, gh and copilot are faked; git runs for real."""
 
 import importlib.util
 import unittest
@@ -8,12 +9,13 @@ if importlib.util.find_spec("deck.reviewers") is None:
     raise unittest.SkipTest("deck/reviewers.py is not here yet")
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 
-from support import ProjectTest
+from support import REDACT_CASES, ProjectTest
 
-from deck import config, reviewers, tasks
+from deck import config, reviewers, tasks, tools
 
 
 class Double:
@@ -27,9 +29,9 @@ class Double:
     def hold(self, cap):
         return self.held
 
-    def start(self, cwd, result, prompt, settings, recheck=False, timeout=None, pass_env=()):
+    def start(self, cwd, result, prompt, settings, recheck=False, timeout=None, pass_env=(), commits=None):
         self.started.append({"cwd": cwd, "prompt": prompt, "settings": settings, "recheck": recheck,
-                             "timeout": timeout, "pass_env": list(pass_env)})
+                             "timeout": timeout, "pass_env": list(pass_env), "commits": commits})
         verdict = self.verdicts.pop(0) if self.verdicts else "APPROVED"
         findings = [] if verdict == "APPROVED" else [{
             "severity": "critical", "file": "a.txt", "line": 1, "claim": "Off by one", "why_it_matters": "Breaks",
@@ -71,9 +73,11 @@ class ReviewersTest(ProjectTest):
         self.assertEqual(reviewers.chosen(project), (reviewers.REVIEWERS["codex"], project["reviewer"]))
         self.assertEqual(reviewers.chosen(self.cfg["projects"]["demo"]),
                          (self.double, self.cfg["projects"]["demo"]["reviewer"]))
-        # The deck has no reviewer on Copilot yet: Codex reviews, on its own defaults, since gpt-6.2-sol names
-        # no Copilot model the owner meant for Codex.
         project["reviewer"]["agent"] = "copilot"
+        self.assertEqual(reviewers.chosen(project), (reviewers.REVIEWERS["copilot"], project["reviewer"]))
+        # The deck has no reviewer on Claude yet: Codex reviews, on its own defaults, since gpt-6.2-sol names
+        # no Claude model the owner meant for Codex.
+        project["reviewer"]["agent"] = "claude"
         self.assertEqual(reviewers.chosen(project), (reviewers.REVIEWERS["codex"], {}))
 
     def test_a_stand_in_reviewer_drives_a_revision_round(self):
@@ -84,6 +88,7 @@ class ReviewersTest(ProjectTest):
         first, = self.double.started
         self.assertEqual((first["recheck"], first["settings"]["model"], first["cwd"], first["pass_env"], first["timeout"]),
                          (False, "m1", tasks.work(task), ["NODE_OPTIONS"], self.cfg["codex_timeout_minutes"] * 60))
+        self.assertEqual(first["commits"], (task["base"], task["head"]))  # the diff the prompt asks it to read
         self.assertIn("Goal: give an independent review", first["prompt"])
         task, = self.tick("done")  # REVISE: round 2 starts on the findings
         self.assertEqual((task["state"], task["round"], task["review"]["verdict"]), ("working", 2, "REVISE"))
@@ -93,6 +98,7 @@ class ReviewersTest(ProjectTest):
         task = self.tick_until(task, "ready")
         _, again = self.double.started
         self.assertEqual(again["recheck"], True)  # it checks the fix against its own findings
+        self.assertEqual(again["commits"], (reviewed, task["head"]))  # only the revision's diff
         for words in ("Goal: check a revision", f"git diff {reviewed} {task['head']}", "Off by one"):
             self.assertIn(words, again["prompt"], words)
         self.assertEqual((task["round"], task["review"]["verdict"], self.fake.review_args), (2, "APPROVED", []))
@@ -116,6 +122,145 @@ class ReviewersTest(ProjectTest):
         self.assertEqual(self.fake.review_args, [("gpt-6.2-sol", "high"), ("gpt-6.2-sol", "low"), ("", "high")])
         self.assertEqual((self.fake.review_env, self.fake.reviews), ([["NODE_OPTIONS"], [], []], ["Review", "Check", "Check"]))
         self.assertEqual(codex.hold(75), None)
+
+
+APPROVED = {"verdict": "APPROVED", "summary": "Read the change.", "findings": []}
+SCHEMA_ECHO = json.loads(tools.SCHEMA.read_text(encoding="utf-8"))  # a reply Copilot has given: the schema itself
+
+
+def stream(reply):
+    """What `copilot -p --output-format json` prints for a turn that reads a file, then replies `reply`."""
+    events = [{"type": "user.message", "data": {"content": "Review"}},
+              {"type": "assistant.message", "data": {"content": "Reading the diff.", "toolRequests": [
+                  {"name": "view", "arguments": {"path": "a.txt"}}]}},
+              {"type": "assistant.message", "data": {"content": reply, "toolRequests": []}},
+              {"type": "result", "exitCode": 0}]
+    return "".join(json.dumps(event) + "\n" for event in events)
+
+
+def inline_threads():
+    """Run the work deck.tools hands a thread at once, in the test's own thread."""
+    return patch("deck.tools.threading.Thread", lambda target, **_: type("T", (), {"start": staticmethod(target)})())
+
+
+class CopilotTest(ProjectTest):
+    """Copilot's review: `copilot -p` with view, rg and glob alone, the diff in its prompt, and a reply that is
+    checked against the schema, repaired once in the same session, or else holds the task."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg["projects"]["demo"]["reviewer"] = {"agent": "copilot", "model": "gpt-6.2-sol", "effort": "high",
+                                                    "recheck_effort": "low"}
+        self.replies, self.calls = [], []
+        others = tools.run
+
+        def run(args, cwd=None, timeout=60, raw=False, env=None, **passed):
+            if args[0] != "copilot":
+                return others(args, cwd, timeout, raw, env=env, **passed)
+            self.calls.append({"args": [str(arg) for arg in args], "cwd": cwd, "timeout": timeout, "env": env})
+            reply = self.replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return stream(reply)
+        for patcher in (patch("deck.tools.run", run), inline_threads()):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    tick_until = ReviewersTest.tick_until
+
+    def prompt(self, call):
+        args = call["args"]
+        return args[args.index("-p") + 1]
+
+    def review(self, *replies, recheck=False):
+        """Run one Copilot review of the repository's last commit on `replies`; its findings, or None and the
+        reason in its .error file."""
+        self.replies = [reply if isinstance(reply, (str, Exception)) else json.dumps(reply) for reply in replies]
+        result = Path(self.temp.name) / "review.json"
+        for path in (result, result.with_suffix(".error")):
+            path.unlink(missing_ok=True)
+        with (self.repo / "a.txt").open("a", encoding="utf-8") as file:
+            file.write("one\n")
+        tools.git("add", "a.txt", cwd=self.repo)
+        tools.git("commit", "-qm", "Add a", cwd=self.repo)
+        commits = (tools.git("rev-parse", "HEAD~1", cwd=self.repo).strip(), tools.git("rev-parse", "HEAD", cwd=self.repo).strip())
+        copilot, settings = reviewers.chosen(self.cfg["projects"]["demo"])
+        copilot.start(self.repo, result, "Goal: review.", settings, recheck=recheck, timeout=600,
+                      pass_env=["NODE_OPTIONS"], commits=commits)
+        self.assertFalse(tools.running(result))
+        if result.exists():
+            return json.loads(result.read_text(encoding="utf-8"))
+        return None, result.with_suffix(".error").read_text(encoding="utf-8")
+
+    def test_copilot_reviews_with_read_only_tools_and_the_diff_in_its_prompt(self):
+        with patch.dict(os.environ, {"GH_TOKEN": "t", "NODE_OPTIONS": "--x"}):
+            self.assertEqual(self.review(APPROVED), APPROVED)
+        call, = self.calls
+        args, prompt = call["args"], self.prompt(call)
+        self.assertEqual((args[0], call["cwd"]), ("copilot", self.repo))
+        self.assertEqual(args[args.index("--available-tools") + 1:][:3], ["view", "rg", "glob"])
+        self.assertEqual(args[args.index("--deny-tool") + 1:][:4], ["write", "shell", "url", "memory"])
+        for flag in ("--disable-builtin-mcps", "--disallow-temp-dir", "--no-ask-user"):
+            self.assertIn(flag, args)
+        self.assertNotIn("--allow-all-tools", args)
+        self.assertEqual((args[args.index("--model") + 1], args[args.index("--reasoning-effort") + 1]),
+                         ("gpt-6.2-sol", "high"))
+        self.assertEqual(args[args.index("--output-format") + 1], "json")
+        self.assertLessEqual(call["timeout"], 600)
+        # It has no shell to run git with: the diff is in its prompt, and the shape its reply must have.
+        for words in ("Goal: review.", "diff --git a/a.txt b/a.txt", "+one", '"verdict"', "nothing else"):
+            self.assertIn(words, prompt, words)
+        self.assertEqual((call["env"].get("GH_TOKEN"), call["env"].get("NODE_OPTIONS")), (None, "--x"))
+        self.assertIsNone(reviewers.REVIEWERS["copilot"].hold(75))
+
+    def test_a_reply_with_words_around_its_findings_is_read_and_a_recheck_takes_its_own_effort(self):
+        revise = {"verdict": "REVISE", "summary": "One defect.", "findings": [{
+            "severity": "warning", "file": "a.txt", "line": 1, "claim": "Wrong", "why_it_matters": "Breaks", "fix": None}]}
+        reply = f"The review:\n```json\n{json.dumps(revise, indent=1)}\n```\nThat is all."
+        self.assertEqual(self.review(reply, recheck=True), revise)
+        args = self.calls[0]["args"]
+        self.assertEqual(args[args.index("--reasoning-effort") + 1], "low")
+
+    def test_one_repair_in_the_same_session(self):
+        self.assertEqual(self.review(SCHEMA_ECHO, APPROVED), APPROVED)
+        first, repair = self.calls
+        session = first["args"][first["args"].index("--session-id") + 1]
+        self.assertEqual(repair["args"][repair["args"].index("--session-id") + 1], session)
+        self.assertEqual(repair["args"][repair["args"].index("--available-tools") + 1:][:3], ["view", "rg", "glob"])
+        self.assertIn("findings do not match the schema", self.prompt(repair))
+        self.assertNotIn("diff --git", self.prompt(repair))  # the session has the diff already
+
+    def test_a_failed_repair_leaves_an_error_and_no_findings(self):
+        self.assertEqual(self.review("Looks fine to me.", SCHEMA_ECHO),
+                         (None, "Copilot's findings do not match the schema, after one repair"))
+        self.assertIn("no JSON object", self.prompt(self.calls[1]))
+        disagrees = {"verdict": "APPROVED", "summary": "x", "findings": [{
+            "severity": "critical", "file": None, "line": None, "claim": "Wrong", "why_it_matters": "Breaks", "fix": None}]}
+        self.assertEqual(self.review(disagrees, disagrees),
+                         (None, "Copilot's findings disagree with its verdict, after one repair"))
+        self.assertEqual(self.review(tools.Hold("`copilot -p Goal:` failed: Model is not available")),
+                         (None, "`copilot -p Goal:` failed: Model is not available"))
+
+    def test_the_reply_is_the_last_message_with_words_in_it(self):
+        said = stream("First.") + json.dumps({"type": "assistant.message", "data": {"content": " "}}) + "\n"
+        self.assertEqual(reviewers.reply_of(said), "First.")
+        self.assertEqual(reviewers.reply_of("Plain text, no events."), "Plain text, no events.")
+        self.assertEqual(reviewers.findings_in("[1, 2] and {not json"), (None, "reply holds no JSON object"))
+
+    def test_findings_that_quote_a_secret_reach_disk_redacted(self):
+        fake = REDACT_CASES["cases"][2]
+        quoted = {"verdict": "APPROVED", "summary": f"It logs {fake['text']}", "findings": []}
+        self.assertEqual(self.review(quoted)["summary"], f"It logs {fake['redacted']}")
+
+    def test_a_task_whose_review_fails_its_repair_is_held(self):
+        self.replies = ["No findings.", "Still no findings."]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        task = self.tick_until(task, "held")
+        self.assertEqual((task["held_from"], len(self.calls)), ("reviewing", 2))
+        self.assertIn("after one repair", task["reason"])
+        self.assertIn("diff --git a/a.txt b/a.txt", self.prompt(self.calls[0]))
 
 
 if __name__ == "__main__":
