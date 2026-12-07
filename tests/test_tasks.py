@@ -2562,6 +2562,24 @@ class TasksTest(ProjectTest):
         self.assertEqual(third["state"], "working")  # started in the same pass
 
 
+class SessionNameTest(unittest.TestCase):
+    """Each launch of a task names a session no earlier launch of it used, since the name is the folder
+    its turns are kept in."""
+
+    def test_a_launch_names_its_session_by_the_task_and_the_second_it_starts(self):
+        self.assertEqual(tasks.session_name({"id": 4}, 1_700_000_000.7), "deck-4-1700000000")
+        self.assertEqual(tasks.session_name({"id": 4, "session": "deck-4-1699999990"}, 1_700_000_000.2), "deck-4-1700000000")
+
+    def test_a_second_launch_in_the_same_second_gets_a_session_of_its_own(self):
+        self.assertEqual(tasks.session_name({"id": 4, "session": "deck-4-1700000000"}, 1_700_000_000.9), "deck-4-1700000001")
+        # One more launch in that second still moves past the name the last one took.
+        self.assertEqual(tasks.session_name({"id": 4, "session": "deck-4-1700000001"}, 1_700_000_000.9), "deck-4-1700000002")
+
+    def test_a_session_kept_from_another_task_or_shape_does_not_move_the_name(self):
+        self.assertEqual(tasks.session_name({"id": 4, "session": "deck-14-1700000005"}, 1_700_000_000), "deck-4-1700000000")
+        self.assertEqual(tasks.session_name({"id": 4, "session": "an-old-name"}, 1_700_000_000), "deck-4-1700000000")
+
+
 class SystemTest(unittest.TestCase):
     """The calls deck.tasks makes through deck.system: opening a name inside a folder without following a
     link, and running a command inside a folder given as an open descriptor."""
