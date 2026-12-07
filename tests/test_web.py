@@ -176,6 +176,17 @@ class SignInTest(ApiTest):
         self.assertEqual(fetch("/", headers={"Host": "evil.example"})[0], 400)  # DNS rebinding
         self.assertEqual(fetch("/api/state", headers={"Host": "evil.example", "Authorization": f"Bearer {TOKEN}"})[0], 400)
 
+    def test_a_refused_path_never_logs_a_token_even_one_not_yet_signed_in_with(self):
+        self.sign_in()
+        server = FakeServer(self.cfg)
+        with patch.object(web, "SIGN_IN", tokens.Checker()):  # this deck has not let the token in yet
+            for path in (f"/{TOKEN}", f"/api/task/{TOKEN}", f"/api/{TOKEN}/log"):
+                connection = self.connect(server)
+                connection.request("GET", path)
+                self.assertIn(connection.getresponse().status, (401, 404), path)
+        self.assertEqual(self.logged, ['"GET /«redacted:deck-token»" 404 -', '"GET /api/task/«redacted:deck-token»" 401 -',
+                                       '"GET /api/«redacted:deck-token»/log" 401 -'])
+
     def test_child_processes_inherit_no_sign_in(self):
         """The deck holds no token to pass on: Start gives it none, and the commands it runs get its own
         environment (sessions, Codex) or less (tests)."""
@@ -192,7 +203,7 @@ class SignInTest(ApiTest):
             tools.spawn(["true"], env=tools.TEST_ENV)
         self.assertEqual(len(seen), 2)
         for env in seen:
-            self.assertFalse([key for key, value in env.items() if TOKEN in value or tokens.digest(TOKEN) in value])
+            self.assertFalse([key for key, value in env.items() if TOKEN in value or tokens.read()[0]["scrypt"]["hash"] in value])
 
 
 class TaskCallTest(ApiTest):

@@ -8,8 +8,8 @@ outside `/api/` is 404.
 ## Signing in
 
 - The deck answers only requests addressed to `127.0.0.1:<port>`; any other `Host` gets 400.
-- Every call needs `Authorization: Bearer <token>`. The deck keeps only each token's SHA-256, in
-  `token.hash` in its home. A token it does not know gets 401.
+- Every call needs `Authorization: Bearer <token>`. The deck keeps only each token's salted scrypt hash,
+  in `token.hash` in its home. A token it does not know gets 401.
 - The extension makes its own token and pairs it. To call the API from a terminal, pair a token of your
   own under its own label; `deck pair` reads it on standard input, never from its command line:
 
