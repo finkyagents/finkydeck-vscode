@@ -213,10 +213,6 @@ def sign_in_fix(agent):
 
 # GitHub issues, read and written through deck.github
 
-def repo_args(repo):
-    """--repo for a repository-scoped gh call. gh otherwise picks the checkout's default repository, which
-    need not be the one the project's configured remote names (config's `remote`)."""
-    return [f"--repo={repo}"] if repo else []
 # Only people with a hand in the repository write issues an agent may be started on.
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 

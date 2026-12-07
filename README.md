@@ -60,6 +60,8 @@ committed is lost.
 While a pull request's checks run, the deck reads them each minute, and otherwise every five minutes. When
 they fail on a head commit it has not tried before, and the task's branch is on that commit, it starts
 **Fix checks** itself, up to `fix_checks_rounds` rounds a pull request; after that the button is yours.
+Fix checks downloads the end of each failed GitHub Actions job's log and gives it to the session in its
+brief, so the session needs no GitHub sign-in of its own.
 
 The deck never answers a session for you. When a session asks a question, its card moves to **Needs
 you**, and **Attach** opens a terminal on that session.
