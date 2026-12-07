@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, cast
@@ -181,34 +182,47 @@ def agent_env(agent, pass_env=(), environ=None):
 AGENT_LOGIN = {"claude": (["claude", "auth", "status"], "claude auth login"),
                "codex": (["codex", "login", "status"], "codex login")}
 SIGNED_OUT = {"claude": re.compile(r'"loggedIn"\s*:\s*false'), "codex": re.compile(r"^Not logged in", re.MULTILINE)}
+# An agent with no status command reads its sign-in itself, from the environment its sessions get: False when it
+# is signed out, True when signed in, None when it cannot tell; with the command that signs it in. deck.copilot
+# adds Copilot's.
+SIGN_IN: dict[str, tuple[Callable[[dict[str, str]], bool | None], str]] = {}
 LOGIN_SECONDS = 600  # how long a sign-in the status command read is trusted before it is read again
 _signed_in: dict[str, float] = {}  # agent -> when its status command last said it is signed in
 
 
 def signed_in(agent, pass_env=(), fresh=False):
-    """Whether `agent`'s command line is signed in, as its status command says, in the environment a session
-    of it gets. A sign-out is read again each time, so a sign-in shows on the next call; a sign-in is trusted
-    for LOGIN_SECONDS, unless `fresh` asks again, as a start does, since the owner may have signed out since.
-    What the deck cannot read (no status command for the agent, one that fails another way or gives no
-    answer) counts as signed in: the agent's start then fails, saying why."""
+    """Whether `agent`'s command line is signed in, as its status command (or its SIGN_IN reader) says, in the
+    environment a session of it gets. A sign-out is read again each time, so a sign-in shows on the next call; a
+    sign-in is trusted for LOGIN_SECONDS, unless `fresh` asks again, as a start does, since the owner may have
+    signed out since. What the deck cannot read (no way known to read the agent's sign-in, a status command that
+    fails another way or gives no answer) counts as signed in: the agent's start then fails, saying why."""
     trusted = not fresh and time.time() - _signed_in.get(agent, -LOGIN_SECONDS) < LOGIN_SECONDS
-    if agent not in AGENT_LOGIN or trusted:
+    if trusted or agent not in {*AGENT_LOGIN, *SIGN_IN}:
         return True
-    try:
-        done = spawn(AGENT_LOGIN[agent][0], timeout=20, env=agent_env(agent, pass_env), text=True, encoding="utf-8")
-    except (OSError, subprocess.TimeoutExpired):
-        return True
-    if done.returncode == 1 and SIGNED_OUT[agent].search(f"{done.stdout}\n{done.stderr}"):
+    env = agent_env(agent, pass_env)
+    said = SIGN_IN[agent][0](env) if agent in SIGN_IN else status_says(agent, env)
+    if said is False:
         _signed_in.pop(agent, None)
         return False
-    if done.returncode == 0:
+    if said:
         _signed_in[agent] = time.time()
     return True
 
 
+def status_says(agent, env):
+    """What `agent`'s status command says of its sign-in: False signed out, True signed in, None unread."""
+    try:
+        done = spawn(AGENT_LOGIN[agent][0], timeout=20, env=env, text=True, encoding="utf-8")
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode == 1 and SIGNED_OUT[agent].search(f"{done.stdout}\n{done.stderr}"):
+        return False
+    return True if done.returncode == 0 else None
+
+
 def sign_in_fix(agent):
     """The hold of a task whose agent is signed out, naming the command that signs it in."""
-    return f"`{agent}` is not signed in. Sign in with `{AGENT_LOGIN[agent][1]}`, then Retry."
+    return f"`{agent}` is not signed in. Sign in with `{(SIGN_IN.get(agent) or AGENT_LOGIN[agent])[1]}`, then Retry."
 
 
 # GitHub issues, read and written through deck.github

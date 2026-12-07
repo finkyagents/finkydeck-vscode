@@ -23,7 +23,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-from . import config, github, onboard, preflight, redact, tasks, tokens, tools, vsix, web
+from . import config, github, onboard, preflight, redact, reviewers, tasks, tokens, tools, vsix, web, workers
 
 LABEL = web.LABEL
 
@@ -123,6 +123,21 @@ def github_signin(cfg):
             check("github-signin", signin, True) if signed else warn("github-signin", signin, "python3 -m deck signin")]
 
 
+def copilot_checks(cfg):
+    """Copilot on the deck's PATH and signed in, once a project's worker or reviewer is Copilot. Its sign-in is
+    looked for where Copilot looks for one (deck.copilot.signed_in), which shows no token."""
+    if not any(workers.of(cfg, name).name == "copilot" or reviewers.chosen(project)[0].name == "copilot"
+               for name, project in cfg["projects"].items()):
+        return []
+    found = shutil.which("copilot")
+    if not found:
+        return [check("tool-copilot", "copilot on PATH", False, system.INSTALL["copilot"], "no copilot on the deck's PATH")]
+    signed = tools.signed_in("copilot", tasks.passed_env(cfg), fresh=True)
+    return [check("tool-copilot", "copilot on PATH", True, detail=found),
+            check("copilot-signin", "Copilot CLI signed in", signed, "copilot login", "" if signed else
+                  "Copilot has no token in its environment and no account `copilot login` stored, and gh is not signed in")]
+
+
 def doctor():
     """What the deck needs and whether it has it, each with how to fix it: Python, the commands it runs,
     gh's project scope, config.toml, the GitHub App's client id and sign-in, and each project's checkout, GitHub
@@ -147,7 +162,7 @@ def doctor():
         except (OSError, ValueError) as error:
             checks.append(check("config", f"Settings in {path}", False, f"fix {path}", str(error)))
     if cfg is not None:
-        checks += github_signin(cfg)
+        checks += github_signin(cfg) + copilot_checks(cfg)
     if cfg is not None and not cfg["projects"]:
         checks.append(check("projects", "At least one project", False,
                             "FinkyDeck: Add workspace folder as project, or python3 -m deck add-project <path>"))

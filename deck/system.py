@@ -28,7 +28,8 @@ BLOCKED_SERVICES = ["com.apple.coreservices.launchservicesd", "com.apple.coreser
 
 # How to get each command the deck runs, for doctor's Setup list.
 INSTALL = {"python": "brew install python@3.12", "claude": "brew install --cask claude-code",
-           "codex": "brew install --cask codex", "gh": "brew install gh", "git": "xcode-select --install"}
+           "codex": "brew install --cask codex", "copilot": "brew install copilot-cli", "gh": "brew install gh",
+           "git": "xcode-select --install"}
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")  # the folders a login service's PATH ends with
 
 

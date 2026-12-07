@@ -12,7 +12,10 @@ A turn's standard output is one JSON event per line (--output-format=json). The 
 Every option that takes a value is given it after "=", so an owner's answer that starts with "-" is still
 the prompt, not a flag."""
 
+import json
 import re
+import subprocess
+from pathlib import Path
 
 from . import tools, turns, workers
 
@@ -24,6 +27,8 @@ LIMITS = re.compile(r"rate limit|quota|AI credit|session limit", re.IGNORECASE)
 # assisted-approval judge alone: Copilot ignores that flag where managed policy blocks it, and --allow-all-tools
 # beside it would then allow every tool.
 MODES = {"bypassPermissions": ("--allow-all",), "auto": ("--assisted-approval",), "acceptEdits": ("--allow-tool=write",)}
+# The tokens Copilot takes from its environment before any stored sign-in, in its order; agent_env passes only the first.
+TOKENS = ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
 
 
 class Copilot(turns.Turns):
@@ -55,7 +60,7 @@ class Copilot(turns.Turns):
         return [*self.command(prompt, mode, model, effort, add_dirs, settings, budget), f"--session-id={own}"]
 
     def reopen(self, own):
-        raise tools.Hold("The deck does not attach to a Copilot session yet")
+        return [self.name, "--disable-builtin-mcps", "--resume", own]
 
     def own_session(self, events):
         started = next((event.get("data") or {} for event in events if event.get("type") == "session.start"), {})
@@ -82,4 +87,42 @@ class Copilot(turns.Turns):
         return max(totals, default=0) / NANO
 
 
+def homes(env):
+    """The folders Copilot started with `env` reads its config.json from."""
+    return [Path(env["COPILOT_HOME"]) if env.get("COPILOT_HOME") else Path(env.get("HOME") or Path.home()) / ".copilot",
+            *([Path(env["XDG_CONFIG_HOME"]) / ".copilot"] if env.get("XDG_CONFIG_HOME") else [])]
+
+
+def record(config):
+    """A Copilot config.json, read past the comment lines Copilot writes above its JSON; {} when there is none."""
+    try:
+        text = config.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    return json.loads("".join(line for line in text.splitlines(keepends=True) if not line.lstrip().startswith("//")))
+
+
+def signed_in(env):
+    """Whether Copilot started with `env` has a sign-in, looked for where Copilot looks, in its order: a token in
+    its environment, an account `copilot login` stored, then gh's sign-in. Copilot has no status command, and
+    gh's is read by its exit code alone, so no token is read or shown. None when the deck cannot tell."""
+    if any(env.get(name) for name in TOKENS):
+        return True
+    try:
+        stored = [record(home / "config.json") for home in homes(env)]
+    except (OSError, ValueError):
+        return None
+    if any(isinstance(found, dict) and found.get("loggedInUsers") for found in stored):
+        return True
+    try:
+        done = subprocess.run(["gh", "auth", "token"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=20, check=False)
+    except FileNotFoundError:
+        return False
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.returncode == 0
+
+
 workers.WORKERS["copilot"] = Copilot()
+tools.SIGN_IN["copilot"] = (signed_in, "copilot login")
