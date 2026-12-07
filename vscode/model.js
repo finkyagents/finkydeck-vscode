@@ -600,11 +600,14 @@ function githubLink(url) {
   return typeof url === "string" && url.length <= 512 && /^https:\/\/github\.com\/[^\s"'<>\\]*$/.test(url) ? url : "";
 }
 
-/** @type {Record<string, (row: any, install: string) => { label: string, detail: string, fix: string, url?: string }>} */
+/** @type {Record<string, (row: any, install: string) => { label: string, detail: string, fix: string, url?: string, action?: string }>} */
 const GITHUB_PROBLEMS = {
+  // The App's name is the user's to set (github_app_slug): with none, the row opens Settings and proposes one.
   not_installed: (r, install) => ({
-    label: `${r.project}: the GitHub App is not installed on ${r.owner}`, fix: "Install the App", url: install,
-    detail: `Fix: install FinkyDeck's GitHub App on ${r.owner} and give it ${r.repo}.` }),
+    label: `${r.project}: the GitHub App is not installed on ${r.owner}`, fix: install ? "Install the App" : "Name the App in Settings",
+    url: install, ...(install ? {} : { action: "openSettings" }),
+    detail: `Fix: install FinkyDeck's GitHub App on ${r.owner} and give it ${r.repo}.` +
+            (install ? "" : " For an install button here, set github_app_slug in Settings to the App's name, such as finkydeck.") }),
   approval_pending: (r) => ({
     label: `${r.project}: ${r.owner} has not approved the GitHub App yet`, fix: "Open the organization's apps",
     url: `https://github.com/organizations/${encodeURIComponent(r.owner)}/settings/installations`,
@@ -663,7 +666,7 @@ function githubModel(signin, access, requested, now) {
     const shown = GITHUB_PROBLEMS[problem](r, githubLink(access.install));
     const url = githubLink(shown.url);
     rows.push({ ...shown, id: `github-${problem}-${String(r.project)}`.replace(/[^A-Za-z0-9_-]/g, "-"), url,
-                ...(url ? { action: "githubOpen" } : { fix: "" }), problem, owner: r.owner, account: String(r.account || "") });
+                ...(url ? { action: "githubOpen" } : shown.action ? {} : { fix: "" }), problem, owner: r.owner, account: String(r.account || "") });
   }
   return { signedIn: Boolean(signin.signed_in), rows };
 }
