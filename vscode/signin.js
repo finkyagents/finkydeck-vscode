@@ -1,6 +1,6 @@
 // The deck's sign-in, on VS Code's side. The extension makes the token (32 random bytes, base64url) and
 // keeps it only in memory and in VS Code's SecretStorage, which the OS keychain protects. The deck keeps
-// only its sha256, in <home>/token.hash, under this profile's label: `python -m deck pair` puts it there,
+// only its salted scrypt, in <home>/token.hash, under this profile's label: `python -m deck pair` puts it there,
 // reading the token on standard input, never from its arguments or environment. The token never goes to
 // settings, globalState, a log, an Output channel or a webview.
 // No `vscode` import: SecretStorage and the pair command are passed in, so `node --test` can check it.
@@ -14,6 +14,9 @@ const KEY = "finkydeck.token"; // + ":" + the deck's home: a token per deck home
 const TOKEN = /^[A-Za-z0-9_-]{43,128}$/; // what the deck pairs
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const REPAIR_MS = 30000; // a refused sign-in pairs again at most this often
+const DIGEST = /^[0-9a-f]{64}$/;
+const SALT = /^(?:[0-9a-f]{2}){16,64}$/;
+const MEMORY_MOST = 256 * 2 ** 20; // as the deck bounds it: token.hash can't make scrypt take more
 
 function makeToken() {
   return crypto.randomBytes(32).toString("base64url");
@@ -31,21 +34,46 @@ function profileLabel(globalStorage) {
   return `vscode-${folder === "User" ? "default" : folder}`.replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 64);
 }
 
-// The hashes <home>/token.hash pairs; none when there is no such file or it cannot be read. Not secret.
-/** @param {string} home @returns {string[]} */
-function pairedHashes(home) {
+// The entries <home>/token.hash pairs; none when there is no such file or it cannot be read. Not secret.
+/** @param {string} home @returns {any[]} */
+function pairedEntries(home) {
   try {
     /** @type {any} */
     const parsed = JSON.parse(fs.readFileSync(path.join(home, "token.hash"), "utf8"));
-    return Array.isArray(parsed.pairs) ? parsed.pairs.filter((p) => p && typeof p.sha256 === "string").map((p) => p.sha256) : [];
+    return Array.isArray(parsed.pairs) ? parsed.pairs.filter((p) => p && typeof p === "object") : [];
   } catch {
     return [];
   }
 }
 
-/** @param {string} home @param {string} token */
-function isPaired(home, token) {
-  return pairedHashes(home).includes(digest(token));
+// An entry's scrypt settings, when they are ones the deck would run: the same bounds as deck/tokens.py.
+/** @param {any} kept */
+function scryptSettings(kept) {
+  if (!kept || typeof kept !== "object" || ![kept.n, kept.r, kept.p].every(Number.isInteger)) return null;
+  const { n, r, p, salt, hash } = kept;
+  const memory = 128 * r * (n + p + 2);
+  const ok = n >= 2 && (n & (n - 1)) === 0 && r >= 1 && r <= 32 && p >= 1 && p <= 16 && memory <= MEMORY_MOST
+    && typeof salt === "string" && SALT.test(salt) && typeof hash === "string" && DIGEST.test(hash);
+  return ok ? { n, r, p, salt, hash, maxmem: memory + 2 ** 20 } : null;
+}
+
+// Whether token is the one entry was paired with: its scrypt under the entry's salt and settings, or, for an
+// entry an older deck wrote (which the deck rewrites as scrypt the first time it lets the token in), its sha256.
+/** @param {any} entry @param {string} token @returns {Promise<boolean>} */
+function matches(entry, token) {
+  if (typeof entry.sha256 === "string") return Promise.resolve(entry.sha256 === digest(token));
+  const kept = scryptSettings(entry.scrypt);
+  if (!kept) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    crypto.scrypt(token, Buffer.from(kept.salt, "hex"), 32, { N: kept.n, r: kept.r, p: kept.p, maxmem: kept.maxmem },
+      (error, key) => resolve(!error && crypto.timingSafeEqual(key, Buffer.from(kept.hash, "hex"))));
+  });
+}
+
+/** @param {string} home @param {string} token @returns {Promise<boolean>} */
+async function isPaired(home, token) {
+  const found = await Promise.all(pairedEntries(home).map((entry) => matches(entry, token)));
+  return found.includes(true);
 }
 
 // `python -m deck pair --label <label> --json` with the token on standard input. Its arguments and
@@ -149,7 +177,7 @@ function create({ secrets, home, label, pairWith, revokeWith }) {
       entry = { token: makeToken(), label };
       await save(entry);
     }
-    if (!isPaired(home(), entry.token)) await pairWith(entry.label, entry.token, { unlessRevoked: true });
+    if (!(await isPaired(home(), entry.token))) await pairWith(entry.label, entry.token, { unlessRevoked: true });
     return { label: entry.label, paired: true };
   }
 
@@ -159,7 +187,7 @@ function create({ secrets, home, label, pairWith, revokeWith }) {
     if (Date.now() - repaired < REPAIR_MS) return false;
     repaired = Date.now();
     const entry = await stored();
-    if (entry && isPaired(home(), entry.token)) return false;
+    if (entry && (await isPaired(home(), entry.token))) return false;
     await ensure();
     return true;
   }
@@ -191,8 +219,8 @@ function create({ secrets, home, label, pairWith, revokeWith }) {
     // Another window changed the secret: read it again on the next call.
     forget: () => { cache.clear(); worked = null; },
     // Whether this window's token is in the deck home's token.hash. Not secret.
-    paired: async () => { const entry = await stored(); return Boolean(entry && isPaired(home(), entry.token)); },
+    paired: async () => { const entry = await stored(); return Boolean(entry && (await isPaired(home(), entry.token))); },
   };
 }
 
-module.exports = { create, pair, revoke, profileLabel, pairedHashes, isPaired, digest, makeToken, KEY, TOKEN };
+module.exports = { create, pair, revoke, profileLabel, pairedEntries, isPaired, digest, makeToken, KEY, TOKEN };

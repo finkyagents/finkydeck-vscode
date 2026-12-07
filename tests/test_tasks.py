@@ -572,6 +572,19 @@ class TasksTest(ProjectTest):
         task, = self.tick("done")
         self.assertEqual((task["state"], task["review"]["verdict"], len(self.fake.launched)), ("ready", "REVISE", 2))
 
+    def test_a_revision_round_started_in_the_same_second_as_the_first_gets_a_session_name_of_its_own(self):
+        self.fake.verdicts = ["REVISE"]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        # The clock moves on, as passes need it to, but every start falls in one second.
+        with patch.object(tasks.time, "time", side_effect=(2_000_000_000 + n / 100_000 for n in range(100_000))):
+            task, = self.tick()
+            self.edit(task, "one\n")
+            self.tick("done")
+            self.tick("done")
+            task, = self.tick("done")
+        self.assertEqual(task["round"], 2)
+        self.assertEqual([launch["name"] for launch in self.fake.launched], ["deck-1-2000000000", "deck-1-2000000001"])
+
     def test_a_revision_round_only_closes_findings_and_codex_only_checks_them(self):
         self.cfg["review_rounds"] = 3
         demo = self.cfg["projects"]["demo"]

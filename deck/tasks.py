@@ -1187,7 +1187,9 @@ def start(cfg, task, note="", labels=None):
         task["gitdir"] = tools.git("rev-parse", "--absolute-git-dir", cwd=work(task)).strip()
         task["base"] = tree_git(cfg, task, "rev-parse", "HEAD").strip()
     leave(cfg, task)
-    task["session"] = f"deck-{task['id']}-{int(time.time())}"
+    # A later session never takes an earlier one's name, even in the same second: a name is its turns' folder.
+    earlier = task.get("session", "").rpartition("-")[2]
+    task["session"] = f"deck-{task['id']}-{max(int(time.time()), int(earlier) + 1 if earlier.isdigit() else 0)}"
     since = time.time()
     agent, (model, effort) = workers.of(cfg, task["project"]), profile(cfg, task)
     try:

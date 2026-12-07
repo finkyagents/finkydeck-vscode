@@ -502,8 +502,11 @@ describe("FinkyDeck extension", () => {
       assert.deepEqual(await pairNow(), { label: "vscode-default", paired: true });
       const hashFile = path.join(home, "token.hash");
       assert.equal(fs.statSync(hashFile).mode & 0o777, 0o600);
-      const sha = require("node:crypto").createHash("sha256").update(token).digest("hex");
-      assert.deepEqual(JSON.parse(fs.readFileSync(hashFile, "utf8")).pairs.map((p) => [p.label, p.sha256]), [["vscode-default", sha]]);
+      const [entry] = JSON.parse(fs.readFileSync(hashFile, "utf8")).pairs;
+      assert.deepEqual([entry.label, entry.sha256], ["vscode-default", undefined]);
+      const { n, r, p, salt, hash } = entry.scrypt;
+      const crypto = require("node:crypto");
+      assert.equal(crypto.scryptSync(token, Buffer.from(salt, "hex"), 32, { N: n, r, p }).toString("hex"), hash);
       const files = (dir) => fs.readdirSync(dir, { withFileTypes: true })
         .flatMap((e) => e.isDirectory() ? files(path.join(dir, e.name)) : [path.join(dir, e.name)]);
       for (const file of files(home)) assert.ok(!fs.readFileSync(file, "utf8").includes(token), file);

@@ -42,6 +42,12 @@ function secrets() {
 
 const home = () => fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-signin-"));
 const sha = (token) => crypto.createHash("sha256").update(token).digest("hex");
+// A token.hash entry as `deck pair` writes it: scrypt with a fresh salt, its settings beside it.
+const scrypted = (label, token, cost = { n: 16384, r: 8, p: 1 }) => {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(token, salt, 32, { N: cost.n, r: cost.r, p: cost.p }).toString("hex");
+  return { label, scrypt: { ...cost, salt: salt.toString("hex"), hash }, paired: 1 };
+};
 
 test("a token is 32 random bytes in base64url, and each one is new", () => {
   const [a, b] = [signin.makeToken(), signin.makeToken()];
@@ -85,7 +91,7 @@ test("ensure makes and keeps a token, pairs it once, and leaves a plaintext toke
   const paired = [];
   const pairWith = async (label, token) => {
     paired.push([label, token]);
-    fs.writeFileSync(path.join(deckHome, "token.hash"), JSON.stringify({ pairs: [{ label, sha256: sha(token), paired: 1 }] }));
+    fs.writeFileSync(path.join(deckHome, "token.hash"), JSON.stringify({ pairs: [scrypted(label, token)] }));
   };
   // A token file in the deck's home is not this window's: it is never sent, and it is no reason to pair.
   const plaintext = "a-plaintext-token-file-left-in-the-deck-home";
@@ -117,7 +123,7 @@ test("repair pairs only when the home lacks this token, at most every 30 seconds
   const paired = [], revoked = [];
   const pairWith = async (label, token) => {
     paired.push(token);
-    fs.writeFileSync(path.join(deckHome, "token.hash"), JSON.stringify({ pairs: [{ label, sha256: sha(token) }] }));
+    fs.writeFileSync(path.join(deckHome, "token.hash"), JSON.stringify({ pairs: [scrypted(label, token)] }));
   };
   const store = secrets();
   store.kept.set(`${signin.KEY}:${deckHome}`, JSON.stringify({ token: signin.makeToken(), label: "vscode-old" }));
@@ -130,12 +136,29 @@ test("repair pairs only when the home lacks this token, at most every 30 seconds
   assert.notEqual(fresh, old);
   assert.equal(paired.at(-1), fresh);
   assert.deepEqual(revoked, ["vscode-old"]); // kept under another label: that label is revoked
-  assert.equal(signin.isPaired(deckHome, old), false);
-  assert.equal(signin.isPaired(deckHome, fresh), true);
+  assert.equal(await signin.isPaired(deckHome, old), false);
+  assert.equal(await signin.isPaired(deckHome, fresh), true);
   // Another window changed the secret: it is read again.
   store.kept.set(`${signin.KEY}:${deckHome}`, JSON.stringify({ token: signin.makeToken(), label: "vscode-default" }));
   s.forget();
   assert.notEqual((await s.bearers())[0], fresh);
+});
+
+test("isPaired checks a token against the deck's scrypt entries, and an older deck's sha256 ones", async (t) => {
+  const deckHome = home();
+  t.after(() => fs.rmSync(deckHome, { recursive: true, force: true }));
+  const [token, older, wrong] = [signin.makeToken(), signin.makeToken(), signin.makeToken()];
+  const write = (...pairs) => fs.writeFileSync(path.join(deckHome, "token.hash"), JSON.stringify({ pairs }));
+  write(scrypted("vscode-default", token), { label: "vscode-old", sha256: sha(older), paired: 1 });
+  assert.deepEqual(await Promise.all([token, older, wrong].map((x) => signin.isPaired(deckHome, x))), [true, true, false]);
+  // Settings the deck would refuse are not run: a token.hash could ask scrypt for any amount of memory.
+  for (const cost of [{ n: 2 ** 30, r: 8, p: 1 }, { n: 3000, r: 8, p: 1 }, { n: 16384, r: 0, p: 1 }, { n: 16384, r: 8, p: "1" }]) {
+    const entry = scrypted("vscode-default", token);
+    write({ ...entry, scrypt: { ...entry.scrypt, ...cost } });
+    assert.equal(await signin.isPaired(deckHome, token), false, JSON.stringify(cost));
+  }
+  fs.writeFileSync(path.join(deckHome, "token.hash"), "not json");
+  assert.equal(await signin.isPaired(deckHome, token), false);
 });
 
 test("a revoked profile is not paired again by itself: Start and repair ask with --unless-revoked, only Reset clears it", async (t) => {
@@ -148,7 +171,7 @@ test("a revoked profile is not paired again by itself: Start and repair ask with
     asked.push(options);
     if (options.unlessRevoked && revokedLabels.includes(label)) throw new Error(`The sign-in of ${label} was revoked`);
     revokedLabels = revokedLabels.filter((l) => l !== label);
-    fs.writeFileSync(path.join(deckHome, "token.hash"), JSON.stringify({ pairs: [{ label, sha256: sha(token) }], revoked: revokedLabels }));
+    fs.writeFileSync(path.join(deckHome, "token.hash"), JSON.stringify({ pairs: [scrypted(label, token)], revoked: revokedLabels }));
   };
   const s = signin.create({ secrets: secrets(), home: () => deckHome, label: "vscode-default", pairWith, revokeWith: async () => {} });
   await s.ensure();
