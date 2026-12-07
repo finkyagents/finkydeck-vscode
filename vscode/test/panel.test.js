@@ -18,11 +18,24 @@ function taskPage(/** @type {any} */ saved) {
   /** @type {any[]} */
   const sent = [];
   const root = { /** @type {any[]} */ shown: [], replaceChildren(/** @type {any[]} */ ...nodes) { this.shown = nodes; }, setAttribute() {} };
-  const el = (/** @type {string} */ tag, /** @type {any} */ props, /** @type {any[]} */ ...children) =>
-    ({ tag, props: props || {}, children: children.flat(Infinity), addEventListener() {} });
+  const el = (/** @type {string} */ tag, /** @type {any} */ props, /** @type {any[]} */ ...children) => ({
+    tag, props: props || {}, children: children.flat(Infinity), /** @type {any} */ listeners: {},
+    addEventListener(/** @type {string} */ kind, /** @type {any} */ run) { this.listeners[kind] = run; }, focus() {},
+  });
+  // The element drawn with this id, searched for as the page's document would.
+  const find = (/** @type {any[]} */ nodes, /** @type {string} */ id) => {
+    for (const node of nodes) {
+      if (!node || typeof node !== "object") continue;
+      if (node.props.id === id) return node;
+      const inside = find(node.children, id);
+      if (inside) return inside;
+    }
+    return null;
+  };
   const vscode = { getState: () => saved, setState() {}, postMessage: (/** @type {any} */ message) => sent.push(message) };
   /** @type {any} */
-  const context = vm.createContext({ document: { getElementById: (/** @type {string} */ id) => (id === "page" ? root : null), activeElement: null } });
+  const context = vm.createContext({ document: {
+    getElementById: (/** @type {string} */ id) => (id === "page" ? root : find(root.shown, id)), activeElement: null } });
   Object.assign(context, { window: context, DeckUI: { vscode, el, icon: () => null },
                            addEventListener: (/** @type {string} */ kind, /** @type {any} */ run) => { if (kind === "message") listen = run; } });
   vm.runInContext(fs.readFileSync(script, "utf8"), context, { filename: script });
@@ -30,6 +43,8 @@ function taskPage(/** @type {any} */ saved) {
     sent,
     show: (/** @type {any} */ page) => listen({ data: { command: "render", page } }),
     panel: () => root.shown.find((node) => node.props.role === "tabpanel"),
+    tablist: () => root.shown.find((node) => node.props.role === "tablist"),
+    key: (/** @type {string} */ key) => root.shown.find((node) => node.props.role === "tablist").listeners.keydown({ key, preventDefault() {} }),
   };
 }
 
@@ -53,4 +68,22 @@ test("a tab the page has a panel for, kept from before, is still the one shown",
   const view = taskPage({ tab: "report" });
   view.show(model.taskPage({ id: 7, state: "done", title: "A task", status: "Done", report: "All done.", prompt: "Do it." }));
   assert.equal(view.panel().props.id, "panel-report");
+});
+
+test("an arrow key steps over a tab the page has no panel for, which gets no tab of its own", () => {
+  const view = taskPage({ tab: "report" });
+  const done = model.taskPage({ id: 7, state: "done", title: "A task", status: "Done", report: "All done.", prompt: "Do it." });
+  view.show({ ...done, tabs: [{ key: "report", label: "Report" }, { key: "constructor", label: "Constructor" }, brief] });
+  assert.deepEqual(view.tablist().children.map((/** @type {any} */ node) => node.props.id), ["tab-report", "tab-brief"]);
+  view.key("ArrowRight");
+  assert.equal(view.panel().props.id, "panel-brief");
+  view.key("ArrowLeft");
+  assert.equal(view.panel().props.id, "panel-report");
+});
+
+test("a tab the page falls back to asks for what it shows", () => {
+  const view = taskPage(undefined);
+  view.show(page([{ key: "toString", label: "To string" }, { key: "changes", label: "Changes" }, brief]));
+  assert.equal(view.panel().props.id, "panel-changes");
+  assert.ok(view.sent.some((message) => message.command === "changes"), "the changes are asked for");
 });
