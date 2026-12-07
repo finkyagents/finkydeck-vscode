@@ -173,6 +173,16 @@ def end_group(pid, sig):
         os.killpg(pid, sig)
 
 
+def group_alive(pid):
+    """Whether the process group `pid` leads still has a process in it that is ours to signal. Its id is not
+    given to another process while any member runs, even once its leader has ended."""
+    try:
+        os.killpg(pid, 0)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+
+
 def sandboxed(profile, args):
     """The command line that runs `args` under the sandbox profile in the file `profile`."""
     return ["sandbox-exec", "-f", str(profile), *args]

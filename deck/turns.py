@@ -229,19 +229,21 @@ def start_turn(path, args, cwd, env, agent, **noted):
 
 def end_turn(path, number):
     """Signal the turn's process group to end, then to end at once, giving each STOP_SECONDS; whether the
-    turn's lock was let go, so neither its waiter nor its agent runs. The waiter may not have noted its pid yet.
-    While the lock is held the waiter or the agent runs, so the group's id is not another's."""
+    turn's lock was let go and its group has emptied, so neither its waiter, its agent nor what they started
+    runs: a child the agent started need not hold the lock. The waiter may not have noted its pid yet. While
+    the lock is held, or the group has a member, the group's id is not another's."""
     held = path / f"{number}.json"
     for sig in (signal.SIGTERM, signal.SIGKILL):
         deadline, sent = time.monotonic() + STOP_SECONDS, False
-        while system.lock_held(held) and time.monotonic() < deadline:
+        while time.monotonic() < deadline:
             noted = read_text(path / f"{number}.pid").strip()
-            if not sent and noted.isdigit():
-                system.end_group(int(noted), sig)
+            group = int(noted) if noted.isdigit() else None
+            if not system.lock_held(held) and (group is None or not system.group_alive(group)):
+                return True
+            if not sent and group is not None:
+                system.end_group(group, sig)
                 sent = True
             time.sleep(0.05)
-        if not system.lock_held(held):
-            return True
     return False
 
 
