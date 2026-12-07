@@ -51,6 +51,7 @@ set, `POST /api/signin` answers 409.
 | `GET /api/signin` | `{signed_in, expires, refresh_expires, pending, error}`: whether the Keychain holds a sign-in and when its access and refresh tokens lapse (epoch seconds, `null` when they do not), the `{user_code, verification_uri, expires}` to show while a sign-in waits, and why the last one ended without one |
 | `POST /api/signin` | Start a sign-in, or show the one that waits. Show the `pending.user_code` and open its `verification_uri`; the deck polls GitHub until the code is entered or lapses, then raises the `signin` event |
 | `POST /api/signout` | Drop the tokens from the Keychain and stop a sign-in that waits |
+| `GET /api/signin/access` | `{signed_in, expired, error, install, projects}`: for each repository a project works, `{project, repo, owner, account, problem, url}`. `problem` is empty when the App reaches the repository and its owner's board, else `not_installed`, `not_selected` (the installation does not include the repository), `no_projects` (the installation lacks write access to the organization's Projects) or `user_board` (a personal account's board, which an App's token does not reach). `url` is the installation's settings page, `install` the App's install page when `github_app_slug` is set, and `expired` says GitHub refused the sign-in or it could not be refreshed |
 
 ## Tasks
 

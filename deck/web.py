@@ -892,9 +892,27 @@ def signout(cfg, sent):
     return signin_view()
 
 
+def access_view(cfg, sent=None):
+    """GET /api/signin/access: whether the App reaches each project's repository and board, as the signed-in user's
+    token sees it (github.access), and the App's install page when github_app_slug names it. `expired` says the
+    sign-in ran out on the way, and `error` why the check did not finish."""
+    slug = cfg.get("github_app_slug") or ""
+    answer = {"signed_in": False, "expired": False, "error": "", "projects": [],
+              "install": f"https://github.com/apps/{slug}/installations/new" if slug else ""}
+    if not github.status()["signed_in"]:
+        return answer
+    try:
+        rows = github.access(github.Client(github.DeviceToken(cfg["github_app_client_id"])), board.repos(cfg))
+    except github.Lapsed as lapsed:
+        return answer | {"expired": True, "error": str(lapsed)}
+    except Hold as problem:
+        return answer | {"signed_in": True, "error": str(problem)}
+    return answer | {"signed_in": True, "projects": rows}
+
+
 # Outside tasks.LOCK: they wait on GitHub and the Keychain.
 SIGNIN_CALLS = {("GET", "/api/signin"): signin_view, ("POST", "/api/signin"): start_signin,
-                ("POST", "/api/signout"): signout}
+                ("POST", "/api/signout"): signout, ("GET", "/api/signin/access"): access_view}
 
 
 class DeckServer(ThreadingHTTPServer):

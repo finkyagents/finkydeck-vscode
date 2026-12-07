@@ -589,6 +589,85 @@ function taskCard(task) {
   };
 }
 
+// GitHub in the sidebar's Setup: the deck's sign-in (GET /api/signin) and what keeps the App from each project's
+// repository or board (GET /api/signin/access), one row per problem, each naming its fix. A user's token does not
+// see an install request that an organization's owners have yet to approve, so an organization this profile sent
+// to the install page (`requested`: lower-case owner -> epoch seconds) and that still has no installation reads
+// as waiting for that approval, for REQUEST_DAYS.
+const REQUEST_DAYS = 30;
+/** @param {unknown} url @returns {string} the URL if it is a page on github.com, else "" */
+function githubLink(url) {
+  return typeof url === "string" && url.length <= 512 && /^https:\/\/github\.com\/[^\s"'<>\\]*$/.test(url) ? url : "";
+}
+
+/** @type {Record<string, (row: any, install: string) => { label: string, detail: string, fix: string, url?: string }>} */
+const GITHUB_PROBLEMS = {
+  not_installed: (r, install) => ({
+    label: `${r.project}: the GitHub App is not installed on ${r.owner}`, fix: "Install the App", url: install,
+    detail: `Fix: install FinkyDeck's GitHub App on ${r.owner} and give it ${r.repo}.` }),
+  approval_pending: (r) => ({
+    label: `${r.project}: ${r.owner} has not approved the GitHub App yet`, fix: "Open the organization's apps",
+    url: `https://github.com/organizations/${encodeURIComponent(r.owner)}/settings/installations`,
+    detail: `Your request to install it waits for an owner of ${r.owner}. Fix: ask an owner of ${r.owner} to approve the request in the organization's GitHub Apps settings.` }),
+  not_selected: (r) => ({
+    label: `${r.project}: the GitHub App cannot see ${r.repo}`, fix: "Choose repositories", url: r.url,
+    detail: `It is installed on ${r.owner} for selected repositories only. Fix: add ${r.repo} to the installation's repositories.` }),
+  no_projects: (r) => ({
+    label: `${r.project}: the GitHub App cannot change ${r.owner}'s boards`, fix: "Review permissions", url: r.url,
+    detail: `The installation on ${r.owner} lacks write access to Projects. Fix: accept the App's requested permissions there, or ask an owner of ${r.owner} to.` }),
+  user_board: (r) => ({
+    label: `${r.project}: ${r.owner} is a personal account`, fix: "",
+    detail: `A GitHub App cannot reach a Projects board that a personal account owns, so its board stays empty. Fix: keep the board in an organization; tasks still run from the issues of ${r.repo}.` }),
+};
+
+function signInRow(signin, access, now) {
+  const pending = signin.pending || {};
+  const uri = githubLink(pending.verification_uri);
+  if (typeof pending.user_code === "string" && /^[A-Z0-9-]{1,16}$/.test(pending.user_code) && uri && Number(pending.expires) > now) {
+    return { id: "github-code", label: "Enter this code on GitHub", code: pending.user_code, fix: "Open GitHub", action: "githubOpen", url: uri,
+             detail: "Fix: open GitHub and enter the code to sign the deck in. The deck waits for it." };
+  }
+  const lapsing = signin.signed_in && Number(signin.refresh_expires) > 0 && signin.refresh_expires <= now;
+  if ((access && access.expired) || lapsing) {
+    return { id: "github-expired", label: "The GitHub sign-in expired", fix: "Sign in again", action: "githubSignIn",
+             detail: `${access && access.error ? `${access.error}. ` : ""}Fix: sign in to GitHub again.` };
+  }
+  if (!signin.signed_in) {
+    return { id: "github-signin", label: "Not signed in to GitHub", fix: "Sign in to GitHub", action: "githubSignIn",
+             detail: `${signin.error ? `${signin.error}. ` : ""}Fix: sign in, then enter the code GitHub asks for.` };
+  }
+  if (access && access.error) {
+    return { id: "github-unchecked", label: "The GitHub App's access was not checked", fix: "Check again", action: "githubCheck",
+             detail: `${access.error}. Fix: check again once GitHub answers.` };
+  }
+  return null;
+}
+
+/**
+ * The GitHub rows of Setup: the sign-in's, then one for each project the App cannot serve.
+ * @param {any} signin GET /api/signin @param {any} access GET /api/signin/access
+ * @param {Record<string, number>} requested @param {number} now
+ * @returns {{ signedIn: boolean, rows: { id: string, label: string, detail: string, fix: string, action?: string, url?: string, code?: string,
+ *             problem?: string, owner?: string, account?: string }[] }}
+ */
+function githubModel(signin, access, requested, now) {
+  if (!signin || typeof signin !== "object") return { signedIn: false, rows: [] };
+  const first = signInRow(signin, access, now);
+  /** @type {any[]} */
+  const rows = first ? [first] : [];
+  const projects = signin.signed_in && access && Array.isArray(access.projects) ? access.projects : [];
+  for (const r of projects) {
+    if (!r || typeof r !== "object" || typeof r.owner !== "string" || !Object.hasOwn(GITHUB_PROBLEMS, r.problem)) continue;
+    const asked = r.problem === "not_installed" && r.account === "Organization" && Number((requested || {})[r.owner.toLowerCase()]) > now - REQUEST_DAYS * 86400;
+    const problem = asked ? "approval_pending" : r.problem;
+    const shown = GITHUB_PROBLEMS[problem](r, githubLink(access.install));
+    const url = githubLink(shown.url);
+    rows.push({ ...shown, id: `github-${problem}-${String(r.project)}`.replace(/[^A-Za-z0-9_-]/g, "-"), url,
+                ...(url ? { action: "githubOpen" } : { fix: "" }), problem, owner: r.owner, account: String(r.account || "") });
+  }
+  return { signedIn: Boolean(signin.signed_in), rows };
+}
+
 // The boards a picker offers: the open ones from GET /api/boards.
 function boardChoices(answer) {
   const listed = answer && Array.isArray(answer.boards) ? answer.boards : [];
@@ -598,13 +677,17 @@ function boardChoices(answer) {
 
 /**
  * The sidebar's snapshot: the deck, its task sections as cards, and the board picker.
- * @param {Parameters<typeof deckModel>[0] & { boards?: any, board?: string, boardsError?: string }} input
+ * @param {Parameters<typeof deckModel>[0] & { boards?: any, board?: string, boardsError?: string,
+ *          github?: ReturnType<typeof githubModel> }} input
  */
 function sidebarModel(input) {
-  const { state, boards, board, boardsError } = input;
+  const { state, boards, board, boardsError, github } = input;
   const choices = boardChoices(boards);
+  const deck = deckModel(input);
+  const signedIn = state && github ? github : { signedIn: false, rows: [] };
   return {
-    deck: deckModel(input),
+    deck: { ...deck, setup: [...deck.setup, ...signedIn.rows] },
+    github: { signedIn: signedIn.signedIn },
     sections: state ? taskSections(state.tasks).map((section) => ({ ...section, tasks: section.tasks.map(taskCard) })) : [],
     needs: state ? needsCount(state) : 0,
     boards: choices,
@@ -616,16 +699,20 @@ function sidebarModel(input) {
 
 const SIDEBAR_COMMANDS = new Set(["ready", "start", "stop", "restart", "forceStop", "showLog", "doctor", "addProject", "reinstall", "openSettings",
   "pause", "resume", "refresh", "newTask", "openBoard", "pickBoard", "openTask", "act", "attach", "openPullRequest", "openWorktree",
-  "trustFolder", "createLabels"]);
+  "trustFolder", "createLabels", "githubSignIn", "githubSignOut", "githubCheck", "githubOpen"]);
 const TASK_COMMANDS = new Set(["openTask", "act", "attach", "openPullRequest", "openWorktree"]);
 
 // A message from the sidebar's webview, checked: a task it names must be in the state the extension
 // read, and allow what is asked of it; a board must be one the deck listed. Returns the message as
 // used, with the task itself, or null.
-/** @param {{ tasks?: any[], boards?: any, setup?: any[] }} known @returns {any} */
+/** @param {{ tasks?: any[], boards?: any, setup?: any[], github?: any[] }} known @returns {any} */
 function sidebarMessage(message, known) {
   if (!message || typeof message !== "object" || !SIDEBAR_COMMANDS.has(message.command)) return null;
   const { command } = message;
+  if (command === "githubOpen") {
+    const row = (known.github || []).find((r) => r.id === message.id && githubLink(r.url));
+    return row ? { command, row } : null;
+  }
   if (command === "trustFolder" || command === "createLabels") {
     const check = (known.setup || []).find((row) => row.action === command && row.id === message.id);
     return check ? { command, check } : null;
@@ -1574,7 +1661,7 @@ module.exports = {
   pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, setupRows, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf,
   KINDS, kindChoices, taskForm, specPrompt, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
-  taskCard, boardChoices, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage,
+  taskCard, boardChoices, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, githubModel,
   RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, boardFilter, boardView, epicOf, epicOptions, boardBadges, createRepos, boardCreate,
   READINESS, readinessOf, BOARD_COMMANDS, boardMessage, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, laneTickets, takeoverConfirm,
   TASK_ACTIONS, validTaskId, taskTabs, taskPage, worktreePath, findingPlace, FILE_SCHEME, filePath, parseFilePath, fileRoute,

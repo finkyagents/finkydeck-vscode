@@ -15,12 +15,17 @@
   const TONE = { running: "good", stopped: "idle", unanswering: "ask" };
   const LABEL = { running: "Running", stopped: "Stopped", unanswering: "Not answering" };
 
-  function deckMenu(anchor, deck) {
+  function deckMenu(anchor, deck, github) {
     const items = [];
     if (deck.status === "running") {
       items.push(deck.paused ? { label: "Resume queue", icon: "play", run: () => send("resume") }
                              : { label: "Pause new work", icon: "debug-pause", run: () => send("pause") });
       items.push({ label: "Restart the deck", icon: "debug-restart", run: () => send("restart") });
+      items.push({ separator: true });
+      items.push(...(github.signedIn
+        ? [{ label: "Check GitHub access", icon: "github", run: () => send("githubCheck") },
+           { label: "Sign out of GitHub", icon: "sign-out", run: () => send("githubSignOut") }]
+        : [{ label: "Sign in to GitHub", icon: "github", run: () => send("githubSignIn") }]));
       items.push({ separator: true });
     }
     items.push({ label: "Show the deck's log", icon: "output", run: () => send("showLog") });
@@ -41,8 +46,8 @@
                                                            "data-wait": n >= used && n < used + waiting ? "" : null })));
   }
 
-  function deckStrip(deck) {
-    const more = button("More deck actions", (event) => deckMenu(/** @type {any} */ (event.currentTarget), deck),
+  function deckStrip(deck, github) {
+    const more = button("More deck actions", (event) => deckMenu(/** @type {any} */ (event.currentTarget), deck, github),
                         { kind: "icon", icon: "ellipsis" });
     more.setAttribute("aria-haspopup", "menu");
     more.dataset.key = "deck-more";
@@ -96,7 +101,7 @@
     if (!deck.setup || !deck.setup.length) return null;
     const rows = deck.setup.map((check) => el("li", { class: "check" }, icon("error"),
       el("span", { text: check.label }),
-      el("div", { class: "check-fix" }, check.action
+      el("div", { class: "check-fix" }, check.code ? el("code", { class: "device-code", text: check.code }) : null, check.action
         ? button(check.fix || "Fix", () => send(check.action, { id: check.id }), { kind: "secondary" })
         : check.fix ? el("code", { text: check.fix }) : null),
       check.detail ? el("p", { class: "check-detail", text: check.detail }) : null));
@@ -233,7 +238,7 @@
     if (!model) return;
     keepFocus(root, () => {
       const m = model;
-      root.replaceChildren(...[deckStrip(m.deck), setup(m.deck), limits(m.deck), boardPicker(m), ...tasks(m), done(m), others(m.deck)].filter(Boolean),
+      root.replaceChildren(...[deckStrip(m.deck, m.github || {}), setup(m.deck), limits(m.deck), boardPicker(m), ...tasks(m), done(m), others(m.deck)].filter(Boolean),
         el("footer", { class: "footer" }, button("New task", () => send("newTask"), { kind: "", icon: "add", extra: "wide" })));
       root.setAttribute("aria-busy", "false");
     });

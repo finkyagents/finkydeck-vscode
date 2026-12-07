@@ -259,6 +259,10 @@ class Denied(tools.Hold):
         self.code = code
 
 
+class Lapsed(tools.Hold):
+    """The sign-in ran out: its refresh token lapsed, or GitHub would not refresh it, so both tokens were dropped."""
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     """Takes no redirect: urllib then raises it as an HTTPError, and a code or token in the body goes nowhere else."""
 
@@ -429,11 +433,77 @@ class DeviceToken:
             raise tools.Hold(f"FinkyDeck is not signed in to GitHub; {SIGN_IN}")
         if not pair.refresh or (pair.refresh_expires is not None and pair.refresh_expires <= time.time()):
             keychain(system.keychain_delete)
-            raise tools.Hold(f"The GitHub sign-in lapsed; {SIGN_IN}")
+            raise Lapsed(f"The GitHub sign-in lapsed; {SIGN_IN}")
         try:
             new = (self.flow or DeviceFlow(self.client_id)).refresh(pair.refresh)
         except tools.Hold as failed:
             keychain(system.keychain_delete)
-            raise tools.Hold(f"{failed}. The GitHub sign-in was dropped; {SIGN_IN}") from None
+            raise Lapsed(f"{failed}. The GitHub sign-in was dropped; {SIGN_IN}") from None
         keychain(system.keychain_write, json.dumps(new._asdict()))
         return new
+
+
+# Whether the App reaches each project's repository, as the signed-in user's token sees it. A user's token reaches
+# only the installations that user can see, and only their repositories, so each answer below is what that user can
+# fix; the install requests an organization's owners have yet to approve are not among them.
+PAGES_MOST = 10  # of 100 installations each
+
+
+def installations(client):
+    """The App's installations the signed-in user can reach, by their owner's login in lower case."""
+    found = {}
+    for page in range(1, PAGES_MOST + 1):
+        listed = (client.rest("GET", f"/user/installations?per_page=100&page={page}").data or {}).get("installations") or []
+        found |= {one["account"]["login"].lower(): one for one in listed
+                  if isinstance(one, dict) and isinstance(one.get("account"), dict) and one["account"].get("login")}
+        if len(listed) < 100:
+            break
+    return found
+
+
+def account_type(client, owner):
+    """"Organization" or "User": what kind of account `owner` is, or "" when GitHub does not say."""
+    try:
+        got = client.rest("GET", f"/users/{urllib.parse.quote(owner)}").data
+    except Refused as refused:
+        if refused.status == 401:
+            raise
+        return ""
+    return got.get("type", "") if isinstance(got, dict) else ""
+
+
+def problem_of(client, one, repo):
+    """What keeps the installation `one` from serving `repo` and its owner's board, or "" when nothing does."""
+    if one.get("repository_selection") == "selected":
+        try:
+            client.rest("GET", f"/repos/{urllib.parse.quote(repo)}")
+        except Refused as refused:
+            if refused.status != 404:
+                raise
+            return "not_selected"
+    if one["account"].get("type") == "User":
+        return "user_board"  # an App's token does not reach a personal account's Projects
+    return "" if (one.get("permissions") or {}).get("organization_projects") == "write" else "no_projects"
+
+
+def access(client, repos):
+    """For each repository a deck project works, {project, repo, owner, account, problem, url}: problem is "",
+    not_installed, not_selected, no_projects or user_board, and url the installation's settings page. A token GitHub
+    refuses, or a sign-in that has run out, is a Lapsed."""
+    try:
+        found, rows = installations(client), []
+        for repo, project in sorted(repos.items()):
+            owner = repo.split("/")[0]
+            one = found.get(owner.lower())
+            if one is None:
+                rows.append({"project": project, "repo": repo, "owner": owner, "account": account_type(client, owner),
+                             "problem": "not_installed", "url": ""})
+                continue
+            url = one.get("html_url") if str(one.get("html_url") or "").startswith("https://github.com/") else ""
+            rows.append({"project": project, "repo": repo, "owner": owner, "account": one["account"].get("type", ""),
+                         "problem": problem_of(client, one, repo), "url": url})
+        return rows
+    except Refused as refused:
+        if refused.status == 401:
+            raise Lapsed(f"GitHub refused the sign-in; {SIGN_IN}") from None
+        raise
