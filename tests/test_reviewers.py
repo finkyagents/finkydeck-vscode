@@ -53,8 +53,17 @@ class ReviewersTest(ProjectTest):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
         self.edit(task, "one\n")
-        while task["state"] != "reviewing":
+        return self.tick_until(task, "reviewing")
+
+    def tick_until(self, task, state, ticks=5):
+        """Tick until the task reaches `state`, failing with where it stopped, and why it waits, after `ticks`
+        passes: a task that skips `state`, or is held short of it, never reaches it."""
+        for _ in range(ticks):
+            if task["state"] == state:
+                return task
             task, = self.tick("done")
+        said = {key: task[key] for key in tasks.SAID if task.get(key)}
+        self.assertEqual(task["state"], state, f"still {task['state']} after {ticks} ticks: {said}")
         return task
 
     def test_a_role_picks_its_reviewer_and_codex_reviews_for_an_agent_with_none_yet(self):
@@ -81,8 +90,7 @@ class ReviewersTest(ProjectTest):
         self.assertIn("Off by one", self.fake.launched[1]["prompt"])
         reviewed = task["reviewed"]["head"]
         self.edit(task, "two\n")
-        while task["state"] != "ready":
-            task, = self.tick("done")
+        task = self.tick_until(task, "ready")
         _, again = self.double.started
         self.assertEqual(again["recheck"], True)  # it checks the fix against its own findings
         for words in ("Goal: check a revision", f"git diff {reviewed} {task['head']}", "Off by one"):
