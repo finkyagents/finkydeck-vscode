@@ -13,7 +13,7 @@ from test_rs256 import keys, unpadded, verified
 
 from deck import github, system, tools
 
-APP, INSTALLATION = "123456", "7654321"
+APP, INSTALLATION, REPO = "123456", "7654321", "acme/widgets"
 # Fake tokens, joined at run time so that a secret scanner does not take the source for real ones.
 MINTED, NEXT = ("".join(("gh", "s_", word * 3)) for word in ("Minted01234567", "Second01234567"))
 
@@ -31,7 +31,7 @@ class AppTokenTest(unittest.TestCase):
 
     def provider(self, *answers):
         double = Double(*answers)
-        return github.InstallationToken(APP, INSTALLATION, BASE, handlers=(double,)), double
+        return github.InstallationToken(APP, INSTALLATION, "widgets", BASE, handlers=(double,)), double
 
     def test_a_token_is_minted_with_a_jwt_the_apps_key_signed_and_kept_until_five_minutes_before_it_lapses(self):
         provider, double = self.provider(minted(MINTED, 3600), minted(NEXT, 3600), minted(MINTED, 3600))
@@ -42,6 +42,8 @@ class AppTokenTest(unittest.TestCase):
             self.assertAlmostEqual(first.expires, time.time() + 3600, delta=10)
             seen, = double.seen
             self.assertEqual((seen["method"], seen["path"]), ("POST", f"/app/installations/{INSTALLATION}/access_tokens"))
+            self.assertEqual(seen["body"], {"repositories": ["widgets"],  # the token reaches no other repository
+                                            "permissions": {"pull_requests": "write", "contents": "read"}})
             head, body, signature = sent(double)[0].split(".")
             claims = json.loads(unpadded(body))
             self.assertEqual(claims["iss"], int(APP))
@@ -86,12 +88,14 @@ class AppTokenTest(unittest.TestCase):
         held = Mock(token=Mock(return_value=github.Token(MINTED, None)))
         with patch("deck.github.installation", return_value=held) as made:
             self.assertIsNone(github.bot_env({}))
-            self.assertIsNone(github.bot_env({"bot": {"app_id": APP}}))
-            self.assertEqual(github.bot_env({"bot": {"app_id": APP, "installation_id": INSTALLATION}}, {"PATH": "/bin"}),
-                             {"PATH": "/bin", "GH_TOKEN": MINTED})
-        made.assert_called_once_with(APP, INSTALLATION)
+            self.assertIsNone(github.bot_env({"bot": {"app_id": APP}, "repo": REPO}))
+            bot = {"bot": {"app_id": APP, "installation_id": INSTALLATION}}
+            self.assertEqual(github.bot_env(bot | {"repo": REPO}, {"PATH": "/bin"}), {"PATH": "/bin", "GH_TOKEN": MINTED})
+            with self.assertRaisesRegex(tools.Hold, "no GitHub repository"):
+                github.bot_env(bot | {"repo": ""})
+        made.assert_called_once_with(APP, INSTALLATION, "widgets")
         github.installation.cache_clear()
-        self.assertIs(github.installation(APP, INSTALLATION), github.installation(APP, INSTALLATION))
+        self.assertIs(github.installation(APP, INSTALLATION, "widgets"), github.installation(APP, INSTALLATION, "widgets"))
 
     def test_the_key_is_stored_only_once_it_signs(self):
         with patch("deck.system.keychain_write") as write:
