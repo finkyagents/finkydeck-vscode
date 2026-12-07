@@ -750,7 +750,10 @@ def create_issue(repo, title, body):
 
 
 def close_issue(repo, number, comment):
-    """Close an issue as completed, with a comment saying why."""
+    """Close an issue as completed, with a comment saying why. One closed already, by hand or by a close whose
+    answer was lost, gets neither, as gh issue close leaves it."""
+    if issue_state(repo, number) == "CLOSED":
+        return
     comment_issue(repo, number, comment)
     client().rest("PATCH", issue_path(repo, number), {"state": "closed", "state_reason": "completed"})
 
