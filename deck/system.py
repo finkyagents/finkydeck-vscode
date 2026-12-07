@@ -4,6 +4,7 @@ port to another platform has this one module to change.
 Today: an exclusive lock on a file, opening a file without following a symbolic link at its path, running
 a command inside a folder given as an open descriptor, whether a process runs, when it began and the
 environment it was started with, starting a command in a process group of its own and ending that group,
+starting one that outlives the deck, leaves its pid and exit status in files and holds a lock while it runs,
 starting a command in a sandbox and what that sandbox blocks, waiting until a pipe has something to read,
 how to install each command the deck runs, the deck as a login service (a launchd LaunchAgent):
 defining and loading it, whether it runs as one, and unloading it, and a secret kept in the login Keychain."""
@@ -62,6 +63,27 @@ def locked(path):
         os.close(handle)  # and with it the lock
 
 
+def lock_now(handle):
+    """Take an exclusive lock on the file open as `handle`, which must be free. Every copy of the descriptor,
+    in this process or a child's, holds it, until the last of them is closed."""
+    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def lock_held(path):
+    """Whether something holds a lock on the file at `path`; False when there is no such file."""
+    try:
+        handle = open_no_follow(path, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(handle)  # and with it a lock it took
+
+
 def alive(pid):
     """Whether a process with this pid runs, ours to signal or not."""
     try:
@@ -112,6 +134,36 @@ def start_group(args, **options):
     """subprocess.Popen(args, **options), with the command leading a new session and so a process group
     of its own, which end_group can end with whatever the command started."""
     return subprocess.Popen(args, start_new_session=True, **options)
+
+
+# Runs a command and writes its exit status to a file when it ends: only a process's parent learns how it
+# ended, and a deck that restarted is no longer the parent of what it started. It notes its own pid first, so
+# the pid is there whenever the command runs. A command that cannot start gets 127, as in a shell; one a
+# signal ended gets minus that signal, as in subprocess.
+NOTE_EXIT = """import os, subprocess, sys
+def note(path, text):
+    with open(path + ".tmp", "w", encoding="utf-8") as file:
+        file.write(text)
+    os.replace(path + ".tmp", path)
+status, pid, lock = sys.argv[1], sys.argv[2], int(sys.argv[3])
+note(pid, str(os.getpid()))
+try:
+    code = subprocess.call(sys.argv[4:], pass_fds=(lock,))
+except OSError as error:
+    print(error, file=sys.stderr, flush=True)
+    code = 127
+note(status, str(code))"""
+
+
+def start_detached(args, status, pid, lock, **options):
+    """Start `args` in a session of its own, which a deck that stops or restarts leaves running, under a Python
+    that writes its pid to the file `pid` before it runs them and their exit status to the file `status` once
+    they end. Both paths are taken from the deck's folder, not the command's (`cwd`). `lock`, a descriptor that
+    holds a lock (lock_now), stays open in that Python and in the command, so lock_held on its file says
+    whether either still runs, with no pid that another process may have taken since: open it read-only, as
+    the command gets it too. Returns that Python's Popen: its pid leads the session's process group."""
+    paths = (str(Path(status).absolute()), str(Path(pid).absolute()), str(lock))
+    return start_group([sys.executable, "-I", "-S", "-c", NOTE_EXIT, *paths, *args], pass_fds=(lock,), **options)
 
 
 def end_group(pid, sig):
