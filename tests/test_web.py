@@ -110,7 +110,7 @@ class ApiTest(ProjectTest):
         return next(row for row in shown["items"] if row["number"] == number)
 
     def edits(self):
-        return [args for args in self.fake.gh if args[:2] == ["issue", "edit"]]
+        return self.fake.edits()
 
 
 class SignInTest(ApiTest):
@@ -136,8 +136,8 @@ class SignInTest(ApiTest):
             for path in writes:
                 self.assertEqual(call(path, "POST", sent, token=token, headers=headers)[0], 401, path)
         self.assertEqual([(task["id"], task["state"]) for task in tasks.load_all()], [(1, "working")])
-        self.assertEqual((self.fake.gh, self.github.calls, (config.HOME / "paused").exists(), call.server.stopped.is_set()),
-                         ([], [], False, False))
+        self.assertEqual((self.fake.gh, self.fake.api, self.github.calls, (config.HOME / "paused").exists(),
+                          call.server.stopped.is_set()), ([], [], [], False, False))
         self.assertEqual(call("/api/state")[0], 200)  # the same call, signed in
 
     def test_the_deck_serves_only_its_api(self):
@@ -339,6 +339,7 @@ class TaskCallTest(ApiTest):
         self.assertEqual(call("/api/task/2/ticket", "POST", {"title": "Use X"}),
                          (409, {"error": "This task has no report to make a ticket from"}))
         self.assertEqual(call("/api/task/1/ticket", "POST", {"title": 7})[0], 409)
+        self.cfg["projects"]["demo"]["repo"] = "acme/code"  # an issue opens in the project's GitHub repository
         code, made = call("/api/task/1/ticket", "POST", {"title": "Follow up"})
         self.assertEqual((code, made["id"]), (200, 1))
         self.assertEqual(call("/api/task/1")[1]["tickets"], [{"url": "https://github.com/o/r/issues/12", "task": 3}])
@@ -513,8 +514,8 @@ class BoardCallTest(ApiTest):
         # Start now: the new issue runs at once, assigned to you.
         code, made = call("/api/board/item", "POST", good | {"title": "Go", "start": "dev", "status": None, "parent": None})
         self.assertEqual((code, made["task"]["kind"], made["task"]["issue"], made["row"]["number"]), (200, "dev", 7, 7))
-        self.assertIn(["issue", "edit", "7", "--add-label=kind:implementation", "--remove-label=kind:research",
-                       "--add-assignee=@me", "--repo=acme/widgets"], self.fake.gh)
+        self.assertEqual(self.edits()[-3:], [["acme/widgets#7", "+labels", ["kind:implementation"]],
+                                             ["acme/widgets#7", "-labels", ["kind:research"]], ["acme/widgets#7", "+assignees", ["me"]]])
         code, made = call("/api/board/item", "POST", good | {"title": "Decide", "kind": "", "start": "decision", "parent": None})
         self.assertEqual((code, made["task"], made["start_error"]), (200, None, "Project widgets names no decision skill under workflows"))
         self.assertEqual(made["row"]["labels"], [])
@@ -587,15 +588,15 @@ class BoardCallTest(ApiTest):
         github.items["PVTI_5"]["content"]["labels"]["nodes"].pop()
         code, run = call("/api/board/run", "POST", {"item": "PVTI_5", "kind": "research"})
         self.assertEqual((code, run["kind"], run["issue"], run["project"], run["title"]), (200, "research", 5, "widgets", "#5 Research or build"))
-        self.assertEqual(self.edits(), [["issue", "edit", "5", "--add-label=kind:research", "--remove-label=kind:implementation",
-                                         "--add-assignee=@me", "--repo=acme/widgets"]])
+        self.assertEqual(self.edits(), [["acme/widgets#5", "+labels", ["kind:research"]],
+                                        ["acme/widgets#5", "-labels", ["kind:implementation"]], ["acme/widgets#5", "+assignees", ["me"]]])
         self.assertEqual(tasks.get(run["id"])["board"], {"key": "acme/1", "project_id": "PVT_acme1", "item_id": "PVTI_5"})
         self.assertEqual(self.card(call, 5)["task"], {"id": run["id"], "state": "queued", "state_label": "Queued", "waiting": False})
         self.assertEqual(call("/api/board/run", "POST", {"item": "PVTI_5", "kind": "research"}),
                          (409, {"error": f"Task #{run['id']} is already working issue #5"}))
 
         # Someone else is assigned: the client is told who, and asked before it takes the issue over.
-        self.fake.gh.clear()
+        self.fake.api.clear()
         self.assertEqual(call("/api/board/run", "POST", {"item": "PVTI_6", "kind": "research"}),
                          (409, {"error": "Issue #6 is assigned to alice; take it over?", "assignees": ["alice"]}))
         # Bob is assigned before you confirm: taking it over from Alice unassigns nobody, and you are asked again.
@@ -605,7 +606,7 @@ class BoardCallTest(ApiTest):
         self.assertEqual(self.edits(), [])
         code, run = call("/api/board/run", "POST", {"item": "PVTI_6", "kind": "research", "takeover": ["bob"]})
         self.assertEqual(code, 200)
-        self.assertEqual(self.edits(), [["issue", "edit", "6", "--add-assignee=@me", "--remove-assignee=Bob", "--repo=acme/widgets"]])
+        self.assertEqual(self.edits(), [["acme/widgets#6", "+assignees", ["me"]], ["acme/widgets#6", "-assignees", ["Bob"]]])
 
         # The GitHub edit runs outside the task lock, and a second Run of the same issue meanwhile is refused.
         entered, release, free = threading.Event(), threading.Event(), []
@@ -617,7 +618,7 @@ class BoardCallTest(ApiTest):
             entered.set()
             release.wait(5)
         first = []
-        with patch("deck.tools.edit_issue", slow_edit):
+        with patch("deck.github.edit_issue", slow_edit):
             runner = threading.Thread(target=lambda: first.append(call("/api/board/run", "POST", {"item": "PVTI_12", "kind": "dev"})))
             runner.start()
             self.assertTrue(entered.wait(5))
@@ -637,8 +638,7 @@ class BoardCallTest(ApiTest):
         code, run = call("/api/board/run", "POST", {"item": "PVTI_5", "kind": "dev"})
         self.assertEqual((code, run.get("project"), run.get("issue")), (200, "demo", 5), run)
         self.assertIn("Read it with `gh issue view 5 --repo acme/widgets`", tasks.get(run["id"])["prompt"])
-        edit, = self.edits()
-        self.assertIn("--repo=acme/widgets", edit)
+        self.assertEqual({edit[0] for edit in self.edits()}, {"acme/widgets#5"})
         # The card finds the task in the code project, and research on the same issue is refused.
         self.assertEqual(self.card(call, 5)["task"]["id"], run["id"])
         self.assertEqual(call("/api/board/run", "POST", {"item": "PVTI_5", "kind": "research"}),
@@ -683,7 +683,7 @@ class BoardCallTest(ApiTest):
             None: "That item is on no board the deck has read; open the board again"})
         self.assertEqual((tasks.get(ran["started"][0]["id"])["kind"], tasks.get(ran["started"][0]["id"])["board"]["item_id"]),
                          ("dev", "PVTI_31"))
-        self.assertNotIn("bob", " ".join(" ".join(args) for args in self.fake.gh))  # nobody was unassigned
+        self.assertNotIn("-assignees", {edit[1] for edit in self.edits()})  # nobody was unassigned
         self.assertFalse(self.card(call, 31)["flow"]["batch"])  # a task works it now
         code, again = call("/api/board/run-ready", "POST", {"epic": "PVTI_30", "items": ["PVTI_31"]})
         self.assertEqual((code, again["started"], again["skipped"][0]["reason"]),
@@ -750,7 +750,7 @@ class BoardCallTest(ApiTest):
             self.assertNotIn("decision", self.card(call, number)["actions"])
         code, run = call("/api/board/run", "POST", {"item": "PVTI_29", "kind": "decision"})
         self.assertEqual((code, run["kind"], run["kind_label"]), (200, "decision", "Decision"))
-        self.assertNotIn("--add-label=kind:decision", self.fake.gh[-1])  # already labelled a decision
+        self.assertEqual(self.edits(), [["acme/widgets#29", "+assignees", ["me"]]])  # already labelled a decision
         task, = self.tick()
         # The brief is in, and the session waits for the owner's answer.
         task.update(state="answered", last="# Brief\nOption A or B. Recommend A.",
@@ -828,18 +828,18 @@ class LoopTest(ApiTest):
             if taken:
                 tasks.LOCK.release()
 
-        def label_list(args):
+        def label_list(method, path, body):
             other = threading.Thread(target=free)
             other.start()
             other.join()
-            return json.dumps([{"name": name} for name in self.fake.repo_labels])
+            return 200, [{"name": name} for name in self.fake.repo_labels]
 
         class Done(Exception):
             pass
 
         def sleep(seconds):
             raise Done
-        with patch.object(self.fake, "gh_answer", label_list), patch("deck.tools.sessions", lambda *_: []), \
+        with patch.object(self.fake, "api_answer", label_list), patch("deck.tools.sessions", lambda *_: []), \
                 patch("deck.web.claude_quota", lambda cfg, age: tools._admission | {"hold": None}), \
                 patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), patch("deck.web.time.sleep", sleep), \
                 self.assertRaises(Done):

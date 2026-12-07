@@ -38,7 +38,7 @@ finally:
     print(json.dumps(sorted(name for name in sys.modules if name.startswith("deck."))))
 """
 
-FAKE_GH = ("#!/bin/sh\n[ \"$1\" = label ] && { printf '%s' \"$LABELS\"; exit; }\nprintf 'github.com\\n  Logged in to github.com account someone (keyring)\\n"
+FAKE_GH = ("#!/bin/sh\n[ \"$2\" = token ] && exit\nprintf 'github.com\\n  Logged in to github.com account someone (keyring)\\n"
            "  - Token: gho_************************************\\n  - Token scopes: %s\\n' \"$SCOPES\"\n")
 
 
@@ -210,13 +210,11 @@ class CarriedCommandLineTest(DeckTest):
         (bin_ / "gh").write_text(FAKE_GH, encoding="utf-8")
         (bin_ / "gh").chmod(0o755)
         (bin_ / "git").symlink_to(shutil.which("git"))
-        # Claude Code trusts the test's folder, and the repository has the deck's labels but parked.
+        # Claude Code trusts the test's folder.
         (Path(self.temp.name) / ".claude.json").write_text(json.dumps(
             {"projects": {str(Path(self.temp.name).resolve()): {"hasTrustDialogAccepted": True}}}), encoding="utf-8")
-        self.labels = [{"name": value} for key, value in config.DEFAULTS["labels"].items() if key not in ("section", "parked")]
         self.env = {"PATH": str(bin_), "HOME": os.environ["HOME"], "FINKYDECK_HOME": str(config.HOME),
-                    "PYTHONDONTWRITEBYTECODE": "1", "SCOPES": "'gist', 'read:org', 'repo'", "CLAUDE_CONFIG_DIR": self.temp.name,
-                    "LABELS": json.dumps(self.labels)}
+                    "PYTHONDONTWRITEBYTECODE": "1", "SCOPES": "'gist', 'read:org', 'repo'", "CLAUDE_CONFIG_DIR": self.temp.name}
 
     def run_deck(self, *args, scopes=None):
         done = subprocess.run([sys.executable, "-m", "deck", *args], cwd=ROOT, capture_output=True, text=True,
@@ -251,10 +249,10 @@ class CarriedCommandLineTest(DeckTest):
         self.assertEqual((code, json.loads(out)), (0, {"name": "repo", "path": str(repo), "repo": "someone/demo-repo"}))
         code, _, said = self.run_deck("add-project", str(repo), "--name", "other")
         self.assertEqual((code, said.strip()), (1, f"{repo} is already the project repo"))
-        self.assertEqual({key: item["fix"] for key, item in self.failing("'project'").items()},
-                         {"labels-repo": "python3 -m deck labels repo"})
-        self.env["LABELS"] = json.dumps([*self.labels, {"name": "Parked"}])  # GitHub matches a label's name in any case
-        self.assertEqual(self.failing("'project'"), {})
+        # The labels are read from GitHub with gh's token, which this gh does not give: nothing is sent.
+        unread = self.failing("'project'")["labels-repo"]
+        self.assertEqual((unread["fix"], unread["detail"]),
+                         ("gh auth status", "`gh auth token` printed no token: sign in with gh auth login --hostname github.com"))
         # A project whose origin is not on GitHub is listed with its fix.
         subprocess.run(["git", "remote", "set-url", "origin", "https://gitlab.com/someone/demo-repo.git"], cwd=repo, check=True)
         problem = self.failing("'project'")["project-repo"]
