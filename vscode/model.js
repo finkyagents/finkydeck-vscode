@@ -81,10 +81,13 @@ function shellKind(shellPath, platform) {
 const PLAIN_PROGRAM = { posix: /^[A-Za-z0-9_./~+-]+$/, powershell: /^[A-Za-z0-9_./\\:+-]+$/, cmd: /^[A-Za-z0-9_./\\:+-]+$/ };
 
 // A program's path as one word that `shell` runs, or null when it cannot be typed safely there: a control
-// character in any shell, and in cmd a " or the % and ! it expands even inside quotes.
+// character in any shell, and in cmd a " or the % and ! it expands even inside quotes. A POSIX shell (Git
+// Bash) runs a word as a path only when it holds a /, so a Windows drive path is given there with forward
+// slashes, which Git Bash accepts.
 /** @param {unknown} program @param {string} shell @returns {string | null} */
 function shellProgram(program, shell) {
-  const text = typeof program === "string" ? program : "";
+  let text = typeof program === "string" ? program : "";
+  if (shell === "posix" && /^[A-Za-z]:\\/.test(text)) text = text.replace(/\\/g, "/");
   if (!text || [...text].some((c) => c < " " || c === "\u007f") || !PLAIN_PROGRAM[shell]) return null;
   if (PLAIN_PROGRAM[shell].test(text)) return text;
   // PowerShell runs a quoted string only after &, and takes the curly single quotes as quotes too.
@@ -326,14 +329,15 @@ function pythonCandidates(setting, platform, home, env = {}) {
     });
 }
 
-// Run as `<python> -c PYTHON_PROBE`: its major and minor version, then the interpreter's own path.
-const PYTHON_PROBE = "import sys;print(*sys.version_info[:2]);print(sys.executable)";
+// Run as `<python> -c PYTHON_PROBE`: its major and minor version, then the interpreter's own path. In UTF-8,
+// which the extension reads, since Python on Windows otherwise writes to a pipe in the ANSI code page.
+const PYTHON_PROBE = "import sys;sys.stdout.reconfigure(encoding='utf-8');print(*sys.version_info[:2]);print(sys.executable)";
 const PYTHON_MIN = [3, 11];
 
-// What PYTHON_PROBE printed, or null for anything else: the path must be absolute, a POSIX one or one on
-// a Windows drive. `ok` once it is PYTHON_MIN or newer.
+// What PYTHON_PROBE printed, or null for anything else: the path must be absolute, a POSIX one, one on a
+// Windows drive or one on a network share (\\server\share\...). `ok` once it is PYTHON_MIN or newer.
 function parsePythonProbe(text) {
-  const found = /^\s*(\d+) (\d+)\r?\n((?:\/|[A-Za-z]:\\)[^\r\n]*?)\s*$/.exec(String(text || ""));
+  const found = /^\s*(\d+) (\d+)\r?\n((?:\/|[A-Za-z]:\\|\\\\[^\\\r\n]+\\[^\\\r\n]+\\)[^\r\n]*?)\s*$/.exec(String(text || ""));
   if (!found) return null;
   const major = Number(found[1]), minor = Number(found[2]);
   return { major, minor, executable: found[3],
