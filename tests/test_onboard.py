@@ -55,6 +55,15 @@ def fetch(server, path, host):
     return int(lines[0].split()[1]), dict(line.split(": ", 1) for line in lines[1:]), body
 
 
+def texts(value):
+    """Every string a decoded JSON answer holds, its keys too."""
+    if isinstance(value, dict):
+        return [text for pair in value.items() for item in pair for text in texts(item)]
+    if isinstance(value, (list, tuple)):
+        return [text for item in value for text in texts(item)]
+    return [value] if isinstance(value, str) else []
+
+
 def named():
     cfg = config.load()
     return cfg["github_app_client_id"], cfg["github_app_slug"]
@@ -163,6 +172,23 @@ class OnboardTest(Keychain, DeckTest):
         github.sign_in(github.Pair("new", None, None, None), "Iv23newclient")
         self.assertTrue(github.status()["signed_in"])
 
+    @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
+    def test_a_sign_in_the_keychain_does_not_drop_leaves_the_settings_naming_the_app_before(self):
+        pem, _ = keys()
+        self.write_config('github_app_client_id = "Iv23oldclient"\n')
+        github.sign_in(github.Pair("old", None, None, None))
+        mine, _ = self.creation(created(pem), previous="Iv23oldclient")
+
+        def refusing(service, account):
+            if service == github.KEYCHAIN:
+                raise OSError("`security delete-generic-password` failed: locked")
+            self.keychain.pop((service, account), None)
+        with patch("deck.system.keychain_delete", refusing):
+            status, page = mine.answer(f"/callback?code={CODE}&state={mine.state}")
+        self.assertEqual(status, 502, page)
+        self.assertEqual(named(), ("Iv23oldclient", ""))  # the old sign-in still pairs with the App it came from
+        self.assertIn("acme-finkydeck", mine.error)
+
     def test_an_answer_without_a_usable_app_is_refused(self):
         mine, _ = self.creation(created("not a key", slug="Not A Slug"))
         self.assertEqual(mine.answer(f"/callback?code={CODE}&state={mine.state}")[0], 502)
@@ -259,9 +285,36 @@ class OnboardApiTest(Keychain, ApiTest):
         web.finish_signin(github.DeviceFlow("Iv23oldclient", LOGIN, handlers=(Double(SIGNED),)), device)
         self.assertEqual(self.keychain, {(github.APP_KEYCHAIN, "4242"): pem})
         answers = [call("/api/signin"), call("/api/state"), call("/api/signin/access"), call("/api/app", "POST", {})]
-        seen = [page, logged.getvalue(), *self.logged, json.dumps(answers), repr(vars(creation))]
+        seen = [page, logged.getvalue(), *self.logged, *texts(answers), repr(vars(creation))]
         for secret in (SECRET, HOOK, pem, CODE):
             self.assertFalse(any(secret in text for text in seen), secret[:8])
+
+    def test_a_sign_in_started_while_a_created_app_is_taken_uses_the_new_app(self):
+        call = self.api()
+        call("/api/app", "POST", {})
+        web.SIGNIN.device = waiting()  # the old App's sign-in waits for its code
+        started = []
+
+        class Flow:
+            def __init__(self, client_id):
+                started.append(client_id)
+
+            def start(self):
+                return waiting()
+        config.set_value("deck", "github_app_client_id", "Iv23newclient")  # what a creation writes
+        with (patch.object(web.github, "DeviceFlow", Flow), patch.object(web, "finish_signin", lambda flow, device: None)):
+            with web.tasks.LOCK:  # the deck's loop holds it, so the new App is not taken yet
+                web.ONBOARDING.creation.app = {"client_id": "Iv23newclient"}
+                web.ONBOARDING.creation.done.set()
+                for _ in range(50):
+                    if web.SIGNIN.device is None:
+                        break
+                    threading.Event().wait(0.1)
+                signing = threading.Thread(target=web.start_signin, args=(call.server.cfg, {}))
+                signing.start()
+                signing.join(0.5)
+            signing.join(5)
+        self.assertEqual(started, ["Iv23newclient"])
 
 
 class AppCommandTest(Keychain, DeckTest):
