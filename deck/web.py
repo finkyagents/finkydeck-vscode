@@ -1117,9 +1117,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_request(self, code="-", size="-"):
         """Refusals only, without the query, so a token sent in a query string (/login?key=<token>)
-        never reaches deck.log."""
+        never reaches deck.log. Every string of a token's shape in the path is hidden too: redact knows only a
+        token this deck has let in, and a refused request may carry one it has not."""
         if str(code)[:1] not in "23":
-            path = getattr(self, "path", "").partition("?")[0]
+            path = redact.TOKEN_SHAPE.sub(redact.mark("deck-token"), getattr(self, "path", "").partition("?")[0])
             self.log_message('"%s %s" %s %s', getattr(self, "command", "-"), path[:200], code, size)
 
 

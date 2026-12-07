@@ -285,7 +285,8 @@ class Checker:
         Only a token this check has let in is known, and scrypt is never run here: redact asks about every
         token-shaped string in every line the deck writes. That is enough, because a token reaches the deck's
         output only after it was sent to the deck, and the extension sends its token as the bearer of each
-        request, which this check sees first."""
+        request, which this check sees first. The one line that can hold a token not sent that way, a refused
+        request's path, hides every string of a token's shape itself (web.Handler.log_request)."""
         return TOKEN.fullmatch(text) is not None and self.recalled(self.current(), self.mac(text))
 
 
