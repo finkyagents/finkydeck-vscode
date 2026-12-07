@@ -17,7 +17,18 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from . import config, events, github, preflight, redact, reviewers, system, tools, workers
+from . import (
+    config,
+    copilot,  # noqa: F401 -- adds the Copilot worker to workers.WORKERS, which the loop picks from
+    events,
+    github,
+    preflight,
+    redact,
+    reviewers,
+    system,
+    tools,
+    workers,
+)
 from .tools import Hold
 
 LOCK = threading.RLock()
@@ -1180,7 +1191,7 @@ def start(cfg, task, note="", labels=None):
     agent, (model, effort) = workers.of(cfg, task["project"]), profile(cfg, task)
     try:
         session_id = agent.start(work(task), task["session"], brief(cfg, task, note), project["permission_mode"], model,
-                                 effort, add_dirs, settings, passed_env(cfg))
+                                 effort, add_dirs, settings, passed_env(cfg), budget(cfg, task, agent))
     except Hold as error:
         unchecked = preflight.unchecked(project)
         if not unchecked:
@@ -1314,9 +1325,11 @@ def runs(project, role, agent):
 
 
 def profile(cfg, task):
-    """The model and effort the project gives the task's stage, else its worker's; empty leaves it to Claude Code."""
-    project, name = cfg["projects"][task["project"]], stage(cfg, task)
-    models, efforts, role = project.get("models", {}), project.get("efforts", {}), runs(project, "worker", workers.of(cfg, task["project"]).name)
+    """The model and effort the project gives the task's stage, else its worker's; empty leaves it to the agent.
+    A stage's own model and effort name Claude's, so another agent takes its role's alone."""
+    project, name, agent = cfg["projects"][task["project"]], stage(cfg, task), workers.of(cfg, task["project"]).name
+    models, efforts = (project.get("models", {}), project.get("efforts", {})) if agent == "claude" else ({}, {})
+    role = runs(project, "worker", agent)
     model, effort = models.get(name) or role.get("model", ""), efforts.get(name) or role.get("effort", "")
     if revising(task):  # closing listed findings needs less than the first round did, if the project says so
         model, effort = models.get("revise") or model, efforts.get("revise") or effort
@@ -1873,16 +1886,27 @@ def check_cap(cfg, task):
         raise Hold(why)
 
 
+def cap_use(cfg, task, agent):
+    """The cap the task's project gives `agent`, agents.<name>.cap (0: none), and what the task's sessions used of it."""
+    cap = (cfg["projects"][task["project"]].get("agents", {}).get(agent.name) or {}).get("cap") or 0
+    if not cap:
+        return 0, 0
+    return cap, sum(agent.spent(uuid) for uuid in dict.fromkeys([*task.get("earlier", []), task.get("session_uuid")]) if uuid)
+
+
 def over_cap(cfg, task, agent):
     """Why the task may not run `agent` further, when its sessions have used the cap the task's project gives
     that agent, agents.<name>.cap; None while there is room or no cap."""
-    cap = (cfg["projects"][task["project"]].get("agents", {}).get(agent.name) or {}).get("cap") or 0
-    if not cap:
-        return None
-    used = sum(agent.spent(uuid) for uuid in dict.fromkeys([*task.get("earlier", []), task.get("session_uuid")]) if uuid)
-    if used < cap:
+    cap, used = cap_use(cfg, task, agent)
+    if not cap or used < cap:
         return None
     return f"{agent.name} used {used:g} of this task's cap of {cap:g}; raise agents.{agent.name}.cap to go on"
+
+
+def budget(cfg, task, agent):
+    """What is left of the task's cap for `agent`, for a new session of it; None when there is no cap."""
+    cap, used = cap_use(cfg, task, agent)
+    return max(cap - used, 0) if cap else None
 
 
 def stopped_at_limit(cfg, task, limit):

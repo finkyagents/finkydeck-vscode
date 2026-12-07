@@ -58,18 +58,34 @@ else, such as **No review**, has a button that sets it empty.
 | Setting | Default | What it does |
 |---|---|---|
 | `worker.agent` | `claude` | The agent that does a task's work: `claude` or `copilot` |
-| `worker.model` | empty | The worker's model; empty is the agent's default. A stage's own model under `models` comes first |
-| `worker.effort` | empty | The worker's effort; empty is the model's default. A stage's own effort under `efforts` comes first |
+| `worker.model` | empty | The worker's model; empty is the agent's default. For Claude, a stage's own model under `models` comes first |
+| `worker.effort` | empty | The worker's effort; empty is the model's default. For Claude, a stage's own effort under `efforts` comes first |
 | `reviewer.agent` | `codex` | The agent that reviews finished work: `claude`, `codex` or `copilot`. Empty sends the work to you with no review |
 | `reviewer.model` | empty | The reviewer's model; empty is the agent's default |
 | `reviewer.effort` | empty | The reviewer's effort; empty is the model's default |
 | `reviewer.recheck_effort` | empty | The reviewer's effort when it checks a revision against its earlier findings; empty is `reviewer.effort` |
 
 Changing a role's agent, in the Settings tab or with `deck config set`, clears that role's model wherever
-the agent changed: a model named for one agent means nothing to another. For now the deck runs `claude` as
-the worker and `codex` as the reviewer, as found on its `PATH`, whatever the roles and `agents` name. An
-empty reviewer agent applies already, and so do a role's model and efforts while it names that agent; a
-role on another agent leaves Claude or Codex on its own defaults.
+the agent changed: a model named for one agent means nothing to another. The deck runs each agent as found
+on its `PATH`, whatever `agents` names. A role on an agent the deck cannot run in that role, such as
+`claude` as the reviewer, gets Claude or Codex in its place, on its own defaults.
+
+A worker on `copilot` runs each turn as `copilot -p`, with its JSON output, on the role's model and effort;
+the stage models and efforts under `models` and `efforts` name Claude's, so it does not take them. The
+owner's answer, or a word to go on, resumes Copilot's own session. The project's `permission_mode` sets what
+a turn may do without asking, and a `-p` run denies the rest:
+
+| `permission_mode` | What a Copilot turn may do |
+|---|---|
+| `auto` | Any tool, each request reviewed by Copilot's assisted-approval judge (`--allow-all-tools --assisted-approval`) |
+| `acceptEdits` | Edit files (`--allow-tool=write`) |
+| `bypassPermissions` | Any tool, path and URL (`--allow-all`) |
+| `default`, `dontAsk`, `plan` | Read files and run only the commands Copilot knows to be read-only |
+
+Copilot's built-in MCP servers, which call GitHub as you, are off, and so is its question form: a question
+for you ends the turn. Copilot cannot keep an `add_dirs` folder read-only, so it is given none: a project
+that sets `add_dirs` holds its Copilot tasks. With `agents.copilot.cap` set, each session starts with what is
+left of it as `--max-ai-credits`. **Attach** does not open a Copilot session yet.
 
 A `config.toml` written before the roles still loads as it did: `codex_model`, `codex_effort` and
 `codex_recheck_effort` are read as the reviewer's model and efforts, and a project's `review = false` as an
@@ -86,7 +102,7 @@ such as `agents.codex.command = "/opt/codex/bin/codex"`.
 | `agents.claude.command` | `claude` | The program that runs Claude Code |
 | `agents.codex.command` | `codex` | The program that runs Codex |
 | `agents.copilot.command` | `copilot` | The program that runs the Copilot CLI |
-| `agents.copilot.cap` | `0` | How much the Copilot CLI may use for one task, in the usage its turns report. Once a task's turns reach it, the deck stops the turn that runs and holds the task; raise it and **Retry** to go on. `0`: no cap. A project takes the deck's |
+| `agents.copilot.cap` | `0` | How many AI credits the Copilot CLI may use for one task. Once a task's turns reach it, the deck stops the turn that runs and holds the task; raise it and **Retry** to go on. Each session also starts with what is left as Copilot's own limit, `--max-ai-credits`, at least the 30 Copilot takes. `0`: no cap. A project takes the deck's |
 
 ### GitHub
 

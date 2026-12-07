@@ -1,5 +1,5 @@
 """The agents that do a task's work, behind one interface, so the task loop never calls an agent's command
-line itself. Claude Code, through deck.tools, is the only one so far.
+line itself: Claude Code, through deck.tools, and the Copilot CLI, which deck.copilot adds to WORKERS.
 
 An agent says what it can do in its capabilities, and the loop leaves out what an agent cannot:
 - detached: its sessions run on their own between the loop's passes, and are listed (`sessions`), so the
@@ -37,8 +37,10 @@ class Worker(Protocol):
     name: str = ""
     capabilities: Capabilities = Capabilities(detached=False, live_questions=False, quota=False)
 
-    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=()):
-        """Start a session on `prompt` in `cwd` and return its id; an empty model or effort is the agent's own."""
+    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=(), budget=None):
+        """Start a session on `prompt` in `cwd` and return its id; an empty model or effort is the agent's own.
+        `budget` is what is left of the task's cap for the agent (agents.<name>.cap), None with no cap: an agent
+        that can keep to a limit of its own is given it."""
 
     def sessions(self, pass_env=()):
         """Every session of the agent, finished ones too: dicts with `id`, `sessionId` and `startedAt` (ms)."""
@@ -86,7 +88,7 @@ class Claude(Worker):
     name = "claude"
     capabilities = Capabilities(detached=True, live_questions=True, quota=True)
 
-    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=()):
+    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=(), budget=None):
         return tools.launch(cwd, name, prompt, mode, model, effort, add_dirs, settings, pass_env)
 
     def sessions(self, pass_env=()):

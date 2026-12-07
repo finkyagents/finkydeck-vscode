@@ -27,7 +27,7 @@ FinkyDeck gives agents roles, not a fixed command line:
 
 | Role | Agent | What it does |
 |---|---|---|
-| Worker | Claude Code | Does the task in its worktree, in a background session you can attach to |
+| Worker | Claude Code, or the Copilot CLI | Does the task in its worktree: Claude in a background session you can attach to, Copilot one `copilot -p` turn at a time |
 | Reviewer | Codex, optional | Reads each finished change and returns findings; serious ones send the work back for a revision |
 
 The deck starts without any agent installed. A task that needs one waits, held with the command that
