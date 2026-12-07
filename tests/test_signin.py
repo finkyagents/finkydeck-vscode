@@ -15,9 +15,10 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from support import ROOT, DeckTest
+from test_github import BASE as API
 from test_github import Double
 from test_web import ApiTest
 
@@ -300,3 +301,60 @@ class SignInApiTest(Keychain, ApiTest):
                 seen += [Path(where, name).read_bytes().decode(errors="replace") for name in files]
         for secret in (ACCESS, REFRESH, DEVICE):
             self.assertFalse(any(secret in text for text in seen), secret)
+
+
+def installation(owner, account, selection="all", projects="write"):
+    return {"id": len(owner), "account": {"login": owner, "type": account}, "repository_selection": selection,
+            "permissions": {"issues": "write", **({"organization_projects": projects} if projects else {})},
+            "html_url": f"https://github.com/organizations/{owner}/settings/installations/{len(owner)}"}
+
+
+class AccessTest(unittest.TestCase):
+    """Whether the App reaches each project's repository and board, as a signed-in user's token sees it."""
+
+    def test_each_repository_gets_the_one_problem_that_keeps_the_app_from_it(self):
+        listed = [installation("Acme", "Organization", "selected"), installation("beta", "Organization", projects="read"),
+                  installation("solo", "User")]
+        double = Double((200, {"total_count": 3, "installations": listed}, {}), (404, {"message": "Not Found"}, {}),
+                        (200, {"full_name": "acme/widgets"}, {}), (200, {"login": "other", "type": "Organization"}, {}))
+        repos = {"acme/widgets": "widgets", "acme/tools": "tools", "solo/app": "app", "other/x": "x", "beta/y": "y"}
+        rows = github.access(github.Client(Mock(token=Mock(return_value=github.Token("t0ken", None))), API, handlers=(double,)), repos)
+        self.assertEqual([(row["project"], row["account"], row["problem"]) for row in rows],
+                         [("tools", "Organization", "not_selected"), ("widgets", "Organization", ""),
+                          ("y", "Organization", "no_projects"), ("x", "Organization", "not_installed"), ("app", "User", "user_board")])
+        self.assertEqual([seen["path"] for seen in double.seen], ["/user/installations?per_page=100&page=1", "/repos/acme/tools",
+                                                                  "/repos/acme/widgets", "/users/other"])
+        self.assertEqual((rows[0]["url"], rows[3]["url"]), ("https://github.com/organizations/Acme/settings/installations/4", ""))
+
+    def test_a_token_github_refuses_is_a_lapsed_sign_in(self):
+        double = Double((401, {"message": "Bad credentials"}, {}))
+        client = github.Client(Mock(token=Mock(return_value=github.Token("t0ken", None))), API, handlers=(double,))
+        with self.assertRaisesRegex(github.Lapsed, "sign in with: python3 -m deck signin"):
+            github.access(client, {"acme/widgets": "widgets"})
+
+
+class AccessApiTest(Keychain, ApiTest):
+    def setUp(self):
+        super().setUp()
+        self.fake_keychain()
+
+    def test_the_api_checks_access_only_when_signed_in_and_says_when_the_sign_in_lapsed(self):
+        call = self.api()
+        call.server.cfg.update(github_app_client_id=CLIENT, github_app_slug="finkydeck")
+        call.server.cfg["projects"]["demo"]["repo"] = "acme/widgets"
+        install = "https://github.com/apps/finkydeck/installations/new"
+        self.assertEqual(call("/api/signin/access"), (200, {"signed_in": False, "expired": False, "error": "", "projects": [],
+                                                           "install": install}))
+        github.sign_in(github.Pair(ACCESS, time.time() + 3600, REFRESH, time.time() + 86400))
+        row = {"project": "demo", "repo": "acme/widgets", "owner": "acme", "account": "Organization", "problem": "", "url": ""}
+        with patch("deck.github.access", return_value=[row]) as checked:
+            code, answer = call("/api/signin/access")
+        self.assertEqual((code, answer["signed_in"], answer["projects"]), (200, True, [row]))
+        self.assertEqual(checked.call_args.args[1], {"acme/widgets": "demo"})
+        with patch("deck.github.access", side_effect=github.Lapsed("The GitHub sign-in lapsed")):
+            code, answer = call("/api/signin/access")
+        self.assertEqual((code, answer["expired"], answer["error"]), (200, True, "The GitHub sign-in lapsed"))
+        with patch("deck.github.access", side_effect=tools.Hold("Could not reach GitHub")):
+            code, answer = call("/api/signin/access")
+        self.assertEqual((answer["signed_in"], answer["expired"], answer["error"]), (True, False, "Could not reach GitHub"))
+        self.assertNotIn(ACCESS, json.dumps(answer))
