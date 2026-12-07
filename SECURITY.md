@@ -70,6 +70,15 @@ files keeps its original content.
   fails, even one whose answer does not arrive, drops both, and you sign in again. A sign-out reaches the
   deck's next GitHub call. `deck signout` drops them; GitHub lists the App's
   authorization until you revoke it in your GitHub settings.
+- **Creating the GitHub App** (`deck app create`, or **Create GitHub App** in Setup through `POST /api/app`)
+  opens a one-shot page on a random 127.0.0.1 port, which exists only while it waits, ten minutes at most,
+  and answers only requests addressed to 127.0.0.1 and that port. It posts the App's manifest to GitHub with a
+  random state, and takes back only GitHub's code with that state; a page that is not this one cannot learn
+  the state. GitHub's answer to the code holds the App's private key, client secret and webhook secret: the
+  key goes to the login Keychain (service `finkydeck.github-app`, account the App's id), and the client id
+  and the App's name to `config.toml`. The two secrets are kept nowhere, and the listener logs no request,
+  since its addresses carry the code. Its pages send no referrer and allow no script but their own. An App
+  already set is replaced only when you say so, and the old App's sign-in is dropped.
 - **The deck holds no other credential.** The `gh`, worker and reviewer sign-ins stay in their own
   keychain entries, and the deck never reads them.
 - **Worker and reviewer sessions get an allow-listed environment.** Of what is exported where the deck

@@ -107,7 +107,7 @@ Every setting is described in [docs/settings.md](https://github.com/finkyagents/
 | *The deck did not answer within 15 seconds (finkydeck.startTimeoutSeconds)* | Press **Show log** on the notice. A slow Mac may need a larger `finkydeck.startTimeoutSeconds` |
 | *The deck did not start: …* | The reason follows it; **FinkyDeck: Show the deck's log** shows more |
 | **Setup** in the sidebar, or *Deck setup: …* | Run the fix shown beside each item, then **FinkyDeck: Check setup** |
-| **No GitHub App yet** under **Setup** | Press **Create GitHub App**: it opens Settings. Create a GitHub App for your account on GitHub and set `github_app_client_id` to its client id; **Sign in to GitHub** follows |
+| **No GitHub App yet** under **Setup** | Press **Create GitHub App**, name an organization or leave it empty for your account, and press **Create** on the GitHub page it opens. The page it comes back to links to the App's settings, where you tick **Enable Device Flow**, and to its install page; **Sign in to GitHub** follows |
 | **Not signed in to GitHub** under **Setup**, or a row about the GitHub App | Press **Sign in to GitHub**, enter the code it shows on the page it opens, and the deck signs in by itself. Each row about the App names its fix and opens the GitHub page for it; **Check GitHub access** in the deck's menu checks again |
 | A task held because Claude Code does not trust a folder, or a repository lacks the deck's labels | Press **Trust folder** (accept Claude Code's prompt in the terminal it opens) or **Create labels** under **Setup**, then **Retry** on the task |
 | `gh` or `git` missing from the deck's `PATH` | Quit VS Code and start it from a terminal that finds them (`code .`), then Restart the deck |
