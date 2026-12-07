@@ -163,6 +163,7 @@ class SignInTest(Keychain, DeckTest):
         self.assertEqual([seen["headers"]["Authorization"] for seen in api.seen], [f"Bearer {ACCESS}", f"Bearer {NEW}"])
 
     def test_the_sign_in_status_never_shows_a_sign_in_with_the_code_it_was_waiting_for(self):
+        self.write_config(f'github_app_client_id = "{CLIENT}"\n')  # tokens are kept for the App config.toml names
         device, flow = waiting(), self.flow(SIGNED)[0]
         worker, status = threading.Thread(target=web.finish_signin, args=(flow, device)), github.status
 
@@ -310,6 +311,7 @@ class SignInApiTest(Keychain, ApiTest):
         code, refused = call("/api/signin", "POST", {})
         self.assertEqual((code, refused["error"]), (409, "Name the GitHub App to sign in with: set github_app_client_id in config.toml"))
         call.server.cfg["github_app_client_id"] = CLIENT
+        self.write_config(f'github_app_client_id = "{CLIENT}"\n')
         flow, _ = self.flow(STARTED, SIGNED)
         patcher = patch("deck.github.DeviceFlow", lambda client_id: client_id == CLIENT and flow)
         patcher.start()

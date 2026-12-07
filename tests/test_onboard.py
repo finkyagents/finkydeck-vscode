@@ -1,8 +1,11 @@
 """Creating the account's own GitHub App from a manifest, against a local double of GitHub and a Keychain kept in
 memory: the manifest and the page that posts it, a wrong state, a lapsed code, a created App's key and settings, the
-one-shot listener's page, `POST /api/app` and `deck app create`, and no secret in state, logs, answers or files."""
+one-shot listener's page, `POST /api/app` and `deck app create`, an App set or a sign-in kept while one is created,
+and no secret in state, logs, answers or files."""
 
+import contextlib
 import html
+import io
 import json
 import os
 import re
@@ -16,7 +19,8 @@ from unittest.mock import patch
 from support import ROOT, DeckTest
 from test_github import BASE, Double
 from test_rs256 import keys
-from test_signin import Keychain
+from test_signin import BASE as LOGIN
+from test_signin import SIGNED, Keychain, waiting
 from test_web import ApiTest
 
 from deck import __main__ as cli
@@ -35,6 +39,25 @@ def created(pem, **extra):
 
 def manifest_of(page):
     return json.loads(html.unescape(re.search(r'name="manifest" value="([^"]*)"', page)[1]))
+
+
+def fetch(server, path, host):
+    """The status, headers and body of the listener's answer to a GET, on the other end of a socket pair."""
+    ours, theirs = socket.socketpair()
+    with ours:
+        def answer():
+            with theirs:
+                onboard.Page(theirs, ("127.0.0.1", 50000), server)
+        threading.Thread(target=answer, daemon=True).start()
+        ours.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n".encode())
+        head, _, body = ours.makefile("rb").read().decode(errors="replace").partition("\r\n\r\n")
+    lines = head.split("\r\n")
+    return int(lines[0].split()[1]), dict(line.split(": ", 1) for line in lines[1:]), body
+
+
+def named():
+    cfg = config.load()
+    return cfg["github_app_client_id"], cfg["github_app_slug"]
 
 
 class OnboardTest(Keychain, DeckTest):
@@ -83,6 +106,7 @@ class OnboardTest(Keychain, DeckTest):
     @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
     def test_a_created_app_keeps_its_key_in_the_keychain_and_its_id_and_name_in_settings_and_drops_its_secrets(self):
         pem, _ = keys()
+        self.write_config('github_app_client_id = "Iv23oldclient"\n')
         github.sign_in(github.Pair("old", None, None, None))  # the App it replaces signed in
         mine, _ = self.creation(created(pem), previous="Iv23oldclient", org="acme")
         status, page = mine.answer(f"/callback?code={CODE}&state={mine.state}")
@@ -97,6 +121,48 @@ class OnboardTest(Keychain, DeckTest):
         for secret in (SECRET, HOOK, pem, CODE):
             self.assertFalse(any(secret in text for text in seen), secret[:8])
 
+    @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
+    def test_an_app_set_elsewhere_while_github_creates_another_stays_set(self):
+        pem, _ = keys()
+        mine, _ = self.creation(created(pem))
+        config.set_value("deck", "github_app_client_id", "Iv23other")  # in Settings, while the page waited
+        status, page = mine.answer(f"/callback?code={CODE}&state={mine.state}")
+        self.assertEqual(status, 502, page)
+        self.assertEqual(named(), ("Iv23other", ""))
+        self.assertIn("acme-finkydeck", mine.error)  # the App made on GitHub, which the user deletes or sets by hand
+
+    @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
+    def test_a_write_of_the_settings_that_fails_leaves_them_naming_one_app(self):
+        pem, _ = keys()
+        write = config.write_private
+
+        def flaky(failing, writes):
+            def writing(path, text, replace=False):
+                writes.extend([path.name] if replace else [])  # not the first-run write, which finds the file there
+                if writes.count("config.toml") >= failing and path.name == "config.toml" and replace:
+                    raise OSError("disk full")
+                return write(path, text, replace)
+            return writing
+        for failing in (1, 2):  # the first write of config.toml fails, or each one after it
+            self.write_config("")
+            mine, _ = self.creation(created(pem))
+            with patch("deck.config.write_private", flaky(failing, [])):
+                status, _ = mine.answer(f"/callback?code={CODE}&state={mine.state}")
+            self.assertEqual((status, named()), (502, ("", "")) if failing == 1 else (200, ("Iv23newclient", "acme-finkydeck")))
+
+    @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
+    def test_a_created_app_ends_a_kept_sign_in_though_no_app_was_set_and_keeps_none_of_the_app_before(self):
+        pem, _ = keys()
+        github.sign_in(github.Pair("old", None, None, None))  # kept from an App whose client id was cleared since
+        mine, _ = self.creation(created(pem))
+        self.assertEqual(mine.answer(f"/callback?code={CODE}&state={mine.state}")[0], 200)
+        self.assertEqual(self.keychain, {(github.APP_KEYCHAIN, "4242"): pem})
+        # A sign-in of the App before that finishes now, as in another process, is not kept.
+        with self.assertRaisesRegex(github.tools.Hold, "sign in again"):
+            github.sign_in(github.Pair("old", None, None, None), "Iv23oldclient")
+        github.sign_in(github.Pair("new", None, None, None), "Iv23newclient")
+        self.assertTrue(github.status()["signed_in"])
+
     def test_an_answer_without_a_usable_app_is_refused(self):
         mine, _ = self.creation(created("not a key", slug="Not A Slug"))
         self.assertEqual(mine.answer(f"/callback?code={CODE}&state={mine.state}")[0], 502)
@@ -107,23 +173,12 @@ class OnboardTest(Keychain, DeckTest):
         server = type("Server", (), {"creation": mine, "server_port": PORT})()
         logged = []
         with patch.object(onboard.Page, "log_message", lambda page, *args: logged.append(args)):
-            answers = [self.get(server, "/", f"127.0.0.1:{PORT}"), self.get(server, "/", "evil.test")]
-        self.assertEqual([code for code, _ in answers], [200, 400])
+            answers = [fetch(server, "/", f"127.0.0.1:{PORT}"), fetch(server, "/", "evil.test")]
+        self.assertEqual([code for code, _, _ in answers], [200, 400])
         headers = answers[0][1]
         self.assertEqual(headers["Referrer-Policy"], "no-referrer")
         self.assertIn("form-action https://github.com", headers["Content-Security-Policy"])
         self.assertEqual(logged, [])
-
-    def get(self, server, path, host):
-        ours, theirs = socket.socketpair()
-        with ours:
-            def answer():
-                with theirs:
-                    onboard.Page(theirs, ("127.0.0.1", 50000), server)
-            threading.Thread(target=answer, daemon=True).start()
-            ours.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n".encode())
-            head = ours.makefile("rb").read().decode(errors="replace").partition("\r\n\r\n")[0].split("\r\n")
-        return int(head[0].split()[1]), dict(line.split(": ", 1) for line in head[1:])
 
     def files(self):
         for folder in (self.temp.name, ROOT):
@@ -136,9 +191,10 @@ class OnboardApiTest(Keychain, ApiTest):
     def setUp(self):
         super().setUp()
         self.fake_keychain()
-        patcher = patch.object(web, "ONBOARDING", web.Onboarding())
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for name, fresh in (("ONBOARDING", web.Onboarding()), ("SIGNIN", web.SignIn())):  # the process's own
+            patcher = patch.object(web, name, fresh)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.started = []
         patcher = patch("deck.onboard.start", lambda org, name, previous: self.started.append((org, name, previous)) or (
             onboard.Creation(PORT, org, name, previous), None))
@@ -175,6 +231,37 @@ class OnboardApiTest(Keychain, ApiTest):
             threading.Event().wait(0.1)
         self.assertEqual(call.server.cfg["github_app_client_id"], "Iv23newclient")
         self.assertGreater(events.REVS.get("signin", 0), revision)
+
+    @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
+    def test_an_app_created_through_the_api_ends_the_old_apps_sign_in_and_no_secret_reaches_a_log_or_an_answer(self):
+        pem, _ = keys()
+        double = Double(created(pem))
+        self.write_config('github_app_client_id = "Iv23oldclient"\n')
+        call = self.api()
+        call.server.cfg["github_app_client_id"] = "Iv23oldclient"
+        with patch("deck.onboard.start", lambda org, name, previous: (
+                onboard.Creation(PORT, org, name, previous, base=BASE, handlers=(double,)), None)):
+            code, opened = call("/api/app", "POST", {"replace": True})
+        self.assertEqual(code, 200, opened)
+        creation, device = web.ONBOARDING.creation, waiting()
+        web.SIGNIN.device = device  # the old App's sign-in waits for its code
+        listener = type("Server", (), {"creation": creation, "server_port": PORT})()
+        logged = io.StringIO()
+        with contextlib.redirect_stderr(logged):
+            status, _, page = fetch(listener, f"/callback?code={CODE}&state={creation.state}", f"127.0.0.1:{PORT}")
+            for _ in range(50):
+                if call.server.cfg["github_app_client_id"] == "Iv23newclient":
+                    break
+                threading.Event().wait(0.1)
+        self.assertEqual((status, double.seen[0]["path"]), (200, f"/app-manifests/{CODE}/conversions"))
+        self.assertEqual((call.server.cfg["github_app_client_id"], web.SIGNIN.device), ("Iv23newclient", None))
+        # The old App's code, entered now, signs nobody in.
+        web.finish_signin(github.DeviceFlow("Iv23oldclient", LOGIN, handlers=(Double(SIGNED),)), device)
+        self.assertEqual(self.keychain, {(github.APP_KEYCHAIN, "4242"): pem})
+        answers = [call("/api/signin"), call("/api/state"), call("/api/signin/access"), call("/api/app", "POST", {})]
+        seen = [page, logged.getvalue(), *self.logged, json.dumps(answers), repr(vars(creation))]
+        for secret in (SECRET, HOOK, pem, CODE):
+            self.assertFalse(any(secret in text for text in seen), secret[:8])
 
 
 class AppCommandTest(Keychain, DeckTest):

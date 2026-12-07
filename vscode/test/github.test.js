@@ -23,15 +23,15 @@ const ran = [];
 let answer = () => undefined;
 /** @type {(message: string, ...rest: any[]) => string | undefined} */
 let warn = () => undefined;
-/** @type {string | undefined} */
-let typed;
+/** @type {string | undefined | (() => Promise<string | undefined>)} */
+let typed; // what the input box answers, or what it does while it is open
 const vscode = {
   Uri: { parse: (/** @type {string} */ text) => ({ toString: () => text }) },
   env: { clipboard: { writeText: async (/** @type {string} */ text) => { copied.push(text); } },
          openExternal: async (/** @type {any} */ uri) => { opened.push(String(uri)); return true; } },
   window: { showInformationMessage: async (/** @type {string} */ message, /** @type {any[]} */ ...rest) => { asked.push(message); return answer(message, ...rest); },
             showWarningMessage: async (/** @type {string} */ message, /** @type {any[]} */ ...rest) => { asked.push(message); return warn(message, ...rest); },
-            showInputBox: async () => typed,
+            showInputBox: async () => (typeof typed === "function" ? typed() : typed),
             showErrorMessage: async (/** @type {string} */ message) => { failed.push(message); return undefined; } },
   commands: { executeCommand: async (/** @type {string} */ command) => { ran.push(command); } },
 };
@@ -431,4 +431,28 @@ test("an App already set is replaced only after the modal says so", async () => 
   const refused = host({ "GET /api/signin": { ...set, app: false }, "POST /api/app": () => { throw new Error("The deck is stopping"); } });
   await refused.github.createApp();
   assert.deepEqual(failed, ["The GitHub App was not created: The deck is stopping"]);
+});
+
+test("an App set while the organization is asked for is not replaced unasked, and a deck changed meanwhile gets nothing", async () => {
+  opened.length = failed.length = asked.length = 0;
+  warn = (_message, _options, ...choices) => choices[0]; // a modal, had one been shown, would say replace
+  const answers = { "GET /api/signin": { signed_in: false, app: false, pending: null, error: "" }, "GET /api/signin/access": checked(),
+                    "POST /api/app": { url: "http://127.0.0.1:53111/" } };
+  let deck = "http://127.0.0.1:8770\n/a";
+  const { github, calls } = host(answers, () => deck);
+  typed = async () => { // the deck learns of an App set in Settings while the box is open
+    answers["GET /api/signin"] = { signed_in: false, app: true, pending: null, error: "" };
+    await github.read();
+    return "";
+  };
+  await github.createApp();
+  assert.deepEqual([calls.filter((c) => c.includes("POST")).map((c) => c.split(" ").slice(1).join(" ")), asked],
+                   [["POST /api/app {}"], []]);
+  answers["GET /api/signin"] = { signed_in: false, app: false, pending: null, error: "" };
+  await github.read();
+  typed = async () => { deck = "http://127.0.0.1:8770\n/b"; return ""; };
+  await github.createApp();
+  assert.equal(calls.filter((c) => c.includes("POST")).length, 1);
+  typed = "";
+  warn = () => undefined;
 });
