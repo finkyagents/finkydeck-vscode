@@ -675,7 +675,19 @@ def start_review(cwd, result, prompt, model, effort="", timeout=1800, pass_env=(
             run(args, cwd, timeout=timeout, env=agent_env("codex", pass_env))
             if not partial.exists() or not partial.stat().st_size:
                 raise Hold("Codex finished without writing its findings")
-            review = scrubbed(read_review(partial))
+            return read_review(partial)
+        finally:
+            partial.unlink(missing_ok=True)
+
+    review_in_thread(result, work)
+
+
+def review_in_thread(result, work):
+    """Run `work` in a thread named for `result`. The findings it returns are redacted into `result`, mode
+    0600; what it raises goes to a .error file beside it, unless the deck is stopping."""
+    def run_it():
+        try:
+            review = scrubbed(work())
             temp = result.with_suffix(".tmp")
             with os.fdopen(system.open_no_follow(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC), "w",
                            encoding="utf-8") as file:
@@ -684,10 +696,8 @@ def start_review(cwd, result, prompt, model, effort="", timeout=1800, pass_env=(
         except (Hold, Stopping, OSError) as error:
             if not STOPPING.is_set():
                 result.with_suffix(".error").write_text(redact(str(error)), encoding="utf-8")
-        finally:
-            partial.unlink(missing_ok=True)
 
-    threading.Thread(target=work, daemon=True, name=str(result)).start()
+    threading.Thread(target=run_it, daemon=True, name=str(result)).start()
 
 
 # The test command runs code the session wrote, so it gets only what a build needs, and runs in a
@@ -799,6 +809,19 @@ def running(result):
 
 def read_review(result):
     """The findings, once they match the schema and agree with their own verdict."""
+    try:
+        review = json.loads(result.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise Hold("Codex findings are not valid JSON") from error
+    problem = review_problem(review)
+    if problem:
+        raise Hold(f"Codex findings {problem}")
+    return review
+
+
+def review_problem(review):
+    """Why a parsed review is not one the deck takes: "do not match the schema" or "disagree with its
+    verdict"; empty when it is."""
     def valid(value, spec):
         kinds = {"string": str, "integer": int, "null": type(None), "array": list, "object": dict}
         types = spec["type"] if isinstance(spec["type"], list) else [spec["type"]]
@@ -809,16 +832,10 @@ def read_review(result):
                 valid(item, spec["properties"][key]) for key, item in value.items())
         return not isinstance(value, list) or all(valid(item, spec["items"]) for item in value)
 
-    try:
-        review = json.loads(result.read_text(encoding="utf-8"))
-    except ValueError as error:
-        raise Hold("Codex findings are not valid JSON") from error
     if not valid(review, json.loads(SCHEMA.read_text(encoding="utf-8"))):
-        raise Hold("Codex findings do not match the schema")
+        return "do not match the schema"
     serious = any(finding["severity"] in ("critical", "warning") for finding in review["findings"])
-    if serious != (review["verdict"] == "REVISE"):
-        raise Hold("Codex findings disagree with its verdict")
-    return review
+    return "disagree with its verdict" if serious != (review["verdict"] == "REVISE") else ""
 
 
 # Subscription quota

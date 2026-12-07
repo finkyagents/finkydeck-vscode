@@ -1594,7 +1594,8 @@ def begin_review(cfg, task):
         # always finds something else, so the rounds would never end.
         was, findings = earlier
         said = answered(report(task))
-        if was == task["head"]:  # the author declined every finding: the report is the whole revision
+        commits = None if was == task["head"] else (was, task["head"])
+        if not commits:  # the author declined every finding: the report is the whole revision
             revision = ("The author answered them in the report below and changed no file, so the commits are the "
                         "ones reviewed before.")
             read = "read the repository's own instructions (AGENTS.md or CLAUDE.md) and the files the findings name."
@@ -1624,6 +1625,7 @@ Earlier findings:
 The author's report on the revision (written by the session whose work you are checking):
 {said}"""
     else:
+        commits = (task["base"], task["head"])
         prompt = f"""Goal: give an independent review of commits {task['base']}..{task['head']} of this repository against the task below. Report only findings that affect correctness or the task's stated requirements. A clean change with no findings is a valid result.
 
 Context: read the diff and the repository's own instructions (AGENTS.md or CLAUDE.md), and any file the diff depends on. Do not run the test suite: your sandbox is read-only.{test_summary(task)}{owner}
@@ -1646,7 +1648,8 @@ Task: {task['title']}
         return
     task.pop("review_hold", None)
     reviewer.start(work(task), review_file(task), prompt, settings, recheck=bool(earlier),
-                   timeout=cfg["codex_timeout_minutes"] * 60, pass_env=project["pass_env"])
+                   timeout=cfg["codex_timeout_minutes"] * 60, pass_env=project["pass_env"], commits=commits,
+                   git=lambda *args: tree_git(cfg, task, *args, raw=True, tree=False))
 
 
 SAID_MOST = 12_000  # characters of the author's narrative a revision check is given; its findings section comes whole

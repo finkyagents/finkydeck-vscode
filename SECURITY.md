@@ -28,8 +28,12 @@ repository.
   links to, can still carry text from anyone who can write there. Run only issues you have read.
 - **Tests run the branch's code.** A project's `test` command runs code the session wrote. It runs in
   the test sandbox below, which is a fence against accidents, not a virtual machine.
-- **The reviewer is optional.** The Codex reviewer, when on, reads the change and returns findings. It is
-  a second opinion, not a guarantee; you still review and accept every pull request yourself.
+- **The reviewer is optional.** The Codex or Copilot reviewer, when on, reads the change and returns
+  findings. Codex runs in its read-only sandbox; Copilot is given only its tools that view, search and list
+  files, with writes, shell commands, URLs and its built-in MCP servers turned off. Copilot runs the hooks a
+  repository's settings name in a folder it trusts, so the deck holds a Copilot review when a folder in
+  Copilot's trusted folders holds the task's worktree. It is a second opinion, not a guarantee; you still
+  review and accept every pull request yourself.
 
 ## The deck's API
 
@@ -72,7 +76,8 @@ files keeps its original content.
   starts (your shell for `deck serve`, VS Code for **Start the deck**, launchd for `deck install`), the
   deck starts the worker's `claude` and the reviewer's `codex` with only `PATH`, `HOME`, `USER`, `LANG`,
   `TERM`, `TMPDIR` and `SHELL`, that agent's own variables (`CLAUDE_*` and `ANTHROPIC_*` for the worker,
-  `CODEX_*` and `OPENAI_*` for the reviewer), and the names in the project's `pass_env`. Every `GH_*` and
+  `CODEX_*` and `OPENAI_*` for the reviewer), and the names in the project's `pass_env`; a Copilot reviewer
+  gets no variables of its own beyond those. Every `GH_*` and
   `GITHUB_*` variable is left out, even one `pass_env` names, so a `GH_TOKEN` the deck's own `gh` uses is
   not handed to an agent. A background session takes its environment from Claude Code's supervisor, one
   process shared by every terminal, so every `claude` command the deck runs gets the names of every
