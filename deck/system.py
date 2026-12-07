@@ -4,7 +4,7 @@ port to another platform has this one module to change.
 Today: an exclusive lock on a file, opening a file without following a symbolic link at its path, running
 a command inside a folder given as an open descriptor, whether a process runs, when it began and the
 environment it was started with, starting a command in a process group of its own and ending that group,
-starting one that outlives the deck, leaves its exit status in a file and holds a lock while it runs,
+starting one that outlives the deck, leaves its pid and exit status in files and holds a lock while it runs,
 starting a command in a sandbox and what that sandbox blocks, waiting until a pipe has something to read,
 how to install each command the deck runs, the deck as a login service (a launchd LaunchAgent):
 defining and loading it, whether it runs as one, and unloading it, and a secret kept in the login Keychain."""
@@ -137,26 +137,33 @@ def start_group(args, **options):
 
 
 # Runs a command and writes its exit status to a file when it ends: only a process's parent learns how it
-# ended, and a deck that restarted is no longer the parent of what it started. A command that cannot start
-# gets 127, as in a shell; one a signal ended gets minus that signal, as in subprocess.
+# ended, and a deck that restarted is no longer the parent of what it started. It notes its own pid first, so
+# the pid is there whenever the command runs. A command that cannot start gets 127, as in a shell; one a
+# signal ended gets minus that signal, as in subprocess.
 NOTE_EXIT = """import os, subprocess, sys
+def note(path, text):
+    with open(path + ".tmp", "w", encoding="utf-8") as file:
+        file.write(text)
+    os.replace(path + ".tmp", path)
+status, pid, lock = sys.argv[1], sys.argv[2], int(sys.argv[3])
+note(pid, str(os.getpid()))
 try:
-    code = subprocess.call(sys.argv[2:])
+    code = subprocess.call(sys.argv[4:], pass_fds=(lock,))
 except OSError as error:
     print(error, file=sys.stderr, flush=True)
     code = 127
-with open(sys.argv[1] + ".tmp", "w", encoding="utf-8") as status:
-    status.write(str(code))
-os.replace(sys.argv[1] + ".tmp", sys.argv[1])"""
+note(status, str(code))"""
 
 
-def start_detached(args, status, lock, **options):
+def start_detached(args, status, pid, lock, **options):
     """Start `args` in a session of its own, which a deck that stops or restarts leaves running, under a Python
-    that writes its exit status to the file `status` once it ends. `lock`, a descriptor that holds a lock
-    (lock_now), stays open in that Python alone, not in the command, so lock_held on its file says whether it
-    still runs, with no pid that another process may have taken since. Returns that Python's Popen: its pid
-    leads the session's process group."""
-    return start_group([sys.executable, "-I", "-S", "-c", NOTE_EXIT, str(status), *args], pass_fds=(lock,), **options)
+    that writes its pid to the file `pid` before it runs them and their exit status to the file `status` once
+    they end. Both paths are taken from the deck's folder, not the command's (`cwd`). `lock`, a descriptor that
+    holds a lock (lock_now), stays open in that Python and in the command, so lock_held on its file says
+    whether either still runs, with no pid that another process may have taken since. Returns that Python's
+    Popen: its pid leads the session's process group."""
+    paths = (str(Path(status).absolute()), str(Path(pid).absolute()), str(lock))
+    return start_group([sys.executable, "-I", "-S", "-c", NOTE_EXIT, *paths, *args], pass_fds=(lock,), **options)
 
 
 def end_group(pid, sig):

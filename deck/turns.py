@@ -5,14 +5,17 @@ everything else is here.
 A turn runs detached from the deck, in a session of its own, so a deck that stops or restarts leaves it
 running. Its standard output, one JSON event per line, goes to a file in the task's folder, beside the pid
 it runs as, when it began, and, once it ends, its exit status. The deck reads a turn from those files alone,
-so after a restart it follows a turn begun before it the same way. The turn runs while its waiter holds the
-lock on N.json, and the waiter writes N.exit as it ends: a lock is released however its holder ends.
+so after a restart it follows a turn begun before it the same way. N.json is in place, whole and locked,
+before the turn starts, so no turn runs that a restarted deck cannot find. The turn runs while its waiter or
+the agent holds the lock on N.json, and the waiter writes N.exit as the agent ends: a lock is released
+however its holders end.
 
 A session's turns are in <task folder>/turns/<session id>/, numbered from 1; the last is the one followed:
-  N.json   the turn's pid, when it began and the agent's name, locked while the turn runs
+  N.json   when the turn began and the agent's name, locked while the turn runs
+  N.pid    the pid of the waiter system.start_detached runs the agent under, which leads its process group
   N.jsonl  the agent's standard output
   N.log    its standard error
-  N.exit   its exit status, written by the waiter system.start_detached runs it under
+  N.exit   its exit status, written by that waiter
 """
 import contextlib
 import json
@@ -76,11 +79,13 @@ class Turns(Worker):
         code = exit_status(path, number)  # read again: it may have ended between the two reads
         if code is None:
             return "failed", "The turn ended without an exit status"
-        reason = f"The turn ended with exit status {code}" if code else self.outcome(events(path / f"{number}.jsonl"))
+        reason = f"The turn ended with exit status {code}" if code else self.outcome(events(path / f"{number}.jsonl", True))
         return ("failed" if reason else "done"), reason
 
     def conversation(self, session_uuid):
-        return self.said(events(last_turn(session_uuid, ".jsonl"))), {}
+        path = session_folder(session_uuid)
+        number = last(path)
+        return self.said(events(path / f"{number}.jsonl", exit_status(path, number) is not None)), {}
 
     def heard(self, session_uuid):
         return [], 0.0
@@ -115,18 +120,25 @@ def last_turn(session_id, suffix):
 
 def start_turn(path, args, cwd, env, agent):
     """Run `args` in `cwd` with `env` as the next turn of the session in `path`, detached from the deck, and
-    note its pid and the `agent` it is a turn of. Returns the turn's number."""
+    note when it began and the `agent` it is a turn of. Returns the turn's number."""
     try:
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         number = last(path, "*") + 1  # past any files a turn that could not start left
-        turn = path / str(number)
-        with open(turn.with_suffix(".json"), "xb", opener=system.open_no_follow) as record, \
+        turn, unnoted = path / str(number), path / f"{number}.json.tmp"
+        with open(unnoted, "xb", opener=system.open_no_follow) as record, \
                 open(turn.with_suffix(".jsonl"), "xb", opener=system.open_no_follow) as out, \
                 open(turn.with_suffix(".log"), "xb", opener=system.open_no_follow) as err:
-            system.lock_now(record.fileno())  # before the turn starts, so it is never seen ended before it began
-            child = system.start_detached(args, turn.with_suffix(".exit"), record.fileno(), cwd=cwd, env=env,
-                                          stdin=subprocess.DEVNULL, stdout=out, stderr=err)
-            record.write(json.dumps({"pid": child.pid, "began": time.time(), "agent": agent}).encode())
+            record.write(json.dumps({"began": time.time(), "agent": agent}).encode())
+            record.flush()
+            system.lock_now(record.fileno())  # before it is in place, so it is never seen ended before it began
+            unnoted.replace(turn.with_suffix(".json"))
+            try:
+                child = system.start_detached(args, turn.with_suffix(".exit"), turn.with_suffix(".pid"),
+                                              record.fileno(), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                              stdout=out, stderr=err)
+            except OSError:
+                turn.with_suffix(".json").unlink()  # so the turn before it is the session's last again
+                raise
     except OSError as error:
         raise tools.Hold(f"The turn could not start: {error}") from error
     # This deck reaps the waiter as it ends; launchd reaps one that a deck before a restart started.
@@ -154,11 +166,12 @@ def exit_status(path, number):
     return int(text) if re.fullmatch(r"-?\d+", text) else None
 
 
-def events(path):
-    """The JSON objects of a turn's output, one per whole line. A last line without its newline is still
-    being written, and a line that is no JSON object is not an event."""
+def events(path, ended=False):
+    """The JSON objects of a turn's output, one per line. Until the turn has `ended`, a last line without its
+    newline is still being written; a line that is no JSON object is not an event."""
+    lines = read_text(path).split("\n")
     found = []
-    for line in read_text(path).split("\n")[:-1]:
+    for line in lines if ended else lines[:-1]:
         with contextlib.suppress(ValueError):
             found.append(json.loads(line))
     return [event for event in found if isinstance(event, dict)]
