@@ -4,11 +4,18 @@ only to the API's own origin, and is dropped when refused with 401, as one can b
 
 The user's own token comes from a GitHub App's device flow (DeviceFlow), which needs the App's client id, the
 github_app_client_id setting, and no client secret. DeviceToken keeps the token and its refresh token in the login Keychain, never in a
-file, and replaces them both near expiry."""
+file, and replaces them both near expiry.
+
+A project's own bot App (its bot.app_id and bot.installation_id) opens its pull requests: InstallationToken mints
+the App's installation tokens with JWTs that AppKey signs with the App's private key, read from the login Keychain
+for each signing."""
 import contextlib
+import datetime
+import functools
 import hashlib
 import http.client
 import json
+import os
 import threading
 import time
 import urllib.error
@@ -16,7 +23,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, NamedTuple, Protocol
 
-from . import config, system, tools
+from . import config, rs256, system, tools
 from .redact import mark, redact
 
 API = "https://api.github.com"
@@ -30,6 +37,10 @@ KEYCHAIN = "finkydeck.github"  # the service of the Keychain items holding the t
 LOCK = "github.lock"  # in the deck's home: held while the tokens are written, replaced or dropped
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 SIGN_IN = "sign in with: python3 -m deck signin"
+APP_KEYCHAIN = "finkydeck.github-app"  # the service of the Keychain items holding bot Apps' private keys, by App id
+STORE_KEY = "store it with: python3 -m deck app-key {} < key.pem"
+JWT_SECONDS = 540  # how long an App's JWT lasts: GitHub refuses one that lasts over ten minutes
+INSTALLATION_MARGIN = 300  # an installation token this close to its expiry is replaced
 
 
 class Token(NamedTuple):
@@ -437,3 +448,103 @@ class DeviceToken:
             raise tools.Hold(f"{failed}. The GitHub sign-in was dropped; {SIGN_IN}") from None
         keychain(system.keychain_write, json.dumps(new._asdict()))
         return new
+
+
+class AppKey:
+    """JWTs that call GitHub's API as the GitHub App itself, signed with its private key from the login Keychain. The
+    key is read for each JWT and dropped once it has signed: no attribute, log or file keeps it."""
+    cached = False  # each call gets a JWT of its own, so none outlives the call it was signed for
+
+    def __init__(self, app_id):
+        self.app_id = app_id
+
+    def token(self):
+        pem = keychain_key(self.app_id)
+        now = int(time.time())
+        try:  # issued a minute back, as GitHub's clock may be behind ours; GitHub takes ten minutes at most
+            return Token(rs256.jwt(pem, {"iat": now - 60, "exp": now + JWT_SECONDS, "iss": int(self.app_id)}), now + JWT_SECONDS)
+        except ValueError:
+            raise tools.Hold(f"The Keychain's key for GitHub App {self.app_id} is not an RSA private key of 2048 bits "
+                             f"or more in PEM; {STORE_KEY.format(self.app_id)}") from None
+
+    def refused(self, token):
+        """Nothing to do: the next call signs a new JWT."""
+
+
+def keychain_key(app_id):
+    """The PEM of a GitHub App's private key, as the Keychain keeps it, for one signing."""
+    try:
+        pem = system.keychain_read(APP_KEYCHAIN, str(app_id), lines=True)
+    except OSError as error:
+        raise tools.Hold(str(error)) from None
+    if pem is None:
+        raise tools.Hold(f"The Keychain holds no private key for GitHub App {app_id}; {STORE_KEY.format(app_id)}")
+    return pem
+
+
+def epoch(text):
+    """An ISO 8601 time, such as GitHub's expires_at, in epoch seconds; None when it is not one."""
+    try:
+        return datetime.datetime.fromisoformat(text).timestamp() if isinstance(text, str) else None
+    except ValueError:
+        return None
+
+
+class InstallationToken:
+    """An installation token of a GitHub App, which calls GitHub's API as the App's bot on the repositories of one
+    installation. It is minted with a JWT from AppKey and kept until five minutes before it lapses, an hour after."""
+    cached = False  # it keeps the token itself, to its own margin
+
+    def __init__(self, app_id, installation_id, base=API, handlers=()):
+        self.path = f"/app/installations/{installation_id}/access_tokens"
+        self.app = Client(AppKey(app_id), base, handlers=handlers)
+        self.lock = threading.Lock()
+        self.held: Token | None = None
+
+    def token(self):
+        with self.lock:
+            held = self.held
+            if held is None or held.expires is None or held.expires - time.time() <= INSTALLATION_MARGIN:
+                held = self.held = self.minted()
+            return held
+
+    def minted(self):
+        got = self.app.rest("POST", self.path).data
+        value, expires = (got.get("token"), epoch(got.get("expires_at"))) if isinstance(got, dict) else (None, None)
+        if not (isinstance(value, str) and usable(value)) or expires is None:
+            raise tools.Hold("GitHub minted no usable installation token")
+        return Token(value, expires)
+
+    def refused(self, token):
+        """Drop the token GitHub refused, so the next call mints another: the App's access may have changed."""
+        with self.lock:
+            if self.held is not None and self.held.value == token:
+                self.held = None
+
+
+@functools.lru_cache(maxsize=16)
+def installation(app_id, installation_id):
+    """The one InstallationToken of an App's installation, so the token it holds serves every call until near expiry."""
+    return InstallationToken(app_id, installation_id)
+
+
+def bot_env(project, environ=None):
+    """The environment a gh command runs with to act as the project's bot App: the deck's, with GH_TOKEN an
+    installation token. None when the project names no bot App."""
+    bot = project.get("bot") or {}
+    if not (bot.get("app_id") and bot.get("installation_id")):
+        return None
+    token = installation(bot["app_id"], bot["installation_id"]).token().value
+    return {**(os.environ if environ is None else environ), "GH_TOKEN": token}
+
+
+def store_app_key(app_id, pem):
+    """Keep a GitHub App's private key in the login Keychain, once it signs as an RSA key."""
+    try:
+        rs256.sign(pem, b"check")
+    except ValueError:
+        raise tools.Hold("That is not an RSA private key of 2048 bits or more in PEM, as GitHub gives an App's") from None
+    try:
+        system.keychain_write(APP_KEYCHAIN, str(app_id), pem)
+    except OSError as error:
+        raise tools.Hold(str(error)) from None

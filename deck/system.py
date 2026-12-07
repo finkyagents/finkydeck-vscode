@@ -187,14 +187,19 @@ def failed(done, verb, hidden=None):
     return OSError(f"`security {verb}` failed: {said.strip()[-200:]}")
 
 
-def keychain_read(service, account):
-    """The secret the login Keychain keeps as `service` and `account`, or None when it keeps none."""
+def keychain_read(service, account, lines=False):
+    """The secret the login Keychain keeps as `service` and `account`, or None when it keeps none. `security` prints
+    a secret with a character it does not print, such as a newline, as hex instead: with `lines`, for a secret that
+    is never hex digits alone, such as a PEM key, that hex is read back to its text."""
     done = security(["find-generic-password", "-s", service, "-a", account, "-w"])
     if done.returncode == KEYCHAIN_MISSING:
         return None
     if done.returncode:
         raise failed(done, "find-generic-password")
-    return done.stdout.removesuffix("\n")
+    secret = done.stdout.removesuffix("\n")
+    if lines and re.fullmatch(r"(?:[0-9a-fA-F]{2})+", secret):
+        return bytes.fromhex(secret).decode("utf-8", errors="replace")
+    return secret
 
 
 def keychain_write(service, account, secret):
