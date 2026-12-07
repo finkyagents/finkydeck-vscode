@@ -4,15 +4,16 @@ json` prints, and the deck runs it through the turn-based base, then through a w
 import contextlib
 import json
 import os
+import subprocess
 import sys
 import textwrap
 import time
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from support import DeckTest, ProjectTest
 
-from deck import config, copilot, tasks, tools, turns, web, workers
+from deck import config, copilot, system, tasks, tools, turns, web, workers
 
 OWN = "3c688d3c-5087-4907-abb4-5954d325c53e"
 # The fake copilot: names its arguments, the DECK_PASS_ variables it was given and the home it keeps its sessions in, starts a session (or resumes the one --session-id names), calls a
@@ -163,6 +164,15 @@ class CopilotSignInTest(DeckTest):
         cached = patch.dict(tools._signed_in, clear=True)
         cached.start()
         self.addCleanup(cached.stop)
+        # The login Keychain, faked: what each lookup finds by (service, account), and every lookup made.
+        self.keychain, self.looked_up = {}, []
+
+        def keychain_has(service, account):
+            self.looked_up.append((service, account))
+            return self.keychain.get((service, account), False)
+        keychain = patch("deck.system.keychain_has", side_effect=keychain_has)
+        keychain.start()
+        self.addCleanup(keychain.stop)
 
     def gh(self, code):
         """A fake gh whose `auth token` prints a token and exits with `code`, noting each run."""
@@ -175,10 +185,12 @@ class CopilotSignInTest(DeckTest):
         log = self.bin / "gh.log"
         return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
-    def account(self, home, users):
+    def account(self, home, users, kept=True, **record):
+        """A config.json in `home` that lists `users`, each with its credential in the Keychain when `kept`."""
         home.mkdir(parents=True, exist_ok=True)
-        record = {"firstLaunchAt": "2026-12-01T00:00:00.000Z", "loggedInUsers": users}
+        record = {"firstLaunchAt": "2026-12-01T00:00:00.000Z", "loggedInUsers": users} | record
         (home / "config.json").write_text(f"// Copilot's own comment\n// another\n{json.dumps(record)}\n", encoding="utf-8")
+        self.keychain.update({("copilot-cli", f"{user['host']}:{user['login']}"): kept for user in users})
 
     def test_copilot_is_signed_out_with_no_token_no_stored_account_and_gh_signed_out(self):
         self.assertFalse(tools.signed_in("copilot"))
@@ -191,9 +203,36 @@ class CopilotSignInTest(DeckTest):
         self.account(self.home / ".copilot", [{"host": "https://github.com", "login": "someone"}])
         self.assertTrue(tools.signed_in("copilot"))
         self.assertEqual(self.ran_gh(), [])
+        self.assertEqual(self.looked_up, [("copilot-cli", "https://github.com:someone")])
         tools._signed_in.clear()
         self.account(self.home / ".copilot", [])  # signed out of every account it had
         self.assertFalse(tools.signed_in("copilot"))
+
+    def test_a_stored_account_whose_credential_is_gone_is_not_a_sign_in_and_gh_s_still_counts(self):
+        self.account(self.home / ".copilot", [{"host": "https://github.com", "login": "someone"}], kept=False)
+        self.assertFalse(copilot.signed_in(tools.agent_env("copilot")))
+        self.assertEqual(self.ran_gh(), ["auth token"])
+        self.gh(0)
+        self.assertTrue(copilot.signed_in(tools.agent_env("copilot")))
+
+    def test_the_credential_looked_for_is_the_account_copilot_last_signed_in_with(self):
+        users = [{"host": "https://github.com", "login": "first"}, {"host": "https://github.com", "login": "second"}]
+        self.account(self.home / ".copilot", users, lastLoggedInUser={"host": "https://github.com", "login": "second"})
+        self.keychain[("copilot-cli", "https://github.com:second")] = False
+        self.assertFalse(copilot.signed_in(tools.agent_env("copilot")))
+        self.assertEqual(self.looked_up, [("copilot-cli", "https://github.com:second")])
+
+    def test_a_credential_the_deck_cannot_look_up_is_not_called_signed_out(self):
+        self.account(self.home / ".copilot", [{"host": "https://github.com", "login": "someone"}], kept=None)
+        self.assertIsNone(copilot.signed_in(tools.agent_env("copilot")))
+        self.gh(0)
+        self.assertTrue(copilot.signed_in(tools.agent_env("copilot")))
+
+    def test_a_credential_copilot_keeps_as_plain_text_is_not_called_signed_out(self):
+        # Copilot then keeps the token in config.json instead of the Keychain, under a name it does not document.
+        self.account(self.home / ".copilot", [{"host": "https://github.com", "login": "someone"}], kept=False)
+        (self.home / ".copilot" / "settings.json").write_text('{"storeTokenPlaintext": true}', encoding="utf-8")
+        self.assertIsNone(copilot.signed_in(tools.agent_env("copilot")))
 
     def test_copilot_s_home_is_the_one_its_sessions_are_given(self):
         self.account(Path(self.temp.name) / "elsewhere", [{"host": "https://github.com", "login": "someone"}])
@@ -217,6 +256,21 @@ class CopilotSignInTest(DeckTest):
         (self.home / ".copilot").mkdir(parents=True)
         (self.home / ".copilot" / "config.json").write_text("{not json", encoding="utf-8")
         self.assertTrue(tools.signed_in("copilot"))
+
+
+class KeychainLookupTest(DeckTest):
+    def test_a_keychain_lookup_asks_only_whether_the_item_is_there_and_reads_none_of_it(self):
+        for code, found in ((0, True), (44, False), (51, None)):
+            with self.subTest(code=code), patch("deck.system.subprocess.run", return_value=Mock(returncode=code)) as run:
+                self.assertIs(system.keychain_has("copilot-cli", "https://github.com:someone"), found)
+            args, options = run.call_args
+            self.assertEqual(args[0], ["security", "find-generic-password", "-s", "copilot-cli", "-a", "https://github.com:someone"])
+            # Neither -w nor -g, which print the secret, and nothing it says is kept.
+            self.assertEqual({options[name] for name in ("stdin", "stdout", "stderr")}, {subprocess.DEVNULL})
+            self.assertIn("timeout", options)
+        for error in (OSError("no security"), subprocess.TimeoutExpired("security", 10)):
+            with self.subTest(error=error), patch("deck.system.subprocess.run", side_effect=error):
+                self.assertIsNone(system.keychain_has("copilot-cli", "https://github.com:someone"))
 
 
 class CopilotCommandTest(DeckTest):
@@ -427,6 +481,32 @@ class CopilotTaskTest(ProjectTest):
             self.assertEqual(FakeCopilot.args(number, task["session_id"], 1, "home"), home)
             self.assertEqual((shown["attach"][-1], shown["attach_env"]), (OWN, {"COPILOT_HOME": home}))
             self.copilot.gate.unlink()
+
+    def test_attach_keeps_to_the_copilot_home_the_turns_ran_with_after_the_project_stops_passing_it(self):
+        elsewhere = str(Path(self.temp.name) / "elsewhere")
+        self.cfg["projects"]["demo"]["pass_env"] = ["COPILOT_HOME"]
+        with patch.dict(os.environ, {"COPILOT_HOME": elsewhere}):
+            number = tasks.add(self.cfg, "demo", "command", "Say hello", "Say hello")["id"]
+            self.pass_until(number, lambda task: task["state"] == "working")
+            self.copilot.gate.write_text("", encoding="utf-8")
+            task = self.pass_until(number, lambda task: task["state"] == "answered")
+        self.cfg["projects"]["demo"]["pass_env"] = []  # and the deck no longer has the variable either
+        self.assertEqual(web.task_view(task, self.cfg)["attach_env"], {"COPILOT_HOME": elsewhere})
+        # A turn begun before the deck noted its home: the home its project gives Copilot now.
+        record = turns.session_folder(task["session_id"]) / "1.json"
+        noted = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual(noted.pop("home"), elsewhere)
+        record.write_text(json.dumps(noted), encoding="utf-8")
+        self.assertEqual(web.task_view(task, self.cfg)["attach_env"], {"COPILOT_HOME": str(Path(os.environ["HOME"]) / ".copilot")})
+
+    def test_a_copilot_home_relative_to_the_turn_s_folder_is_noted_as_the_absolute_folder_copilot_used(self):
+        self.cfg["projects"]["demo"]["pass_env"] = ["COPILOT_HOME"]
+        with patch.dict(os.environ, {"COPILOT_HOME": "state"}):
+            number = tasks.add(self.cfg, "demo", "command", "Say hello", "Say hello")["id"]
+            self.pass_until(number, lambda task: task["state"] == "working")
+            self.copilot.gate.write_text("", encoding="utf-8")
+            task = self.pass_until(number, lambda task: task["state"] == "answered")
+            self.assertEqual(web.task_view(task, self.cfg)["attach_env"], {"COPILOT_HOME": str(tasks.work(task) / "state")})
 
     def test_a_cap_with_less_left_than_copilot_s_least_holds_the_task_before_copilot_starts(self):
         self.cfg["projects"]["demo"]["agents"]["copilot"]["cap"] = 20

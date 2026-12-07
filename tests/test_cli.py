@@ -138,6 +138,27 @@ class CommandLineTest(DeckTest):
         # Only the project whose pass_env gives Copilot the token has it.
         self.assertEqual((checks["copilot-signin-demo"]["ok"], checks["copilot-signin-other"]["ok"]), (False, True))
 
+    def test_doctor_reads_copilot_s_sign_in_once_per_environment_and_every_environment_at_once(self):
+        root = Path(self.temp.name)
+        bin_, ran = root / "bin", root / "ran"
+        bin_.mkdir()
+        ran.mkdir()
+        (bin_ / "copilot").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        # gh signs Copilot in only once the other environment's gh is running too: one at a time, each gives up.
+        (bin_ / "gh").write_text(f"#!/bin/sh\n[ \"$*\" = \"auth token\" ] || exit 1\ntouch {ran}/$$\ni=0\nwhile [ $(ls {ran} | wc -l) -lt 2 ] && [ $i -lt 50 ]; "
+                                 "do sleep 0.1; i=$((i+1)); done\n"
+                                 f"[ $(ls {ran} | wc -l) -ge 2 ]\n", encoding="utf-8")
+        for name in ("copilot", "gh"):
+            (bin_ / name).chmod(0o755)
+        self.write_config("".join(f'[projects.{name}]\npath = "{root / name}"\npass_env = ["{passed}"]\n'
+                                  f'[projects.{name}.worker]\nagent = "copilot"\n'
+                                  for name, passed in (("one", "DECK_ONE"), ("two", "DECK_TWO"), ("three", "DECK_ONE"))))
+        environment = {"PATH": f"{bin_}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(root), "DECK_ONE": "1", "DECK_TWO": "2"}
+        with patch.dict(os.environ, environment, clear=True), patch.dict(tools._signed_in, clear=True):
+            checks = {item["id"]: item for item in cli.doctor()["checks"]}
+        self.assertEqual([checks[f"copilot-signin-{name}"]["ok"] for name in ("one", "two", "three")], [True, True, True])
+        self.assertEqual(len(list(ran.iterdir())), 2)  # "three" is given what "one" is: its answer is one's
+
     def test_doctor_says_it_cannot_tell_when_copilot_s_record_cannot_be_read(self):
         root = Path(self.temp.name)
         bin_ = root / "bin"
