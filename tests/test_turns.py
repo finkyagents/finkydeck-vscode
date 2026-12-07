@@ -160,6 +160,8 @@ class TurnTest(DeckTest):
         started = []
 
         def spawn_and_stop(*args, **options):
+            with self.assertRaises(OSError):  # the agent holds the turn's lock, but cannot write its record
+                os.write(args[3], b"{}")
             started.append(real(*args, **options))
             raise Stopped  # the deck stops the moment the turn is started
 
