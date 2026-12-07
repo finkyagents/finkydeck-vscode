@@ -277,6 +277,35 @@ class TurnTest(DeckTest):
         self.settle(worker, "done")
         self.assertEqual((worker.conversation(session_id), worker.heard(session_id)[0]), (("continue: fine", {}), []))
 
+    def test_an_answer_that_cannot_be_a_command_argument_is_refused_and_the_question_still_waits(self):
+        session_id = self.start()
+        worker = Fake(self.script, self.gate)
+        self.gate.write_text("ask", encoding="utf-8")
+        self.settle(worker, "waiting")
+        with self.assertRaisesRegex(tools.Hold, "could not start"):
+            worker.answer(self.work, session_id, session_id, "Use\0blue")
+        self.assertEqual(turns.last(config.HOME / "tasks/7/turns" / session_id), 1)
+        self.assertEqual(self.settle(worker, "waiting")[1], workers.State("waiting", "an answer"))
+
+    def test_a_next_turn_runs_as_the_first_turn_that_started_did_after_one_that_could_not(self):
+        with patch("deck.system.start_detached", side_effect=OSError("no such program")), \
+                self.assertRaisesRegex(tools.Hold, "could not start"):
+            self.start()
+        session_id = self.start()  # the same session again, its first number taken by the turn that could not start
+        worker = Fake(self.script, self.gate)
+        self.gate.write_text("ask", encoding="utf-8")
+        self.settle(worker, "waiting")
+        self.gate.unlink()
+        worker.answer(self.work, session_id, session_id, "Use blue")
+        self.gate.write_text("fine", encoding="utf-8")
+        self.settle(worker, "done")
+        path = config.HOME / "tasks/7/turns" / session_id
+        first, nxt = (turns.events(path / f"{number}.jsonl", True)[0] for number in (2, 3))
+        self.assertEqual(nxt["args"], ["--mode", "dontAsk", "--resume", first["session"]])
+
+    def test_a_session_of_another_agent_is_not_read_as_a_turn_session(self):
+        self.assertEqual(Fake(self.script, self.gate).heard("0b9f3c1e-5a7d-4e2b-9c8f-1d2e3f4a5b6c"), (None, 0.0))
+
     def test_an_answer_needs_a_session_of_the_agent_s_own_to_resume(self):
         path = config.HOME / "tasks/7/turns/deck-7-1700000000"
         turns.start_turn(path, [sys.executable, "-c", "pass"], self.work, {}, "fake")
@@ -336,6 +365,13 @@ class TurnTaskTest(ProjectTest):
         self.gate.write_text("again", encoding="utf-8")
         task = self.pass_until(number, lambda task: task["state"] == "answered")
         self.assertEqual((task["last"], task["heard"]), ("Now red: again", 2))
+
+    def test_what_the_owner_told_an_earlier_round_s_other_agent_is_kept(self):
+        earlier = "0b9f3c1e-5a7d-4e2b-9c8f-1d2e3f4a5b6c"
+        task = {"id": "7", "worker": "fake", "session_uuid": "deck-7-1700000000", "earlier": [earlier],
+                "messages": [{"session": earlier, "at": 1.0, "text": "Use blue"}]}
+        self.assertEqual(tasks.hear(task), ([], 0.0))
+        self.assertEqual(task["messages"], [{"session": earlier, "at": 1.0, "text": "Use blue"}])
 
     def test_an_agent_that_asks_mid_turn_is_answered_in_its_own_session(self):
         task = {"id": "1", "state": "answered", "worker": "claude"}
