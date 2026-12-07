@@ -1,4 +1,5 @@
-"""The board: a GitHub Projects (v2) board, read and written with `gh api graphql`.
+"""The board: a GitHub Projects (v2) board, read and written with `gh api graphql`. The calls on an issue or
+a label alone (the repository's label for a new issue, the issue itself, its Priority) go through deck.github.
 
 The queries are org-level, so gh runs with no working folder. The board keeps its own locks and its own
 thread (board_loop), so a slow GitHub never delays a task tick and a read never takes tasks.LOCK:
@@ -35,7 +36,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from . import config, events, system, tasks, tools
+from . import config, events, github, system, tasks, tools
 from .tools import Hold
 
 WATCH = 120  # seconds a board stays watched after a client reads it
@@ -144,6 +145,11 @@ def graphql(document, **variables):
     if answer.get("errors"):
         raise Hold("GitHub: " + "; ".join(str(error.get("message", error)) for error in answer["errors"])[:400])
     return answer.get("data") or {}
+
+
+def issue_graphql(document, **variables):
+    """One GraphQL call on an issue or a label through the deck's GitHub client; GitHub's errors are a Hold."""
+    return github.client().graphql(document, variables).data
 
 
 # Names and ids
@@ -785,7 +791,7 @@ def set_priority(cfg, item, option_id):
     else:
         name = option(priority, option_id, "Priority")["name"]
         value = {"fieldId": priority["id"], "singleSelectOptionId": option_id}
-    graphql(PRIORITY, input={"issueId": row["issue_id"], "issueFields": [value]})
+    issue_graphql(PRIORITY, input={"issueId": row["issue_id"], "issueFields": [value]})
     return refreshed(key, row, priority=name, priority_id=option_id)
 
 
@@ -801,7 +807,7 @@ def create(cfg, key, repo, title, body="", kind="", priority=None, parent=None, 
     labels = checked_new(cfg, repo, title, body, kind)
     fields = current_fields(key, entry)
     made = new_issue(entry, fields, repo, title, body, kind, labels, priority, parent, status)
-    issue = graphql(CREATE, input=made)["createIssue"]["issue"]
+    issue = issue_graphql(CREATE, input=made)["createIssue"]["issue"]
     made = {"id": issue["id"], "number": issue["number"], "url": issue["url"], "repo": repo}
     problems, row = [], None
     try:
@@ -833,7 +839,7 @@ def checked_new(cfg, repo, title, body, kind):
 def new_issue(entry, fields, repo, title, body, kind, labels, priority, parent, status):
     """The createIssue input for a new issue on the board `entry`, each id in it checked first."""
     owner, name = repo.split("/")
-    found = graphql(REPO_QUERY, owner=owner, name=name, label=labels.get(kind, labels["research"])).get("repository")
+    found = issue_graphql(REPO_QUERY, owner=owner, name=name, label=labels.get(kind, labels["research"])).get("repository")
     if not found:
         raise Hold(f"Could not read {repo}")
     made = {"repositoryId": found["id"], "title": title.strip(), "body": body, "projectV2Ids": [entry["project"]["id"]]}
