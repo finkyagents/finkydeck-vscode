@@ -51,6 +51,7 @@ set, `POST /api/signin` answers 409.
 | `GET /api/signin` | `{signed_in, expires, refresh_expires, pending, error}`: whether the Keychain holds a sign-in and when its access and refresh tokens lapse (epoch seconds, `null` when they do not), the `{user_code, verification_uri, expires}` to show while a sign-in waits, and why the last one ended without one |
 | `POST /api/signin` | Start a sign-in, or show the one that waits. Show the `pending.user_code` and open its `verification_uri`; the deck polls GitHub until the code is entered or lapses, then raises the `signin` event |
 | `POST /api/signout` | Drop the tokens from the Keychain and stop a sign-in that waits |
+| `GET /api/signin/access` | `{signed_in, expired, error, install, projects}`: `projects` holds `{project, repo, owner, account, problem, url}` answers. `problem` is `not_selected` (the installation's repository list leaves the repository out), one answer per repository; or, one answer per owner, naming all its projects and repositories joined by `, `, `not_installed` (on your own account, or an organization you own), `not_visible` (you can see no installation on the owner: it is not installed, or gives you no repository), `no_projects` (the installation lacks write access to the organization's Projects) or `user_board` (a personal account's board, which an App's token does not reach). A repository with no problem at all has an answer whose `problem` is empty. `url` is the installation's settings page, `install` the App's install page when `github_app_slug` is set, and `expired` says GitHub refused the sign-in or it could not be refreshed |
 
 ## Tasks
 
@@ -113,5 +114,6 @@ The same deck, from a checkout of this repository, with a Python 3.11 or newer:
 | `python3 -m deck pair` | Pair, list or revoke a client's sign-in |
 | `python3 -m deck signin` | Sign in to GitHub: enter the code it shows at the address it names; `--status` says whether you are signed in and until when |
 | `python3 -m deck signout` | Drop the GitHub sign-in from the Keychain |
+| `python3 -m deck app-key <app id> < key.pem` | Keep a GitHub App's private key in the login Keychain, read on standard input, for a project whose `bot.app_id` names the App |
 | `python3 -m deck reap` | End the reviews and test runs a killed deck left running |
 | `python3 -m deck vscode` | Build the extension as a `.vsix` and install it with `code` |

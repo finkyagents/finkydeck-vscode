@@ -4,11 +4,18 @@ only to the API's own origin, and is dropped when refused with 401, as one can b
 
 The user's own token comes from a GitHub App's device flow (DeviceFlow), which needs the App's client id, the
 github_app_client_id setting, and no client secret. DeviceToken keeps the token and its refresh token in the login Keychain, never in a
-file, and replaces them both near expiry."""
+file, and replaces them both near expiry.
+
+A project's own bot App (its bot.app_id and bot.installation_id) opens its pull requests: InstallationToken mints
+the App's installation tokens with JWTs that AppKey signs with the App's private key, read from the login Keychain
+for each signing."""
 import contextlib
+import datetime
+import functools
 import hashlib
 import http.client
 import json
+import os
 import threading
 import time
 import urllib.error
@@ -16,7 +23,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, NamedTuple, Protocol
 
-from . import config, system, tools
+from . import config, rs256, system, tools
 from .redact import mark, redact
 
 API = "https://api.github.com"
@@ -30,6 +37,11 @@ KEYCHAIN = "finkydeck.github"  # the service of the Keychain items holding the t
 LOCK = "github.lock"  # in the deck's home: held while the tokens are written, replaced or dropped
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 SIGN_IN = "sign in with: python3 -m deck signin"
+APP_KEYCHAIN = "finkydeck.github-app"  # the service of the Keychain items holding bot Apps' private keys, by App id
+STORE_KEY = "store it with: python3 -m deck app-key {} < key.pem"
+JWT_SECONDS = 540  # how long an App's JWT lasts: GitHub refuses one that lasts over ten minutes
+INSTALLATION_MARGIN = 300  # an installation token this close to its expiry is replaced
+BOT_PERMISSIONS = {"pull_requests": "write", "contents": "read"}  # what gh pr create needs of an installation token
 
 
 class Token(NamedTuple):
@@ -259,6 +271,10 @@ class Denied(tools.Hold):
         self.code = code
 
 
+class Lapsed(tools.Hold):
+    """The sign-in ran out: its refresh token lapsed, or GitHub would not refresh it, so both tokens were dropped."""
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     """Takes no redirect: urllib then raises it as an HTTPError, and a code or token in the body goes nowhere else."""
 
@@ -429,11 +445,235 @@ class DeviceToken:
             raise tools.Hold(f"FinkyDeck is not signed in to GitHub; {SIGN_IN}")
         if not pair.refresh or (pair.refresh_expires is not None and pair.refresh_expires <= time.time()):
             keychain(system.keychain_delete)
-            raise tools.Hold(f"The GitHub sign-in lapsed; {SIGN_IN}")
+            raise Lapsed(f"The GitHub sign-in lapsed; {SIGN_IN}")
         try:
             new = (self.flow or DeviceFlow(self.client_id)).refresh(pair.refresh)
         except tools.Hold as failed:
             keychain(system.keychain_delete)
-            raise tools.Hold(f"{failed}. The GitHub sign-in was dropped; {SIGN_IN}") from None
+            raise Lapsed(f"{failed}. The GitHub sign-in was dropped; {SIGN_IN}") from None
         keychain(system.keychain_write, json.dumps(new._asdict()))
         return new
+
+
+# Whether the App reaches each project's repository, as the signed-in user's token sees it. A user's token reaches
+# only the installations that user can see, and only their repositories, so each answer below is what that user can
+# fix; the install requests an organization's owners have yet to approve are not among them.
+PAGES_MOST = 10  # of 100 installations, or of 100 repositories, each
+OWN = "not_selected"  # the one problem of a repository alone; the others are of its owner's installation
+
+
+def listed(client, path, key):
+    """The entries under `key` of every page of a paginated list at `path`."""
+    found = []
+    for page in range(1, PAGES_MOST + 1):
+        got = (client.rest("GET", f"{path}?per_page=100&page={page}").data or {}).get(key) or []
+        found += [one for one in got if isinstance(one, dict)]
+        if len(got) < 100:
+            break
+    return found
+
+
+def installations(client):
+    """The App's installations the signed-in user can reach, by their owner's login in lower case."""
+    return {one["account"]["login"].lower(): one for one in listed(client, "/user/installations", "installations")
+            if isinstance(one.get("id"), int) and isinstance(one.get("account"), dict) and one["account"].get("login")}
+
+
+def selected(client, one):
+    """The repositories, as lower-case full names, that installation `one` gives the signed-in user. A user's token
+    reads a public repository the installation leaves out as well, so only this list says what the App reaches."""
+    return {repo["full_name"].lower() for repo in listed(client, f"/user/installations/{one['id']}/repositories", "repositories")
+            if isinstance(repo.get("full_name"), str)}
+
+
+def answered(client, path):
+    """The JSON object GitHub answers at `path`, or {} when it refuses, but for a refused token."""
+    try:
+        got = client.rest("GET", path).data
+    except Refused as refused:
+        if refused.status == 401:
+            raise
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def missing(client, owner, login):
+    """Why `owner` shows no installation: not_installed where the user would see one, on their own account or an
+    organization they own, else not_visible, as an installation that gives the user no repository is not listed."""
+    own = owner.lower() == login().lower()
+    account = answered(client, f"/users/{urllib.parse.quote(owner)}").get("type", "")
+    if own:
+        return account, "not_installed"
+    member = answered(client, f"/user/memberships/orgs/{urllib.parse.quote(owner)}") if account == "Organization" else {}
+    owns = member.get("state") == "active" and member.get("role") == "admin"
+    return account, "not_installed" if owns else "not_visible"
+
+
+def owner_problem(one):
+    """What keeps installation `one` from its owner's board, or "" when nothing does."""
+    if one["account"].get("type") == "User":
+        return "user_board"  # an App's token does not reach a personal account's Projects
+    return "" if (one.get("permissions") or {}).get("organization_projects") == "write" else "no_projects"
+
+
+def row(pairs, owner, account, problem, url):
+    """One answer, for one repository or, joined, for all of an owner's."""
+    return {"project": ", ".join(project for _, project in pairs), "repo": ", ".join(repo for repo, _ in pairs),
+            "owner": owner, "account": account, "problem": problem, "url": url}
+
+
+def owner_rows(client, owner, one, pairs, login):
+    """The answers for one owner's repositories: one for each repository the installation leaves out, one for a
+    problem of the whole installation, and one for each repository that has neither."""
+    if one is None:
+        return [row(pairs, owner, *missing(client, owner, login), "")]
+    url = one.get("html_url") if str(one.get("html_url") or "").startswith("https://github.com/") else ""
+    account = one["account"].get("type", "")
+    reached = selected(client, one) if one.get("repository_selection") == "selected" else None
+    rows = [row([pair], owner, account, OWN, url) for pair in pairs if reached is not None and pair[0].lower() not in reached]
+    wide = owner_problem(one)
+    if wide:
+        return [*rows, row(pairs, owner, account, wide, url)]
+    return rows + [row([pair], owner, account, "", url) for pair in pairs if reached is None or pair[0].lower() in reached]
+
+
+def access(client, repos):
+    """For the repositories deck projects work, {project, repo, owner, account, problem, url}: problem is "",
+    not_installed, not_visible, not_selected, no_projects or user_board, and url the installation's settings page.
+    not_selected is one answer per repository; the others are one per owner, naming all its projects and
+    repositories joined by ", ". A token GitHub refuses, or a sign-in that has run out, is a Lapsed."""
+    by_owner: dict[str, list[tuple[str, str]]] = {}
+    for repo, project in sorted(repos.items()):
+        by_owner.setdefault(repo.split("/")[0].lower(), []).append((repo, project))
+    try:
+        found = installations(client)
+        login = functools.cache(lambda: str(answered(client, "/user").get("login") or ""))
+        return [answer for key, pairs in sorted(by_owner.items())
+                for answer in owner_rows(client, pairs[0][0].split("/")[0], found.get(key), pairs, login)]
+    except Refused as refused:
+        if refused.status == 401:
+            raise Lapsed(f"GitHub refused the sign-in; {SIGN_IN}") from None
+        raise
+
+
+class AppKey:
+    """JWTs that call GitHub's API as the GitHub App itself, signed with its private key from the login Keychain. The
+    key is read for each JWT and dropped once it has signed: no attribute, log or file keeps it."""
+    cached = False  # each call gets a JWT of its own, so none outlives the call it was signed for
+
+    def __init__(self, app_id):
+        self.app_id = app_id
+
+    def token(self):
+        pem = keychain_key(self.app_id)
+        now = int(time.time())
+        try:  # issued a minute back, as GitHub's clock may be behind ours; GitHub takes ten minutes at most
+            return Token(rs256.jwt(pem, {"iat": now - 60, "exp": now + JWT_SECONDS, "iss": int(self.app_id)}), now + JWT_SECONDS)
+        except ValueError:
+            raise tools.Hold(f"The Keychain's key for GitHub App {self.app_id} is not an RSA private key of 2048 bits "
+                             f"or more in PEM; {STORE_KEY.format(self.app_id)}") from None
+
+    def refused(self, token):
+        """Nothing to do: the next call signs a new JWT."""
+
+
+def keychain_key(app_id):
+    """The PEM of a GitHub App's private key, as the Keychain keeps it, for one signing."""
+    try:
+        pem = system.keychain_read(APP_KEYCHAIN, str(app_id), lines=True)
+    except OSError as error:
+        raise tools.Hold(str(error)) from None
+    if pem is None:
+        raise tools.Hold(f"The Keychain holds no private key for GitHub App {app_id}; {STORE_KEY.format(app_id)}")
+    return pem
+
+
+def epoch(text):
+    """An ISO 8601 time, such as GitHub's expires_at, in epoch seconds; None when it is not one."""
+    try:
+        return datetime.datetime.fromisoformat(text).timestamp() if isinstance(text, str) else None
+    except ValueError:
+        return None
+
+
+class InstallationToken:
+    """An installation token of a GitHub App, which calls GitHub's API as the App's bot on one repository of its
+    installation, `repository` by name alone, with BOT_PERMISSIONS only, whatever else the App may do. It is minted
+    with a JWT from AppKey and kept until five minutes before it lapses, an hour after."""
+    cached = False  # it keeps the token itself, to its own margin
+
+    def __init__(self, app_id, installation_id, repository, base=API, handlers=()):
+        self.path = f"/app/installations/{installation_id}/access_tokens"
+        self.scope = {"repositories": [repository], "permissions": BOT_PERMISSIONS}
+        self.app = Client(AppKey(app_id), base, handlers=handlers)
+        self.lock = threading.Lock()
+        self.held: Token | None = None
+
+    def token(self):
+        with self.lock:
+            held = self.held
+            if held is None or held.expires is None or held.expires - time.time() <= INSTALLATION_MARGIN:
+                held = self.held = self.minted()
+            return held
+
+    def minted(self):
+        got = self.app.rest("POST", self.path, self.scope).data
+        value, expires = (got.get("token"), epoch(got.get("expires_at"))) if isinstance(got, dict) else (None, None)
+        if not (isinstance(value, str) and usable(value)) or expires is None:
+            raise tools.Hold("GitHub minted no usable installation token")
+        return Token(value, expires)
+
+    def refused(self, token):
+        """Drop the token GitHub refused, so the next call mints another: the App's access may have changed."""
+        with self.lock:
+            if self.held is not None and self.held.value == token:
+                self.held = None
+
+
+@functools.lru_cache(maxsize=16)
+def installation(app_id, installation_id, repository):
+    """The one InstallationToken of an App's installation on a repository, so its token serves every call until near
+    expiry."""
+    return InstallationToken(app_id, installation_id, repository)
+
+
+def bot_installation(project):
+    """The InstallationToken of the project's bot App, or None when it names none."""
+    bot = project.get("bot") or {}
+    ids = bot.get("app_id"), bot.get("installation_id")
+    if not any(ids):
+        return None
+    if not all(ids):  # Settings saves one at a time, so the deck loads a project with one alone
+        raise tools.Hold("The project's bot App needs both bot.app_id and bot.installation_id; set the other, or clear both")
+    if not project.get("repo"):
+        raise tools.Hold("The project's remote names no GitHub repository for its bot App to open pull requests in")
+    return installation(bot["app_id"], bot["installation_id"], project["repo"].partition("/")[2])
+
+
+def bot_env(project, environ=None):
+    """The environment a gh command runs with to act as the project's bot App: the deck's, with GH_TOKEN an
+    installation token. None when the project names no bot App."""
+    provider = bot_installation(project)
+    if provider is None:
+        return None
+    return {**(os.environ if environ is None else environ), "GH_TOKEN": provider.token().value}
+
+
+def bot_refused(project, env):
+    """Drop the installation token a gh command failed with, so the next one mints another: gh's failure does not
+    say whether GitHub revoked the token, and a new one costs a call."""
+    provider = bot_installation(project)
+    if provider is not None:
+        provider.refused(env["GH_TOKEN"])
+
+
+def store_app_key(app_id, pem):
+    """Keep a GitHub App's private key in the login Keychain, once it signs as an RSA key."""
+    try:
+        rs256.sign(pem, b"check")
+    except ValueError:
+        raise tools.Hold("That is not an RSA private key of 2048 bits or more in PEM, as GitHub gives an App's") from None
+    try:
+        system.keychain_write(APP_KEYCHAIN, str(app_id), pem)
+    except OSError as error:
+        raise tools.Hold(str(error)) from None

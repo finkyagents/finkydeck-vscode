@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs
 
-from . import board, config, events, github, keep, preflight, redact, system, tasks, tokens, tools
+from . import board, config, events, github, keep, preflight, redact, system, tasks, tokens, tools, workers
 from .tools import Hold
 
 ROOT = Path(__file__).resolve().parents[1]  # the checkout the deck runs from
@@ -147,7 +147,7 @@ def loop(cfg):
             # tells the pass nothing about a working session: it is left as it is, not held as gone, and
             # followed again once Claude is back.
             listed_at = 0.0 if "claude" in missing else time.time()
-            listing = [] if "claude" in missing else tools.sessions(tasks.passed_env(cfg))
+            listing = [] if "claude" in missing else workers.sessions(cfg, tasks.passed_env(cfg))
             waiting = any(task["state"] == "queued" for task in tasks.load_all())
             # Work starts only on a reading at most limits_often_seconds old; otherwise the limits loop reads it.
             quota = claude_quota(cfg, cfg["limits_often_seconds"]) if waiting else tools._admission
@@ -438,7 +438,8 @@ def task_view(task, cfg=None):
         "kind_label": KINDS[task["kind"]], "state_label": tasks.LABELS[task["state"]], "tone": tone, "status": text,
         "needs_you": needs_you(task), "waiting": bool(tasks.waiting(task)),
         "asked": (task.get("asked_card") or task.get("asked") or "")[-4000:], "last": (task.get("last") or "")[-4000:],
-        "attachable": bool(task.get("session_id")) and task["state"] in ("working", "answered", "held"),
+        "attachable": bool(task.get("session_id")) and task["state"] in ("working", "answered", "held")
+                      and tasks.worker(task).capabilities.detached,
         "worktree": str(tasks.work(task)) if task.get("worktree") and tasks.work(task).exists() else None,
         "notes": notes(task, cfg), "actions": allowed(task, cfg), "tickets_task": task.get("tickets_task"),
         # Pull requests the session linked (a command task opens its own), other than the one Accept opened.
@@ -768,7 +769,7 @@ def task_read(cfg, task, sub, params):
             raise Hold(f"`claude` is not on the deck's PATH, so the session log cannot be read. Install it with "
                        f"`{AGENTS['claude']}`.")
         # Claude owns the transcript, so it is left as it is; what is served is redacted.
-        return {"text": redact.redact(tools.logs(task["session_id"], tasks.passed_env(cfg)))}
+        return {"text": redact.redact(tasks.worker(task).logs(task["session_id"], tasks.passed_env(cfg)))}
     if sub == "changes":
         return changes_view(cfg, task)
     return file_view(cfg, task, params.get("side", ""), params.get("path", ""))
@@ -892,9 +893,27 @@ def signout(cfg, sent):
     return signin_view()
 
 
+def access_view(cfg, sent=None):
+    """GET /api/signin/access: whether the App reaches each project's repository and board, as the signed-in user's
+    token sees it (github.access), and the App's install page when github_app_slug names it. `expired` says the
+    sign-in ran out on the way, and `error` why the check did not finish."""
+    slug = cfg.get("github_app_slug") or ""
+    answer = {"signed_in": False, "expired": False, "error": "", "projects": [],
+              "install": f"https://github.com/apps/{slug}/installations/new" if slug else ""}
+    if not github.status()["signed_in"]:
+        return answer
+    try:
+        rows = github.access(github.Client(github.DeviceToken(cfg["github_app_client_id"])), board.repos(cfg))
+    except github.Lapsed as lapsed:
+        return answer | {"expired": True, "error": str(lapsed)}
+    except Hold as problem:
+        return answer | {"signed_in": True, "error": str(problem)}
+    return answer | {"signed_in": True, "projects": rows}
+
+
 # Outside tasks.LOCK: they wait on GitHub and the Keychain.
 SIGNIN_CALLS = {("GET", "/api/signin"): signin_view, ("POST", "/api/signin"): start_signin,
-                ("POST", "/api/signout"): signout}
+                ("POST", "/api/signout"): signout, ("GET", "/api/signin/access"): access_view}
 
 
 class DeckServer(ThreadingHTTPServer):

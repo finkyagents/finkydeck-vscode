@@ -109,6 +109,9 @@ SCHEMA = (
     Setting("github_app_client_id", "deck", "str", "",
             "The client id of the GitHub App that deck signin signs in with; empty: no sign-in", "GitHub",
             pattern=r"[A-Za-z0-9._-]{0,64}", example="Iv23liExample0000"),
+    Setting("github_app_slug", "deck", "str", "",
+            "The GitHub App's name in its github.com/apps/ address; VS Code links to its install page", "GitHub",
+            pattern=r"(?:[a-z0-9][a-z0-9-]{0,62})?", example="finkydeck"),
     Setting("loop_seconds", "deck", "int", 20, "How often the deck moves its tasks along", "Timing", min=5, max=600),
     Setting("limits_often_seconds", "deck", "int", 300,
             "How old a usage reading may be while VS Code watches or work waits", "Timing", min=60, max=3600),
@@ -182,6 +185,11 @@ SCHEMA = (
     Setting("issues_repo", "project", "str", "",
             "The repository its dev tickets come from, when not its own; set, the project is treated as public", "Git",
             pattern=r"(?:[A-Za-z0-9-]+/[A-Za-z0-9._-]+)?", example="owner/repo"),
+    Setting("bot.app_id", "project", "str", "", "The id of the GitHub App whose bot opens the project's pull requests, "
+            "its private key in the login Keychain; empty: you open them", "GitHub", pattern=r"(?:[1-9][0-9]{0,19})?",
+            example="123456"),
+    Setting("bot.installation_id", "project", "str", "", "The id of that App's installation on the project's repository",
+            "GitHub", pattern=r"(?:[1-9][0-9]{0,19})?", example="12345678"),
     *role_settings("project"),
     *agent_settings("project"),
     *(Setting(f"workflows.{kind}", "project", "str", "", f"The project's own skill that runs a {kind} task; empty: the deck's brief"
@@ -286,12 +294,12 @@ TAKES = {"night": 'two times, "HH:MM-HH:MM", or empty', "branch_prefix": "letter
          "models": "a model's alias (opus, fable, sonnet, haiku) or full id, or empty",
          "efforts": "low, medium, high, xhigh or max, or empty",
          "base": "a branch, such as origin/main", "issues_repo": "a GitHub repository as owner/name, or empty", "notes_dir": "a folder in the repository",
-         "test": "a command line, or empty", "settings": "a file's path, or empty", "prepare": "a command line, or empty"}
+         "test": "a command line, or empty", "bot": "a number, or empty", "settings": "a file's path, or empty", "prepare": "a command line, or empty"}
 
 
 # A key named like one of these is a secret, and config.toml keeps none: the deck needs no secret of its own,
 # and gh, Claude and Codex keep theirs in the keychain.
-SECRET_KEY = re.compile(r"(?i).*(?:token|password|passwd|secret|api_?key).*")
+SECRET_KEY = re.compile(r"(?i).*(?:token|password|passwd|secret|api_?key|private_?key).*")
 
 
 def leaves(value, name):

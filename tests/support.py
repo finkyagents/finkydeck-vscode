@@ -165,6 +165,7 @@ class FakeTools:
     def __init__(self, tools):
         self.real_run, self.hold = tools.run, tools.Hold  # the fake run hands every command but gh to real_run
         self.launched, self.reviews, self.gh, self.stopped = [], [], [], []
+        self.gh_env = []  # the environment each gh command was given, None for the deck's own
         self.verdicts = []  # one per Codex round; APPROVED once the list is empty
         self.review_args = []  # (model, effort) per Codex round
         self.review_env = []  # the project's pass_env per Codex round
@@ -215,6 +216,7 @@ class FakeTools:
         if args[0] != "gh":
             return self.real_run(args, cwd, timeout, raw, **passed)
         self.gh.append([str(arg) for arg in args[1:]])
+        self.gh_env.append(passed.get("env"))
         return self.gh_answer([str(arg) for arg in args])
 
     def gh_answer(self, args):

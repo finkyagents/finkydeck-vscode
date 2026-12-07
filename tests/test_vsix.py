@@ -75,12 +75,12 @@ class VsixTest(DeckTest):
             shipped_package = archive.read("extension/package.json")
             changelog, licence = archive.read("extension/CHANGELOG.md"), archive.read("extension/LICENSE.txt")
         carried = {f"extension/runtime/deck/{name}" for name in (
-            "__main__.py", "board.py", "config.py", "events.py", "github.py", "keep.py", "preflight.py", "redact.py", "reviewers.py", "system.py", "tasks.py", "tokens.py",
-            "tools.py", "vsix.py", "web.py", "findings.schema.json", "VERSION")}
+            "__main__.py", "board.py", "config.py", "events.py", "github.py", "keep.py", "preflight.py", "redact.py", "reviewers.py", "rs256.py", "system.py",
+            "tasks.py", "tokens.py", "tools.py", "vsix.py", "web.py", "workers.py", "findings.schema.json", "VERSION")}
         self.assertEqual(names, {"[Content_Types].xml", "extension.vsixmanifest", "extension/package.json",
                                  "extension/README.md", "extension/CHANGELOG.md", "extension/LICENSE.txt", "extension/extension.js", "extension/model.js", "extension/daemon.js",
                                  "extension/form.js", "extension/panel.js", "extension/runtime.js", "extension/changes.js",
-                                 "extension/live.js", "extension/signin.js", "extension/sidebar.js", "extension/board.js",
+                                 "extension/live.js", "extension/signin.js", "extension/github.js", "extension/sidebar.js", "extension/board.js",
                                  "extension/settings.js", "extension/webview.js",
                                  "extension/media/deck.svg", "extension/media/icon.png", "extension/media/form.js",
                                  "extension/media/form.css", "extension/media/panel.js", "extension/media/panel.css",

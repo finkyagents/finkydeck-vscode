@@ -25,6 +25,7 @@
 
 # GitHub
 # github_app_client_id = ""        # The client id of the GitHub App that deck signin signs in with; empty: no sign-in, e.g. "Iv23liExample0000"
+# github_app_slug = ""             # The GitHub App's name in its github.com/apps/ address; VS Code links to its install page, e.g. "finkydeck"
 
 # Timing
 # loop_seconds = 20                # How often the deck moves its tasks along
@@ -72,6 +73,8 @@ path = "~/projects/example"        # The project's git checkout
 # fix_checks_rounds = 1            # Fix checks rounds the deck starts on its own when a pull request's checks fail; 0: only the button
 # branch_prefix = "deck/"          # What a task's branch name starts with, before <id>-<title>
 # issues_repo = ""                 # The repository its dev tickets come from, when not its own; set, the project is treated as public, e.g. "owner/repo"
+# bot.app_id = ""                  # The id of the GitHub App whose bot opens the project's pull requests, its private key in the login Keychain; empty: you open them, e.g. "123456"
+# bot.installation_id = ""         # The id of that App's installation on the project's repository, e.g. "12345678"
 # worker.agent = "claude"          # The agent that does a task's work; unset: the deck's
 # worker.model = ""                # The worker's model, as its agent names it; empty: the agent's default; unset: the deck's, e.g. "opus"
 # worker.effort = ""               # The worker's effort; empty: the model's default; unset: the deck's, e.g. "high"

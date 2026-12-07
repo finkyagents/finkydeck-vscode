@@ -240,6 +240,8 @@ def parser():
     sub.add_parser("signin", help="sign in to GitHub in a browser with the FinkyDeck App; the tokens go to the Keychain"
                    ).add_argument("--status", action="store_true", help="say whether you are signed in, and until when")
     sub.add_parser("signout", help="drop the GitHub sign-in from the Keychain")
+    key = sub.add_parser("app-key", help="keep a GitHub App's private key, read as PEM on standard input, in the Keychain")
+    key.add_argument("app_id", type=int, help="the App's id, which a project's bot.app_id names")
     add = sub.add_parser("add", help="queue a task")
     add.add_argument("project")
     add.add_argument("kind", choices=tasks.KINDS)
@@ -321,6 +323,12 @@ def signout_command(_args):
           "under Settings > Applications until you revoke it there.")
 
 
+def app_key_command(args):
+    """deck app-key: the key from standard input, never from an argument that ps shows, to the Keychain."""
+    github.store_app_key(args.app_id, sys.stdin.read())
+    print(f"The private key of GitHub App {args.app_id} is in your login Keychain. Delete the .pem file you read it from.")
+
+
 def reap_command(_args):
     ended = tools.reap(config.HOME / "children.json")
     print(f"Ended pid {', '.join(map(str, ended))}" if ended else "Nothing was left running")
@@ -329,7 +337,8 @@ def reap_command(_args):
 # The actions that do not read config.toml, so they run before there is one, or while it is wrong.
 WITHOUT_CONFIG = {"doctor": doctor_command, "init": init_command, "add-project": add_project_command,
                   "config": config_command, "pair": tokens.command, "list": list_command, "vscode": vscode_command,
-                  "reap": reap_command, "signin": signin_command, "signout": signout_command}
+                  "reap": reap_command, "signin": signin_command, "signout": signout_command,
+                  "app-key": app_key_command}
 
 
 def main():
