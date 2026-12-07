@@ -81,7 +81,9 @@ class Copilot:
                     "--available-tools", *self.TOOLS, "--deny-tool", *self.DENIED, "--disable-builtin-mcps",
                     "--disallow-temp-dir", "--no-ask-user", *options]
             left = max(1, round(ends - time.monotonic()))
-            return reply_of(tools.run(args, cwd, timeout=left, env=tools.agent_env(self.name, pass_env)))
+            # Named in a failure's message as "copilot -p": its first arguments are the whole prompt and diff.
+            return reply_of(tools.run(args, cwd, timeout=left, shown="copilot -p",
+                                      env=tools.agent_env(self.name, pass_env)))
 
         def work():
             review, problem = findings_in(turn(prompt + diff_of(cwd, commits) + SHAPE))
