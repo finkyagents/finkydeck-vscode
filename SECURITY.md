@@ -78,7 +78,9 @@ files keeps its original content.
   key goes to the login Keychain (service `finkydeck.github-app`, account the App's id), and the client id
   and the App's name to `config.toml`. The two secrets are kept nowhere, and the listener logs no request,
   since its addresses carry the code. Its pages send no referrer and allow no script but their own. An App
-  already set is replaced only when you say so, and the old App's sign-in is dropped.
+  already set is replaced only when you say so, and not when another was set since; the client id and name
+  are written together. Any sign-in kept is dropped then, a sign-in under way stops, and the tokens of a
+  sign-in are kept only while `config.toml` names the App they came from.
 - **The deck holds no other credential.** The `gh`, worker and reviewer sign-ins stay in their own
   keychain entries, and the deck never reads them.
 - **Worker and reviewer sessions get an allow-listed environment.** Of what is exported where the deck

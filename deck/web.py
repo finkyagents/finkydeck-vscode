@@ -930,7 +930,7 @@ def finish_signin(flow, device):
         pair = flow.poll(device, lambda seconds: tools.STOPPING.wait(seconds) or SIGNIN.device is not device)
         with SIGNIN.lock:
             if SIGNIN.device is device:
-                github.sign_in(pair)
+                github.sign_in(pair, flow.client_id)
                 SIGNIN.device = None
         error = ""
     except (Hold, tools.Stopping) as problem:
@@ -999,9 +999,13 @@ def create_app(cfg, sent):
 
 
 def onboarded(cfg, creation, server):
-    """Serve the page until it ends; a created App's settings are taken at once, and Setup reads the sign-in again."""
+    """Serve the page until it ends; a created App's settings are taken at once, and Setup reads the sign-in again.
+    A sign-in under way is the old App's: it stops, before the new App is taken, so a sign-in started after is the new
+    App's. One started in between is refused as it finishes, as config.toml names another App by then."""
     onboard.serve(creation, server, tools.STOPPING.is_set)
     if creation.app is not None:
+        with SIGNIN.lock:
+            SIGNIN.device, SIGNIN.error = None, ""
         with tasks.LOCK:
             reload(cfg)
 

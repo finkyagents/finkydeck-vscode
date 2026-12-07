@@ -99,20 +99,23 @@ function create(context, { call, changed, deck }) {
 
   // The deck opens a one-shot page on 127.0.0.1 that posts the App's manifest to GitHub and takes the App back; it
   // keeps the App's key in the Keychain and names it in Settings, and its signin event then shows the sign-in row.
-  // An App already set is replaced only once the user says so.
+  // An App already set is replaced only once the user says so in the modal: an App the deck learns of later, while
+  // the organization is asked for, is not, and the deck refuses to replace it. A window moved to another deck meanwhile
+  // asks nothing of either.
   async function createApp() {
     const key = deck();
     if (of !== key || !signin) await read();
     const replace = "Replace the App";
-    if (of === key && signin && signin.app !== false && await vscode.window.showWarningMessage("Replace the deck's GitHub App?",
+    const replacing = of === key && Boolean(signin) && signin.app !== false;
+    if (replacing && await vscode.window.showWarningMessage("Replace the deck's GitHub App?",
       { modal: true, detail: "The deck already signs in with a GitHub App. A new one takes its place in Settings, and the deck signs out of the old one." },
       replace) !== replace) return;
     const org = await vscode.window.showInputBox({ title: "Create GitHub App", prompt: "The organization to create it for; leave empty for your own account",
       validateInput: (text) => (!text || /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(text) ? null : "Not an organization's name") });
-    if (org === undefined) return;
+    if (org === undefined || deck() !== key) return;
     let answer;
     try {
-      answer = await call("POST", "/api/app", { ...(org ? { org } : {}), ...(signin && signin.app !== false ? { replace: true } : {}) });
+      answer = await call("POST", "/api/app", { ...(org ? { org } : {}), ...(replacing ? { replace: true } : {}) });
     } catch (error) {
       vscode.window.showErrorMessage(`The GitHub App was not created: ${model.redact(error.message)}`);
       return;

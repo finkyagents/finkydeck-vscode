@@ -396,9 +396,21 @@ def locked():
     return system.locked(config.HOME / LOCK)
 
 
-def sign_in(pair):
+def sign_in(pair, app=None):
+    """Keep the tokens. With `app`, the client id they came from, only while config.toml names that App: a new App,
+    set under the same lock, drops the old one's sign-in, and one that finishes after it must not come back."""
     with locked():
+        if app is not None and named_app() != app:
+            raise tools.Hold(f"The deck's GitHub App changed while you signed in, so sign in again: {SIGN_IN}")
         keychain(system.keychain_write, json.dumps(pair._asdict()))
+
+
+def named_app():
+    """The client id config.toml names now, or None when it cannot be read."""
+    try:
+        return config.read().get("github_app_client_id", "")
+    except (OSError, ValueError):
+        return None
 
 
 def sign_out():

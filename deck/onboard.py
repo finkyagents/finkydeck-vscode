@@ -20,7 +20,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import cast
 
-from . import config, github, tools
+from . import config, github, system, tools
 
 # What the App may do: open pull requests and work the issues and boards of a project, and read its checks.
 PERMISSIONS = {"contents": "write", "issues": "write", "pull_requests": "write", "actions": "read", "checks": "read",
@@ -89,7 +89,8 @@ class Creation:
             f"GitHub from the deck's Setup.</li></ol>"))
 
     def created(self, code):
-        """Convert the code, keep the key and name the App in config.toml. A sign-in of the App replaced is dropped."""
+        """Convert the code, keep the key and name the App in config.toml. Every sign-in kept is another App's: it is
+        dropped under the lock a sign-in is kept under, so one that finishes later finds the new App and is refused."""
         got = convert(code, self.base, self.handlers)
         app = {"id": got.get("id"), "slug": got.get("slug"), "client_id": got.get("client_id"),
                "owner": (got.get("owner") or {}).get("login")}
@@ -101,12 +102,20 @@ class Creation:
         except ValueError as problem:
             raise tools.Hold(f"GitHub's answer names an App the deck cannot keep: {problem}") from None
         github.store_app_key(app["id"], got.get("pem"))
-        config.set_value("deck", "github_app_client_id", app["client_id"])
-        config.set_value("deck", "github_app_slug", app["slug"])
-        if self.previous and self.previous != app["client_id"]:
-            github.sign_out()  # its tokens are the other App's
+        with github.locked():
+            try:
+                config.rewrite(lambda raw: self.name_app(raw, app))
+            except (ValueError, OSError) as problem:
+                raise tools.Hold(f"GitHub App {app['slug']} is created on GitHub, but the deck's settings do not name "
+                                 f"it: {problem}. Set it in Settings, or delete it on GitHub.") from None
+            github.keychain(system.keychain_delete)
         return app
 
+    def name_app(self, raw, app):
+        """Name the App in config.toml in one write, unless another was set since the user said to replace this one."""
+        if (raw.get("github_app_client_id") or "") != self.previous:
+            raise ValueError("another GitHub App was set while this one was created")
+        raw["github_app_client_id"], raw["github_app_slug"] = app["client_id"], app["slug"]
 
 def page(title, body):
     return (f"<!doctype html><html><head><meta charset='utf-8'><title>FinkyDeck: {title}</title></head>"

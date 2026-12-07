@@ -320,7 +320,7 @@ def signin_command(args):
     flow = github.DeviceFlow(config.load()["github_app_client_id"])
     device = flow.start()
     print(f"Open {device.uri} and enter the code {device.user_code}. Waiting for GitHub...", flush=True)
-    github.sign_in(flow.poll(device))
+    github.sign_in(flow.poll(device), flow.client_id)
     print("Signed in to GitHub. The tokens are in your login Keychain.")
 
 
