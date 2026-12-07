@@ -281,6 +281,18 @@ class CopilotTest(ProjectTest):
         error = self.review(APPROVED)[1]
         self.assertIn(f"Copilot trusts {Path(self.temp.name).resolve()}", error)
         self.assertEqual(self.calls, [])
+        self.trusting(str(Path(self.temp.name).resolve()).upper())  # a folder named in other letter case
+        self.assertIn("Copilot trusts", self.review(APPROVED)[1])
+        (self.copilot_home / "config.json").write_text(json.dumps({"trusted_folders": [str(self.repo)]}),
+                                                       encoding="utf-8")  # the key's older spelling
+        self.assertIn(f"Copilot trusts {self.repo}", self.review(APPROVED)[1])
+        xdg = Path(self.temp.name) / "xdg"
+        (xdg / ".copilot").mkdir(parents=True)
+        (xdg / ".copilot" / "config.json").write_text(json.dumps({"trustedFolders": [str(self.repo)]}), encoding="utf-8")
+        (self.copilot_home / "config.json").unlink()
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(xdg)}):
+            self.assertIn("Copilot trusts", self.review(APPROVED, pass_env=("NODE_OPTIONS", "XDG_CONFIG_HOME"))[1])
+        self.assertEqual(self.calls, [])
         (self.copilot_home / "config.json").write_text("{not json", encoding="utf-8")
         self.assertIn("cannot tell which folders Copilot trusts", self.review(APPROVED)[1])
         self.assertEqual(self.calls, [])
