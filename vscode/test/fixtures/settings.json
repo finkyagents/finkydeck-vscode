@@ -178,6 +178,17 @@
    "pattern": "[^\\x00-\\x1f\\x7f-][^\\x00-\\x1f\\x7f]{0,1023}"
   },
   {
+   "key": "agents.copilot.cap",
+   "scope": "deck",
+   "type": "int",
+   "default": 0,
+   "help": "How much the Copilot CLI may use for one task, in the usage its turns report, before the deck stops it and holds the task; 0: no cap",
+   "group": "Agents",
+   "apply": "live",
+   "min": 0,
+   "max": 1000000
+  },
+  {
    "key": "github_app_client_id",
    "scope": "deck",
    "type": "str",

@@ -289,7 +289,7 @@ class ConfigTest(DeckTest):
                                      "c": {"agent": "claude", "model": "opus", "effort": "high", "recheck_effort": ""}})
         self.assertEqual(loaded["projects"]["c"]["worker"], {"agent": "claude", "model": "sonnet", "effort": ""})
         self.assertEqual(loaded["agents"], {"claude": {"command": "claude"}, "codex": {"command": "codex"},
-                                            "copilot": {"command": "copilot"}})
+                                            "copilot": {"command": "copilot", "cap": 0}})
         self.assertEqual((loaded["projects"]["a"]["agents"], loaded["projects"]["c"]["agents"]),
                          (loaded["agents"], loaded["agents"] | {"codex": {"command": "/opt/codex"}}))
         # Model ids are free text, as each agent names them; only a leading "-", a space or a control character is refused.

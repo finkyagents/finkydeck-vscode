@@ -14,8 +14,8 @@ from support import ROOT, DeckTest, ProjectTest
 
 from deck import config, system, tasks, tools, turns, web, workers
 
-# The fake agent: prints a first event naming its own session, the one --resume names or a new one, and the
-# arguments after its prompt, waits until its gate file appears, then prints a result naming the prompt and
+# The fake agent: prints a first event naming its own session, the one --resume names or a new one, the
+# arguments after its prompt and one unit of usage, waits until its gate file appears, then prints a result naming the prompt and
 # the gate's text, and exits with the status the gate's text names. Gate text "unended" ends the result
 # without a newline, "ask" ends the turn on a question, and "limit" stops it at a usage limit, exiting 1.
 # It gives up waiting after a minute.
@@ -23,7 +23,7 @@ AGENT = textwrap.dedent("""\
     import json, os, pathlib, sys, time
     gate, prompt = pathlib.Path(sys.argv[1]), sys.argv[2]
     own = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else f"own-{os.getpid()}"
-    print(json.dumps({"type": "started", "session": own, "args": sys.argv[3:]}), flush=True)
+    print(json.dumps({"type": "started", "session": own, "args": sys.argv[3:], "used": 1}), flush=True)
     print("not json", flush=True)
     deadline = time.monotonic() + 60  # so that a test that failed leaves no agent waiting for ever
     while not gate.exists() and time.monotonic() < deadline:
@@ -67,8 +67,14 @@ class Fake(turns.Turns):
     def resume(self, own, prompt, mode, model, effort, add_dirs, settings):
         return [*self.command(prompt, mode, model, effort, add_dirs, settings), "--resume", own]
 
+    def reopen(self, own):
+        return ["fake-agent", "--resume", own]
+
     def own_session(self, events):
         return next((event["session"] for event in events if event.get("type") == "started"), "")
+
+    def used(self, events):
+        return sum(event.get("used", 0) for event in events)
 
     def ended(self, events, code):
         result = next((event for event in reversed(events) if event.get("type") == "result"), {})
@@ -315,6 +321,69 @@ class TurnTest(DeckTest):
             worker.answer(self.work, path.name, path.name, "Use blue")
         self.assertEqual(turns.last(path), 1)
 
+    def test_attach_opens_the_agent_s_own_session_once_its_turn_ended(self):
+        session_id = self.start()
+        worker = Fake(self.script, self.gate)
+        self.settle(worker, "running")
+        with self.assertRaisesRegex(tools.Hold, "still running"):
+            worker.attach(session_id)  # the owner and the turn would work in one worktree at once
+        self.gate.write_text("ask", encoding="utf-8")
+        self.settle(worker, "waiting")
+        own = turns.events(config.HOME / "tasks/7/turns" / session_id / "1.jsonl", True)[0]["session"]
+        self.assertEqual(worker.attach(session_id), ["fake-agent", "--resume", own])
+
+    def test_attach_takes_only_an_own_session_id_that_is_a_session_id(self):
+        path = config.HOME / "tasks/7/turns/deck-7-1700000000"
+        worker = Fake(self.script, self.gate)
+        for own in ("x; rm -rf ~", "-x", "a" * 65, ""):
+            with self.subTest(own=own):
+                said = f'print(\'{{"type": "started", "session": "{own}"}}\')'
+                turns.start_turn(path, [sys.executable, "-c", said], self.work, {}, "fake")
+                self.settle(worker, "failed")
+                with self.assertRaisesRegex(tools.Hold, "no session of its own"):
+                    worker.attach(path.name)
+
+    def test_stop_ends_a_running_turn_and_its_agent_and_the_turn_reads_stopped(self):
+        session_id = self.start()
+        worker = Fake(self.script, self.gate)
+        self.settle(worker, "running")
+        pid = self.pid()
+        worker.stop(session_id)
+        self.assertFalse(system.lock_held(config.HOME / "tasks/7/turns" / session_id / "1.json"))  # nor waiter nor agent runs
+        self.assertEqual(worker.state({"id": session_id}), workers.State("stopped", ended=True))
+        self.gate.write_text("fine", encoding="utf-8")  # an agent left running would now end its turn done
+        time.sleep(0.3)
+        self.assertEqual(worker.reading(session_id), ("stopped", ""))
+        self.assertFalse(system.alive(pid))
+
+    def test_stop_forces_a_turn_that_ignores_being_asked_and_leaves_an_ended_turn_alone(self):
+        path = config.HOME / "tasks/7/turns/deck-7-1700000000"
+        stubborn = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('{}', flush=True); time.sleep(60)"
+        turns.start_turn(path, [sys.executable, "-c", stubborn], self.work, {}, "fake")
+        worker = Fake(self.script, self.gate)
+        self.settle(worker, "running")
+        while not (path / "1.jsonl").read_text(encoding="utf-8"):  # SIGTERM is ignored from here on
+            time.sleep(0.02)
+        with patch("deck.turns.STOP_SECONDS", 0.5):
+            worker.stop(path.name)
+        self.assertEqual(worker.reading(path.name), ("stopped", ""))
+        self.gate.write_text("fine", encoding="utf-8")
+        session_id = self.start("deck-8-1700000000")
+        self.settle(worker, "done", session_id)
+        worker.stop(session_id)  # nothing runs: nothing to stop
+        self.assertEqual(worker.reading(session_id), ("done", ""))
+
+    def test_what_a_session_used_adds_up_its_turns(self):
+        self.gate.write_text("ask", encoding="utf-8")
+        session_id = self.start()
+        worker = Fake(self.script, self.gate)
+        self.settle(worker, "waiting")
+        self.assertEqual(worker.spent(session_id), 1)
+        worker.answer(self.work, session_id, session_id, "Use blue")
+        self.settle(worker, "waiting")
+        self.assertEqual((worker.spent(session_id), worker.spent("0b9f3c1e-5a7d-4e2b-9c8f-1d2e3f4a5b6c")), (2, 0))
+        self.assertEqual(workers.Claude().spent(session_id), 0)
+
 
 class TurnTaskTest(ProjectTest):
     """A task whose project's worker is the fake turn-based agent, moved by the deck's own loop."""
@@ -365,6 +434,28 @@ class TurnTaskTest(ProjectTest):
         self.gate.write_text("again", encoding="utf-8")
         task = self.pass_until(number, lambda task: task["state"] == "answered")
         self.assertEqual((task["last"], task["heard"]), ("Now red: again", 2))
+
+    def test_a_task_whose_turns_reach_their_agent_s_cap_is_held_and_its_turn_stopped(self):
+        self.cfg["projects"]["demo"]["agents"] = self.cfg["projects"]["demo"]["agents"] | {"fake": {"cap": 2}}
+        number = tasks.add(self.cfg, "demo", "command", "Pick a colour", "Add a file")["id"]
+        self.gate.write_text("ask", encoding="utf-8")
+        task = self.pass_until(number, lambda task: task.get("waiting"))
+        self.assertEqual(web.task_view(task)["attach"], ["fake-agent", "--resume", turns.events(
+            config.HOME / "tasks" / str(number) / "turns" / task["session_id"] / "1.jsonl", True)[0]["session"]])
+        self.gate.unlink()
+        tasks.answer(self.cfg, task, "Use blue")  # the second turn's first event reaches the cap of 2
+        task = self.pass_until(number, lambda task: task["state"] == "held")
+        self.assertIn("cap of 2", task["reason"])
+        self.assertIn("agents.fake.cap", task["reason"])
+        self.assertEqual(workers.WORKERS["fake"].reading(task["session_id"]), ("stopped", ""))
+        self.assertEqual((web.task_view(task)["attachable"], web.task_view(task)["attach"][:2]), (True, ["fake-agent", "--resume"]))
+
+    def test_a_running_turn_is_not_attachable_and_a_task_with_no_cap_runs_on(self):
+        number = tasks.add(self.cfg, "demo", "command", "Pick a colour", "Add a file")["id"]
+        task = self.pass_until(number, lambda task: task["state"] == "working")
+        self.assertEqual((web.task_view(task)["attachable"], web.task_view(task)["attach"]), (False, None))
+        self.gate.write_text("fine", encoding="utf-8")
+        self.pass_until(number, lambda task: task["state"] == "answered")
 
     def test_what_the_owner_told_an_earlier_round_s_other_agent_is_kept(self):
         earlier = "0b9f3c1e-5a7d-4e2b-9c8f-1d2e3f4a5b6c"
