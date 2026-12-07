@@ -25,6 +25,10 @@ It runs, in order:
 
 `sh scripts/check.sh lint`, `test` or `vscode` runs one part. CI runs the lint and type check on Linux,
 the tests on macOS, every pre-commit hook, and `scripts/lint-commits.sh` on the pull request's commits.
+It runs on every pull request, one from a fork too, and needs no secret. It also builds the extension's
+`.vsix` on macOS and keeps it on the run as the `finkydeck-vsix` artifact, for a reviewer to install. A
+pull request merges once the `ci` check passes and CodeQL has scanned it without finding a new error or
+a new security alert of high severity or above.
 
 The tests use a temporary git repository and fake the worker, the reviewer and GitHub. The extension's
 tests run under plain `node --test`, without VS Code.
