@@ -1,4 +1,4 @@
-"""Signing in to GitHub with the public App's device flow, against a local double of GitHub's sign-in and a
+"""Signing in to GitHub with the account's own App's device flow, against a local double of GitHub's sign-in and a
 Keychain kept in memory: start and poll, sign in, restart, refresh, two refreshes at once, a failed refresh, a
 sign-in per deck home, sign-out reaching a client, `deck signin` and `deck signout`, the API's sign-in calls, and no
 token in state, logs, answers or files."""
@@ -393,9 +393,9 @@ class AccessApiTest(Keychain, ApiTest):
 
     def test_the_api_checks_access_only_when_signed_in_and_says_when_the_sign_in_lapsed(self):
         call = self.api()
-        call.server.cfg.update(github_app_client_id=CLIENT, github_app_slug="finkydeck")
+        call.server.cfg.update(github_app_client_id=CLIENT, github_app_slug="acme-finkydeck")
         call.server.cfg["projects"]["demo"]["repo"] = "acme/widgets"
-        install = "https://github.com/apps/finkydeck/installations/new"
+        install = "https://github.com/apps/acme-finkydeck/installations/new"
         self.assertEqual(call("/api/signin/access"), (200, {"signed_in": False, "expired": False, "error": "", "projects": [],
                                                            "install": install}))
         github.sign_in(github.Pair(ACCESS, time.time() + 3600, REFRESH, time.time() + 86400))

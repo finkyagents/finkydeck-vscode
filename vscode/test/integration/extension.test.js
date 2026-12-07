@@ -55,7 +55,7 @@ function fakeDeck() {
   const calls = [];
   // The deck's GitHub sign-in: POST /api/signin gives a code to enter; a test signs it in as GitHub would.
   const signin = { signed_in: false, expires: null, refresh_expires: null, pending: null, error: "" };
-  const access = { signed_in: true, expired: false, error: "", install: "https://github.com/apps/finkydeck/installations/new",
+  const access = { signed_in: true, expired: false, error: "", install: "https://github.com/apps/acme-finkydeck/installations/new",
                    projects: [{ project: "fund", repo: "o/r", owner: "o", account: "Organization", problem: "not_selected",
                                 url: "https://github.com/organizations/o/settings/installations/42" }] };
   const moves = { open: 0, most: 0 };
