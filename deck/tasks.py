@@ -17,7 +17,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from . import config, events, preflight, redact, system, tools
+from . import config, events, preflight, redact, system, tools, workers
 from .tools import Hold
 
 LOCK = threading.RLock()
@@ -1152,20 +1152,25 @@ def start(cfg, task, note="", labels=None):
     leave(cfg, task)
     task["session"] = f"deck-{task['id']}-{int(time.time())}"
     since = time.time()
-    model, effort = profile(cfg, task)
+    agent, (model, effort) = workers.of(cfg, task["project"]), profile(cfg, task)
     try:
-        session_id = tools.launch(work(task), task["session"], brief(cfg, task, note), project["permission_mode"], model,
-                                  effort, add_dirs, settings, passed_env(cfg))
+        session_id = agent.start(work(task), task["session"], brief(cfg, task, note), project["permission_mode"], model,
+                                 effort, add_dirs, settings, passed_env(cfg))
     except Hold as error:
         unchecked = preflight.unchecked(project)
         if not unchecked:
             raise
         print(f"Task #{task['id']}: {redact.redact(str(error))}", file=sys.stderr, flush=True)
         raise Hold(unchecked) from error
-    task.update(state="working", launched=time.time(), since=since, session_id=session_id, model=model, effort=effort)
+    task.update(state="working", launched=time.time(), since=since, session_id=session_id, worker=agent.name, model=model, effort=effort)
     for key in ("reason", "waiting", "waiting_since", "waited", "asked", "asked_card", "heard", "session_uuid", "held_from", "overran", "uncollected",
                 "rate_limited", "limited_since", "woken", "wakes"):
         task.pop(key, None)
+
+
+def worker(task):
+    """The agent whose session the task follows: the one that started it."""
+    return workers.named(task.get("worker", ""))
 
 
 def passed_env(cfg):
@@ -1277,8 +1282,8 @@ def stage(cfg, task):
 
 
 def runs(project, role, agent):
-    """The project's settings for a role, while that role names the agent the deck runs for it: Claude
-    works and Codex reviews whatever the roles name, so another agent's model or effort would fail them."""
+    """The project's settings for a role, while that role names the agent the deck runs for it: an agent with no
+    worker or reviewer yet runs as Claude or Codex, which another agent's model or effort would fail."""
     settings = project.get(role, {})
     return settings if settings.get("agent", agent) == agent else {}
 
@@ -1286,8 +1291,8 @@ def runs(project, role, agent):
 def profile(cfg, task):
     """The model and effort the project gives the task's stage, else its worker's; empty leaves it to Claude Code."""
     project, name = cfg["projects"][task["project"]], stage(cfg, task)
-    models, efforts, worker = project.get("models", {}), project.get("efforts", {}), runs(project, "worker", "claude")
-    model, effort = models.get(name) or worker.get("model", ""), efforts.get(name) or worker.get("effort", "")
+    models, efforts, role = project.get("models", {}), project.get("efforts", {}), runs(project, "worker", workers.of(cfg, task["project"]).name)
+    model, effort = models.get(name) or role.get("model", ""), efforts.get(name) or role.get("effort", "")
     if revising(task):  # closing listed findings needs less than the first round did, if the project says so
         model, effort = models.get("revise") or model, efforts.get("revise") or effort
     return model, effort
@@ -1302,7 +1307,7 @@ def count_usage(task):
         if not uuid or (uuid in counted and uuid != task.get("session_uuid")):
             continue
         try:
-            found = tools.usage(uuid)
+            found = worker(task).usage(uuid)
         except (OSError, ValueError):  # the count is a note; a transcript that can't be read must not hold the task
             found = None
         if found:
@@ -1327,14 +1332,14 @@ def leave(cfg, task):
 
 
 def halt(cfg, task, which="session", session_id=None):
-    """Stop the task's session, or `session_id`. Raises Hold unless it stopped or Claude lists it as gone,
-    stopped or failed."""
-    session_id = session_id or task["session_id"]
+    """Stop the task's session, or `session_id`. Raises Hold unless it stopped or its agent lists it as
+    gone, stopped or failed."""
+    session_id, agent = session_id or task["session_id"], worker(task)
     try:
-        tools.stop(session_id, passed_env(cfg))
+        agent.stop(session_id, passed_env(cfg))
     except Hold as error:
-        session = next((item for item in tools.sessions(passed_env(cfg)) if item.get("id") == session_id), None)
-        if session and session.get("state") not in ("stopped", "failed"):
+        session = next((item for item in agent.sessions(passed_env(cfg)) if item.get("id") == session_id), None)
+        if session and agent.state(session).word not in ("stopped", "failed"):
             raise Hold(f"Could not stop the {which} {session_id}, which still works in this "
                        f"task's worktree: {error}") from error
 
@@ -1356,11 +1361,12 @@ def hear(task):
     gone keeps the words already recorded. Returns the current session's words only."""
     if not task.get("session_uuid"):
         return [], 0.0
-    words, spoke = tools.heard(task["session_uuid"])
+    agent = worker(task)
+    words, spoke = agent.heard(task["session_uuid"])
     told = {} if words is None else {task["session_uuid"]: words}
     for uuid in dict.fromkeys([*task.get("earlier", []), *(item.get("session") for item in task.get("messages", []))]):
         if uuid and uuid not in told:
-            said, _ = tools.heard(uuid)
+            said, _ = agent.heard(uuid)
             if said is not None:
                 told[uuid] = said
     kept = [item for item in task.get("messages", []) if item.get("session") not in told]
@@ -1383,11 +1389,6 @@ def turned(task):
     answered: a whole turn that started and ended between two passes."""
     words, spoke = hear(task)
     return len(words) > task.get("heard", 0) and spoke > words[-1]["at"]
-
-
-def busy(session):
-    return bool(session) and (session.get("state") in ("running", "blocked")
-                              or session.get("status") in ("busy", "waiting"))
 
 
 def close(cfg, task):
@@ -1415,7 +1416,7 @@ def finish_turn(cfg, task):
     words, _ = hear(task)
     if task["kind"] == "command" or (task["kind"] == "decision" and not changed(cfg, task)):
         # A command's turn, or a decision brief still waiting for the owner's answer.
-        last, pulls = tools.conversation(task["session_uuid"]) if task.get("session_uuid") else ("", {})
+        last, pulls = worker(task).conversation(task["session_uuid"]) if task.get("session_uuid") else ("", {})
         task.update(state="answered", last=redact.redact(last)[-20_000:], pulls=sorted(pulls), heard=len(words))
     else:
         collect(cfg, task)
@@ -1752,10 +1753,11 @@ def wake_rate_limited(cfg, task):
     since = max(task["limited_since"], task.get("woken", 0))
     if task.get("woken") and time.time() - task["woken"] < wake_delay(task):
         return
-    if not tools.has_room(tools._admission, since):
+    agent = worker(task)
+    if not agent.capabilities.quota or not agent.has_room(since):
         return
     try:
-        tools.wake(work(task), task["session_uuid"], task["session_id"], pass_env=passed_env(cfg))
+        agent.answer(work(task), task["session_uuid"], task["session_id"], pass_env=passed_env(cfg))
     except tools.Copied as error:
         task["stray"] = error.copy  # stopped before anything else works in or removes the worktree
         raise
@@ -1795,14 +1797,14 @@ def step_working(cfg, task, listing):
             raise Hold("The background session is missing from Claude's session list")
         return
     task["session_uuid"] = session.get("sessionId") or task.get("session_uuid")
-    limit = session.get("state") == "blocked" and tools.rate_limited(task["session_id"])
-    if limit:
-        stopped_at_limit(cfg, task, limit)
-    elif session.get("state") == "blocked" or session.get("status") == "waiting":
-        note_waiting(task, session)
+    now = worker(task).state(session)
+    if now.word == "limited":
+        stopped_at_limit(cfg, task, now.detail)
+    elif now.word == "waiting":
+        note_waiting(task, now)
     else:
         back_at_work(task)
-        follow_session(cfg, task, session)
+        follow_session(cfg, task, session, now)
 
 
 def stopped_at_limit(cfg, task, limit):
@@ -1815,18 +1817,19 @@ def stopped_at_limit(cfg, task, limit):
     wake_rate_limited(cfg, task)
 
 
-def note_waiting(task, session):
+def note_waiting(task, now):
     """Keep what the session asked, so the card can show it beside the attach command. An open question
     is read again on every pass: the job state can catch up after the listing says waiting. The task page
     shows a question with its options' previews; the sidebar card gets it without."""
-    asked = tools.waiting_on(task["session_id"])
+    agent = worker(task)
+    asked = agent.question(task["session_id"]) if agent.capabilities.live_questions else ""
     if asked:
         task["asked"] = redact.redact(asked)[-20_000:]
-        task["asked_card"] = redact.redact(tools.waiting_on(task["session_id"], previews=False))[-20_000:]
+        task["asked_card"] = redact.redact(agent.question(task["session_id"], previews=False))[-20_000:]
     elif not task.get("waiting") and task.get("session_uuid"):
-        task["asked"] = redact.redact(tools.conversation(task["session_uuid"])[0])[-20_000:]
+        task["asked"] = redact.redact(agent.conversation(task["session_uuid"])[0])[-20_000:]
         task.pop("asked_card", None)
-    task["waiting"] = session.get("waitingFor") or "your input"
+    task["waiting"] = now.detail or "your input"
     task.setdefault("waiting_since", time.time())
 
 
@@ -1843,16 +1846,16 @@ def back_at_work(task):
         task.pop("wakes", None)
 
 
-def follow_session(cfg, task, session):
+def follow_session(cfg, task, session, now):
     """Collect a session that finished its turn, hold one that failed or stopped, and stop one that ran
     past stage_minutes."""
-    if session.get("state") == "done":
+    if now.word == "done":
         finish_turn(cfg, task)
-    elif session.get("state") in ("failed", "stopped"):
-        raise Hold(f"The background session {session['state']}")
+    elif now.word in ("failed", "stopped"):
+        raise Hold(f"The background session {now.word}")
     elif time.time() - task["launched"] - task.get("waited", 0) > cfg["stage_minutes"] * 60:
         # Time spent waiting for the owner does not count against stage_minutes.
-        tools.stop(session["id"], passed_env(cfg))
+        worker(task).stop(session["id"], passed_env(cfg))
         if not reported(task):
             raise Hold(f"The session ran longer than {cfg['stage_minutes']} minutes and was stopped")
         # It had already written its report and was only wrapping up: the work goes on as if
@@ -1867,7 +1870,7 @@ def step_answered(task, listing):
     session = listed(task, listing)
     if session is None:
         return
-    if busy(session) or turned(task):
+    if worker(task).state(session).busy or turned(task):
         task.update(state="working", launched=time.time())
         for key in ("heard", "waited", "waiting_since"):
             task.pop(key, None)
@@ -2423,7 +2426,7 @@ def reject(cfg, task):
     halt_stray(cfg, task)
     if task.get("session_id") and task["state"] == "working":
         with contextlib.suppress(Hold):
-            tools.stop(task["session_id"], passed_env(cfg))
+            worker(task).stop(task["session_id"], passed_env(cfg))
     finish(cfg, task, "rejected")
     save(task)
 
