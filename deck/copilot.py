@@ -62,6 +62,10 @@ class Copilot(turns.Turns):
     def reopen(self, own):
         return [self.name, "--disable-builtin-mcps", "--resume", own]
 
+    def attach_env(self, pass_env=()):
+        # A terminal's own COPILOT_HOME, or none, may name another session store than the turns used.
+        return {"COPILOT_HOME": str(homes(tools.agent_env(self.name, pass_env))[0])}
+
     def own_session(self, events):
         started = next((event.get("data") or {} for event in events if event.get("type") == "session.start"), {})
         ended = next((event for event in reversed(events) if event.get("type") == "result"), {})

@@ -484,11 +484,18 @@ def task_view(task, cfg=None):
         "kind_label": KINDS[task["kind"]], "state_label": tasks.LABELS[task["state"]], "tone": tone, "status": text,
         "needs_you": needs_you(task), "waiting": bool(tasks.waiting(task)),
         "asked": (task.get("asked_card") or task.get("asked") or "")[-4000:], "last": (task.get("last") or "")[-4000:],
-        "attachable": attach is not None, "attach": attach,
+        "attachable": attach is not None, "attach": attach, "attach_env": attach_env(task, cfg) if attach else {},
         "worktree": str(tasks.work(task)) if task.get("worktree") and tasks.work(task).exists() else None,
         "notes": notes(task, cfg), "actions": allowed(task, cfg), "tickets_task": task.get("tickets_task"),
         # Pull requests the session linked (a command task opens its own), other than the one Accept opened.
         "pulls": [url for url in task.get("pulls", []) if url != task.get("pr")]}
+
+
+def attach_env(task, cfg):
+    """What the attach command's terminal is given of its environment (Worker.attach_env), with the pass_env the
+    task's turns ran with; none without the settings that name it."""
+    agent = tasks.worker(task)
+    return {} if cfg is None or task.get("project") not in cfg["projects"] else agent.attach_env(tasks.env_of(cfg, task, agent))
 
 
 def attach_command(task):

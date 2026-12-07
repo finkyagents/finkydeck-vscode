@@ -23,7 +23,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-from . import config, github, onboard, preflight, redact, reviewers, tasks, tokens, tools, vsix, web, workers
+from . import config, copilot, github, onboard, preflight, redact, reviewers, tasks, tokens, tools, vsix, web, workers
 
 LABEL = web.LABEL
 
@@ -124,18 +124,27 @@ def github_signin(cfg):
 
 
 def copilot_checks(cfg):
-    """Copilot on the deck's PATH and signed in, once a project's worker or reviewer is Copilot. Its sign-in is
-    looked for where Copilot looks for one (deck.copilot.signed_in), which shows no token."""
-    if not any(workers.of(cfg, name).name == "copilot" or reviewers.chosen(project)[0].name == "copilot"
-               for name, project in cfg["projects"].items()):
+    """Copilot on the deck's PATH, and signed in for each project whose worker or reviewer is Copilot."""
+    on_it = [(name, project) for name, project in cfg["projects"].items()
+             if workers.of(cfg, name).name == "copilot" or reviewers.chosen(project)[0].name == "copilot"]
+    if not on_it:
         return []
     found = shutil.which("copilot")
     if not found:
         return [check("tool-copilot", "copilot on PATH", False, system.INSTALL["copilot"], "no copilot on the deck's PATH")]
-    signed = tools.signed_in("copilot", tasks.passed_env(cfg), fresh=True)
     return [check("tool-copilot", "copilot on PATH", True, detail=found),
-            check("copilot-signin", "Copilot CLI signed in", signed, "copilot login", "" if signed else
-                  "Copilot has no token in its environment and no account `copilot login` stored, and gh is not signed in")]
+            *(copilot_signin(name, project) for name, project in on_it)]
+
+
+def copilot_signin(name, project):
+    """Whether Copilot is signed in as the project's turns and reviews start it: with that project's own pass_env.
+    Its sign-in is looked for where Copilot looks for one (deck.copilot.signed_in), which shows no token. One the
+    deck cannot read fails here, unlike at a start: doctor does not call signed in what it could not see."""
+    signed = copilot.signed_in(tools.agent_env("copilot", project["pass_env"]))
+    why = {False: "Copilot has no token in its environment and no account `copilot login` stored, and gh is not signed in",
+           None: "The deck cannot tell: Copilot's config.json cannot be read, or `gh auth token` did not answer"}
+    return check(f"copilot-signin-{name}", f"Project {name}: Copilot CLI signed in", signed, "copilot login",
+                 why.get(signed, ""))
 
 
 def doctor():
