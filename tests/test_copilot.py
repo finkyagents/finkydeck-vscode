@@ -1,6 +1,7 @@
 """The Copilot CLI as a turn-based worker: a fake `copilot` on PATH prints the events `copilot -p --output-format
 json` prints, and the deck runs it through the turn-based base, then through a whole dev task."""
 
+import contextlib
 import json
 import os
 import sys
@@ -11,14 +12,14 @@ from unittest.mock import patch
 
 from support import DeckTest, ProjectTest
 
-from deck import copilot, tasks, tools, turns, web, workers
+from deck import config, copilot, tasks, tools, turns, web, workers
 
 OWN = "3c688d3c-5087-4907-abb4-5954d325c53e"
-# The fake copilot: names its arguments, starts a session (or resumes the one --session-id names), calls a
+# The fake copilot: names its arguments and the DECK_PASS_ variables it was given, starts a session (or resumes the one --session-id names), calls a
 # tool, waits for its gate file, then ends as the gate's text says: "" done, "limit" at a rate limit, "fail"
 # on a model that is not there. Its AI credits so far are counted across the session's turns, as Copilot's are.
 FAKE = textwrap.dedent("""\
-    import json, pathlib, sys, time
+    import json, os, pathlib, sys, time
     gate = pathlib.Path(GATE)
     args = sys.argv[1:]
     resumed = next((arg.partition("=")[2] for arg in args if arg.startswith("--session-id=")), "")
@@ -26,7 +27,7 @@ FAKE = textwrap.dedent("""\
     own = resumed or OWN
     def say(kind, **event):
         print(json.dumps({"type": kind, **event}), flush=True)
-    say("fake.args", args=args)
+    say("fake.args", args=args, env=sorted(key for key in os.environ if key.startswith("DECK_PASS_")))
     say("session.resume" if resumed else "session.start", data={} if resumed else {"sessionId": own})
     say("assistant.message", data={"content": "", "toolRequests": [{"name": "view"}]})
     deadline = time.monotonic() + 60
@@ -60,13 +61,14 @@ class FakeCopilot:
         test.addCleanup(environment.stop)
 
     @staticmethod
-    def args(task_id, session_id, number):
-        """The arguments the fake copilot was given for a turn, once it has said them."""
+    def args(task_id, session_id, number, key="args"):
+        """The arguments the fake copilot was given for a turn, once it has said them; key="env" for the
+        DECK_PASS_ variables it was started with."""
         path = turns.session_folder(session_id)
         assert path.parent.parent.name == str(task_id)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
-            if said := [event["args"] for event in turns.events(path / f"{number}.jsonl") if event["type"] == "fake.args"]:
+            if said := [event[key] for event in turns.events(path / f"{number}.jsonl") if event["type"] == "fake.args"]:
                 return said[0]
             time.sleep(0.02)
         raise AssertionError(f"turn {number} of {session_id} named no arguments")
@@ -102,7 +104,7 @@ class CopilotTurnTest(DeckTest):
         settle(self.worker, session_id, "done")
         self.assertEqual(self.fake.args(7, session_id, 1),
                          ["--prompt=-Add a file", "--output-format=json", "--no-ask-user", "--disable-builtin-mcps",
-                          "--allow-all-tools", "--assisted-approval", "--model=gpt-6-luna", "--reasoning-effort=high",
+                          "--assisted-approval", "--model=gpt-6-luna", "--reasoning-effort=high",
                           "--max-ai-credits=47"])
         self.assertEqual(self.worker.conversation(session_id), ("-Add a file: done", {}))
         self.assertAlmostEqual(self.worker.spent(session_id), 0.185742)
@@ -144,13 +146,18 @@ class CopilotCommandTest(DeckTest):
         worker = copilot.Copilot()
         flags = {mode: worker.command("Go", mode, "", "", (), "")[5:]
                  for mode in ("auto", "acceptEdits", "default", "plan", "dontAsk", "bypassPermissions")}
-        self.assertEqual(flags, {"auto": ["--allow-all-tools", "--assisted-approval"], "acceptEdits": ["--allow-tool=write"],
+        # auto asks the judge alone: with --allow-all-tools too, a policy that turns the judge off would leave
+        # every tool allowed.
+        self.assertEqual(flags, {"auto": ["--assisted-approval"], "acceptEdits": ["--allow-tool=write"],
                                  "default": [], "plan": [], "dontAsk": [], "bypassPermissions": ["--allow-all"]})
 
-    def test_a_budget_under_copilot_s_least_is_raised_to_it_and_none_passes_no_limit(self):
+    def test_a_budget_under_copilot_s_least_holds_naming_what_to_raise_and_none_passes_no_limit(self):
         worker = copilot.Copilot()
-        self.assertEqual(worker.command("Go", "plan", "", "", (), "", 10)[-1], "--max-ai-credits=30")
-        self.assertEqual(worker.command("Go", "plan", "", "", (), "", 0)[-1], "--max-ai-credits=30")
+        self.assertEqual(worker.command("Go", "plan", "", "", (), "", 30.5)[-1], "--max-ai-credits=30")
+        for budget, short in ((10, 20), (0, 30), (29.5, 0.5)):
+            with self.subTest(budget=budget), self.assertRaisesRegex(
+                    tools.Hold, rf"Only {budget:g} AI credits are left .* at least 30 .* raise agents\.copilot\.cap by {short:g}"):
+                worker.command("Go", "plan", "", "", (), "", budget)
         self.assertNotIn("--max-ai-credits", " ".join(worker.command("Go", "plan", "", "", (), "", None)))
 
     def test_extra_folders_are_refused_since_copilot_cannot_keep_them_read_only(self):
@@ -216,3 +223,91 @@ class CopilotTaskTest(ProjectTest):
             self.assertEqual(tasks.budget(self.cfg, task, worker), 60.5)
             self.cfg["projects"]["demo"]["agents"]["copilot"]["cap"] = 0
             self.assertIsNone(tasks.budget(self.cfg, task, worker))
+
+    def loop_until(self, number, check, missing=()):
+        """Passes of the deck's own loop until the task passes `check`, with the agents in `missing` off the deck's
+        PATH. Without Claude its session list cannot be read, and neither can its usage, which then holds work."""
+        class Done(Exception):
+            pass
+
+        def sleep(seconds):
+            raise Done
+
+        def absent(*args, **kwargs):
+            raise FileNotFoundError(2, "No such file or directory", "claude")
+        reading = tools._admission | {"at": time.time(), "hold": "Claude usage report unavailable" if "claude" in missing else None}
+        nap = time.sleep  # the loop's own sleep, patched below, is time.sleep itself
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch("deck.web.shutil.which", lambda name: None if name in missing else f"/bin/{name}"))
+            stack.enter_context(patch("deck.tools.sessions", absent if "claude" in missing else lambda *_: []))
+            stack.enter_context(patch("deck.tools.admission", lambda *_: reading))
+            stack.enter_context(patch("deck.web.time.sleep", sleep))
+            stack.enter_context(patch.dict(web.STATUS))
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                with self.assertRaises(Done):
+                    web.loop(self.cfg)
+                self.assertEqual(web.STATUS["error"], "")
+                if check(task := tasks.get(number)):
+                    return task
+                nap(0.05)
+        self.fail(f"the task never got there: {tasks.get(number)}")
+
+    def test_the_deck_s_loop_runs_a_copilot_task_with_no_claude_neither_trusting_its_folder_nor_reading_its_usage(self):
+        self.trust()  # Claude Code's trust record names no folder: Copilot does not read it
+        number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")["id"]
+        task = self.loop_until(number, lambda task: task["state"] != "queued", missing=("claude",))
+        self.assertEqual((task["state"], task["worker"]), ("working", "copilot"))
+        self.edit(task, "one\n")
+        self.copilot.gate.write_text("", encoding="utf-8")
+        task = self.loop_until(number, lambda task: task["state"] not in ("working", "testing", "reviewing"), missing=("claude",))
+        self.assertEqual((task["state"], len(self.fake.reviews), self.fake.launched), ("ready", 1, []))
+
+    def test_a_turn_is_still_followed_after_its_project_moves_its_worker_to_claude(self):
+        number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")["id"]
+        task = self.loop_until(number, lambda task: task["state"] != "queued")
+        self.cfg["projects"]["demo"]["worker"] = {"agent": "claude"}
+        task["launched"] -= 300  # long past the wait for a session to show up in the listing
+        tasks.save(task)
+        task = self.loop_until(number, lambda task: True)
+        self.assertEqual((task["state"], task.get("reason")), ("working", None))
+        self.edit(task, "one\n")
+        self.copilot.gate.write_text("", encoding="utf-8")
+        task = self.loop_until(number, lambda task: task["state"] not in ("working", "testing", "reviewing"))
+        self.assertEqual((task["state"], self.fake.launched), ("ready", []))
+
+    def test_a_turn_stopped_at_copilot_s_rate_limit_holds_its_task_with_retry_since_nothing_would_wake_it(self):
+        number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")["id"]
+        self.pass_until(number, lambda task: task["state"] == "working")
+        self.copilot.gate.write_text("limit", encoding="utf-8")
+        task = self.pass_until(number, lambda task: task["state"] != "working")
+        self.assertEqual((task["state"], task["held_from"]), ("held", "working"))
+        self.assertIn("You've hit your session rate limit", task["reason"])
+        self.assertIn("Retry", task["reason"])
+        self.assertIn("retry", web.allowed(task))
+        self.assertFalse(tasks.uses_slot(task))
+
+    def test_a_copilot_turn_gets_only_its_own_project_s_pass_env_as_it_starts_and_as_it_is_answered(self):
+        self.cfg["projects"]["demo"]["pass_env"] = ["DECK_PASS_DEMO"]
+        self.cfg["projects"]["other"] = self.cfg["projects"]["demo"] | {"pass_env": ["DECK_PASS_OTHER"]}
+        os.environ.update(DECK_PASS_DEMO="mine", DECK_PASS_OTHER="theirs")
+        number = tasks.add(self.cfg, "demo", "command", "Say hello", "Say hello")["id"]
+        task = self.pass_until(number, lambda task: task["state"] == "working")
+        self.copilot.gate.write_text("", encoding="utf-8")
+        task = self.pass_until(number, lambda task: task["state"] == "answered")
+        self.copilot.gate.unlink()
+        tasks.answer(self.cfg, task, "Say it again")
+        self.assertEqual([FakeCopilot.args(number, task["session_id"], turn, "env") for turn in (1, 2)],
+                         [["DECK_PASS_DEMO"], ["DECK_PASS_DEMO"]])
+        self.copilot.gate.write_text("", encoding="utf-8")
+        self.pass_until(number, lambda task: task["state"] == "answered")
+
+    def test_a_cap_with_less_left_than_copilot_s_least_holds_the_task_before_copilot_starts(self):
+        self.cfg["projects"]["demo"]["agents"]["copilot"]["cap"] = 20
+        self.trust_record.unlink()  # unread, Claude's trust record does not speak for a hold of Copilot's
+        number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")["id"]
+        task = self.pass_until(number, lambda task: task["state"] != "queued")
+        self.assertEqual((task["state"], task["held_from"]), ("held", "queued"))
+        self.assertIn("Only 20 AI credits are left of this task's cap", task["reason"])
+        self.assertIn("raise agents.copilot.cap by 10", task["reason"])
+        self.assertEqual(list(config.HOME.glob(f"tasks/{number}/turns/*")), [])

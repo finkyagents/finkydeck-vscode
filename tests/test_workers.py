@@ -109,8 +109,10 @@ class WorkerTest(ProjectTest):
         self.started_task()
         task, = self.pass_with("waiting", "approval")
         self.assertEqual((task["waiting"], task["asked"], self.double.asked), ("approval", "Last words of words-d1", []))
+        # Nothing would wake it once its limit resets, so its task is held for Retry.
         task, = self.pass_with("limited", "Out of credit")
-        self.assertEqual((task["state"], task["rate_limited"], self.double.answered), ("working", "Out of credit", []))
+        self.assertEqual((task["state"], task["held_from"], self.double.answered), ("held", "working", []))
+        self.assertIn("Out of credit", task["reason"])
 
     def test_a_failed_session_holds_and_reject_stops_through_the_worker(self):
         task = self.started_task()
