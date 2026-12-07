@@ -197,6 +197,7 @@ class Checker:
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.slow = threading.Lock()  # one scrypt at a time: anyone who can reach the port can send a wrong bearer
         self.seen = None
         self.entries: tuple[dict, ...] = ()
         self.key = os.urandom(32)
@@ -243,14 +244,15 @@ class Checker:
     def verify(self, entries, token, mac):
         """The slow check, against each entry no token has passed yet; on a match the token is remembered, and an
         older deck's sha256 entry is rewritten as scrypt."""
-        with self.lock:
-            fresh = [entry for entry in entries if stored(entry) not in self.remembered]
-        passed = None
-        for entry in fresh:  # every one, so the time taken says nothing about which matched
-            if matches(entry, token) and passed is None:
-                passed = entry
-        if passed is not None and "sha256" in passed:
-            passed = self.upgraded(passed, token)
+        with self.slow:
+            with self.lock:
+                fresh = [entry for entry in entries if stored(entry) not in self.remembered]
+            passed = None
+            for entry in fresh:  # every one, so the time taken says nothing about which matched
+                if matches(entry, token) and passed is None:
+                    passed = entry
+            if passed is not None and "sha256" in passed:
+                passed = self.upgraded(passed, token)
         if passed is None:
             return False
         with self.lock:
