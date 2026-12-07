@@ -69,6 +69,7 @@
       { "command": "finkydeck.resetSignIn", "title": "Reset sign-in", "category": "FinkyDeck", "icon": "$(key)" },
       { "command": "finkydeck.githubSignIn", "title": "Sign in to GitHub", "category": "FinkyDeck", "icon": "$(github)" },
       { "command": "finkydeck.githubSignOut", "title": "Sign out of GitHub", "category": "FinkyDeck" },
+      { "command": "finkydeck.githubCreateApp", "title": "Create GitHub App", "category": "FinkyDeck", "icon": "$(github)" },
       { "command": "finkydeck.githubCheck", "title": "Check GitHub access", "category": "FinkyDeck", "icon": "$(refresh)" },
       { "command": "finkydeck.addProject", "title": "Add workspace folder as project", "category": "FinkyDeck", "icon": "$(new-folder)" },
       { "command": "finkydeck.newTask", "title": "New task", "category": "FinkyDeck", "icon": "$(add)" },

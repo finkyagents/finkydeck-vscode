@@ -75,7 +75,8 @@ class VsixTest(DeckTest):
             shipped_package = archive.read("extension/package.json")
             changelog, licence = archive.read("extension/CHANGELOG.md"), archive.read("extension/LICENSE.txt")
         carried = {f"extension/runtime/deck/{name}" for name in (
-            "__main__.py", "board.py", "config.py", "copilot.py", "events.py", "github.py", "keep.py", "preflight.py", "redact.py", "reviewers.py", "rs256.py", "system.py",
+            "__main__.py", "board.py", "config.py", "copilot.py", "events.py", "github.py", "keep.py", "onboard.py",
+            "preflight.py", "redact.py", "reviewers.py", "rs256.py", "system.py",
             "tasks.py", "tokens.py", "tools.py", "turns.py", "vsix.py", "web.py", "workers.py", "findings.schema.json", "VERSION")}
         self.assertEqual(names, {"[Content_Types].xml", "extension.vsixmanifest", "extension/package.json",
                                  "extension/README.md", "extension/CHANGELOG.md", "extension/LICENSE.txt", "extension/extension.js", "extension/model.js", "extension/daemon.js",

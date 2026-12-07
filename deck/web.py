@@ -16,7 +16,22 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs
 
-from . import board, config, events, github, keep, preflight, redact, reviewers, system, tasks, tokens, tools, workers
+from . import (
+    board,
+    config,
+    events,
+    github,
+    keep,
+    onboard,
+    preflight,
+    redact,
+    reviewers,
+    system,
+    tasks,
+    tokens,
+    tools,
+    workers,
+)
 from .tools import Hold
 
 ROOT = Path(__file__).resolve().parents[1]  # the checkout the deck runs from
@@ -919,7 +934,7 @@ def finish_signin(flow, device):
         pair = flow.poll(device, lambda seconds: tools.STOPPING.wait(seconds) or SIGNIN.device is not device)
         with SIGNIN.lock:
             if SIGNIN.device is device:
-                github.sign_in(pair)
+                github.sign_in(pair, flow.client_id)
                 SIGNIN.device = None
         error = ""
     except (Hold, tools.Stopping) as problem:
@@ -958,9 +973,50 @@ def access_view(cfg, sent=None):
     return answer | {"signed_in": True, "projects": rows}
 
 
+class Onboarding:
+    """The GitHub App creation whose one-shot page waits, if any."""
+    creation: onboard.Creation | None = None
+    lock = threading.Lock()
+
+
+ONBOARDING = Onboarding()
+
+
+def create_app(cfg, sent):
+    """POST /api/app: open a one-shot page on 127.0.0.1 that creates the account's own GitHub App, for `org` or the
+    user's account, and answer its `url` for the extension to open. An App already set is replaced only when `replace`
+    is true; a page that waits already stops answering."""
+    not_stopping()
+    previous = cfg["github_app_client_id"]
+    if previous and sent.get("replace") is not True:
+        raise Hold("A GitHub App is set already (github_app_client_id); send replace to create another in its place")
+    org, name = sent.get("org") or "", sent.get("name") or ""
+    if not (isinstance(org, str) and isinstance(name, str)):
+        raise Hold("Send org and name as text")
+    with ONBOARDING.lock:
+        if ONBOARDING.creation is not None:
+            ONBOARDING.creation.done.set()
+        creation, server = onboard.start(org, name, previous)
+        ONBOARDING.creation = creation
+    threading.Thread(target=onboarded, args=(cfg, creation, server), daemon=True).start()
+    return {"url": creation.url, "expires": creation.expires}
+
+
+def onboarded(cfg, creation, server):
+    """Serve the page until it ends; a created App's settings are taken at once, and Setup reads the sign-in again.
+    A sign-in under way is the old App's: it stops, and the new App is taken, under the lock a sign-in starts under,
+    so the next sign-in is the new App's. The loop never takes that lock under tasks.LOCK, so the order is safe."""
+    onboard.serve(creation, server, tools.STOPPING.is_set)
+    if creation.app is not None:
+        with SIGNIN.lock, tasks.LOCK:
+            SIGNIN.device, SIGNIN.error = None, ""
+            reload(cfg)
+
+
 # Outside tasks.LOCK: they wait on GitHub and the Keychain.
 SIGNIN_CALLS = {("GET", "/api/signin"): signin_view, ("POST", "/api/signin"): start_signin,
-                ("POST", "/api/signout"): signout, ("GET", "/api/signin/access"): access_view}
+                ("POST", "/api/signout"): signout, ("GET", "/api/signin/access"): access_view,
+                ("POST", "/api/app"): create_app}
 
 
 class DeckServer(ThreadingHTTPServer):

@@ -463,6 +463,7 @@ function activate(context) {
   register("finkydeck.githubSignIn", () => github.signIn());
   register("finkydeck.githubSignOut", () => github.signOut());
   register("finkydeck.githubCheck", () => github.check());
+  register("finkydeck.githubCreateApp", () => github.createApp());
   register("finkydeck.openSettings", () => config.open());
   register("finkydeck.newTask", (prefill) => newTask.open(prefill && typeof prefill === "object" ? prefill : {}));
   register("finkydeck.newTaskFromSelection", (uri) => newTask.fromSelection(uri));

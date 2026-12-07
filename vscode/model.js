@@ -677,10 +677,10 @@ function signInRow(signin, access, now) {
 }
 
 // With no GitHub App set, a sign-in can only fail: Setup offers the App first, and the sign-in waits for it. Its
-// fix opens Settings, where github_app_client_id takes the App's client id. A kept sign-in that ran out waits too.
-const NO_APP = { id: "github-app", label: "No GitHub App yet", fix: "Create GitHub App", action: "openSettings",
+// fix has the deck create the App on GitHub. A kept sign-in that ran out waits too.
+const NO_APP = { id: "github-app", label: "No GitHub App yet", fix: "Create GitHub App", action: "githubCreateApp",
                  detail: "The deck signs in to GitHub with your account's own GitHub App, and none is set. " +
-                         "Fix: create a GitHub App on GitHub, then set github_app_client_id in Settings to its client id." };
+                         "Fix: create it on GitHub from here, tick Enable Device Flow in its settings, then install it." };
 
 function noAppRows(first) {
   const expired = first && first.id === "github-expired";
@@ -771,7 +771,7 @@ function sidebarModel(input) {
 
 const SIDEBAR_COMMANDS = new Set(["ready", "start", "stop", "restart", "forceStop", "showLog", "doctor", "addProject", "reinstall", "openSettings",
   "pause", "resume", "refresh", "newTask", "openBoard", "pickBoard", "openTask", "act", "attach", "openPullRequest", "openWorktree",
-  "trustFolder", "createLabels", "githubSignIn", "githubSignOut", "githubCheck", "githubOpen"]);
+  "trustFolder", "createLabels", "githubSignIn", "githubSignOut", "githubCheck", "githubOpen", "githubCreateApp"]);
 const TASK_COMMANDS = new Set(["openTask", "act", "attach", "openPullRequest", "openWorktree"]);
 
 // A message from the sidebar's webview, checked: a task it names must be in the state the extension

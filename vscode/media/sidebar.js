@@ -26,7 +26,7 @@
         ? [{ label: "Check GitHub access", icon: "github", run: () => send("githubCheck") },
            { label: "Sign out of GitHub", icon: "sign-out", run: () => send("githubSignOut") }]
         : !github.known ? [] // until the deck's sign-in is read, no one can say whether a sign-in could start
-        : github.app === false ? [{ label: "Create GitHub App", icon: "github", run: () => send("openSettings") }]
+        : github.app === false ? [{ label: "Create GitHub App", icon: "github", run: () => send("githubCreateApp") }]
           : [{ label: "Sign in to GitHub", icon: "github", run: () => send("githubSignIn") }]));
       items.push({ separator: true });
     }

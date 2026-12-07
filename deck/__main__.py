@@ -20,9 +20,10 @@ import re
 import shutil
 import subprocess
 import time
+import webbrowser
 from pathlib import Path
 
-from . import config, github, preflight, redact, tasks, tokens, tools, vsix, web
+from . import config, github, onboard, preflight, redact, tasks, tokens, tools, vsix, web
 
 LABEL = web.LABEL
 
@@ -102,7 +103,6 @@ def warnings(name, project):
             for key, sentence in config.risks(project)]
 
 
-SET_CLIENT_ID = """python3 -m deck config set '{"scope": "deck", "key": "github_app_client_id", "value": "<client id>"}'"""
 
 
 def github_signin(cfg):
@@ -112,9 +112,9 @@ def github_signin(cfg):
         return {"id": name, "label": label, "ok": True, "warn": True, "fix": fix, "detail": detail}
     app, signin = "GitHub App client id (github_app_client_id)", "Signed in to GitHub with the App"
     if not cfg["github_app_client_id"]:
-        return [warn("github-app", "No GitHub App yet: create your account's GitHub App, then set its client id "
-                     "(github_app_client_id)", SET_CLIENT_ID, "deck signin needs it"),
-                warn("github-signin", signin, "set github_app_client_id first", "it waits for the GitHub App")]
+        return [warn("github-app", "No GitHub App yet: create your account's GitHub App, which names its client id "
+                     "(github_app_client_id)", "python3 -m deck app create [--org ORG]", "deck signin needs it"),
+                warn("github-signin", signin, "create the GitHub App first", "it waits for the GitHub App")]
     try:
         signed = github.status()["signed_in"]
     except tools.Hold as problem:
@@ -242,6 +242,11 @@ def parser():
     sub.add_parser("signin", help="sign in to GitHub in a browser with the FinkyDeck App; the tokens go to the Keychain"
                    ).add_argument("--status", action="store_true", help="say whether you are signed in, and until when")
     sub.add_parser("signout", help="drop the GitHub sign-in from the Keychain")
+    app = sub.add_parser("app", help="the account's own GitHub App").add_subparsers(dest="app_action", required=True)
+    create = app.add_parser("create", help="create it on GitHub from a manifest, in a browser; its key goes to the Keychain")
+    create.add_argument("--org", default="", help="the organization to create it for; your own account by default")
+    create.add_argument("--name", default="", help="its name on GitHub; FinkyDeck and the organization by default")
+    create.add_argument("--replace", action="store_true", help="create one in place of the App github_app_client_id names")
     key = sub.add_parser("app-key", help="keep a GitHub App's private key, read as PEM on standard input, in the Keychain")
     key.add_argument("app_id", type=int, help="the App's id, which a project's bot.app_id names")
     add = sub.add_parser("add", help="queue a task")
@@ -315,7 +320,7 @@ def signin_command(args):
     flow = github.DeviceFlow(config.load()["github_app_client_id"])
     device = flow.start()
     print(f"Open {device.uri} and enter the code {device.user_code}. Waiting for GitHub...", flush=True)
-    github.sign_in(flow.poll(device))
+    github.sign_in(flow.poll(device), flow.client_id)
     print("Signed in to GitHub. The tokens are in your login Keychain.")
 
 
@@ -329,6 +334,23 @@ def app_key_command(args):
     """deck app-key: the key from standard input, never from an argument that ps shows, to the Keychain."""
     github.store_app_key(args.app_id, sys.stdin.read())
     print(f"The private key of GitHub App {args.app_id} is in your login Keychain. Delete the .pem file you read it from.")
+
+
+def app_command(cfg, args):
+    """deck app create: the one-shot page that creates the App, opened in a browser, served until it is done."""
+    previous = cfg["github_app_client_id"]
+    if previous and not args.replace:
+        raise ValueError("A GitHub App is set already (github_app_client_id); add --replace to create another in its place")
+    creation, server = onboard.start(args.org, args.name, previous)
+    print(f"Open {creation.url} to create the GitHub App on GitHub. Waiting for GitHub...", flush=True)
+    webbrowser.open(creation.url)
+    onboard.serve(creation, server, tools.STOPPING.is_set)
+    if creation.app is None:
+        raise tools.Hold(creation.error or "The GitHub App was not created")
+    slug = creation.app["slug"]
+    print(f"Created GitHub App {slug} (id {creation.app['id']}); its private key is in your login Keychain. Next: tick "
+          f"Enable Device Flow at {creation.settings_page(slug)}, install it at https://github.com/apps/{slug}/"
+          f"installations/new, then sign in. A running deck takes the App on FinkyDeck: Settings, or its next start.")
 
 
 def reap_command(_args):
@@ -355,6 +377,8 @@ def main():
         install()
     elif args.action == "labels":
         labels_command(cfg, args)
+    elif args.action == "app":
+        app_command(cfg, args)
     else:
         task = tasks.add(cfg, args.project, args.kind, args.title,
                          sys.stdin.read() if args.prompt == "-" else args.prompt)

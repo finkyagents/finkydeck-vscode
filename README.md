@@ -84,7 +84,8 @@ From a checkout of this repository:
 ```sh
 python3 -m deck init                          # writes ~/.finkydeck/config.toml
 python3 -m deck add-project ~/projects/widget # a git checkout with a GitHub remote
-python3 -m deck signin                        # sign in to GitHub; needs github_app_client_id in config.toml
+python3 -m deck app create                    # create your account's GitHub App (--org ORG for an organization's)
+python3 -m deck signin                        # sign in to GitHub with it, once Enable Device Flow is ticked
 python3 -m deck doctor                        # what is still missing, and how to fix it
 python3 -m deck serve                         # the API and the task loop, in this terminal
 ```

@@ -69,13 +69,13 @@ function create(context, { call, changed, deck }) {
     changed();
   }
 
-  // With no App set the deck can only refuse a sign-in, so Sign in opens Settings, where the App's client id goes.
+  // With no App set the deck can only refuse a sign-in, so Sign in creates the App first.
   // Asked for before the deck's sign-in was first read, it waits for that read to know.
   async function signIn() {
     const key = deck();
     if (of !== key || !signin) await read();
     if (of === key && signin && signin.app === false) {
-      await vscode.commands.executeCommand("finkydeck.openSettings");
+      await vscode.commands.executeCommand("finkydeck.githubCreateApp");
       return;
     }
     let answer;
@@ -95,6 +95,34 @@ function create(context, { call, changed, deck }) {
     if (chosen !== open) return;
     await vscode.env.clipboard.writeText(row.code);
     await vscode.env.openExternal(vscode.Uri.parse(row.url));
+  }
+
+  // The deck opens a one-shot page on 127.0.0.1 that posts the App's manifest to GitHub and takes the App back; it
+  // keeps the App's key in the Keychain and names it in Settings, and its signin event then shows the sign-in row.
+  // An App already set is replaced only once the user says so in the modal: an App the deck learns of later, while
+  // the organization is asked for, is not, and the deck refuses to replace it. A window moved to another deck meanwhile
+  // asks nothing of either.
+  async function createApp() {
+    const key = deck();
+    if (of !== key || !signin) await read();
+    const replace = "Replace the App";
+    const replacing = of === key && Boolean(signin) && signin.app !== false;
+    if (replacing && await vscode.window.showWarningMessage("Replace the deck's GitHub App?",
+      { modal: true, detail: "The deck already signs in with a GitHub App. A new one takes its place in Settings, and the deck signs out of the old one." },
+      replace) !== replace) return;
+    const org = await vscode.window.showInputBox({ title: "Create GitHub App", prompt: "The organization to create it for; leave empty for your own account",
+      validateInput: (text) => (!text || /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(text) ? null : "Not an organization's name") });
+    if (org === undefined || deck() !== key) return;
+    let answer;
+    try {
+      answer = await call("POST", "/api/app", { ...(org ? { org } : {}), ...(replacing ? { replace: true } : {}) });
+    } catch (error) {
+      vscode.window.showErrorMessage(`The GitHub App was not created: ${model.redact(error.message)}`);
+      return;
+    }
+    if (answer && typeof answer.url === "string" && /^http:\/\/127\.0\.0\.1:[0-9]{1,5}\/$/.test(answer.url)) {
+      await vscode.env.openExternal(vscode.Uri.parse(answer.url));
+    }
   }
 
   async function signOut() {
@@ -142,7 +170,7 @@ function create(context, { call, changed, deck }) {
   }
 
   return {
-    read, signIn, signOut, open, polled, pending,
+    read, signIn, signOut, createApp, open, polled, pending,
     check: async () => { await check(); },
     model: shown,
   };
