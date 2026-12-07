@@ -462,10 +462,10 @@ PAGES_MOST = 10  # of 100 installations, or of 100 repositories, each
 OWN = "not_selected"  # the one problem of a repository alone; the others are of its owner's installation
 
 
-def listed(client, path, key=None, most=PAGES_MOST):
+def listed(client, path, key=None):
     """The entries under `key` of every page of a paginated list at `path`, or of each page itself with no key."""
     found = []
-    for page in range(1, most + 1):
+    for page in range(1, PAGES_MOST + 1):
         data = client.rest("GET", f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}").data
         got = (data if key is None else (data or {}).get(key)) or []
         found += [one for one in got if isinstance(one, dict)]
@@ -758,10 +758,18 @@ def close_issue(repo, number, comment):
     client().rest("PATCH", issue_path(repo, number), {"state": "closed", "state_reason": "completed"})
 
 
-def labelled(repo, label, most=2):
-    """The open issues, not pull requests, that carry `label`: at most `most` pages of 100, newest first."""
-    path = f"{repo_path(repo)}/issues?state=open&labels={urllib.parse.quote(label, safe='')}"
-    return [one for one in listed(client(), path, most=most) if "pull_request" not in one]
+def labelled(repo, label, most=200):
+    """The open issues that carry `label`, newest first: at most `most` of them. GitHub lists pull requests with
+    them, so the pages are read until `most` issues are found or the list ends."""
+    path = f"{repo_path(repo)}/issues?state=open&labels={urllib.parse.quote(label, safe='')}&per_page=100"
+    found, page = [], 1
+    while len(found) < most:
+        got = client().rest("GET", f"{path}&page={page}").data or []
+        found += [one for one in got if isinstance(one, dict) and "pull_request" not in one]
+        if len(got) < 100:
+            break
+        page += 1
+    return found[:most]
 
 
 def label_names(repo):
