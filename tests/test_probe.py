@@ -2,7 +2,6 @@
 
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -10,8 +9,23 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FILES = ("deck/__main__.py", "vscode/model.js", "scripts/windows-probe.sh", "scripts/windows-probe.yml")
+DECK_GUARD = 'if sys.platform != "darwin":\n'
 DECK_OPEN = 'if sys.platform not in ("darwin", "win32"):\n'
+EXTENSION_GUARD = '  return platform === "darwin";\n'
 EXTENSION_OPEN = '  return platform === "darwin" || platform === "win32";\n'
+
+
+def copy_with_guards(source, dest):
+    """Copy the probe's files from source to dest with both guards as main has them.
+
+    On the probe's own branch the guards are already open, and the script refuses a guard it does not find,
+    so the copy puts the guards back: the tests then behave the same on main and on that branch.
+    """
+    for name in FILES:
+        text = (source / name).read_text(encoding="utf-8")
+        text = text.replace(DECK_OPEN, DECK_GUARD).replace(EXTENSION_OPEN, EXTENSION_GUARD)
+        (dest / name).parent.mkdir(parents=True, exist_ok=True)
+        (dest / name).write_text(text, encoding="utf-8", newline="")
 
 
 class ProbeRepo(unittest.TestCase):
@@ -31,9 +45,7 @@ class ProbeRepo(unittest.TestCase):
             "GIT_COMMITTER_NAME": "Test",
             "GIT_COMMITTER_EMAIL": "test@example.com",
         }
-        for name in FILES:
-            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(ROOT / name, self.repo / name)
+        copy_with_guards(ROOT, self.repo)
         self.git("init", "-q", "-b", "main")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "Start")
@@ -72,8 +84,18 @@ class EditTest(ProbeRepo):
         result = self.probe("edit")
         self.assertEqual(result.returncode, 1)
         self.assertIn("vscode/model.js", result.stderr)
-        self.assertEqual(self.text("deck/__main__.py"), (ROOT / "deck/__main__.py").read_text(encoding="utf-8"))
+        self.assertIn(DECK_GUARD, self.text("deck/__main__.py"))
+        self.assertNotIn(DECK_OPEN, self.text("deck/__main__.py"))
         self.assertFalse((self.repo / ".github").exists())
+
+    def test_a_copy_of_a_tree_with_the_guards_open_still_edits(self):
+        self.assertEqual(self.probe("edit").returncode, 0)
+        again = self.repo.parent / "again"
+        copy_with_guards(self.repo, again)
+        result = subprocess.run(["sh", "scripts/windows-probe.sh", "edit"], cwd=again, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(DECK_OPEN, (again / "deck/__main__.py").read_text(encoding="utf-8"))
+        self.assertIn(EXTENSION_OPEN, (again / "vscode/model.js").read_text(encoding="utf-8"))
 
 
 class BranchTest(ProbeRepo):
@@ -86,6 +108,22 @@ class BranchTest(ProbeRepo):
         self.assertIn(DECK_OPEN, pushed)
         self.assertIn(EXTENSION_OPEN, self.git("show", "windows-probe:vscode/model.js", cwd=self.origin))
         self.git("cat-file", "-e", "windows-probe:.github/workflows/windows-probe.yml", cwd=self.origin)
+
+    def test_a_rejected_push_leaves_the_checkout_as_it_was_and_a_retry_works(self):
+        hook = self.origin / "hooks/pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
+        head = self.git("rev-parse", "HEAD")
+        result = self.probe()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.git("branch", "--show-current").strip(), "main")
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.git("status", "--porcelain", "--untracked-files=all"), "")
+        self.assertEqual(self.git("branch", "--list", "windows-probe"), "")
+        hook.unlink()
+        result = self.probe()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(DECK_OPEN, self.git("show", "windows-probe:deck/__main__.py", cwd=self.origin))
 
     def test_push_refuses_uncommitted_changes(self):
         (self.repo / "deck/__main__.py").write_text("# changed\n", encoding="utf-8")
@@ -109,6 +147,20 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("  push:\n    branches: [windows-probe]\n", self.workflow)
         self.assertNotIn("pull_request", self.workflow)
         self.assertEqual(re.findall(r"runs-on: (\S+)", self.workflow), ["windows-latest", "windows-latest"])
+
+    def test_a_failed_npm_install_is_logged_and_the_checks_it_blocked_are_recorded(self):
+        extension = self.workflow[self.workflow.index("\n  extension:"):]
+        install = re.search(r"- name: npm ci\n((?:        .*\n)+)", extension)
+        self.assertIsNotNone(install)
+        self.assertIn("id: install", install[1])
+        self.assertIn("continue-on-error: true", install[1])
+        self.assertIn("> install.log 2>&1", install[1])
+        self.assertNotIn("      - run: npm ci", extension)
+        skipped = re.search(r"if: steps\.install\.outcome == 'failure'\n        run: (.*)\n", extension)
+        self.assertIsNotNone(skipped)
+        for check in ("npm run check", "npm test", "npm run test:vscode"):
+            self.assertIn(check, skipped[1])
+        self.assertEqual(extension.count("if: steps.install.outcome == 'success'"), 3)
 
     def test_every_action_is_pinned_to_a_commit(self):
         uses = re.findall(r"uses: (\S+)", self.workflow)
