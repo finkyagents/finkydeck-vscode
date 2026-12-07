@@ -157,7 +157,8 @@ class CopilotTest(ProjectTest):
         def run(args, cwd=None, timeout=60, raw=False, env=None, **passed):
             if args[0] != "copilot":
                 return others(args, cwd, timeout, raw, env=env, **passed)
-            self.calls.append({"args": [str(arg) for arg in args], "cwd": cwd, "timeout": timeout, "env": env})
+            self.calls.append({"args": [str(arg) for arg in args], "cwd": cwd, "timeout": timeout, "env": env,
+                               "shown": passed.get("shown")})
             reply = self.replies.pop(0)
             if isinstance(reply, Exception):
                 raise reply
@@ -206,6 +207,7 @@ class CopilotTest(ProjectTest):
         self.assertEqual((args[args.index("--model") + 1], args[args.index("--reasoning-effort") + 1]),
                          ("gpt-6.2-sol", "high"))
         self.assertEqual(args[args.index("--output-format") + 1], "json")
+        self.assertEqual(call["shown"], "copilot -p")  # a failure's message names the command, not the whole prompt
         self.assertLessEqual(call["timeout"], 600)
         # It has no shell to run git with: the diff is in its prompt, and the shape its reply must have.
         for words in ("Goal: review.", "diff --git a/a.txt b/a.txt", "+one", '"verdict"', "nothing else"):
