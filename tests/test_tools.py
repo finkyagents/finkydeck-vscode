@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 from support import REDACT_CASES, ROOT, DeckTest
 
-from deck import config, system, tools
+from deck import config, github, system, tools
 
 # macOS will not start a sandbox inside another; that is the case when the deck runs this suite.
 NESTED = subprocess.run(["sandbox-exec", "-p", "(version 1)(allow default)", "true"], capture_output=True).returncode != 0
@@ -63,7 +63,6 @@ class ToolsTest(DeckTest):
         environment.start()
         self.addCleanup(environment.stop)
         os.environ.pop("CLAUDE_CONFIG_DIR", None)
-        self.addCleanup(tools.ISSUES.clear)
         self.addCleanup(tools.STOPPING.clear)
         # The usage readings are the process's own; each test starts from none.
         for kept in (tools._admission, tools._codex):
@@ -275,15 +274,9 @@ class TicketTest(ToolsTest):
     def test_unblock_moves_trusted_tickets_whose_blockers_all_closed(self):
         fake = self.fake_tools()
 
-        def node(number, author="OWNER"):
-            return {"number": number, "title": "Ticket", "url": f"https://github.com/o/r/issues/{number}",
-                    "authorAssociation": author, "labels": {"nodes": []}, "assignees": {"nodes": []},
-                    "milestone": None, "parent": None, "subIssuesSummary": {"total": 0, "completed": 0},
-                    "issueFieldValues": {"nodes": []}}
-
-        def row(number, body, *labels):
-            return {"number": number, "body": body, "labels": [{"name": label} for label in ("blocked", *labels)]}
-        fake.issue_nodes = [node(number) for number in range(42, 49)] + [node(49, author="NONE")]
+        def row(number, body, *labels, author="OWNER"):
+            return {"number": number, "body": body, "labels": [{"name": label} for label in ("blocked", *labels)],
+                    "author_association": author}
         fake.issue_states = {40: "CLOSED", 41: "CLOSED", 50: "OPEN"}
         fake.blocked_rows = [
             row(42, "**Blocked by:** Build the ledger, #40; Add settings, #41\n", "kind:implementation"),
@@ -293,15 +286,54 @@ class TicketTest(ToolsTest):
             row(46, "**Blocked by:** #40\n", "kind:spike", "parked"),
             row(47, "No blocked-by line at all\n", "kind:implementation"),
             row(48, "**Blocked by:** #40\n", "kind:spike"),
-            row(49, "**Blocked by:** #40\n", "kind:implementation"),  # written outside the collaborators
+            row(49, "**Blocked by:** #40\n", "kind:implementation", author="NONE"),  # written outside the collaborators
+            {"number": 51, "body": "**Blocked by:** #40\n", "labels": [{"name": "kind:spike"}], "author_association": "OWNER",
+             "pull_request": {}},  # a pull request, which GitHub lists with the issues
         ]
-        self.assertEqual(tools.unblock(self.repo, config.DEFAULTS["labels"], "acme/widgets"), [42, 48])
-        edits = [args for args in fake.gh if args[:2] == ["issue", "edit"]]
-        self.assertEqual(edits, [["issue", "edit", str(number), "--remove-label", "blocked", "--add-label", "ready-for-agent",
-                                  "--repo=acme/widgets"] for number in (42, 48)])
-        # Every call names the project's repository, never gh's default for the checkout.
-        self.assertTrue(all("--repo=acme/widgets" in args for args in fake.gh if args[0] == "issue"))
-        self.assertEqual(sorted({int(args[2]) for args in fake.gh if args[:2] == ["issue", "view"]}), [40, 41, 50])
+        self.assertEqual(tools.unblock(config.DEFAULTS["labels"], "acme/widgets"), [42, 48])
+        self.assertEqual(fake.api[0][:2], ["GET", "/repos/acme/widgets/issues?state=open&labels=blocked&per_page=100&page=1"])
+        edits = [call[:2] for call in fake.api if call[0] in ("POST", "DELETE")]
+        self.assertEqual(edits, [[method, f"/repos/acme/widgets/issues/{number}/labels{name}"]
+                                 for number in (42, 48) for method, name in (("POST", ""), ("DELETE", "/blocked"))])
+        self.assertEqual([call[2] for call in fake.api if call[0] == "POST"], [{"labels": ["ready-for-agent"]}] * 2)
+        self.assertEqual(sorted({call[1] for call in fake.api if call[0] == "GET"} - {fake.api[0][1]}),
+                         [f"/repos/acme/widgets/issues/{number}" for number in (40, 41, 50)])
+        self.assertEqual(fake.gh, [])
+
+    def test_unblock_reads_past_pull_requests_to_200_issues_and_no_further(self):
+        fake = self.fake_tools()
+        fake.issue_states = {40: "CLOSED"}
+        pull = {"body": "**Blocked by:** #40\n", "labels": [{"name": "kind:spike"}], "author_association": "OWNER", "pull_request": {}}
+        ticket = {"body": "**Blocked by:** #40\n", "labels": [{"name": "kind:spike"}], "author_association": "OWNER"}
+        fake.blocked_rows = [pull | {"number": 100 + n} for n in range(200)] + [ticket | {"number": 400}]
+        self.assertEqual(tools.unblock(config.DEFAULTS["labels"], "acme/widgets"), [400])  # on the third page
+        fake.blocked_rows = [ticket | {"number": 100 + n, "body": ""} for n in range(200)] + [ticket | {"number": 400}]
+        fake.api.clear()
+        self.assertEqual(tools.unblock(config.DEFAULTS["labels"], "acme/widgets"), [])  # the 201st issue waits
+        self.assertEqual([call[1].rsplit("=", 1)[1] for call in fake.api if "labels=blocked" in call[1]], ["1", "2"])
+
+    def test_closing_an_issue_comments_and_closes_only_one_still_open(self):
+        fake = self.fake_tools()
+        fake.issue_states = {5: "OPEN", 6: "CLOSED"}
+        github.close_issue("acme/widgets", 5, "Merged in its pull request.")
+        github.close_issue("acme/widgets", 6, "Merged in its pull request.")  # closed by hand, or by a close whose answer was lost
+        self.assertEqual([call for call in fake.api if call[0] != "GET"], [
+            ["POST", "/repos/acme/widgets/issues/5/comments", {"body": "Merged in its pull request."}],
+            ["PATCH", "/repos/acme/widgets/issues/5", {"state": "closed", "state_reason": "completed"}]])
+
+    def test_issue_calls_quote_a_label_and_refuse_what_is_not_an_issue(self):
+        fake = self.fake_tools()
+        github.edit_issue("acme/widgets", 5, remove_labels=["needs: a/b"])
+        self.assertEqual(fake.api, [["DELETE", "/repos/acme/widgets/issues/5/labels/needs%3A%20a%2Fb", None]])
+        with patch.object(fake, "api_answer", return_value=(404, {"message": "Label does not exist"})):
+            github.edit_issue("acme/widgets", 5, remove_labels=["gone"])  # taken off already
+        with patch.object(fake, "api_answer", return_value=(200, {"state": "open", "pull_request": {}})), \
+                self.assertRaisesRegex(tools.Hold, "^acme/widgets#7 is not an issue$"):
+            github.issue_state("acme/widgets", 7)
+        for repo in ("", "acme", "acme/widgets/issues"):
+            with self.assertRaises(tools.Hold):
+                github.issue_state(repo, 7)
+        self.assertEqual(len(fake.api), 3)  # nothing sent for a repository that is not owner/name
 
     def test_the_fakes_record_what_the_deck_would_start(self):
         fake = self.fake_tools()
@@ -315,8 +347,8 @@ class TicketTest(ToolsTest):
         self.assertEqual((fake.review_args, fake.prepares, fake.timeouts),
                          ([("", "high")], ["make deps"], [("review", 60), ("tests", None)]))
         self.assertEqual(tools.run(["printf", "real"]), "real")  # only gh is faked
-        with self.assertRaises(tools.Hold):
-            tools.issue_state(self.repo, 9)
+        with self.assertRaisesRegex(tools.Hold, r"GitHub refused GET /repos/acme/widgets/issues/9 \(404\): Not Found"):
+            github.issue_state("acme/widgets", 9)
 
 
 class CommandTest(ToolsTest):

@@ -131,7 +131,7 @@ class KeepTest(ProjectTest):
         with patch("deck.board.refresh", refresh):
             keep.tick(self.cfg, self.stop)
         self.assertEqual(self.issues(), [31])
-        self.assertNotIn(["issue", "edit", "32"], [args[:3] for args in self.fake.gh])
+        self.assertNotIn("acme/widgets#32", [edit[0] for edit in self.fake.edits()])
         self.assertIn("Keep going could not read this epic", keep.load()["PVTI_00"]["log"][-1]["text"])
 
         # Paused just before #32: the same.

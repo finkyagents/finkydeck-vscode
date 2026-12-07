@@ -8,10 +8,10 @@ import unittest
 from unittest.mock import patch
 
 import test_tasks
-from support import ProjectTest
+from support import FakeAPI, ProjectTest
 
 from deck import __main__ as cli
-from deck import config, preflight, system, tasks, tools
+from deck import config, github, preflight, tasks, tools
 
 
 class PreflightTest(ProjectTest):
@@ -58,9 +58,12 @@ class PreflightTest(ProjectTest):
         for name in ("parked", "kind:spike"):
             self.fake.repo_labels.remove(name)
         self.assertEqual(preflight.create_labels(self.cfg, "widgets"), ("acme/widgets", ["parked", "kind:spike"]))
-        created = [call[-1] for call in self.fake.gh if call[:2] == ["label", "create"]]
-        self.assertEqual(created, ["parked", "kind:spike"])
+        created = [call for call in self.fake.api if call[0] == "POST"]
+        self.assertEqual(created, [["POST", "/repos/acme/widgets/labels", {"name": name, "color": "ededed"}]
+                                   for name in ("parked", "kind:spike")])
         self.assertEqual(preflight.create_labels(self.cfg, "widgets"), ("acme/widgets", []))
+        self.fake.repo_labels = [name.upper() for name in self.fake.repo_labels]  # GitHub matches a label's name in any case
+        self.assertEqual(preflight.missing_labels(self.cfg, "acme/widgets"), [])
         with self.assertRaisesRegex(ValueError, "has no GitHub repository"):
             preflight.create_labels(self.cfg, "demo")
 
@@ -71,7 +74,7 @@ class PreflightTest(ProjectTest):
                                       ("acme/widgets", ["parked", "wontfix"], "wontfix is not a label the deck sets")):
             with self.assertRaisesRegex(ValueError, refusal):
                 preflight.create_labels(self.cfg, "widgets", repo, labels)
-        self.assertEqual([call for call in self.fake.gh if call[:2] == ["label", "create"]], [])
+        self.assertEqual([call for call in self.fake.api if call[0] == "POST"], [])
         # A confirmed label that exists by now is skipped; one missing but not confirmed is left alone.
         self.assertEqual(preflight.create_labels(self.cfg, "widgets", "ACME/widgets", ["parked", "ready-for-agent"]),
                          ("acme/widgets", ["parked"]))
@@ -137,29 +140,31 @@ class PreflightTest(ProjectTest):
         self.assertEqual(self.tick()[0]["reason"], f"add_dirs: {gone} is not a folder")
 
     def test_labels_that_cannot_be_read_fail_the_check_and_hold_the_start_with_its_fix(self):
-        with patch.object(self.fake, "gh_answer", side_effect=FileNotFoundError(2, "No such file or directory", "gh")):
-            unread, = self.failing()
-        self.assertEqual((unread["label"], unread["fix"]), (preflight.unread("acme/widgets"), system.INSTALL["gh"]))
+        with patch("deck.github.client", lambda: github.Client(github.GhToken(), handlers=(FakeAPI(self.fake),))), \
+                patch.object(self.fake, "gh_answer", side_effect=FileNotFoundError(2, "No such file or directory", "gh")):
+            unread, = self.failing()  # gh, which gives the deck its token, is not installed
+        self.assertEqual((unread["label"], unread["fix"], unread["detail"]),
+                         (preflight.unread("acme/widgets"), "gh auth status", "gh did not run: [Errno 2] No such file or directory: 'gh'"))
         tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
-        with patch.object(self.fake, "gh_answer", side_effect=tools.Hold("`gh label list` failed: HTTP 401: Bad credentials")):
+        with patch.object(self.fake, "api_answer", return_value=(401, {"message": "Bad credentials"})):
             unread, = self.failing()
             task = self.tick()[0]
         self.assertEqual(unread["fix"], "gh auth status")
-        self.assertIn("HTTP 401", unread["detail"])
+        self.assertEqual(unread["detail"], "GitHub refused GET /repos/acme/widgets/labels (401): Bad credentials")
         self.assertEqual(task["reason"], f"{preflight.unread('acme/widgets')} Fix it with `gh auth status`, then Retry.")
 
     def test_the_loop_reads_labels_for_the_pass_and_a_start_under_the_lock_reads_none(self):
         tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
         self.assertEqual((tasks.first_starts(self.cfg, "quota"), tasks.first_starts(self.cfg)), ([], ["widgets"]))
         labels = preflight.survey(self.cfg, tasks.first_starts(self.cfg))
-        self.fake.gh.clear()
+        self.fake.api.clear()
         tasks.tick(self.cfg, [], labels=labels)
-        self.assertEqual((tasks.load_all()[0]["state"], self.fake.gh), ("working", []))
+        self.assertEqual((tasks.load_all()[0]["state"], self.fake.api), ("working", []))
         # A start the reading no longer covers, its project's issues moved since, waits for the next pass.
         tasks.add(self.cfg, "widgets", "dev", "Make b.txt", "Create b.txt")
         self.cfg["projects"]["widgets"]["issues_repo"] = "acme/elsewhere"
         tasks.tick(self.cfg, [], labels=labels)
-        self.assertEqual((tasks.load_all()[1]["state"], self.fake.gh), ("queued", []))
+        self.assertEqual((tasks.load_all()[1]["state"], self.fake.api), ("queued", []))
         tasks.tick(self.cfg, [], labels=preflight.survey(self.cfg, tasks.first_starts(self.cfg)))
         self.assertEqual(tasks.load_all()[1]["state"], "working")
 

@@ -175,27 +175,7 @@ def agent_env(agent, pass_env=(), environ=None):
             if (key in named or key.startswith(AGENT_OWN.get(agent, ()))) and not key.upper().startswith(GITHUB_ENV)}
 
 
-# GitHub issues. The board (deck/board.py) lists them now; this full read of a repository's open
-# issues remains for unblock, which moves only tickets written by its owner, members and collaborators.
-
-ISSUES_QUERY = """query($owner: String!, $name: String!, $endCursor: String) {
-  repository(owner: $owner, name: $name) {
-    issues(first: 100, after: $endCursor, states: OPEN) {
-      nodes {
-        number title url authorAssociation
-        labels(first: 30) { nodes { name } }
-        assignees(first: 5) { nodes { login } }
-        milestone { title }
-        parent { number }
-        subIssuesSummary { total completed }
-        issueFieldValues(first: 10) { nodes { ... on IssueFieldSingleSelectValue { name field { ... on IssueFieldSingleSelect { name } } } } }
-      }
-      pageInfo { hasNextPage endCursor }
-    }
-  }
-}"""
-ISSUES = {}  # (project path, repository) -> (read at, rows)
-
+# GitHub issues, read and written through deck.github
 
 def repo_args(repo):
     """--repo for a repository-scoped gh call. gh otherwise picks the checkout's default repository, which
@@ -203,55 +183,6 @@ def repo_args(repo):
     return [f"--repo={repo}"] if repo else []
 # Only people with a hand in the repository write issues an agent may be started on.
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
-ISSUES_LOCK = threading.Lock()
-
-
-def issues(path, max_age=60, repo=""):
-    """The open issues of `repo` ("owner/name"; with none, the checkout at `path`'s default repository),
-    one flat row each, read at most once a minute."""
-    with ISSUES_LOCK:
-        read_at, rows = ISSUES.get((str(path), repo), (0, None))
-        if rows is not None and time.time() - read_at < max_age:
-            return rows
-        owner, name = repo.split("/") if repo else ("{owner}", "{repo}")
-        pages = json.loads(run(["gh", "api", "graphql", "--paginate", "--slurp", "-F", f"owner={owner}",
-                                "-F", f"name={name}", "-f", f"query={ISSUES_QUERY}"], cwd=path, timeout=60))
-        rows = []
-        for page in pages:
-            for node in page["data"]["repository"]["issues"]["nodes"]:
-                fields = {value["field"]["name"]: value["name"] for value in node["issueFieldValues"]["nodes"]
-                          if value.get("field")}
-                summary = node.get("subIssuesSummary") or {}
-                rows.append({"number": node["number"], "title": node["title"], "url": node["url"],
-                             "labels": [label["name"] for label in node["labels"]["nodes"]],
-                             "assignees": [person["login"] for person in node["assignees"]["nodes"]],
-                             "milestone": (node.get("milestone") or {}).get("title", ""),
-                             "parent": (node.get("parent") or {}).get("number"),
-                             "children": summary.get("total", 0), "done": summary.get("completed", 0),
-                             "trusted": node.get("authorAssociation") in TRUSTED,
-                             "priority": fields.get("Priority", ""), "effort": fields.get("Effort", "")})
-        ISSUES[(str(path), repo)] = (time.time(), rows)
-        return rows
-
-
-def forget_issues(path, repo=""):
-    with ISSUES_LOCK:
-        ISSUES.pop((str(path), repo), None)
-
-
-def edit_issue(path, number, add_labels=(), remove_labels=(), add_assignees=(), remove_assignees=(), repo=""):
-    """Change an issue's labels and assignees in one gh call. Each value is passed as --flag=value, so
-    a label that starts with '-' is never read as an option."""
-    args = ["gh", "issue", "edit", str(int(number))]
-    for flag, values in (("--add-label", add_labels), ("--remove-label", remove_labels),
-                         ("--add-assignee", add_assignees), ("--remove-assignee", remove_assignees)):
-        args += [f"{flag}={value}" for value in values]
-    run(args + repo_args(repo), cwd=path, timeout=60)
-
-
-def issue_state(path, number, repo=""):
-    """OPEN or CLOSED. A number that is not an issue, such as a pull request, is a Hold."""
-    return json.loads(run(["gh", "issue", "view", str(int(number)), "--json", "state", *repo_args(repo)], cwd=path))["state"]
 
 
 REFERENCE = re.compile(r"(?<![\w/.-])(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#([0-9]+)\b")
@@ -286,27 +217,24 @@ def blocked_by(body):
     return sorted({ref["number"] for entry in entries for ref in entry["refs"]})
 
 
-def unblock(path, labels, repo=""):
+def unblock(labels, repo):
     """Move each blocked implementation or spike ticket whose blockers have all closed to the ready
     label, as /next-issue does. Returns the numbers it moved. Only tickets written by the repository's
     owner, members and collaborators are moved, the rule Run applies, since an issue's author can edit
     its Blocked by line. `labels` is the deck's [labels] setting; `repo` the project's repository."""
-    trusted = {row["number"] for row in issues(path, max_age=0, repo=repo) if row["trusted"]}
-    rows = json.loads(run(["gh", "issue", "list", "--state", "open", "--label", labels["blocked"], "--limit", "200",
-                           "--json", "number,body,labels", *repo_args(repo)], cwd=path))
+    from . import github  # here, not at the top: deck.github imports this module
     states, moved = {}, []
-    for row in rows:
+    for row in github.labelled(repo, labels["blocked"]):
         names = {label["name"] for label in row["labels"]}
         blockers = blocked_by(row["body"])
-        if (row["number"] not in trusted or not {labels["implementation"], labels["spike"]} & names
+        if (row.get("author_association") not in TRUSTED or not {labels["implementation"], labels["spike"]} & names
                 or labels["parked"] in names or not blockers):
             continue
         for number in blockers:
             if number not in states:
-                states[number] = issue_state(path, number, repo)
+                states[number] = github.issue_state(repo, number)
         if all(states[number] == "CLOSED" for number in blockers):
-            run(["gh", "issue", "edit", str(row["number"]), "--remove-label", labels["blocked"],
-                 "--add-label", labels["ready"], *repo_args(repo)], cwd=path)
+            github.edit_issue(repo, row["number"], add_labels=[labels["ready"]], remove_labels=[labels["blocked"]])
             moved.append(row["number"])
     return sorted(moved)
 

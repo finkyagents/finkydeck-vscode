@@ -1,15 +1,20 @@
 """What the deck's tests share: a throwaway deck home, a git checkout, the fake sign-in token, the
-redaction cases that the extension's tests read too, fakes for the commands deck.tools starts, and a fake
-of GitHub's GraphQL API for one board."""
+redaction cases that the extension's tests read too, fakes for the commands deck.tools starts and for the
+issue and label calls of GitHub's REST API, and a fake of GitHub's GraphQL API for one board."""
 
+import http.client
+import io
 import json
 import os
 import re
 import subprocess
 import tempfile
 import unittest
+import urllib.parse
+import urllib.request
+import urllib.response
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from deck import config
 
@@ -58,13 +63,16 @@ class DeckTest(unittest.TestCase):
         tokens.pair(TOKEN, "test")
 
     def fake_tools(self):
-        """Stand FakeTools in for deck.tools' launch, run, stop, start_review and start_tests while the test runs."""
-        from deck import tools  # here, not at the top: the config, redaction and token tests need none of it
+        """Stand FakeTools in for deck.tools' launch, run, stop, start_review and start_tests, and for the GitHub
+        client of the deck's issue and label calls, while the test runs."""
+        from deck import github, tools  # here, not at the top: the config, redaction and token tests need none of it
 
         fake = FakeTools(tools)
-        for name, stand_in in (("launch", fake.launch), ("run", fake.run), ("stop", fake.stop),
-                               ("start_review", fake.start_review), ("start_tests", fake.start_tests)):
-            patcher = patch(f"deck.tools.{name}", stand_in)
+        client = github.Client(Mock(cached=True, token=Mock(return_value=github.Token("fake-token", None))), handlers=(FakeAPI(fake),))
+        for name, stand_in in (("tools.launch", fake.launch), ("tools.run", fake.run), ("tools.stop", fake.stop),
+                               ("tools.start_review", fake.start_review), ("tools.start_tests", fake.start_tests),
+                               ("github.client", lambda: client)):
+            patcher = patch(f"deck.{name}", stand_in)
             patcher.start()
             self.addCleanup(patcher.stop)
         return fake
@@ -100,7 +108,6 @@ class ProjectTest(DeckTest):
         patcher = patch("deck.preflight.trust_file", lambda: self.trust_record)
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.addCleanup(tools.ISSUES.clear)
         self.addCleanup(tools.STOPPING.clear)
         # The usage readings and event revisions are the process's own; each test starts from none.
         for kept in (tools._admission, tools._codex, events.REVS, events.STATE):
@@ -169,11 +176,11 @@ class FakeTools:
         self.verdicts = []  # one per Codex round; APPROVED once the list is empty
         self.review_args = []  # (model, effort) per Codex round
         self.review_env = []  # the project's pass_env per Codex round
-        self.issue_nodes = []  # what GitHub's GraphQL API returns for open issues
         self.test_runs = []  # one exit code per test run; 0 once the list is empty
-        self.issue_states = {}  # issue number -> OPEN or CLOSED, for gh issue view
+        self.issue_states = {}  # issue number -> OPEN or CLOSED, as GitHub's REST API reads an issue
+        self.api = []  # [method, path with its query, JSON body] per REST call to GitHub
         self.open_prs = []  # open pull requests gh pr list reports for a branch
-        self.blocked_rows = []  # what gh issue list --label blocked returns
+        self.blocked_rows = []  # the open issues GitHub lists by the blocked label
         self.prepares = []  # the prepare command of each test run
         self.timeouts = []  # ("tests" or "review", seconds) per run started
         self.github = None  # a fake board with answer(body), for gh api graphql --input <file>
@@ -182,7 +189,8 @@ class FakeTools:
         self.checks_pending = False  # required checks still run: --auto waits for them, a plain merge is refused
         self.auto_merge_allowed = True  # whether the repository allows auto-merge
         self.passes_before_auto = False  # the last required check passes after gh read the status, before --auto
-        self.repo_labels = [value for key, value in config.DEFAULTS["labels"].items() if key != "section"]  # gh label list
+        self.login = "me"  # whom the token GitHub is called with belongs to
+        self.repo_labels = [value for key, value in config.DEFAULTS["labels"].items() if key != "section"]  # the repository's
 
     def launch(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=()):
         self.launched.append({"cwd": cwd, "name": name, "prompt": prompt, "mode": mode, "model": model,
@@ -226,26 +234,69 @@ class FakeTools:
             if self.github is None:
                 raise self.hold("`gh api graphql` failed: this test has no fake board")
             return self.github.answer(Path(args[4]).read_text(encoding="utf-8"))
-        if command == ("issue", "view"):
-            if int(args[3]) not in self.issue_states:
-                raise self.hold(f"no issue {args[3]}")
-            return json.dumps({"state": self.issue_states[int(args[3])]})
-        if command == ("label", "create"):
-            self.repo_labels.append(args[-1])
-            return ""
         if args[1:4] == ["pr", "merge", "https://github.com/o/r/pull/7"]:
             return self.merge(args)
         if command == ("pr", "create"):
             self.pr_view["state"] = "OPEN"
             self.pr_view.pop("autoMergeRequest", None)
-        printed = {("issue", "edit"): "", ("issue", "list"): self.blocked_rows, ("pr", "list"): self.open_prs,
-                   ("pr", "view"): self.pr_view,
-                   ("label", "list"): [{"name": name} for name in self.repo_labels]}
+        printed = {("pr", "list"): self.open_prs, ("pr", "view"): self.pr_view}
         if command in printed:
-            return printed[command] if isinstance(printed[command], str) else json.dumps(printed[command])
-        if args[1] == "api":
-            return json.dumps([{"data": {"repository": {"issues": {"nodes": self.issue_nodes}}}}])
-        return {"pr": "https://github.com/o/r/pull/7\n", "issue": "https://github.com/o/r/issues/12\n"}[args[1]]
+            return json.dumps(printed[command])
+        return {"pr": "https://github.com/o/r/pull/7\n"}[args[1]]
+
+    def edits(self):
+        """The issue edits asked of GitHub, one per call: [issue, change, names], such as
+        ["acme/widgets#5", "+labels", ["kind:research"]] or ["acme/widgets#6", "-assignees", ["alice"]]."""
+        found = []
+        for method, path, body in self.api:
+            parts = path.split("?")[0].split("/")  # "", repos, owner, name, issues, number, labels or assignees
+            if method in ("POST", "DELETE") and parts[4:5] == ["issues"] and parts[6:7] in (["labels"], ["assignees"]):
+                names = body[parts[6]] if body else [urllib.parse.unquote(parts[7])]
+                found.append([f"{parts[2]}/{parts[3]}#{parts[5]}", ("+" if method == "POST" else "-") + parts[6], names])
+        return found
+
+    def api_answer(self, method, path, body, query=""):
+        """GitHub's answer, (status, JSON), to an issue or label call on /repos/<owner>/<name>/..., or to a
+        GraphQL call, which the fake board answers."""
+        if path == "/user":
+            return 200, {"login": self.login}
+        if path == "/graphql":
+            return self.graphql_answer(body)
+        rest = path.split("/")[4:]
+        if rest == ["labels"]:
+            return self.labels_answer(method, body)
+        if rest == ["issues"]:
+            return (201, {"number": 12, "html_url": "https://github.com/o/r/issues/12"}) if method == "POST" else (200, self.page_of(query))
+        if rest[:1] == ["issues"] and len(rest) == 2:
+            state = self.issue_states.get(int(rest[1]))
+            if method == "PATCH" and state:
+                self.issue_states[int(rest[1])] = state = body.get("state", state.lower()).upper()
+            return (200, {"number": int(rest[1]), "state": state.lower()}) if state else (404, {"message": "Not Found"})
+        return 200, {}
+
+    def labels_answer(self, method, body):
+        """GitHub lists the repository's labels, and creates one only with a six-digit hexadecimal color."""
+        if method != "POST":
+            return 200, [{"name": name} for name in self.repo_labels]
+        if not re.fullmatch(r"[0-9a-fA-F]{6}", str(body.get("color", ""))):
+            return 422, {"message": "Validation Failed", "errors": [{"resource": "Label", "field": "color", "code": "missing_field"}]}
+        self.repo_labels.append(body["name"])
+        return 201, body
+
+    def page_of(self, query):
+        """The page of the open issues by the blocked label that `query` asks for, 100 or per_page to a page."""
+        asked = dict(urllib.parse.parse_qsl(query))
+        size, page = int(asked.get("per_page", 30)), int(asked.get("page", 1))
+        return self.blocked_rows[(page - 1) * size:page * size]
+
+    def graphql_answer(self, body):
+        """The fake board's answer to a GraphQL call over HTTP: an operation it fails answers with GitHub's errors."""
+        if self.github is None:
+            return 200, {"errors": [{"message": "this test has no fake board"}]}
+        try:
+            return 200, json.loads(self.github.answer(json.dumps(body)))
+        except self.hold as refused:
+            return 200, {"errors": [{"message": str(refused)}]}
 
     def merge(self, args):
         """gh pr merge as GitHub answers it: with --auto, a pull request whose required checks still run
@@ -268,6 +319,24 @@ class FakeTools:
             return ""
         self.pr_view["state"] = "MERGED"
         return ""
+
+
+class FakeAPI(urllib.request.HTTPSHandler):
+    """GitHub's REST API answered in this process from a FakeTools' fields, which records each call: no request
+    leaves the machine."""
+
+    def __init__(self, fake):
+        super().__init__()
+        self.fake = fake
+
+    def https_open(self, req):
+        url = urllib.parse.urlsplit(req.full_url)
+        body = json.loads(req.data) if req.data else None
+        self.fake.api.append([req.get_method(), url.path + (f"?{url.query}" if url.query else ""), body])
+        status, payload = self.fake.api_answer(req.get_method(), url.path, body, url.query)
+        answer = urllib.response.addinfourl(io.BytesIO(json.dumps(payload).encode()), http.client.HTTPMessage(), req.full_url, status)
+        answer.msg = http.client.responses[status]
+        return answer
 
 
 class FakeGitHub:

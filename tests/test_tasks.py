@@ -36,15 +36,7 @@ class TasksTest(ProjectTest):
                 "sub": {"total": content["subIssuesSummary"]["total"], "completed": content["subIssuesSummary"]["completed"]}}
 
     def edits(self):
-        return [args for args in self.fake.gh if args[:2] == ["issue", "edit"]]
-
-    @staticmethod
-    def node(number, title, *labels, author="OWNER"):
-        """An open issue as GitHub's GraphQL API lists it."""
-        return {"number": number, "title": title, "url": f"https://github.com/o/r/issues/{number}",
-                "authorAssociation": author, "labels": {"nodes": [{"name": label} for label in labels]},
-                "assignees": {"nodes": []}, "milestone": None, "parent": None,
-                "subIssuesSummary": {"total": 0, "completed": 0}, "issueFieldValues": {"nodes": []}}
+        return self.fake.edits()
 
     def transcript(self, uuid, *rows):
         """Write a session's transcript under a fake home; returns that home, for Path.home."""
@@ -304,8 +296,8 @@ class TasksTest(ProjectTest):
         body = (tasks.folder(task) / "pr.md").read_text(encoding="utf-8")
         ledger = tasks.ledger_line(tasks.ledger(self.cfg, task, task["pr_head"]))  # of the commit pushed, not the round
         self.assertEqual(body, f"{ledger}\n\n## Why the change\nConfig files need reading.\n")  # the ledger; no Closes, no issue, no prompt
-        comment, = [args for args in self.fake.gh if args[:2] == ["issue", "comment"]]
-        self.assertEqual(comment, ["issue", "comment", "5", "--body=Pull request: https://github.com/o/r/pull/7", "--repo=acme/widgets"])
+        self.assertIn(["POST", "/repos/acme/widgets/issues/5/comments", {"body": "Pull request: https://github.com/o/r/pull/7"}],
+                      self.fake.api)
         # The squash commit may take the pull request's text as it is now: Merge reads it again.
         self.fake.pr_view |= {"title": "Add the parser", "body": "Answers REF-A5"}
         with self.assertRaisesRegex(tools.Hold, "the pull request's body, line 1. Edit the pull request on GitHub"):
@@ -324,10 +316,11 @@ class TasksTest(ProjectTest):
         self.fake.pr_view["state"] = "MERGED"
         tasks.check_pr(self.cfg, task)
         self.assertEqual((task["state"], task["unblock"]), ("merged", "pending"))
-        self.fake.issue_states = {5: "CLOSED"}
+        self.fake.issue_states = {5: "OPEN"}
         tasks.unblock(self.cfg, task)
-        close, = [args for args in self.fake.gh if args[:2] == ["issue", "close"]]
-        self.assertEqual(close, ["issue", "close", "5", "--comment=Merged in https://github.com/o/r/pull/7.", "--repo=acme/widgets"])
+        self.assertEqual([call for call in self.fake.api if call[0] != "GET"][-2:], [
+            ["POST", "/repos/acme/widgets/issues/5/comments", {"body": "Merged in https://github.com/o/r/pull/7."}],
+            ["PATCH", "/repos/acme/widgets/issues/5", {"state": "closed", "state_reason": "completed"}]])
         self.assertEqual((task["unblock"], task["issue_closed"]), ("done", True))
 
     def test_a_public_accept_checks_what_it_knows_and_what_it_pushes(self):
@@ -365,8 +358,8 @@ class TasksTest(ProjectTest):
         # The issue's repository is the one recorded when the task was queued.
         self.cfg["projects"]["demo"]["issues_repo"] = "acme/elsewhere"
         self.assertEqual(tasks.issues_of(self.cfg, task), "acme/widgets")
-        comment, = [args for args in self.fake.gh if args[:2] == ["issue", "comment"]]
-        self.assertIn("--repo=acme/widgets", comment)
+        comment, = [call for call in self.fake.api if call[1].endswith("/comments")]
+        self.assertEqual(comment[1], "/repos/acme/widgets/issues/5/comments")
 
     def test_a_public_accept_refuses_a_local_base_and_renames_a_titled_branch(self):
         self.cfg["projects"]["demo"]["base"] = "main"
@@ -1871,7 +1864,11 @@ class TasksTest(ProjectTest):
         with self.assertRaises(tools.Hold):
             tasks.ticket(self.cfg, task, "Use library X")
         (tasks.folder(task) / "report.md").write_text("Library X wins.\n", encoding="utf-8")
+        with self.assertRaisesRegex(tools.Hold, "The project has no GitHub repository"):  # its origin is no GitHub one
+            tasks.ticket(self.cfg, task, "Use library X")
+        self.cfg["projects"]["demo"]["repo"] = "acme/widgets"
         tasks.ticket(self.cfg, task, "Use library X")
+        self.assertEqual(self.fake.api, [["POST", "/repos/acme/widgets/issues", {"title": "Use library X", "body": "Library X wins.\n"}]])
         research, dev = tasks.load_all()
         self.assertEqual((dev["kind"], dev["issue"], dev["state"]), ("dev", 12, "queued"))
         self.assertIn("Library X wins.", dev["prompt"])
@@ -2087,15 +2084,15 @@ class TasksTest(ProjectTest):
         # Run as research on an implementation ticket: its kind label changes in the same call that assigns it.
         board = {"key": "acme/1", "project_id": "PVT_acme1", "item_id": "PVTI_5"}
         task = tasks.run_issue(self.cfg, self.card(5), "research", me="me", board=board)
-        self.assertEqual(self.edits(), [["issue", "edit", "5", "--add-label=kind:research", "--remove-label=kind:implementation",
-                                         "--add-assignee=@me", "--repo=acme/widgets"]])
+        self.assertEqual(self.edits(), [["acme/widgets#5", "+labels", ["kind:research"]],
+                                        ["acme/widgets#5", "-labels", ["kind:implementation"]], ["acme/widgets#5", "+assignees", ["me"]]])
         self.assertEqual((task["kind"], task["issue"], task["project"], task["title"], task["board"], task["board_sync"]["to"]),
                          ("research", 5, "widgets", "#5 Research or build", board, "queued"))
         self.assertNotIn("Research or build", task["prompt"])  # the issue's own text stays out of the prompt
         with self.assertRaisesRegex(tools.Hold, f"Task #{task['id']} is already working issue #5"):
             tasks.run_issue(self.cfg, self.card(5), "dev", me="me")
         # Someone else is assigned: the caller is told who, and nobody is unassigned until it confirms them.
-        self.fake.gh.clear()
+        self.fake.api.clear()
         with self.assertRaises(tasks.Taken) as caught:
             tasks.run_issue(self.cfg, self.card(6), "research", me="me")
         self.assertEqual(caught.exception.assignees, ["alice"])
@@ -2103,8 +2100,8 @@ class TasksTest(ProjectTest):
             tasks.run_issue(self.cfg, self.card(6), "research", takeover=["bob"], me="me")
         self.assertEqual(self.edits(), [])
         tasks.run_issue(self.cfg, self.card(6), "research", takeover=["Alice"], me="me")
-        self.assertEqual(self.edits(), [["issue", "edit", "6", "--add-assignee=@me", "--remove-assignee=alice",
-                                         "--repo=acme/widgets"]])  # same kind: no relabel
+        self.assertEqual(self.edits(), [["acme/widgets#6", "+assignees", ["me"]],
+                                        ["acme/widgets#6", "-assignees", ["alice"]]])  # same kind: no relabel
         self.assertEqual(tasks.STARTING, set())
 
     def test_run_names_a_missing_label_and_its_fix_before_it_edits_the_issue(self):
@@ -2122,11 +2119,16 @@ class TasksTest(ProjectTest):
         self.cfg = self.cfg | {"labels": config.DEFAULTS["labels"] | {"research": "type:research", "implementation": "type:build"}}
         self.github.issue(9, "Build it", "type:research", "kind:research")
         self.fake.repo_labels += ["type:research", "type:build"]
-        tasks.run_issue(self.cfg, self.card(9), "dev")
-        edit, = self.edits()
-        self.assertIn("--add-label=type:build", edit)
-        self.assertIn("--remove-label=type:research", edit)
-        self.assertNotIn("--remove-label=kind:research", edit)  # no kind label of this deck
+        tasks.run_issue(self.cfg, self.card(9), "dev")  # as the login GitHub names, with none given
+        self.assertEqual(self.edits(), [["acme/widgets#9", "+labels", ["type:build"]], ["acme/widgets#9", "-labels", ["type:research"]],
+                                        ["acme/widgets#9", "+assignees", ["me"]]])  # kind:research is no kind label of this deck
+
+    def test_run_assigns_the_account_its_edit_is_made_as(self):
+        self.widgets()
+        self.github.issue(5, "Build it", "kind:research")
+        self.fake.login = "other-account"  # gh switched accounts after the board read your login
+        tasks.run_issue(self.cfg, self.card(5), "research", me="me")
+        self.assertEqual(self.edits(), [["acme/widgets#5", "+assignees", ["other-account"]]])
 
     def test_a_public_projects_dev_tickets_run_in_its_code_project(self):
         self.public()
@@ -2134,8 +2136,7 @@ class TasksTest(ProjectTest):
         task = tasks.run_issue(self.cfg, self.card(5), "dev")
         self.assertEqual((task["project"], task["issue"]), ("demo", 5))
         self.assertIn("Read it with `gh issue view 5 --repo acme/widgets`", task["prompt"])
-        edit, = self.edits()
-        self.assertIn("--repo=acme/widgets", edit)
+        self.assertEqual({edit[0] for edit in self.edits()}, {"acme/widgets#5"})
         # Research on the same issue runs in the repository's own project, and is refused while the ticket is worked.
         self.assertEqual((tasks.runs_in(self.cfg, "ACME/widgets", "research"), tasks.runs_in(self.cfg, "acme/code", "dev")),
                          ("widgets", None))
@@ -2177,8 +2178,8 @@ class TasksTest(ProjectTest):
         self.assertEqual(self.fake.review_args, [("gpt-6.2-sol", "high")] * 3)
         self.assertIn("You are finished when every changed file has been checked", self.fake.reviews[0])
         self.assertEqual([task["state"] for task in self.tick("done")], ["ready"] * 3)
-        # gh only read the repository's labels, when each issue's task first started.
-        self.assertEqual({call[0] for call in self.fake.gh}, {"label"})
+        # GitHub was only asked for the repository's labels, when each issue's task first started.
+        self.assertEqual((self.fake.gh, {call[1] for call in self.fake.api}), ([], {"/repos/acme/widgets/labels?per_page=100&page=1"}))
 
     def test_a_review_cut_short_by_a_restart_runs_again(self):
         # The deck restarted while Codex ran: an empty result left by an older deck starts the review again.
@@ -2219,15 +2220,14 @@ class TasksTest(ProjectTest):
         tasks.add(self.cfg, "widgets", "dev", "#40 Build the parser", "Work issue 40", issue=40)
         task, = self.tick()
         self.fake.issue_states = {40: "OPEN", 41: "CLOSED", 50: "OPEN"}
-        self.fake.issue_nodes = [self.node(number, "Ticket", "kind:implementation", "blocked") for number in range(42, 49)]
-        self.fake.issue_nodes.append(self.node(49, "Ticket", "kind:implementation", "blocked", author="NONE"))
         task = self.to_merged(task)
         self.assertEqual(task["unblock"], "pending")
         task, = self.tick()  # GitHub has not closed #40 yet
         self.assertEqual((task["state"], task["unblock"], task["unblock_error"]), ("merged", "pending", "Issue #40 is still open"))
 
-        def row(number, body, *labels):
-            return {"number": number, "body": body, "labels": [{"name": label} for label in ("blocked", *labels)]}
+        def row(number, body, *labels, author="OWNER"):
+            return {"number": number, "body": body, "labels": [{"name": label} for label in ("blocked", *labels)],
+                    "author_association": author}
         self.fake.blocked_rows = [
             row(42, "**Epic:** #30\n**Blocked by:** Build the parser, #40; Add settings, #41\n", "kind:implementation"),
             row(43, "**Blocked by:** Build the parser, #40; Work with no ticket yet\n", "kind:implementation"),
@@ -2236,7 +2236,7 @@ class TasksTest(ProjectTest):
             row(46, "**Blocked by:** #40\n", "kind:spike", "parked"),
             row(47, "No blocked-by line at all\n", "kind:implementation"),
             row(48, "**Blocked by:** #40\n", "kind:spike"),
-            row(49, "**Blocked by:** #40\n", "kind:implementation"),  # written outside the collaborators
+            row(49, "**Blocked by:** #40\n", "kind:implementation", author="NONE"),  # written outside the collaborators
         ]
         self.fake.issue_states[40] = "CLOSED"
         task = self.tick()[0]  # checked at most once a minute
@@ -2245,11 +2245,11 @@ class TasksTest(ProjectTest):
         tasks.save(task)
         task, = self.tick()
         self.assertEqual((task["unblock"], task["unblocked"]), ("done", [42, 48]))
-        edits = [args[2] for args in self.fake.gh if args[:2] == ["issue", "edit"]]
-        self.assertEqual(edits, ["42", "48"])
+        self.assertEqual(self.edits(), [[f"acme/widgets#{number}", change, [label]] for number in (42, 48)
+                                        for change, label in (("+labels", "ready-for-agent"), ("-labels", "blocked"))])
         # Every call names the project's repository, never gh's default for the checkout.
-        self.assertIn(["issue", "edit", "42", "--remove-label", "blocked", "--add-label", "ready-for-agent", "--repo=acme/widgets"], self.fake.gh)
-        self.assertTrue(all("--repo=acme/widgets" in args for args in self.fake.gh if args[0] == "issue" or args[:2] in (["pr", "list"], ["pr", "create"])))
+        self.assertEqual({call[1].split("/")[3] for call in self.fake.api}, {"widgets"})
+        self.assertTrue(all("--repo=acme/widgets" in args for args in self.fake.gh if args[:2] in (["pr", "list"], ["pr", "create"])))
         tasks.add(self.cfg, "demo", "dev", "No issue", "Do it")
         self.assertNotIn("unblock", self.to_merged(self.tick()[-1]))
 

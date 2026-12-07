@@ -656,17 +656,18 @@ STARTING = set()  # (issue repository, issue) a Run is assigning on GitHub, outs
 
 def run_issue(cfg, row, kind, takeover=(), me=None, board=None, guard=None):
     """Queue the task that works a board card's issue, as the kind you picked. `row` is the card as just
-    read again from GitHub. When the issue's kind: label names another kind, it is changed to match, in
-    the same gh call that assigns the issue to you.
+    read again from GitHub. When the issue's kind: label names another kind, it is changed to match as
+    the issue is assigned to you.
 
     Someone else assigned is a Taken, naming them. `takeover` is the list of those you confirmed taking
     it over from; they are unassigned only when they are exactly who is assigned now, and any other set
-    is a new Taken, so nobody is unassigned without being shown first. `me` is your login; `board` the
+    is a new Taken, so nobody is unassigned without being shown first. `me` is your login as the board read
+    it; the issue is assigned to the account its edit is made as, the one gh is signed in with now. `board` the
     card's {key, project_id, item_id}, kept on the task for the Status sync; `guard`, called under the
     lock, refuses when the deck is stopping.
 
     Call it without LOCK held. It reserves the issue under LOCK, so two Runs never queue it twice, runs
-    the gh edit outside it, so a slow GitHub never holds up the loop or the API, then queues under LOCK."""
+    the GitHub edit outside it, so a slow GitHub never holds up the loop or the API, then queues under LOCK."""
     project, number = runs_in(cfg, row.get("repo"), kind), row.get("number")
     confirmed = sorted(person.lower() for person in takeover or ())
     with LOCK:
@@ -684,11 +685,11 @@ def run_issue(cfg, row, kind, takeover=(), me=None, board=None, guard=None):
         STARTING.add(key)
     try:
         labels = [] if label_kind(cfg, row["labels"]) == kind else [kind_labels(cfg)[kind]]
-        if labels:  # a label the repository lacks would fail the gh edit with gh's own words
+        if labels:  # a label the repository lacks is named with its fix first
             preflight.require_labels(cfg, project, row.get("repo") or "")
         stale = [label for label in row["labels"] if labels and label in issue_kinds(cfg)]
-        tools.edit_issue(cfg["projects"][project]["path"], number, add_labels=labels, remove_labels=stale, repo=row.get("repo") or "",
-                         add_assignees=["@me"], remove_assignees=others)
+        github.edit_issue(row.get("repo") or "", number, add_labels=labels, remove_labels=stale,
+                          add_assignees=[github.login()], remove_assignees=others)
         with LOCK:
             # Queued even when the deck began stopping meanwhile: the issue is assigned already, and the
             # task waits in the queue for the next start.
@@ -2028,7 +2029,7 @@ def move(cfg, task, run):
 
 def labels_read(cfg, task, run):
     """Whether the pass may start a queued task: one it collects, or that has its worktree, or whose project's
-    labels it read. Any other waits for a pass that reads them, so no gh call runs under LOCK."""
+    labels it read. Any other waits for a pass that reads them, so no GitHub call runs under LOCK."""
     return bool(task.get("collect")) or work(task).exists() or preflight.surveyed(cfg, task["project"], run["labels"])
 
 
@@ -2359,12 +2360,10 @@ def public_checks(cfg, task):
 def link_issue(cfg, task):
     """For a public project, comment the pull request's link on its private issue: the pull request
     names no issue, so GitHub links nothing itself. A failure is noted on the task, never held."""
-    project = cfg["projects"][task["project"]]
     if not (is_public(cfg, task) and task.get("issue")):
         return
     try:
-        tools.run(["gh", "issue", "comment", str(int(task["issue"])), f"--body=Pull request: {task['pr']}",
-                   *tools.repo_args(issues_of(cfg, task))], cwd=project["path"])
+        github.comment_issue(issues_of(cfg, task), task["issue"], f"Pull request: {task['pr']}")
         task.pop("link_error", None)
     except Hold as error:
         task["link_error"] = str(error)
@@ -2493,14 +2492,11 @@ def ticket(cfg, task, title):
     """Open a GitHub issue from the task's report and queue its development."""
     if not report(task):
         raise Hold("This task has no report to make a ticket from")
-    created = tools.run(["gh", "issue", "create", "--title", title, "--body-file", folder(task) / "report.md",
-                         *tools.repo_args(issues_of(cfg, task))],
-                        cwd=cfg["projects"][task["project"]]["path"])
-    url = created.strip().splitlines()[-1]
+    url, number = github.create_issue(issues_of(cfg, task), title, report(task))
     # Development runs where a dev Run on the new issue would: a public project may take that repository's tickets.
     runs = runs_in(cfg, issues_of(cfg, task), "dev") or task["project"]
     new = add(cfg, runs, "dev", title, f"Implement {url}.\n\nThe research behind it:\n\n{report(task)}",
-              issue=int(url.rsplit("/", 1)[1]))
+              issue=number)
     task.setdefault("tickets", []).append({"url": url, "task": new["id"]})
     save(task)
 
@@ -2540,13 +2536,11 @@ def unblock(cfg, task):
             state = json.loads(tools.run(["gh", "pr", "view", task["pr"], "--json", "state"], cwd=path)).get("state")
             if state != "MERGED":
                 raise Hold(f"The pull request is {str(state).lower()}, not merged yet")
-            tools.run(["gh", "issue", "close", str(int(task["issue"])), f"--comment=Merged in {task.get('pr') or 'its pull request'}.",
-                       *tools.repo_args(repo)], cwd=path)
+            github.close_issue(repo, task["issue"], f"Merged in {task.get('pr') or 'its pull request'}.")
             task["issue_closed"] = True
-        if tools.issue_state(path, task["issue"], repo) == "CLOSED":
-            task.update(unblock="done", unblocked=tools.unblock(path, cfg["labels"], repo))
+        if github.issue_state(repo, task["issue"]) == "CLOSED":
+            task.update(unblock="done", unblocked=tools.unblock(cfg["labels"], repo))
             task.pop("unblock_error", None)
-            tools.forget_issues(path, repo)
             return
         task["unblock_error"] = f"Issue #{task['issue']} is still open"
     except (Hold, ValueError, KeyError) as error:
