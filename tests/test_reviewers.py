@@ -29,7 +29,7 @@ class Double:
     def hold(self, cap):
         return self.held
 
-    def start(self, cwd, result, prompt, settings, recheck=False, timeout=None, pass_env=(), commits=None):
+    def start(self, cwd, result, prompt, settings, recheck=False, timeout=None, pass_env=(), commits=None, git=None):
         self.started.append({"cwd": cwd, "prompt": prompt, "settings": settings, "recheck": recheck,
                              "timeout": timeout, "pass_env": list(pass_env), "commits": commits})
         verdict = self.verdicts.pop(0) if self.verdicts else "APPROVED"
@@ -166,6 +166,10 @@ class CopilotTest(ProjectTest):
         for patcher in (patch("deck.tools.run", run), inline_threads()):
             patcher.start()
             self.addCleanup(patcher.stop)
+        # Copilot's own settings are under the reviewer's HOME: a test's HOME, so the owner's never count.
+        os.environ["HOME"] = str(Path(self.temp.name).resolve() / "user")
+        self.copilot_home = Path(os.environ["HOME"]) / ".copilot"
+        self.copilot_home.mkdir(parents=True)
 
     tick_until = ReviewersTest.tick_until
 
@@ -173,7 +177,7 @@ class CopilotTest(ProjectTest):
         args = call["args"]
         return args[args.index("-p") + 1]
 
-    def review(self, *replies, recheck=False):
+    def review(self, *replies, recheck=False, pass_env=("NODE_OPTIONS",)):
         """Run one Copilot review of the repository's last commit on `replies`; its findings, or None and the
         reason in its .error file."""
         self.replies = [reply if isinstance(reply, (str, Exception)) else json.dumps(reply) for reply in replies]
@@ -187,7 +191,8 @@ class CopilotTest(ProjectTest):
         commits = (tools.git("rev-parse", "HEAD~1", cwd=self.repo).strip(), tools.git("rev-parse", "HEAD", cwd=self.repo).strip())
         copilot, settings = reviewers.chosen(self.cfg["projects"]["demo"])
         copilot.start(self.repo, result, "Goal: review.", settings, recheck=recheck, timeout=600,
-                      pass_env=["NODE_OPTIONS"], commits=commits)
+                      pass_env=list(pass_env), commits=commits,
+                      git=lambda *args: tools.run(["git", *args], self.repo, raw=True))
         self.assertFalse(tools.running(result))
         if result.exists():
             return json.loads(result.read_text(encoding="utf-8"))
@@ -263,6 +268,64 @@ class CopilotTest(ProjectTest):
         self.assertEqual((task["held_from"], len(self.calls)), ("reviewing", 2))
         self.assertIn("after one repair", task["reason"])
         self.assertIn("diff --git a/a.txt b/a.txt", self.prompt(self.calls[0]))
+
+    def trusting(self, *folders):
+        """Copilot's config.json, as it writes it: comments first, then the folders it trusts."""
+        record = {"loggedInUsers": [], "trustedFolders": [str(folder) for folder in folders]}
+        text = "// This file is managed automatically.\n" + json.dumps(record, indent=2)
+        (self.copilot_home / "config.json").write_text(text, encoding="utf-8")
+
+    def test_copilot_does_not_review_in_a_folder_it_trusts(self):
+        # A folder Copilot trusts loads the repository's own hooks, which run commands the branch wrote.
+        self.trusting(Path(self.temp.name).resolve())
+        error = self.review(APPROVED)[1]
+        self.assertIn(f"Copilot trusts {Path(self.temp.name).resolve()}", error)
+        self.assertEqual(self.calls, [])
+        (self.copilot_home / "config.json").write_text("{not json", encoding="utf-8")
+        self.assertIn("cannot tell which folders Copilot trusts", self.review(APPROVED)[1])
+        self.assertEqual(self.calls, [])
+        self.trusting(self.repo.parent / "other", self.repo / "inside")  # neither holds the worktree
+        with patch.dict(os.environ, {"COPILOT_ALLOW_ALL": "true"}):  # trusts the folder it runs in
+            self.assertEqual(self.review(APPROVED, pass_env=("NODE_OPTIONS", "COPILOT_ALLOW_ALL")), APPROVED)
+        call, = self.calls
+        self.assertNotIn("COPILOT_ALLOW_ALL", call["env"])
+        self.assertIn("--no-experimental", call["args"])  # repository extensions are experimental
+        self.assertNotIn("--trust-folder", call["args"])
+
+    def start_task(self):
+        self.replies = [json.dumps(APPROVED)]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        return task, tasks.work(task)
+
+    def test_the_diff_comes_from_the_recorded_repository_with_no_helper_run(self):
+        ran = Path(self.temp.name) / "textconv-ran"
+        tools.git("config", "diff.shown.textconv", f"touch {ran}; cat", cwd=self.repo)
+        task, tree = self.start_task()
+        self.edit(task, "one\n")
+        (tree / ".gitattributes").write_text("a.txt diff=shown\n", encoding="utf-8")
+        (tree / ".git").unlink()  # the session points the worktree at another repository
+        (tree / ".git").write_text(f"gitdir: {Path(self.temp.name) / 'elsewhere'}\n", encoding="utf-8")
+        task = self.tick_until(task, "ready")
+        prompt = self.prompt(self.calls[0])
+        self.assertIn("diff --git a/a.txt b/a.txt", prompt)
+        self.assertIn("+one", prompt)
+        self.assertFalse(ran.exists())
+
+    def test_a_diff_that_is_not_utf8_is_reviewed(self):
+        task, tree = self.start_task()
+        self.edit(task, "")
+        (tree / "a.txt").write_bytes("caf\xe9\n".encode("latin-1"))
+        task = self.tick_until(task, "ready")
+        self.assertIn("+caf\ufffd", self.prompt(self.calls[0]))
+
+    def test_a_diff_too_long_for_the_prompt_holds_the_task(self):
+        # The prompt carries the whole diff or none: the reviewer has no shell to read what a cut left out.
+        task, _ = self.start_task()
+        self.edit(task, "".join(f"line {number}\n" for number in range(reviewers.DIFF_MOST // 8)) + "last hunk\n")
+        task = self.tick_until(task, "held")
+        self.assertEqual((task["held_from"], self.calls), ("reviewing", []))
+        self.assertIn(f"more than the {reviewers.DIFF_MOST} characters", task["reason"])
 
 
 if __name__ == "__main__":
