@@ -72,14 +72,25 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      - run: npm ci --ignore-scripts
+      # This step fails when npm ci does, so that the checks below are skipped and their skip is recorded;
+      # continue-on-error lets the job go on to upload the logs.
+      - name: npm ci
+        id: install
+        continue-on-error: true
+        run: npm ci --ignore-scripts > install.log 2>&1 && echo "exit 0" >> install.log || { status=$?; echo "exit $status" >> install.log; exit "$status"; }
+      - name: the checks a failed npm ci left unrun
+        if: steps.install.outcome == 'failure'
+        run: echo "npm ci failed (see install.log), so these did not run - npm run check, npm test, npm run test:vscode" > skipped.log
       - name: npm run check
+        if: steps.install.outcome == 'success'
         continue-on-error: true
         run: npm run check > check.log 2>&1 && echo "exit 0" >> check.log || echo "exit $?" >> check.log
       - name: npm test
+        if: steps.install.outcome == 'success'
         continue-on-error: true
         run: npm test > test.log 2>&1 && echo "exit 0" >> test.log || echo "exit $?" >> test.log
       - name: npm run test:vscode, against the fake deck
+        if: steps.install.outcome == 'success'
         continue-on-error: true
         run: npm run test:vscode > test-vscode.log 2>&1 && echo "exit 0" >> test-vscode.log || echo "exit $?" >> test-vscode.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
