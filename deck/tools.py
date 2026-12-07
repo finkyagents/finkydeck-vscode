@@ -185,12 +185,14 @@ LOGIN_SECONDS = 600  # how long a sign-in the status command read is trusted bef
 _signed_in: dict[str, float] = {}  # agent -> when its status command last said it is signed in
 
 
-def signed_in(agent, pass_env=()):
+def signed_in(agent, pass_env=(), fresh=False):
     """Whether `agent`'s command line is signed in, as its status command says, in the environment a session
     of it gets. A sign-out is read again each time, so a sign-in shows on the next call; a sign-in is trusted
-    for LOGIN_SECONDS. What the deck cannot read (no status command for the agent, one that fails another
-    way or gives no answer) counts as signed in: the agent's start then fails, saying why."""
-    if agent not in AGENT_LOGIN or time.time() - _signed_in.get(agent, -LOGIN_SECONDS) < LOGIN_SECONDS:
+    for LOGIN_SECONDS, unless `fresh` asks again, as a start does, since the owner may have signed out since.
+    What the deck cannot read (no status command for the agent, one that fails another way or gives no
+    answer) counts as signed in: the agent's start then fails, saying why."""
+    trusted = not fresh and time.time() - _signed_in.get(agent, -LOGIN_SECONDS) < LOGIN_SECONDS
+    if agent not in AGENT_LOGIN or trusted:
         return True
     try:
         done = spawn(AGENT_LOGIN[agent][0], timeout=20, env=agent_env(agent, pass_env), text=True, encoding="utf-8")
@@ -202,6 +204,11 @@ def signed_in(agent, pass_env=()):
     if done.returncode == 0:
         _signed_in[agent] = time.time()
     return True
+
+
+def sign_in_fix(agent):
+    """The hold of a task whose agent is signed out, naming the command that signs it in."""
+    return f"`{agent}` is not signed in. Sign in with `{AGENT_LOGIN[agent][1]}`, then Retry."
 
 
 # GitHub issues, read and written through deck.github

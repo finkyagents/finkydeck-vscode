@@ -100,25 +100,36 @@ def missing_agents():
     return {name: install for name, install in AGENTS.items() if not shutil.which(name)}
 
 
-def agent_for(cfg, task):
-    """The agent command line the task's next stage starts, if the loop can tell before it starts it, as its
-    project's roles name it: the worker for queued work and for the revision round a finished test run or
-    review starts, the reviewer for a review that is not running and has left no result."""
+def role_for(cfg, task):
+    """The role whose agent the task's next stage starts, if the loop can tell before it starts it: the worker
+    for queued work and for the revision round a finished test run or review starts, the reviewer for a review
+    that is not running and has left no result."""
     if task["state"] == "queued" and not task.get("collect"):  # collecting a report runs tests first, then the review
-        return workers.of(cfg, task["project"]).name
+        return "worker"
     if task["state"] == "testing":
         outcome = None if tools.running(tasks.tests_file(task)) else tasks.test_run(task)
         failed = isinstance(outcome, dict) and outcome.get("passed") is False
-        return workers.of(cfg, task["project"]).name if failed and tasks.revises(cfg, task) else None
+        return "worker" if failed and tasks.revises(cfg, task) else None
     if task["state"] != "reviewing" or tools.running(tasks.review_file(task)):
         return None
     if not tasks.review_file(task).is_file():
-        return reviewers.chosen(cfg["projects"][task["project"]])[0].name
+        return "reviewer"
     try:
         review = tools.read_review(tasks.review_file(task))
     except (Hold, OSError, ValueError):  # the pass that reads it holds the task, saying why
         return None
-    return workers.of(cfg, task["project"]).name if tasks.sends_back(cfg, review) and tasks.revises(cfg, task) else None
+    return "worker" if tasks.sends_back(cfg, review) and tasks.revises(cfg, task) else None
+
+
+def agent_for(cfg, task, role=None):
+    """The agent command line the task's next stage starts (role_for), as the deck runs its project's role.
+    A task whose project left config.toml has none: the pass holds it, and it must not stop the pass for the others."""
+    role = role or role_for(cfg, task)
+    if not role or task["project"] not in cfg["projects"]:
+        return None
+    if role == "worker":
+        return workers.of(cfg, task["project"]).name
+    return reviewers.chosen(cfg["projects"][task["project"]])[0].name if role == "reviewer" else None
 
 
 def unavailable(cfg):
@@ -131,7 +142,7 @@ def unavailable(cfg):
             install = f" with `{AGENTS[name]}`" if name in AGENTS else ""
             why[name] = f"`{name}` is not on the deck's PATH. Install it{install}, then Retry."
         elif not tools.signed_in(name, tasks.passed_env(cfg)):
-            why[name] = f"`{name}` is not signed in. Sign in with `{tools.AGENT_LOGIN[name][1]}`, then Retry."
+            why[name] = tools.sign_in_fix(name)
     return why
 
 
@@ -140,12 +151,13 @@ def hold_missing(cfg, why):
     unavailable() names. The hold comes before the stage moves the task on, so a revision round is not
     yet counted and Retry reads the same test run or review again. Called under tasks.LOCK."""
     for task in tasks.load_all():
-        name = agent_for(cfg, task)
+        role = role_for(cfg, task)
+        name = agent_for(cfg, task, role)
         if name not in why:
             continue
         # A review whose start failed for want of its agent left an .error; this hold says the same, and how to fix it.
         tasks.review_file(task).with_suffix(".error").unlink(missing_ok=True)
-        task.update(held_from=task["state"], state="held", reason=why[name])
+        task.update(held_from=task["state"], state="held", reason=why[name] + tasks.stand_in(cfg, task, role, name))
         tasks.save(task)
 
 

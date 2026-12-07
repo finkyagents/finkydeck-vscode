@@ -1127,6 +1127,28 @@ def ignore(repo):
             file.write("\n/.claude/worktrees/\n")
 
 
+def stand_in(cfg, task, role, agent):
+    """What a hold adds when the deck runs `agent` for a role that names another agent, which it cannot run yet."""
+    named = (cfg["projects"][task["project"]].get(role) or {}).get("agent")
+    if not named or named == agent:
+        return ""
+    return f" The deck runs `{agent}` as this project's {role} in place of `{named}`, which it cannot run yet."
+
+
+def signed_out(cfg, task, role, agent):
+    """The hold of a task whose `role` is about to start `agent` while it is signed out, or None. The sign-in
+    is read again here rather than trusted from an earlier read: the owner may have signed out since."""
+    if tools.signed_in(agent, passed_env(cfg), fresh=True):
+        return None
+    return tools.sign_in_fix(agent) + stand_in(cfg, task, role, agent)
+
+
+def need_worker(cfg, task):
+    """Hold a task whose worker is about to start while it is signed out, before the stage moves it on."""
+    if why := signed_out(cfg, task, "worker", workers.of(cfg, task["project"]).name):
+        raise Hold(why)
+
+
 def start(cfg, task, note="", labels=None):
     """Start the task's session; a first start makes its worktree once add_dirs and the project's setup
     checks pass. `labels` are the label checks the runner read before it took LOCK (preflight.survey)."""
@@ -1530,6 +1552,12 @@ def begin_review(cfg, task):
                 "contradicts the glossary or an accepted decision record.",
     }.get(task["kind"], "- the change is correct and does what the task asks, and no more;\n"
                         "- the tests cover the behaviour the task asks for.")
+    project = cfg["projects"][task["project"]]
+    reviewer, settings = reviewers.chosen(project)
+    if why := signed_out(cfg, task, "reviewer", reviewer.name):
+        # Held as a review that has not started, whichever stage began it: Retry begins it again.
+        task.update(held_from="reviewing", state="held", reason=why)
+        return
     hear(task)  # read again: you may have answered in any of its sessions while the tests ran
     words = quoted(task)
     owner = f"\n\nThe owner's answer, as typed to the session:{words}" if task["kind"] == "decision" and words else ""
@@ -1589,8 +1617,6 @@ Task: {task['title']}
     task["state"] = "reviewing"
     # A reviewer may have usage windows of its own. While one is at stop_at_percent the review waits, and
     # each pass (step) tries again; the reason shows on the task.
-    project = cfg["projects"][task["project"]]
-    reviewer, settings = reviewers.chosen(project)
     held = reviewer.hold(cfg["stop_at_percent"])
     if held:
         task["review_hold"] = held
@@ -1898,6 +1924,7 @@ def step_reviewing(cfg, task):
     if not sends_back(cfg, review) or not revises(cfg, task):
         task["state"] = "ready"
         return
+    need_worker(cfg, task)
     leave(cfg, task)  # before the round moves on: a session that won't stop holds the task in this round
     task["round"] += 1
     task["revision"] = findings_note(review["findings"])
@@ -1919,6 +1946,7 @@ def step_testing(cfg, task):
     elif not revises(cfg, task):
         task["state"] = "ready"  # yours to judge; the card shows the tests failing
     else:
+        need_worker(cfg, task)
         leave(cfg, task)
         kept = kept_answers(cfg, task)  # before the round moves on: it reads the round that failed
         task["round"] += 1
@@ -2024,6 +2052,7 @@ def move(cfg, task, run):
         if task.pop("collect", None):
             collect_report(cfg, task)
         else:
+            need_worker(cfg, task)
             start(cfg, task, task.pop("note", ""), run["labels"])
 
 
@@ -2484,7 +2513,8 @@ def retry(cfg, task):
         task["note"] = (f"\nAn earlier attempt at this task stopped: {task['reason']} "
                         "The worktree keeps what it did; continue from there.")
         task["state"] = "queued"
-    task.pop("reason", None)
+    if task["state"] != "held":  # a review that still cannot start was held again, saying why
+        task.pop("reason", None)
     save(task)
 
 
