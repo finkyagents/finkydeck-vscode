@@ -21,10 +21,12 @@ class Capabilities(NamedTuple):
 class State(NamedTuple):
     """What a listed session is doing: `word` is running, waiting (on the owner), limited (stopped at a usage
     limit), done (its turn is over), failed or stopped; `detail` what a waiting one waits for or the message a
-    limited one stopped on; `busy` whether a turn is under way, as one the owner starts after it was done."""
+    limited one stopped on; `busy` whether a turn is under way, as one the owner starts after it was done;
+    `ended` whether the session is over, stopped or failed, even while `word` reads waiting."""
     word: str
     detail: str = ""
     busy: bool = False
+    ended: bool = False
 
 
 class Worker(Protocol):
@@ -90,13 +92,13 @@ class Claude(Worker):
         at a usage limit; only the second leaves a limit message in its job state. A `status` of busy or
         waiting is a turn under way whatever the state says."""
         word, status = session.get("state"), session.get("status")
-        busy = word in ("running", "blocked") or status in ("busy", "waiting")
+        busy, ended = word in ("running", "blocked") or status in ("busy", "waiting"), word in ("failed", "stopped")
         limit = word == "blocked" and tools.rate_limited(session["id"])
         if limit:
             return State("limited", limit, busy)
         if word == "blocked" or status == "waiting":
-            return State("waiting", session.get("waitingFor") or "", busy)
-        return State(word if word in ("done", "failed", "stopped") else "running", "", busy)
+            return State("waiting", session.get("waitingFor") or "", busy, ended)
+        return State(word if word in ("done", "failed", "stopped") else "running", "", busy, ended)
 
     def question(self, session_id, previews=True):
         return tools.waiting_on(session_id, previews)
@@ -142,6 +144,8 @@ def named(name):
 
 
 def sessions(cfg, pass_env=()):
-    """The sessions of every agent with detached sessions that a project works with, as one listing."""
+    """The sessions of every agent with detached sessions that a project works with, as one listing. Each
+    entry names its agent under `worker`, since two agents' sessions can have the same id."""
     used = dict.fromkeys(of(cfg, project) for project in cfg["projects"]) or [WORKERS["claude"]]
-    return [session for worker in used if worker.capabilities.detached for session in worker.sessions(pass_env)]
+    return [session | {"worker": worker.name} for worker in used if worker.capabilities.detached
+            for session in worker.sessions(pass_env)]

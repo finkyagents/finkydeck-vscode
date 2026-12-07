@@ -1339,7 +1339,7 @@ def halt(cfg, task, which="session", session_id=None):
         agent.stop(session_id, passed_env(cfg))
     except Hold as error:
         session = next((item for item in agent.sessions(passed_env(cfg)) if item.get("id") == session_id), None)
-        if session and agent.state(session).word not in ("stopped", "failed"):
+        if session and not agent.state(session).ended:
             raise Hold(f"Could not stop the {which} {session_id}, which still works in this "
                        f"task's worktree: {error}") from error
 
@@ -1376,9 +1376,11 @@ def hear(task):
 
 
 def listed(task, listing):
-    """The session this task follows, from Claude's session list, or None while it is not there or the
-    entry is still the run from before the task's last launch."""
-    session = next((item for item in listing if item.get("id") == task.get("session_id")), None)
+    """The session this task follows, from its worker's sessions in the listing, or None while it is not
+    there or the entry is still the run from before the task's last launch. An entry that names no worker
+    is Claude's."""
+    name = worker(task).name
+    session = next((item for item in listing if item.get("id") == task.get("session_id") and item.get("worker", "claude") == name), None)
     if session and session.get("startedAt", float("inf")) / 1000 < task.get("since", 0) - 5:
         return None
     return session
