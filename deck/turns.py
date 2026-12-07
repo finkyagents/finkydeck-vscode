@@ -11,8 +11,10 @@ the agent holds the lock on N.json, and the waiter writes N.exit as the agent en
 however its holders end.
 
 A turn that ended reads done, waiting (it ended on a question for the owner), limited (it stopped at a usage
-limit) or failed, as the subclass reads its exit status and events. The next turn, the owner's answer or a
-word to go on, resumes the agent's own session, the one its events name, the way the first turn ran.
+limit) or failed, as the subclass reads its exit status and events, or stopped, when the deck ended it. The
+next turn, the owner's answer or a word to go on, resumes the agent's own session, the one its events name,
+the way the first turn ran. Attach opens that session for the owner, with the agent's own command, once no
+turn runs.
 
 A session's turns are in <task folder>/turns/<session id>/, numbered from 1; the last is the one followed:
   N.json   when the turn began, the agent's name, how the first turn ran, and the owner's words a later turn
@@ -21,11 +23,13 @@ A session's turns are in <task folder>/turns/<session id>/, numbered from 1; the
   N.jsonl  the agent's standard output
   N.log    its standard error
   N.exit   its exit status, written by that waiter
+  N.stopped  there when the deck stopped the turn
 """
 import contextlib
 import json
 import os
 import re
+import signal
 import subprocess
 import threading
 import time
@@ -34,11 +38,14 @@ from . import config, system, tools
 from .workers import Capabilities, State, Worker
 
 NAME = re.compile(r"deck-(\d+)-\d+")  # the session names tasks.launch gives, which name the task
+# An agent's own session id, as attach puts it in a command line the owner's shell reads: never a flag.
+OWN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
+STOP_SECONDS = 5  # how long a stopped turn is given to end when asked, then again once it is made to
 
 
 class Turns(Worker):
-    """A worker whose agent runs a turn per command. Subclasses give `name`, `command`, `resume`, and what the
-    events say in `own_session`, `ended` and `said`."""
+    """A worker whose agent runs a turn per command. Subclasses give `name`, `command`, `resume`, `reopen`, and
+    what the events say in `own_session`, `ended`, `said` and `used`."""
 
     capabilities = Capabilities(detached=True, live_questions=False, quota=False)
 
@@ -48,6 +55,10 @@ class Turns(Worker):
 
     def resume(self, own, prompt, mode, model, effort, add_dirs, settings):
         """The command line that runs a next turn on `prompt` in the agent's own session `own`."""
+        raise NotImplementedError
+
+    def reopen(self, own):
+        """The command line that opens the agent's own session `own` in a terminal, for the owner to talk to."""
         raise NotImplementedError
 
     def own_session(self, events):
@@ -62,6 +73,10 @@ class Turns(Worker):
     def said(self, events):
         """The agent's last words to the owner in a turn's events."""
         return ""
+
+    def used(self, events):
+        """What a turn's events say it used, in the agent's own unit; 0 when they say nothing."""
+        return 0
 
     def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=()):
         args = self.command(prompt, mode, model, effort, add_dirs, settings)
@@ -81,7 +96,8 @@ class Turns(Worker):
 
     def state(self, session):
         word, detail = self.reading(session["id"])
-        return State(word, detail if word in ("waiting", "limited") else "", busy=word == "running", ended=word == "failed")
+        return State(word, detail if word in ("waiting", "limited") else "", busy=word == "running",
+                     ended=word in ("failed", "stopped"))
 
     def reading(self, session_id):
         """What the session's last turn is doing, running or how it ended, and the detail `ended` gave."""
@@ -91,6 +107,8 @@ class Turns(Worker):
             return "failed", "The session has no turn"
         if exit_status(path, number) is None and system.lock_held(path / f"{number}.json"):
             return "running", ""
+        if (path / f"{number}.stopped").exists():
+            return "stopped", ""
         code = exit_status(path, number)  # read again: it may have ended between the two reads
         if code is None:
             return "failed", "The turn ended without an exit status"
@@ -125,21 +143,44 @@ class Turns(Worker):
         """Start the session's next turn on `words`, or on "continue" with none, in the agent's own session,
         run as its first turn was. Refused while a turn runs: two turns never work in one worktree at once."""
         path = session_folder(session_id)
+        args = self.resume(self.own(session_id, "resume"), "continue" if words is None else words, *first_run(path))
+        told = {} if words is None else {"told": words}
+        start_turn(path, args, cwd, tools.agent_env(self.name, pass_env), self.name, **told)
+
+    def own(self, session_id, purpose):
+        """The agent's own session that the session's turns ran in, the last one its events name, to `purpose`
+        it in once no turn runs: two turns, or a turn and the owner, never work in one worktree at once."""
+        path = session_folder(session_id)
         if self.reading(session_id)[0] == "running":
             raise tools.Hold(f"The session {session_id}'s turn is still running")
         own = next(filter(None, (self.own_session(events(path / f"{number}.jsonl", True))
                                  for number in range(last(path), 0, -1))), "")
-        if not own:
-            raise tools.Hold(f"{self.name} named no session of its own to resume in {session_id}")
-        args = self.resume(own, "continue" if words is None else words, *first_run(path))
-        told = {} if words is None else {"told": words}
-        start_turn(path, args, cwd, tools.agent_env(self.name, pass_env), self.name, **told)
+        if not isinstance(own, str) or not OWN.fullmatch(own):
+            raise tools.Hold(f"{self.name} named no session of its own to {purpose} in {session_id}")
+        return own
 
     def attach(self, session_id):
-        raise tools.Hold(f"{self.name} has no session to attach to")
+        return self.reopen(self.own(session_id, "attach to"))
 
     def stop(self, session_id, pass_env=()):
-        raise tools.Hold(f"{self.name} cannot stop a turn")
+        """End the session's running turn: the process group its waiter leads, which holds the agent and what
+        it started, asked to end and then made to. A session with no turn running has nothing to stop."""
+        path = session_folder(session_id)
+        number = last(path)
+        if self.reading(session_id)[0] != "running":
+            return
+        with open(path / f"{number}.stopped", "ab", opener=system.open_no_follow):
+            pass  # so the turn reads stopped, not failed, once it ends
+        if not end_turn(path, number):
+            raise tools.Hold(f"The turn of {session_id} still runs after it was stopped")
+
+    def spent(self, session_uuid):
+        """What the session's turns used, as `used` reads each; 0 for a session that is no task's turns."""
+        if not NAME.fullmatch(session_uuid):
+            return 0
+        path = session_folder(session_uuid)
+        return sum(self.used(events(path / f"{number}.jsonl", exit_status(path, number) is not None))
+                   for number in range(1, last(path) + 1))
 
 
 def session_folder(name):
@@ -184,6 +225,24 @@ def start_turn(path, args, cwd, env, agent, **noted):
     # This deck reaps the waiter as it ends; launchd reaps one that a deck before a restart started.
     threading.Thread(target=child.wait, daemon=True).start()
     return number
+
+
+def end_turn(path, number):
+    """Signal the turn's process group to end, then to end at once, giving each STOP_SECONDS; whether the
+    turn's lock was let go, so neither its waiter nor its agent runs. The waiter may not have noted its pid yet.
+    While the lock is held the waiter or the agent runs, so the group's id is not another's."""
+    held = path / f"{number}.json"
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        deadline, sent = time.monotonic() + STOP_SECONDS, False
+        while system.lock_held(held) and time.monotonic() < deadline:
+            noted = read_text(path / f"{number}.pid").strip()
+            if not sent and noted.isdigit():
+                system.end_group(int(noted), sig)
+                sent = True
+            time.sleep(0.05)
+        if not system.lock_held(held):
+            return True
+    return False
 
 
 def first_run(path):

@@ -74,6 +74,11 @@ class Worker(Protocol):
         """Whether the agent's usage windows have room again for a session limited at `since`."""
         return False
 
+    def spent(self, session_uuid):
+        """What the session used of the cap its project gives the agent (agents.<name>.cap), in the agent's
+        own unit; 0 for an agent that reads none."""
+        return 0
+
 
 class Claude(Worker):
     """Claude Code's background sessions. Every call goes through deck.tools at the time it is made."""

@@ -50,6 +50,19 @@ function validSession(id) {
   return typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id);
 }
 
+// The line Attach types into its terminal: the command the deck gives for the task's session, such as
+// `claude attach <id>` or a turn-based agent's own resume command. The shell reads it, so each word must be
+// a program's name, a flag or a session id, with the id last; Claude Code runs as this window's setting names.
+function attachLine(task, claude) {
+  const words = task && task.attach;
+  if (!Array.isArray(words) || words.length < 2 || words.length > 8) return null;
+  if (!words.every((word) => typeof word === "string")) return null;
+  const [program, ...rest] = words;
+  if (!/^[a-z][a-z0-9_-]{0,63}$/.test(program) || !/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(rest[rest.length - 1])) return null;
+  if (!rest.every((word) => /^(?:--?[a-z][a-z0-9-]{0,63}|[A-Za-z0-9_][A-Za-z0-9_-]{0,63})$/.test(word))) return null;
+  return [program === "claude" ? claude : program, ...rest].join(" ");
+}
+
 // The Attach terminal's options. hideFromUser keeps the Python Environments extension from typing
 // `source .../activate` into it, which could land in Claude's input; show() still brings it up.
 function attachTerminal(id, cwd) {
@@ -1668,7 +1681,7 @@ function redact(text, known = []) {
 module.exports = {
   readsTokenHash, MACOS_ONLY, runsHere, REMOTE_WINDOW, refusal, URL_REFUSED, loopbackUrl,
   REDACTION_KINDS, redact,
-  taskSections, icon, validSession, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
+  taskSections, icon, validSession, attachLine, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
   offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, parsePid,
   pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, setupRows, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf,
