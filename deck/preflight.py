@@ -7,7 +7,7 @@ import os
 import shlex
 from pathlib import Path
 
-from . import config, redact, system, tools
+from . import config, github
 from .tools import Hold
 
 
@@ -55,8 +55,7 @@ def deck_labels(cfg):
 
 def missing_labels(cfg, repo):
     """The deck's labels `repo` lacks. GitHub matches label names without regard to case."""
-    listed = json.loads(tools.run(["gh", "label", "list", "--limit", "1000", "--json", "name", f"--repo={repo}"]))
-    have = {row["name"].lower() for row in listed}
+    have = {name.lower() for name in github.label_names(repo)}
     return [name for name in deck_labels(cfg) if name.lower() not in have]
 
 
@@ -95,13 +94,11 @@ def trust_checks(name, project, record):
 
 
 def label_check(cfg, name, repo):
-    """Whether `repo` has the deck's labels. Labels that cannot be read fail too, with gh's own words as
-    the detail: a gh that does not start needs installing, one that does may need signing in."""
+    """Whether `repo` has the deck's labels. Labels that cannot be read fail too, with GitHub's words, or
+    those of the gh that gives the deck its token, as the detail."""
     label = f"Project {name}: {repo} has the labels the deck sets"
     try:
         missing = missing_labels(cfg, repo)
-    except OSError as error:
-        return check(f"labels-{name}", unread(repo), False, system.INSTALL["gh"], redact.redact(f"gh did not run: {error}"))
     except (Hold, ValueError, KeyError, TypeError) as error:
         return check(f"labels-{name}", unread(repo), False, "gh auth status", str(error))
     return check(f"labels-{name}", unlabelled(repo, missing) if missing else label, not missing,
@@ -154,7 +151,7 @@ def require(cfg, name, labels=None):
 
 
 def require_labels(cfg, name, repo):
-    """Refuse a Run that would put a label on an issue of `repo` before any gh edit, when the label check fails."""
+    """Refuse a Run that would put a label on an issue of `repo` before any label is added, when the label check fails."""
     item = label_check(cfg, name, repo)
     if not item["ok"]:
         raise Hold(held(item, "Run it again"))
@@ -187,5 +184,5 @@ def create_labels(cfg, name, confirmed_repo=None, confirmed=None):
         raise ValueError(f"{', '.join(unknown)} is not a label the deck sets now; check Setup again")
     missing = [label for label in missing_labels(cfg, repo) if confirmed is None or label in confirmed]
     for label in missing:
-        tools.run(["gh", "label", "create", f"--repo={repo}", "--", label])
+        github.create_label(repo, label)
     return repo, missing

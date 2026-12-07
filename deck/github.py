@@ -462,11 +462,12 @@ PAGES_MOST = 10  # of 100 installations, or of 100 repositories, each
 OWN = "not_selected"  # the one problem of a repository alone; the others are of its owner's installation
 
 
-def listed(client, path, key):
-    """The entries under `key` of every page of a paginated list at `path`."""
+def listed(client, path, key=None, most=PAGES_MOST):
+    """The entries under `key` of every page of a paginated list at `path`, or of each page itself with no key."""
     found = []
-    for page in range(1, PAGES_MOST + 1):
-        got = (client.rest("GET", f"{path}?per_page=100&page={page}").data or {}).get(key) or []
+    for page in range(1, most + 1):
+        data = client.rest("GET", f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}").data
+        got = (data if key is None else (data or {}).get(key)) or []
         found += [one for one in got if isinstance(one, dict)]
         if len(got) < 100:
             break
@@ -677,3 +678,84 @@ def store_app_key(app_id, pem):
         system.keychain_write(APP_KEYCHAIN, str(app_id), pem)
     except OSError as error:
         raise tools.Hold(str(error)) from None
+
+
+# The issues and labels of a project's repository, as the deck reads and writes them for its tasks
+
+@functools.cache
+def client():
+    """The client of the deck's issue and label calls, with the token gh is signed in with."""
+    return Client(GhToken())
+
+
+def repo_path(repo):
+    """/repos/<owner>/<name> of an "owner/name", or a Hold when the project names no GitHub repository."""
+    owner, _, name = (repo or "").partition("/")
+    if not owner or not name or "/" in name:
+        raise tools.Hold(f"{repo} is not a GitHub repository's owner/name" if repo else "The project has no GitHub repository")
+    return f"/repos/{urllib.parse.quote(owner, safe='')}/{urllib.parse.quote(name, safe='')}"
+
+
+def issue_path(repo, number):
+    return f"{repo_path(repo)}/issues/{int(number)}"
+
+
+def login():
+    """The login the deck's issue calls are made as."""
+    return client().rest("GET", "/user").data["login"]
+
+
+def edit_issue(repo, number, add_labels=(), remove_labels=(), add_assignees=(), remove_assignees=()):
+    """Add and remove an issue's labels and assignees, one call for each kind of change. A label to remove that the
+    issue no longer has is not an error: someone took it off already."""
+    path = issue_path(repo, number)
+    if add_labels:
+        client().rest("POST", f"{path}/labels", {"labels": list(add_labels)})
+    for label in remove_labels:
+        try:
+            client().rest("DELETE", f"{path}/labels/{urllib.parse.quote(label, safe='')}")
+        except Refused as refused:
+            if refused.status != 404:
+                raise
+    if add_assignees:
+        client().rest("POST", f"{path}/assignees", {"assignees": list(add_assignees)})
+    if remove_assignees:
+        client().rest("DELETE", f"{path}/assignees", {"assignees": list(remove_assignees)})
+
+
+def issue_state(repo, number):
+    """OPEN or CLOSED. A number that is not an issue, such as a pull request, is a Hold."""
+    got = client().rest("GET", issue_path(repo, number)).data
+    if not isinstance(got, dict) or "pull_request" in got or got.get("state") not in ("open", "closed"):
+        raise tools.Hold(f"{repo}#{int(number)} is not an issue")
+    return got["state"].upper()
+
+
+def comment_issue(repo, number, body):
+    client().rest("POST", f"{issue_path(repo, number)}/comments", {"body": body})
+
+
+def create_issue(repo, title, body):
+    """Open an issue: its URL and number."""
+    got = client().rest("POST", f"{repo_path(repo)}/issues", {"title": title, "body": body}).data
+    return got["html_url"], got["number"]
+
+
+def close_issue(repo, number, comment):
+    """Close an issue as completed, with a comment saying why."""
+    comment_issue(repo, number, comment)
+    client().rest("PATCH", issue_path(repo, number), {"state": "closed", "state_reason": "completed"})
+
+
+def labelled(repo, label, most=2):
+    """The open issues, not pull requests, that carry `label`: at most `most` pages of 100, newest first."""
+    path = f"{repo_path(repo)}/issues?state=open&labels={urllib.parse.quote(label, safe='')}"
+    return [one for one in listed(client(), path, most=most) if "pull_request" not in one]
+
+
+def label_names(repo):
+    return [one["name"] for one in listed(client(), f"{repo_path(repo)}/labels") if isinstance(one.get("name"), str)]
+
+
+def create_label(repo, name):
+    client().rest("POST", f"{repo_path(repo)}/labels", {"name": name})
