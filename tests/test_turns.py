@@ -61,10 +61,10 @@ class Fake(turns.Turns):
     def __init__(self, script, gate):
         self.script, self.gate = script, gate
 
-    def command(self, prompt, mode, model, effort, add_dirs, settings):
+    def command(self, prompt, mode, model, effort, add_dirs, settings, budget=None):
         return [sys.executable, "-I", str(self.script), str(self.gate), prompt, "--mode", mode]
 
-    def resume(self, own, prompt, mode, model, effort, add_dirs, settings):
+    def resume(self, own, prompt, mode, model, effort, add_dirs, settings, budget=None):
         return [*self.command(prompt, mode, model, effort, add_dirs, settings), "--resume", own]
 
     def reopen(self, own):

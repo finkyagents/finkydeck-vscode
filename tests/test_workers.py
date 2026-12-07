@@ -18,7 +18,7 @@ class Double(workers.Worker):
         self.started, self.stopped, self.asked, self.answered = [], [], [], []
         self.now = {}  # session id -> State
 
-    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=()):
+    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=(), budget=None):
         self.started.append({"cwd": cwd, "name": name, "prompt": prompt, "model": model, "effort": effort})
         session_id = f"d{len(self.started)}"
         self.now[session_id] = workers.State("running", busy=True)
@@ -143,7 +143,7 @@ class WorkerTest(ProjectTest):
 
 class ChoiceTest(unittest.TestCase):
     def test_the_listing_asks_each_detached_worker_once_and_an_agent_with_no_worker_runs_as_claude(self):
-        double, claude_only = Double(), {"projects": {"a": {"worker": {"agent": "copilot"}}, "b": {}}}
+        double, claude_only = Double(), {"projects": {"a": {"worker": {"agent": "gemini"}}, "b": {}}}
         self.assertEqual({workers.of(claude_only, "a"), workers.of(claude_only, "b"), workers.named("")}, {workers.WORKERS["claude"]})
         double.now = {"d1": workers.State("running")}
         cfg = {"projects": {"a": {"worker": {"agent": "double"}}, "b": {"worker": {"agent": "double"}}}}
