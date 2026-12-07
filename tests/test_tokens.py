@@ -102,6 +102,57 @@ class TokensTest(DeckTest):
         self.assertFalse(check.allowed(f"Bearer {TOKEN}"))
         self.assertFalse(check.known(TOKEN))
 
+    def test_every_older_entry_of_one_token_is_rewritten_each_under_its_own_salt(self):
+        self.legacy(("vscode-default", TOKEN), ("vscode-copy", TOKEN))
+        check = tokens.Checker()
+        self.assertTrue(check.allowed(f"Bearer {TOKEN}"))
+        text = (config.HOME / "token.hash").read_text(encoding="utf-8")
+        saved = json.loads(text)["pairs"]
+        self.assertEqual([sorted(entry) for entry in saved], [["label", "paired", "scrypt"]] * 2)
+        self.assertNotIn(sha256(TOKEN), text)
+        self.assertNotEqual(saved[0]["scrypt"]["salt"], saved[1]["scrypt"]["salt"])
+        # Both stay remembered: revoking one label leaves the other letting the token in without scrypt.
+        tokens.revoke("vscode-default")
+        with patch("deck.tokens.hashlib.scrypt", wraps=hashlib.scrypt) as scrypt:
+            self.assertTrue(check.allowed(f"Bearer {TOKEN}"))
+        self.assertEqual(scrypt.call_count, 0)
+
+    def test_an_older_entry_that_could_not_be_rewritten_is_rewritten_on_the_next_request(self):
+        self.legacy(("vscode-default", TOKEN))
+        check = tokens.Checker()
+        with patch("deck.tokens.write", side_effect=OSError("No space left on device")), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertTrue(check.allowed(f"Bearer {TOKEN}"))  # its sha256 passed: it is let in all the same
+        self.assertIn("could not be rewritten as scrypt", said.getvalue())
+        self.assertIn(sha256(TOKEN), (config.HOME / "token.hash").read_text(encoding="utf-8"))
+        self.assertTrue(check.allowed(f"Bearer {TOKEN}"))
+        text = (config.HOME / "token.hash").read_text(encoding="utf-8")
+        self.assertNotIn(sha256(TOKEN), text)
+        self.assertEqual(sorted(json.loads(text)["pairs"][0]), ["label", "paired", "scrypt"])
+
+    def test_two_first_requests_at_once_with_one_token_both_sign_in_on_one_scrypt(self):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        tokens.pair(TOKEN, "vscode-default")
+        check = tokens.Checker()
+        both, asked, lock, real = threading.Barrier(2, timeout=10), [0], threading.Lock(), tokens.Checker.recalled
+
+        def recalled(self, entries, mac):
+            with lock:
+                asked[0] += 1
+                first = asked[0] <= 2
+            if first:  # each request looks in what is remembered before either has run scrypt
+                both.wait()
+            return real(self, entries, mac)
+        answers = []
+        with patch.object(tokens.Checker, "recalled", recalled), \
+                patch("deck.tokens.hashlib.scrypt", wraps=hashlib.scrypt) as scrypt:
+            threads = [threading.Thread(target=lambda: answers.append(check.allowed(f"Bearer {TOKEN}"))) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual((answers, scrypt.call_count), ([True, True], 1))
+
     def test_a_thousand_signed_in_requests_run_scrypt_once(self):
         config.HOME.mkdir(parents=True, exist_ok=True)
         tokens.pair(TOKEN, "vscode-default")
