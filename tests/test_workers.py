@@ -18,7 +18,7 @@ class Double(workers.Worker):
         self.started, self.stopped, self.asked, self.answered = [], [], [], []
         self.now = {}  # session id -> State
 
-    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=()):
+    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=(), budget=None):
         self.started.append({"cwd": cwd, "name": name, "prompt": prompt, "model": model, "effort": effort})
         session_id = f"d{len(self.started)}"
         self.now[session_id] = workers.State("running", busy=True)
@@ -109,8 +109,10 @@ class WorkerTest(ProjectTest):
         self.started_task()
         task, = self.pass_with("waiting", "approval")
         self.assertEqual((task["waiting"], task["asked"], self.double.asked), ("approval", "Last words of words-d1", []))
+        # Nothing would wake it once its limit resets, so its task is held for Retry.
         task, = self.pass_with("limited", "Out of credit")
-        self.assertEqual((task["state"], task["rate_limited"], self.double.answered), ("working", "Out of credit", []))
+        self.assertEqual((task["state"], task["held_from"], self.double.answered), ("held", "working", []))
+        self.assertIn("Out of credit", task["reason"])
 
     def test_a_failed_session_holds_and_reject_stops_through_the_worker(self):
         task = self.started_task()
@@ -143,7 +145,7 @@ class WorkerTest(ProjectTest):
 
 class ChoiceTest(unittest.TestCase):
     def test_the_listing_asks_each_detached_worker_once_and_an_agent_with_no_worker_runs_as_claude(self):
-        double, claude_only = Double(), {"projects": {"a": {"worker": {"agent": "copilot"}}, "b": {}}}
+        double, claude_only = Double(), {"projects": {"a": {"worker": {"agent": "gemini"}}, "b": {}}}
         self.assertEqual({workers.of(claude_only, "a"), workers.of(claude_only, "b"), workers.named("")}, {workers.WORKERS["claude"]})
         double.now = {"d1": workers.State("running")}
         cfg = {"projects": {"a": {"worker": {"agent": "double"}}, "b": {"worker": {"agent": "double"}}}}
@@ -153,6 +155,11 @@ class ChoiceTest(unittest.TestCase):
             claude.assert_called_once_with(["X"])
             double.capabilities = workers.Capabilities(False, False, False)
             self.assertEqual(workers.sessions(cfg), [])
+
+    def test_a_task_saved_before_tasks_named_their_worker_is_followed_as_claude_s(self):
+        found = [{"state": "working"}, {"state": "answered", "worker": "double"}, {"state": "ready", "worker": "twin"}]
+        with patch.dict(workers.WORKERS, {"double": Double(), "twin": Twin()}):
+            self.assertEqual(tasks.followed(found), ["claude", "double"])
 
     def test_two_workers_listing_the_same_session_id_each_follow_their_own(self):
         double, twin = Double(), Twin()

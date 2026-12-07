@@ -1012,11 +1012,11 @@ class AgentTest(ApiTest):
     def test_a_role_naming_an_agent_the_deck_cannot_run_yet_names_it_in_the_hold(self):
         # The shipped workers and reviewers: Claude works and Codex reviews in place of an agent they lack.
         project = self.cfg["projects"]["demo"]
-        project |= {"worker": project["worker"] | {"agent": "copilot"}, "reviewer": project["reviewer"] | {"agent": "claude"}}
+        project |= {"worker": project["worker"] | {"agent": "gemini"}, "reviewer": project["reviewer"] | {"agent": "claude"}}
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.pass_("claude")
         self.assertEqual((task["state"], task["reason"]), ("held", INSTALL_CLAUDE + " The deck runs `claude` as this "
-                                                           "project's worker in place of `copilot`, which it cannot run yet."))
+                                                           "project's worker in place of `gemini`, which it cannot run yet."))
         self.assertEqual(self.fake.launched, [])
         tasks.retry(self.cfg, task)
         task, = self.tick()

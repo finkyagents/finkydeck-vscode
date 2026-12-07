@@ -971,8 +971,8 @@ class TasksTest(ProjectTest):
         self.cfg["projects"]["demo"]["worker"] = config.ROLE_DEFAULTS["worker"] | {"model": "sonnet", "effort": "low"}
         self.assertEqual((tasks.profile(self.cfg, research), tasks.profile(self.cfg, command | {"prompt": "/cut-work"})),
                          (("sonnet", "low"), ("fable", "low")))
-        # The worker's model names another agent's model while the deck still runs Claude: Claude's default.
-        self.cfg["projects"]["demo"]["worker"]["agent"] = "copilot"
+        # The worker's model names another agent's model while the deck runs Claude in its place: Claude's default.
+        self.cfg["projects"]["demo"]["worker"]["agent"] = "gemini"
         self.assertEqual(tasks.profile(self.cfg, research), ("", ""))
 
     def test_a_project_with_no_reviewer_agent_skips_the_review(self):

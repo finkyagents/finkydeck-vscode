@@ -169,22 +169,26 @@ def loop(cfg):
                 if SHUTTING.is_set():
                     return
                 hold_missing(cfg, why)
-            # With no Claude there is no session list to read. An empty one marked as read before any launch
-            # tells the pass nothing about a working session: it is left as it is, not held as gone, and
-            # followed again once Claude is back.
-            listed_at = 0.0 if "claude" in missing else time.time()
-            listing = [] if "claude" in missing else workers.sessions(cfg, tasks.passed_env(cfg))
-            waiting = any(task["state"] == "queued" for task in tasks.load_all())
+            # With no Claude there is no Claude session list to read: a task working in one is left as it is,
+            # not held as gone, and followed again once Claude is back. A turn-based agent's sessions are files.
+            # A listing that fails leaves its agent's tasks the same way, and the other agents' tasks move on.
+            unread, failed = {"claude"} & missing.keys(), {}
+            listed_at, all_tasks = time.time(), tasks.load_all()
+            listing = workers.sessions(cfg, tasks.passed_env(cfg), tasks.followed(all_tasks), unread, failed)
+            unread |= failed.keys()
+            waiting = any(task["state"] == "queued" for task in all_tasks)
             # Work starts only on a reading at most limits_often_seconds old; otherwise the limits loop reads it.
+            # Its hold is Claude's, so it holds only work on Claude.
             quota = claude_quota(cfg, cfg["limits_often_seconds"]) if waiting else tools._admission
             hold = quota["hold"] if waiting else None
             labels = preflight.survey(cfg, tasks.first_starts(cfg, hold))  # gh, before the lock
             with tasks.LOCK:
                 if SHUTTING.is_set():
                     return
-                tasks.tick(cfg, listing, hold, listed_at, labels)
+                tasks.tick(cfg, listing, hold, listed_at, labels, unread)
             before = json.dumps(STATUS, sort_keys=True, default=str)
-            STATUS.update(listing=listing, windows=quota["windows"], hold=quota["hold"], error="")
+            STATUS.update(listing=listing, windows=quota["windows"], hold=quota["hold"], error=redact.redact(
+                "; ".join(f"{name}: {type(fault).__name__}: {fault}" for name, fault in failed.items())))
             retire(cfg)
         except Exception as error:  # noqa: BLE001 -- keep the loop alive; the sidebar shows what went wrong
             before = json.dumps(STATUS, sort_keys=True, default=str)
