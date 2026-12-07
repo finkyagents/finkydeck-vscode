@@ -174,6 +174,7 @@ class FakeTools:
         self.real_run, self.hold = tools.run, tools.Hold  # the fake run hands every command but gh to real_run
         self.launched, self.reviews, self.gh, self.stopped = [], [], [], []
         self.signed_out = set()  # the agents whose status command says they are not signed in
+        self.signed_out_since = set()  # the agents signed out after a read the deck still trusts: only a fresh read sees it
         self.asked_signin = []  # the agent of each sign-in check
         self.gh_env = []  # the environment each gh command was given, None for the deck's own
         self.verdicts = []  # one per Codex round; APPROVED once the list is empty
@@ -204,9 +205,9 @@ class FakeTools:
     def stop(self, session_id, pass_env=()):
         self.stopped.append(session_id)
 
-    def signed_in(self, agent, pass_env=()):
+    def signed_in(self, agent, pass_env=(), fresh=False):
         self.asked_signin.append(agent)
-        return agent not in self.signed_out
+        return agent not in self.signed_out and not (fresh and agent in self.signed_out_since)
 
     def start_review(self, cwd, result, prompt, model, effort="", timeout=None, pass_env=()):
         self.review_args.append((model, effort))

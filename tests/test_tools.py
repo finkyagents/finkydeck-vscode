@@ -695,6 +695,14 @@ class SignInTest(ToolsTest):
         self.assertEqual(len(asked), 1)
 
 
+    def test_a_fresh_read_asks_again_and_sees_a_sign_out_since_a_sign_in(self):
+        asked, spawn = self.answers((0, "Logged in"), (1, "Not logged in"))
+        with patch("deck.tools.spawn", spawn), patch("deck.tools.time.time", lambda: 1000.0):
+            self.assertTrue(tools.signed_in("codex"))
+            self.assertFalse(tools.signed_in("codex", fresh=True))  # signed out since: a start reads it again
+        self.assertEqual(len(asked), 2)
+
+
 class ReviewTest(ToolsTest):
     def test_codex_gets_model_and_effort_on_the_command_line(self):
         captured = []
