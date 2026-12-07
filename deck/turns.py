@@ -102,7 +102,10 @@ class Turns(Worker):
         return self.said(events(path / f"{number}.jsonl", exit_status(path, number) is not None)), {}
 
     def heard(self, session_uuid):
-        """The owner's words each later turn took, and when the last turn ended (0.0 while it runs)."""
+        """The owner's words each later turn took, and when the last turn ended (0.0 while it runs); unread for
+        a session that is no task's turns, such as an earlier round's under another agent."""
+        if not NAME.fullmatch(session_uuid):
+            return None, 0.0
         path = session_folder(session_uuid)
         number = last(path)
         records = [read_record(path, turn) for turn in range(1, number + 1)]
@@ -173,10 +176,10 @@ def start_turn(path, args, cwd, env, agent, **noted):
                 child = system.start_detached(args, turn.with_suffix(".exit"), turn.with_suffix(".pid"),
                                               held.fileno(), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                               stdout=out, stderr=err)
-            except OSError:
+            except (OSError, ValueError):  # ValueError: an argument no command can take, such as one with a NUL
                 turn.with_suffix(".json").unlink()  # so the turn before it is the session's last again
                 raise
-    except OSError as error:
+    except (OSError, ValueError) as error:
         raise tools.Hold(f"The turn could not start: {error}") from error
     # This deck reaps the waiter as it ends; launchd reaps one that a deck before a restart started.
     threading.Thread(target=child.wait, daemon=True).start()
@@ -184,10 +187,11 @@ def start_turn(path, args, cwd, env, agent, **noted):
 
 
 def first_run(path):
-    """How the session's first turn ran, as `resume` takes it after the prompt: mode, model, effort, add_dirs
-    and settings. A record that does not say runs the next turn with the agent's own."""
-    how = read_record(path, 1).get("how")
-    how = how if isinstance(how, dict) else {}
+    """How the session's first turn that started ran, as `resume` takes it after the prompt: mode, model,
+    effort, add_dirs and settings. One that could not start left no record, so that turn may not be number 1.
+    Records that do not say run the next turn with the agent's own."""
+    how = next((how for number in range(1, last(path) + 1)
+                if isinstance(how := read_record(path, number).get("how"), dict)), {})
     add_dirs = how.get("add_dirs")
     return (*(str(how.get(key) or "") for key in ("mode", "model", "effort")),
             tuple(map(str, add_dirs)) if isinstance(add_dirs, list) else (), str(how.get("settings") or ""))
