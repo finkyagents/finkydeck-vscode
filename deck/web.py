@@ -740,7 +740,7 @@ def board_answer(cfg, method, path, params, sent):
         raise Hold("The deck is stopping") from error
 
 
-TASK_PATH = re.compile(r"/api/task/([0-9]+)(?:/(accept|merge|reject|retry|revise|resolve|fix|close|cut|ticket|log|changes|file))?")
+TASK_PATH = re.compile(r"/api/task/([0-9]+)(?:/(accept|merge|reject|retry|revise|resolve|fix|close|cut|answer|ticket|log|changes|file))?")
 TASK_READS = (None, "log", "changes", "file")  # what a GET on a task reads; every other name is a POST
 
 
@@ -781,6 +781,8 @@ def task_action(cfg, task, sub, sent):
         tasks.ticket(cfg, task, text_field(sent, "title").strip() or task["title"])
     elif sub == "revise":
         tasks.revise(cfg, task, text_field(sent, "note"))
+    elif sub == "answer":
+        tasks.answer(cfg, task, text_field(sent, "words"))
     else:
         getattr(tasks, sub)(cfg, task)
     return task_view(task, cfg)

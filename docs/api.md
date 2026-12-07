@@ -70,6 +70,7 @@ set, `POST /api/signin` answers 409.
 | `POST /api/task/<id>/resolve` | Queue a session that merges the pull request's base into the branch and resolves the conflicts |
 | `POST /api/task/<id>/fix` | Queue a session that fixes the pull request's failing checks |
 | `POST /api/task/<id>/close` | Finish a command task whose session has stopped; refused while its worktree holds work that would be lost |
+| `POST /api/task/<id>/answer` `{words}` | Send your words (up to 4,000 characters) to a session that ended its turn on a question, or that replied, as its next turn. Only for an agent that asks between turns; Claude Code is answered in its own session |
 | `POST /api/task/<id>/cut` | From a merged spec, queue the project's tickets skill (`workflows.tickets`) to cut it into tickets |
 | `POST /api/task/<id>/ticket` `{title}` | Create an issue from a research report and queue its development |
 

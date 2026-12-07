@@ -10,8 +10,13 @@ before the turn starts, so no turn runs that a restarted deck cannot find. The t
 the agent holds the lock on N.json, and the waiter writes N.exit as the agent ends: a lock is released
 however its holders end.
 
+A turn that ended reads done, waiting (it ended on a question for the owner), limited (it stopped at a usage
+limit) or failed, as the subclass reads its exit status and events. The next turn, the owner's answer or a
+word to go on, resumes the agent's own session, the one its events name, the way the first turn ran.
+
 A session's turns are in <task folder>/turns/<session id>/, numbered from 1; the last is the one followed:
-  N.json   when the turn began and the agent's name, locked while the turn runs
+  N.json   when the turn began, the agent's name, how the first turn ran, and the owner's words a later turn
+           took; locked while the turn runs
   N.pid    the pid of the waiter system.start_detached runs the agent under, which leads its process group
   N.jsonl  the agent's standard output
   N.log    its standard error
@@ -32,8 +37,8 @@ NAME = re.compile(r"deck-(\d+)-\d+")  # the session names tasks.launch gives, wh
 
 
 class Turns(Worker):
-    """A worker whose agent runs a turn per command. Subclasses give `name`, `command`, and what the events
-    say in `outcome` and `said`."""
+    """A worker whose agent runs a turn per command. Subclasses give `name`, `command`, `resume`, and what the
+    events say in `own_session`, `ended` and `said`."""
 
     capabilities = Capabilities(detached=True, live_questions=False, quota=False)
 
@@ -41,9 +46,18 @@ class Turns(Worker):
         """The command line that runs a first turn on `prompt`."""
         raise NotImplementedError
 
-    def outcome(self, events):
-        """Why a turn that exited 0 failed, from its events; empty when it did its work."""
+    def resume(self, own, prompt, mode, model, effort, add_dirs, settings):
+        """The command line that runs a next turn on `prompt` in the agent's own session `own`."""
+        raise NotImplementedError
+
+    def own_session(self, events):
+        """The id the agent gave its own session in a turn's events; empty when they name none."""
         return ""
+
+    def ended(self, events, code):
+        """How a turn that exited with `code` ended, from its events: ("done", ""), ("waiting", what it waits
+        for, in a few words), ("limited", the limit's message) or ("failed", why)."""
+        return ("failed", f"The turn ended with exit status {code}") if code else ("done", "")
 
     def said(self, events):
         """The agent's last words to the owner in a turn's events."""
@@ -51,7 +65,8 @@ class Turns(Worker):
 
     def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=()):
         args = self.command(prompt, mode, model, effort, add_dirs, settings)
-        start_turn(session_folder(name), args, cwd, tools.agent_env(self.name, pass_env), self.name)
+        how = {"mode": mode, "model": model, "effort": effort, "add_dirs": [str(path) for path in add_dirs], "settings": settings}
+        start_turn(session_folder(name), args, cwd, tools.agent_env(self.name, pass_env), self.name, how=how)
         return name
 
     def sessions(self, pass_env=()):
@@ -65,11 +80,11 @@ class Turns(Worker):
         return found
 
     def state(self, session):
-        word, _ = self.reading(session["id"])
-        return State(word, busy=word == "running", ended=word == "failed")
+        word, detail = self.reading(session["id"])
+        return State(word, detail if word in ("waiting", "limited") else "", busy=word == "running", ended=word == "failed")
 
     def reading(self, session_id):
-        """What the session's last turn is doing, running, done or failed, and why a failed one failed."""
+        """What the session's last turn is doing, running or how it ended, and the detail `ended` gave."""
         path = session_folder(session_id)
         number = last(path)
         if not number:
@@ -79,8 +94,7 @@ class Turns(Worker):
         code = exit_status(path, number)  # read again: it may have ended between the two reads
         if code is None:
             return "failed", "The turn ended without an exit status"
-        reason = f"The turn ended with exit status {code}" if code else self.outcome(events(path / f"{number}.jsonl", True))
-        return ("failed" if reason else "done"), reason
+        return self.ended(events(path / f"{number}.jsonl", True), code)
 
     def conversation(self, session_uuid):
         path = session_folder(session_uuid)
@@ -88,14 +102,35 @@ class Turns(Worker):
         return self.said(events(path / f"{number}.jsonl", exit_status(path, number) is not None)), {}
 
     def heard(self, session_uuid):
-        return [], 0.0
+        """The owner's words each later turn took, and when the last turn ended (0.0 while it runs)."""
+        path = session_folder(session_uuid)
+        number = last(path)
+        records = [read_record(path, turn) for turn in range(1, number + 1)]
+        words = [{"at": record["began"], "text": record["told"]} for record in records
+                 if isinstance(record.get("told"), str) and isinstance(record.get("began"), (int, float))]
+        with contextlib.suppress(OSError):
+            if exit_status(path, number) is not None:
+                return words, (path / f"{number}.exit").stat().st_mtime
+        return words, 0.0
 
     def logs(self, session_id, pass_env=()):
-        _, reason = self.reading(session_id)
+        word, reason = self.reading(session_id)
+        reason = reason if word == "failed" else ""  # what a waiting or limited turn says is not a log line
         return "\n".join(filter(None, (read_text(last_turn(session_id, ".log")).rstrip("\n"), reason)))
 
     def answer(self, cwd, session_uuid, session_id, words=None, pass_env=()):
-        raise tools.Hold(f"{self.name} takes no answer to a turn")
+        """Start the session's next turn on `words`, or on "continue" with none, in the agent's own session,
+        run as its first turn was. Refused while a turn runs: two turns never work in one worktree at once."""
+        path = session_folder(session_id)
+        if self.reading(session_id)[0] == "running":
+            raise tools.Hold(f"The session {session_id}'s turn is still running")
+        own = next(filter(None, (self.own_session(events(path / f"{number}.jsonl", True))
+                                 for number in range(last(path), 0, -1))), "")
+        if not own:
+            raise tools.Hold(f"{self.name} named no session of its own to resume in {session_id}")
+        args = self.resume(own, "continue" if words is None else words, *first_run(path))
+        told = {} if words is None else {"told": words}
+        start_turn(path, args, cwd, tools.agent_env(self.name, pass_env), self.name, **told)
 
     def attach(self, session_id):
         raise tools.Hold(f"{self.name} has no session to attach to")
@@ -118,15 +153,15 @@ def last_turn(session_id, suffix):
     return path / f"{last(path)}{suffix}"
 
 
-def start_turn(path, args, cwd, env, agent):
+def start_turn(path, args, cwd, env, agent, **noted):
     """Run `args` in `cwd` with `env` as the next turn of the session in `path`, detached from the deck, and
-    note when it began and the `agent` it is a turn of. Returns the turn's number."""
+    note when it began, the `agent` it is a turn of and what else is `noted`. Returns the turn's number."""
     try:
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         number = last(path, "*") + 1  # past any files a turn that could not start left
         turn, unnoted = path / str(number), path / f"{number}.json.tmp"
         with open(unnoted, "xb", opener=system.open_no_follow) as record:
-            record.write(json.dumps({"began": time.time(), "agent": agent}).encode())
+            record.write(json.dumps(noted | {"began": time.time(), "agent": agent}).encode())
         # The lock is taken on a read-only descriptor: the agent inherits it, and must not be able to rewrite
         # the record through it.
         with open(unnoted, "rb", opener=system.open_no_follow) as held, \
@@ -146,6 +181,16 @@ def start_turn(path, args, cwd, env, agent):
     # This deck reaps the waiter as it ends; launchd reaps one that a deck before a restart started.
     threading.Thread(target=child.wait, daemon=True).start()
     return number
+
+
+def first_run(path):
+    """How the session's first turn ran, as `resume` takes it after the prompt: mode, model, effort, add_dirs
+    and settings. A record that does not say runs the next turn with the agent's own."""
+    how = read_record(path, 1).get("how")
+    how = how if isinstance(how, dict) else {}
+    add_dirs = how.get("add_dirs")
+    return (*(str(how.get(key) or "") for key in ("mode", "model", "effort")),
+            tuple(map(str, add_dirs)) if isinstance(add_dirs, list) else (), str(how.get("settings") or ""))
 
 
 def last(path, pattern="*.json"):
