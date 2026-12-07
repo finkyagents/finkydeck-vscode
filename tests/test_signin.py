@@ -223,8 +223,8 @@ class SignInTest(Keychain, DeckTest):
                         for item in cli.doctor()["checks"] if item["id"].startswith("github-")}
         self.write_config("")
         # With no App, the client id row says there is none yet, and the sign-in waits for it.
-        self.assertEqual(steps(), {"github-app": (True, True, cli.SET_CLIENT_ID),
-                                   "github-signin": (True, True, "set github_app_client_id first")})
+        self.assertEqual(steps(), {"github-app": (True, True, "python3 -m deck app create [--org ORG]"),
+                                   "github-signin": (True, True, "create the GitHub App first")})
         self.assertTrue(next(item for item in cli.doctor()["checks"] if item["id"] == "github-app")["label"]
                         .startswith("No GitHub App yet: "))
         self.write_config(f'github_app_client_id = "{CLIENT}"\n')
