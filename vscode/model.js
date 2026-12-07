@@ -605,12 +605,23 @@ function taskCard(task) {
 // GitHub in the sidebar's Setup: the deck's sign-in (GET /api/signin) and what keeps the App from each project's
 // repository or board (GET /api/signin/access), one row per problem, each naming its fix. A user's token does not
 // see an install request that an organization's owners have yet to approve, so an organization the user said they
-// sent a request to (`requested`: lower-case owner -> epoch seconds), where they still see no installation, reads
+// sent a request to (`requested`: githubRequestKey -> epoch seconds), where they still see no installation, reads
 // as waiting for that approval, for REQUEST_DAYS, or until githubRequested drops it.
 const REQUEST_DAYS = 30;
 /** @param {unknown} url @returns {string} the URL if it is a page on github.com, else "" */
 function githubLink(url) {
   return typeof url === "string" && url.length <= 512 && /^https:\/\/github\.com\/[^\s"'<>\\]*$/.test(url) ? url : "";
+}
+
+/**
+ * Where a request is remembered: the App, by the name in its install page, and the organization, both lower-case.
+ * Decks can sign in with different Apps, and a request to install one says nothing of another. With no install
+ * page there is no App to name, and no key.
+ * @param {unknown} install the App's install page @param {unknown} owner @returns {string}
+ */
+function githubRequestKey(install, owner) {
+  const app = /^https:\/\/github\.com\/apps\/([^/?#]+)\//.exec(githubLink(install));
+  return app && typeof owner === "string" && owner ? `${app[1]}/${owner}`.toLowerCase() : "";
 }
 
 /** @type {Record<string, (row: any, install: string) => { label: string, detail: string, fix: string, url?: string, action?: string }>} */
@@ -697,7 +708,9 @@ function githubModel(signin, access, requested, now) {
   const projects = signin.signed_in && !expired && access && Array.isArray(access.projects) ? access.projects : [];
   for (const r of projects) {
     if (!r || typeof r !== "object" || typeof r.owner !== "string" || !Object.hasOwn(GITHUB_PROBLEMS, r.problem)) continue;
-    const asked = r.problem === "not_visible" && r.account === "Organization" && Number((requested || {})[r.owner.toLowerCase()]) > now - REQUEST_DAYS * 86400;
+    const key = githubRequestKey(access.install, r.owner);
+    const asked = r.problem === "not_visible" && r.account === "Organization" && Boolean(key) &&
+                  Number((requested || {})[key]) > now - REQUEST_DAYS * 86400;
     const problem = asked ? "approval_pending" : r.problem;
     const shown = GITHUB_PROBLEMS[problem](r, githubLink(access.install));
     const url = githubLink(shown.url);
@@ -712,15 +725,17 @@ function githubModel(signin, access, requested, now) {
 /**
  * The install requests still worth remembering after a check of the App's access: an organization the deck says the
  * user may install the App on (not_installed), or where they now see an installation, needs no owner's approval, so
- * its request is dropped. A check that failed or ran out says nothing of installations and drops none.
- * @param {Record<string, number>} requested lower-case owner -> epoch seconds @param {any} access GET /api/signin/access
+ * its request for that App is dropped; requests for other Apps stay. A check that failed or ran out says nothing of
+ * installations and drops none.
+ * @param {Record<string, number>} requested githubRequestKey -> epoch seconds @param {any} access GET /api/signin/access
  * @returns {Record<string, number>}
  */
 function githubRequested(requested, access) {
   const kept = { ...(requested || {}) };
   if (!access || access.error || access.expired || !Array.isArray(access.projects)) return kept;
   for (const r of access.projects) {
-    if (r && typeof r.owner === "string" && r.problem !== "not_visible") delete kept[r.owner.toLowerCase()];
+    const key = r && r.problem !== "not_visible" ? githubRequestKey(access.install, r.owner) : "";
+    if (key) delete kept[key];
   }
   return kept;
 }
@@ -1718,7 +1733,7 @@ module.exports = {
   pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, setupRows, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf,
   KINDS, kindChoices, taskForm, specPrompt, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
-  taskCard, boardChoices, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, githubModel, githubRequested,
+  taskCard, boardChoices, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, githubModel, githubRequestKey, githubRequested,
   RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, boardFilter, boardView, epicOf, epicOptions, boardBadges, createRepos, boardCreate,
   READINESS, readinessOf, BOARD_COMMANDS, boardMessage, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, laneTickets, takeoverConfirm,
   TASK_ACTIONS, validTaskId, taskTabs, taskPage, worktreePath, findingPlace, FILE_SCHEME, filePath, parseFilePath, fileRoute,
