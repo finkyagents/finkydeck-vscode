@@ -48,12 +48,16 @@ class Turns(Worker):
     what the events say in `own_session`, `ended`, `said` and `used`."""
 
     capabilities = Capabilities(detached=True, live_questions=False, quota=False)
+    # Whether `used` reads the agent's running total for its own session, which each later turn carries on
+    # from the one before, rather than what that turn alone used.
+    totals = False
 
-    def command(self, prompt, mode, model, effort, add_dirs, settings):
-        """The command line that runs a first turn on `prompt`."""
+    def command(self, prompt, mode, model, effort, add_dirs, settings, budget=None):
+        """The command line that runs a first turn on `prompt`; `budget` is what the session may use, in the
+        agent's own unit, for an agent that keeps to it itself, None for no limit."""
         raise NotImplementedError
 
-    def resume(self, own, prompt, mode, model, effort, add_dirs, settings):
+    def resume(self, own, prompt, mode, model, effort, add_dirs, settings, budget=None):
         """The command line that runs a next turn on `prompt` in the agent's own session `own`."""
         raise NotImplementedError
 
@@ -78,9 +82,18 @@ class Turns(Worker):
         """What a turn's events say it used, in the agent's own unit; 0 when they say nothing."""
         return 0
 
-    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=()):
-        args = self.command(prompt, mode, model, effort, add_dirs, settings)
-        how = {"mode": mode, "model": model, "effort": effort, "add_dirs": [str(path) for path in add_dirs], "settings": settings}
+    def question(self, session_id, previews=True):
+        """None: a question for the owner ends the turn, as its last words (`said`)."""
+        return None
+
+    def usage(self, session_uuid):
+        """None: what a turn used is read in the agent's own unit (`used`), not in tokens per model."""
+        return None
+
+    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=(), budget=None):
+        args = self.command(prompt, mode, model, effort, add_dirs, settings, budget)
+        how = {"mode": mode, "model": model, "effort": effort, "add_dirs": [str(path) for path in add_dirs], "settings": settings,
+               "budget": budget}
         start_turn(session_folder(name), args, cwd, tools.agent_env(self.name, pass_env), self.name, how=how)
         return name
 
@@ -175,12 +188,14 @@ class Turns(Worker):
             raise tools.Hold(f"The turn of {session_id} still runs after it was stopped")
 
     def spent(self, session_uuid):
-        """What the session's turns used, as `used` reads each; 0 for a session that is no task's turns."""
+        """What the session's turns used, as `used` reads each: their sum, or the highest running total; 0 for a
+        session that is no task's turns."""
         if not NAME.fullmatch(session_uuid):
             return 0
         path = session_folder(session_uuid)
-        return sum(self.used(events(path / f"{number}.jsonl", exit_status(path, number) is not None))
-                   for number in range(1, last(path) + 1))
+        each = [self.used(events(path / f"{number}.jsonl", exit_status(path, number) is not None))
+                for number in range(1, last(path) + 1)]
+        return max(each, default=0) if self.totals else sum(each)
 
 
 def session_folder(name):
@@ -249,13 +264,14 @@ def end_turn(path, number):
 
 def first_run(path):
     """How the session's first turn that started ran, as `resume` takes it after the prompt: mode, model,
-    effort, add_dirs and settings. One that could not start left no record, so that turn may not be number 1.
-    Records that do not say run the next turn with the agent's own."""
+    effort, add_dirs, settings and budget. One that could not start left no record, so that turn may not be
+    number 1. Records that do not say run the next turn with the agent's own."""
     how = next((how for number in range(1, last(path) + 1)
                 if isinstance(how := read_record(path, number).get("how"), dict)), {})
-    add_dirs = how.get("add_dirs")
+    add_dirs, budget = how.get("add_dirs"), how.get("budget")
     return (*(str(how.get(key) or "") for key in ("mode", "model", "effort")),
-            tuple(map(str, add_dirs)) if isinstance(add_dirs, list) else (), str(how.get("settings") or ""))
+            tuple(map(str, add_dirs)) if isinstance(add_dirs, list) else (), str(how.get("settings") or ""),
+            budget if isinstance(budget, (int, float)) and not isinstance(budget, bool) else None)
 
 
 def last(path, pattern="*.json"):

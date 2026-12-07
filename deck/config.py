@@ -56,6 +56,9 @@ EFFORT = r"(?:low|medium|high|xhigh|max)?"
 AGENTS = {"claude": "Claude Code", "codex": "Codex", "copilot": "the Copilot CLI"}
 WORKERS = ("claude", "copilot")
 ROLES = ("worker", "reviewer")
+# What a worker that runs a turn per command may use for one task, in the unit its turns report.
+CAPS = {"copilot": "How many AI credits the Copilot CLI may use for one task, before the deck stops it and holds the task; "
+                   "each session starts with what is left as Copilot's own limit, at least the 30 it takes; 0: no cap"}
 ROLE_MODEL = r"(?:[^\s\x00-\x1f\x7f-][^\s\x00-\x1f\x7f]{0,79})?"
 ROLE_EFFORT = r"(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,39})?"
 TRANSITIONS = ("queued", "accepted", "merged")
@@ -93,9 +96,8 @@ def agent_settings(scope):
                              f"The program that runs {AGENTS[name]}: a name on the deck's PATH, or a full path{unset}", "Agents",
                              pattern=command.format(r"[^\x00-\x1f\x7f-][^\x00-\x1f\x7f]{0,1023}")) for name in AGENTS)
     # A worker that runs a turn per command reads what each turn used; Claude Code's usage windows limit it instead.
-    caps = tuple(Setting(f"agents.{name}.cap", scope, "int", 0, f"How much {AGENTS[name]} may use for one task, in the "
-                         "usage its turns report, before the deck stops it and holds the task; 0: no cap", "Agents",
-                         min=0, max=1_000_000) for name in WORKERS if name != "claude")
+    caps = tuple(Setting(f"agents.{name}.cap", scope, "int", 0, CAPS[name], "Agents", min=0, max=1_000_000)
+                 for name in WORKERS if name != "claude")
     return commands + (caps if scope == "deck" else ())
 
 

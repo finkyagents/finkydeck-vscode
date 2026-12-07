@@ -7,7 +7,7 @@ import os
 import shlex
 from pathlib import Path
 
-from . import config, github
+from . import config, github, workers
 from .tools import Hold
 
 
@@ -123,9 +123,10 @@ def surveyed(cfg, name, labels):
 
 
 def checks(cfg, name, labels=None):
-    """Each of a project's setup checks, as doctor lists them; the label check from `labels` (survey) if given."""
+    """Each of a project's setup checks, as doctor lists them; the label check from `labels` (survey) if given.
+    Claude Code's trust is checked only for a project whose worker is Claude: no other agent reads its record."""
     project = cfg["projects"][name]
-    found = trust_checks(name, project, accepted())
+    found = trust_checks(name, project, accepted()) if workers.of(cfg, name).name == "claude" else []
     repo = config.issues_of(project)
     if not repo:
         return found

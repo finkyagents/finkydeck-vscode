@@ -1,5 +1,5 @@
 """The agents that do a task's work, behind one interface, so the task loop never calls an agent's command
-line itself. Claude Code, through deck.tools, is the only one so far.
+line itself: Claude Code, through deck.tools, and the Copilot CLI, which deck.copilot adds to WORKERS.
 
 An agent says what it can do in its capabilities, and the loop leaves out what an agent cannot:
 - detached: its sessions run on their own between the loop's passes, and are listed (`sessions`), so the
@@ -37,8 +37,10 @@ class Worker(Protocol):
     name: str = ""
     capabilities: Capabilities = Capabilities(detached=False, live_questions=False, quota=False)
 
-    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=()):
-        """Start a session on `prompt` in `cwd` and return its id; an empty model or effort is the agent's own."""
+    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=(), budget=None):
+        """Start a session on `prompt` in `cwd` and return its id; an empty model or effort is the agent's own.
+        `budget` is what is left of the task's cap for the agent (agents.<name>.cap), None with no cap: an agent
+        that can keep to a limit of its own is given it."""
 
     def sessions(self, pass_env=()):
         """Every session of the agent, finished ones too: dicts with `id`, `sessionId` and `startedAt` (ms)."""
@@ -79,6 +81,11 @@ class Worker(Protocol):
         own unit; 0 for an agent that reads none."""
         return 0
 
+    def short(self, budget):
+        """Why a session may not start on `budget`, what is left of the task's cap (None: no cap), when the agent
+        takes more than that for a session; None when it may."""
+        return None
+
 
 class Claude(Worker):
     """Claude Code's background sessions. Every call goes through deck.tools at the time it is made."""
@@ -86,7 +93,7 @@ class Claude(Worker):
     name = "claude"
     capabilities = Capabilities(detached=True, live_questions=True, quota=True)
 
-    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=()):
+    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=(), budget=None):
         return tools.launch(cwd, name, prompt, mode, model, effort, add_dirs, settings, pass_env)
 
     def sessions(self, pass_env=()):
@@ -148,9 +155,22 @@ def named(name):
     return WORKERS.get(name) or WORKERS["claude"]
 
 
-def sessions(cfg, pass_env=()):
-    """The sessions of every agent with detached sessions that a project works with, as one listing. Each
-    entry names its agent under `worker`, since two agents' sessions can have the same id."""
-    used = dict.fromkeys(of(cfg, project) for project in cfg["projects"]) or [WORKERS["claude"]]
-    return [session | {"worker": worker.name} for worker in used if worker.capabilities.detached
-            for session in worker.sessions(pass_env)]
+def sessions(cfg, pass_env=(), also=(), unread=(), failed=None):
+    """The sessions of every agent with detached sessions that a project works with, or that `also` names (the
+    agents tasks follow, which their project may since have left), as one listing, but for the agents named in
+    `unread`. Each entry names its agent under `worker`, since two agents' sessions can have the same id.
+
+    An agent whose listing fails raises, unless `failed` is a dict: its error is then kept there under the
+    agent's name and the other agents are still listed, so one agent's broken listing stops no other's tasks."""
+    used = dict.fromkeys([*(of(cfg, project) for project in cfg["projects"]), *map(named, also)]) or [WORKERS["claude"]]
+    listing = []
+    for worker in used:
+        if not worker.capabilities.detached or worker.name in unread:
+            continue
+        try:
+            listing += [session | {"worker": worker.name} for session in worker.sessions(pass_env)]
+        except (tools.Hold, OSError, ValueError) as error:
+            if failed is None:
+                raise
+            failed[worker.name] = error
+    return listing
