@@ -34,8 +34,8 @@ PATTERNS = (
 )
 COMPILED = tuple((kind, re.compile(pattern, re.ASCII)) for kind, pattern in PATTERNS)  # \b as JavaScript reads it
 KINDS = tuple(kind for kind, _ in PATTERNS)
-# The deck's own token, if it is ever seen: a string of its shape whose sha256 is in token.hash.
-# serve points this at its sign-in check (tokens.Checker.known); until then nothing is known.
+# The deck's own token, if it is ever seen: a string of its shape that the sign-in check has let in.
+# serve points this at that check (tokens.Checker.known); until then nothing is known.
 TOKEN_SHAPE = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43,128}(?![A-Za-z0-9_-])")
 KNOWN: Callable[[str], Any] | None = None
 

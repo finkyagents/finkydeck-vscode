@@ -55,9 +55,17 @@ files keeps its original content.
 
 - **The sign-in token** is 32 random bytes the extension makes and keeps in VS Code's SecretStorage, which
   the macOS keychain protects. It is never in settings, a log or a webview. The deck keeps only its
-  SHA-256, in `token.hash` (mode 0600), one entry per VS Code profile and at most 4, so a copy of that file
-  lets no one in. Start pairs the window by running `deck pair` with the token on standard input, never
-  on a command line or in the environment.
+  scrypt hash (N=2^14, r=8, p=1, 32 bytes) under a random 16-byte salt of its own, in `token.hash` (mode
+  0600), one entry per VS Code profile and at most 4, so a copy of that file lets no one in. Each entry
+  keeps its salt and scrypt settings beside the hash, so the cost can be raised later. Start pairs the
+  window by running `deck pair` with the token on standard input, never on a command line or in the
+  environment.
+- **Checking the token.** A running deck runs scrypt once per token: after a token passes, it remembers it
+  until it stops, as an HMAC-SHA-256 under a key it makes at random when it starts (never the token itself),
+  and checks later requests against that. Every paired entry is compared on every request, so the time
+  taken says nothing about which one matched. A revoked or re-paired label drops what was remembered for
+  it at once. An entry an older deck kept as a plain SHA-256 still lets its token in, and is rewritten as
+  scrypt the first time it does; `deck pair` writes scrypt only.
 - **FinkyDeck: Reset sign-in** makes a new token and pairs it; the old one stops working at once.
   `python3 -m deck pair --list` names the paired profiles, and `--revoke <label>` drops one. A revoked
   profile stays out until Reset sign-in is run in it.
@@ -96,7 +104,7 @@ files keeps its original content.
 In the outputs below, the deck replaces each known secret shape with `«redacted:<kind>»`: GitHub,
 Anthropic, OpenAI, AWS, Slack and Google keys, JWTs, private key blocks, `Authorization` and `Bearer`
 values, credentials in URLs, `password=`, `secret=`, `token=` and `api_key=` values, and the deck's own
-tokens. The outputs are `deck.log`, each task's history, reason and messages, the reviewer's findings and
+tokens once they have signed in to it. The outputs are `deck.log`, each task's history, reason and messages, the reviewer's findings and
 errors, test output, reports and the session log the task page shows. The extension redacts its notices
 and the log tab with the same patterns; both sides are tested against one shared set of cases.
 
