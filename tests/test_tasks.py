@@ -12,6 +12,7 @@ if importlib.util.find_spec("deck.tasks") is None:
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -1656,29 +1657,86 @@ class TasksTest(ProjectTest):
     def test_merge_finishes_a_pull_request_with_nothing_pending_at_once(self):
         task = self.open_pr()
         tasks.merge(self.cfg, task)
-        # GitHub will not schedule a merge for a pull request that can merge now: it is merged instead.
-        (auto, sent), (plain, again) = self.merges()
-        self.assertEqual((auto, plain, sent), ("AutoMergePull", "MergePull", again))
-        self.assertEqual(sent["expectedHeadOid"], task["pr_head"])
+        # GitHub will not schedule a merge for a pull request that can merge now: it is merged at once.
+        (plain, sent), = self.merges()
+        self.assertEqual((plain, sent["expectedHeadOid"]), ("MergePull", task["pr_head"]))
         self.assertEqual(task["state"], "merged")
         self.assertNotIn("auto_merge", task)
         self.assertEqual(self.fake.gh, [])  # GitHub's API alone, never gh
 
-    def test_merge_falls_back_to_a_plain_merge_where_auto_merge_is_not_allowed(self):
+    def test_merge_finishes_at_once_a_pull_request_whose_failing_check_is_not_required(self):
+        task = self.open_pr()
+        self.fake.pr_view["mergeStateStatus"] = "UNSTABLE"
+        tasks.merge(self.cfg, task)
+        self.assertEqual([done for done, _ in self.merges()], ["MergePull"])
+        self.assertEqual(task["state"], "merged")
+
+    def test_merge_queues_a_pull_request_where_the_base_has_a_merge_queue(self):
+        task = self.open_pr()
+        self.fake.pr_view["isMergeQueueEnabled"] = True
+        tasks.merge(self.cfg, task)
+        self.assertEqual([done for done, _ in self.merges()], ["AutoMergePull"])
+        self.assertEqual((task["state"], task["auto_merge"]), ("pr_open", True))
+
+    def test_merge_merges_one_whose_last_required_check_passed_after_it_was_read(self):
+        task = self.open_pr()
+        self.fake.checks_pending = self.fake.passes_before_auto = True
+        tasks.merge(self.cfg, task)
+        self.assertEqual([done for done, _ in self.merges()], ["AutoMergePull", "MergePull"])
+        self.assertEqual(task["state"], "merged")
+
+    def test_merge_falls_back_to_a_plain_merge_where_auto_merge_is_not_allowed_but_never_past_the_branch_rules(self):
         task = self.open_pr()
         self.fake.auto_merge_allowed = False
-        self.fake.checks_pending = True
-        with self.assertRaisesRegex(tools.Hold, 'Required status check "unit" is expected'):
-            tasks.merge(self.cfg, task)
-        (auto, sent), (plain, again) = self.merges()
-        self.assertEqual((auto, plain, sent), ("AutoMergePull", "MergePull", again))
-        self.assertEqual(sent["mergeMethod"], "SQUASH")
+        self.fake.checks_pending = self.fake.may_bypass = True  # an administrator, whom GitHub would let merge
+        for state, words in (("BLOCKED", "the base branch policy prohibits the merge"),
+                             ("BEHIND", "the head branch is not up to date with the base branch")):
+            self.fake.pr_view["mergeStateStatus"] = state
+            with self.subTest(state=state), self.assertRaisesRegex(tools.Hold, words):
+                tasks.merge(self.cfg, task)
+        self.assertEqual([done for done, _ in self.merges()], ["AutoMergePull", "AutoMergePull"])  # no merge sent
         task, = tasks.load_all()
         self.assertEqual(task["state"], "pr_open")
         self.assertNotIn("auto_merge", task)
-        self.fake.checks_pending = False
+        self.fake.pr_view["mergeStateStatus"] = "UNKNOWN"  # GitHub has not worked it out yet: the merge is GitHub's to refuse
+        self.fake.checks_pending = self.fake.may_bypass = False
         tasks.merge(self.cfg, task)
+        self.assertEqual(self.merges()[-1][0], "MergePull")
+        self.assertEqual(self.merges()[-1][1]["mergeMethod"], "SQUASH")
         self.assertEqual(task["state"], "merged")
+
+    def test_a_fix_checks_brief_stays_small_enough_to_launch_whatever_its_logs_hold(self):
+        # A session's brief goes to it as an argument, and macOS takes 1 MiB of those and the environment.
+        error = "\n##[error]Process completed with exit code 1."
+        logs = {str(job): ("\N{GRINNING FACE}" * 16_000 if job % 2 else "`" * 15_000) + error for job in range(100, 120)}
+        task = self.failing_pr()
+        self.fake.job_logs = logs
+        self.fake.pr_view["statusCheckRollup"] = [
+            {"name": f"check {job}", "conclusion": "FAILURE", "detailsUrl": f"https://github.com/o/r/actions/runs/11/job/{job}"}
+            for job in logs]
+        tasks.fix(self.cfg, task)
+        self.tick()
+        brief = self.fake.launched[-1]["prompt"]
+        self.assertLess(len(brief.encode()), 512 * 1024)
+        self.assertIn("\n- check 100\n\n" + "`" * 15_001 + "\n", brief)
+        self.assertIn("\n- check 119", brief)
+
+    def test_fix_checks_waits_on_github_for_its_logs_no_longer_than_its_limit(self):
+        task = self.failing_pr()
+        with patch("deck.tasks.LOGS_SECONDS", 0):
+            tasks.fix(self.cfg, task)
+        self.assertEqual(self.fake.log_reads, [])
+        self.tick()
+        self.assertIn("\n- links rm -rf (x)\n\n```\nThe deck ran out of time", self.fake.launched[-1]["prompt"])
+
+    def test_a_fix_checks_round_queued_without_its_logs_downloads_them_when_it_starts(self):
+        task = self.failing_pr()
+        tasks.fix(self.cfg, task)
+        shutil.rmtree(tasks.folder(task) / "checks")  # queued by a deck that gave the session gh commands instead
+        self.fake.log_reads.clear()
+        self.tick()
+        self.assertEqual(len(self.fake.log_reads), 1)
+        self.assertIn("##[error]Process completed with exit code 1.\n````\n", self.fake.launched[-1]["prompt"])
 
     def test_fix_checks_briefs_the_failed_checks_and_lands_on_the_same_pull_request(self):
         task = self.failing_pr()

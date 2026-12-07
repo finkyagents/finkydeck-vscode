@@ -237,6 +237,22 @@ class GitHubTest(unittest.TestCase):
         self.assertEqual(double.seen[0]["headers"]["Authorization"], f"Bearer {SHAPED}")
         self.assertNotIn("Authorization", double.seen[1]["headers"])  # the signed URL is its own permission
 
+    def test_a_job_log_is_redacted_whole_before_its_end_is_kept_and_kept_to_a_byte_limit(self):
+        key = ["".join(("-----BEGIN RSA PRIV", "ATE KEY-----")), *(f"MIIEsecret{number}" for number in range(200)),
+               "-----END RSA PRIVATE KEY-----"]
+        error = "##[error]Process completed with exit code 2."
+        log = "\n".join([*(f"line {number}" for number in range(100)), *key, error])
+        wide = "\N{GRINNING FACE}" * 16_000 + "\n" + error  # four bytes a character
+        redirect = (302, None, {"Location": "https://results.example.test/logs/22?sig=signed"})
+        double = Double(redirect, (200, log.encode(), {}), redirect, (200, wide.encode(), {}))
+        with patch("deck.github.client", return_value=client(double, github.Token(SHAPED, None), github.Token(SHAPED, None))):
+            got, kept = github.job_log("acme/widgets", "22"), github.job_log("acme/widgets", "22")
+        # The key's BEGIN line is past the lines kept, and its body is not: it is hidden all the same.
+        self.assertNotIn("MIIEsecret", got)
+        self.assertEqual(got.splitlines()[-2:], [github.mark("private-key"), error])
+        self.assertLessEqual(len(kept.encode()), github.LOG_MOST)
+        self.assertTrue(kept.endswith(error))
+
     def test_a_download_keeps_only_the_end_of_a_large_body(self):
         body = b"x" * 300 + b"end"
         with patch("deck.github.DOWNLOAD_MOST", 100):

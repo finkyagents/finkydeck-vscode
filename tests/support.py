@@ -200,6 +200,8 @@ class FakeTools:
         self.merge_error = ""  # GitHub's refusal of any merge, if anything
         self.checks_pending = False  # required checks still run: auto-merge waits for them, a merge is refused
         self.auto_merge_allowed = True  # whether the repository allows auto-merge
+        self.may_bypass = False  # the account may merge past the base branch's rules, as an administrator may
+        self.passes_before_auto = False  # the last required check passes after the deck read the pull request, before auto-merge
         self.login = "me"  # whom the token GitHub is called with belongs to
         self.repo_labels = [value for key, value in config.DEFAULTS["labels"].items() if key != "section"]  # the repository's
 
@@ -331,24 +333,33 @@ class FakeTools:
         if operation == "OpenPulls":
             return 200, {"data": {"repository": {"pullRequests": {"nodes": self.open_prs}}}}
         if operation == "PullRequest":
-            node = {"id": "PR_7", "url": "https://github.com/o/r/pull/7", "title": "", "body": "", "autoMergeRequest": None} | self.pr_view
+            node = {"id": "PR_7", "url": "https://github.com/o/r/pull/7", "title": "", "body": "", "autoMergeRequest": None,
+                    "isMergeQueueEnabled": False} | self.pr_view | {"mergeStateStatus": self.merge_state()}
             node["commits"] = {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": node.pop("statusCheckRollup")}}}}]}
             return 200, {"data": {"repository": {"pullRequest": node}}}
         refused = self.merge_refusal(operation == "AutoMergePull")
         return 200, {"errors": [{"type": "UNPROCESSABLE", "message": refused}]} if refused else {"data": {"done": {"clientMutationId": None}}}
 
+    def merge_state(self):
+        """The pull request's mergeStateStatus: pr_view's, else BLOCKED while required checks run and CLEAN after."""
+        return self.pr_view.get("mergeStateStatus") or ("BLOCKED" if self.checks_pending else "CLEAN")
+
     def merge_refusal(self, auto):
         """What GitHub refuses a merge with, or None: auto-merge waits for required checks that still run, and is
-        refused for a pull request that can merge now; a merge is refused while they run."""
+        refused for a pull request that can merge now unless a merge queue takes it; a merge is refused while they
+        run, unless the account may bypass the base branch's rules."""
         if self.merge_error:
             return self.merge_error
         if auto and not self.auto_merge_allowed:
             return "Pull request Auto merge is not allowed for this repository"
-        if auto and not self.checks_pending:
-            return "Pull request Pull request is in clean status"
+        if auto and self.passes_before_auto:
+            self.checks_pending = False
+        state = self.merge_state()
+        if auto and state in ("CLEAN", "HAS_HOOKS", "UNSTABLE") and not self.pr_view.get("isMergeQueueEnabled"):
+            return f"Pull request Pull request is in {state.lower()} status"
         if auto:
             self.pr_view["autoMergeRequest"] = {"mergeMethod": "SQUASH"}
-        elif self.checks_pending:
+        elif self.checks_pending and not self.may_bypass:
             return 'Pull request Required status check "unit" is expected.'
         else:
             self.pr_view["state"] = "MERGED"
