@@ -637,6 +637,64 @@ class SupervisorTest(AgentEnvironmentTest):
                          {"PATH": "/bin", "GH_TOKEN": "t", "EMPTY": "", "SPACED": "a b=c", "A": None})
 
 
+class SignInTest(ToolsTest):
+    def setUp(self):
+        super().setUp()
+        patcher = patch.dict(tools._signed_in, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def answers(self, *replies):
+        """A spawn that answers each status command with the next (exit code, output), noting what it ran."""
+        asked, replies = [], list(replies)
+
+        def spawn(args, cwd=None, timeout=60, env=None, **output):
+            asked.append((args, env))
+            code, printed = replies.pop(0)
+            if isinstance(code, BaseException):
+                raise code
+            return subprocess.CompletedProcess(args, code, printed, "")
+        return asked, spawn
+
+    def test_each_agent_says_it_is_signed_out_as_its_status_command_prints_it(self):
+        signed_out = {"claude": (1, json.dumps({"loggedIn": False, "authMethod": "none"})), "codex": (1, "Not logged in\n")}
+        for name, reply in signed_out.items():
+            asked, spawn = self.answers(reply)
+            deck = {"PATH": "/bin", "PROXY": "http://proxy", "CODEX_HOME": "/c", "GH_TOKEN": "gho_x"}
+            with patch("deck.tools.spawn", spawn), patch.dict(os.environ, deck, clear=True):
+                self.assertFalse(tools.signed_in(name, ("PROXY",)))
+            # The environment a session of the agent gets: its own settings and pass_env, never GitHub's.
+            own = {"CODEX_HOME": "/c"} if name == "codex" else {}
+            self.assertEqual(asked, [(tools.AGENT_LOGIN[name][0], {"PATH": "/bin", "PROXY": "http://proxy", **own})])
+        self.assertEqual(tools.AGENT_LOGIN["claude"][1], "claude auth login")
+        self.assertEqual(tools.AGENT_LOGIN["codex"][1], "codex login")
+
+    def test_a_status_the_deck_cannot_read_counts_as_signed_in_and_the_start_says_what_failed(self):
+        for reply in ((0, json.dumps({"loggedIn": True})), (0, "Logged in using ChatGPT\n"), (1, "error: unknown command"),
+                      (2, "not json"), (subprocess.TimeoutExpired("claude", 20), ""), (OSError("no such file"), "")):
+            asked, spawn = self.answers(reply)
+            with patch("deck.tools.spawn", spawn):
+                self.assertTrue(tools.signed_in("claude"), reply)
+            tools._signed_in.clear()
+        asked, spawn = self.answers()
+        with patch("deck.tools.spawn", spawn):
+            self.assertTrue(tools.signed_in("copilot"))  # no status command known for it
+        self.assertEqual(asked, [])
+
+    def test_a_sign_in_is_read_again_only_after_a_while_and_a_sign_out_every_time(self):
+        asked, spawn = self.answers((1, "Not logged in"), (1, "Not logged in"), (0, "Logged in"))
+        with patch("deck.tools.spawn", spawn), patch("deck.tools.time.time", lambda: 1000.0):
+            self.assertFalse(tools.signed_in("codex"))
+            self.assertFalse(tools.signed_in("codex"))  # the owner may have signed in since: asked again
+            self.assertTrue(tools.signed_in("codex"))
+            self.assertTrue(tools.signed_in("codex"))  # remembered
+        self.assertEqual(len(asked), 3)
+        asked, spawn = self.answers((1, "Not logged in"))
+        with patch("deck.tools.spawn", spawn), patch("deck.tools.time.time", lambda: 1000.0 + tools.LOGIN_SECONDS + 1):
+            self.assertFalse(tools.signed_in("codex"))
+        self.assertEqual(len(asked), 1)
+
+
 class ReviewTest(ToolsTest):
     def test_codex_gets_model_and_effort_on_the_command_line(self):
         captured = []
