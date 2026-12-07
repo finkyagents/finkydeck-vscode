@@ -37,14 +37,19 @@ class Copilot(turns.Turns):
         if add_dirs:  # Claude's settings file keeps them read-only; Copilot reads no such file
             raise tools.Hold("add_dirs: Copilot cannot be kept from writing in those folders, so the deck gives it "
                              "none; empty add_dirs to run this project's tasks on Copilot")
-        if budget is not None and budget < LEAST_CREDITS:
-            # Copilot would take its least instead, and could spend past the cap before the deck reads a checkpoint.
-            raise tools.Hold(f"Only {budget:g} AI credits are left of this task's cap, and Copilot takes at least "
-                             f"{LEAST_CREDITS} for a session: raise agents.copilot.cap by {LEAST_CREDITS - budget:g} to go on")
+        if why := self.short(budget):
+            raise tools.Hold(why)
         return [self.name, f"--prompt={prompt}", "--output-format=json", "--no-ask-user", "--disable-builtin-mcps",
                 *MODES.get(mode, ()), *([f"--model={model}"] if model else []),
                 *([f"--reasoning-effort={effort}"] if effort else []),
                 *([f"--max-ai-credits={int(budget)}"] if budget is not None else [])]
+
+    def short(self, budget):
+        if budget is None or budget >= LEAST_CREDITS:
+            return None
+        # Copilot would take its least instead, and could spend past the cap before the deck reads a checkpoint.
+        return (f"Only {budget:g} AI credits are left of this task's cap, and Copilot takes at least {LEAST_CREDITS} "
+                f"for a session: raise agents.copilot.cap by {LEAST_CREDITS - budget:g} to go on")
 
     def resume(self, own, prompt, mode, model, effort, add_dirs, settings, budget=None):
         return [*self.command(prompt, mode, model, effort, add_dirs, settings, budget), f"--session-id={own}"]

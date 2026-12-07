@@ -1155,10 +1155,11 @@ def signed_out(cfg, task, role, agent):
 
 
 def need_worker(cfg, task):
-    """Hold a task whose worker is about to start while it is signed out, or once the task has used its cap,
-    before the stage moves it on."""
+    """Hold a task whose worker is about to start while it is signed out, once the task has used its cap, or
+    when less is left of it than the worker takes for a session, before the stage moves it on."""
     agent = workers.of(cfg, task["project"])
-    if why := signed_out(cfg, task, "worker", agent.name) or over_cap(cfg, task, agent):
+    if why := (signed_out(cfg, task, "worker", agent.name) or over_cap(cfg, task, agent)
+               or agent.short(budget(cfg, task, agent))):
         raise Hold(why)
 
 
@@ -2104,8 +2105,8 @@ def held_back(cfg, task, hold):
 
 def followed(all_tasks):
     """The agents whose sessions tasks follow, as each task's own started them: a project may since have
-    moved its worker to another agent."""
-    return list(dict.fromkeys(task["worker"] for task in all_tasks if task.get("worker") and task["state"] in ("working", "answered")))
+    moved its worker to another agent. A task saved before tasks named their worker follows Claude's."""
+    return list(dict.fromkeys(worker(task).name for task in all_tasks if task["state"] in ("working", "answered")))
 
 
 def tick(cfg, listing, hold=None, listed_at=None, labels=None, unread=()):

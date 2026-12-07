@@ -81,6 +81,11 @@ class Worker(Protocol):
         own unit; 0 for an agent that reads none."""
         return 0
 
+    def short(self, budget):
+        """Why a session may not start on `budget`, what is left of the task's cap (None: no cap), when the agent
+        takes more than that for a session; None when it may."""
+        return None
+
 
 class Claude(Worker):
     """Claude Code's background sessions. Every call goes through deck.tools at the time it is made."""
@@ -150,10 +155,22 @@ def named(name):
     return WORKERS.get(name) or WORKERS["claude"]
 
 
-def sessions(cfg, pass_env=(), also=(), unread=()):
+def sessions(cfg, pass_env=(), also=(), unread=(), failed=None):
     """The sessions of every agent with detached sessions that a project works with, or that `also` names (the
     agents tasks follow, which their project may since have left), as one listing, but for the agents named in
-    `unread`. Each entry names its agent under `worker`, since two agents' sessions can have the same id."""
+    `unread`. Each entry names its agent under `worker`, since two agents' sessions can have the same id.
+
+    An agent whose listing fails raises, unless `failed` is a dict: its error is then kept there under the
+    agent's name and the other agents are still listed, so one agent's broken listing stops no other's tasks."""
     used = dict.fromkeys([*(of(cfg, project) for project in cfg["projects"]), *map(named, also)]) or [WORKERS["claude"]]
-    return [session | {"worker": worker.name} for worker in used if worker.capabilities.detached and worker.name not in unread
-            for session in worker.sessions(pass_env)]
+    listing = []
+    for worker in used:
+        if not worker.capabilities.detached or worker.name in unread:
+            continue
+        try:
+            listing += [session | {"worker": worker.name} for session in worker.sessions(pass_env)]
+        except (tools.Hold, OSError, ValueError) as error:
+            if failed is None:
+                raise
+            failed[worker.name] = error
+    return listing

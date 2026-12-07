@@ -171,9 +171,11 @@ def loop(cfg):
                 hold_missing(cfg, why)
             # With no Claude there is no Claude session list to read: a task working in one is left as it is,
             # not held as gone, and followed again once Claude is back. A turn-based agent's sessions are files.
-            unread = {"claude"} & missing.keys()
+            # A listing that fails leaves its agent's tasks the same way, and the other agents' tasks move on.
+            unread, failed = {"claude"} & missing.keys(), {}
             listed_at, all_tasks = time.time(), tasks.load_all()
-            listing = workers.sessions(cfg, tasks.passed_env(cfg), tasks.followed(all_tasks), unread)
+            listing = workers.sessions(cfg, tasks.passed_env(cfg), tasks.followed(all_tasks), unread, failed)
+            unread |= failed.keys()
             waiting = any(task["state"] == "queued" for task in all_tasks)
             # Work starts only on a reading at most limits_often_seconds old; otherwise the limits loop reads it.
             # Its hold is Claude's, so it holds only work on Claude.
@@ -185,7 +187,8 @@ def loop(cfg):
                     return
                 tasks.tick(cfg, listing, hold, listed_at, labels, unread)
             before = json.dumps(STATUS, sort_keys=True, default=str)
-            STATUS.update(listing=listing, windows=quota["windows"], hold=quota["hold"], error="")
+            STATUS.update(listing=listing, windows=quota["windows"], hold=quota["hold"], error=redact.redact(
+                "; ".join(f"{name}: {type(fault).__name__}: {fault}" for name, fault in failed.items())))
             retire(cfg)
         except Exception as error:  # noqa: BLE001 -- keep the loop alive; the sidebar shows what went wrong
             before = json.dumps(STATUS, sort_keys=True, default=str)
