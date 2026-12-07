@@ -1000,13 +1000,12 @@ def create_app(cfg, sent):
 
 def onboarded(cfg, creation, server):
     """Serve the page until it ends; a created App's settings are taken at once, and Setup reads the sign-in again.
-    A sign-in under way is the old App's: it stops, before the new App is taken, so a sign-in started after is the new
-    App's. One started in between is refused as it finishes, as config.toml names another App by then."""
+    A sign-in under way is the old App's: it stops, and the new App is taken, under the lock a sign-in starts under,
+    so the next sign-in is the new App's. The loop never takes that lock under tasks.LOCK, so the order is safe."""
     onboard.serve(creation, server, tools.STOPPING.is_set)
     if creation.app is not None:
-        with SIGNIN.lock:
+        with SIGNIN.lock, tasks.LOCK:
             SIGNIN.device, SIGNIN.error = None, ""
-        with tasks.LOCK:
             reload(cfg)
 
 

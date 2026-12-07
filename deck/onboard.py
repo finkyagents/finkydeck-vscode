@@ -90,7 +90,8 @@ class Creation:
 
     def created(self, code):
         """Convert the code, keep the key and name the App in config.toml. Every sign-in kept is another App's: it is
-        dropped under the lock a sign-in is kept under, so one that finishes later finds the new App and is refused."""
+        dropped under the lock a sign-in is kept under, so one that finishes later finds the new App and is refused,
+        and before the App is named, so a sign-in the Keychain keeps never pairs with the new App."""
         got = convert(code, self.base, self.handlers)
         app = {"id": got.get("id"), "slug": got.get("slug"), "client_id": got.get("client_id"),
                "owner": (got.get("owner") or {}).get("login")}
@@ -105,17 +106,19 @@ class Creation:
         with github.locked():
             try:
                 config.rewrite(lambda raw: self.name_app(raw, app))
-            except (ValueError, OSError) as problem:
+            except (ValueError, OSError, tools.Hold) as problem:
                 raise tools.Hold(f"GitHub App {app['slug']} is created on GitHub, but the deck's settings do not name "
                                  f"it: {problem}. Set it in Settings, or delete it on GitHub.") from None
-            github.keychain(system.keychain_delete)
         return app
 
     def name_app(self, raw, app):
-        """Name the App in config.toml in one write, unless another was set since the user said to replace this one."""
+        """Name the App in config.toml in one write, unless another was set since the user said to replace this one.
+        The sign-in kept goes first: one the Keychain does not drop leaves config.toml naming the App it came from."""
         if (raw.get("github_app_client_id") or "") != self.previous:
             raise ValueError("another GitHub App was set while this one was created")
+        github.keychain(system.keychain_delete)
         raw["github_app_client_id"], raw["github_app_slug"] = app["client_id"], app["slug"]
+
 
 def page(title, body):
     return (f"<!doctype html><html><head><meta charset='utf-8'><title>FinkyDeck: {title}</title></head>"
