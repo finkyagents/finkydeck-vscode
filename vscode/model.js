@@ -606,7 +606,7 @@ function taskCard(task) {
 // repository or board (GET /api/signin/access), one row per problem, each naming its fix. A user's token does not
 // see an install request that an organization's owners have yet to approve, so an organization the user said they
 // sent a request to (`requested`: lower-case owner -> epoch seconds), where they still see no installation, reads
-// as waiting for that approval, for REQUEST_DAYS.
+// as waiting for that approval, for REQUEST_DAYS, or until githubRequested drops it.
 const REQUEST_DAYS = 30;
 /** @param {unknown} url @returns {string} the URL if it is a page on github.com, else "" */
 function githubLink(url) {
@@ -707,6 +707,22 @@ function githubModel(signin, access, requested, now) {
                 ...(url ? { action: "githubOpen" } : shown.action ? {} : { fix: "" }), problem, owner: r.owner, account: String(r.account || "") });
   }
   return { signedIn, app, known: true, rows };
+}
+
+/**
+ * The install requests still worth remembering after a check of the App's access: an organization the deck says the
+ * user may install the App on (not_installed), or where they now see an installation, needs no owner's approval, so
+ * its request is dropped. A check that failed or ran out says nothing of installations and drops none.
+ * @param {Record<string, number>} requested lower-case owner -> epoch seconds @param {any} access GET /api/signin/access
+ * @returns {Record<string, number>}
+ */
+function githubRequested(requested, access) {
+  const kept = { ...(requested || {}) };
+  if (!access || access.error || access.expired || !Array.isArray(access.projects)) return kept;
+  for (const r of access.projects) {
+    if (r && typeof r.owner === "string" && r.problem !== "not_visible") delete kept[r.owner.toLowerCase()];
+  }
+  return kept;
 }
 
 // The boards a picker offers: the open ones from GET /api/boards.
@@ -1702,7 +1718,7 @@ module.exports = {
   pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, setupRows, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf,
   KINDS, kindChoices, taskForm, specPrompt, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
-  taskCard, boardChoices, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, githubModel,
+  taskCard, boardChoices, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, githubModel, githubRequested,
   RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, boardFilter, boardView, epicOf, epicOptions, boardBadges, createRepos, boardCreate,
   READINESS, readinessOf, BOARD_COMMANDS, boardMessage, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, laneTickets, takeoverConfirm,
   TASK_ACTIONS, validTaskId, taskTabs, taskPage, worktreePath, findingPlace, FILE_SCHEME, filePath, parseFilePath, fileRoute,

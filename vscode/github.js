@@ -62,6 +62,10 @@ function create(context, { call, changed, deck }) {
     }
     if (!mine(key)) return;
     access = answer;
+    // An owner who may install the App, or an installation that appeared, ends the wait for an owner's approval.
+    const asked = context.globalState.get(REQUESTED, {});
+    const kept = model.githubRequested(asked, answer);
+    if (Object.keys(kept).length !== Object.keys(asked).length) await context.globalState.update(REQUESTED, kept);
     changed();
   }
 

@@ -498,16 +498,29 @@ def answered(client, path):
     return got if isinstance(got, dict) else {}
 
 
-def missing(client, owner, login):
+def owned(client):
+    """The organizations the signed-in user owns, by login in lower case. One organization's membership needs the
+    App's Members permission, which it has nowhere it is not installed yet, but the user's list of memberships
+    needs none, so it is the one read that can say an owner may install the App. A list GitHub refuses owns none."""
+    try:
+        found = listed(client, "/user/memberships/orgs")
+    except Refused as refused:
+        if refused.status == 401:
+            raise
+        return set()
+    return {one["organization"]["login"].lower() for one in found
+            if one.get("state") == "active" and one.get("role") == "admin" and isinstance(one.get("organization"), dict)
+            and isinstance(one["organization"].get("login"), str)}
+
+
+def missing(client, owner, login, owns):
     """Why `owner` shows no installation: not_installed where the user would see one, on their own account or an
     organization they own, else not_visible, as an installation that gives the user no repository is not listed."""
     own = owner.lower() == login().lower()
     account = answered(client, f"/users/{urllib.parse.quote(owner)}").get("type", "")
     if own:
         return account, "not_installed"
-    member = answered(client, f"/user/memberships/orgs/{urllib.parse.quote(owner)}") if account == "Organization" else {}
-    owns = member.get("state") == "active" and member.get("role") == "admin"
-    return account, "not_installed" if owns else "not_visible"
+    return account, "not_installed" if account == "Organization" and owner.lower() in owns() else "not_visible"
 
 
 def owner_problem(one):
@@ -523,11 +536,11 @@ def row(pairs, owner, account, problem, url):
             "owner": owner, "account": account, "problem": problem, "url": url}
 
 
-def owner_rows(client, owner, one, pairs, login):
+def owner_rows(client, owner, one, pairs, login, owns):
     """The answers for one owner's repositories: one for each repository the installation leaves out, one for a
     problem of the whole installation, and one for each repository that has neither."""
     if one is None:
-        return [row(pairs, owner, *missing(client, owner, login), "")]
+        return [row(pairs, owner, *missing(client, owner, login, owns), "")]
     url = one.get("html_url") if str(one.get("html_url") or "").startswith("https://github.com/") else ""
     account = one["account"].get("type", "")
     reached = selected(client, one) if one.get("repository_selection") == "selected" else None
@@ -549,8 +562,9 @@ def access(client, repos):
     try:
         found = installations(client)
         login = functools.cache(lambda: str(answered(client, "/user").get("login") or ""))
+        owns = functools.cache(lambda: owned(client))
         return [answer for key, pairs in sorted(by_owner.items())
-                for answer in owner_rows(client, pairs[0][0].split("/")[0], found.get(key), pairs, login)]
+                for answer in owner_rows(client, pairs[0][0].split("/")[0], found.get(key), pairs, login, owns)]
     except Refused as refused:
         if refused.status == 401:
             raise Lapsed(f"GitHub refused the sign-in; {SIGN_IN}") from None
