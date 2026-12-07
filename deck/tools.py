@@ -175,6 +175,35 @@ def agent_env(agent, pass_env=(), environ=None):
             if (key in named or key.startswith(AGENT_OWN.get(agent, ()))) and not key.upper().startswith(GITHUB_ENV)}
 
 
+# Each agent command line's status command, which exits 1 when it is signed out, and the command that signs
+# it in. Each says so in words of its own, so an exit 1 for any other reason, such as an older version with
+# no such command, is not read as signed out.
+AGENT_LOGIN = {"claude": (["claude", "auth", "status"], "claude auth login"),
+               "codex": (["codex", "login", "status"], "codex login")}
+SIGNED_OUT = {"claude": re.compile(r'"loggedIn"\s*:\s*false'), "codex": re.compile(r"^Not logged in", re.MULTILINE)}
+LOGIN_SECONDS = 600  # how long a sign-in the status command read is trusted before it is read again
+_signed_in: dict[str, float] = {}  # agent -> when its status command last said it is signed in
+
+
+def signed_in(agent, pass_env=()):
+    """Whether `agent`'s command line is signed in, as its status command says, in the environment a session
+    of it gets. A sign-out is read again each time, so a sign-in shows on the next call; a sign-in is trusted
+    for LOGIN_SECONDS. What the deck cannot read (no status command for the agent, one that fails another
+    way or gives no answer) counts as signed in: the agent's start then fails, saying why."""
+    if agent not in AGENT_LOGIN or time.time() - _signed_in.get(agent, -LOGIN_SECONDS) < LOGIN_SECONDS:
+        return True
+    try:
+        done = spawn(AGENT_LOGIN[agent][0], timeout=20, env=agent_env(agent, pass_env), text=True, encoding="utf-8")
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    if done.returncode == 1 and SIGNED_OUT[agent].search(f"{done.stdout}\n{done.stderr}"):
+        _signed_in.pop(agent, None)
+        return False
+    if done.returncode == 0:
+        _signed_in[agent] = time.time()
+    return True
+
+
 # GitHub issues, read and written through deck.github
 
 def repo_args(repo):

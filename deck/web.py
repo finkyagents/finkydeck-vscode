@@ -16,14 +16,15 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs
 
-from . import board, config, events, github, keep, preflight, redact, system, tasks, tokens, tools, workers
+from . import board, config, events, github, keep, preflight, redact, reviewers, system, tasks, tokens, tools, workers
 from .tools import Hold
 
 ROOT = Path(__file__).resolve().parents[1]  # the checkout the deck runs from
 LABEL = "local.finkydeck"  # the LaunchAgent `deck install` writes
 NEEDED = ("gh", "git")  # the command lines serve cannot start without
 # The agent command lines a task's stages run, each with the command that installs it. The deck starts
-# without them; a task whose next stage needs one that is missing is held, naming it (hold_missing).
+# without them; a task whose next stage needs one that is missing or signed out is held, naming the fix
+# (unavailable, hold_missing).
 AGENTS = {"claude": "brew install --cask claude-code", "codex": "brew install --cask codex"}
 BODY_LIMIT = 1_000_000  # the largest JSON body the API reads
 
@@ -100,49 +101,62 @@ def missing_agents():
 
 
 def agent_for(cfg, task):
-    """The agent command line the task's next stage starts, if the loop can tell before it starts it: Claude
-    for queued work and for the revision round a finished test run or review starts, Codex for a review
-    that is not running and has left no result."""
-    if task["state"] == "queued" and not task.get("collect"):  # collecting a report runs tests first, then Codex
-        return "claude"
+    """The agent command line the task's next stage starts, if the loop can tell before it starts it, as its
+    project's roles name it: the worker for queued work and for the revision round a finished test run or
+    review starts, the reviewer for a review that is not running and has left no result."""
+    if task["state"] == "queued" and not task.get("collect"):  # collecting a report runs tests first, then the review
+        return workers.of(cfg, task["project"]).name
     if task["state"] == "testing":
         outcome = None if tools.running(tasks.tests_file(task)) else tasks.test_run(task)
         failed = isinstance(outcome, dict) and outcome.get("passed") is False
-        return "claude" if failed and tasks.revises(cfg, task) else None
+        return workers.of(cfg, task["project"]).name if failed and tasks.revises(cfg, task) else None
     if task["state"] != "reviewing" or tools.running(tasks.review_file(task)):
         return None
     if not tasks.review_file(task).is_file():
-        return "codex"
+        return reviewers.chosen(cfg["projects"][task["project"]])[0].name
     try:
         review = tools.read_review(tasks.review_file(task))
     except (Hold, OSError, ValueError):  # the pass that reads it holds the task, saying why
         return None
-    return "claude" if tasks.sends_back(cfg, review) and tasks.revises(cfg, task) else None
+    return workers.of(cfg, task["project"]).name if tasks.sends_back(cfg, review) and tasks.revises(cfg, task) else None
 
 
-def hold_missing(cfg, missing):
-    """Hold each task whose next stage needs an agent command line that is not on the deck's PATH, with the
-    command that installs it. The hold comes before the stage moves the task on, so a revision round is not
+def unavailable(cfg):
+    """Why each agent command line a task's next stage needs cannot start, by its name: it is not on the deck's
+    PATH, or it is signed out. Only the agents some task needs now are looked for, so the deck runs with none
+    of them, and a held task needs none."""
+    why = {}
+    for name in sorted({agent_for(cfg, task) for task in tasks.load_all()} - {None}):
+        if not shutil.which(name):
+            install = f" with `{AGENTS[name]}`" if name in AGENTS else ""
+            why[name] = f"`{name}` is not on the deck's PATH. Install it{install}, then Retry."
+        elif not tools.signed_in(name, tasks.passed_env(cfg)):
+            why[name] = f"`{name}` is not signed in. Sign in with `{tools.AGENT_LOGIN[name][1]}`, then Retry."
+    return why
+
+
+def hold_missing(cfg, why):
+    """Hold each task whose next stage needs an agent command line that cannot start, with `why`: the fix
+    unavailable() names. The hold comes before the stage moves the task on, so a revision round is not
     yet counted and Retry reads the same test run or review again. Called under tasks.LOCK."""
     for task in tasks.load_all():
         name = agent_for(cfg, task)
-        if name not in missing:
+        if name not in why:
             continue
-        # A review whose start found no Codex left an .error; this hold says the same, and how to fix it.
+        # A review whose start failed for want of its agent left an .error; this hold says the same, and how to fix it.
         tasks.review_file(task).with_suffix(".error").unlink(missing_ok=True)
-        task.update(held_from=task["state"], state="held",
-                    reason=f"`{name}` is not on the deck's PATH. Install it with `{missing[name]}`, then Retry.")
+        task.update(held_from=task["state"], state="held", reason=why[name])
         tasks.save(task)
 
 
 def loop(cfg):
     while True:
         try:
-            missing = missing_agents()
+            missing, why = missing_agents(), unavailable(cfg)
             with tasks.LOCK:
                 if SHUTTING.is_set():
                     return
-                hold_missing(cfg, missing)
+                hold_missing(cfg, why)
             # With no Claude there is no session list to read. An empty one marked as read before any launch
             # tells the pass nothing about a working session: it is left as it is, not held as gone, and
             # followed again once Claude is back.
