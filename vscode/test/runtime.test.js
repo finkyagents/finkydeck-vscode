@@ -69,3 +69,33 @@ test("what a cut-short copy left is removed once it is old, and a bad VERSION is
   assert.deepEqual(runtime.toRemove(["0.5.0", "current", "0.4.9", "0.6.0", "notes"], "0.6.0"), ["0.4.9"]);
   assert.deepEqual(runtime.toRemove(["0.5.0", "0.6.0"], "0.6.0", 1), ["0.5.0"]);
 });
+
+test("on Windows, current is a junction to the version's folder, removed and made again rather than renamed over", (t) => {
+  const root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-home-")), "runtime");
+  t.after(() => fs.rmSync(path.dirname(root), { recursive: true, force: true }));
+  // Windows refuses to rename onto a link that exists, as it refuses any rename onto current here.
+  const rename = fs.renameSync;
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (path.basename(String(to)) === "current" && fs.existsSync(to)) throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+    return rename(from, to);
+  });
+  const made = [];
+  const symlink = fs.symlinkSync;
+  t.mock.method(fs, "symlinkSync", (target, at, type) => {
+    made.push(type);
+    return symlink(target, at, type);
+  });
+  for (const version of ["0.6.0", "0.6.1", "0.6.0"]) {
+    const done = runtime.prepare({ bundled: carried(version), root, start: true, platform: "win32" });
+    // A junction holds an absolute path: Windows resolves no relative one.
+    assert.equal(fs.readlinkSync(done.current), path.join(root, version));
+    assert.equal(fs.realpathSync(path.join(done.current, "deck")), fs.realpathSync(path.join(root, version, "deck")));
+  }
+  assert.deepEqual(made, ["junction", "junction", "junction"]);
+  assert.deepEqual(fs.readdirSync(root).sort(), ["0.6.0", "0.6.1", "current"]);
+  // A real folder named current is not the link this made: it is left alone, and Start says so.
+  fs.unlinkSync(path.join(root, "current"));
+  fs.mkdirSync(path.join(root, "current", "keep"), { recursive: true });
+  assert.throws(() => runtime.prepare({ bundled: carried("0.6.1"), root, start: true, platform: "win32" }), /current/);
+  assert.ok(fs.existsSync(path.join(root, "current", "keep")));
+});
