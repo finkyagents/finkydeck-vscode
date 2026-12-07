@@ -76,7 +76,8 @@ class WorkerTest(ProjectTest):
         registry = patch.dict(workers.WORKERS, {"double": self.double})
         registry.start()
         self.addCleanup(registry.stop)
-        self.cfg["projects"]["demo"] = self.cfg["projects"]["demo"] | {"worker": {"agent": "double", "model": "d-large", "effort": ""}}
+        self.cfg["projects"]["demo"] = self.cfg["projects"]["demo"] | {"worker": {"agent": "double", "model": "d-large", "effort": ""},
+                                                                     "repo": "o/r"}
 
     def pass_with(self, word, detail=""):
         """One pass of the loop, in which every session of the double reports `word`."""

@@ -1,5 +1,5 @@
 """A bot App's installation tokens: minted against the local double of GitHub's API with a JWT signed by a throwaway
-key that the Keychain is faked to hold, kept until near their expiry, and handed to gh as GH_TOKEN."""
+key that the Keychain is faked to hold, kept until near their expiry, and the token a project's new pull request is opened with."""
 
 import datetime
 import json
@@ -84,18 +84,18 @@ class AppTokenTest(unittest.TestCase):
                 self.assertNotIn(sent(double)[0], str(caught.exception))
                 self.assertIsNone(provider.held)
 
-    def test_gh_gets_the_bot_token_only_for_a_project_that_names_its_app(self):
+    def test_a_pull_request_is_opened_as_the_bot_only_for_a_project_that_names_its_app(self):
         held = Mock(token=Mock(return_value=github.Token(MINTED, None)))
         with patch("deck.github.installation", return_value=held) as made:
-            self.assertIsNone(github.bot_env({}))
-            self.assertIsNone(github.bot_env({"bot": {"app_id": "", "installation_id": ""}, "repo": REPO}))
+            self.assertIsNone(github.bot_installation({}))
+            self.assertIsNone(github.bot_installation({"bot": {"app_id": "", "installation_id": ""}, "repo": REPO}))
             for half in ({"app_id": APP}, {"installation_id": INSTALLATION}):  # Settings saves one at a time
                 with self.assertRaisesRegex(tools.Hold, "both bot.app_id and bot.installation_id"):
-                    github.bot_env({"bot": half, "repo": REPO})
+                    github.bot_installation({"bot": half, "repo": REPO})
             bot = {"bot": {"app_id": APP, "installation_id": INSTALLATION}}
-            self.assertEqual(github.bot_env(bot | {"repo": REPO}, {"PATH": "/bin"}), {"PATH": "/bin", "GH_TOKEN": MINTED})
+            self.assertIs(github.bot_installation(bot | {"repo": REPO}), held)
             with self.assertRaisesRegex(tools.Hold, "no GitHub repository"):
-                github.bot_env(bot | {"repo": ""})
+                github.bot_installation(bot | {"repo": ""})
         made.assert_called_once_with(APP, INSTALLATION, "widgets")
         github.installation.cache_clear()
         self.assertIs(github.installation(APP, INSTALLATION, "widgets"), github.installation(APP, INSTALLATION, "widgets"))

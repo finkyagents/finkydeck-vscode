@@ -3,6 +3,7 @@ so it runs where no port may be bound: REST and GraphQL calls, errors, redaction
 
 import http.client
 import http.server
+import io
 import json
 import socket
 import threading
@@ -203,3 +204,41 @@ class GitHubTest(unittest.TestCase):
                 self.assertIn(text, str(caught.exception))
         run.assert_any_call(["gh", "auth", "token", "--hostname=github.com"], cwd="/work", timeout=30, shown="gh auth token")
         run.assert_any_call(["gh", "auth", "token", "--hostname=ghe.example"], cwd=None, timeout=30, shown="gh auth token")
+
+    def test_a_pull_request_reads_as_gh_pr_view_gave_it_with_its_head_commits_checks(self):
+        check = {"__typename": "CheckRun", "name": "unit", "status": "COMPLETED", "conclusion": "FAILURE",
+                 "detailsUrl": "https://github.com/acme/widgets/actions/runs/1/job/2"}
+        status = {"__typename": "StatusContext", "context": "ci/outside", "state": "PENDING", "targetUrl": None}
+        node = {"id": "PR_kw", "state": "OPEN", "mergeable": "CONFLICTING", "headRefOid": "a" * 40,
+                "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": [check, status]}}}}]}}
+        double = Double((200, {"data": {"repository": {"pullRequest": node}}}, RATE),
+                        (200, {"data": {"repository": {"pullRequest": node | {"commits": {"nodes": [{"commit": {"statusCheckRollup": None}}]}}}}}, RATE))
+        with patch("deck.github.client", return_value=client(double, github.Token(PLAIN, None), github.Token(PLAIN, None))):
+            got = github.pull("https://github.com/acme/widgets/pull/7")
+            self.assertEqual(github.pull("https://github.com/acme/widgets/pull/7/")["statusCheckRollup"], [])  # no checks yet
+        self.assertEqual(got, {"id": "PR_kw", "state": "OPEN", "mergeable": "CONFLICTING", "headRefOid": "a" * 40,
+                               "statusCheckRollup": [check, status]})
+        self.assertEqual(double.seen[0]["body"]["variables"], {"owner": "acme", "name": "widgets", "number": 7})
+        for url in ("https://github.com/acme/widgets/issues/7", "https://example.com/acme/widgets/pull/7", "acme/widgets#7"):
+            with self.subTest(url=url), self.assertRaisesRegex(tools.Hold, "not a pull request on github.com"):
+                github.pull(url)
+
+    def test_a_job_log_is_fetched_where_github_redirects_without_the_token_and_ends_at_its_last_error(self):
+        log = "\n".join([*(f"line {number}" for number in range(300)), "##[error]Process completed with exit code 2.", "Post job cleanup."])
+        double = Double((302, None, {"Location": "https://results.example.test/logs/22?sig=signed"}), (200, log.encode(), {}),
+                        (302, None, {"Location": "http://results.example.test/logs/22"}))
+        with patch("deck.github.client", return_value=client(double, github.Token(SHAPED, None), github.Token(SHAPED, None))):
+            got = github.job_log("acme/widgets", "22")
+            with self.assertRaisesRegex(tools.Hold, "not over HTTPS"):
+                github.job_log("acme/widgets", 22)
+        self.assertEqual(got.splitlines()[-1], "##[error]Process completed with exit code 2.")
+        self.assertEqual(len(got.splitlines()), github.LOG_LINES)
+        self.assertEqual([seen["path"] for seen in double.seen[:2]], ["/repos/acme/widgets/actions/jobs/22/logs", "/logs/22?sig=signed"])
+        self.assertEqual(double.seen[0]["headers"]["Authorization"], f"Bearer {SHAPED}")
+        self.assertNotIn("Authorization", double.seen[1]["headers"])  # the signed URL is its own permission
+
+    def test_a_download_keeps_only_the_end_of_a_large_body(self):
+        body = b"x" * 300 + b"end"
+        with patch("deck.github.DOWNLOAD_MOST", 100):
+            kept = github.tail(io.BytesIO(body))
+        self.assertEqual(kept, body[-100:])
