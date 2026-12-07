@@ -205,7 +205,7 @@ function host(/** @type {Record<string, any>} */ answers, deck = () => "http://1
     const got = answers[key];
     return typeof got === "function" ? got(deck()) : got;
   };
-  return { github: githubHost.create(context, { call, changed: () => {}, deck }), calls };
+  return { github: githubHost.create(context, { call, changed: () => {}, deck }), calls, store };
 }
 
 test("Sign in shows the code, then copies it and opens GitHub's verification page", async () => {
@@ -287,6 +287,40 @@ test("opening the install page for an organization records a request only when t
   answer = (_message, ...choices) => choices[0];
   await github.open(shown);
   assert.deepEqual(github.model().rows.map((r) => r.problem), ["approval_pending"]);
+});
+
+test("a remembered request is dropped once the user may install the App themselves, or an installation appears", () => {
+  const asked = { acme: NOW - 3600, beta: NOW - 3600, gone: NOW - 3600 };
+  const beta = row("", { owner: "beta", repo: "beta/x" });
+  // An owner installs at once, and an installation the user sees needs no approval; an organization they still
+  // cannot see keeps waiting, and one the check did not reach keeps what was said of it.
+  assert.deepEqual(model.githubRequested(asked, checked(row("not_installed", { owner: "Acme" }), beta, row("not_visible", { owner: "gone" }))),
+                   { gone: NOW - 3600 });
+  assert.deepEqual(model.githubRequested(asked, checked(row("not_selected"), row("no_projects", { owner: "beta" }))), { gone: NOW - 3600 });
+  assert.deepEqual(model.githubRequested(asked, checked()), asked);
+  // A check that failed or ran out says nothing of any installation.
+  assert.deepEqual(model.githubRequested(asked, { ...checked(row("not_installed")), error: "GitHub did not answer" }), asked);
+  assert.deepEqual(model.githubRequested(asked, { ...checked(row("not_installed")), expired: true }), asked);
+  assert.deepEqual(model.githubRequested(asked, null), asked);
+});
+
+test("an organization owner shown waiting for approval sees Install the App once the deck says they may install it", async () => {
+  opened.length = copied.length = asked.length = 0;
+  const signed = { ...SIGNED, expires: Date.now() / 1000 + 3600, refresh_expires: Date.now() / 1000 + 86400 };
+  let access = checked(row("not_visible", { url: "" }));
+  const { github, store } = host({ "GET /api/signin": signed, "GET /api/signin/access": () => access });
+  await github.read();
+  answer = (_message, ...choices) => choices[0];
+  await github.open(github.model().rows[0]);
+  assert.deepEqual(github.model().rows.map((r) => r.problem), ["approval_pending"]);
+  access = checked(row("not_installed", { url: "" }));
+  await github.check();
+  assert.deepEqual(github.model().rows.map((r) => [r.problem, r.fix, r.url]), [["not_installed", "Install the App", INSTALL]]);
+  assert.deepEqual(store[githubHost.REQUESTED], {});
+  // The request is not remembered any more, so a later check that cannot see the App shows it not visible.
+  access = checked(row("not_visible", { url: "" }));
+  await github.check();
+  assert.deepEqual(github.model().rows.map((r) => r.problem), ["not_visible"]);
 });
 
 test("a window moved to another deck reads and checks that deck anew, and drops a late answer from the one before", async () => {
