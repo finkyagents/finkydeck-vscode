@@ -23,7 +23,7 @@ from test_github import Double
 from test_web import ApiTest
 
 from deck import __main__ as cli
-from deck import github, system, tools, web
+from deck import config, events, github, system, tools, web
 
 BASE = "https://login.example.test"
 CLIENT = "Iv23testclient"
@@ -222,7 +222,11 @@ class SignInTest(Keychain, DeckTest):
                 return {item["id"]: (item["ok"], item.get("warn", False), item["fix"])
                         for item in cli.doctor()["checks"] if item["id"].startswith("github-")}
         self.write_config("")
-        self.assertEqual(steps(), {"github-app": (True, True, cli.SET_CLIENT_ID)})
+        # With no App, the client id row says there is none yet, and the sign-in waits for it.
+        self.assertEqual(steps(), {"github-app": (True, True, cli.SET_CLIENT_ID),
+                                   "github-signin": (True, True, "set github_app_client_id first")})
+        self.assertTrue(next(item for item in cli.doctor()["checks"] if item["id"] == "github-app")["label"]
+                        .startswith("No GitHub App yet: "))
         self.write_config(f'github_app_client_id = "{CLIENT}"\n')
         self.assertEqual(steps(), {"github-app": (True, False, ""), "github-signin": (True, True, "python3 -m deck signin")})
         self.lapsing()
@@ -328,6 +332,23 @@ class SignInApiTest(Keychain, ApiTest):
                 seen += [Path(where, name).read_bytes().decode(errors="replace") for name in files]
         for secret in (ACCESS, REFRESH, DEVICE):
             self.assertFalse(any(secret in text for text in seen), secret)
+
+    def test_the_sign_in_says_whether_an_app_is_set_never_its_client_id_and_a_reload_that_sets_one_reads_it_again(self):
+        self.write_config("")
+        self.cfg = config.load()
+        call = self.api()
+        self.assertEqual(call("/api/signin"), (200, {"signed_in": False, "expires": None, "refresh_expires": None,
+                                                     "app": False, "error": "", "pending": None}))
+        config.set_value("deck", "github_app_client_id", CLIENT)
+        revision = events.REVS.get("signin", 0)
+        self.assertEqual(call("/api/config/reload", "POST", {})[0], 200)
+        self.assertGreater(events.REVS.get("signin", 0), revision)  # each window reads the sign-in again
+        answers = [call("/api/signin"), call("/api/signout", "POST", {})]
+        self.assertEqual([(code, answer["app"]) for code, answer in answers], [(200, True), (200, True)])
+        self.assertNotIn(CLIENT, json.dumps(answers))
+        revision = events.REVS.get("signin", 0)
+        self.assertEqual(call("/api/config/reload", "POST", {})[0], 200)  # nothing about the App changed
+        self.assertEqual(events.REVS.get("signin", 0), revision)
 
 
 def installation(owner, account, selection="all", projects="write"):

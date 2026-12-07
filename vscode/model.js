@@ -665,16 +665,32 @@ function signInRow(signin, access, now) {
   return null;
 }
 
+// With no GitHub App set, a sign-in can only fail: Setup offers the App first, and the sign-in waits for it. Its
+// fix opens Settings, where github_app_client_id takes the App's client id. A kept sign-in that ran out waits too.
+const NO_APP = { id: "github-app", label: "No GitHub App yet", fix: "Create GitHub App", action: "openSettings",
+                 detail: "The deck signs in to GitHub with your account's own GitHub App, and none is set. " +
+                         "Fix: create a GitHub App on GitHub, then set github_app_client_id in Settings to its client id." };
+
+function noAppRows(first) {
+  const expired = first && first.id === "github-expired";
+  return [{ ...NO_APP }, { id: expired ? first.id : "github-signin", label: expired ? first.label : "Not signed in to GitHub",
+                          fix: "", detail: "Waits for the GitHub App above." }];
+}
+
 /**
- * The GitHub rows of Setup: the sign-in's, then one for each project the App cannot serve.
+ * The GitHub rows of Setup: the sign-in's, then one for each project the App cannot serve. `app` is false only
+ * when the deck says no App is set; a deck that does not say is taken to have one. `known` is false until the
+ * deck's sign-in has been read, when nothing can say whether a sign-in could start.
  * @param {any} signin GET /api/signin @param {any} access GET /api/signin/access
  * @param {Record<string, number>} requested @param {number} now
- * @returns {{ signedIn: boolean, rows: { id: string, label: string, detail: string, fix: string, action?: string, url?: string, code?: string,
+ * @returns {{ signedIn: boolean, app: boolean, known: boolean, rows: { id: string, label: string, detail: string, fix: string, action?: string, url?: string, code?: string,
  *             problem?: string, owner?: string, account?: string }[] }}
  */
 function githubModel(signin, access, requested, now) {
-  if (!signin || typeof signin !== "object") return { signedIn: false, rows: [] };
+  if (!signin || typeof signin !== "object") return { signedIn: false, app: true, known: false, rows: [] };
+  const [signedIn, app] = [Boolean(signin.signed_in), signin.app !== false];
   const first = signInRow(signin, access, now);
+  if (!app && (!signedIn || (first && first.action === "githubSignIn"))) return { signedIn, app, known: true, rows: noAppRows(first) };
   /** @type {any[]} */
   const rows = first ? [first] : [];
   const expired = first && first.id === "github-expired";
@@ -690,7 +706,7 @@ function githubModel(signin, access, requested, now) {
     rows.push({ ...shown, id: `github-${problem}-${of}`.replace(/[^A-Za-z0-9_-]/g, "-"), url,
                 ...(url ? { action: "githubOpen" } : shown.action ? {} : { fix: "" }), problem, owner: r.owner, account: String(r.account || "") });
   }
-  return { signedIn: Boolean(signin.signed_in), rows };
+  return { signedIn, app, known: true, rows };
 }
 
 // The boards a picker offers: the open ones from GET /api/boards.
@@ -709,10 +725,10 @@ function sidebarModel(input) {
   const { state, boards, board, boardsError, github } = input;
   const choices = boardChoices(boards);
   const deck = deckModel(input);
-  const signedIn = state && github ? github : { signedIn: false, rows: [] };
+  const signedIn = state && github ? github : { signedIn: false, app: true, known: false, rows: [] };
   return {
     deck: { ...deck, setup: [...deck.setup, ...signedIn.rows] },
-    github: { signedIn: signedIn.signedIn },
+    github: { signedIn: signedIn.signedIn, app: signedIn.app !== false, known: Boolean(signedIn.known) },
     sections: state ? taskSections(state.tasks).map((section) => ({ ...section, tasks: section.tasks.map(taskCard) })) : [],
     needs: state ? needsCount(state) : 0,
     boards: choices,

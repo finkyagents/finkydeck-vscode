@@ -44,11 +44,12 @@ At most 4 labels are paired at once; `python3 -m deck pair --list` names them.
 
 The deck signs in to GitHub with the device flow of the GitHub App that `github_app_client_id` names, and
 keeps the tokens in your login Keychain. No answer carries a token or the device code. With no client id
-set, `POST /api/signin` answers 409.
+set, `POST /api/signin` answers 409, and a reload of `config.toml` that sets or clears it raises the `signin`
+event.
 
 | Call | What it does |
 |---|---|
-| `GET /api/signin` | `{signed_in, expires, refresh_expires, pending, error}`: whether the Keychain holds a sign-in and when its access and refresh tokens lapse (epoch seconds, `null` when they do not), the `{user_code, verification_uri, expires}` to show while a sign-in waits, and why the last one ended without one |
+| `GET /api/signin` | `{signed_in, expires, refresh_expires, app, pending, error}`: whether the Keychain holds a sign-in and when its access and refresh tokens lapse (epoch seconds, `null` when they do not), whether `github_app_client_id` is set (never the id itself), the `{user_code, verification_uri, expires}` to show while a sign-in waits, and why the last one ended without one |
 | `POST /api/signin` | Start a sign-in, or show the one that waits. Show the `pending.user_code` and open its `verification_uri`; the deck polls GitHub until the code is entered or lapses, then raises the `signin` event |
 | `POST /api/signout` | Drop the tokens from the Keychain and stop a sign-in that waits |
 | `GET /api/signin/access` | `{signed_in, expired, error, install, projects}`: `projects` holds `{project, repo, owner, account, problem, url}` answers. `problem` is `not_selected` (the installation's repository list leaves the repository out), one answer per repository; or, one answer per owner, naming all its projects and repositories joined by `, `, `not_installed` (on your own account, or an organization you own), `not_visible` (you can see no installation on the owner: it is not installed, or gives you no repository), `no_projects` (the installation lacks write access to the organization's Projects) or `user_board` (a personal account's board, which an App's token does not reach). A repository with no problem at all has an answer whose `problem` is empty. `url` is the installation's settings page, `install` the App's install page when `github_app_slug` is set, and `expired` says GitHub refused the sign-in or it could not be refreshed |

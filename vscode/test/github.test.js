@@ -15,6 +15,10 @@ const opened = [];
 const copied = [];
 /** @type {string[]} */
 const asked = [];
+/** @type {string[]} */
+const failed = [];
+/** @type {string[]} */
+const ran = [];
 /** @type {(message: string, ...rest: any[]) => string | undefined} */
 let answer = () => undefined;
 const vscode = {
@@ -22,7 +26,9 @@ const vscode = {
   env: { clipboard: { writeText: async (/** @type {string} */ text) => { copied.push(text); } },
          openExternal: async (/** @type {any} */ uri) => { opened.push(String(uri)); return true; } },
   window: { showInformationMessage: async (/** @type {string} */ message, /** @type {any[]} */ ...rest) => { asked.push(message); return answer(message, ...rest); },
-            showWarningMessage: async () => undefined, showErrorMessage: async () => undefined },
+            showWarningMessage: async () => undefined,
+            showErrorMessage: async (/** @type {string} */ message) => { failed.push(message); return undefined; } },
+  commands: { executeCommand: async (/** @type {string} */ command) => { ran.push(command); } },
 };
 const loader = /** @type {any} */ (Module);
 const resolve = loader._resolveFilename;
@@ -106,11 +112,54 @@ test("signed out, Setup offers the sign-in; while a code waits, it shows the cod
   assert.equal(rows({ signed_in: false, pending: { ...pending, verification_uri: "https://example.com/device" } }, null)[0].id, "github-signin");
 });
 
+test("with no GitHub App set, Setup's first row offers to create one and the sign-in row waits for it", () => {
+  const none = { signed_in: false, expires: null, refresh_expires: null, app: false, pending: null, error: "" };
+  const shown = rows(none, null);
+  assert.deepEqual(shown.map((r) => [r.id, r.label, r.action]),
+                   [["github-app", "No GitHub App yet", "openSettings"], ["github-signin", "Not signed in to GitHub", undefined]]);
+  assert.equal(shown[0].fix, "Create GitHub App");
+  assert.match(shown[0].detail, /set github_app_client_id in Settings to its client id/);
+  assert.deepEqual([shown[1].fix, shown[1].detail], ["", "Waits for the GitHub App above."]);
+  // Nothing in Setup or the deck's menu asks the deck to start a sign-in that can only fail.
+  const github = model.githubModel(none, null, {}, NOW);
+  assert.deepEqual(model.sidebarMessage({ command: shown[0].action, id: shown[0].id }, { github: github.rows }), { command: "openSettings" });
+  const state = { runner: { slots: 1, in_use: 0, limits: {} }, deck: { version: "0.2.0" }, tasks: [], projects: [] };
+  const side = model.sidebarModel({ state, offline: null, url: "http://127.0.0.1:8770", now: NOW, versions: {}, github });
+  assert.deepEqual(side.github, { signedIn: false, app: false, known: true });
+});
+
+test("with no GitHub App set, a kept sign-in that ran out offers the App, not a sign-in again", () => {
+  const app = (/** @type {any[]} */ shown) => shown.map((r) => [r.id, r.action, r.fix]);
+  const waiting = [["github-app", "openSettings", "Create GitHub App"], ["github-expired", undefined, ""]];
+  assert.deepEqual(app(rows({ ...SIGNED, app: false, refresh_expires: NOW - 1 }, checked())), waiting);
+  assert.deepEqual(app(rows({ ...SIGNED, app: false }, { ...checked(row("not_selected")), expired: true })), waiting);
+  assert.equal(rows({ ...SIGNED, app: false, refresh_expires: NOW - 1 }, null)[1].detail, "Waits for the GitHub App above.");
+  assert.equal(model.githubModel({ ...SIGNED, app: false }, checked(), {}, NOW).app, false);
+});
+
+test("once a GitHub App is set, the sign-in row offers the sign-in again", () => {
+  for (const app of [true, undefined]) { // a deck that does not say has an App, as before it could
+    const shown = rows({ signed_in: false, expires: null, refresh_expires: null, app, pending: null, error: "" }, null);
+    assert.deepEqual(shown.map((r) => [r.id, r.action, r.fix]), [["github-signin", "githubSignIn", "Sign in to GitHub"]], String(app));
+    assert.equal(model.githubModel({ signed_in: false, app }, null, {}, NOW).app, true);
+  }
+  // A sign-in that still holds keeps working with no App set: nothing needs signing in again.
+  assert.deepEqual(rows({ ...SIGNED, app: false }, checked()), []);
+});
+
 test("a check that did not finish says why and offers it again; a check with nothing wrong adds no row", () => {
   assert.deepEqual(rows(SIGNED, { ...checked(), error: "Could not reach GitHub" }).map((r) => [r.id, r.action]),
                    [["github-unchecked", "githubCheck"]]);
   assert.deepEqual(rows(SIGNED, checked(row(""))), []);
-  assert.deepEqual(model.githubModel(null, null, {}, NOW), { signedIn: false, rows: [] });
+  assert.deepEqual(model.githubModel(null, null, {}, NOW), { signedIn: false, app: true, known: false, rows: [] });
+});
+
+test("until the deck's sign-in is first read, the deck's menu offers no GitHub sign-in action", () => {
+  const state = { runner: { slots: 1, in_use: 0, limits: {} }, deck: { version: "0.2.0" }, tasks: [], projects: [] };
+  const side = (/** @type {any} */ github) => model.sidebarModel({ state, offline: null, url: "http://127.0.0.1:8770", now: NOW, versions: {}, github }).github;
+  assert.equal(side(model.githubModel(null, null, {}, NOW)).known, false);
+  assert.equal(side(null).known, false);
+  assert.equal(side(model.githubModel({ signed_in: false, pending: null, error: "" }, null, {}, NOW)).known, true);
 });
 
 test("a row's link is only ever a github.com page; with no App name set, the install row opens Settings to pick one", () => {
@@ -167,6 +216,60 @@ test("Sign in shows the code, then copies it and opens GitHub's verification pag
   await github.signIn();
   assert.match(asked[0], /Enter WDJB-MJHT on GitHub/);
   assert.deepEqual([opened, copied], [["https://github.com/login/device"], ["WDJB-MJHT"]]);
+});
+
+test("with no GitHub App set, Sign in opens Settings instead of asking the deck, so no error shows", async () => {
+  failed.length = ran.length = 0;
+  const { github, calls } = host({ "GET /api/signin": { signed_in: false, app: false, pending: null, error: "" },
+                                   "POST /api/signin": () => { throw new Error("Name the GitHub App to sign in with"); } });
+  await github.read();
+  await github.signIn();
+  assert.deepEqual([calls.map((c) => c.split(" ").slice(1).join(" ")), ran, failed], [["GET /api/signin"], ["finkydeck.openSettings"], []]);
+});
+
+test("Sign in asked for while the deck's sign-in is first read waits for that read, then opens Settings with no App", async () => {
+  failed.length = ran.length = 0;
+  let release = () => {};
+  const gate = new Promise((done) => { release = () => done(undefined); });
+  const { github, calls } = host({ "GET /api/signin": async () => { await gate; return { signed_in: false, app: false, pending: null, error: "" }; },
+                                   "POST /api/signin": () => { throw new Error("Name the GitHub App to sign in with"); } });
+  const first = github.read();
+  const asked = github.signIn();
+  release();
+  await Promise.all([first, asked]);
+  assert.deepEqual([calls.map((c) => c.split(" ").slice(1).join(" ")), ran, failed], [["GET /api/signin"], ["finkydeck.openSettings"], []]);
+  // With no read under way, Sign in reads the sign-in first.
+  const alone = host({ "GET /api/signin": { signed_in: false, app: false, pending: null, error: "" },
+                       "POST /api/signin": () => { throw new Error("Name the GitHub App to sign in with"); } });
+  await alone.github.signIn();
+  assert.deepEqual(alone.calls.map((c) => c.split(" ").slice(1).join(" ")), ["GET /api/signin"]);
+  assert.deepEqual(failed, []);
+});
+
+test("with no GitHub App set and a kept sign-in that ran out, Sign in opens Settings and asks the deck nothing", async () => {
+  failed.length = ran.length = 0;
+  const now = Date.now() / 1000;
+  const { github, calls } = host({ "GET /api/signin": { ...SIGNED, app: false, expires: now - 60, refresh_expires: now - 1 },
+                                   "POST /api/signin": () => { throw new Error("Name the GitHub App to sign in with"); } });
+  await github.read();
+  await github.signIn();
+  assert.deepEqual([calls.filter((c) => c.includes("POST")), ran, failed], [[], ["finkydeck.openSettings"], []]);
+});
+
+test("while no event stream runs, each read of the deck's state reads the sign-in again, so a cleared App shows", async () => {
+  let app = true;
+  const { github, calls } = host({ "GET /api/signin": () => ({ signed_in: false, app, pending: null, error: "" }) });
+  await github.polled({ cameUp: true, live: false });
+  assert.deepEqual(github.model().rows.map((r) => r.action), ["githubSignIn"]);
+  app = false; // the client id was cleared, and no signin event says so
+  await github.polled({ cameUp: false, live: false });
+  assert.deepEqual(github.model().rows.map((r) => r.id), ["github-app", "github-signin"]);
+  // With the stream up, its signin event says when the sign-in changes: once an App is set, a poll reads no more.
+  app = true;
+  await github.polled({ cameUp: false, live: true });
+  const read = calls.length;
+  await github.polled({ cameUp: false, live: true });
+  assert.equal(calls.length, read);
 });
 
 test("opening the install page for an organization records a request only when the user says they sent one", async () => {
