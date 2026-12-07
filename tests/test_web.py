@@ -25,7 +25,7 @@ from unittest.mock import patch
 
 from support import REDACT_CASES, ROOT, TOKEN, FakeGitHub, ProjectTest
 
-from deck import board, config, events, system, tasks, tokens, tools, web
+from deck import board, config, events, reviewers, system, tasks, tokens, tools, web, workers
 
 
 def binds():
@@ -41,6 +41,8 @@ def binds():
 
 NO_BIND = not binds()
 INSTALL_CLAUDE = "`claude` is not on the deck's PATH. Install it with `brew install --cask claude-code`, then Retry."
+SIGN_IN_CLAUDE = "`claude` is not signed in. Sign in with `claude auth login`, then Retry."
+SIGN_IN_CODEX = "`codex` is not signed in. Sign in with `codex login`, then Retry."
 
 
 def absent(name):
@@ -951,6 +953,113 @@ class AgentTest(ApiTest):
         # Collecting a report runs the tests before Codex, so it waits for neither.
         self.assertIsNone(web.agent_for(self.cfg, {"state": "queued", "collect": True}))
         self.assertIsNone(web.agent_for(self.cfg, {"state": "working"}))
+
+    def test_a_queued_task_is_held_naming_a_signed_out_claude_and_runs_once_it_signs_in(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.fake.signed_out = {"claude"}
+        task, = self.pass_()
+        self.assertEqual((task["state"], task["held_from"], task["reason"]), ("held", "queued", SIGN_IN_CLAUDE))
+        self.assertEqual(self.fake.launched, [])
+        self.pass_()  # held, it needs no agent, so nothing asks Claude again
+        self.assertEqual(self.fake.asked_signin, ["claude"])
+        self.fake.signed_out = set()
+        tasks.retry(self.cfg, task)
+        task, = self.pass_()
+        self.assertEqual((task["state"], len(self.fake.launched)), ("working", 1))
+
+    def test_a_review_by_a_signed_out_codex_is_held_naming_its_sign_in(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        self.tick("done")  # the report: tests
+        self.tick("done")  # tests: Codex
+        task, = self.tick("done")  # Codex: ready
+        task["state"] = "reviewing"
+        tasks.save(task)
+        tasks.review_file(task).unlink()
+        self.fake.signed_out = {"codex"}
+        task, = self.pass_()
+        self.assertEqual((task["state"], task["held_from"], task["reason"]),
+                         ("held", "reviewing", "`codex` is not signed in. Sign in with `codex login`, then Retry."))
+        self.assertEqual(len(self.fake.reviews), 1)
+        self.fake.signed_out = set()
+        tasks.retry(self.cfg, task)
+        task, = self.tick("done")
+        self.assertEqual((task["state"], len(self.fake.reviews)), ("ready", 2))
+
+    def test_a_task_needs_the_agents_its_projects_roles_name(self):
+        class Copilot(workers.Worker):
+            name = "copilot"
+
+        class Reviewer:
+            name = "claude"
+
+            def hold(self, cap):
+                return None
+
+        project = self.cfg["projects"]["demo"]
+        project |= {"worker": project["worker"] | {"agent": "copilot"}, "reviewer": project["reviewer"] | {"agent": "claude"}}
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        with patch.dict(workers.WORKERS, copilot=Copilot()), patch.dict(reviewers.REVIEWERS, claude=Reviewer()):
+            queued, = tasks.load_all()
+            self.assertEqual(web.agent_for(self.cfg, queued), "copilot")
+            self.assertEqual(web.agent_for(self.cfg, queued | {"state": "reviewing", "round": 1}), "claude")
+            task, = self.pass_("copilot", "codex")
+        self.assertEqual((task["state"], task["held_from"], task["reason"]),
+                         ("held", "queued", "`copilot` is not on the deck's PATH. Install it, then Retry."))
+        self.assertEqual(self.fake.launched, [])
+
+    def test_a_role_naming_an_agent_the_deck_cannot_run_yet_names_it_in_the_hold(self):
+        # The shipped workers and reviewers: Claude works and Codex reviews in place of an agent they lack.
+        project = self.cfg["projects"]["demo"]
+        project |= {"worker": project["worker"] | {"agent": "copilot"}, "reviewer": project["reviewer"] | {"agent": "claude"}}
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.pass_("claude")
+        self.assertEqual((task["state"], task["reason"]), ("held", INSTALL_CLAUDE + " The deck runs `claude` as this "
+                                                           "project's worker in place of `copilot`, which it cannot run yet."))
+        self.assertEqual(self.fake.launched, [])
+        tasks.retry(self.cfg, task)
+        task, = self.tick()
+        self.edit(task, "one\n")
+        self.tick("done")  # the report: tests
+        self.fake.signed_out = {"codex"}
+        task, = self.tick("done")  # tests: the review
+        self.assertEqual((task["state"], task["reason"]), ("held", SIGN_IN_CODEX + " The deck runs `codex` as this "
+                                                           "project's reviewer in place of `claude`, which it cannot run yet."))
+
+    def test_a_first_review_and_its_retry_wait_for_a_signed_out_reviewer(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        self.tick("done")  # the report: tests
+        self.fake.signed_out = {"codex"}
+        task, = self.tick("done")  # tests pass: the review would start here
+        self.assertEqual((task["state"], task["held_from"], task["reason"]), ("held", "reviewing", SIGN_IN_CODEX))
+        tasks.retry(self.cfg, task)  # still signed out
+        task, = tasks.load_all()
+        self.assertEqual((task["state"], task["held_from"], task["reason"]), ("held", "reviewing", SIGN_IN_CODEX))
+        self.assertEqual(self.fake.reviews, [])
+        self.fake.signed_out = set()
+        tasks.retry(self.cfg, task)
+        task, = self.tick("done")
+        self.assertEqual((task["state"], len(self.fake.reviews)), ("ready", 1))
+
+    def test_a_sign_out_since_the_last_read_holds_the_start_naming_the_sign_in(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.fake.signed_out_since = {"claude"}  # the pass's survey trusts an earlier sign-in; the start reads again
+        task, = self.pass_()
+        self.assertEqual((task["state"], task["held_from"], task["reason"]), ("held", "queued", SIGN_IN_CLAUDE))
+        self.assertEqual(self.fake.launched, [])
+
+    def test_a_task_whose_project_left_the_config_is_held_and_the_others_move_on(self):
+        self.cfg["projects"]["old"] = self.cfg["projects"]["demo"]
+        tasks.add(self.cfg, "old", "dev", "Old work", "Create b.txt")
+        del self.cfg["projects"]["old"]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        orphan, task = sorted(self.pass_(), key=lambda each: each["id"])
+        self.assertEqual((orphan["state"], orphan["reason"]),
+                         ("held", "Project old is no longer in config.toml; add it back to go on with this task"))
+        self.assertEqual((task["state"], len(self.fake.launched)), ("working", 1))
 
     def test_a_failed_test_run_waits_for_claude_before_its_revision_round(self):
         call = self.api()

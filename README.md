@@ -68,6 +68,9 @@ you**, and **Attach** opens a terminal on that session.
 
 - macOS, with Python 3.11 or later (`brew install python@3.12`; macOS's own `python3` is older).
 - Git, and the GitHub CLI signed in with the `project` scope: `gh auth login -s project`.
+- The agents a project's roles name, installed and signed in: Claude Code works and Codex reviews unless
+  you choose others. The deck starts without them; a task whose next step needs one that is missing or
+  signed out is held, naming the command that fixes it, and **Retry** runs it once that is done.
 - For the extension: desktop VS Code 1.90 or later.
 - A git checkout of each project you want to work on, with its remote on GitHub.
 
