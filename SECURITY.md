@@ -65,7 +65,8 @@ files keeps its original content.
   and checks later requests against that. Every paired entry is compared on every request, so the time
   taken says nothing about which one matched. A revoked or re-paired label drops what was remembered for
   it at once. An entry an older deck kept as a plain SHA-256 still lets its token in, and is rewritten as
-  scrypt the first time it does; `deck pair` writes scrypt only.
+  scrypt the first time it does, each such entry of that token under a salt of its own; a rewrite that
+  fails is tried again on the next request. `deck pair` writes scrypt only.
 - **FinkyDeck: Reset sign-in** makes a new token and pairs it; the old one stops working at once.
   `python3 -m deck pair --list` names the paired profiles, and `--revoke <label>` drops one. A revoked
   profile stays out until Reset sign-in is run in it.
@@ -104,7 +105,8 @@ files keeps its original content.
 In the outputs below, the deck replaces each known secret shape with `«redacted:<kind>»`: GitHub,
 Anthropic, OpenAI, AWS, Slack and Google keys, JWTs, private key blocks, `Authorization` and `Bearer`
 values, credentials in URLs, `password=`, `secret=`, `token=` and `api_key=` values, and the deck's own
-tokens once they have signed in to it. The outputs are `deck.log`, each task's history, reason and messages, the reviewer's findings and
+tokens once they have signed in to it. A refused request's path, which `deck.log` notes, has every string
+of a token's shape hidden, signed in or not. The outputs are `deck.log`, each task's history, reason and messages, the reviewer's findings and
 errors, test output, reports and the session log the task page shows. The extension redacts its notices
 and the log tab with the same patterns; both sides are tested against one shared set of cases.
 
