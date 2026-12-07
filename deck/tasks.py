@@ -1191,9 +1191,9 @@ def start(cfg, task, note="", labels=None):
     agent, (model, effort) = workers.of(cfg, task["project"]), profile(cfg, task)
     try:
         session_id = agent.start(work(task), task["session"], brief(cfg, task, note), project["permission_mode"], model,
-                                 effort, add_dirs, settings, passed_env(cfg), budget(cfg, task, agent))
+                                 effort, add_dirs, settings, env_of(cfg, task, agent), budget(cfg, task, agent))
     except Hold as error:
-        unchecked = preflight.unchecked(project)
+        unchecked = preflight.unchecked(project) if agent.name == "claude" else ""
         if not unchecked:
             raise
         print(f"Task #{task['id']}: {redact.redact(str(error))}", file=sys.stderr, flush=True)
@@ -1213,6 +1213,12 @@ def passed_env(cfg):
     """What every claude command the deck runs gets of its environment beyond agent_env's own names: each
     project's pass_env, since Claude Code's one supervisor gives every background session its environment."""
     return sorted({name for project in cfg["projects"].values() for name in project["pass_env"]})
+
+
+def env_of(cfg, task, agent):
+    """What a turn of the task's session gets of the environment beyond agent_env's own names: every project's
+    pass_env for Claude (passed_env), and the task's project's own for an agent the deck starts for each turn."""
+    return passed_env(cfg) if agent.name == "claude" else sorted(cfg["projects"][task["project"]]["pass_env"])
 
 
 def access(cfg, project):
@@ -1446,7 +1452,7 @@ def answer(cfg, task, words):
         raise Hold("Say what to answer")
     if len(words) > NOTE_MOST:
         raise Hold(f"Say it in at most {NOTE_MOST:,} characters")
-    agent.answer(work(task), task.get("session_uuid") or task["session_id"], task["session_id"], words, passed_env(cfg))
+    agent.answer(work(task), task.get("session_uuid") or task["session_id"], task["session_id"], words, env_of(cfg, task, agent))
     if task["state"] == "answered":
         working_again(task)
     else:
@@ -1827,7 +1833,7 @@ def wake_rate_limited(cfg, task):
     if not agent.capabilities.quota or not agent.has_room(since):
         return
     try:
-        agent.answer(work(task), task["session_uuid"], task["session_id"], pass_env=passed_env(cfg))
+        agent.answer(work(task), task["session_uuid"], task["session_id"], pass_env=env_of(cfg, task, agent))
     except tools.Copied as error:
         task["stray"] = error.copy  # stopped before anything else works in or removes the worktree
         raise
@@ -1910,7 +1916,12 @@ def budget(cfg, task, agent):
 
 
 def stopped_at_limit(cfg, task, limit):
-    """The session stopped at a usage limit, not waiting on you: Claude Code never retries it by itself."""
+    """The session stopped at a usage limit, not waiting on you: Claude Code never retries it by itself. An
+    agent whose usage the deck cannot read would never be woken, so its task is held for Retry."""
+    agent = worker(task)
+    if not agent.capabilities.quota:
+        raise Hold(f"{agent.name} stopped at a usage limit: {limit.strip() or 'it gave no message'} "
+                   "The deck cannot read when it resets: Retry once it has.")
     for key in ("waiting", "asked", "asked_card"):
         task.pop(key, None)
     task["rate_limited"] = redact.redact(limit)[-500:]
@@ -2077,22 +2088,35 @@ def fix_on_own(cfg, task, pull):
 
 def first_starts(cfg, hold=None):
     """The projects of the queued tasks the next pass may start for the first time, whose labels the runner
-    reads before it takes LOCK: none while new work is held or paused, or every slot is in use."""
+    reads before it takes LOCK: none while paused or every slot is in use, and none held by Claude's usage."""
     found = load_all()
-    if hold or (config.HOME / "paused").exists() or sum(map(uses_slot, found)) >= cfg["max_parallel"]:
+    if (config.HOME / "paused").exists() or sum(map(uses_slot, found)) >= cfg["max_parallel"]:
         return []
     return list(dict.fromkeys(task["project"] for task in found if task["state"] == "queued" and not task.get("collect")
-                              and task["project"] in cfg["projects"] and not work(task).exists()))
+                              and task["project"] in cfg["projects"] and not work(task).exists()
+                              and not held_back(cfg, task, hold)))
 
 
-def tick(cfg, listing, hold=None, listed_at=None, labels=None):
-    """One pass over every task. `hold` is the reason no new work may start, if any. `labels` are the label
-    checks read for it (first_starts): a first start they do not cover waits for the next pass.
+def held_back(cfg, task, hold):
+    """`hold`, Claude's usage hold on new work, for a task whose worker is Claude; None for any other worker."""
+    return hold if workers.of(cfg, task["project"]).name == "claude" else None
+
+
+def followed(all_tasks):
+    """The agents whose sessions tasks follow, as each task's own started them: a project may since have
+    moved its worker to another agent."""
+    return list(dict.fromkeys(task["worker"] for task in all_tasks if task.get("worker") and task["state"] in ("working", "answered")))
+
+
+def tick(cfg, listing, hold=None, listed_at=None, labels=None, unread=()):
+    """One pass over every task. `hold` is Claude's reason no new work on it may start, if any. `labels` are the
+    label checks read for it (first_starts): a first start they do not cover waits for the next pass. `unread`
+    names the agents whose sessions the listing could not read: their tasks are left as they are.
 
     A session started after `listing` was read is left for the next pass, so a stale
     listing cannot report it as already finished or stopped."""
     tasks = load_all()
-    run = {"listing": listing, "hold": hold, "labels": labels, "listed_at": time.time() if listed_at is None else listed_at,
+    run = {"listing": listing, "hold": hold, "labels": labels, "listed_at": time.time() if listed_at is None else listed_at, "unread": unread,
            "paused": (config.HOME / "paused").exists(), "slots": cfg["max_parallel"] - sum(map(uses_slot, tasks))}
     for task in tasks:
         before = json.dumps(task, sort_keys=True)
@@ -2109,8 +2133,8 @@ def move(cfg, task, run):
     hold on new work, whether the queue is paused, and the slots still free, which work started here takes."""
     if task["project"] not in cfg["projects"]:
         orphaned(task)
-    elif task["state"] == "working" and task["launched"] >= run["listed_at"]:
-        pass  # launched after the listing was read: the next pass follows it
+    elif task["state"] == "working" and (task["launched"] >= run["listed_at"] or worker(task).name in run["unread"]):
+        pass  # launched after the listing was read, or its agent's sessions were not: the next pass follows it
     elif task.get("review_hold") and task["state"] == "reviewing" and run["slots"] <= 0:
         # A held review holds no slot, so queued work may have taken them all. It starts
         # only once one is free again, and claims it, so two held reviews never share one.
@@ -2122,7 +2146,8 @@ def move(cfg, task, run):
         step(cfg, task, run["listing"])
         if resuming and uses_slot(task):
             run["slots"] -= 1
-    elif run["slots"] > 0 and not run["paused"] and (task.get("collect") or not run["hold"]) and labels_read(cfg, task, run):
+    elif (run["slots"] > 0 and not run["paused"] and (task.get("collect") or not held_back(cfg, task, run["hold"]))
+          and labels_read(cfg, task, run)):
         # Collecting a stopped session's report runs tests and Codex, never Claude, so a Claude
         # usage hold does not keep it waiting. The slot is taken before the work starts, so work
         # that fails to start still uses it in this pass.

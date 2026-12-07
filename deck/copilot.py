@@ -20,9 +20,10 @@ NANO = 10**9  # nano AIU to an AI credit
 LEAST_CREDITS = 30  # the smallest --max-ai-credits Copilot takes
 LIMITS = re.compile(r"rate limit|quota|AI credit|session limit", re.IGNORECASE)
 # What a turn may do without asking, per permission mode. A -p run cannot ask, so it denies anything else:
-# the modes with no entry read files and run only the commands Copilot knows to be read-only.
-MODES = {"bypassPermissions": ("--allow-all",), "auto": ("--allow-all-tools", "--assisted-approval"),
-         "acceptEdits": ("--allow-tool=write",)}
+# the modes with no entry read files and run only the commands Copilot knows to be read-only. auto asks the
+# assisted-approval judge alone: Copilot ignores that flag where managed policy blocks it, and --allow-all-tools
+# beside it would then allow every tool.
+MODES = {"bypassPermissions": ("--allow-all",), "auto": ("--assisted-approval",), "acceptEdits": ("--allow-tool=write",)}
 
 
 class Copilot(turns.Turns):
@@ -36,10 +37,14 @@ class Copilot(turns.Turns):
         if add_dirs:  # Claude's settings file keeps them read-only; Copilot reads no such file
             raise tools.Hold("add_dirs: Copilot cannot be kept from writing in those folders, so the deck gives it "
                              "none; empty add_dirs to run this project's tasks on Copilot")
+        if budget is not None and budget < LEAST_CREDITS:
+            # Copilot would take its least instead, and could spend past the cap before the deck reads a checkpoint.
+            raise tools.Hold(f"Only {budget:g} AI credits are left of this task's cap, and Copilot takes at least "
+                             f"{LEAST_CREDITS} for a session: raise agents.copilot.cap by {LEAST_CREDITS - budget:g} to go on")
         return [self.name, f"--prompt={prompt}", "--output-format=json", "--no-ask-user", "--disable-builtin-mcps",
                 *MODES.get(mode, ()), *([f"--model={model}"] if model else []),
                 *([f"--reasoning-effort={effort}"] if effort else []),
-                *([f"--max-ai-credits={max(LEAST_CREDITS, int(budget))}"] if budget is not None else [])]
+                *([f"--max-ai-credits={int(budget)}"] if budget is not None else [])]
 
     def resume(self, own, prompt, mode, model, effort, add_dirs, settings, budget=None):
         return [*self.command(prompt, mode, model, effort, add_dirs, settings, budget), f"--session-id={own}"]

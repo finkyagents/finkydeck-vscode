@@ -82,7 +82,8 @@ files keeps its original content.
   `GITHUB_*` variable is left out, even one `pass_env` names, so a `GH_TOKEN` the deck's own `gh` uses is
   not handed to an agent. A background session takes its environment from Claude Code's supervisor, one
   process shared by every terminal, so every `claude` command the deck runs gets the names of every
-  project's `pass_env`, and before it starts or wakes a session the deck reads the supervisor's
+  project's `pass_env` (a Copilot turn, started by the deck itself, gets only its own project's), and
+  before it starts or wakes a session the deck reads the supervisor's
   environment. One started from another shell that carries a `GH_*` or `GITHUB_*` variable, or lacks a
   `pass_env` value the deck has, holds the task until you run `claude daemon stop --any --keep-workers`;
   the deck then starts the next supervisor. Test runs get less still: only `PATH`, `HOME`, `USER`, `LANG`

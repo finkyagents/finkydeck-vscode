@@ -150,9 +150,10 @@ def named(name):
     return WORKERS.get(name) or WORKERS["claude"]
 
 
-def sessions(cfg, pass_env=()):
-    """The sessions of every agent with detached sessions that a project works with, as one listing. Each
-    entry names its agent under `worker`, since two agents' sessions can have the same id."""
-    used = dict.fromkeys(of(cfg, project) for project in cfg["projects"]) or [WORKERS["claude"]]
-    return [session | {"worker": worker.name} for worker in used if worker.capabilities.detached
+def sessions(cfg, pass_env=(), also=(), unread=()):
+    """The sessions of every agent with detached sessions that a project works with, or that `also` names (the
+    agents tasks follow, which their project may since have left), as one listing, but for the agents named in
+    `unread`. Each entry names its agent under `worker`, since two agents' sessions can have the same id."""
+    used = dict.fromkeys([*(of(cfg, project) for project in cfg["projects"]), *map(named, also)]) or [WORKERS["claude"]]
+    return [session | {"worker": worker.name} for worker in used if worker.capabilities.detached and worker.name not in unread
             for session in worker.sessions(pass_env)]
