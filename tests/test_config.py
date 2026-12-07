@@ -48,6 +48,30 @@ class ConfigTest(DeckTest):
             self.assertEqual(config.problems_of({"projects": {"demo": project | {"pass_env": bad}}}),
                              ["[projects.demo]: pass_env is a list of up to 50 environment variable names"], bad)
 
+    def test_a_project_names_its_bot_app_by_two_numbers(self):
+        project = {"path": str(self.repo)}
+        bot = {"app_id": "123456", "installation_id": "7654321"}
+        self.assertEqual(config.problems_of({"projects": {"demo": project | {"bot": bot}}}), [])
+        self.assertEqual(config.load({"projects": {"demo": project | {"bot": bot}}})["projects"]["demo"]["bot"], bot)
+        self.assertEqual(config.load({"projects": {"demo": project}})["projects"]["demo"]["bot"], {})
+        for bad, said in ((bot | {"app_id": "12a"}, "bot.app_id is a number, or empty"),
+                          (bot | {"installation_id": 7}, "bot.installation_id is a number, or empty"),
+                          (bot | {"private_key": "x"}, "bot.private_key is named like a secret; config.toml keeps no secrets")):
+            self.assertEqual(config.problems_of({"projects": {"demo": project | {"bot": bad}}}), [f"[projects.demo]: {said}"], bad)
+
+    def test_settings_turn_the_bot_on_and_off_one_id_at_a_time_and_the_deck_loads_every_step(self):
+        # The Settings tab saves one setting at a time, so each step in between is a config.toml the deck must load.
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        self.write_config(f'[projects.demo]\npath = "{self.repo}"\n')
+        steps = (("bot.app_id", "123456", {"app_id": "123456"}),
+                 ("bot.installation_id", "7654321", {"app_id": "123456", "installation_id": "7654321"}),
+                 ("bot.app_id", None, {"installation_id": "7654321"}), ("bot.installation_id", None, {}))
+        for key, value, bot in steps:
+            with self.subTest(key=key, value=value):
+                config.set_value("project", key, value, project="demo")
+                self.assertEqual(config.get()["problems"], [])
+                self.assertEqual(config.load()["projects"]["demo"]["bot"], bot)
+
     def test_add_project_keeps_every_project_two_windows_add_at_once_and_any_folder_name(self):
         config.HOME.mkdir(parents=True, exist_ok=True)
         rocket = git_checkout(Path(self.temp.name) / "team-🚀")

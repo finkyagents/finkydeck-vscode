@@ -157,7 +157,29 @@ Each project is a `[projects.<name>]` table. **FinkyDeck: Add workspace folder a
 | `fix_checks_rounds` | `1` | How many Fix checks rounds the deck starts on its own for one pull request, each the first time its checks fail on a new head commit. `0` leaves every round to the **Fix checks** button |
 | `branch_prefix` | `deck/` | What a task's branch name starts with |
 | `issues_repo` | empty | The repository the project's tickets come from, when it is not the project's own. Setting it makes the project public: see [public code, private issues](public-private.md) |
+| `bot.app_id`, `bot.installation_id` | empty | A GitHub App whose bot opens the project's pull requests in place of you: see [A bot for pull requests](#a-bot-for-pull-requests). It takes both |
 | `worker.*`, `reviewer.*`, `agents.*.command` | the deck's | The project's own roles and agent programs: see [Roles](#roles) and [Agents](#agents). With a reviewer agent and Codex missing, a finished task waits, naming the install command |
+
+### A bot for pull requests
+
+With `bot.app_id` and `bot.installation_id` set, Accept opens a new pull request as the App's bot. The deck
+signs a JWT with the App's private key, exchanges it for an installation token, which it keeps until five
+minutes before it lapses, and gives `gh pr create` that token. The token reaches the project's repository
+alone, with write access to its pull requests and read access to its contents, whatever else the App may do;
+the App needs those two. The deck still pushes the branch with your git credentials, and still reads and
+merges pull requests with your `gh`.
+
+The key stays in your login Keychain, never in `config.toml`. The deck reads it for each signing and keeps it
+no longer. Store it once for each App, then delete the `.pem` file GitHub gave you:
+
+```sh
+python3 -m deck app-key 123456 < my-bot.private-key.pem
+```
+
+A key that is missing or not an RSA key, or one of the two ids set without the other, holds Accept before it
+pushes anything. A key too long for the line `security` reads is refused before it is stored; GitHub's App
+keys, of 2048 bits, fit. When `gh pr create` fails, the deck drops the token it gave it, and the next Accept
+mints another.
 
 ### Extra folders for the worker
 

@@ -265,6 +265,33 @@ class KeychainTest(unittest.TestCase):
                                                         f"-X {ACCESS.encode().hex()}\n"))
 
 
+    def test_a_secret_is_written_only_when_its_line_fits_what_security_reads_and_its_hex_never_shows(self):
+        # `security -i` reads each line into 4096 bytes: a longer one is cut, the cut secret stored, and the rest
+        # run as a command of its own, whose error repeats it.
+        def run(args, **options):
+            lines.append(options["input"])
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        lines, refused = [], None
+        with patch("deck.system.subprocess.run", run):
+            for size in range(1990, 2040):
+                try:
+                    system.keychain_write("finkydeck.github-app", "123456", "k" * size)
+                except OSError as error:
+                    self.assertNotIn("6b6b6b6b", str(error))
+                    refused = size
+                    break
+        self.assertIsNotNone(refused)
+        self.assertGreater(len(lines), 0)
+        self.assertEqual(len(lines), refused - 1990)
+        self.assertTrue(all(line.endswith("\n") and len(line.encode()) < 4096 for line in lines))
+        self.assertGreaterEqual(len(lines[-1].encode()), 4090)  # no secret refused that would have fit
+        hexed = ACCESS.encode().hex()
+        said = f'security: unknown command "{hexed[10:50]}"\nadd-generic-password: returned 1'
+        with (patch("deck.system.subprocess.run", return_value=subprocess.CompletedProcess([], 1, stdout="", stderr=said)),
+              self.assertRaisesRegex(OSError, "returned 1") as caught):
+            system.keychain_write("finkydeck.github", "github.com", ACCESS)
+        self.assertNotIn(hexed[10:30], str(caught.exception))
+
 class SignInApiTest(Keychain, ApiTest):
     def setUp(self):
         super().setUp()
