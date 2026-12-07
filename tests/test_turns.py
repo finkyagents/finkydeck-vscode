@@ -10,26 +10,29 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-from support import ROOT, DeckTest
+from support import ROOT, DeckTest, ProjectTest
 
-from deck import config, system, tools, turns, workers
+from deck import config, system, tasks, tools, turns, web, workers
 
-# The fake agent: prints a first event, waits until its gate file appears, then prints a result naming the
-# prompt and the gate's text, and exits with the status the gate's text names. Gate text "unended" ends the
-# result without a newline. It gives up waiting after a minute.
+# The fake agent: prints a first event naming its own session, the one --resume names or a new one, and the
+# arguments after its prompt, waits until its gate file appears, then prints a result naming the prompt and
+# the gate's text, and exits with the status the gate's text names. Gate text "unended" ends the result
+# without a newline, "ask" ends the turn on a question, and "limit" stops it at a usage limit, exiting 1.
+# It gives up waiting after a minute.
 AGENT = textwrap.dedent("""\
-    import json, pathlib, sys, time
+    import json, os, pathlib, sys, time
     gate, prompt = pathlib.Path(sys.argv[1]), sys.argv[2]
-    print(json.dumps({"type": "started"}), flush=True)
+    own = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else f"own-{os.getpid()}"
+    print(json.dumps({"type": "started", "session": own, "args": sys.argv[3:]}), flush=True)
     print("not json", flush=True)
     deadline = time.monotonic() + 60  # so that a test that failed leaves no agent waiting for ever
     while not gate.exists() and time.monotonic() < deadline:
         time.sleep(0.02)
     said = gate.read_text(encoding="utf-8")
     print("starting the agent's own words", file=sys.stderr, flush=True)
-    print(json.dumps({"type": "result", "text": f"{prompt}: {said}", "ok": said != "bad"}),
-          end="" if said == "unended" else "\\n", flush=True)
-    sys.exit(int(said) if said.isdigit() else 0)
+    print(json.dumps({"type": "result", "text": f"{prompt}: {said}", "ok": said != "bad", "asks": said == "ask",
+                      "limit": said == "limit"}), end="" if said == "unended" else "\\n", flush=True)
+    sys.exit(1 if said == "limit" else int(said) if said.isdigit() else 0)
     """)
 # A deck of its own that starts a turn with Fake below, then ends its children and exits, as a deck stopped
 # mid-turn does.
@@ -50,7 +53,8 @@ class Stopped(BaseException):
 
 
 class Fake(turns.Turns):
-    """A turn-based agent: the fake agent above, done when its result event says ok."""
+    """A turn-based agent: the fake agent above, done when its result event says ok, waiting when it asks,
+    limited when it says so whatever its exit status."""
 
     name = "fake"
 
@@ -58,11 +62,21 @@ class Fake(turns.Turns):
         self.script, self.gate = script, gate
 
     def command(self, prompt, mode, model, effort, add_dirs, settings):
-        return [sys.executable, "-I", str(self.script), str(self.gate), prompt]
+        return [sys.executable, "-I", str(self.script), str(self.gate), prompt, "--mode", mode]
 
-    def outcome(self, events):
-        results = [event for event in events if event.get("type") == "result"]
-        return "" if results and results[-1]["ok"] else "The agent reported no result"
+    def resume(self, own, prompt, mode, model, effort, add_dirs, settings):
+        return [*self.command(prompt, mode, model, effort, add_dirs, settings), "--resume", own]
+
+    def own_session(self, events):
+        return next((event["session"] for event in events if event.get("type") == "started"), "")
+
+    def ended(self, events, code):
+        result = next((event for event in reversed(events) if event.get("type") == "result"), {})
+        if result.get("limit"):
+            return "limited", result["text"]
+        if code or not result.get("ok"):
+            return super().ended(events, code) if code else ("failed", "The agent reported no result")
+        return ("waiting", "an answer") if result.get("asks") else ("done", "")
 
     def said(self, events):
         return next((event["text"] for event in reversed(events) if event.get("type") == "result"), "")
@@ -225,6 +239,144 @@ class TurnTest(DeckTest):
         self.assertEqual(turns.events(path), [{"type": "a"}, {"type": "b"}])
         self.assertEqual(turns.events(path, ended=True), [{"type": "a"}, {"type": "b"}, {"type": "c"}])
         self.assertEqual(turns.events(config.HOME / "none.jsonl"), [])
+
+
+    def test_a_turn_that_asks_waits_and_an_answer_resumes_the_agent_s_own_session_with_it(self):
+        session_id = self.start()
+        worker = Fake(self.script, self.gate)
+        self.gate.write_text("ask", encoding="utf-8")
+        _, now = self.settle(worker, "waiting")
+        self.assertEqual(now, workers.State("waiting", "an answer"))
+        self.assertEqual(worker.conversation(session_id), ("Add a file: ask", {}))
+        self.assertNotIn("an answer", worker.logs(session_id))
+        self.gate.unlink()
+        worker.answer(self.work, session_id, session_id, "Use blue")
+        self.settle(worker, "running")
+        with self.assertRaisesRegex(tools.Hold, "still running"):
+            worker.answer(self.work, session_id, session_id, "Use red")
+        self.gate.write_text("fine", encoding="utf-8")
+        self.settle(worker, "done")
+        self.assertEqual(worker.conversation(session_id), ("Use blue: fine", {}))
+        path = config.HOME / "tasks/7/turns" / session_id
+        first, second = (turns.events(path / f"{number}.jsonl", True)[0] for number in (1, 2))
+        self.assertEqual(second["args"], ["--mode", "dontAsk", "--resume", first["session"]])  # as the first turn ran
+        words, spoke = worker.heard(session_id)
+        self.assertEqual([item["text"] for item in words], ["Use blue"])
+        self.assertGreater(spoke, words[-1]["at"])
+
+    def test_a_turn_stopped_at_a_limit_reads_limited_and_going_on_resumes_it(self):
+        session_id = self.start()
+        worker = Fake(self.script, self.gate)
+        self.gate.write_text("limit", encoding="utf-8")
+        _, now = self.settle(worker, "limited")
+        self.assertEqual(now, workers.State("limited", "Add a file: limit"))
+        self.gate.unlink()
+        worker.answer(self.work, session_id, session_id)  # no words: go on
+        self.settle(worker, "running")
+        self.gate.write_text("fine", encoding="utf-8")
+        self.settle(worker, "done")
+        self.assertEqual((worker.conversation(session_id), worker.heard(session_id)[0]), (("continue: fine", {}), []))
+
+    def test_an_answer_that_cannot_be_a_command_argument_is_refused_and_the_question_still_waits(self):
+        session_id = self.start()
+        worker = Fake(self.script, self.gate)
+        self.gate.write_text("ask", encoding="utf-8")
+        self.settle(worker, "waiting")
+        with self.assertRaisesRegex(tools.Hold, "could not start"):
+            worker.answer(self.work, session_id, session_id, "Use\0blue")
+        self.assertEqual(turns.last(config.HOME / "tasks/7/turns" / session_id), 1)
+        self.assertEqual(self.settle(worker, "waiting")[1], workers.State("waiting", "an answer"))
+
+    def test_a_next_turn_runs_as_the_first_turn_that_started_did_after_one_that_could_not(self):
+        with patch("deck.system.start_detached", side_effect=OSError("no such program")), \
+                self.assertRaisesRegex(tools.Hold, "could not start"):
+            self.start()
+        session_id = self.start()  # the same session again, its first number taken by the turn that could not start
+        worker = Fake(self.script, self.gate)
+        self.gate.write_text("ask", encoding="utf-8")
+        self.settle(worker, "waiting")
+        self.gate.unlink()
+        worker.answer(self.work, session_id, session_id, "Use blue")
+        self.gate.write_text("fine", encoding="utf-8")
+        self.settle(worker, "done")
+        path = config.HOME / "tasks/7/turns" / session_id
+        first, nxt = (turns.events(path / f"{number}.jsonl", True)[0] for number in (2, 3))
+        self.assertEqual(nxt["args"], ["--mode", "dontAsk", "--resume", first["session"]])
+
+    def test_a_session_of_another_agent_is_not_read_as_a_turn_session(self):
+        self.assertEqual(Fake(self.script, self.gate).heard("0b9f3c1e-5a7d-4e2b-9c8f-1d2e3f4a5b6c"), (None, 0.0))
+
+    def test_an_answer_needs_a_session_of_the_agent_s_own_to_resume(self):
+        path = config.HOME / "tasks/7/turns/deck-7-1700000000"
+        turns.start_turn(path, [sys.executable, "-c", "pass"], self.work, {}, "fake")
+        worker = Fake(self.script, self.gate)
+        self.settle(worker, "failed")
+        with self.assertRaisesRegex(tools.Hold, "no session of its own"):
+            worker.answer(self.work, path.name, path.name, "Use blue")
+        self.assertEqual(turns.last(path), 1)
+
+
+class TurnTaskTest(ProjectTest):
+    """A task whose project's worker is the fake turn-based agent, moved by the deck's own loop."""
+
+    def setUp(self):
+        super().setUp()
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        self.script, self.gate = config.HOME / "agent.py", config.HOME / "gate"
+        self.script.write_text(AGENT, encoding="utf-8")
+        registry = patch.dict(workers.WORKERS, {"fake": Fake(self.script, self.gate)})
+        registry.start()
+        self.addCleanup(registry.stop)
+        self.cfg["projects"]["demo"] = self.cfg["projects"]["demo"] | {"worker": {"agent": "fake", "model": "", "effort": ""}}
+        self.addCleanup(TurnTest.end_turns, self)
+
+    def pass_until(self, number, check):
+        """The task once a pass of the loop leaves it as `check` wants."""
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            tasks.tick(self.cfg, workers.sessions(self.cfg), None)
+            if check(task := tasks.get(number)):
+                return task
+            time.sleep(0.05)
+        self.fail(f"the task never got there: {tasks.get(number)}")
+
+    def test_the_owner_answers_a_question_the_agent_ended_its_turn_on_and_the_next_turn_sees_it(self):
+        number = tasks.add(self.cfg, "demo", "command", "Pick a colour", "Add a file")["id"]
+        task = self.pass_until(number, lambda task: task["state"] == "working")
+        with self.assertRaisesRegex(tools.Hold, "not waiting"):
+            tasks.answer(self.cfg, task, "Use blue")
+        self.gate.write_text("ask", encoding="utf-8")
+        task = self.pass_until(number, lambda task: task.get("waiting"))
+        self.assertEqual((task["state"], task["waiting"], task["asked"]), ("working", "an answer", "Add a file: ask"))
+        self.assertTrue(web.needs_you(task))
+        with self.assertRaisesRegex(tools.Hold, "Say what"):
+            tasks.answer(self.cfg, task, "  ")
+        self.gate.unlink()
+        tasks.answer(self.cfg, task, "Use blue")
+        task = tasks.get(number)
+        self.assertEqual((task["state"], tasks.waiting(task), "asked" in task), ("working", "", False))
+        self.gate.write_text("fine", encoding="utf-8")
+        task = self.pass_until(number, lambda task: task["state"] == "answered")
+        self.assertEqual((task["last"], [item["text"] for item in task["messages"]]), ("Use blue: fine", ["Use blue"]))
+
+        # The agent replied; a further word from the owner, sent through the deck's API, is its next turn too.
+        self.gate.unlink()
+        self.assertEqual(web.deck_call(self.cfg, "POST", f"/api/task/{number}/answer", {}, {"words": "Now red"})["state"], "working")
+        self.gate.write_text("again", encoding="utf-8")
+        task = self.pass_until(number, lambda task: task["state"] == "answered")
+        self.assertEqual((task["last"], task["heard"]), ("Now red: again", 2))
+
+    def test_what_the_owner_told_an_earlier_round_s_other_agent_is_kept(self):
+        earlier = "0b9f3c1e-5a7d-4e2b-9c8f-1d2e3f4a5b6c"
+        task = {"id": "7", "worker": "fake", "session_uuid": "deck-7-1700000000", "earlier": [earlier],
+                "messages": [{"session": earlier, "at": 1.0, "text": "Use blue"}]}
+        self.assertEqual(tasks.hear(task), ([], 0.0))
+        self.assertEqual(task["messages"], [{"session": earlier, "at": 1.0, "text": "Use blue"}])
+
+    def test_an_agent_that_asks_mid_turn_is_answered_in_its_own_session(self):
+        task = {"id": "1", "state": "answered", "worker": "claude"}
+        with self.assertRaisesRegex(tools.Hold, "in its own session"):
+            tasks.answer(self.cfg, task, "Use blue")
 
 
 class ExitStatusTest(DeckTest):

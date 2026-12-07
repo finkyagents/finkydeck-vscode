@@ -1416,6 +1416,29 @@ def turned(task):
     return len(words) > task.get("heard", 0) and spoke > words[-1]["at"]
 
 
+def answer(cfg, task, words):
+    """Send the owner's `words` to a session that ended its turn on a question, or that replied, as its next
+    turn. An agent that asks in the middle of a turn is answered in its own session instead: the deck would
+    end that turn to start another."""
+    require(task, "working", "answered")
+    agent = worker(task)
+    if agent.capabilities.live_questions:
+        raise Hold(f"Answer {agent.name} in its own session: attach to it")
+    if task["state"] == "working" and not waiting(task):
+        raise Hold(f"Task {task['id']}'s session is not waiting on you")
+    words = words.strip()
+    if not words:
+        raise Hold("Say what to answer")
+    if len(words) > NOTE_MOST:
+        raise Hold(f"Say it in at most {NOTE_MOST:,} characters")
+    agent.answer(work(task), task.get("session_uuid") or task["session_id"], task["session_id"], words, passed_env(cfg))
+    if task["state"] == "answered":
+        working_again(task)
+    else:
+        back_at_work(task)
+    save(task)
+
+
 def close(cfg, task):
     """Finish a command task. Refuses while its worktree holds work that would be lost."""
     require(task, "answered")
@@ -1900,9 +1923,14 @@ def step_answered(task, listing):
     if session is None:
         return
     if worker(task).state(session).busy or turned(task):
-        task.update(state="working", launched=time.time())
-        for key in ("heard", "waited", "waiting_since"):
-            task.pop(key, None)
+        working_again(task)
+
+
+def working_again(task):
+    """The owner's words started a turn of a session that had replied: the task works on from now."""
+    task.update(state="working", launched=time.time())
+    for key in ("heard", "waited", "waiting_since"):
+        task.pop(key, None)
 
 
 def step_reviewing(cfg, task):
