@@ -1599,7 +1599,8 @@ Task: {task['title']}
         return
     task.pop("review_hold", None)
     reviewer.start(work(task), review_file(task), prompt, settings, recheck=bool(earlier),
-                   timeout=cfg["codex_timeout_minutes"] * 60, pass_env=project["pass_env"], commits=commits)
+                   timeout=cfg["codex_timeout_minutes"] * 60, pass_env=project["pass_env"], commits=commits,
+                   git=lambda *args: tree_git(cfg, task, *args, raw=True, tree=False))
 
 
 SAID_MOST = 12_000  # characters of the author's narrative a revision check is given; its findings section comes whole

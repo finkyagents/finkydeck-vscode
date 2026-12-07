@@ -30,8 +30,10 @@ repository.
   the test sandbox below, which is a fence against accidents, not a virtual machine.
 - **The reviewer is optional.** The Codex or Copilot reviewer, when on, reads the change and returns
   findings. Codex runs in its read-only sandbox; Copilot is given only its tools that view, search and list
-  files, with writes, shell commands, URLs and its built-in MCP servers turned off. It is a second opinion,
-  not a guarantee; you still review and accept every pull request yourself.
+  files, with writes, shell commands, URLs and its built-in MCP servers turned off. Copilot runs the hooks a
+  repository's settings name in a folder it trusts, so the deck holds a Copilot review when a folder in
+  Copilot's trusted folders holds the task's worktree. It is a second opinion, not a guarantee; you still
+  review and accept every pull request yourself.
 
 ## The deck's API
 

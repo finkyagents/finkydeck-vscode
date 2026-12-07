@@ -8,6 +8,7 @@ it is still going. A recheck is the same call on a revision, with a prompt that 
 import json
 import time
 import uuid
+from pathlib import Path
 from typing import Protocol
 
 from . import tools
@@ -20,11 +21,13 @@ class Reviewer(Protocol):
         """Why a new review waits, such as a usage window at `cap` percent or more; None when it may start."""
         ...
 
-    def start(self, cwd, result, prompt, settings, recheck=False, timeout=1800, pass_env=(), commits=None):
+    def start(self, cwd, result, prompt, settings, recheck=False, timeout=1800, pass_env=(), commits=None,
+              git=None):
         """Start a review of the commits in `cwd`. `settings` is the project's reviewer role (model, effort,
         recheck_effort), `recheck` says the prompt checks a revision against earlier findings,
         `pass_env` names the project's own variables the session also gets, and `commits` is the
-        (from, to) pair whose diff the prompt asks it to read, None when it names none."""
+        (from, to) pair whose diff the prompt asks it to read, None when it names none. `git` runs git on
+        the task's repository alone, never through the worktree, and gives its output as bytes."""
         ...
 
 
@@ -38,7 +41,8 @@ class Codex:
     def hold(self, cap):
         return tools.codex_hold(cap)
 
-    def start(self, cwd, result, prompt, settings, recheck=False, timeout=1800, pass_env=(), commits=None):
+    def start(self, cwd, result, prompt, settings, recheck=False, timeout=1800, pass_env=(), commits=None,
+              git=None):
         tools.start_review(cwd, result, prompt, settings.get("model", ""), effort_of(settings, recheck),
                            timeout=timeout, pass_env=pass_env)
 
@@ -56,13 +60,19 @@ Reply with one JSON object of this shape and nothing else: no prose, no code fen
 REPAIR = ("Your {problem}. Reply again with your review of the same change: one JSON object of the shape you were "
           "given, with the keys verdict, summary and findings, filled in from what you reviewed. Nothing else: no "
           "prose, no code fence.")
-DIFF_MOST = 100_000  # characters of the diff a prompt carries; the files it names can be viewed for the rest
+DIFF_MOST = 100_000  # characters of the diff a prompt carries: a longer one is not reviewed by Copilot
+# Git's own objects, with no command a setting names, so the session's repository settings and attributes run nothing.
+DIFF = ("--no-replace-objects", "diff", "--no-color", "--no-ext-diff", "--no-textconv")
 
 
 class Copilot:
     """`copilot -p` with a read-only tool set: it can view, search and list the repository's files, and
     nothing else, so the diff it reviews comes in its prompt. A reply whose findings do not pass the deck's
-    check is asked once, in the same session, for a repair; a second failure holds the task."""
+    check is asked once, in the same session, for a repair; a second failure holds the task.
+
+    No flag turns off the hooks a repository's settings name, and they run commands. Copilot loads them only
+    in a folder it trusts, so it reviews only a worktree no trusted folder holds. Repository extensions are
+    experimental, and a prompt-mode session loads them only with a GITHUB_ variable no agent is given."""
 
     name = "copilot"
     TOOLS = ("view", "rg", "glob")
@@ -71,22 +81,28 @@ class Copilot:
     def hold(self, cap):
         return None  # the deck reads no usage window of Copilot's
 
-    def start(self, cwd, result, prompt, settings, recheck=False, timeout=1800, pass_env=(), commits=None):
+    def start(self, cwd, result, prompt, settings, recheck=False, timeout=1800, pass_env=(), commits=None,
+              git=None):
         options = [*(["--model", settings["model"]] if settings.get("model") else []),
                    *(["--reasoning-effort", effort] if (effort := effort_of(settings, recheck)) else [])]
         ends, session = time.monotonic() + timeout, str(uuid.uuid4())
+        env = tools.agent_env(self.name, pass_env)
+        env.pop("COPILOT_ALLOW_ALL", None)  # "true" trusts the folder Copilot runs in
 
         def turn(words):
             args = ["copilot", "-p", words, "--session-id", session, "--output-format", "json",
                     "--available-tools", *self.TOOLS, "--deny-tool", *self.DENIED, "--disable-builtin-mcps",
-                    "--disallow-temp-dir", "--no-ask-user", *options]
+                    "--disallow-temp-dir", "--no-ask-user", "--no-experimental", *options]
             left = max(1, round(ends - time.monotonic()))
             # Named in a failure's message as "copilot -p": its first arguments are the whole prompt and diff.
-            return reply_of(tools.run(args, cwd, timeout=left, shown="copilot -p",
-                                      env=tools.agent_env(self.name, pass_env)))
+            return reply_of(tools.run(args, cwd, timeout=left, shown="copilot -p", env=env))
 
         def work():
-            review, problem = findings_in(turn(prompt + diff_of(cwd, commits) + SHAPE))
+            if trusted := trusted_folder(env, cwd):
+                raise tools.Hold(f"Copilot trusts {trusted}, which holds this worktree, so it would run the hooks "
+                                 "the branch's repository settings name: take it out of Copilot's trusted folders "
+                                 "for Copilot to review here")
+            review, problem = findings_in(turn(prompt + diff_of(git, commits) + SHAPE))
             if problem:
                 review, problem = findings_in(turn(REPAIR.format(problem=problem)))
             if problem:
@@ -96,17 +112,36 @@ class Copilot:
         tools.review_in_thread(result, work)
 
 
-def diff_of(cwd, commits):
-    """The diff between `commits`, for a prompt: its stat, then the diff, cut at DIFF_MOST characters."""
+def diff_of(git, commits):
+    """The diff between `commits`, for a prompt: its stat, then the whole diff, or a Hold when it is longer
+    than DIFF_MOST characters. Text that is not UTF-8 reaches the prompt with its odd bytes replaced."""
     if not commits:
         return ""
     old, new = commits
-    stat = tools.git("diff", "--no-color", "--stat", old, new, cwd=cwd)
-    diff = tools.git("diff", "--no-color", "--no-ext-diff", old, new, cwd=cwd)
-    cut = (f"\nThe diff is cut at {DIFF_MOST} characters: view the files the stat lists for the rest."
-           if len(diff) > DIFF_MOST else "")
+    stat, diff = (git(*DIFF, *how, old, new).decode(errors="replace") for how in (("--stat",), ()))
+    if len(diff) > DIFF_MOST:
+        raise tools.Hold(f"The diff under review is {len(diff)} characters, more than the {DIFF_MOST} characters "
+                         "a Copilot prompt carries: review this change yourself")
     return (f"\n\nThe diff under review (git diff {old} {new}). You have no shell, so it is given here:\n"
-            f"{stat}```diff\n{diff[:DIFF_MOST]}\n```{cut}")
+            f"{stat}```diff\n{diff}\n```")
+
+
+def trusted_folder(env, cwd):
+    """The folder in Copilot's trusted folders that holds `cwd`, by the config.json in its home under `env`;
+    None when none does. A config.json the deck cannot read is a Hold: it cannot tell."""
+    home = Path(env["COPILOT_HOME"]) if env.get("COPILOT_HOME") else Path(env.get("HOME") or Path.home()) / ".copilot"
+    try:
+        text = (home / "config.json").read_text(encoding="utf-8")
+        # Copilot writes comment lines above the JSON.
+        body = "".join(line for line in text.splitlines(keepends=True) if not line.lstrip().startswith("//"))
+        here = Path(cwd).resolve()
+        return next((folder for folder in json.loads(body).get("trustedFolders", [])
+                     if here.is_relative_to(Path(folder).expanduser().resolve())), None)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, AttributeError, TypeError) as error:
+        raise tools.Hold("The deck cannot tell which folders Copilot trusts: its config.json cannot be read "
+                         "as a list of trusted paths") from error
 
 
 def reply_of(out):
