@@ -682,6 +682,8 @@ def store_app_key(app_id, pem):
 
 # The issues and labels of a project's repository, as the deck reads and writes them for its tasks
 
+LABEL_COLOR = "ededed"  # six hexadecimal digits, without the #
+
 @functools.cache
 def client():
     """The client of the deck's issue and label calls, with the token gh is signed in with."""
@@ -758,4 +760,5 @@ def label_names(repo):
 
 
 def create_label(repo, name):
-    client().rest("POST", f"{repo_path(repo)}/labels", {"name": name})
+    """Create a label in GitHub's default grey: GitHub asks for a color with the name."""
+    client().rest("POST", f"{repo_path(repo)}/labels", {"name": name, "color": LABEL_COLOR})
