@@ -88,7 +88,10 @@ class AppTokenTest(unittest.TestCase):
         held = Mock(token=Mock(return_value=github.Token(MINTED, None)))
         with patch("deck.github.installation", return_value=held) as made:
             self.assertIsNone(github.bot_env({}))
-            self.assertIsNone(github.bot_env({"bot": {"app_id": APP}, "repo": REPO}))
+            self.assertIsNone(github.bot_env({"bot": {"app_id": "", "installation_id": ""}, "repo": REPO}))
+            for half in ({"app_id": APP}, {"installation_id": INSTALLATION}):  # Settings saves one at a time
+                with self.assertRaisesRegex(tools.Hold, "both bot.app_id and bot.installation_id"):
+                    github.bot_env({"bot": half, "repo": REPO})
             bot = {"bot": {"app_id": APP, "installation_id": INSTALLATION}}
             self.assertEqual(github.bot_env(bot | {"repo": REPO}, {"PATH": "/bin"}), {"PATH": "/bin", "GH_TOKEN": MINTED})
             with self.assertRaisesRegex(tools.Hold, "no GitHub repository"):
@@ -103,6 +106,17 @@ class AppTokenTest(unittest.TestCase):
             with self.assertRaisesRegex(tools.Hold, "not an RSA private key"):
                 github.store_app_key(int(APP), "not a key")
         write.assert_called_once_with(github.APP_KEYCHAIN, APP, self.pem)
+
+    def test_a_key_too_long_for_the_line_security_reads_is_refused_before_anything_is_written(self):
+        _, longest = keys(4096)
+        with patch("deck.system.subprocess.run") as run:
+            with self.assertRaisesRegex(tools.Hold, "at most") as caught:
+                github.store_app_key(int(APP), longest)
+            self.assertNotIn(longest.encode().hex()[200:240], str(caught.exception))
+            run.assert_not_called()
+            run.return_value = Mock(returncode=0, stderr="")
+            github.store_app_key(int(APP), self.pem)  # a 2048-bit key, as GitHub gives an App
+            run.assert_called_once()
 
     def test_the_keychain_hex_that_security_prints_for_a_secret_with_lines_is_read_back(self):
         printed = Mock(returncode=0, stdout=self.pem.encode().hex() + "\n")
