@@ -1163,16 +1163,6 @@ def need_worker(cfg, task):
         raise Hold(why)
 
 
-def session_name(task, now):
-    """The session a launch at `now` starts: named by the task and the second, and past the last launch's
-    name, because the name is the folder its turns go in and a relaunch must not add to the last one's."""
-    second = int(now)
-    stamp = (task.get("session") or "").removeprefix(f"deck-{task['id']}-")
-    if stamp.isdigit():
-        second = max(second, int(stamp) + 1)
-    return f"deck-{task['id']}-{second}"
-
-
 def start(cfg, task, note="", labels=None):
     """Start the task's session; a first start makes its worktree once add_dirs and the project's setup
     checks pass. `labels` are the label checks the runner read before it took LOCK (preflight.survey)."""
@@ -1197,7 +1187,7 @@ def start(cfg, task, note="", labels=None):
         task["gitdir"] = tools.git("rev-parse", "--absolute-git-dir", cwd=work(task)).strip()
         task["base"] = tree_git(cfg, task, "rev-parse", "HEAD").strip()
     leave(cfg, task)
-    task["session"] = session_name(task, time.time())
+    task["session"] = f"deck-{task['id']}-{int(time.time())}"
     since = time.time()
     agent, (model, effort) = workers.of(cfg, task["project"]), profile(cfg, task)
     try:
