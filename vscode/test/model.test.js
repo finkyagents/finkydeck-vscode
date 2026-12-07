@@ -978,14 +978,14 @@ test("a runner without runner.limits shows no limit rows, whatever its older run
   assert.doesNotMatch(model.statusBar(state, null, "live", 1000).tooltip, /% used/);
 });
 
-// The Settings tab: config get's answer, as the made-up fixture holds it (tests/test_deck.py keeps its
+// The Settings tab: config get's answer, as the made-up fixture holds it (tests/test_config.py keeps its
 // schema the deck's own).
 const held = JSON.parse(require("node:fs").readFileSync(require("node:path").join(__dirname, "fixtures", "settings.json"), "utf8"));
 
 test("the Settings tab is drawn from the schema: every setting once, with its value, default and error", () => {
   const view = model.settingsView(held, { restart: ["port"], errors: { "deck::max_parallel": "max_parallel is a whole number from 1 to 20" }, running: true });
   const deckFields = view.deck.flatMap((g) => g.fields);
-  assert.deepEqual(view.deck.map((g) => g.title), ["Work", "Timing", "Board", "Labels"]);
+  assert.deepEqual(view.deck.map((g) => g.title), ["Work", "Roles", "Agents", "GitHub", "Timing", "Board", "Labels"]);
   assert.equal(deckFields.length, held.schema.filter((s) => s.scope === "deck").length);
   const max = deckFields.find((f) => f.key === "max_parallel");
   assert.deepEqual([max.text, max.set, max.placeholder, max.min, max.max, max.error, max.type],
@@ -1000,9 +1000,18 @@ test("the Settings tab is drawn from the schema: every setting once, with its va
   assert.deepEqual(view.projects.map((p) => [p.name, p.path]), [["app", "/tmp/app"], ["docs", "/tmp/docs-site"]]);
   const app = Object.fromEntries(view.projects[0].fields.map((f) => [f.key, f]));
   assert.ok(!app.path);
-  assert.deepEqual([app.merge_method.text, app.merge_method.choices, app.review.checked, app["workflows.spec"].text],
-                   ["rebase", ["squash", "merge", "rebase"], true, "to-spec"]);
-  assert.equal(view.projects[1].fields.find((f) => f.key === "review").checked, false);
+  assert.deepEqual([app.merge_method.text, app.merge_method.choices, app["workflows.spec"].text], ["rebase", ["squash", "merge", "rebase"], "to-spec"]);
+  // Each role is drawn for the deck and for each project; an empty reviewer agent is no review, and says so.
+  assert.deepEqual([app["reviewer.agent"].text, app["reviewer.model"].text, app["worker.agent"].choices, app["worker.agent"].group],
+                   ["copilot", "gpt-6.2-sol", ["claude", "copilot"], "Roles"]);
+  const docsReviewer = view.projects[1].fields.find((f) => f.key === "reviewer.agent");
+  assert.deepEqual([docsReviewer.set, docsReviewer.text, docsReviewer.placeholder], [true, "", "(empty)"]);
+  assert.equal(deckFields.find((f) => f.key === "worker.model").text, "opus");
+  // Where an empty value is not the same as unset, the field offers it as an action of its own.
+  const deckReviewer = deckFields.find((f) => f.key === "reviewer.agent");
+  assert.deepEqual([deckReviewer.set, deckReviewer.empty, app["worker.model"].empty, app["reviewer.recheck_effort"].empty, deckFields.find((f) => f.key === "worker.model").empty],
+                   [false, "No review", "The agent's default", "Same as effort", ""]);
+  assert.equal(deckFields.find((f) => f.key === "agents.copilot.command").placeholder, "copilot");
   assert.equal(app.sandbox_read.type, "list");
   assert.deepEqual([app.test.placeholder, app.base.placeholder], ["e.g. make test", "origin/main"]); // an example says so
   // Board status: for every board, then each board the deck read, its choices its Status options.
@@ -1096,6 +1105,36 @@ test("the Settings webview turns a field's text into a value as settingInput doe
   const fs = require("node:fs");
   assert.equal(body(fs.readFileSync(settingsScript, "utf8"), "input"),
                body(fs.readFileSync(require.resolve("../model.js"), "utf8"), "settingInput"));
+});
+
+test("the Settings webview's empty action sets a field to empty text, where Reset unsets it",
+     { skip: !require("node:fs").existsSync(settingsScript) && "media/settings.js is not here" }, () => {
+  // The script runs on stand-ins for DeckUI and the page: each button it draws is kept, to be pressed.
+  const sent = [];
+  const buttons = [];
+  /** @type {any} */
+  let listen = null;
+  const node = () => ({ value: "", addEventListener() {} });
+  const ui = { el: node, append() {}, icon: node, section: node, keepFocus: (_root, draw) => draw(),
+               send: (command, body = {}) => sent.push({ command, ...body }),
+               button: (label, run) => { buttons.push({ label, run }); return node(); } };
+  const root = { removeAttribute() {}, replaceChildren() {}, append() {} };
+  const page = require("node:vm").createContext({ document: { getElementById: () => root }, Map });
+  Object.assign(page, { window: page, DeckUI: ui, addEventListener: (_kind, run) => { listen = run; } });
+  require("node:vm").runInContext(require("node:fs").readFileSync(settingsScript, "utf8"), page);
+  listen({ data: { command: "render", view: model.settingsView(held) } });
+  const press = (label, key, where) => {
+    const found = buttons.filter((b) => b.label === label);
+    for (const b of found) b.run();
+    const hit = sent.filter((m) => m.command === "set" && m.key === key && m.project === where);
+    sent.length = 0;
+    return [found.length > 0, hit.map((m) => m.value)];
+  };
+  // The deck's reviewer agent is unset: No review sets it empty, and it has no Reset.
+  assert.deepEqual(press("No review", "reviewer.agent", undefined), [true, [""]]);
+  // A project's reviewer agent already empty offers no No review, only Reset, which unsets it.
+  assert.deepEqual(press("Reset", "reviewer.agent", "docs"), [true, [null]]);
+  assert.equal(buttons.filter((b) => b.label === "No review").length, 2); // the deck's and the app's, not the docs'
 });
 
 test("a card's kind comes from the deck's labels, and Done shows finkydeck.doneShown cards", () => {

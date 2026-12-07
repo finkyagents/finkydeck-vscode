@@ -766,10 +766,10 @@ def slug(title):
 def built_in(project):
     """How a dev or research session with no skill of its own works: the parts of a project's own workflow
     that hold in any repository. It starts no reviewer of its own, and the reason names Codex only where the
-    project's review is on, since with it off the work goes straight to Ready. The deck reads a finished turn
+    project has a reviewer agent, since with none the work goes straight to Ready. The deck reads a finished turn
     as finished work, so work still running in a background subagent would be collected before it is done.
     The two report headings end the first round's report; a revision's report goes on to answer the note."""
-    review = ": Codex reviews the branch once you finish" if project["review"] else ""
+    review = ": Codex reviews the branch once you finish" if project["reviewer"]["agent"] else ""
     return ("Do the work yourself, in this session: a subagent may search or read for you, but do not leave the work "
             "to background subagents or end your turn while one still runs, because the deck reads a finished turn "
             f"as finished work. Start no reviewer, neither a review subagent nor a review command{review}. Run no "
@@ -1276,11 +1276,18 @@ def stage(cfg, task):
     return "tickets" if skill and re.match(rf"/{re.escape(skill)}(?:\s|$)", task["prompt"]) else "command"
 
 
+def runs(project, role, agent):
+    """The project's settings for a role, while that role names the agent the deck runs for it: Claude
+    works and Codex reviews whatever the roles name, so another agent's model or effort would fail them."""
+    settings = project.get(role, {})
+    return settings if settings.get("agent", agent) == agent else {}
+
+
 def profile(cfg, task):
-    """The model and effort the project gives the task's stage; empty leaves it to Claude Code."""
+    """The model and effort the project gives the task's stage, else its worker's; empty leaves it to Claude Code."""
     project, name = cfg["projects"][task["project"]], stage(cfg, task)
-    models, efforts = project.get("models", {}), project.get("efforts", {})
-    model, effort = models.get(name, ""), efforts.get(name, "")
+    models, efforts, worker = project.get("models", {}), project.get("efforts", {}), runs(project, "worker", "claude")
+    model, effort = models.get(name) or worker.get("model", ""), efforts.get(name) or worker.get("effort", "")
     if revising(task):  # closing listed findings needs less than the first round did, if the project says so
         model, effort = models.get("revise") or model, efforts.get("revise") or effort
     return model, effort
@@ -1488,7 +1495,7 @@ def after_tests(cfg, task):
     # A Resolve's round and a Fix checks round are not reviewed: Codex reviewed the change before its pull
     # request opened, and a whole new review of it for a merge or a small fix would start the revision
     # rounds again. GitHub's checks run again on the push. A later round is reviewed.
-    if cfg["projects"][task["project"]]["review"] and task.get("unreviewed") != task["round"]:
+    if cfg["projects"][task["project"]]["reviewer"]["agent"] and task.get("unreviewed") != task["round"]:
         begin_review(cfg, task)
     else:
         task["state"] = "ready"
@@ -1583,8 +1590,9 @@ Task: {task['title']}
         task["review_hold"] = held
         return
     task.pop("review_hold", None)
-    effort = (earlier and cfg["codex_recheck_effort"]) or cfg["codex_effort"]
-    tools.start_review(work(task), review_file(task), prompt, cfg["codex_model"], effort,
+    reviewer = runs(cfg["projects"][task["project"]], "reviewer", "codex")
+    effort = (earlier and reviewer.get("recheck_effort")) or reviewer.get("effort", "")
+    tools.start_review(work(task), review_file(task), prompt, reviewer.get("model", ""), effort,
                        timeout=cfg["codex_timeout_minutes"] * 60, pass_env=cfg["projects"][task["project"]]["pass_env"])
 
 

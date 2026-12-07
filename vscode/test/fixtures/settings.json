@@ -45,39 +45,6 @@
    "max": 10
   },
   {
-   "key": "codex_model",
-   "scope": "deck",
-   "type": "str",
-   "help": "The model Codex reviews with; empty: Codex's own default",
-   "group": "Work",
-   "apply": "live",
-   "pattern": "[A-Za-z0-9_.:-]{0,80}",
-   "example": "gpt-6.2-sol",
-   "default": ""
-  },
-  {
-   "key": "codex_effort",
-   "scope": "deck",
-   "type": "str",
-   "help": "Codex reasoning effort; empty: the model's default",
-   "group": "Work",
-   "apply": "live",
-   "pattern": "[A-Za-z0-9_-]{0,40}",
-   "example": "high",
-   "default": ""
-  },
-  {
-   "key": "codex_recheck_effort",
-   "scope": "deck",
-   "type": "str",
-   "help": "Codex reasoning effort when it checks a revision against its earlier findings; empty: codex_effort",
-   "group": "Work",
-   "apply": "live",
-   "pattern": "[A-Za-z0-9_-]{0,40}",
-   "example": "medium",
-   "default": ""
-  },
-  {
    "key": "revise_on",
    "scope": "deck",
    "type": "choice",
@@ -100,6 +67,126 @@
    "apply": "restart",
    "min": 1024,
    "max": 65535
+  },
+  {
+   "key": "worker.agent",
+   "scope": "deck",
+   "type": "choice",
+   "default": "claude",
+   "help": "The agent that does a task's work",
+   "group": "Roles",
+   "apply": "live",
+   "choices": [
+    "claude",
+    "copilot"
+   ]
+  },
+  {
+   "key": "worker.model",
+   "scope": "deck",
+   "type": "str",
+   "help": "The worker's model, as its agent names it; empty: the agent's default",
+   "group": "Roles",
+   "apply": "live",
+   "pattern": "(?:[^\\s\\x00-\\x1f\\x7f-][^\\s\\x00-\\x1f\\x7f]{0,79})?",
+   "example": "opus",
+   "default": ""
+  },
+  {
+   "key": "worker.effort",
+   "scope": "deck",
+   "type": "str",
+   "help": "The worker's effort; empty: the model's default",
+   "group": "Roles",
+   "apply": "live",
+   "pattern": "(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,39})?",
+   "example": "high",
+   "default": ""
+  },
+  {
+   "key": "reviewer.agent",
+   "scope": "deck",
+   "type": "str",
+   "default": "codex",
+   "help": "The agent that reviews finished work: claude, codex or copilot; empty: no review",
+   "group": "Roles",
+   "apply": "live",
+   "pattern": "(?:claude|codex|copilot)?",
+   "empty": "No review"
+  },
+  {
+   "key": "reviewer.model",
+   "scope": "deck",
+   "type": "str",
+   "help": "The reviewer's model, as its agent names it; empty: the agent's default",
+   "group": "Roles",
+   "apply": "live",
+   "pattern": "(?:[^\\s\\x00-\\x1f\\x7f-][^\\s\\x00-\\x1f\\x7f]{0,79})?",
+   "example": "gpt-6.2-sol",
+   "default": ""
+  },
+  {
+   "key": "reviewer.effort",
+   "scope": "deck",
+   "type": "str",
+   "help": "The reviewer's effort; empty: the model's default",
+   "group": "Roles",
+   "apply": "live",
+   "pattern": "(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,39})?",
+   "example": "high",
+   "default": ""
+  },
+  {
+   "key": "reviewer.recheck_effort",
+   "scope": "deck",
+   "type": "str",
+   "help": "The reviewer's effort when it checks a revision against its earlier findings; empty: reviewer.effort",
+   "group": "Roles",
+   "apply": "live",
+   "pattern": "(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,39})?",
+   "example": "medium",
+   "default": ""
+  },
+  {
+   "key": "agents.claude.command",
+   "scope": "deck",
+   "type": "str",
+   "default": "claude",
+   "help": "The program that runs Claude Code: a name on the deck's PATH, or a full path",
+   "group": "Agents",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f-][^\\x00-\\x1f\\x7f]{0,1023}"
+  },
+  {
+   "key": "agents.codex.command",
+   "scope": "deck",
+   "type": "str",
+   "default": "codex",
+   "help": "The program that runs Codex: a name on the deck's PATH, or a full path",
+   "group": "Agents",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f-][^\\x00-\\x1f\\x7f]{0,1023}"
+  },
+  {
+   "key": "agents.copilot.command",
+   "scope": "deck",
+   "type": "str",
+   "default": "copilot",
+   "help": "The program that runs the Copilot CLI: a name on the deck's PATH, or a full path",
+   "group": "Agents",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f-][^\\x00-\\x1f\\x7f]{0,1023}"
+  },
+  {
+   "key": "github_app_client_id",
+   "scope": "deck",
+   "type": "str",
+   "help": "The client id of the GitHub App that deck signin signs in with; empty: no sign-in",
+   "group": "GitHub",
+   "apply": "live",
+   "pattern": "[A-Za-z0-9._-]{0,64}",
+   "example": "Iv23liExample0000",
+   "default": ""
   },
   {
    "key": "loop_seconds",
@@ -405,15 +492,6 @@
    "default": ""
   },
   {
-   "key": "review",
-   "scope": "project",
-   "type": "bool",
-   "default": true,
-   "help": "Send finished work to Codex",
-   "group": "Project",
-   "apply": "live"
-  },
-  {
    "key": "permission_mode",
    "scope": "project",
    "type": "choice",
@@ -454,6 +532,20 @@
    "pattern": "[^\\x00]{1,1024}"
   },
   {
+   "key": "pass_env",
+   "scope": "project",
+   "type": "list",
+   "default": [],
+   "help": "More environment variables the sessions and reviews get from the deck's; never a GH_ or GITHUB_ one",
+   "group": "Project",
+   "apply": "live",
+   "pattern": "[A-Za-z_][A-Za-z0-9_]{0,127}",
+   "example": [
+    "NODE_OPTIONS",
+    "HTTPS_PROXY"
+   ]
+  },
+  {
    "key": "settings",
    "scope": "project",
    "type": "str",
@@ -489,6 +581,17 @@
    ]
   },
   {
+   "key": "fix_checks_rounds",
+   "scope": "project",
+   "type": "int",
+   "default": 1,
+   "help": "Fix checks rounds the deck starts on its own when a pull request's checks fail; 0: only the button",
+   "group": "Git",
+   "apply": "live",
+   "min": 0,
+   "max": 10
+  },
+  {
    "key": "branch_prefix",
    "scope": "project",
    "type": "str",
@@ -507,6 +610,120 @@
    "apply": "live",
    "pattern": "(?:[A-Za-z0-9-]+/[A-Za-z0-9._-]+)?",
    "example": "owner/repo",
+   "default": ""
+  },
+  {
+   "key": "worker.agent",
+   "scope": "project",
+   "type": "choice",
+   "default": "claude",
+   "help": "The agent that does a task's work; unset: the deck's",
+   "group": "Roles",
+   "apply": "live",
+   "choices": [
+    "claude",
+    "copilot"
+   ]
+  },
+  {
+   "key": "worker.model",
+   "scope": "project",
+   "type": "str",
+   "help": "The worker's model, as its agent names it; empty: the agent's default; unset: the deck's",
+   "group": "Roles",
+   "apply": "live",
+   "pattern": "(?:[^\\s\\x00-\\x1f\\x7f-][^\\s\\x00-\\x1f\\x7f]{0,79})?",
+   "example": "opus",
+   "empty": "The agent's default",
+   "default": ""
+  },
+  {
+   "key": "worker.effort",
+   "scope": "project",
+   "type": "str",
+   "help": "The worker's effort; empty: the model's default; unset: the deck's",
+   "group": "Roles",
+   "apply": "live",
+   "pattern": "(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,39})?",
+   "example": "high",
+   "empty": "The model's default",
+   "default": ""
+  },
+  {
+   "key": "reviewer.agent",
+   "scope": "project",
+   "type": "str",
+   "default": "codex",
+   "help": "The agent that reviews finished work: claude, codex or copilot; empty: no review; unset: the deck's",
+   "group": "Roles",
+   "apply": "live",
+   "pattern": "(?:claude|codex|copilot)?",
+   "empty": "No review"
+  },
+  {
+   "key": "reviewer.model",
+   "scope": "project",
+   "type": "str",
+   "help": "The reviewer's model, as its agent names it; empty: the agent's default; unset: the deck's",
+   "group": "Roles",
+   "apply": "live",
+   "pattern": "(?:[^\\s\\x00-\\x1f\\x7f-][^\\s\\x00-\\x1f\\x7f]{0,79})?",
+   "example": "gpt-6.2-sol",
+   "empty": "The agent's default",
+   "default": ""
+  },
+  {
+   "key": "reviewer.effort",
+   "scope": "project",
+   "type": "str",
+   "help": "The reviewer's effort; empty: the model's default; unset: the deck's",
+   "group": "Roles",
+   "apply": "live",
+   "pattern": "(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,39})?",
+   "example": "high",
+   "empty": "The model's default",
+   "default": ""
+  },
+  {
+   "key": "reviewer.recheck_effort",
+   "scope": "project",
+   "type": "str",
+   "help": "The reviewer's effort when it checks a revision against its earlier findings; empty: reviewer.effort; unset: the deck's",
+   "group": "Roles",
+   "apply": "live",
+   "pattern": "(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,39})?",
+   "example": "medium",
+   "empty": "Same as effort",
+   "default": ""
+  },
+  {
+   "key": "agents.claude.command",
+   "scope": "project",
+   "type": "str",
+   "help": "The program that runs Claude Code: a name on the deck's PATH, or a full path; unset: the deck's",
+   "group": "Agents",
+   "apply": "live",
+   "pattern": "(?:[^\\x00-\\x1f\\x7f-][^\\x00-\\x1f\\x7f]{0,1023})?",
+   "default": ""
+  },
+  {
+   "key": "agents.codex.command",
+   "scope": "project",
+   "type": "str",
+   "help": "The program that runs Codex: a name on the deck's PATH, or a full path; unset: the deck's",
+   "group": "Agents",
+   "apply": "live",
+   "pattern": "(?:[^\\x00-\\x1f\\x7f-][^\\x00-\\x1f\\x7f]{0,1023})?",
+   "default": ""
+  },
+  {
+   "key": "agents.copilot.command",
+   "scope": "project",
+   "type": "str",
+   "help": "The program that runs the Copilot CLI: a name on the deck's PATH, or a full path; unset: the deck's",
+   "group": "Agents",
+   "apply": "live",
+   "pattern": "(?:[^\\x00-\\x1f\\x7f-][^\\x00-\\x1f\\x7f]{0,1023})?",
    "default": ""
   },
   {
@@ -566,7 +783,7 @@
    "key": "models.research",
    "scope": "project",
    "type": "str",
-   "help": "The Claude model a research session runs on, an alias or a full id; empty: Claude Code's default",
+   "help": "The Claude model a research session runs on, an alias or a full id; empty: the worker's model",
    "group": "Models",
    "apply": "live",
    "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_.\\[\\]-]{0,79})?",
@@ -577,7 +794,7 @@
    "key": "models.dev",
    "scope": "project",
    "type": "str",
-   "help": "The Claude model a dev session runs on, an alias or a full id; empty: Claude Code's default",
+   "help": "The Claude model a dev session runs on, an alias or a full id; empty: the worker's model",
    "group": "Models",
    "apply": "live",
    "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_.\\[\\]-]{0,79})?",
@@ -588,7 +805,7 @@
    "key": "models.spec",
    "scope": "project",
    "type": "str",
-   "help": "The Claude model a spec session runs on, an alias or a full id; empty: Claude Code's default",
+   "help": "The Claude model a spec session runs on, an alias or a full id; empty: the worker's model",
    "group": "Models",
    "apply": "live",
    "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_.\\[\\]-]{0,79})?",
@@ -599,7 +816,7 @@
    "key": "models.tickets",
    "scope": "project",
    "type": "str",
-   "help": "The Claude model a tickets session runs on, an alias or a full id; empty: Claude Code's default",
+   "help": "The Claude model a tickets session runs on, an alias or a full id; empty: the worker's model",
    "group": "Models",
    "apply": "live",
    "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_.\\[\\]-]{0,79})?",
@@ -610,7 +827,7 @@
    "key": "models.decision",
    "scope": "project",
    "type": "str",
-   "help": "The Claude model a decision session runs on, an alias or a full id; empty: Claude Code's default",
+   "help": "The Claude model a decision session runs on, an alias or a full id; empty: the worker's model",
    "group": "Models",
    "apply": "live",
    "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_.\\[\\]-]{0,79})?",
@@ -621,7 +838,7 @@
    "key": "models.command",
    "scope": "project",
    "type": "str",
-   "help": "The Claude model any other command runs on; empty: Claude Code's default",
+   "help": "The Claude model any other command runs on; empty: the worker's model",
    "group": "Models",
    "apply": "live",
    "pattern": "(?:[A-Za-z0-9][A-Za-z0-9_.\\[\\]-]{0,79})?",
@@ -643,7 +860,7 @@
    "key": "efforts.research",
    "scope": "project",
    "type": "str",
-   "help": "The effort a research session runs at: low, medium, high, xhigh or max; empty: the model's default",
+   "help": "The effort a research session runs at: low, medium, high, xhigh or max; empty: the worker's effort",
    "group": "Effort",
    "apply": "live",
    "pattern": "(?:low|medium|high|xhigh|max)?",
@@ -654,7 +871,7 @@
    "key": "efforts.dev",
    "scope": "project",
    "type": "str",
-   "help": "The effort a dev session runs at: low, medium, high, xhigh or max; empty: the model's default",
+   "help": "The effort a dev session runs at: low, medium, high, xhigh or max; empty: the worker's effort",
    "group": "Effort",
    "apply": "live",
    "pattern": "(?:low|medium|high|xhigh|max)?",
@@ -665,7 +882,7 @@
    "key": "efforts.spec",
    "scope": "project",
    "type": "str",
-   "help": "The effort a spec session runs at: low, medium, high, xhigh or max; empty: the model's default",
+   "help": "The effort a spec session runs at: low, medium, high, xhigh or max; empty: the worker's effort",
    "group": "Effort",
    "apply": "live",
    "pattern": "(?:low|medium|high|xhigh|max)?",
@@ -676,7 +893,7 @@
    "key": "efforts.tickets",
    "scope": "project",
    "type": "str",
-   "help": "The effort a tickets session runs at: low, medium, high, xhigh or max; empty: the model's default",
+   "help": "The effort a tickets session runs at: low, medium, high, xhigh or max; empty: the worker's effort",
    "group": "Effort",
    "apply": "live",
    "pattern": "(?:low|medium|high|xhigh|max)?",
@@ -687,7 +904,7 @@
    "key": "efforts.decision",
    "scope": "project",
    "type": "str",
-   "help": "The effort a decision session runs at: low, medium, high, xhigh or max; empty: the model's default",
+   "help": "The effort a decision session runs at: low, medium, high, xhigh or max; empty: the worker's effort",
    "group": "Effort",
    "apply": "live",
    "pattern": "(?:low|medium|high|xhigh|max)?",
@@ -698,7 +915,7 @@
    "key": "efforts.command",
    "scope": "project",
    "type": "str",
-   "help": "The effort any other command runs at; empty: the model's default",
+   "help": "The effort any other command runs at; empty: the worker's effort",
    "group": "Effort",
    "apply": "live",
    "pattern": "(?:low|medium|high|xhigh|max)?",
@@ -751,7 +968,8 @@
   "deck": {
    "max_parallel": 4,
    "night": "",
-   "labels.blocked": "on-hold"
+   "labels.blocked": "on-hold",
+   "worker.model": "opus"
   },
   "projects": {
    "app": {
@@ -760,12 +978,14 @@
     "merge_method": "rebase",
     "workflows.spec": "to-spec",
     "models.dev": "opus",
-    "efforts.dev": "high"
+    "efforts.dev": "high",
+    "reviewer.agent": "copilot",
+    "reviewer.model": "gpt-6.2-sol"
    },
    "docs": {
     "path": "/tmp/docs-site",
-    "review": false,
-    "permission_mode": "bypassPermissions"
+    "permission_mode": "bypassPermissions",
+    "reviewer.agent": ""
    }
   },
   "board_status": {
