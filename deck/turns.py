@@ -125,16 +125,18 @@ def start_turn(path, args, cwd, env, agent):
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         number = last(path, "*") + 1  # past any files a turn that could not start left
         turn, unnoted = path / str(number), path / f"{number}.json.tmp"
-        with open(unnoted, "xb", opener=system.open_no_follow) as record, \
+        with open(unnoted, "xb", opener=system.open_no_follow) as record:
+            record.write(json.dumps({"began": time.time(), "agent": agent}).encode())
+        # The lock is taken on a read-only descriptor: the agent inherits it, and must not be able to rewrite
+        # the record through it.
+        with open(unnoted, "rb", opener=system.open_no_follow) as held, \
                 open(turn.with_suffix(".jsonl"), "xb", opener=system.open_no_follow) as out, \
                 open(turn.with_suffix(".log"), "xb", opener=system.open_no_follow) as err:
-            record.write(json.dumps({"began": time.time(), "agent": agent}).encode())
-            record.flush()
-            system.lock_now(record.fileno())  # before it is in place, so it is never seen ended before it began
+            system.lock_now(held.fileno())  # before it is in place, so it is never seen ended before it began
             unnoted.replace(turn.with_suffix(".json"))
             try:
                 child = system.start_detached(args, turn.with_suffix(".exit"), turn.with_suffix(".pid"),
-                                              record.fileno(), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                              held.fileno(), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                               stdout=out, stderr=err)
             except OSError:
                 turn.with_suffix(".json").unlink()  # so the turn before it is the session's last again

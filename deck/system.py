@@ -160,8 +160,8 @@ def start_detached(args, status, pid, lock, **options):
     that writes its pid to the file `pid` before it runs them and their exit status to the file `status` once
     they end. Both paths are taken from the deck's folder, not the command's (`cwd`). `lock`, a descriptor that
     holds a lock (lock_now), stays open in that Python and in the command, so lock_held on its file says
-    whether either still runs, with no pid that another process may have taken since. Returns that Python's
-    Popen: its pid leads the session's process group."""
+    whether either still runs, with no pid that another process may have taken since: open it read-only, as
+    the command gets it too. Returns that Python's Popen: its pid leads the session's process group."""
     paths = (str(Path(status).absolute()), str(Path(pid).absolute()), str(lock))
     return start_group([sys.executable, "-I", "-S", "-c", NOTE_EXIT, *paths, *args], pass_fds=(lock,), **options)
 
