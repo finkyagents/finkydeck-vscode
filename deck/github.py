@@ -684,10 +684,16 @@ def store_app_key(app_id, pem):
 
 LABEL_COLOR = "ededed"  # six hexadecimal digits, without the #
 
+class ActiveGhToken(GhToken):
+    """gh's token, read again for each call as each gh command reads it: after gh auth switch, the next call
+    goes as the account gh is signed in with now, though the previous account's token still works."""
+    cached = False
+
+
 @functools.cache
 def client():
     """The client of the deck's issue and label calls, with the token gh is signed in with."""
-    return Client(GhToken())
+    return Client(ActiveGhToken())
 
 
 def repo_path(repo):
