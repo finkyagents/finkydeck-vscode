@@ -192,7 +192,7 @@ class SignInTest(ApiTest):
             tools.spawn(["true"], env=tools.TEST_ENV)
         self.assertEqual(len(seen), 2)
         for env in seen:
-            self.assertFalse([key for key, value in env.items() if TOKEN in value or tokens.digest(TOKEN) in value])
+            self.assertFalse([key for key, value in env.items() if TOKEN in value or tokens.read()[0]["scrypt"]["hash"] in value])
 
 
 class TaskCallTest(ApiTest):

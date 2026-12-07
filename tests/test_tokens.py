@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -12,6 +13,10 @@ from support import TOKEN, DeckTest
 from deck import config, tokens
 
 
+def sha256(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 class TokensTest(DeckTest):
     def test_sign_in_keeps_only_hashes_and_pairs_over_standard_input(self):
         config.HOME.mkdir(parents=True, exist_ok=True)
@@ -19,8 +24,12 @@ class TokensTest(DeckTest):
         saved = config.HOME / "token.hash"
         self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
         self.assertNotIn(TOKEN, saved.read_text(encoding="utf-8"))
-        self.assertEqual([entry["sha256"] for entry in json.loads(saved.read_text(encoding="utf-8"))["pairs"]],
-                         [tokens.digest(TOKEN)])
+        [entry] = json.loads(saved.read_text(encoding="utf-8"))["pairs"]
+        self.assertEqual((set(entry), entry["label"]), ({"label", "scrypt", "paired"}, "vscode-default"))
+        self.assertEqual({key: entry["scrypt"][key] for key in ("n", "r", "p")}, {"n": 2 ** 14, "r": 8, "p": 1})
+        self.assertRegex(entry["scrypt"]["salt"], "^[0-9a-f]{32}$")
+        self.assertRegex(entry["scrypt"]["hash"], "^[0-9a-f]{64}$")
+        self.assertNotIn(sha256(TOKEN), saved.read_text(encoding="utf-8"))
         check = tokens.Checker()
         self.assertTrue(check.allowed(f"Bearer {TOKEN}"))
         for refused in ("", TOKEN, f"Bearer {TOKEN} ", f"bearer {TOKEN}", f"Bearer {TOKEN[:-1]}x", "Bearer short"):
@@ -34,7 +43,7 @@ class TokensTest(DeckTest):
         with self.assertRaisesRegex(ValueError, "4 clients are paired already"):
             tokens.pair(TOKEN, "vscode-fifth")
         self.assertEqual([entry["label"] for entry in tokens.listing()], ["vscode-default", "vscode-0", "vscode-1", "vscode-2"])
-        self.assertNotIn("sha256", json.dumps(tokens.listing()))
+        self.assertNotIn("scrypt", json.dumps(tokens.listing()))
         tokens.revoke("vscode-default")
         self.assertFalse(check.allowed(f"Bearer {other}"))
         with self.assertRaisesRegex(ValueError, "No client is paired as vscode-default"):
@@ -48,6 +57,76 @@ class TokensTest(DeckTest):
             self.assertFalse(check.allowed(f"Bearer profile-0-{'2' * 33}"))
         self.assertIn("only you can write", said.getvalue())
         saved.chmod(0o600)
+
+    def legacy(self, *pairs, revoked=()):
+        """A token.hash as an older deck wrote it: the sha256 of each (label, token)."""
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        tokens.write([{"label": label, "sha256": sha256(token), "paired": 1} for label, token in pairs], revoked)
+
+    def test_a_paired_token_signs_in_again_after_a_restart_and_a_wrong_one_never(self):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        tokens.pair(TOKEN, "vscode-default")
+        self.assertTrue(tokens.Checker().allowed(f"Bearer {TOKEN}"))
+        restarted = tokens.Checker()  # a new process: nothing remembered
+        self.assertFalse(restarted.allowed(f"Bearer {TOKEN[:-1]}x"))
+        self.assertTrue(restarted.allowed(f"Bearer {TOKEN}"))
+        self.assertFalse(restarted.allowed(f"Bearer {TOKEN[:-1]}x"))  # remembering one token lets no other in
+
+    def test_an_older_sha256_entry_is_rewritten_as_scrypt_on_first_use(self):
+        other = "other-token-" + "1" * 31
+        self.legacy(("vscode-default", TOKEN), ("vscode-other", other), revoked=["vscode-gone"])
+        check = tokens.Checker()
+        self.assertFalse(check.allowed(f"Bearer {TOKEN[:-1]}x"))
+        self.assertTrue(check.allowed(f"Bearer {TOKEN}"))
+        saved = json.loads((config.HOME / "token.hash").read_text(encoding="utf-8"))
+        self.assertEqual([sorted(entry) for entry in saved["pairs"]],
+                         [["label", "paired", "scrypt"], ["label", "paired", "sha256"]])
+        self.assertEqual((saved["pairs"][0]["label"], saved["pairs"][0]["paired"], saved["revoked"]),
+                         ("vscode-default", 1, ["vscode-gone"]))
+        self.assertNotIn(sha256(TOKEN), json.dumps(saved))
+        self.assertNotIn(TOKEN, json.dumps(saved))
+        # The rewritten entry still lets it in, in this process and the next.
+        self.assertTrue(check.allowed(f"Bearer {TOKEN}"))
+        self.assertTrue(tokens.Checker().allowed(f"Bearer {TOKEN}"))
+        # Revoked before it was used, an older entry lets no one in, and is not written back.
+        tokens.revoke("vscode-other")
+        self.assertFalse(check.allowed(f"Bearer {other}"))
+        self.assertFalse(tokens.Checker().allowed(f"Bearer {other}"))
+        saved = json.loads((config.HOME / "token.hash").read_text(encoding="utf-8"))
+        self.assertEqual(([entry["label"] for entry in saved["pairs"]], saved["revoked"]),
+                         (["vscode-default"], ["vscode-gone", "vscode-other"]))
+        # Revoked after it was upgraded and remembered, it is refused too.
+        tokens.revoke("vscode-default")
+        self.assertFalse(check.allowed(f"Bearer {TOKEN}"))
+        self.assertFalse(check.known(TOKEN))
+
+    def test_a_thousand_signed_in_requests_run_scrypt_once(self):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        tokens.pair(TOKEN, "vscode-default")
+        check = tokens.Checker()
+        with patch("deck.tokens.hashlib.scrypt", wraps=hashlib.scrypt) as scrypt:
+            self.assertFalse(check.known(TOKEN))  # not sent yet, so it cannot be in the deck's output
+            for _ in range(1000):
+                self.assertTrue(check.allowed(f"Bearer {TOKEN}"))
+            self.assertTrue(check.known(TOKEN))
+            self.assertFalse(check.known("x" * 43))
+        self.assertEqual(scrypt.call_count, 1)
+
+    def test_scrypt_settings_out_of_bounds_are_refused(self):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        tokens.pair(TOKEN, "vscode-default")
+        saved = config.HOME / "token.hash"
+        good = json.loads(saved.read_text(encoding="utf-8"))
+        for change in ({"n": 3000}, {"n": 2 ** 30}, {"r": 0}, {"p": 99}, {"r": True}, {"salt": "00"}, {"hash": "zz"},
+                       {"extra": 1}):
+            entry = good["pairs"][0] | {"scrypt": good["pairs"][0]["scrypt"] | change}
+            saved.write_text(json.dumps({"pairs": [entry]}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "not the deck's list"):
+                tokens.read()
+        both = good["pairs"][0] | {"sha256": sha256(TOKEN)}
+        saved.write_text(json.dumps({"pairs": [both]}), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "not the deck's list"):
+            tokens.read()
 
     def test_a_token_hash_that_is_a_link_is_refused(self):
         config.HOME.mkdir(parents=True, exist_ok=True)

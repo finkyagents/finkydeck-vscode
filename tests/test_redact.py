@@ -47,7 +47,10 @@ class RedactTest(DeckTest):
         config.HOME.mkdir(parents=True, exist_ok=True)
         tokens.pair(TOKEN, "test")
         self.assertEqual(redact.redact(f"GET /api/{TOKEN} 404"), f"GET /api/{TOKEN} 404")  # nothing known yet
-        with patch("deck.redact.KNOWN", tokens.Checker().known):
+        check = tokens.Checker()
+        with patch("deck.redact.KNOWN", check.known):
+            self.assertEqual(redact.redact(f"GET /api/{TOKEN} 404"), f"GET /api/{TOKEN} 404")  # not sent to this deck yet
+            self.assertTrue(check.allowed(f"Bearer {TOKEN}"))
             self.assertEqual(redact.redact(f"GET /api/{TOKEN} 404"), "GET /api/«redacted:deck-token» 404")
             self.assertEqual(redact.redact("x" * 43), "x" * 43)  # of its shape, but not paired
 
