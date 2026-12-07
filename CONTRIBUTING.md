@@ -29,6 +29,12 @@ the tests on macOS, every pre-commit hook, and `scripts/lint-commits.sh` on the 
 The tests use a temporary git repository and fake the worker, the reviewer and GitHub. The extension's
 tests run under plain `node --test`, without VS Code.
 
+CI does not run on Windows, and the deck stops at once there. To see what fails on Windows, run
+`sh scripts/windows-probe.sh` from a clean checkout with push access. It pushes the branch `windows-probe`,
+which is never merged: both platform guards admit Windows there, and `scripts/windows-probe.yml` runs the
+tests and the deck's own commands on `windows-latest` and uploads each log. Delete the branch with
+`sh scripts/windows-probe.sh delete` once the logs are saved.
+
 ## How changes are made
 
 - One issue per pull request. Keep a change under 400 changed source and test lines.
