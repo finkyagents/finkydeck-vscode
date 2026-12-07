@@ -73,15 +73,15 @@ function create(context, { call, readState, settings, changed, signIn }) {
     return { ...process.env, FINKYDECK_HOME: where().home, PYTHONDONTWRITEBYTECODE: "1" };
   }
 
-  // The first Python 3.11 or newer among model.pythonCandidates, as its own full path. Kept per
-  // finkydeck.python value, and checked again before each use.
+  // The first Python 3.11 or newer among model.pythonCandidates, as its own full path (for the py
+  // launcher, the interpreter it chose). Kept per finkydeck.python value, and checked again before each use.
   /** @returns {Promise<string | null>} */
   async function findPython() {
     const { python } = where();
     const key = `${PYTHON}:${python}`;
-    const tryOne = async (/** @type {string} */ candidate) => {
+    const tryOne = async (/** @type {string} */ command, /** @type {string[]} */ args = []) => {
       try {
-        const probe = model.parsePythonProbe((await run(candidate, ["-c", model.PYTHON_PROBE], { timeout: 10000 })).stdout);
+        const probe = model.parsePythonProbe((await run(command, [...args, "-c", model.PYTHON_PROBE], { timeout: 10000 })).stdout);
         return probe && probe.ok ? probe.executable : null;
       } catch {
         return null;
@@ -89,8 +89,9 @@ function create(context, { call, readState, settings, changed, signIn }) {
     };
     const kept = context.globalState.get(key);
     if (typeof kept === "string" && kept && (await tryOne(kept))) return kept;
-    for (const candidate of model.pythonCandidates(python, process.platform, os.homedir())) {
-      const found = await tryOne(candidate);
+    const windows = { LOCALAPPDATA: process.env.LOCALAPPDATA, ProgramFiles: process.env.ProgramFiles };
+    for (const { command, args } of model.pythonCandidates(python, process.platform, os.homedir(), windows)) {
+      const found = await tryOne(command, args);
       if (found) {
         await context.globalState.update(key, found);
         return found;

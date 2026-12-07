@@ -52,15 +52,45 @@ function validSession(id) {
 
 // The line Attach types into its terminal: the command the deck gives for the task's session, such as
 // `claude attach <id>` or a turn-based agent's own resume command. The shell reads it, so each word must be
-// a program's name, a flag or a session id, with the id last; Claude Code runs as this window's setting names.
-function attachLine(task, claude) {
+// a program's name, a flag or a session id, with the id last; Claude Code runs as this window's setting names,
+// quoted for `shell` (a shellKind) as one program when it is more than a plain name or path.
+function attachLine(task, claude, shell = "posix") {
   const words = task && task.attach;
   if (!Array.isArray(words) || words.length < 2 || words.length > 8) return null;
   if (!words.every((word) => typeof word === "string")) return null;
   const [program, ...rest] = words;
   if (!/^[a-z][a-z0-9_-]{0,63}$/.test(program) || !/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(rest[rest.length - 1])) return null;
   if (!rest.every((word) => /^(?:--?[a-z][a-z0-9-]{0,63}|[A-Za-z0-9_][A-Za-z0-9_-]{0,63})$/.test(word))) return null;
-  return [program === "claude" ? claude : program, ...rest].join(" ");
+  const head = program === "claude" ? shellProgram(claude, shell) : program;
+  return head ? [head, ...rest].join(" ") : null;
+}
+
+// The kind of shell a terminal runs, from its executable's path (VS Code's env.shell): "powershell" for
+// pwsh and Windows PowerShell, "cmd", and "posix" for the rest (bash, Git Bash, zsh, fish). With no path,
+// the platform's default terminal: PowerShell on Windows.
+/** @param {unknown} shellPath @param {string} platform @returns {"posix" | "powershell" | "cmd"} */
+function shellKind(shellPath, platform) {
+  const name = String(shellPath || "").split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, "");
+  if (!name) return platform === "win32" ? "powershell" : "posix";
+  if (name === "pwsh" || name === "powershell") return "powershell";
+  return name === "cmd" ? "cmd" : "posix";
+}
+
+// Each shell's characters a program's path may hold unquoted. A POSIX shell takes a backslash as an escape,
+// so a Windows path is quoted there; PowerShell and cmd take it as a path separator.
+const PLAIN_PROGRAM = { posix: /^[A-Za-z0-9_./~+-]+$/, powershell: /^[A-Za-z0-9_./\\:+-]+$/, cmd: /^[A-Za-z0-9_./\\:+-]+$/ };
+
+// A program's path as one word that `shell` runs, or null when it cannot be typed safely there: a control
+// character in any shell, and in cmd a " or the % and ! it expands even inside quotes.
+/** @param {unknown} program @param {string} shell @returns {string | null} */
+function shellProgram(program, shell) {
+  const text = typeof program === "string" ? program : "";
+  if (!text || [...text].some((c) => c < " " || c === "\u007f") || !PLAIN_PROGRAM[shell]) return null;
+  if (PLAIN_PROGRAM[shell].test(text)) return text;
+  // PowerShell runs a quoted string only after &, and takes the curly single quotes as quotes too.
+  if (shell === "powershell") return `& '${text.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&")}'`;
+  if (shell === "cmd") return /["%!]/.test(text) ? null : `"${text}"`;
+  return `'${text.replace(/'/g, "'\\''")}'`;
 }
 
 // The Attach terminal's options. hideFromUser keeps the Python Environments extension from typing
@@ -261,26 +291,49 @@ function loopbackUrl(url) {
   return found && port >= 1 && port <= 65535 ? `http://${host}:${port}` : null;
 }
 
-// Where Start looks for a Python 3.11 or newer, in order: the finkydeck.python setting, versioned names
-// on PATH, the usual install folders (Homebrew, then uv's ~/.local/bin), and last python3, which on a
-// Mac is often the system's 3.9.
-/** @param {string} setting @param {string} platform @param {string} home */
-function pythonCandidates(setting, platform, home) {
-  const listed = [setting, "python3.14", "python3.13", "python3.12", "python3.11"];
-  if (platform === "darwin") listed.push("/opt/homebrew/bin/python3");
-  if (platform !== "win32") listed.push("/usr/local/bin/python3");
-  if (home) listed.push(`${home.replace(/\/+$/, "")}/.local/bin/python3`);
-  listed.push("python3");
-  return [...new Set(listed.filter(Boolean))];
+const PYTHON_VERSIONS = ["3.14", "3.13", "3.12", "3.11"];
+
+// Where Start looks for a Python 3.11 or newer, in order, each as a command and its arguments: the
+// finkydeck.python setting, then on Windows the py launcher for each version, python.exe on PATH and
+// python.org's per-user and all-users install folders; elsewhere versioned names on PATH, the usual install
+// folders (Homebrew, then uv's ~/.local/bin), and last python3, which on a Mac is often the system's 3.9.
+/** @param {string} setting @param {string} platform @param {string} home
+ *  @param {{ LOCALAPPDATA?: string, ProgramFiles?: string }} [env] Windows' folders, when it names them
+ *  @returns {{ command: string, args: string[] }[]} */
+function pythonCandidates(setting, platform, home, env = {}) {
+  /** @type {(string | string[])[]} */
+  const listed = [setting];
+  if (platform === "win32") {
+    const folder = (/** @type {string} */ value) => value.replace(/[\\/]+$/, "");
+    const local = env.LOCALAPPDATA ? folder(env.LOCALAPPDATA) : home ? `${folder(home)}\\AppData\\Local` : "";
+    const programs = folder(env.ProgramFiles || "C:\\Program Files");
+    const numbered = PYTHON_VERSIONS.map((v) => v.replace(".", ""));
+    listed.push(...PYTHON_VERSIONS.map((v) => ["py", `-${v}`]), "python.exe");
+    if (local) listed.push(...numbered.map((n) => `${local}\\Programs\\Python\\Python${n}\\python.exe`));
+    listed.push(...numbered.map((n) => `${programs}\\Python${n}\\python.exe`));
+  } else {
+    listed.push(...PYTHON_VERSIONS.map((v) => `python${v}`));
+    if (platform === "darwin") listed.push("/opt/homebrew/bin/python3");
+    listed.push("/usr/local/bin/python3");
+    if (home) listed.push(`${home.replace(/\/+$/, "")}/.local/bin/python3`);
+    listed.push("python3");
+  }
+  const seen = new Set();
+  return listed.filter(Boolean).map((one) => Array.isArray(one) ? { command: one[0], args: one.slice(1) } : { command: one, args: [] })
+    .filter(({ command, args }) => {
+      const key = [command, ...args].join("\0");
+      return !seen.has(key) && Boolean(seen.add(key));
+    });
 }
 
 // Run as `<python> -c PYTHON_PROBE`: its major and minor version, then the interpreter's own path.
 const PYTHON_PROBE = "import sys;print(*sys.version_info[:2]);print(sys.executable)";
 const PYTHON_MIN = [3, 11];
 
-// What PYTHON_PROBE printed, or null for anything else. `ok` once it is PYTHON_MIN or newer.
+// What PYTHON_PROBE printed, or null for anything else: the path must be absolute, a POSIX one or one on
+// a Windows drive. `ok` once it is PYTHON_MIN or newer.
 function parsePythonProbe(text) {
-  const found = /^\s*(\d+) (\d+)\r?\n(\/[^\r\n]*?)\s*$/.exec(String(text || ""));
+  const found = /^\s*(\d+) (\d+)\r?\n((?:\/|[A-Za-z]:\\)[^\r\n]*?)\s*$/.exec(String(text || ""));
   if (!found) return null;
   const major = Number(found[1]), minor = Number(found[2]);
   return { major, minor, executable: found[3],
@@ -308,7 +361,7 @@ function projectNameProblem(name) {
 
 // How to install a Python the deck can run, for when there is none to run `deck doctor` with. Every other
 // install hint comes from doctor, which picks it for the platform it runs on.
-const PYTHON_INSTALL = { darwin: "brew install python@3.12" };
+const PYTHON_INSTALL = { darwin: "brew install python@3.12", win32: "winget install Python.Python.3.12" };
 function pythonInstall(platform) {
   return PYTHON_INSTALL[platform] || "Install Python 3.11 or newer";
 }
@@ -318,7 +371,7 @@ function pythonInstall(platform) {
 // from the check, or null when the check does not carry it in the shape expected.
 function setupFix(action) {
   if (!action || typeof action !== "object") return null;
-  if (action.kind === "trust" && typeof action.folder === "string" && action.folder.startsWith("/") && !action.folder.includes("\0")) {
+  if (action.kind === "trust" && typeof action.folder === "string" && /^(?:\/|[A-Za-z]:[\\/])/.test(action.folder) && !action.folder.includes("\0")) {
     return { action: "trustFolder", fix: "Trust folder", folder: action.folder };
   }
   if (action.kind === "labels" && !projectNameProblem(action.project) && typeof action.repo === "string"
@@ -346,9 +399,11 @@ function setupRows(setup) {
   /** @type {any[]} */
   let failing;
   if (setup.missing) {
+    const looked = setup.platform === "win32"
+      ? "None of py -3.14 … -3.11, python.exe on PATH, or python.org's install folders is 3.11 or newer. "
+      : "None of python3.14 … python3.11, Homebrew's or uv's python3, or python3 is 3.11 or newer. ";
     failing = [{ id: "python", label: "Python 3.11 or newer", fix: pythonInstall(setup.platform),
-                 detail: "None of python3.14 … python3.11, Homebrew's or uv's python3, or python3 is 3.11 or newer. " +
-                         "Set finkydeck.python to one that is." }];
+                 detail: looked + "Set finkydeck.python to one that is." }];
   } else if (setup.error) {
     failing = [{ id: "doctor", label: "Setup check did not run", fix: "FinkyDeck: Check setup", detail: setup.error }];
   } else {
@@ -1728,7 +1783,7 @@ function redact(text, known = []) {
 module.exports = {
   readsTokenHash, MACOS_ONLY, runsHere, REMOTE_WINDOW, refusal, URL_REFUSED, loopbackUrl,
   REDACTION_KINDS, redact,
-  taskSections, icon, validSession, attachLine, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
+  taskSections, icon, validSession, attachLine, shellKind, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
   offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, parsePid,
   pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, setupRows, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf,
