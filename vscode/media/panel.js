@@ -164,6 +164,10 @@
     },
   };
 
+  // The tabs the page shows: only those with a panel of their own here, so a name such as "constructor"
+  // never reaches what every object inherits. Drawing, stepping and loading all go by this one list.
+  const known = (page) => page.tabs.filter((t) => Object.hasOwn(PANELS, t.key));
+
   // The tab opens what it shows on demand: the changes run git in the deck, the log runs claude logs.
   function wanted(tab) {
     if (tab === "changes" && !files) send("changes");
@@ -179,8 +183,9 @@
   }
 
   function tabs(page) {
-    const keys = page.tabs.map((t) => t.key);
-    const list = el("div", { class: "tabs", role: "tablist", "aria-label": "Task" }, page.tabs.map((t) => el("button", {
+    const shows = known(page);
+    const keys = shows.map((t) => t.key);
+    const list = el("div", { class: "tabs", role: "tablist", "aria-label": "Task" }, shows.map((t) => el("button", {
       type: "button", role: "tab", id: `tab-${t.key}`, "aria-controls": `panel-${t.key}`,
       "aria-selected": t.key === active ? "true" : "false", tabindex: t.key === active ? "0" : "-1",
       on: { click: () => choose(t.key, false) },
@@ -197,12 +202,12 @@
 
   function render() {
     if (!shown) return;
-    const keys = shown.tabs.map((t) => t.key);
-    if (!keys.includes(active)) active = keys[0];
-    const body = el("section", { class: "panel", role: "tabpanel", id: `panel-${active}`, "aria-labelledby": `tab-${active}`, tabindex: "0" },
-      PANELS[active](shown.task, shown));
+    const keys = known(shown).map((t) => t.key);
+    if (!keys.includes(active)) active = keys[0] || "";
+    const body = Object.hasOwn(PANELS, active) ? [el("section", { class: "panel", role: "tabpanel", id: `panel-${active}`, "aria-labelledby": `tab-${active}`, tabindex: "0" },
+      PANELS[active](shown.task, shown))] : [];
     const focused = document.activeElement && document.activeElement.id;
-    root.replaceChildren(header(shown), tabs(shown), body);
+    root.replaceChildren(header(shown), tabs(shown), ...body);
     root.setAttribute("aria-busy", "false");
     const again = focused && document.getElementById(focused);
     if (again) again.focus();
@@ -220,8 +225,8 @@
         files = null;
       }
       if (log && log.session !== session()) log = null; // a new session has its own output
-      if (first && !active) active = shown.tabs[0].key;
-      wanted(shown.tabs.some((t) => t.key === active) ? active : shown.tabs[0].key);
+      const keys = known(shown).map((t) => t.key);
+      wanted(keys.includes(active) ? active : keys[0]);
       render();
     } else if (message.command === "problem") {
       problem = String(message.text || "");

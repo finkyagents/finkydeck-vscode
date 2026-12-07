@@ -44,7 +44,8 @@ test("a webview runs only scripts carrying its page's nonce, and every script ta
   const script = policy(page).get("script-src") ?? "";
   const nonce = /^'nonce-([A-Za-z0-9+/=]+)'$/.exec(script);
   assert.ok(nonce, `scripts by nonce only, not ${script}`);
-  const tags = [...page.matchAll(/<script\b[^>]*>/g)].map((m) => m[0]);
+  // Any case: a page with <SCRIPT> runs it as well.
+  const tags = [...page.matchAll(/<script\b[^>]*>/gi)].map((m) => m[0]);
   assert.equal(tags.length, 2);
   for (const tag of tags) assert.ok(tag.includes(`nonce="${nonce[1]}"`), tag);
 });

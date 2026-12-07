@@ -26,7 +26,8 @@
   const harness = { sent: [], notices: [], view, theme };
   window.harness = harness;
 
-  const toView = (message) => setTimeout(() => window.postMessage(message, "*"), 0);
+  // "/" sends only to this page's own origin, which is where the view listens.
+  const toView = (message) => setTimeout(() => window.postMessage(message, "/"), 0);
 
   // VS Code's notice, with its buttons. A modal is answered with its first button unless ?modal=cancel.
   function notice(text, buttons = [], modal = false) {
