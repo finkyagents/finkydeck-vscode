@@ -9,7 +9,7 @@
 const vscode = require("vscode");
 const model = require("./model");
 
-const REQUESTED = "finkydeck.githubRequested"; // lower-case owner -> when the user said they asked its owners for the App
+const REQUESTED = "finkydeck.githubRequested"; // model.githubRequestKey -> when the user said they asked the owners for that App
 const CHECK_TIMEOUT = 90000; // the check reads every installation and a repository per project
 
 /**
@@ -62,6 +62,10 @@ function create(context, { call, changed, deck }) {
     }
     if (!mine(key)) return;
     access = answer;
+    // An owner who may install the App, or an installation that appeared, ends the wait for an owner's approval.
+    const asked = context.globalState.get(REQUESTED, {});
+    const kept = model.githubRequested(asked, answer);
+    if (Object.keys(kept).length !== Object.keys(asked).length) await context.globalState.update(REQUESTED, kept);
     changed();
   }
 
@@ -115,12 +119,14 @@ function create(context, { call, changed, deck }) {
     if (row.code) await vscode.env.clipboard.writeText(row.code);
     await vscode.env.openExternal(vscode.Uri.parse(row.url));
     changed();
-    if (row.problem !== "not_visible" || row.account !== "Organization") return;
+    // The row opened its App's install page, which names the App the request is for.
+    const key = model.githubRequestKey(row.url, row.owner);
+    if (row.problem !== "not_visible" || row.account !== "Organization" || !key) return;
     const sent = "I sent a request";
     const said = await vscode.window.showInformationMessage(
       `Did GitHub send your request for the App to the owners of ${row.owner}? Say so, and Setup shows it waiting for their approval.`, sent);
     if (said !== sent) return;
-    const requested = { ...context.globalState.get(REQUESTED, {}), [row.owner.toLowerCase()]: Date.now() / 1000 };
+    const requested = { ...context.globalState.get(REQUESTED, {}), [key]: Date.now() / 1000 };
     await context.globalState.update(REQUESTED, requested);
     changed();
   }

@@ -357,6 +357,10 @@ def installation(owner, account, selection="all", projects="write"):
             "html_url": f"https://github.com/organizations/{owner}/settings/installations/{len(owner)}"}
 
 
+def membership(org, role, state="active"):
+    return {"state": state, "role": role, "organization": {"login": org}, "user": {"login": "me"}}
+
+
 def reach(double):
     return github.Client(Mock(token=Mock(return_value=github.Token("t0ken", None))), API, handlers=(double,))
 
@@ -376,19 +380,37 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(rows[0]["url"], "https://github.com/organizations/Acme/settings/installations/4")
 
     def test_an_installation_the_user_cannot_see_is_not_installed_only_on_their_own_account_or_an_organization_they_own(self):
-        """GitHub lists only the installations the user may see, so elsewhere a missing one may be there, unseen."""
+        """GitHub lists only the installations the user may see, so elsewhere a missing one may be there, unseen. Who
+        owns an organization comes from the user's list of memberships, which a user's token reads with no
+        permission of the App's, read once for every organization."""
+        memberships = [membership("acme", "member"), membership("Own", "admin"), membership("new", "admin", "pending")]
         double = Double((200, {"total_count": 0, "installations": []}, {}), (200, {"login": "Me"}, {}),
-                        (200, {"login": "acme", "type": "Organization"}, {}), (200, {"state": "active", "role": "member"}, {}),
+                        (200, {"login": "acme", "type": "Organization"}, {}), (200, memberships, {}),
                         (200, {"login": "me", "type": "User"}, {}),
-                        (200, {"login": "own", "type": "Organization"}, {}), (200, {"state": "active", "role": "admin"}, {}),
-                        (200, {"login": "zed", "type": "Organization"}, {}), (403, {"message": "Resource not accessible"}, {}))
-        rows = github.access(reach(double), {"acme/a": "a", "me/b": "b", "own/c": "c", "zed/d": "d"})
+                        (200, {"login": "new", "type": "Organization"}, {}),
+                        (200, {"login": "own", "type": "Organization"}, {}),
+                        (200, {"login": "zed", "type": "Organization"}, {}))
+        rows = github.access(reach(double), {"acme/a": "a", "me/b": "b", "new/e": "e", "own/c": "c", "zed/d": "d"})
         self.assertEqual([(row["project"], row["account"], row["problem"], row["url"]) for row in rows],
                          [("a", "Organization", "not_visible", ""), ("b", "User", "not_installed", ""),
-                          ("c", "Organization", "not_installed", ""), ("d", "Organization", "not_visible", "")])
+                          ("e", "Organization", "not_visible", ""), ("c", "Organization", "not_installed", ""),
+                          ("d", "Organization", "not_visible", "")])
         self.assertEqual([seen["path"] for seen in double.seen][1:], [
-            "/user", "/users/acme", "/user/memberships/orgs/acme", "/users/me", "/users/own", "/user/memberships/orgs/own",
-            "/users/zed", "/user/memberships/orgs/zed"])
+            "/user", "/users/acme", "/user/memberships/orgs?per_page=100&page=1", "/users/me", "/users/new", "/users/own",
+            "/users/zed"])
+
+    def test_an_owner_whose_membership_the_app_cannot_read_alone_still_may_install_it(self):
+        """One organization's membership needs the App's Members permission, which it lacks before it is installed;
+        GitHub refusing the memberships list as well leaves every organization not_visible, not a failed check."""
+        double = Double((200, {"total_count": 0, "installations": []}, {}), (200, {"login": "me"}, {}),
+                        (200, {"login": "own", "type": "Organization"}, {}), (200, [membership("own", "admin")], {}))
+        rows = github.access(reach(double), {"own/c": "c"})
+        self.assertEqual([(row["owner"], row["problem"]) for row in rows], [("own", "not_installed")])
+        self.assertNotIn("/user/memberships/orgs/own", [seen["path"] for seen in double.seen])
+        refused = Double((200, {"total_count": 0, "installations": []}, {}), (200, {"login": "me"}, {}),
+                         (200, {"login": "own", "type": "Organization"}, {}), (403, {"message": "Resource not accessible by integration"}, {}))
+        rows = github.access(reach(refused), {"own/c": "c"})
+        self.assertEqual([(row["owner"], row["problem"]) for row in rows], [("own", "not_visible")])
 
     def test_an_owner_wide_problem_is_one_row_for_its_projects_and_a_repository_keeps_each_of_its_own(self):
         listed = [installation("acme", "Organization", "selected", projects=None), installation("beta", "Organization", projects="read"),
