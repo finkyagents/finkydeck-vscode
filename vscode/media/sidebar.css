@@ -54,6 +54,8 @@ body {
 .check > .codicon { color: var(--state-bad); margin-top: 1px; }
 .check-fix { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .check-fix code { overflow-wrap: anywhere; }
+/* The code to type on GitHub: large and spaced, so it reads at a glance. */
+.check-fix .device-code { font-size: 1.3em; font-weight: 600; letter-spacing: 0.12em; user-select: all; }
 .check-detail { grid-column: 2; color: var(--muted); font-size: 0.92em; overflow-wrap: anywhere; }
 
 /* Limits: one row per window. */

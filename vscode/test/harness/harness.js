@@ -4,7 +4,7 @@
 // (?theme=dark|light|hc), gives the page a fake acquireVsCodeApi, and answers the view's messages the way
 // the extension host would: each view's messages pass the same check in the real model.js (loaded before
 // this file, with a `module` shim) that the extension gives them, and the board is laid out with it too.
-// ?variant= picks a made-up state (preview, paused, setup, stopped, polling, empty, restart),
+// ?variant= picks a made-up state (preview, paused, setup, stopped, polling, empty, restart, github, github-access),
 // ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves.
 // Every message the view sends is kept in window.harness.sent; VS Code's notices and modals show as a box
 // in the corner and are kept in window.harness.notices. Fixtures are made up: nothing here comes from a
@@ -101,11 +101,25 @@
     ? { report: { checks: [{ id: "gh-scope", label: "gh can read GitHub Projects", ok: false, fix: "gh auth refresh -s project", detail: "gh auth status shows no project scope." },
                            { id: "projects", label: "At least one project", ok: variant === "setup", fix: "Add workspace folder as project" }] } }
     : null;
+  // github: a GitHub sign-in waiting for its code; github-access: signed in, with each problem the App can have.
+  const settingsPage = (owner) => `https://github.com/organizations/${owner}/settings/installations/42`;
+  const github = variant === "github"
+    ? model.githubModel({ signed_in: false, pending: { user_code: "WDJB-MJHT", verification_uri: "https://github.com/login/device", expires: NOW + 900 } },
+                        null, {}, NOW)
+    : variant === "github-access"
+      ? model.githubModel({ signed_in: true }, { install: "https://github.com/apps/example-app/installations/new", projects: [
+        { project: "widgets", repo: "acme/widgets", owner: "acme", account: "Organization", problem: "not_selected", url: settingsPage("acme") },
+        { project: "ops", repo: "beta/ops", owner: "beta", account: "Organization", problem: "no_projects", url: settingsPage("beta") },
+        { project: "site", repo: "gamma/site", owner: "gamma", account: "Organization", problem: "not_installed", url: "" },
+        { project: "api", repo: "delta/api", owner: "delta", account: "Organization", problem: "not_visible", url: "" },
+        { project: "docs", repo: "omega/docs", owner: "omega", account: "Organization", problem: "not_visible", url: "" },
+        { project: "notes", repo: "solo/notes", owner: "solo", account: "User", problem: "user_board", url: "" }] }, { delta: NOW - 600 }, NOW)
+      : undefined;
 
   // --- The sidebar
 
   function sidebarHost(raw) {
-    const message = model.sidebarMessage(raw, { tasks: state.tasks, boards: boardsAnswer });
+    const message = model.sidebarMessage(raw, { tasks: state.tasks, boards: boardsAnswer, github: github ? github.rows : [] });
     if (!message) {
       harness.refused = (harness.refused || 0) + 1;
       return;
@@ -118,7 +132,7 @@
     const live = variant === "stopped" ? null : state;
     toView({ command: "state", model: model.sidebarModel({
       state: live, offline: live ? null : "stopped", error: "", url: "http://127.0.0.1:8770", now: NOW,
-      versions: { extension: "0.10.0" }, setup, link: variant === "polling" ? "polling" : "live", boards: boardsAnswer, board }) });
+      versions: { extension: "0.10.0" }, setup, link: variant === "polling" ? "polling" : "live", boards: boardsAnswer, board, github }) });
   }
   let board = "acme/7";
 

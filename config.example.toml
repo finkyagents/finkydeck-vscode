@@ -25,6 +25,7 @@
 
 # GitHub
 # github_app_client_id = ""        # The client id of the GitHub App that deck signin signs in with; empty: no sign-in, e.g. "Iv23liExample0000"
+# github_app_slug = ""             # The GitHub App's name in its github.com/apps/ address; VS Code links to its install page, e.g. "finkydeck"
 
 # Timing
 # loop_seconds = 20                # How often the deck moves its tasks along

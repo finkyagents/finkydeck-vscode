@@ -91,6 +91,7 @@ under `[projects.<name>]`, such as `agents.codex.command = "/opt/codex/bin/codex
 | Setting | Default | What it does |
 |---|---|---|
 | `github_app_client_id` | empty | The client id of the GitHub App that `deck signin` signs in with. It is not a secret, and the deck needs no client secret with it. Empty: there is no sign-in, and `deck doctor` lists setting it as a step, then `deck signin` |
+| `github_app_slug` | empty | The GitHub App's name, as in its `github.com/apps/<name>` address. VS Code's Setup links to its install page when a project's owner has not installed it |
 
 ### Timing
 

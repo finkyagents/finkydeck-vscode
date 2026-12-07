@@ -19,6 +19,7 @@ const sidebar = require("./sidebar");
 const boards = require("./board");
 const settingsTab = require("./settings");
 const signin = require("./signin");
+const githubSignIn = require("./github");
 
 const SEEN = "finkydeck.announced";
 const ACTIONS = {
@@ -181,8 +182,10 @@ function activate(context) {
                                          attach: (id, session, cwd) => attach(id, session, cwd), refresh: () => refresh(),
                                          changed: () => side.update() });
   const config = settingsTab.create(context, { deck, refresh: () => refresh() });
+  const github = githubSignIn.create(context, { call, changed: () => side.update(),
+                                                deck: () => { const { url, home } = settings(); return `${url}\n${home}`; } });
   const side = sidebar.create(context, { snapshot, known: () => ({ tasks: current.state ? current.state.tasks : [], boards: board.listed().answer,
-                                                                     setup: model.setupRows(deck.info().setup) }),
+                                                                     setup: model.setupRows(deck.info().setup), github: github.model().rows }),
                                          run: (message) => fromSidebar(message) });
   const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   bar.show();
@@ -198,6 +201,7 @@ function activate(context) {
                                linked: (mode) => { schedule(); if (mode !== "live") refresh(); side.update(); } });
 
   function heard(topics) {
+    if (topics.includes("*") || topics.includes("signin")) github.read();
     if (topics.includes("*")) {
       refresh();
       board.boardChanged("*");
@@ -214,7 +218,7 @@ function activate(context) {
     return model.sidebarModel({ state: current.state, offline: current.offline, error: current.problem, url: settings().url,
                                 now: Date.now() / 1000, versions: info.versions, setup: info.setup,
                                 link: current.state ? stream.mode : "", boards: listed.answer, board: board.picked(),
-                                boardsError: listed.error });
+                                boardsError: listed.error, github: github.model() });
   }
 
   // A sidebar button, checked by model.sidebarMessage: the same commands as the palette, so their
@@ -239,6 +243,8 @@ function activate(context) {
         return deck.trustFolder(message.check);
       case "createLabels":
         return deck.createLabels(message.check);
+      case "githubOpen":
+        return github.open(message.row);
       default:
         return vscode.commands.executeCommand(`finkydeck.${message.command}`);
     }
@@ -274,6 +280,7 @@ function activate(context) {
     deck.update(state, offline);
     if (state) stream.kick();
     if (cameUp) board.list(true);
+    if (state && (cameUp || github.pending())) github.read(); // while a code waits, a poll reads the sign-in too
     side.update();
     board.stateChanged();
     if (moved) config.stateChanged(); // the deck started or stopped: what the tab says waits for a restart
@@ -452,6 +459,9 @@ function activate(context) {
     await refresh();
   });
   deck.register(refresh);
+  register("finkydeck.githubSignIn", () => github.signIn());
+  register("finkydeck.githubSignOut", () => github.signOut());
+  register("finkydeck.githubCheck", () => github.check());
   register("finkydeck.openSettings", () => config.open());
   register("finkydeck.newTask", (prefill) => newTask.open(prefill && typeof prefill === "object" ? prefill : {}));
   register("finkydeck.newTaskFromSelection", (uri) => newTask.fromSelection(uri));
@@ -500,7 +510,10 @@ function activate(context) {
       if (event.affectsConfiguration("finkydeck")) {
         schedule();
         refresh();
-        if (event.affectsConfiguration("finkydeck.url") || event.affectsConfiguration("finkydeck.home")) stream.restart();
+        if (event.affectsConfiguration("finkydeck.url") || event.affectsConfiguration("finkydeck.home")) {
+          stream.restart();
+          github.read(); // another deck: its own sign-in and check, not the last one's
+        }
         if (event.affectsConfiguration("finkydeck.boardPollSeconds") || event.affectsConfiguration("finkydeck.doneShown")
           || event.affectsConfiguration("finkydeck.laneDoneShown")) board.settingsChanged();
       }
@@ -517,7 +530,7 @@ function activate(context) {
   // pairNow pairs this window's token, as Start does, and says only that it did: never the token.
   return { queueTask: newTask.queue, pageMessage: pages.send, link: () => stream.mode, ready: () => ready,
            pairNow: () => signIn.ensure(),
-           sidebarMessage: side.send, sidebarResolved: side.resolved, boardMessage: board.send,
+           sidebarMessage: side.send, sidebarResolved: side.resolved, boardMessage: board.send, githubRows: () => github.model().rows,
            settingsMessage: config.send, settingsHeld: config.held };
 }
 

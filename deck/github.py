@@ -271,6 +271,10 @@ class Denied(tools.Hold):
         self.code = code
 
 
+class Lapsed(tools.Hold):
+    """The sign-in ran out: its refresh token lapsed, or GitHub would not refresh it, so both tokens were dropped."""
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     """Takes no redirect: urllib then raises it as an HTTPError, and a code or token in the body goes nowhere else."""
 
@@ -441,14 +445,115 @@ class DeviceToken:
             raise tools.Hold(f"FinkyDeck is not signed in to GitHub; {SIGN_IN}")
         if not pair.refresh or (pair.refresh_expires is not None and pair.refresh_expires <= time.time()):
             keychain(system.keychain_delete)
-            raise tools.Hold(f"The GitHub sign-in lapsed; {SIGN_IN}")
+            raise Lapsed(f"The GitHub sign-in lapsed; {SIGN_IN}")
         try:
             new = (self.flow or DeviceFlow(self.client_id)).refresh(pair.refresh)
         except tools.Hold as failed:
             keychain(system.keychain_delete)
-            raise tools.Hold(f"{failed}. The GitHub sign-in was dropped; {SIGN_IN}") from None
+            raise Lapsed(f"{failed}. The GitHub sign-in was dropped; {SIGN_IN}") from None
         keychain(system.keychain_write, json.dumps(new._asdict()))
         return new
+
+
+# Whether the App reaches each project's repository, as the signed-in user's token sees it. A user's token reaches
+# only the installations that user can see, and only their repositories, so each answer below is what that user can
+# fix; the install requests an organization's owners have yet to approve are not among them.
+PAGES_MOST = 10  # of 100 installations, or of 100 repositories, each
+OWN = "not_selected"  # the one problem of a repository alone; the others are of its owner's installation
+
+
+def listed(client, path, key):
+    """The entries under `key` of every page of a paginated list at `path`."""
+    found = []
+    for page in range(1, PAGES_MOST + 1):
+        got = (client.rest("GET", f"{path}?per_page=100&page={page}").data or {}).get(key) or []
+        found += [one for one in got if isinstance(one, dict)]
+        if len(got) < 100:
+            break
+    return found
+
+
+def installations(client):
+    """The App's installations the signed-in user can reach, by their owner's login in lower case."""
+    return {one["account"]["login"].lower(): one for one in listed(client, "/user/installations", "installations")
+            if isinstance(one.get("id"), int) and isinstance(one.get("account"), dict) and one["account"].get("login")}
+
+
+def selected(client, one):
+    """The repositories, as lower-case full names, that installation `one` gives the signed-in user. A user's token
+    reads a public repository the installation leaves out as well, so only this list says what the App reaches."""
+    return {repo["full_name"].lower() for repo in listed(client, f"/user/installations/{one['id']}/repositories", "repositories")
+            if isinstance(repo.get("full_name"), str)}
+
+
+def answered(client, path):
+    """The JSON object GitHub answers at `path`, or {} when it refuses, but for a refused token."""
+    try:
+        got = client.rest("GET", path).data
+    except Refused as refused:
+        if refused.status == 401:
+            raise
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def missing(client, owner, login):
+    """Why `owner` shows no installation: not_installed where the user would see one, on their own account or an
+    organization they own, else not_visible, as an installation that gives the user no repository is not listed."""
+    own = owner.lower() == login().lower()
+    account = answered(client, f"/users/{urllib.parse.quote(owner)}").get("type", "")
+    if own:
+        return account, "not_installed"
+    member = answered(client, f"/user/memberships/orgs/{urllib.parse.quote(owner)}") if account == "Organization" else {}
+    owns = member.get("state") == "active" and member.get("role") == "admin"
+    return account, "not_installed" if owns else "not_visible"
+
+
+def owner_problem(one):
+    """What keeps installation `one` from its owner's board, or "" when nothing does."""
+    if one["account"].get("type") == "User":
+        return "user_board"  # an App's token does not reach a personal account's Projects
+    return "" if (one.get("permissions") or {}).get("organization_projects") == "write" else "no_projects"
+
+
+def row(pairs, owner, account, problem, url):
+    """One answer, for one repository or, joined, for all of an owner's."""
+    return {"project": ", ".join(project for _, project in pairs), "repo": ", ".join(repo for repo, _ in pairs),
+            "owner": owner, "account": account, "problem": problem, "url": url}
+
+
+def owner_rows(client, owner, one, pairs, login):
+    """The answers for one owner's repositories: one for each repository the installation leaves out, one for a
+    problem of the whole installation, and one for each repository that has neither."""
+    if one is None:
+        return [row(pairs, owner, *missing(client, owner, login), "")]
+    url = one.get("html_url") if str(one.get("html_url") or "").startswith("https://github.com/") else ""
+    account = one["account"].get("type", "")
+    reached = selected(client, one) if one.get("repository_selection") == "selected" else None
+    rows = [row([pair], owner, account, OWN, url) for pair in pairs if reached is not None and pair[0].lower() not in reached]
+    wide = owner_problem(one)
+    if wide:
+        return [*rows, row(pairs, owner, account, wide, url)]
+    return rows + [row([pair], owner, account, "", url) for pair in pairs if reached is None or pair[0].lower() in reached]
+
+
+def access(client, repos):
+    """For the repositories deck projects work, {project, repo, owner, account, problem, url}: problem is "",
+    not_installed, not_visible, not_selected, no_projects or user_board, and url the installation's settings page.
+    not_selected is one answer per repository; the others are one per owner, naming all its projects and
+    repositories joined by ", ". A token GitHub refuses, or a sign-in that has run out, is a Lapsed."""
+    by_owner: dict[str, list[tuple[str, str]]] = {}
+    for repo, project in sorted(repos.items()):
+        by_owner.setdefault(repo.split("/")[0].lower(), []).append((repo, project))
+    try:
+        found = installations(client)
+        login = functools.cache(lambda: str(answered(client, "/user").get("login") or ""))
+        return [answer for key, pairs in sorted(by_owner.items())
+                for answer in owner_rows(client, pairs[0][0].split("/")[0], found.get(key), pairs, login)]
+    except Refused as refused:
+        if refused.status == 401:
+            raise Lapsed(f"GitHub refused the sign-in; {SIGN_IN}") from None
+        raise
 
 
 class AppKey:

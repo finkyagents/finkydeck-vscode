@@ -17,7 +17,7 @@ from . import redact, tools
 SOURCE = Path(__file__).resolve().parents[1] / "vscode"
 RUNTIME = Path(__file__).resolve().parent  # deck/: its modules and the Codex findings schema ship
 SHIPPED = ("package.json", "README.md", "CHANGELOG.md", "LICENSE", "extension.js", "model.js", "daemon.js", "form.js", "panel.js", "changes.js", "runtime.js",
-           "live.js", "signin.js", "sidebar.js", "board.js", "settings.js", "webview.js", "media/deck.svg", "media/icon.png", "media/form.js", "media/form.css",
+           "live.js", "signin.js", "github.js", "sidebar.js", "board.js", "settings.js", "webview.js", "media/deck.svg", "media/icon.png", "media/form.js", "media/form.css",
            "media/panel.js", "media/panel.css", "media/ui.js", "media/ui.css", "media/sidebar.js", "media/sidebar.css", "media/board.js",
            "media/board.css", "media/settings.js", "media/settings.css", "media/codicon.css", "media/codicon.ttf", "media/codicon-LICENSE.txt")
 TYPES = """<?xml version="1.0" encoding="utf-8"?>

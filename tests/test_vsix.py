@@ -80,7 +80,7 @@ class VsixTest(DeckTest):
         self.assertEqual(names, {"[Content_Types].xml", "extension.vsixmanifest", "extension/package.json",
                                  "extension/README.md", "extension/CHANGELOG.md", "extension/LICENSE.txt", "extension/extension.js", "extension/model.js", "extension/daemon.js",
                                  "extension/form.js", "extension/panel.js", "extension/runtime.js", "extension/changes.js",
-                                 "extension/live.js", "extension/signin.js", "extension/sidebar.js", "extension/board.js",
+                                 "extension/live.js", "extension/signin.js", "extension/github.js", "extension/sidebar.js", "extension/board.js",
                                  "extension/settings.js", "extension/webview.js",
                                  "extension/media/deck.svg", "extension/media/icon.png", "extension/media/form.js",
                                  "extension/media/form.css", "extension/media/panel.js", "extension/media/panel.css",

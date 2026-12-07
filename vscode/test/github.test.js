@@ -1,0 +1,216 @@
+// node --test vscode/test/*.test.js: the GitHub rows of the sidebar's Setup, from the deck's sign-in and its
+// check of the App's access, one row per problem, each naming its fix.
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const Module = require("node:module");
+const model = require("../model");
+
+// github.js requires("vscode"), which exists only inside VS Code: it gets a stand-in that keeps what it opens,
+// copies and asks, and answers a question with `answer`.
+/** @type {string[]} */
+const opened = [];
+/** @type {string[]} */
+const copied = [];
+/** @type {string[]} */
+const asked = [];
+/** @type {(message: string, ...rest: any[]) => string | undefined} */
+let answer = () => undefined;
+const vscode = {
+  Uri: { parse: (/** @type {string} */ text) => ({ toString: () => text }) },
+  env: { clipboard: { writeText: async (/** @type {string} */ text) => { copied.push(text); } },
+         openExternal: async (/** @type {any} */ uri) => { opened.push(String(uri)); return true; } },
+  window: { showInformationMessage: async (/** @type {string} */ message, /** @type {any[]} */ ...rest) => { asked.push(message); return answer(message, ...rest); },
+            showWarningMessage: async () => undefined, showErrorMessage: async () => undefined },
+};
+const loader = /** @type {any} */ (Module);
+const resolve = loader._resolveFilename;
+loader._resolveFilename = function (/** @type {string} */ request, /** @type {unknown[]} */ ...rest) {
+  return request === "vscode" ? "vscode" : resolve.call(this, request, ...rest);
+};
+/** @type {any} */ (require.cache).vscode = { id: "vscode", filename: "vscode", loaded: true, exports: vscode };
+const githubHost = require("../github");
+
+const NOW = 1_800_000_000;
+const SIGNED = { signed_in: true, expires: NOW + 3600, refresh_expires: NOW + 86400, pending: null, error: "" };
+const INSTALL = "https://github.com/apps/finkydeck/installations/new";
+const SETTINGS = "https://github.com/organizations/acme/settings/installations/42";
+const row = (problem, extra = {}) => ({ project: "widgets", repo: "acme/widgets", owner: "acme", account: "Organization",
+                                        problem, url: SETTINGS, ...extra });
+const checked = (...projects) => ({ signed_in: true, expired: false, error: "", install: INSTALL, projects });
+const rows = (signin, access, requested = {}) => model.githubModel(signin, access, requested, NOW).rows;
+
+test("each problem the deck reports is one row that names its fix and opens the page to fix it", () => {
+  const cases = [
+    { problem: "not_installed", url: INSTALL, id: "acme", fix: /Fix: install FinkyDeck's GitHub App on acme and give it acme\/widgets/ },
+    { problem: "not_visible", url: INSTALL, id: "acme",
+      fix: /Fix: install it on acme with acme\/widgets, or ask an owner of acme to install it or to add acme\/widgets to its installation/ },
+    { problem: "not_selected", url: SETTINGS, id: "widgets", fix: /Fix: add acme\/widgets to the installation's repositories/ },
+    { problem: "no_projects", url: SETTINGS, id: "acme", fix: /Fix: accept the App's requested permissions there, or ask an owner of acme to/ },
+  ];
+  for (const { problem, url, id, fix } of cases) {
+    const [shown] = rows(SIGNED, checked(row(problem)));
+    assert.equal(shown.problem, problem);
+    assert.match(shown.detail, fix, problem);
+    // A repository's own problem is one row per project; an owner-wide one, one row per owner.
+    assert.deepEqual([shown.action, shown.url, shown.id], ["githubOpen", url, `github-${problem}-${id}`], problem);
+    assert.ok(shown.fix, problem);
+  }
+});
+
+test("an organization the user said they asked for the App, which they still cannot see, waits for an owner's approval", () => {
+  const asked = { acme: NOW - 3600 };
+  const [shown] = rows(SIGNED, checked(row("not_visible", { url: "" })), asked);
+  assert.equal(shown.problem, "approval_pending");
+  assert.match(shown.label, /acme has not approved the GitHub App yet/);
+  assert.match(shown.detail, /Fix: ask an owner of acme to approve the request in the organization's GitHub Apps settings/);
+  assert.equal(shown.url, "https://github.com/organizations/acme/settings/installations");
+  // A personal account has no one to approve, an owner installs at once, and a request older than 30 days is taken as not made.
+  assert.equal(rows(SIGNED, checked(row("not_visible", { account: "User" })), asked)[0].problem, "not_visible");
+  assert.equal(rows(SIGNED, checked(row("not_installed")), asked)[0].problem, "not_installed");
+  assert.equal(rows(SIGNED, checked(row("not_visible")), { acme: NOW - 31 * 86400 })[0].problem, "not_visible");
+});
+
+test("a personal account's board names what still works, and offers no page to open", () => {
+  const [shown] = rows(SIGNED, checked(row("user_board", { account: "User", url: "https://github.com/settings/installations/7" })));
+  assert.match(shown.label, /acme is a personal account/);
+  assert.match(shown.detail, /Fix: keep the board in an organization; tasks still run from the issues of acme\/widgets/);
+  assert.equal(shown.fix, "");
+  assert.equal(shown.action, undefined);
+});
+
+test("an expired sign-in is one row whose fix signs in again, and hides the projects' rows", () => {
+  const expired = { signed_in: false, expired: true, error: "GitHub refused the sign-in", install: "", projects: [] };
+  const signedOut = { ...SIGNED, signed_in: false, expires: null, refresh_expires: null };
+  const shown = rows(signedOut, expired);
+  assert.equal(shown.length, 1);
+  assert.deepEqual([shown[0].id, shown[0].label, shown[0].action], ["github-expired", "The GitHub sign-in expired", "githubSignIn"]);
+  assert.match(shown[0].detail, /^GitHub refused the sign-in\. Fix: sign in to GitHub again\.$/);
+  assert.deepEqual(rows({ ...SIGNED, refresh_expires: NOW - 1 }, checked())[0].id, "github-expired");
+  // A check made before the sign-in ran out offers no fix of its own beside it.
+  const earlier = checked(row("not_selected"), row("no_projects"));
+  assert.deepEqual(rows({ ...SIGNED, refresh_expires: NOW - 1 }, earlier).map((r) => r.id), ["github-expired"]);
+  assert.deepEqual(rows(SIGNED, { ...earlier, expired: true }).map((r) => r.id), ["github-expired"]);
+});
+
+test("signed out, Setup offers the sign-in; while a code waits, it shows the code and opens GitHub's page", () => {
+  const out = rows({ signed_in: false, pending: null, error: "The code lapsed before it was entered" }, null);
+  assert.deepEqual(out.map((r) => [r.id, r.action]), [["github-signin", "githubSignIn"]]);
+  assert.match(out[0].detail, /^The code lapsed before it was entered\. Fix: sign in/);
+  const pending = { user_code: "WDJB-MJHT", verification_uri: "https://github.com/login/device", expires: NOW + 600 };
+  const [code] = rows({ signed_in: false, pending, error: "" }, null);
+  assert.deepEqual([code.code, code.action, code.url], ["WDJB-MJHT", "githubOpen", "https://github.com/login/device"]);
+  // A code that lapsed, or a page off github.com, is not shown.
+  assert.equal(rows({ signed_in: false, pending: { ...pending, expires: NOW - 1 } }, null)[0].id, "github-signin");
+  assert.equal(rows({ signed_in: false, pending: { ...pending, verification_uri: "https://example.com/device" } }, null)[0].id, "github-signin");
+});
+
+test("a check that did not finish says why and offers it again; a check with nothing wrong adds no row", () => {
+  assert.deepEqual(rows(SIGNED, { ...checked(), error: "Could not reach GitHub" }).map((r) => [r.id, r.action]),
+                   [["github-unchecked", "githubCheck"]]);
+  assert.deepEqual(rows(SIGNED, checked(row(""))), []);
+  assert.deepEqual(model.githubModel(null, null, {}, NOW), { signedIn: false, rows: [] });
+});
+
+test("a row's link is only ever a github.com page; with no App name set, the install row opens Settings to pick one", () => {
+  assert.equal(model.githubLink("https://github.com/login/device"), "https://github.com/login/device");
+  for (const bad of ["http://github.com/x", "https://github.com.evil.test/", "https://github.com/a b", "javascript:alert(1)", 7]) {
+    assert.equal(model.githubLink(bad), "", String(bad));
+  }
+  const [shown] = rows(SIGNED, { ...checked(row("not_installed")), install: "" });
+  assert.deepEqual([shown.fix, shown.action, shown.url], ["Name the App in Settings", "openSettings", ""]);
+  assert.match(shown.detail, /^Fix: install FinkyDeck's GitHub App on acme and give it acme\/widgets\. /);
+  assert.match(shown.detail, /set github_app_slug in Settings to the App's name, such as finkydeck/);
+  assert.deepEqual(model.sidebarMessage({ command: shown.action, id: shown.id }, { github: [shown] }), { command: "openSettings" });
+  const [moved] = rows(SIGNED, checked(row("not_selected", { url: "https://evil.test/settings" })));
+  assert.deepEqual([moved.action, moved.url], [undefined, ""]);
+});
+
+test("the sidebar joins the GitHub rows to Setup while the deck runs, and opens only a row it showed", () => {
+  const github = model.githubModel(SIGNED, checked(row("not_selected")), {}, NOW);
+  const state = { runner: { slots: 1, in_use: 0, limits: {} }, deck: { version: "0.2.0" }, tasks: [], projects: [] };
+  const shown = model.sidebarModel({ state, offline: null, url: "http://127.0.0.1:8770", now: NOW, versions: {}, github });
+  assert.deepEqual(shown.deck.setup.map((r) => r.id), ["github-not_selected-widgets"]);
+  assert.equal(shown.github.signedIn, true);
+  const stopped = model.sidebarModel({ state: null, offline: "stopped", url: "http://127.0.0.1:8770", now: NOW, versions: {}, github });
+  assert.deepEqual(stopped.deck.setup, []);
+  const known = { github: github.rows };
+  assert.deepEqual(model.sidebarMessage({ command: "githubOpen", id: "github-not_selected-widgets" }, known),
+                   { command: "githubOpen", row: github.rows[0] });
+  assert.equal(model.sidebarMessage({ command: "githubOpen", id: "github-other" }, known), null);
+  assert.equal(model.sidebarMessage({ command: "githubOpen", id: "github-not_selected-widgets", url: "https://evil.test" }, { github: [] }), null);
+  for (const command of ["githubSignIn", "githubSignOut", "githubCheck"]) assert.deepEqual(model.sidebarMessage({ command }, known), { command });
+});
+
+// The host side, github.js, against a stand-in deck: `answers` by "METHOD route", each a value or a function of the deck.
+function host(/** @type {Record<string, any>} */ answers, deck = () => "http://127.0.0.1:8770\n/home") {
+  const store = /** @type {Record<string, any>} */ ({});
+  const context = /** @type {any} */ ({ globalState: { get: (/** @type {string} */ key, /** @type {any} */ fallback) => store[key] ?? fallback,
+                                                         update: async (/** @type {string} */ key, /** @type {any} */ value) => { store[key] = value; } } });
+  /** @type {string[]} */
+  const calls = [];
+  const call = async (/** @type {string} */ method, /** @type {string} */ route) => {
+    const key = `${method} ${route}`;
+    calls.push(`${deck()} ${key}`);
+    const got = answers[key];
+    return typeof got === "function" ? got(deck()) : got;
+  };
+  return { github: githubHost.create(context, { call, changed: () => {}, deck }), calls };
+}
+
+test("Sign in shows the code, then copies it and opens GitHub's verification page", async () => {
+  opened.length = copied.length = asked.length = 0;
+  const pending = { user_code: "WDJB-MJHT", verification_uri: "https://github.com/login/device", expires: Date.now() / 1000 + 900 };
+  const { github } = host({ "POST /api/signin": { signed_in: false, pending, error: "" } });
+  answer = (_message, _options, ...choices) => choices[0];
+  await github.signIn();
+  assert.match(asked[0], /Enter WDJB-MJHT on GitHub/);
+  assert.deepEqual([opened, copied], [["https://github.com/login/device"], ["WDJB-MJHT"]]);
+});
+
+test("opening the install page for an organization records a request only when the user says they sent one", async () => {
+  opened.length = copied.length = asked.length = 0;
+  const signed = { ...SIGNED, expires: Date.now() / 1000 + 3600, refresh_expires: Date.now() / 1000 + 86400 };
+  const { github } = host({ "GET /api/signin": signed, "GET /api/signin/access": checked(row("not_visible", { url: "" })) });
+  await github.read();
+  const [shown] = github.model().rows;
+  assert.deepEqual([shown.problem, shown.url, shown.action], ["not_visible", INSTALL, "githubOpen"]);
+  answer = () => undefined; // the page was closed with no request sent
+  await github.open(shown);
+  assert.deepEqual(opened, [INSTALL]);
+  assert.match(asked[0], /acme/);
+  assert.deepEqual(github.model().rows.map((r) => [r.problem, r.url]), [["not_visible", INSTALL]]);
+  answer = (_message, ...choices) => choices[0];
+  await github.open(shown);
+  assert.deepEqual(github.model().rows.map((r) => r.problem), ["approval_pending"]);
+});
+
+test("a window moved to another deck reads and checks that deck anew, and drops a late answer from the one before", async () => {
+  let deck = "http://127.0.0.1:8770\n/a";
+  /** @type {(value?: unknown) => void} */
+  let release = () => {};
+  let late = false;
+  const signed = { ...SIGNED, expires: Date.now() / 1000 + 3600, refresh_expires: Date.now() / 1000 + 86400 };
+  const access = (/** @type {string} */ which) => which.endsWith("/a")
+    ? checked(row("not_selected", { project: "old" })) : checked(row("no_projects", { project: "new", owner: "beta" }));
+  const { github, calls } = host({ "GET /api/signin": signed,
+    "GET /api/signin/access": async (/** @type {string} */ which) => {
+      if (late && which.endsWith("/a")) await new Promise((resolve) => { release = resolve; });
+      return access(which);
+    } }, () => deck);
+  await github.read();
+  assert.deepEqual(github.model().rows.map((r) => r.id), ["github-not_selected-old"]);
+  deck = "http://127.0.0.1:8770\n/b";
+  await github.read();
+  assert.deepEqual(calls.filter((c) => c.endsWith("/api/signin/access")).map((c) => c.split(" ")[0].split("\n")[1]), ["/a", "/b"]);
+  assert.deepEqual(github.model().rows.map((r) => r.id), ["github-no_projects-beta"]);
+  // A check of the first deck answers only after the window moved on: it is not shown.
+  deck = "http://127.0.0.1:8770\n/a";
+  late = true;
+  const checking = github.check();
+  deck = "http://127.0.0.1:8770\n/b";
+  release();
+  await checking;
+  assert.deepEqual(github.model().rows.map((r) => r.id), ["github-no_projects-beta"]);
+});

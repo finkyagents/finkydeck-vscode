@@ -53,6 +53,11 @@ const boardAnswer = {
 // kept apart, in `streams`: it stays open, and `push` sends an event down every open one.
 function fakeDeck() {
   const calls = [];
+  // The deck's GitHub sign-in: POST /api/signin gives a code to enter; a test signs it in as GitHub would.
+  const signin = { signed_in: false, expires: null, refresh_expires: null, pending: null, error: "" };
+  const access = { signed_in: true, expired: false, error: "", install: "https://github.com/apps/finkydeck/installations/new",
+                   projects: [{ project: "fund", repo: "o/r", owner: "o", account: "Organization", problem: "not_selected",
+                                url: "https://github.com/organizations/o/settings/installations/42" }] };
   const moves = { open: 0, most: 0 };
   const streams = [];
   const open = new Set();
@@ -85,7 +90,13 @@ function fakeDeck() {
         "POST /api/task": { ...task, id: 2, state: "queued", title: "Queued from VS Code" },
         "GET /api/boards": boardList,
         "GET /api/board?owner=o&number=3": boardAnswer,
+        "GET /api/signin": signin,
+        "GET /api/signin/access": access,
       };
+      if (req.method === "POST" && req.url === "/api/signin") {
+        signin.pending = { user_code: "WDJB-MJHT", verification_uri: "https://github.com/login/device", expires: Date.now() / 1000 + 900 };
+        routes["POST /api/signin"] = signin;
+      }
       let body = routes[`${req.method} ${req.url}`];
       let status = body ? 200 : 404;
       if (req.method === "POST" && req.url === "/api/board/move") {
@@ -115,7 +126,7 @@ function fakeDeck() {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => {
     const { port } = /** @type {import("node:net").AddressInfo} */ (server.address());
     resolve({
-      calls, streams, open, moves, url: `http://127.0.0.1:${port}`,
+      calls, streams, open, moves, signin, url: `http://127.0.0.1:${port}`,
       push: (topic, rev) => { for (const res of open) res.write(`event: ${topic}\ndata: {"rev": ${rev}}\n\n`); },
       drop: () => { for (const res of open) res.destroy(); },
       close: () => { for (const res of open) res.destroy(); server.close(); },
@@ -426,6 +437,46 @@ describe("FinkyDeck extension", () => {
     assert.deepEqual(moved, [{ item: "PVTI_1", status_id: "s2", from: "s1" }, { item: "PVTI_1", status_id: "s1", from: "s2" }]);
     assert.equal(deck.moves.most, 1);
     await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+  });
+
+  it("signs the deck in to GitHub: shows the code, waits for the deck, then shows what keeps the App from a project", async () => {
+    const { githubRows, sidebarMessage } = vscode.extensions.getExtension(ID).exports;
+    await until(() => deck.calls.some((c) => c.method === "GET" && c.url === "/api/signin"), "GET /api/signin");
+    assert.equal(githubRows()[0].action, "githubSignIn");
+    const original = { ask: vscode.window.showInformationMessage, open: vscode.env.openExternal,
+                       clipboard: Object.getOwnPropertyDescriptor(vscode.env, "clipboard") };
+    const asked = [];
+    const opened = [];
+    const copied = [];
+    // Stand-ins that take the prompt's offer, and keep the page and the code in place of a browser and the clipboard.
+    // @ts-ignore
+    vscode.window.showInformationMessage = async (message, options, ...choices) => { asked.push([message, options.detail]); return choices[0]; };
+    // @ts-ignore
+    vscode.env.openExternal = async (uri) => { opened.push(uri.toString(true)); return true; };
+    Object.defineProperty(vscode.env, "clipboard", { configurable: true, get: () => ({ writeText: async (text) => { copied.push(text); } }) });
+    try {
+      await sidebarMessage({ command: "githubSignIn" });
+    } finally {
+      vscode.window.showInformationMessage = original.ask;
+      // @ts-ignore
+      vscode.env.openExternal = original.open;
+      Object.defineProperty(vscode.env, "clipboard", /** @type {PropertyDescriptor} */ (original.clipboard));
+    }
+    assert.ok(deck.calls.some((c) => c.method === "POST" && c.url === "/api/signin"));
+    assert.match(asked[0][0], /Enter WDJB-MJHT on GitHub/);
+    assert.match(asked[0][1], /https:\/\/github\.com\/login\/device/);
+    // GitHub's page opened, with the code to enter on it copied, while the deck still waits for it.
+    assert.deepEqual([opened, copied, deck.signin.signed_in], [["https://github.com/login/device"], ["WDJB-MJHT"], false]);
+    assert.deepEqual(githubRows().map((r) => [r.code, r.url]), [["WDJB-MJHT", "https://github.com/login/device"]]);
+    Object.assign(deck.signin, { signed_in: true, pending: null, expires: Date.now() / 1000 + 3600 });  // the code was entered
+    deck.push("signin", 1);
+    await until(() => deck.calls.some((c) => c.url === "/api/signin/access"), "GET /api/signin/access");
+    await until(() => githubRows().some((r) => r.problem === "not_selected"), "the row for a repository the App cannot see");
+    const [row] = githubRows();
+    assert.equal(row.url, "https://github.com/organizations/o/settings/installations/42");
+    assert.match(row.detail, /Fix: add o\/r to the installation's repositories/);
+    await sidebarMessage({ command: "githubOpen", id: "github-not_installed-fund" });  // not a row it shows: nothing opens
+    for (const call of deck.calls) assert.equal(call.auth, BEARER);
   });
 
   it("checks the setup with the deck's own doctor, run by the Python 3.11+ it finds", async () => {
