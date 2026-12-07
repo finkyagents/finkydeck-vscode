@@ -189,6 +189,7 @@ class FakeTools:
         self.checks_pending = False  # required checks still run: --auto waits for them, a plain merge is refused
         self.auto_merge_allowed = True  # whether the repository allows auto-merge
         self.passes_before_auto = False  # the last required check passes after gh read the status, before --auto
+        self.login = "me"  # whom the token GitHub is called with belongs to
         self.repo_labels = [value for key, value in config.DEFAULTS["labels"].items() if key != "section"]  # the repository's
 
     def launch(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=()):
@@ -254,21 +255,48 @@ class FakeTools:
                 found.append([f"{parts[2]}/{parts[3]}#{parts[5]}", ("+" if method == "POST" else "-") + parts[6], names])
         return found
 
-    def api_answer(self, method, path, body):
-        """GitHub's REST answer, (status, JSON), to an issue or label call on /repos/<owner>/<name>/..."""
+    def api_answer(self, method, path, body, query=""):
+        """GitHub's answer, (status, JSON), to an issue or label call on /repos/<owner>/<name>/..., or to a
+        GraphQL call, which the fake board answers."""
         if path == "/user":
-            return 200, {"login": "me"}
+            return 200, {"login": self.login}
+        if path == "/graphql":
+            return self.graphql_answer(body)
         rest = path.split("/")[4:]
         if rest == ["labels"]:
-            if method == "POST":
-                self.repo_labels.append(body["name"])
-            return (201, body) if method == "POST" else (200, [{"name": name} for name in self.repo_labels])
+            return self.labels_answer(method, body)
         if rest == ["issues"]:
-            return (201, {"number": 12, "html_url": "https://github.com/o/r/issues/12"}) if method == "POST" else (200, self.blocked_rows)
-        if rest[:1] == ["issues"] and len(rest) == 2 and method == "GET":
+            return (201, {"number": 12, "html_url": "https://github.com/o/r/issues/12"}) if method == "POST" else (200, self.page_of(query))
+        if rest[:1] == ["issues"] and len(rest) == 2:
             state = self.issue_states.get(int(rest[1]))
+            if method == "PATCH" and state:
+                self.issue_states[int(rest[1])] = state = body.get("state", state.lower()).upper()
             return (200, {"number": int(rest[1]), "state": state.lower()}) if state else (404, {"message": "Not Found"})
         return 200, {}
+
+    def labels_answer(self, method, body):
+        """GitHub lists the repository's labels, and creates one only with a six-digit hexadecimal color."""
+        if method != "POST":
+            return 200, [{"name": name} for name in self.repo_labels]
+        if not re.fullmatch(r"[0-9a-fA-F]{6}", str(body.get("color", ""))):
+            return 422, {"message": "Validation Failed", "errors": [{"resource": "Label", "field": "color", "code": "missing_field"}]}
+        self.repo_labels.append(body["name"])
+        return 201, body
+
+    def page_of(self, query):
+        """The page of the open issues by the blocked label that `query` asks for, 100 or per_page to a page."""
+        asked = dict(urllib.parse.parse_qsl(query))
+        size, page = int(asked.get("per_page", 30)), int(asked.get("page", 1))
+        return self.blocked_rows[(page - 1) * size:page * size]
+
+    def graphql_answer(self, body):
+        """The fake board's answer to a GraphQL call over HTTP: an operation it fails answers with GitHub's errors."""
+        if self.github is None:
+            return 200, {"errors": [{"message": "this test has no fake board"}]}
+        try:
+            return 200, json.loads(self.github.answer(json.dumps(body)))
+        except self.hold as refused:
+            return 200, {"errors": [{"message": str(refused)}]}
 
     def merge(self, args):
         """gh pr merge as GitHub answers it: with --auto, a pull request whose required checks still run
@@ -305,7 +333,7 @@ class FakeAPI(urllib.request.HTTPSHandler):
         url = urllib.parse.urlsplit(req.full_url)
         body = json.loads(req.data) if req.data else None
         self.fake.api.append([req.get_method(), url.path + (f"?{url.query}" if url.query else ""), body])
-        status, payload = self.fake.api_answer(req.get_method(), url.path, body)
+        status, payload = self.fake.api_answer(req.get_method(), url.path, body, url.query)
         answer = urllib.response.addinfourl(io.BytesIO(json.dumps(payload).encode()), http.client.HTTPMessage(), req.full_url, status)
         answer.msg = http.client.responses[status]
         return answer

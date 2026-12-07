@@ -828,7 +828,7 @@ class LoopTest(ApiTest):
             if taken:
                 tasks.LOCK.release()
 
-        def label_list(method, path, body):
+        def label_list(method, path, body, query=""):
             other = threading.Thread(target=free)
             other.start()
             other.join()

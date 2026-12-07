@@ -13,6 +13,7 @@ import errno
 import io
 import json
 import os
+import re
 import threading
 import time
 import tomllib
@@ -43,6 +44,10 @@ class BoardTest(ProjectTest):
         row = board.decorate(self.cfg, board.refresh(key, f"PVTI_{number}"), entry)
         target = {"key": key, "project_id": entry["project"]["id"], "item_id": f"PVTI_{number}"}
         return tasks.run_issue(self.cfg, row, kind, (), board.viewer(), target)
+
+    def over_http(self):
+        """The GraphQL operations sent through the deck's GitHub client, in order."""
+        return [re.search(r"(?:query|mutation) (\w+)", body["query"])[1] for _, path, body in self.fake.api if path == "/graphql"]
 
     def test_a_board_that_left_the_list_loses_its_saved_copy(self):
         folder = config.HOME / "boards"
@@ -445,8 +450,10 @@ class BoardTest(ProjectTest):
         for option in ("IFSSO_none", "s_ready", ["IFSSO_low"]):
             with self.assertRaises(tools.Hold, msg=option):
                 board.set_priority(self.cfg, "PVTI_5", option)
+        self.fake.api.clear()
         row = board.set_priority(self.cfg, "PVTI_5", "IFSSO_low")
         self.assertEqual((row["priority"], row["priority_id"]), ("Low", "IFSSO_low"))
+        self.assertEqual(self.over_http(), ["BoardPriority"])  # an issue field, set through the deck's client
         self.assertEqual(github.calls[-2][1]["input"], {"issueId": "I_5", "issueFields": [
             {"fieldId": "IFSS_prio", "singleSelectOptionId": "IFSSO_low"}]})
         self.assertIsNone(board.set_priority(self.cfg, "PVTI_5", None)["priority"])
@@ -485,7 +492,10 @@ class BoardTest(ProjectTest):
         with self.assertRaisesRegex(tools.Hold, "^acme/widgets has no kind:decision label$"):
             board.create(self.cfg, **(good | {"kind": "decision"}))
         self.assertNotIn("BoardCreate", github.ops())
+        self.fake.api.clear()
         made = board.create(self.cfg, **good)
+        # The repository's label and the new issue are asked of GitHub through the deck's client, not gh.
+        self.assertEqual(self.over_http(), ["RepoLabel", "BoardCreate"])
         sent = next(variables for operation, variables in github.calls if operation == "BoardCreate")["input"]
         self.assertEqual(sent, {"repositoryId": "R_widgets", "title": "Find out", "body": "Why?", "projectV2Ids": ["PVT_acme1"],
                                 "labelIds": ["LA_kind:research"], "parentIssueId": "I_5",
@@ -526,8 +536,8 @@ class BoardTest(ProjectTest):
         def disk_full(github, variables):
             raise OSError(errno.ENOSPC, "No space left on device")
 
-        # A stop or a disk error before GitHub makes the issue raises, and nothing is made.
-        for operation, failure, raised in (("RepoLabel", stopping, tools.Stopping), ("RepoLabel", disk_full, OSError)):
+        # A stop, or GitHub out of reach, before GitHub makes the issue raises, and nothing is made.
+        for operation, failure, raised in (("RepoLabel", stopping, tools.Stopping), ("RepoLabel", disk_full, tools.Hold)):
             with patch.object(FakeGitHub, operation, failure), self.assertRaises(raised):
                 board.create(self.cfg, **good)
         self.assertNotIn("BoardCreate", github.ops())

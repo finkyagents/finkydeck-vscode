@@ -300,6 +300,27 @@ class TicketTest(ToolsTest):
                          [f"/repos/acme/widgets/issues/{number}" for number in (40, 41, 50)])
         self.assertEqual(fake.gh, [])
 
+    def test_unblock_reads_past_pull_requests_to_200_issues_and_no_further(self):
+        fake = self.fake_tools()
+        fake.issue_states = {40: "CLOSED"}
+        pull = {"body": "**Blocked by:** #40\n", "labels": [{"name": "kind:spike"}], "author_association": "OWNER", "pull_request": {}}
+        ticket = {"body": "**Blocked by:** #40\n", "labels": [{"name": "kind:spike"}], "author_association": "OWNER"}
+        fake.blocked_rows = [pull | {"number": 100 + n} for n in range(200)] + [ticket | {"number": 400}]
+        self.assertEqual(tools.unblock(config.DEFAULTS["labels"], "acme/widgets"), [400])  # on the third page
+        fake.blocked_rows = [ticket | {"number": 100 + n, "body": ""} for n in range(200)] + [ticket | {"number": 400}]
+        fake.api.clear()
+        self.assertEqual(tools.unblock(config.DEFAULTS["labels"], "acme/widgets"), [])  # the 201st issue waits
+        self.assertEqual([call[1].rsplit("=", 1)[1] for call in fake.api if "labels=blocked" in call[1]], ["1", "2"])
+
+    def test_closing_an_issue_comments_and_closes_only_one_still_open(self):
+        fake = self.fake_tools()
+        fake.issue_states = {5: "OPEN", 6: "CLOSED"}
+        github.close_issue("acme/widgets", 5, "Merged in its pull request.")
+        github.close_issue("acme/widgets", 6, "Merged in its pull request.")  # closed by hand, or by a close whose answer was lost
+        self.assertEqual([call for call in fake.api if call[0] != "GET"], [
+            ["POST", "/repos/acme/widgets/issues/5/comments", {"body": "Merged in its pull request."}],
+            ["PATCH", "/repos/acme/widgets/issues/5", {"state": "closed", "state_reason": "completed"}]])
+
     def test_issue_calls_quote_a_label_and_refuse_what_is_not_an_issue(self):
         fake = self.fake_tools()
         github.edit_issue("acme/widgets", 5, remove_labels=["needs: a/b"])

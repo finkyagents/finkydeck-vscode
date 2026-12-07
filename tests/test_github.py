@@ -187,6 +187,13 @@ class GitHubTest(unittest.TestCase):
             made.rest("GET", "/user")
         made.auth.refused.assert_called_once_with(PLAIN)
 
+    def test_the_issue_client_asks_gh_for_its_token_on_every_call(self):
+        # gh auth switch while the previous account's token still works: the next call goes as the new account.
+        github.client.cache_clear()
+        self.addCleanup(github.client.cache_clear)
+        with patch("deck.tools.run", side_effect=["first-token\n", "second-token\n"]):
+            self.assertEqual([github.client().token() for _ in range(2)], ["first-token", "second-token"])
+
     def test_the_gh_provider_reads_gh_auth_token_and_cannot_tell_its_expiry(self):
         with patch("deck.tools.run", side_effect=[f"{SHAPED}\n", "", FileNotFoundError(2, "No such file")]) as run:
             self.assertEqual(github.GhToken(cwd="/work").token(), github.Token(SHAPED, None))

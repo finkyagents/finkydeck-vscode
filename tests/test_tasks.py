@@ -316,7 +316,7 @@ class TasksTest(ProjectTest):
         self.fake.pr_view["state"] = "MERGED"
         tasks.check_pr(self.cfg, task)
         self.assertEqual((task["state"], task["unblock"]), ("merged", "pending"))
-        self.fake.issue_states = {5: "CLOSED"}
+        self.fake.issue_states = {5: "OPEN"}
         tasks.unblock(self.cfg, task)
         self.assertEqual([call for call in self.fake.api if call[0] != "GET"][-2:], [
             ["POST", "/repos/acme/widgets/issues/5/comments", {"body": "Merged in https://github.com/o/r/pull/7."}],
@@ -2122,6 +2122,13 @@ class TasksTest(ProjectTest):
         tasks.run_issue(self.cfg, self.card(9), "dev")  # as the login GitHub names, with none given
         self.assertEqual(self.edits(), [["acme/widgets#9", "+labels", ["type:build"]], ["acme/widgets#9", "-labels", ["type:research"]],
                                         ["acme/widgets#9", "+assignees", ["me"]]])  # kind:research is no kind label of this deck
+
+    def test_run_assigns_the_account_its_edit_is_made_as(self):
+        self.widgets()
+        self.github.issue(5, "Build it", "kind:research")
+        self.fake.login = "other-account"  # gh switched accounts after the board read your login
+        tasks.run_issue(self.cfg, self.card(5), "research", me="me")
+        self.assertEqual(self.edits(), [["acme/widgets#5", "+assignees", ["other-account"]]])
 
     def test_a_public_projects_dev_tickets_run_in_its_code_project(self):
         self.public()

@@ -59,7 +59,8 @@ class PreflightTest(ProjectTest):
             self.fake.repo_labels.remove(name)
         self.assertEqual(preflight.create_labels(self.cfg, "widgets"), ("acme/widgets", ["parked", "kind:spike"]))
         created = [call for call in self.fake.api if call[0] == "POST"]
-        self.assertEqual(created, [["POST", "/repos/acme/widgets/labels", {"name": name}] for name in ("parked", "kind:spike")])
+        self.assertEqual(created, [["POST", "/repos/acme/widgets/labels", {"name": name, "color": "ededed"}]
+                                   for name in ("parked", "kind:spike")])
         self.assertEqual(preflight.create_labels(self.cfg, "widgets"), ("acme/widgets", []))
         self.fake.repo_labels = [name.upper() for name in self.fake.repo_labels]  # GitHub matches a label's name in any case
         self.assertEqual(preflight.missing_labels(self.cfg, "acme/widgets"), [])
