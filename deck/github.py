@@ -41,6 +41,7 @@ APP_KEYCHAIN = "finkydeck.github-app"  # the service of the Keychain items holdi
 STORE_KEY = "store it with: python3 -m deck app-key {} < key.pem"
 JWT_SECONDS = 540  # how long an App's JWT lasts: GitHub refuses one that lasts over ten minutes
 INSTALLATION_MARGIN = 300  # an installation token this close to its expiry is replaced
+BOT_PERMISSIONS = {"pull_requests": "write", "contents": "read"}  # what gh pr create needs of an installation token
 
 
 class Token(NamedTuple):
@@ -491,12 +492,14 @@ def epoch(text):
 
 
 class InstallationToken:
-    """An installation token of a GitHub App, which calls GitHub's API as the App's bot on the repositories of one
-    installation. It is minted with a JWT from AppKey and kept until five minutes before it lapses, an hour after."""
+    """An installation token of a GitHub App, which calls GitHub's API as the App's bot on one repository of its
+    installation, `repository` by name alone, with BOT_PERMISSIONS only, whatever else the App may do. It is minted
+    with a JWT from AppKey and kept until five minutes before it lapses, an hour after."""
     cached = False  # it keeps the token itself, to its own margin
 
-    def __init__(self, app_id, installation_id, base=API, handlers=()):
+    def __init__(self, app_id, installation_id, repository, base=API, handlers=()):
         self.path = f"/app/installations/{installation_id}/access_tokens"
+        self.scope = {"repositories": [repository], "permissions": BOT_PERMISSIONS}
         self.app = Client(AppKey(app_id), base, handlers=handlers)
         self.lock = threading.Lock()
         self.held: Token | None = None
@@ -509,7 +512,7 @@ class InstallationToken:
             return held
 
     def minted(self):
-        got = self.app.rest("POST", self.path).data
+        got = self.app.rest("POST", self.path, self.scope).data
         value, expires = (got.get("token"), epoch(got.get("expires_at"))) if isinstance(got, dict) else (None, None)
         if not (isinstance(value, str) and usable(value)) or expires is None:
             raise tools.Hold("GitHub minted no usable installation token")
@@ -523,9 +526,10 @@ class InstallationToken:
 
 
 @functools.lru_cache(maxsize=16)
-def installation(app_id, installation_id):
-    """The one InstallationToken of an App's installation, so the token it holds serves every call until near expiry."""
-    return InstallationToken(app_id, installation_id)
+def installation(app_id, installation_id, repository):
+    """The one InstallationToken of an App's installation on a repository, so its token serves every call until near
+    expiry."""
+    return InstallationToken(app_id, installation_id, repository)
 
 
 def bot_env(project, environ=None):
@@ -534,7 +538,9 @@ def bot_env(project, environ=None):
     bot = project.get("bot") or {}
     if not (bot.get("app_id") and bot.get("installation_id")):
         return None
-    token = installation(bot["app_id"], bot["installation_id"]).token().value
+    if not project.get("repo"):
+        raise tools.Hold("The project's remote names no GitHub repository for its bot App to open pull requests in")
+    token = installation(bot["app_id"], bot["installation_id"], project["repo"].partition("/")[2]).token().value
     return {**(os.environ if environ is None else environ), "GH_TOKEN": token}
 
 

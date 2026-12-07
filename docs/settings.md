@@ -164,9 +164,10 @@ Each project is a `[projects.<name>]` table. **FinkyDeck: Add workspace folder a
 
 With `bot.app_id` and `bot.installation_id` set, Accept opens a new pull request as the App's bot. The deck
 signs a JWT with the App's private key, exchanges it for an installation token, which it keeps until five
-minutes before it lapses, and gives `gh pr create` that token. It still pushes the branch with your git
-credentials, and still reads and merges pull requests with your `gh`. The App needs read and write access to
-the repository's pull requests, and read access to its contents.
+minutes before it lapses, and gives `gh pr create` that token. The token reaches the project's repository
+alone, with write access to its pull requests and read access to its contents, whatever else the App may do;
+the App needs those two. The deck still pushes the branch with your git credentials, and still reads and
+merges pull requests with your `gh`.
 
 The key stays in your login Keychain, never in `config.toml`. The deck reads it for each signing and keeps it
 no longer. Store it once for each App, then delete the `.pem` file GitHub gave you:
