@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 from support import ProjectTest
 
-from deck import config, system, tasks, tools, web
+from deck import config, github, system, tasks, tools, web
 
 
 class TasksTest(ProjectTest):
@@ -491,6 +491,49 @@ class TasksTest(ProjectTest):
         self.assertEqual(stale["waiting"], "your input")  # stored before finish() cleared it
         for shown in (task, stale):
             self.assertEqual(tasks.waiting(shown), "")
+
+    def test_accept_opens_a_new_pull_request_as_the_projects_bot_and_pushes_nothing_without_its_token(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        with (patch("deck.github.bot_env", side_effect=tools.Hold("The Keychain holds no private key")),
+              self.assertRaisesRegex(tools.Hold, "no private key")):
+            tasks.accept(self.cfg, task)
+        self.assertNotIn(task["branch"], tools.git("ls-remote", "--heads", "origin", cwd=self.repo))
+        with patch("deck.github.bot_env", return_value={"GH_TOKEN": "minted"}) as bot:
+            tasks.accept(self.cfg, task)
+        bot.assert_called_once_with(self.cfg["projects"]["demo"])
+        self.assertEqual(task["state"], "pr_open")
+        created = [args[:2] for args in self.fake.gh].index(["pr", "create"])
+        self.assertEqual(self.fake.gh_env[created], {"GH_TOKEN": "minted"})
+        self.assertEqual({str(env) for index, env in enumerate(self.fake.gh_env) if index != created}, {"None"})
+
+    def test_a_bot_token_gh_failed_with_is_dropped_so_the_next_accept_mints_another(self):
+        self.cfg["projects"]["demo"] |= {"bot": {"app_id": "123456", "installation_id": "7654321"}, "repo": "acme/widgets"}
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        provider = github.InstallationToken("123456", "7654321", "widgets")
+        answer, refusals = self.fake.gh_answer, ["HTTP 401: Bad credentials (https://api.github.com/graphql)"]
+
+        def gh(args):
+            if args[1:3] == ["pr", "create"] and refusals:
+                raise tools.Hold(f"`gh pr create` failed: {refusals.pop()}")
+            return answer(args)
+        hour = time.time() + 3600
+        with (patch("deck.github.installation", return_value=provider),
+              patch.object(provider, "minted", side_effect=[github.Token("revoked", hour), github.Token("fresh", hour)]),
+              patch.object(self.fake, "gh_answer", gh)):
+            with self.assertRaisesRegex(tools.Hold, "Bad credentials"):
+                tasks.accept(self.cfg, task)
+            tasks.accept(self.cfg, task)
+        self.assertEqual(task["state"], "pr_open")
+        created = [env["GH_TOKEN"] for args, env in zip(self.fake.gh, self.fake.gh_env, strict=True) if args[:2] == ["pr", "create"]]
+        self.assertEqual(created, ["revoked", "fresh"])
 
     def test_accept_never_takes_over_a_fork_or_a_different_commit(self):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")

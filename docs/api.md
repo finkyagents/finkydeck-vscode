@@ -114,5 +114,6 @@ The same deck, from a checkout of this repository, with a Python 3.11 or newer:
 | `python3 -m deck pair` | Pair, list or revoke a client's sign-in |
 | `python3 -m deck signin` | Sign in to GitHub: enter the code it shows at the address it names; `--status` says whether you are signed in and until when |
 | `python3 -m deck signout` | Drop the GitHub sign-in from the Keychain |
+| `python3 -m deck app-key <app id> < key.pem` | Keep a GitHub App's private key in the login Keychain, read on standard input, for a project whose `bot.app_id` names the App |
 | `python3 -m deck reap` | End the reviews and test runs a killed deck left running |
 | `python3 -m deck vscode` | Build the extension as a `.vsix` and install it with `code` |

@@ -1,0 +1,151 @@
+"""The agents that do a task's work, behind one interface, so the task loop never calls an agent's command
+line itself. Claude Code, through deck.tools, is the only one so far.
+
+An agent says what it can do in its capabilities, and the loop leaves out what an agent cannot:
+- detached: its sessions run on their own between the loop's passes, and are listed (`sessions`), so the
+  owner can attach to one and the loop follows it by that listing;
+- live_questions: a session can stop mid-turn on a question for the owner (`question`);
+- quota: it reads its own usage windows, so a session stopped at a usage limit is woken once they have room.
+"""
+from typing import NamedTuple, Protocol
+
+from . import tools
+
+
+class Capabilities(NamedTuple):
+    detached: bool
+    live_questions: bool
+    quota: bool
+
+
+class State(NamedTuple):
+    """What a listed session is doing: `word` is running, waiting (on the owner), limited (stopped at a usage
+    limit), done (its turn is over), failed or stopped; `detail` what a waiting one waits for or the message a
+    limited one stopped on; `busy` whether a turn is under way, as one the owner starts after it was done;
+    `ended` whether the session is over, stopped or failed, even while `word` reads waiting."""
+    word: str
+    detail: str = ""
+    busy: bool = False
+    ended: bool = False
+
+
+class Worker(Protocol):
+    """What the task loop asks of the agent that does a task's work; a method raises Hold when it cannot.
+    A session has two ids: the one `start` returns, which `stop`, `question` and `logs` take, and the one its
+    words are kept under (a listing's sessionId), which `heard`, `conversation` and `usage` take."""
+
+    name: str = ""
+    capabilities: Capabilities = Capabilities(detached=False, live_questions=False, quota=False)
+
+    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=()):
+        """Start a session on `prompt` in `cwd` and return its id; an empty model or effort is the agent's own."""
+
+    def sessions(self, pass_env=()):
+        """Every session of the agent, finished ones too: dicts with `id`, `sessionId` and `startedAt` (ms)."""
+
+    def state(self, session):
+        """A State for one entry of `sessions`."""
+
+    def question(self, session_id, previews=True):
+        """What a waiting session asks the owner; previews=False leaves out the shapes its options lead to."""
+
+    def conversation(self, session_uuid):
+        """The session's last words to the owner, and the pull requests it opened: (text, {url: number})."""
+
+    def heard(self, session_uuid):
+        """What the owner told it after its brief, [{"at", "text"}], and when it last spoke; (None, 0.0) unread."""
+
+    def answer(self, cwd, session_uuid, session_id, words=None, pass_env=()):
+        """Send `words` to the session as its next turn, under its own id; with none, tell it to go on."""
+
+    def attach(self, session_id):
+        """The command line that opens the session for the owner to talk to."""
+
+    def stop(self, session_id, pass_env=()):
+        """Stop the session."""
+
+    def logs(self, session_id, pass_env=()):
+        """The session's log, as text."""
+
+    def usage(self, session_uuid):
+        """The tokens it used, {model: {input, cache_write, cache_read, output}}; None when unknown."""
+
+    def has_room(self, since):
+        """Whether the agent's usage windows have room again for a session limited at `since`."""
+        return False
+
+
+class Claude(Worker):
+    """Claude Code's background sessions. Every call goes through deck.tools at the time it is made."""
+
+    name = "claude"
+    capabilities = Capabilities(detached=True, live_questions=True, quota=True)
+
+    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=()):
+        return tools.launch(cwd, name, prompt, mode, model, effort, add_dirs, settings, pass_env)
+
+    def sessions(self, pass_env=()):
+        return tools.sessions(pass_env)
+
+    def state(self, session):
+        """Claude Code marks a session `blocked` both when it asks the owner something and when it stopped
+        at a usage limit; only the second leaves a limit message in its job state. A `status` of busy or
+        waiting is a turn under way whatever the state says."""
+        word, status = session.get("state"), session.get("status")
+        busy, ended = word in ("running", "blocked") or status in ("busy", "waiting"), word in ("failed", "stopped")
+        limit = word == "blocked" and tools.rate_limited(session["id"])
+        if limit:
+            return State("limited", limit, busy)
+        if word == "blocked" or status == "waiting":
+            return State("waiting", session.get("waitingFor") or "", busy, ended)
+        return State(word if word in ("done", "failed", "stopped") else "running", "", busy, ended)
+
+    def question(self, session_id, previews=True):
+        return tools.waiting_on(session_id, previews)
+
+    def conversation(self, session_uuid):
+        return tools.conversation(session_uuid)
+
+    def heard(self, session_uuid):
+        return tools.heard(session_uuid)
+
+    def answer(self, cwd, session_uuid, session_id, words=None, pass_env=()):
+        told = {} if words is None else {"words": words}  # none: wake's own "continue"
+        tools.wake(cwd, session_uuid, session_id, **told, pass_env=pass_env)
+
+    def attach(self, session_id):
+        return ["claude", "attach", session_id]
+
+    def stop(self, session_id, pass_env=()):
+        tools.stop(session_id, pass_env)
+
+    def logs(self, session_id, pass_env=()):
+        return tools.logs(session_id, pass_env)
+
+    def usage(self, session_uuid):
+        return tools.usage(session_uuid)
+
+    def has_room(self, since):
+        return tools.has_room(tools._admission, since)
+
+
+WORKERS: dict[str, Worker] = {"claude": Claude()}
+
+
+def of(cfg, project):
+    """The worker of a project, by its [worker] agent. An agent with no worker here yet runs as Claude,
+    the one the deck has always started."""
+    return named((cfg["projects"][project].get("worker") or {}).get("agent", "claude"))
+
+
+def named(name):
+    """The worker called `name`; Claude for a name with none here, such as a task's that names none."""
+    return WORKERS.get(name) or WORKERS["claude"]
+
+
+def sessions(cfg, pass_env=()):
+    """The sessions of every agent with detached sessions that a project works with, as one listing. Each
+    entry names its agent under `worker`, since two agents' sessions can have the same id."""
+    used = dict.fromkeys(of(cfg, project) for project in cfg["projects"]) or [WORKERS["claude"]]
+    return [session | {"worker": worker.name} for worker in used if worker.capabilities.detached
+            for session in worker.sessions(pass_env)]
