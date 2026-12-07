@@ -133,12 +133,89 @@ class CopilotTurnTest(DeckTest):
                 self.assertEqual(settle(self.worker, self.worker.start(self.work, f"deck-{task}-1700000000", "Go", "auto"),
                                         reading[0]), reading)
 
-    def test_copilot_is_not_attached_to_yet(self):
+    def test_attach_resumes_copilot_s_own_session_once_its_turn_is_over(self):
         session_id = self.worker.start(self.work, "deck-7-1700000000", "Add a file", "auto")
+        settle(self.worker, session_id, "running")
+        with self.assertRaisesRegex(tools.Hold, "still running"):
+            self.worker.attach(session_id)
         self.fake.gate.write_text("", encoding="utf-8")
         settle(self.worker, session_id, "done")
-        with self.assertRaisesRegex(tools.Hold, "attach"):
-            self.worker.attach(session_id)
+        # The session as the deck ran it: without Copilot's built-in MCP servers.
+        self.assertEqual(self.worker.attach(session_id), ["copilot", "--disable-builtin-mcps", "--resume", OWN])
+
+
+class CopilotSignInTest(DeckTest):
+    """Copilot has no status command: the deck looks for a sign-in where Copilot looks for one, in its order."""
+
+    TOKEN = "gho_" + "Q" * 36
+
+    def setUp(self):
+        super().setUp()
+        root = Path(self.temp.name)
+        self.home, self.bin = root / "user", root / "bin"
+        self.bin.mkdir()
+        self.gh(1)
+        environment = patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin",
+                                              "HOME": str(self.home)}, clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
+        cached = patch.dict(tools._signed_in, clear=True)
+        cached.start()
+        self.addCleanup(cached.stop)
+
+    def gh(self, code):
+        """A fake gh whose `auth token` prints a token and exits with `code`, noting each run."""
+        program = self.bin / "gh"
+        program.write_text(f"#!/bin/sh\necho \"$*\" >> {self.bin / 'gh.log'}\necho {self.TOKEN}\nexit {code}\n",
+                           encoding="utf-8")
+        program.chmod(0o755)
+
+    def ran_gh(self):
+        log = self.bin / "gh.log"
+        return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+    def account(self, home, users):
+        home.mkdir(parents=True, exist_ok=True)
+        record = {"firstLaunchAt": "2026-12-01T00:00:00.000Z", "loggedInUsers": users}
+        (home / "config.json").write_text(f"// Copilot's own comment\n// another\n{json.dumps(record)}\n", encoding="utf-8")
+
+    def test_copilot_is_signed_out_with_no_token_no_stored_account_and_gh_signed_out(self):
+        self.assertFalse(tools.signed_in("copilot"))
+        self.assertEqual(self.ran_gh(), ["auth token"])
+        self.assertEqual(tools.sign_in_fix("copilot"), "`copilot` is not signed in. Sign in with `copilot login`, then Retry.")
+        (self.bin / "gh").unlink()
+        self.assertFalse(tools.signed_in("copilot"))  # with no gh, nothing else can sign Copilot in
+
+    def test_an_account_copilot_login_stored_signs_it_in_without_asking_gh(self):
+        self.account(self.home / ".copilot", [{"host": "https://github.com", "login": "someone"}])
+        self.assertTrue(tools.signed_in("copilot"))
+        self.assertEqual(self.ran_gh(), [])
+        tools._signed_in.clear()
+        self.account(self.home / ".copilot", [])  # signed out of every account it had
+        self.assertFalse(tools.signed_in("copilot"))
+
+    def test_copilot_s_home_is_the_one_its_sessions_are_given(self):
+        self.account(Path(self.temp.name) / "elsewhere", [{"host": "https://github.com", "login": "someone"}])
+        with patch.dict(os.environ, {"COPILOT_HOME": str(Path(self.temp.name) / "elsewhere")}):
+            self.assertFalse(tools.signed_in("copilot"))  # not passed on: Copilot would not read it
+            self.assertTrue(tools.signed_in("copilot", ("COPILOT_HOME",)))
+
+    def test_gh_s_sign_in_counts_by_its_exit_code_alone(self):
+        self.gh(0)
+        with patch("deck.tools.spawn", side_effect=AssertionError("gh's token is never read")):
+            self.assertTrue(tools.signed_in("copilot"))
+        self.assertEqual(self.ran_gh(), ["auth token"])
+
+    def test_a_token_in_copilot_s_environment_signs_it_in_and_github_s_own_variables_are_never_given(self):
+        with patch.dict(os.environ, {"COPILOT_GITHUB_TOKEN": self.TOKEN, "GH_TOKEN": self.TOKEN}):
+            self.assertFalse(tools.signed_in("copilot"))  # not passed on unless pass_env names it
+            self.assertFalse(tools.signed_in("copilot", ("GH_TOKEN",)))  # gh's and GitHub's never are
+            self.assertTrue(tools.signed_in("copilot", ("COPILOT_GITHUB_TOKEN",)))
+
+    def test_a_record_the_deck_cannot_read_counts_as_signed_in(self):
+        (self.home / ".copilot").mkdir(parents=True)
+        (self.home / ".copilot" / "config.json").write_text("{not json", encoding="utf-8")
+        self.assertTrue(tools.signed_in("copilot"))
 
 
 class CopilotCommandTest(DeckTest):
