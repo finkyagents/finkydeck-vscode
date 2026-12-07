@@ -77,14 +77,16 @@ empty reviewer agent. The next change from the Settings tab or `deck config set`
 
 ### Agents
 
-The program each agent runs as. A name is looked up on the deck's `PATH`. A project can name its own
-under `[projects.<name>]`, such as `agents.codex.command = "/opt/codex/bin/codex"`.
+The program each agent runs as, and how much a worker that runs a turn per command may use for one task.
+A name is looked up on the deck's `PATH`. A project can name its own program under `[projects.<name>]`,
+such as `agents.codex.command = "/opt/codex/bin/codex"`.
 
 | Setting | Default | What it does |
 |---|---|---|
 | `agents.claude.command` | `claude` | The program that runs Claude Code |
 | `agents.codex.command` | `codex` | The program that runs Codex |
 | `agents.copilot.command` | `copilot` | The program that runs the Copilot CLI |
+| `agents.copilot.cap` | `0` | How much the Copilot CLI may use for one task, in the usage its turns report. Once a task's turns reach it, the deck stops the turn that runs and holds the task; raise it and **Retry** to go on. `0`: no cap. A project takes the deck's |
 
 ### GitHub
 
@@ -275,7 +277,7 @@ gets the sign-in token, which deck home it pairs with, or what Start and the ter
 |---|---|---|
 | `finkydeck.url` | `http://127.0.0.1:8770` | Where the deck serves. Use 127.0.0.1: the deck answers only that address. The extension refuses any URL but `http://127.0.0.1`, `http://[::1]` or `http://localhost` with a port, and sends it nothing, so the sign-in token never leaves the machine |
 | `finkydeck.home` | empty: `FINKYDECK_HOME`, or `~/.finkydeck` | The deck's home folder |
-| `finkydeck.claudeCommand` | `claude` | What the attach terminal runs, as `<command> attach <id>` |
+| `finkydeck.claudeCommand` | `claude` | What the attach terminal runs for Claude Code, as `<command> attach <id>`. A worker that runs a turn per command opens with its own resume command, once its turn has ended |
 | `finkydeck.deckDirectory` | empty: the deck the extension carries | A checkout of this repository for Start to run, for development |
 | `finkydeck.python` | empty: the first Python 3.11 or newer found | The Python that runs the deck |
 | `finkydeck.pollSeconds` | `15` | How often the extension reads the deck while it has no live event stream |

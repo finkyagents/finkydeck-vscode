@@ -458,18 +458,30 @@ def short(number):
 def task_view(task, cfg=None):
     """A task as the extension shows it."""
     tone, text = status(task)
+    attach = attach_command(task)
     return {key: task.get(key) for key in ("id", "project", "kind", "title", "state", "session_id", "pr", "issue",
                                            "branch", "reason", "review", "tests", "round", "updated", "created",
                                            "review_hold", "board", "history")} | {
         "kind_label": KINDS[task["kind"]], "state_label": tasks.LABELS[task["state"]], "tone": tone, "status": text,
         "needs_you": needs_you(task), "waiting": bool(tasks.waiting(task)),
         "asked": (task.get("asked_card") or task.get("asked") or "")[-4000:], "last": (task.get("last") or "")[-4000:],
-        "attachable": bool(task.get("session_id")) and task["state"] in ("working", "answered", "held")
-                      and tasks.worker(task).capabilities.detached,
+        "attachable": attach is not None, "attach": attach,
         "worktree": str(tasks.work(task)) if task.get("worktree") and tasks.work(task).exists() else None,
         "notes": notes(task, cfg), "actions": allowed(task, cfg), "tickets_task": task.get("tickets_task"),
         # Pull requests the session linked (a command task opens its own), other than the one Accept opened.
         "pulls": [url for url in task.get("pulls", []) if url != task.get("pr")]}
+
+
+def attach_command(task):
+    """The command line that opens the task's session in a terminal for the owner; None when there is none
+    to open now, such as while a turn-based agent's turn runs."""
+    agent = tasks.worker(task)
+    if not task.get("session_id") or task["state"] not in ("working", "answered", "held") or not agent.capabilities.detached:
+        return None
+    try:
+        return agent.attach(task["session_id"])
+    except Hold:
+        return None
 
 
 def state_view(cfg):

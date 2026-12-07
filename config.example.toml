@@ -22,6 +22,7 @@
 # agents.claude.command = "claude" # The program that runs Claude Code: a name on the deck's PATH, or a full path
 # agents.codex.command = "codex"   # The program that runs Codex: a name on the deck's PATH, or a full path
 # agents.copilot.command = "copilot" # The program that runs the Copilot CLI: a name on the deck's PATH, or a full path
+# agents.copilot.cap = 0           # How much the Copilot CLI may use for one task, in the usage its turns report, before the deck stops it and holds the task; 0: no cap
 
 # GitHub
 # github_app_client_id = ""        # The client id of your account's own GitHub App, which deck signin signs in with; empty: no sign-in

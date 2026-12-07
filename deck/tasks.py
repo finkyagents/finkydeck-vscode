@@ -1144,8 +1144,10 @@ def signed_out(cfg, task, role, agent):
 
 
 def need_worker(cfg, task):
-    """Hold a task whose worker is about to start while it is signed out, before the stage moves it on."""
-    if why := signed_out(cfg, task, "worker", workers.of(cfg, task["project"]).name):
+    """Hold a task whose worker is about to start while it is signed out, or once the task has used its cap,
+    before the stage moves it on."""
+    agent = workers.of(cfg, task["project"])
+    if why := signed_out(cfg, task, "worker", agent.name) or over_cap(cfg, task, agent):
         raise Hold(why)
 
 
@@ -1852,6 +1854,7 @@ def step_working(cfg, task, listing):
             raise Hold("The background session is missing from Claude's session list")
         return
     task["session_uuid"] = session.get("sessionId") or task.get("session_uuid")
+    check_cap(cfg, task)
     now = worker(task).state(session)
     if now.word == "limited":
         stopped_at_limit(cfg, task, now.detail)
@@ -1860,6 +1863,26 @@ def step_working(cfg, task, listing):
     else:
         back_at_work(task)
         follow_session(cfg, task, session, now)
+
+
+def check_cap(cfg, task):
+    """Hold the task once its sessions have used the cap its project gives their agent, stopping a turn that
+    still runs. Each pass reads it again: a turn the owner started counts too."""
+    if why := over_cap(cfg, task, worker(task)):
+        halt(cfg, task)
+        raise Hold(why)
+
+
+def over_cap(cfg, task, agent):
+    """Why the task may not run `agent` further, when its sessions have used the cap the task's project gives
+    that agent, agents.<name>.cap; None while there is room or no cap."""
+    cap = (cfg["projects"][task["project"]].get("agents", {}).get(agent.name) or {}).get("cap") or 0
+    if not cap:
+        return None
+    used = sum(agent.spent(uuid) for uuid in dict.fromkeys([*task.get("earlier", []), task.get("session_uuid")]) if uuid)
+    if used < cap:
+        return None
+    return f"{agent.name} used {used:g} of this task's cap of {cap:g}; raise agents.{agent.name}.cap to go on"
 
 
 def stopped_at_limit(cfg, task, limit):

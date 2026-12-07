@@ -86,11 +86,17 @@ def role_settings(scope):
 
 
 def agent_settings(scope):
-    """The [agents.<name>] settings of a scope: the deck's, or a project's own, which override them."""
+    """The [agents.<name>] settings of a scope: the deck's, or a project's own, which override them. A cap is
+    the deck's alone."""
     unset, command = ("", "{}") if scope == "deck" else ("; unset: the deck's", "(?:{})?")
-    return tuple(Setting(f"agents.{name}.command", scope, "str", "" if unset else name,
-                         f"The program that runs {AGENTS[name]}: a name on the deck's PATH, or a full path{unset}", "Agents",
-                         pattern=command.format(r"[^\x00-\x1f\x7f-][^\x00-\x1f\x7f]{0,1023}")) for name in AGENTS)
+    commands = tuple(Setting(f"agents.{name}.command", scope, "str", "" if unset else name,
+                             f"The program that runs {AGENTS[name]}: a name on the deck's PATH, or a full path{unset}", "Agents",
+                             pattern=command.format(r"[^\x00-\x1f\x7f-][^\x00-\x1f\x7f]{0,1023}")) for name in AGENTS)
+    # A worker that runs a turn per command reads what each turn used; Claude Code's usage windows limit it instead.
+    caps = tuple(Setting(f"agents.{name}.cap", scope, "int", 0, f"How much {AGENTS[name]} may use for one task, in the "
+                         "usage its turns report, before the deck stops it and holds the task; 0: no cap", "Agents",
+                         min=0, max=1_000_000) for name in WORKERS if name != "claude")
+    return commands + (caps if scope == "deck" else ())
 
 
 SCHEMA = (

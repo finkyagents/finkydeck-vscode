@@ -1,6 +1,6 @@
 // FinkyDeck in VS Code: the deck, its tasks and the usage limits in one sidebar, a GitHub Project as a
 // board in an editor tab, the deck's config.toml as a Settings tab, a status bar entry, a notice when a task needs you, a page per task with its
-// diffs, and `claude attach` in a VS Code terminal. The deck itself keeps running on its own
+// diffs, and Attach, the session's own command in a VS Code terminal. The deck itself keeps running on its own
 // (python3 -m deck serve); this only reads its JSON interface and asks it to act. It hears what changed from the
 // deck's event stream (live.js), and polls only while that is down.
 "use strict";
@@ -189,7 +189,7 @@ function activate(context) {
                                          run: (message) => fromSidebar(message) });
   const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   bar.show();
-  const terminals = new Map(); // deck home and task id -> {terminal, session}: the terminal and the session it attached to
+  const terminals = new Map(); // deck home and task id -> {terminal, line}: the terminal and the attach command it typed
   const attaching = new Map(); // deck home and task id -> how many Attaches were asked for it, so only the latest acts
   let timer;
   let updates = {}; // task id -> updated, to refresh open task pages and diffs
@@ -348,13 +348,14 @@ function activate(context) {
       return;
     }
     [session, cwd] = [now.session_id, now.worktree];
-    if (!/^\d+$/.test(String(id)) || !model.validSession(session)) {
+    const line = model.attachLine(now, settings().claude);
+    if (!/^\d+$/.test(String(id)) || !model.validSession(session) || !line) {
       vscode.window.showErrorMessage("That is not a deck task and session id.");
       return;
     }
     const open = terminals.get(key);
     let terminal = open && open.terminal.exitStatus === undefined ? open.terminal : undefined;
-    if (terminal && open.session !== session) {
+    if (terminal && open.line !== line) {
       // A new round runs in a new session. Typing into the earlier round's terminal would wake that
       // session instead, which works on in the same worktree, out of the deck's sight.
       terminal.dispose();
@@ -364,8 +365,8 @@ function activate(context) {
       terminal = vscode.window.createTerminal({
         ...model.attachTerminal(id, cwd && fs.existsSync(cwd) ? cwd : undefined), iconPath: new vscode.ThemeIcon("layers"),
       });
-      terminals.set(key, { terminal, session });
-      terminal.sendText(`${settings().claude} attach ${session}`);
+      terminals.set(key, { terminal, line });
+      terminal.sendText(line);
     }
     terminal.show();
   }

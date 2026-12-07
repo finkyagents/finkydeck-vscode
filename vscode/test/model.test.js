@@ -1154,6 +1154,17 @@ test("the Attach terminal is created hidden, so no environment activation is typ
   assert.deepEqual(model.attachTerminal(7, "/w"), { name: "Deck #7", cwd: "/w", hideFromUser: true });
 });
 
+test("Attach types only the deck's attach command, every word of it checked like a session id", () => {
+  const id = "aa8b4bdc-739d-4a0e-8017-edcddd568696";
+  assert.equal(model.attachLine({ attach: ["claude", "attach", id] }, "/opt/bin/claude"), `/opt/bin/claude attach ${id}`);
+  assert.equal(model.attachLine({ attach: ["copilot", "--resume", id] }, "claude"), `copilot --resume ${id}`);
+  for (const attach of [undefined, null, "claude attach x", [], ["claude"], ["claude", "attach", "x; rm -rf ~"], ["claude", "attach", "$(id)"],
+                        ["claude", "attach", "a b"], ["claude", "attach", "-x"], ["-claude", "attach", id], ["/bin/sh", "-c", "id"],
+                        ["claude", "attach", "a".repeat(65)], ["claude", "attach", 5], Array(9).fill("x")]) {
+    assert.equal(model.attachLine({ attach }, "claude"), null, JSON.stringify(attach));
+  }
+});
+
 test("only macOS runs the deck, and elsewhere the extension says what the deck itself says", () => {
   assert.equal(model.runsHere("darwin"), true);
   for (const platform of ["win32", "linux", "freebsd", "", undefined]) assert.equal(model.runsHere(platform), false, String(platform));

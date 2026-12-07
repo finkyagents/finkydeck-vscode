@@ -15,6 +15,7 @@ const task = {
   id: 1, title: "Fix the login", project: "fund", kind_label: "Development", status: "Claude needs your answer",
   state: "working", tone: "neutral", needs_you: true, waiting: true, asked: "Which provider?", actions: ["reject"],
   attachable: true, session_id: "5292589e", updated: 1, worktree: "", prompt: "Make login work",
+  get attach() { return ["claude", "attach", this.session_id]; },  // what the deck sends for the session it names now
 };
 const state = {
   runner: { paused: false, slots: 3, in_use: 1, idle: 1, hold: null, queue_reason: "", error: "", windows: [] },
