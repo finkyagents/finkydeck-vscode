@@ -373,6 +373,28 @@ class TurnTest(DeckTest):
         worker.stop(session_id)  # nothing runs: nothing to stop
         self.assertEqual(worker.reading(session_id), ("done", ""))
 
+    def test_stop_ends_what_the_turn_started_that_ignores_being_asked_and_holds_no_lock(self):
+        path = config.HOME / "tasks/7/turns/deck-7-1700000000"
+        # The agent starts a child in its own process group, which ignores SIGTERM and does not inherit the
+        # turn's lock, then waits; the agent itself ends when asked.
+        child = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('{}', flush=True); time.sleep(60)"
+        agent = (f"import json, subprocess, sys, time; child = subprocess.Popen([sys.executable, '-c', {child!r}]); "
+                 "print(json.dumps({'child': child.pid}), flush=True); time.sleep(60)")
+        turns.start_turn(path, [sys.executable, "-c", agent], self.work, {}, "fake")
+        worker = Fake(self.script, self.gate)
+        self.settle(worker, "running")
+        deadline = time.monotonic() + 10
+        while len((path / "1.jsonl").read_text(encoding="utf-8").splitlines()) < 2 and time.monotonic() < deadline:
+            time.sleep(0.02)  # the child ignores SIGTERM from here on
+        pid, = (event["child"] for event in turns.events(path / "1.jsonl", True) if "child" in event)
+        with patch("deck.turns.STOP_SECONDS", 1):
+            worker.stop(path.name)
+        deadline = time.monotonic() + 5
+        while system.alive(pid) and time.monotonic() < deadline:  # launchd reaps it once it is killed
+            time.sleep(0.02)
+        self.assertFalse(system.alive(pid))
+        self.assertEqual(worker.reading(path.name), ("stopped", ""))
+
     def test_what_a_session_used_adds_up_its_turns(self):
         self.gate.write_text("ask", encoding="utf-8")
         session_id = self.start()
@@ -449,6 +471,17 @@ class TurnTaskTest(ProjectTest):
         self.assertIn("agents.fake.cap", task["reason"])
         self.assertEqual(workers.WORKERS["fake"].reading(task["session_id"]), ("stopped", ""))
         self.assertEqual((web.task_view(task)["attachable"], web.task_view(task)["attach"][:2]), (True, ["fake-agent", "--resume"]))
+
+    def test_retry_with_the_cap_unchanged_holds_the_task_again_and_starts_no_turn(self):
+        self.cfg["projects"]["demo"]["agents"] = self.cfg["projects"]["demo"]["agents"] | {"fake": {"cap": 1}}
+        number = tasks.add(self.cfg, "demo", "command", "Pick a colour", "Add a file")["id"]
+        task = self.pass_until(number, lambda task: task["state"] == "held")  # the first turn's first event reaches it
+        sessions = sorted((config.HOME / "tasks" / str(number) / "turns").iterdir())
+        tasks.retry(self.cfg, task)
+        task = self.pass_until(number, lambda task: task["state"] != "queued")
+        self.assertEqual(task["state"], "held")
+        self.assertIn("cap of 1", task["reason"])
+        self.assertEqual(sorted((config.HOME / "tasks" / str(number) / "turns").iterdir()), sessions)
 
     def test_a_running_turn_is_not_attachable_and_a_task_with_no_cap_runs_on(self):
         number = tasks.add(self.cfg, "demo", "command", "Pick a colour", "Add a file")["id"]
