@@ -34,7 +34,7 @@ const githubHost = require("../github");
 
 const NOW = 1_800_000_000;
 const SIGNED = { signed_in: true, expires: NOW + 3600, refresh_expires: NOW + 86400, pending: null, error: "" };
-const INSTALL = "https://github.com/apps/finkydeck/installations/new";
+const INSTALL = "https://github.com/apps/acme-finkydeck/installations/new";
 const SETTINGS = "https://github.com/organizations/acme/settings/installations/42";
 const row = (problem, extra = {}) => ({ project: "widgets", repo: "acme/widgets", owner: "acme", account: "Organization",
                                         problem, url: SETTINGS, ...extra });
@@ -43,7 +43,7 @@ const rows = (signin, access, requested = {}) => model.githubModel(signin, acces
 
 test("each problem the deck reports is one row that names its fix and opens the page to fix it", () => {
   const cases = [
-    { problem: "not_installed", url: INSTALL, id: "acme", fix: /Fix: install FinkyDeck's GitHub App on acme and give it acme\/widgets/ },
+    { problem: "not_installed", url: INSTALL, id: "acme", fix: /Fix: install your GitHub App on acme and give it acme\/widgets/ },
     { problem: "not_visible", url: INSTALL, id: "acme",
       fix: /Fix: install it on acme with acme\/widgets, or ask an owner of acme to install it or to add acme\/widgets to its installation/ },
     { problem: "not_selected", url: SETTINGS, id: "widgets", fix: /Fix: add acme\/widgets to the installation's repositories/ },
@@ -120,8 +120,8 @@ test("a row's link is only ever a github.com page; with no App name set, the ins
   }
   const [shown] = rows(SIGNED, { ...checked(row("not_installed")), install: "" });
   assert.deepEqual([shown.fix, shown.action, shown.url], ["Name the App in Settings", "openSettings", ""]);
-  assert.match(shown.detail, /^Fix: install FinkyDeck's GitHub App on acme and give it acme\/widgets\. /);
-  assert.match(shown.detail, /set github_app_slug in Settings to the App's name, such as finkydeck/);
+  assert.match(shown.detail, /^Fix: install your GitHub App on acme and give it acme\/widgets\. /);
+  assert.match(shown.detail, /set github_app_slug in Settings to your App's name, the last part of its github\.com\/apps\/ address/);
   assert.deepEqual(model.sidebarMessage({ command: shown.action, id: shown.id }, { github: [shown] }), { command: "openSettings" });
   const [moved] = rows(SIGNED, checked(row("not_selected", { url: "https://evil.test/settings" })));
   assert.deepEqual([moved.action, moved.url], [undefined, ""]);

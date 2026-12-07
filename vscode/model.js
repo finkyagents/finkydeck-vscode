@@ -606,14 +606,14 @@ const GITHUB_PROBLEMS = {
   not_installed: (r, install) => ({
     label: `${r.project}: the GitHub App is not installed on ${r.owner}`, fix: install ? "Install the App" : "Name the App in Settings",
     url: install, ...(install ? {} : { action: "openSettings" }),
-    detail: `Fix: install FinkyDeck's GitHub App on ${r.owner} and give it ${r.repo}.` +
-            (install ? "" : " For an install button here, set github_app_slug in Settings to the App's name, such as finkydeck.") }),
+    detail: `Fix: install your GitHub App on ${r.owner} and give it ${r.repo}.` +
+            (install ? "" : " For an install button here, set github_app_slug in Settings to your App's name, the last part of its github.com/apps/ address.") }),
   not_visible: (r, install) => ({
     label: `${r.project}: you can see no installation of the GitHub App on ${r.owner}`,
     fix: install ? "Install or request the App" : "Name the App in Settings", url: install, ...(install ? {} : { action: "openSettings" }),
     detail: `It is not installed there, or its installation gives you no repository. Fix: install it on ${r.owner} with ${r.repo}, ` +
             `or ask an owner of ${r.owner} to install it or to add ${r.repo} to its installation.` +
-            (install ? "" : " For an install button here, set github_app_slug in Settings to the App's name, such as finkydeck.") }),
+            (install ? "" : " For an install button here, set github_app_slug in Settings to your App's name, the last part of its github.com/apps/ address.") }),
   approval_pending: (r) => ({
     label: `${r.project}: ${r.owner} has not approved the GitHub App yet`, fix: "Open the organization's apps",
     url: `https://github.com/organizations/${encodeURIComponent(r.owner)}/settings/installations`,

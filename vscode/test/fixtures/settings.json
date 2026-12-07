@@ -181,22 +181,21 @@
    "key": "github_app_client_id",
    "scope": "deck",
    "type": "str",
-   "help": "The client id of the GitHub App that deck signin signs in with; empty: no sign-in",
+   "help": "The client id of your account's own GitHub App, which deck signin signs in with; empty: no sign-in",
    "group": "GitHub",
    "apply": "live",
    "pattern": "[A-Za-z0-9._-]{0,64}",
-   "example": "Iv23liExample0000",
    "default": ""
   },
   {
    "key": "github_app_slug",
    "scope": "deck",
    "type": "str",
-   "help": "The GitHub App's name in its github.com/apps/ address; VS Code links to its install page",
+   "help": "Your GitHub App's name in its github.com/apps/ address; VS Code links to its install page",
    "group": "GitHub",
    "apply": "live",
    "pattern": "(?:[a-z0-9][a-z0-9-]{0,62})?",
-   "example": "finkydeck",
+   "example": "acme-finkydeck",
    "default": ""
   },
   {

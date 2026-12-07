@@ -288,7 +288,7 @@ def later(got, key, now):
 
 
 class DeviceFlow:
-    """GitHub's OAuth device flow for the public App: start gives a code the user enters in a browser, poll waits for
+    """GitHub's OAuth device flow for the account's own App: start gives a code the user enters in a browser, poll waits for
     the tokens, refresh replaces them. Each call is a form POST to `base`, answered with JSON."""
 
     def __init__(self, client_id, base=LOGIN, timeout=30, handlers=()):
