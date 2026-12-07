@@ -613,6 +613,28 @@
    "default": ""
   },
   {
+   "key": "bot.app_id",
+   "scope": "project",
+   "type": "str",
+   "help": "The id of the GitHub App whose bot opens the project's pull requests, its private key in the login Keychain; empty: you open them",
+   "group": "GitHub",
+   "apply": "live",
+   "pattern": "(?:[1-9][0-9]{0,19})?",
+   "example": "123456",
+   "default": ""
+  },
+  {
+   "key": "bot.installation_id",
+   "scope": "project",
+   "type": "str",
+   "help": "The id of that App's installation on the project's repository",
+   "group": "GitHub",
+   "apply": "live",
+   "pattern": "(?:[1-9][0-9]{0,19})?",
+   "example": "12345678",
+   "default": ""
+  },
+  {
    "key": "worker.agent",
    "scope": "project",
    "type": "choice",
