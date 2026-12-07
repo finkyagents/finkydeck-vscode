@@ -197,12 +197,14 @@
 
   function render() {
     if (!shown) return;
-    const keys = shown.tabs.map((t) => t.key);
+    // Only a tab with its own panel is called: a name such as "constructor" would otherwise reach
+    // what every object inherits.
+    const keys = shown.tabs.map((t) => t.key).filter((key) => Object.hasOwn(PANELS, key));
     if (!keys.includes(active)) active = keys[0];
-    const body = el("section", { class: "panel", role: "tabpanel", id: `panel-${active}`, "aria-labelledby": `tab-${active}`, tabindex: "0" },
-      PANELS[active](shown.task, shown));
+    const body = active ? [el("section", { class: "panel", role: "tabpanel", id: `panel-${active}`, "aria-labelledby": `tab-${active}`, tabindex: "0" },
+      PANELS[active](shown.task, shown))] : [];
     const focused = document.activeElement && document.activeElement.id;
-    root.replaceChildren(header(shown), tabs(shown), body);
+    root.replaceChildren(header(shown), tabs(shown), ...body);
     root.setAttribute("aria-busy", "false");
     const again = focused && document.getElementById(focused);
     if (again) again.focus();
