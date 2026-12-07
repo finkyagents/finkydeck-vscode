@@ -15,7 +15,7 @@ from support import DeckTest, ProjectTest
 from deck import config, copilot, tasks, tools, turns, web, workers
 
 OWN = "3c688d3c-5087-4907-abb4-5954d325c53e"
-# The fake copilot: names its arguments and the DECK_PASS_ variables it was given, starts a session (or resumes the one --session-id names), calls a
+# The fake copilot: names its arguments, the DECK_PASS_ variables it was given and the home it keeps its sessions in, starts a session (or resumes the one --session-id names), calls a
 # tool, waits for its gate file, then ends as the gate's text says: "" done, "limit" at a rate limit, "fail"
 # on a model that is not there. Its AI credits so far are counted across the session's turns, as Copilot's are.
 FAKE = textwrap.dedent("""\
@@ -27,7 +27,8 @@ FAKE = textwrap.dedent("""\
     own = resumed or OWN
     def say(kind, **event):
         print(json.dumps({"type": kind, **event}), flush=True)
-    say("fake.args", args=args, env=sorted(key for key in os.environ if key.startswith("DECK_PASS_")))
+    say("fake.args", args=args, env=sorted(key for key in os.environ if key.startswith("DECK_PASS_")),
+        home=os.environ.get("COPILOT_HOME") or os.path.join(os.environ["HOME"], ".copilot"))
     say("session.resume" if resumed else "session.start", data={} if resumed else {"sessionId": own})
     say("assistant.message", data={"content": "", "toolRequests": [{"name": "view"}]})
     deadline = time.monotonic() + 60
@@ -63,7 +64,7 @@ class FakeCopilot:
     @staticmethod
     def args(task_id, session_id, number, key="args"):
         """The arguments the fake copilot was given for a turn, once it has said them; key="env" for the
-        DECK_PASS_ variables it was started with."""
+        DECK_PASS_ variables it was started with, key="home" for the home it keeps its sessions in."""
         path = turns.session_folder(session_id)
         assert path.parent.parent.name == str(task_id)
         deadline = time.monotonic() + 10
@@ -400,6 +401,32 @@ class CopilotTaskTest(ProjectTest):
                          [["DECK_PASS_DEMO"], ["DECK_PASS_DEMO"]])
         self.copilot.gate.write_text("", encoding="utf-8")
         self.pass_until(number, lambda task: task["state"] == "answered")
+
+    def test_copilot_s_sign_in_is_read_with_its_own_project_s_pass_env_before_it_starts(self):
+        self.cfg["projects"]["other"] = self.cfg["projects"]["demo"] | {"pass_env": ["COPILOT_GITHUB_TOKEN"],
+                                                                        "worker": {"agent": "claude"}}
+
+        def signed_in(agent, pass_env=(), fresh=False):  # Copilot has a token only where pass_env gives it one
+            return agent != "copilot" or "COPILOT_GITHUB_TOKEN" in pass_env
+        with patch("deck.tools.signed_in", signed_in):
+            number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")["id"]
+            task = self.pass_until(number, lambda task: task["state"] != "queued")
+        self.assertEqual((task["state"], task["held_from"]), ("held", "queued"))
+        self.assertIn("Sign in with `copilot login`", task["reason"])
+
+    def test_attach_opens_its_terminal_on_the_copilot_home_the_turns_ran_with(self):
+        elsewhere = str(Path(self.temp.name) / "elsewhere")
+        for pass_env, home in (([], str(Path(os.environ["HOME"]) / ".copilot")), (["COPILOT_HOME"], elsewhere)):
+            self.cfg["projects"]["demo"]["pass_env"] = pass_env
+            with patch.dict(os.environ, {"COPILOT_HOME": elsewhere}):
+                number = tasks.add(self.cfg, "demo", "command", "Say hello", "Say hello")["id"]
+                task = self.pass_until(number, lambda task: task["state"] == "working")
+                self.copilot.gate.write_text("", encoding="utf-8")
+                task = self.pass_until(number, lambda task: task["state"] == "answered")
+                shown = web.task_view(task, self.cfg)
+            self.assertEqual(FakeCopilot.args(number, task["session_id"], 1, "home"), home)
+            self.assertEqual((shown["attach"][-1], shown["attach_env"]), (OWN, {"COPILOT_HOME": home}))
+            self.copilot.gate.unlink()
 
     def test_a_cap_with_less_left_than_copilot_s_least_holds_the_task_before_copilot_starts(self):
         self.cfg["projects"]["demo"]["agents"]["copilot"]["cap"] = 20

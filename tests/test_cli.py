@@ -90,32 +90,69 @@ class CommandLineTest(DeckTest):
             (bin_ / name).write_text(f"#!/bin/sh\necho {token}\nexit {code}\n", encoding="utf-8")
             (bin_ / name).chmod(0o755)
 
+        def doctor():
+            """doctor run as its own process, so what gh prints to the streams it inherits is seen too."""
+            done = subprocess.run([sys.executable, "-m", "deck", "doctor", "--json"], cwd=ROOT, capture_output=True,
+                                  text=True, encoding="utf-8", timeout=60,
+                                  env=environment | {"FINKYDECK_HOME": str(config.HOME), "PYTHONDONTWRITEBYTECODE": "1"})
+            self.assertNotIn(token, done.stdout + done.stderr)
+            return {item["id"]: item for item in json.loads(done.stdout)["checks"]}
+
         program("copilot", 0)
         program("gh", 1)
         demo = f'[projects.demo]\npath = "{root / "demo"}"\n'
         self.write_config(demo + '[projects.demo.worker]\nagent = "copilot"\n')
         environment = {"PATH": f"{bin_}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(root)}
+        checks = doctor()
+        self.assertEqual((checks["tool-copilot"]["ok"], checks["tool-copilot"]["detail"]), (True, str(bin_ / "copilot")))
+        signin = checks["copilot-signin-demo"]
+        self.assertEqual((signin["ok"], signin["fix"], signin["label"]), (False, "copilot login", "Project demo: Copilot CLI signed in"))
+        self.assertIn("gh is not signed in", signin["detail"])
+        program("gh", 0)  # Copilot takes gh's sign-in
+        self.assertTrue(doctor()["copilot-signin-demo"]["ok"])
         with patch.dict(os.environ, environment, clear=True), patch.dict(tools._signed_in, clear=True):
-            out = self.deck("doctor", "--json")
-            checks = {item["id"]: item for item in json.loads(out)["checks"]}
-            self.assertEqual((checks["tool-copilot"]["ok"], checks["tool-copilot"]["detail"]), (True, str(bin_ / "copilot")))
-            signin = checks["copilot-signin"]
-            self.assertEqual((signin["ok"], signin["fix"]), (False, "copilot login"))
-            self.assertIn("gh is not signed in", signin["detail"])
-            self.assertNotIn(token, out)
-            program("gh", 0)  # Copilot takes gh's sign-in
-            out = self.deck("doctor", "--json")
-            self.assertEqual({item["id"]: item["ok"] for item in json.loads(out)["checks"]}["copilot-signin"], True)
-            self.assertNotIn(token, out)
             # A reviewer on Copilot needs it too; with no copilot on PATH, its install is the fix.
             (bin_ / "copilot").unlink()
             self.write_config(demo + '[projects.demo.reviewer]\nagent = "copilot"\n')
             checks = {item["id"]: item for item in cli.doctor()["checks"]}
             self.assertEqual((checks["tool-copilot"]["ok"], checks["tool-copilot"]["fix"]), (False, system.INSTALL["copilot"]))
-            self.assertNotIn("copilot-signin", checks)
+            self.assertNotIn("copilot-signin-demo", checks)
             # A deck with no project on Copilot is not asked about it.
             self.write_config(demo)
-            self.assertFalse({"tool-copilot", "copilot-signin"} & {item["id"] for item in cli.doctor()["checks"]})
+            self.assertFalse({"tool-copilot", "copilot-signin-demo"} & {item["id"] for item in cli.doctor()["checks"]})
+
+    def test_doctor_reads_each_copilot_project_s_sign_in_with_that_project_s_own_pass_env(self):
+        root = Path(self.temp.name)
+        bin_ = root / "bin"
+        bin_.mkdir()
+        for name, code in (("copilot", 0), ("gh", 1)):
+            (bin_ / name).write_text(f"#!/bin/sh\nexit {code}\n", encoding="utf-8")
+            (bin_ / name).chmod(0o755)
+        self.write_config(f'[projects.demo]\npath = "{root / "demo"}"\n[projects.demo.worker]\nagent = "copilot"\n'
+                          f'[projects.other]\npath = "{root / "other"}"\npass_env = ["COPILOT_GITHUB_TOKEN"]\n'
+                          '[projects.other.reviewer]\nagent = "copilot"\n')
+        environment = {"PATH": f"{bin_}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(root),
+                       "COPILOT_GITHUB_TOKEN": "gho_" + "Q" * 36}
+        with patch.dict(os.environ, environment, clear=True), patch.dict(tools._signed_in, clear=True):
+            checks = {item["id"]: item for item in cli.doctor()["checks"]}
+        # Only the project whose pass_env gives Copilot the token has it.
+        self.assertEqual((checks["copilot-signin-demo"]["ok"], checks["copilot-signin-other"]["ok"]), (False, True))
+
+    def test_doctor_says_it_cannot_tell_when_copilot_s_record_cannot_be_read(self):
+        root = Path(self.temp.name)
+        bin_ = root / "bin"
+        (root / ".copilot").mkdir()
+        (root / ".copilot" / "config.json").write_text("{not json", encoding="utf-8")
+        bin_.mkdir()
+        (bin_ / "copilot").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (bin_ / "copilot").chmod(0o755)
+        self.write_config(f'[projects.demo]\npath = "{root / "demo"}"\n[projects.demo.worker]\nagent = "copilot"\n')
+        environment = {"PATH": f"{bin_}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(root)}
+        with patch.dict(os.environ, environment, clear=True), patch.dict(tools._signed_in, clear=True):
+            signin = {item["id"]: item for item in cli.doctor()["checks"]}["copilot-signin-demo"]
+        # Not shown as signed in: Setup lists it, saying the deck cannot tell.
+        self.assertEqual((signin["ok"], signin["fix"]), (False, "copilot login"))
+        self.assertIn("cannot tell", signin["detail"])
 
     def test_example_config_matches_init(self):
         """config.example.toml is what `deck init` writes, with the example project's block in place of the
