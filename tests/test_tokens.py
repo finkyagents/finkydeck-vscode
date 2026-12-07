@@ -5,6 +5,8 @@ import contextlib
 import hashlib
 import io
 import json
+import threading
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -111,6 +113,31 @@ class TokensTest(DeckTest):
             self.assertTrue(check.known(TOKEN))
             self.assertFalse(check.known("x" * 43))
         self.assertEqual(scrypt.call_count, 1)
+
+    def test_wrong_bearers_run_scrypt_one_at_a_time(self):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        tokens.pair(TOKEN, "vscode-default")
+        check = tokens.Checker()
+        running, most, done, lock, real = [0], [0], [0], threading.Lock(), hashlib.scrypt
+
+        def scrypt(*args, **kwargs):
+            with lock:
+                running[0] += 1
+                most[0] = max(most[0], running[0])
+            time.sleep(0.01)
+            answer = real(*args, **kwargs)
+            with lock:
+                running[0] -= 1
+                done[0] += 1
+            return answer
+        with patch("deck.tokens.hashlib.scrypt", scrypt):
+            threads = [threading.Thread(target=check.allowed, args=(f"Bearer wrong-{number}-" + "3" * 40,))
+                       for number in range(8)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual((done[0], most[0]), (8, 1))  # each wrong bearer ran its scrypt, and never two at once
 
     def test_scrypt_settings_out_of_bounds_are_refused(self):
         config.HOME.mkdir(parents=True, exist_ok=True)
