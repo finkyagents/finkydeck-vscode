@@ -41,6 +41,7 @@ const githubHost = require("../github");
 const NOW = 1_800_000_000;
 const SIGNED = { signed_in: true, expires: NOW + 3600, refresh_expires: NOW + 86400, pending: null, error: "" };
 const INSTALL = "https://github.com/apps/acme-finkydeck/installations/new";
+const OTHER = "https://github.com/apps/other-deck/installations/new"; // another deck's App
 const SETTINGS = "https://github.com/organizations/acme/settings/installations/42";
 const row = (problem, extra = {}) => ({ project: "widgets", repo: "acme/widgets", owner: "acme", account: "Organization",
                                         problem, url: SETTINGS, ...extra });
@@ -66,7 +67,7 @@ test("each problem the deck reports is one row that names its fix and opens the 
 });
 
 test("an organization the user said they asked for the App, which they still cannot see, waits for an owner's approval", () => {
-  const asked = { acme: NOW - 3600 };
+  const asked = { "acme-finkydeck/acme": NOW - 3600 };
   const [shown] = rows(SIGNED, checked(row("not_visible", { url: "" })), asked);
   assert.equal(shown.problem, "approval_pending");
   assert.match(shown.label, /acme has not approved the GitHub App yet/);
@@ -75,7 +76,10 @@ test("an organization the user said they asked for the App, which they still can
   // A personal account has no one to approve, an owner installs at once, and a request older than 30 days is taken as not made.
   assert.equal(rows(SIGNED, checked(row("not_visible", { account: "User" })), asked)[0].problem, "not_visible");
   assert.equal(rows(SIGNED, checked(row("not_installed")), asked)[0].problem, "not_installed");
-  assert.equal(rows(SIGNED, checked(row("not_visible")), { acme: NOW - 31 * 86400 })[0].problem, "not_visible");
+  assert.equal(rows(SIGNED, checked(row("not_visible")), { "acme-finkydeck/acme": NOW - 31 * 86400 })[0].problem, "not_visible");
+  // A request is for one App: another App's, or one with no App named, waits for nothing.
+  assert.equal(rows(SIGNED, { ...checked(row("not_visible")), install: OTHER }, asked)[0].problem, "not_visible");
+  assert.equal(rows(SIGNED, { ...checked(row("not_visible")), install: "" }, asked)[0].problem, "not_visible");
 });
 
 test("a personal account's board names what still works, and offers no page to open", () => {
@@ -290,13 +294,18 @@ test("opening the install page for an organization records a request only when t
 });
 
 test("a remembered request is dropped once the user may install the App themselves, or an installation appears", () => {
-  const asked = { acme: NOW - 3600, beta: NOW - 3600, gone: NOW - 3600 };
+  const other = { "other-deck/acme": NOW - 60, "other-deck/beta": NOW - 60 };
+  const asked = { "acme-finkydeck/acme": NOW - 3600, "acme-finkydeck/beta": NOW - 3600, "acme-finkydeck/gone": NOW - 3600, ...other };
   const beta = row("", { owner: "beta", repo: "beta/x" });
   // An owner installs at once, and an installation the user sees needs no approval; an organization they still
-  // cannot see keeps waiting, and one the check did not reach keeps what was said of it.
+  // cannot see keeps waiting, and one the check did not reach keeps what was said of it. Another App's requests
+  // are not this check's to end.
   assert.deepEqual(model.githubRequested(asked, checked(row("not_installed", { owner: "Acme" }), beta, row("not_visible", { owner: "gone" }))),
-                   { gone: NOW - 3600 });
-  assert.deepEqual(model.githubRequested(asked, checked(row("not_selected"), row("no_projects", { owner: "beta" }))), { gone: NOW - 3600 });
+                   { "acme-finkydeck/gone": NOW - 3600, ...other });
+  assert.deepEqual(model.githubRequested(asked, checked(row("not_selected"), row("no_projects", { owner: "beta" }))),
+                   { "acme-finkydeck/gone": NOW - 3600, ...other });
+  // With no App named, the check cannot say whose request it would end.
+  assert.deepEqual(model.githubRequested(asked, { ...checked(row("not_installed")), install: "" }), asked);
   assert.deepEqual(model.githubRequested(asked, checked()), asked);
   // A check that failed or ran out says nothing of any installation.
   assert.deepEqual(model.githubRequested(asked, { ...checked(row("not_installed")), error: "GitHub did not answer" }), asked);
@@ -321,6 +330,31 @@ test("an organization owner shown waiting for approval sees Install the App once
   access = checked(row("not_visible", { url: "" }));
   await github.check();
   assert.deepEqual(github.model().rows.map((r) => r.problem), ["not_visible"]);
+});
+
+test("a request for one deck's App waits on after another deck's App, on the same organization, is installed or may be", async () => {
+  opened.length = copied.length = asked.length = 0;
+  const signed = { ...SIGNED, expires: Date.now() / 1000 + 3600, refresh_expires: Date.now() / 1000 + 86400 };
+  let deck = "http://127.0.0.1:8770\n/a";
+  const answers = { "GET /api/signin": signed,
+                    "GET /api/signin/access": (/** @type {string} */ at) => at.endsWith("/a") ? checked(row("not_visible", { url: "" }))
+                                                                                         : { ...checked(row("not_installed", { url: "" })), install: OTHER } };
+  const { github, store } = host(answers, () => deck);
+  await github.read();
+  answer = (_message, ...choices) => choices[0];
+  await github.open(github.model().rows[0]);
+  assert.deepEqual(github.model().rows.map((r) => r.problem), ["approval_pending"]);
+  const said = { ...store[githubHost.REQUESTED] };
+  deck = "http://127.0.0.1:8771\n/b";
+  await github.read();
+  assert.deepEqual(github.model().rows.map((r) => [r.problem, r.url]), [["not_installed", OTHER]]);
+  answers["GET /api/signin/access"] = (/** @type {string} */ at) => at.endsWith("/a") ? checked(row("not_visible", { url: "" }))
+                                                                                     : { ...checked(row("", { url: "" })), install: OTHER };
+  await github.check();
+  assert.deepEqual(store[githubHost.REQUESTED], said);
+  deck = "http://127.0.0.1:8770\n/a";
+  await github.read();
+  assert.deepEqual(github.model().rows.map((r) => r.problem), ["approval_pending"]);
 });
 
 test("a window moved to another deck reads and checks that deck anew, and drops a late answer from the one before", async () => {
