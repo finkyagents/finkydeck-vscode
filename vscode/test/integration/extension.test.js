@@ -443,18 +443,30 @@ describe("FinkyDeck extension", () => {
     const { githubRows, sidebarMessage } = vscode.extensions.getExtension(ID).exports;
     await until(() => deck.calls.some((c) => c.method === "GET" && c.url === "/api/signin"), "GET /api/signin");
     assert.equal(githubRows()[0].action, "githubSignIn");
-    const original = vscode.window.showInformationMessage;
+    const original = { ask: vscode.window.showInformationMessage, open: vscode.env.openExternal,
+                       clipboard: Object.getOwnPropertyDescriptor(vscode.env, "clipboard") };
     const asked = [];
-    // @ts-ignore: a stand-in that declines, so the test opens no browser
-    vscode.window.showInformationMessage = async (message, options) => { asked.push([message, options.detail]); return undefined; };
+    const opened = [];
+    const copied = [];
+    // Stand-ins that take the prompt's offer, and keep the page and the code in place of a browser and the clipboard.
+    // @ts-ignore
+    vscode.window.showInformationMessage = async (message, options, ...choices) => { asked.push([message, options.detail]); return choices[0]; };
+    // @ts-ignore
+    vscode.env.openExternal = async (uri) => { opened.push(uri.toString(true)); return true; };
+    Object.defineProperty(vscode.env, "clipboard", { configurable: true, get: () => ({ writeText: async (text) => { copied.push(text); } }) });
     try {
       await sidebarMessage({ command: "githubSignIn" });
     } finally {
-      vscode.window.showInformationMessage = original;
+      vscode.window.showInformationMessage = original.ask;
+      // @ts-ignore
+      vscode.env.openExternal = original.open;
+      Object.defineProperty(vscode.env, "clipboard", /** @type {PropertyDescriptor} */ (original.clipboard));
     }
     assert.ok(deck.calls.some((c) => c.method === "POST" && c.url === "/api/signin"));
     assert.match(asked[0][0], /Enter WDJB-MJHT on GitHub/);
     assert.match(asked[0][1], /https:\/\/github\.com\/login\/device/);
+    // GitHub's page opened, with the code to enter on it copied, while the deck still waits for it.
+    assert.deepEqual([opened, copied, deck.signin.signed_in], [["https://github.com/login/device"], ["WDJB-MJHT"], false]);
     assert.deepEqual(githubRows().map((r) => [r.code, r.url]), [["WDJB-MJHT", "https://github.com/login/device"]]);
     Object.assign(deck.signin, { signed_in: true, pending: null, expires: Date.now() / 1000 + 3600 });  // the code was entered
     deck.push("signin", 1);
