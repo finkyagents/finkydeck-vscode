@@ -532,16 +532,34 @@ def installation(app_id, installation_id, repository):
     return InstallationToken(app_id, installation_id, repository)
 
 
+def bot_installation(project):
+    """The InstallationToken of the project's bot App, or None when it names none."""
+    bot = project.get("bot") or {}
+    ids = bot.get("app_id"), bot.get("installation_id")
+    if not any(ids):
+        return None
+    if not all(ids):  # Settings saves one at a time, so the deck loads a project with one alone
+        raise tools.Hold("The project's bot App needs both bot.app_id and bot.installation_id; set the other, or clear both")
+    if not project.get("repo"):
+        raise tools.Hold("The project's remote names no GitHub repository for its bot App to open pull requests in")
+    return installation(bot["app_id"], bot["installation_id"], project["repo"].partition("/")[2])
+
+
 def bot_env(project, environ=None):
     """The environment a gh command runs with to act as the project's bot App: the deck's, with GH_TOKEN an
     installation token. None when the project names no bot App."""
-    bot = project.get("bot") or {}
-    if not (bot.get("app_id") and bot.get("installation_id")):
+    provider = bot_installation(project)
+    if provider is None:
         return None
-    if not project.get("repo"):
-        raise tools.Hold("The project's remote names no GitHub repository for its bot App to open pull requests in")
-    token = installation(bot["app_id"], bot["installation_id"], project["repo"].partition("/")[2]).token().value
-    return {**(os.environ if environ is None else environ), "GH_TOKEN": token}
+    return {**(os.environ if environ is None else environ), "GH_TOKEN": provider.token().value}
+
+
+def bot_refused(project, env):
+    """Drop the installation token a gh command failed with, so the next one mints another: gh's failure does not
+    say whether GitHub revoked the token, and a new one costs a call."""
+    provider = bot_installation(project)
+    if provider is not None:
+        provider.refused(env["GH_TOKEN"])
 
 
 def store_app_key(app_id, pem):

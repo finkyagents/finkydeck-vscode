@@ -431,9 +431,6 @@ def project_problems(projects):
                 continue
         found += scope_problems("project", {key: value for key, value in project.items() if key not in RETIRED},
                                 f"[projects.{name}]")
-        bot = project.get("bot")
-        if isinstance(bot, dict) and bool(bot.get("app_id")) != bool(bot.get("installation_id")):
-            found.append(f"[projects.{name}]: bot.app_id and bot.installation_id are set together")
     named = [(name, project["issues_repo"].lower()) for name, project in projects.items()
              if isinstance(project, dict) and isinstance(project.get("issues_repo"), str) and project["issues_repo"]]
     for repo in sorted({repo for _, repo in named}):

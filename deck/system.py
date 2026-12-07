@@ -171,6 +171,9 @@ def install_service(label, args, cwd, environment, log):
 
 KEYCHAIN_MISSING = 44  # what `security` exits with when the Keychain has no such item
 KEYCHAIN_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")  # `security -i` splits its line on spaces
+# `security -i` reads each line into 4096 bytes. A longer one is cut: the cut secret is stored, and the rest runs as a
+# command of its own, whose error repeats it. A line, its newline and the string's end must fit.
+SECURITY_LINE = 4096
 
 
 def security(args, line=None):
@@ -182,8 +185,9 @@ def security(args, line=None):
         raise OSError(f"The Keychain could not be reached: {error}") from None
 
 
-def failed(done, verb, hidden=None):
-    said = done.stderr.replace(hidden, "<secret>") if hidden else done.stderr
+def failed(done, verb, hexed=False):
+    # A write's error may repeat any part of the secret's hex, so every run of hex digits goes.
+    said = re.sub(r"[0-9A-Fa-f]{8,}", "<secret>", done.stderr) if hexed else done.stderr
     return OSError(f"`security {verb}` failed: {said.strip()[-200:]}")
 
 
@@ -204,13 +208,18 @@ def keychain_read(service, account, lines=False):
 
 def keychain_write(service, account, secret):
     """Keep `secret` in the login Keychain as `service` and `account`, in place of what it kept. The secret goes
-    to `security` on its standard input, as hex, never on a command line that ps shows."""
+    to `security` on its standard input, as hex, never on a command line that ps shows; one too long for the line
+    `security` reads is refused before anything is written."""
     if not (KEYCHAIN_NAME.fullmatch(service) and KEYCHAIN_NAME.fullmatch(account)):
         raise ValueError(f"Not a Keychain name the deck uses: {service} {account}")
-    hexed = secret.encode().hex()
-    done = security(["-i"], f"add-generic-password -U -s {service} -a {account} -X {hexed}\n")
+    command = f"add-generic-password -U -s {service} -a {account} -X "
+    encoded = secret.encode()
+    if len(command) + 2 * len(encoded) + 2 > SECURITY_LINE:
+        most = (SECURITY_LINE - 2 - len(command)) // 2
+        raise OSError(f"The Keychain takes a secret of {most} bytes at most through `security`; this one has {len(encoded)}")
+    done = security(["-i"], f"{command}{encoded.hex()}\n")
     if done.returncode:
-        raise failed(done, "add-generic-password", hexed)
+        raise failed(done, "add-generic-password", hexed=True)
 
 
 def keychain_delete(service, account):

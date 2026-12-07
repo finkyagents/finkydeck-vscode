@@ -2281,13 +2281,23 @@ def accept(cfg, task):
     else:
         body = folder(task) / "pr.md"
         body.write_text(text, encoding="utf-8")
-        created = tools.run(["gh", "pr", "create", "--base", base,
-                             "--head", task["branch"], "--title", title, "--body-file", body, *repo], cwd=project["path"],
-                            env=bot)
+        created = open_pull_request(project, ["gh", "pr", "create", "--base", base, "--head", task["branch"],
+                                              "--title", title, "--body-file", body, *repo], bot)
         task.update(state="pr_open", pr=created.strip().splitlines()[-1], pr_head=pushed)
     link_issue(cfg, task)
     want_board(cfg, task, "accepted")
     save(task)
+
+
+def open_pull_request(project, args, bot):
+    """gh pr create, as the project's bot App when `bot` is its environment. A token gh failed with is dropped, so
+    the next Accept does not try it again: GitHub may have revoked it before it lapsed."""
+    try:
+        return tools.run(args, cwd=project["path"], env=bot)
+    except Hold:
+        if bot:
+            github.bot_refused(project, bot)
+        raise
 
 
 def pushed_ledger(cfg, task, pushed):
