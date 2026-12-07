@@ -167,11 +167,12 @@ GITHUB_ENV = ("GH_", "GITHUB_")
 
 
 def agent_env(agent, pass_env=(), environ=None):
-    """The environment `agent` (claude or codex) is started with, from the deck's own (`environ`)."""
+    """The environment `agent` is started with, from the deck's own (`environ`): an agent not in AGENT_OWN
+    gets none of the deck's variables beyond the ones every agent gets and `pass_env`."""
     environ = os.environ if environ is None else environ
     named = {*AGENT_BASE, *pass_env}
     return {key: value for key, value in environ.items()
-            if (key in named or key.startswith(AGENT_OWN[agent])) and not key.upper().startswith(GITHUB_ENV)}
+            if (key in named or key.startswith(AGENT_OWN.get(agent, ()))) and not key.upper().startswith(GITHUB_ENV)}
 
 
 # GitHub issues. The board (deck/board.py) lists them now; this full read of a repository's open
