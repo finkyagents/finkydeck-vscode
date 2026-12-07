@@ -3,6 +3,10 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { execFileSync } = require("child_process");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
 const model = require("../model");
 
 const task = (id, state, extra = {}) => ({
@@ -876,10 +880,38 @@ test("on Windows, Python is looked for through the py launcher, python.exe on PA
   // The probe gives back Windows' own path for the interpreter it ran.
   assert.deepEqual(model.parsePythonProbe("3 13\r\nC:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe\r\n"),
                    { major: 3, minor: 13, executable: "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe", ok: true });
-  for (const bad of ["3 12\nC:python.exe", "3 12\n\\python.exe", "3 12\n1:\\x"]) assert.equal(model.parsePythonProbe(bad), null, bad);
+  for (const bad of ["3 12\nC:python.exe", "3 12\n\\python.exe", "3 12\n1:\\x", "3 12\n\\\\server\\python.exe", "3 12\n\\\\server"]) {
+    assert.equal(model.parsePythonProbe(bad), null, bad);
+  }
+  // One on a network share is absolute too, as finkydeck.python may name it.
+  assert.deepEqual(model.parsePythonProbe("3 12\r\n\\\\files\\tools\\Python312\\python.exe\r\n"),
+                   { major: 3, minor: 12, executable: "\\\\files\\tools\\Python312\\python.exe", ok: true });
   assert.equal(model.setupRows({ missing: true, platform: "win32" })[0].fix, "winget install Python.Python.3.12");
   assert.match(model.setupRows({ missing: true, platform: "win32" })[0].detail, /py -3\.14/);
   assert.doesNotMatch(model.setupRows({ missing: true, platform: "win32" })[0].detail, /Homebrew/);
+});
+
+// The Python this machine runs the tests with, or null when there is none on PATH.
+function localPython() {
+  for (const name of process.platform === "win32" ? ["python"] : ["python3"]) {
+    try {
+      execFileSync(name, ["-c", "pass"], { stdio: "ignore", timeout: 10000 });
+      return name;
+    } catch {
+      // not this one
+    }
+  }
+  return null;
+}
+
+test("the probe prints the interpreter's path as UTF-8 whatever its stdout's own encoding", { skip: !localPython() && "no Python on PATH" }, () => {
+  // Python on Windows writes to a pipe in the ANSI code page; cp1252 stands in for it here, under a user's
+  // folder whose name is not ASCII.
+  const where = "C:\\Users\\Jos\u00e9\\AppData\\Local\\Programs\\Python\\Python313\\python.exe";
+  const env = { ...process.env, PYTHONIOENCODING: "cp1252", PYTHONUTF8: "0" };
+  const printed = execFileSync(localPython(), ["-c", `import sys;sys.executable=${JSON.stringify(where)};${model.PYTHON_PROBE}`],
+                               { env, encoding: "utf8", timeout: 10000 });
+  assert.equal(model.parsePythonProbe(printed).executable, where);
 });
 
 test("a project name is the folder's, made a bare TOML key", () => {
@@ -1223,8 +1255,10 @@ test("each shell gets an attach line it reads as one program and its words", () 
   assert.equal(model.attachLine(task, "C:\\Program Files\\claude.exe", "cmd"), `"C:\\Program Files\\claude.exe" attach ${id}`);
   assert.equal(model.attachLine(task, "/My Apps/claude", "posix"), `'/My Apps/claude' attach ${id}`);
   assert.equal(model.attachLine(task, "/it's/claude", "posix"), `'/it'\\''s/claude' attach ${id}`);
-  // A backslash is an escape in a POSIX shell, so a Windows path is quoted there (Git Bash).
-  assert.equal(model.attachLine(task, "C:\\tools\\claude.exe", "posix"), `'C:\\tools\\claude.exe' attach ${id}`);
+  // Git Bash runs a word as a path only when it holds a /, and takes a backslash as an escape: a Windows
+  // path is given there with forward slashes, which it accepts.
+  assert.equal(model.attachLine(task, "C:\\tools\\claude.exe", "posix"), `'C:/tools/claude.exe' attach ${id}`);
+  assert.equal(model.attachLine(task, "C:\\Program Files\\claude.exe", "posix"), `'C:/Program Files/claude.exe' attach ${id}`);
   // Nothing that cmd would expand, and no line break in any shell.
   for (const claude of ["%TEMP%\\claude.exe", "a\"b", "x!y"]) assert.equal(model.attachLine(task, claude, "cmd"), null, claude);
   for (const shell of ["posix", "powershell", "cmd"]) {
@@ -1232,6 +1266,20 @@ test("each shell gets an attach line it reads as one program and its words", () 
   }
   // PowerShell takes curly quotes as quotes too: each is doubled.
   assert.equal(model.attachLine(task, "C:\\a \u2019b\\c.exe", "powershell"), `& 'C:\\a \u2019\u2019b\\c.exe' attach ${id}`);
+});
+
+test("a POSIX shell runs a Windows program's attach line as that program, not as a name to look up on PATH",
+     { skip: process.platform === "win32" && "a drive path is run here by Git Bash, on the Windows check" }, (t) => {
+  // C: is an ordinary folder name here, so the line runs relative to the folder that holds it, as a path.
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-attach-"));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(folder, "C:", "Program Files"), { recursive: true });
+  const program = path.join(folder, "C:", "Program Files", "claude.exe");
+  fs.writeFileSync(program, "#!/bin/sh\nprintf '%s\\n' ran \"$@\"\n", { mode: 0o755 });
+  const id = "aa8b4bdc-739d-4a0e-8017-edcddd568696";
+  const line = model.attachLine({ attach: ["claude", "attach", id] }, "C:\\Program Files\\claude.exe", "posix");
+  const out = execFileSync("/bin/sh", ["-c", line], { cwd: folder, encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
+  assert.deepEqual(out.trim().split("\n"), ["ran", "attach", id]);
 });
 
 test("the attach terminal's shell is read from its path, and defaults to the platform's", () => {
