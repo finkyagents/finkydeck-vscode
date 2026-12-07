@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from support import ProjectTest
 
-from deck import tasks, web, workers
+from deck import tasks, tools, web, workers
 
 
 class Double(workers.Worker):
@@ -58,6 +58,15 @@ class Double(workers.Worker):
 
     def usage(self, session_uuid):
         return {"double-1": {"input": 3, "cache_write": 0, "cache_read": 0, "output": 5}}
+
+
+class Twin(Double):
+    """Another worker whose sessions have the same ids as Double's."""
+
+    name = "twin"
+
+    def sessions(self, pass_env=()):
+        return [{"id": session_id, "sessionId": f"twin-{session_id}"} for session_id in self.now]
 
 
 class WorkerTest(ProjectTest):
@@ -120,6 +129,17 @@ class WorkerTest(ProjectTest):
         with patch.object(Double, "capabilities", workers.Capabilities(False, False, False)):
             self.assertFalse(web.task_view(task, self.cfg)["attachable"])
 
+    def test_a_session_claude_lists_as_stopped_or_failed_has_ended_whatever_its_status(self):
+        def stop(session, pass_env=()):
+            raise tools.Hold(f"`claude stop {session}` failed")
+        for state in ("stopped", "failed"):
+            with patch("deck.tools.stop", stop), patch("deck.tools.sessions", lambda *_, s=state: [{"id": "c1", "state": s, "status": "waiting"}]):
+                tasks.halt(self.cfg, {"session_id": "c1"})
+        working = [{"id": "c1", "state": "idle", "status": "waiting"}]
+        with patch("deck.tools.stop", stop), patch("deck.tools.sessions", lambda *_: working), \
+                self.assertRaisesRegex(tools.Hold, "Could not stop the session c1"):
+            tasks.halt(self.cfg, {"session_id": "c1"})
+
 
 class ChoiceTest(unittest.TestCase):
     def test_the_listing_asks_each_detached_worker_once_and_an_agent_with_no_worker_runs_as_claude(self):
@@ -128,20 +148,30 @@ class ChoiceTest(unittest.TestCase):
         double.now = {"d1": workers.State("running")}
         cfg = {"projects": {"a": {"worker": {"agent": "double"}}, "b": {"worker": {"agent": "double"}}}}
         with patch.dict(workers.WORKERS, {"double": double}), patch("deck.tools.sessions", return_value=[{"id": "c1"}]) as claude:
-            self.assertEqual(workers.sessions(cfg), [{"id": "d1", "sessionId": "words-d1"}])
-            self.assertEqual(workers.sessions({"projects": {}}, ["X"]), [{"id": "c1"}])
+            self.assertEqual(workers.sessions(cfg), [{"id": "d1", "sessionId": "words-d1", "worker": "double"}])
+            self.assertEqual(workers.sessions({"projects": {}}, ["X"]), [{"id": "c1", "worker": "claude"}])
             claude.assert_called_once_with(["X"])
             double.capabilities = workers.Capabilities(False, False, False)
             self.assertEqual(workers.sessions(cfg), [])
 
+    def test_two_workers_listing_the_same_session_id_each_follow_their_own(self):
+        double, twin = Double(), Twin()
+        double.now = twin.now = {"d1": workers.State("running")}
+        cfg = {"projects": {"a": {"worker": {"agent": "double"}}, "b": {"worker": {"agent": "twin"}}}}
+        with patch.dict(workers.WORKERS, {"double": double, "twin": twin}), patch("deck.tools.sessions", return_value=[{"id": "d1"}]):
+            listing = workers.sessions(cfg) + workers.sessions({"projects": {}})
+            for name, words in (("double", "words-d1"), ("twin", "twin-d1"), ("", None)):
+                self.assertEqual(tasks.listed({"worker": name, "session_id": "d1"}, listing).get("sessionId"), words)
+
     def test_claude_reads_a_blocked_session_as_limited_or_waiting(self):
         claude = workers.WORKERS["claude"]
         with patch("deck.tools.rate_limited", return_value="You've hit your limit"):
-            self.assertEqual(claude.state({"id": "c", "state": "blocked"}), ("limited", "You've hit your limit", True))
+            self.assertEqual(claude.state({"id": "c", "state": "blocked"}), ("limited", "You've hit your limit", True, False))
         with patch("deck.tools.rate_limited", return_value=""):
-            self.assertEqual(claude.state({"id": "c", "state": "blocked", "waitingFor": "dialog"}), ("waiting", "dialog", True))
-        self.assertEqual(claude.state({"id": "c", "state": "done", "status": "busy"}), ("done", "", True))
-        self.assertEqual(claude.state({"id": "c", "state": "idle"}), ("running", "", False))
+            self.assertEqual(claude.state({"id": "c", "state": "blocked", "waitingFor": "dialog"}), ("waiting", "dialog", True, False))
+        self.assertEqual(claude.state({"id": "c", "state": "done", "status": "busy"}), ("done", "", True, False))
+        self.assertEqual(claude.state({"id": "c", "state": "idle"}), ("running", "", False, False))
+        self.assertEqual(claude.state({"id": "c", "state": "stopped", "status": "waiting"}), ("waiting", "", True, True))
         self.assertEqual(claude.attach("c"), ["claude", "attach", "c"])
 
 
