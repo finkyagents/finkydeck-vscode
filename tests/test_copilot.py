@@ -224,9 +224,10 @@ class CopilotTaskTest(ProjectTest):
             self.cfg["projects"]["demo"]["agents"]["copilot"]["cap"] = 0
             self.assertIsNone(tasks.budget(self.cfg, task, worker))
 
-    def loop_until(self, number, check, missing=()):
+    def loop_until(self, number, check, missing=(), failing=False):
         """Passes of the deck's own loop until the task passes `check`, with the agents in `missing` off the deck's
-        PATH. Without Claude its session list cannot be read, and neither can its usage, which then holds work."""
+        PATH. Without Claude its session list cannot be read, and neither can its usage, which then holds work.
+        With `failing`, Claude is on PATH but its session list fails, as the sidebar is told."""
         class Done(Exception):
             pass
 
@@ -235,11 +236,14 @@ class CopilotTaskTest(ProjectTest):
 
         def absent(*args, **kwargs):
             raise FileNotFoundError(2, "No such file or directory", "claude")
+
+        def broken(*args, **kwargs):
+            raise tools.Hold("`claude agents --json --all` failed: the supervisor closed the socket")
         reading = tools._admission | {"at": time.time(), "hold": "Claude usage report unavailable" if "claude" in missing else None}
         nap = time.sleep  # the loop's own sleep, patched below, is time.sleep itself
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch("deck.web.shutil.which", lambda name: None if name in missing else f"/bin/{name}"))
-            stack.enter_context(patch("deck.tools.sessions", absent if "claude" in missing else lambda *_: []))
+            stack.enter_context(patch("deck.tools.sessions", absent if "claude" in missing else broken if failing else lambda *_: []))
             stack.enter_context(patch("deck.tools.admission", lambda *_: reading))
             stack.enter_context(patch("deck.web.time.sleep", sleep))
             stack.enter_context(patch.dict(web.STATUS))
@@ -247,7 +251,11 @@ class CopilotTaskTest(ProjectTest):
             while time.monotonic() < deadline:
                 with self.assertRaises(Done):
                     web.loop(self.cfg)
-                self.assertEqual(web.STATUS["error"], "")
+                if failing:
+                    self.assertIn("claude: Hold: `claude agents --json --all` failed: the supervisor closed the socket",
+                                  web.STATUS["error"])
+                else:
+                    self.assertEqual(web.STATUS["error"], "")
                 if check(task := tasks.get(number)):
                     return task
                 nap(0.05)
@@ -262,6 +270,20 @@ class CopilotTaskTest(ProjectTest):
         self.copilot.gate.write_text("", encoding="utf-8")
         task = self.loop_until(number, lambda task: task["state"] not in ("working", "testing", "reviewing"), missing=("claude",))
         self.assertEqual((task["state"], len(self.fake.reviews), self.fake.launched), ("ready", 1, []))
+
+    def test_a_claude_session_list_that_fails_stops_neither_copilot_s_tasks_nor_holds_claude_s(self):
+        self.cfg["projects"]["plain"] = self.cfg["projects"]["demo"] | {"worker": {"agent": "claude"}}
+        claude = tasks.add(self.cfg, "plain", "dev", "Add b", "Create b.txt")["id"]
+        number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")["id"]
+        task = self.loop_until(number, lambda task: task["state"] == "working" and tasks.get(claude)["state"] == "working",
+                               failing=True)
+        self.assertEqual((task["worker"], tasks.get(claude)["worker"]), ("copilot", "claude"))
+        self.edit(task, "one\n")
+        self.copilot.gate.write_text("", encoding="utf-8")
+        task = self.loop_until(number, lambda task: task["state"] not in ("working", "testing", "reviewing"), failing=True)
+        self.assertEqual((task["state"], len(self.fake.reviews)), ("ready", 1))
+        # Claude's own task is left working, not held as gone, while its sessions cannot be read.
+        self.assertEqual((tasks.get(claude)["state"], tasks.get(claude).get("reason")), ("working", None))
 
     def test_a_turn_is_still_followed_after_its_project_moves_its_worker_to_claude(self):
         number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")["id"]
@@ -311,3 +333,22 @@ class CopilotTaskTest(ProjectTest):
         self.assertIn("Only 20 AI credits are left of this task's cap", task["reason"])
         self.assertIn("raise agents.copilot.cap by 10", task["reason"])
         self.assertEqual(list(config.HOME.glob(f"tasks/{number}/turns/*")), [])
+
+    def test_a_revision_short_of_copilot_s_least_holds_before_its_round_and_retry_starts_it_once_the_cap_is_raised(self):
+        self.cfg["projects"]["demo"]["agents"]["copilot"]["cap"] = 30.1  # the first turn's 0.19 credits leave under 30
+        self.fake.verdicts = ["REVISE"]
+        number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")["id"]
+        task = self.pass_until(number, lambda task: task["state"] == "working")
+        self.edit(task, "one\n")
+        self.copilot.gate.write_text("", encoding="utf-8")
+        task = self.pass_until(number, lambda task: task["state"] == "held")
+        # Held before the round moved on: Retry reads this round's review again rather than reviewing anew.
+        self.assertEqual((task["held_from"], task["round"], len(self.fake.reviews)), ("reviewing", 1, 1))
+        self.assertIn("raise agents.copilot.cap by", task["reason"])
+        self.cfg["projects"]["demo"]["agents"]["copilot"]["cap"] = 100
+        self.copilot.gate.unlink()
+        tasks.retry(self.cfg, task)
+        task = self.pass_until(number, lambda task: task["state"] == "working")
+        self.assertEqual((task["round"], len(self.fake.reviews)), (2, 1))
+        prompt = next(arg for arg in FakeCopilot.args(number, task["session_id"], 1) if arg.startswith("--prompt="))
+        self.assertIn("Wrong", prompt)  # the review's finding, for Copilot to fix

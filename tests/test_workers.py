@@ -156,6 +156,11 @@ class ChoiceTest(unittest.TestCase):
             double.capabilities = workers.Capabilities(False, False, False)
             self.assertEqual(workers.sessions(cfg), [])
 
+    def test_a_task_saved_before_tasks_named_their_worker_is_followed_as_claude_s(self):
+        found = [{"state": "working"}, {"state": "answered", "worker": "double"}, {"state": "ready", "worker": "twin"}]
+        with patch.dict(workers.WORKERS, {"double": Double(), "twin": Twin()}):
+            self.assertEqual(tasks.followed(found), ["claude", "double"])
+
     def test_two_workers_listing_the_same_session_id_each_follow_their_own(self):
         double, twin = Double(), Twin()
         double.now = twin.now = {"d1": workers.State("running")}
