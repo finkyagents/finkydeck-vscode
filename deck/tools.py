@@ -359,6 +359,13 @@ def claude_home():
     return Path(configured).expanduser() if configured else Path.home() / ".claude"
 
 
+def copilot_home():
+    """The Copilot CLI's own folder, which holds its sign-in, settings and trusted folders: COPILOT_HOME
+    when set, else ~/.copilot."""
+    configured = os.environ.get("COPILOT_HOME")
+    return Path(configured).expanduser() if configured else Path.home() / ".copilot"
+
+
 def transcript_path(session_uuid):
     """A session's transcript file, or None when there is none on this machine."""
     return next((claude_home() / "projects").glob(f"*/{session_uuid}.jsonl"), None)
@@ -709,7 +716,7 @@ TOOLCHAINS = [".gitconfig", ".gitignore_global", ".config/git", ".pyenv", ".loca
               ".nvm", ".npm", ".volta", ".bun", ".deno", "Library/pnpm", ".pnpm-store", ".cargo", ".rustup", "go",
               ".gradle", ".m2", ".sdkman", ".asdf"]
 # Always unreadable, including credential files that sit inside the toolchain folders opened above.
-SECRETS = [".ssh", ".config/gh", ".codex", ".claude", ".aws", ".azure", ".kube", ".docker", ".gnupg",
+SECRETS = [".ssh", ".config/gh", ".codex", ".claude", ".copilot", ".aws", ".azure", ".kube", ".docker", ".gnupg",
            ".netrc", "Library/Keychains", ".config/gcloud", ".git-credentials", ".config/git/credentials",
            ".cargo/credentials", ".cargo/credentials.toml", ".gradle/gradle.properties", ".m2/settings.xml",
            ".m2/settings-security.xml", ".local/share/keyrings", ".local/share/gh", ".npmrc", ".pypirc",
@@ -730,7 +737,7 @@ def sandbox_profile(writable, readable=(), network=False):
     on_path = [entry for entry in os.environ.get("PATH", "").split(":")
                if entry and Path(entry).expanduser().resolve().is_relative_to(home)]
     opened = [*writable, *readable, *on_path, *(home / name for name in TOOLCHAINS)]
-    hidden = [home / name for name in SECRETS] + [claude_home(), config.HOME]  # Claude's folder may be moved
+    hidden = [home / name for name in SECRETS] + [claude_home(), copilot_home(), config.HOME]  # these may be moved
     return "\n".join([
         "(version 1)", "(allow default)",
         *([] if network else [

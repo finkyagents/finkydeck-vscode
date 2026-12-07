@@ -59,10 +59,11 @@ class ToolsTest(DeckTest):
         super().setUp()
         self.repo = Path(self.temp.name).resolve() / "repo"
         self.repo.mkdir()
-        environment = patch.dict(os.environ)  # Claude's folder is ~/.claude unless a test moves it
+        environment = patch.dict(os.environ)  # Claude's and Copilot's folders are in ~ unless a test moves them
         environment.start()
         self.addCleanup(environment.stop)
-        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        for moved in ("CLAUDE_CONFIG_DIR", "COPILOT_HOME"):
+            os.environ.pop(moved, None)
         self.addCleanup(tools.STOPPING.clear)
         # The usage readings are the process's own; each test starts from none.
         for kept in (tools._admission, tools._codex):
@@ -831,6 +832,52 @@ class SandboxTest(ToolsTest):
             outcome = finished(result)
         self.assertEqual(outcome["output"].strip(), "['cargo_registry', 'extra', 'gitconfig', 'own', 'socket_tree']", outcome["output"])
         self.assertFalse(outside_socket.exists())
+
+    def copilot_homes(self):
+        """~/.copilot under a fake home, and a COPILOT_HOME outside it, each holding a config and a token."""
+        home = Path(tempfile.mkdtemp(dir=self.temp.name)).resolve()
+        moved = Path(self.temp.name).resolve() / "copilot-config"
+        for folder in (home / ".copilot", moved):
+            folder.mkdir(parents=True)
+            (folder / "config.json").write_text('{"trusted_folders": []}', encoding="utf-8")
+            (folder / "token").write_text("gho_secret", encoding="utf-8")
+        (home / "notes.txt").write_text("notes", encoding="utf-8")
+        return home, moved
+
+    @unittest.skipIf(NESTED, "already inside a sandbox")
+    def test_test_code_cannot_read_copilots_config_or_credentials(self):
+        # Even with the whole home folder and Copilot's moved folder opened to it, the test command reads
+        # neither Copilot folder: they hold its sign-in and the folders it trusts.
+        home, moved = self.copilot_homes()
+        probe = ("import os, sys\n"
+                 "got = []\n"
+                 "for path in sys.argv[1:]:\n"
+                 "    try: open(path).read(); got.append(os.path.basename(os.path.dirname(path)) + '/' + os.path.basename(path))\n"
+                 "    except OSError: pass\n"
+                 "print(got)")
+        paths = [home / ".copilot/config.json", home / ".copilot/token", moved / "config.json", moved / "token",
+                 home / "notes.txt"]
+        result = home / "result.json"
+        with patch.object(Path, "home", lambda: home), patch.dict(os.environ, {"COPILOT_HOME": str(moved)}):
+            tools.start_tests(home, f"python3 -c \"{probe}\" " + " ".join(map(str, paths)), result, [moved])
+            outcome = finished(result)
+        self.assertEqual(outcome["output"].strip(), f"['{home.name}/notes.txt']", outcome["output"])
+
+    def test_the_sandbox_profile_hides_copilots_folder_wherever_it_is(self):
+        home, moved = self.copilot_homes()
+
+        def hidden():
+            """The two rules that deny the hidden folders; the first file-read rule denies the whole home."""
+            denied = [line for line in tools.sandbox_profile([self.repo]).splitlines() if line.startswith("(deny file-read")]
+            self.assertEqual(len(denied), 3, denied)
+            return denied[1:]
+        with patch.object(Path, "home", lambda: home):
+            for line in hidden():
+                self.assertIn(f'(subpath "{home / ".copilot"}")', line)
+            with patch.dict(os.environ, {"COPILOT_HOME": str(moved)}):
+                for line in hidden():
+                    self.assertIn(f'(subpath "{moved}")', line)
+                    self.assertIn(f'(subpath "{home / ".copilot"}")', line)  # an older login may still be there
 
     @unittest.skipIf(NESTED, "already inside a sandbox")
     def test_test_runner_is_sandboxed(self):
