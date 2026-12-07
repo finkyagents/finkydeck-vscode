@@ -48,6 +48,18 @@ class ConfigTest(DeckTest):
             self.assertEqual(config.problems_of({"projects": {"demo": project | {"pass_env": bad}}}),
                              ["[projects.demo]: pass_env is a list of up to 50 environment variable names"], bad)
 
+    def test_a_project_names_its_bot_app_by_both_ids_or_neither(self):
+        project = {"path": str(self.repo)}
+        bot = {"app_id": "123456", "installation_id": "7654321"}
+        self.assertEqual(config.problems_of({"projects": {"demo": project | {"bot": bot}}}), [])
+        self.assertEqual(config.load({"projects": {"demo": project | {"bot": bot}}})["projects"]["demo"]["bot"], bot)
+        self.assertEqual(config.load({"projects": {"demo": project}})["projects"]["demo"]["bot"], {})
+        for bad, said in (({"app_id": "123456"}, "bot.app_id and bot.installation_id are set together"),
+                          (bot | {"app_id": "12a"}, "bot.app_id is a number, or empty"),
+                          (bot | {"installation_id": 7}, "bot.installation_id is a number, or empty"),
+                          (bot | {"private_key": "x"}, "bot.private_key is named like a secret; config.toml keeps no secrets")):
+            self.assertEqual(config.problems_of({"projects": {"demo": project | {"bot": bad}}}), [f"[projects.demo]: {said}"], bad)
+
     def test_add_project_keeps_every_project_two_windows_add_at_once_and_any_folder_name(self):
         config.HOME.mkdir(parents=True, exist_ok=True)
         rocket = git_checkout(Path(self.temp.name) / "team-🚀")

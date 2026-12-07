@@ -492,6 +492,24 @@ class TasksTest(ProjectTest):
         for shown in (task, stale):
             self.assertEqual(tasks.waiting(shown), "")
 
+    def test_accept_opens_a_new_pull_request_as_the_projects_bot_and_pushes_nothing_without_its_token(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        with (patch("deck.github.bot_env", side_effect=tools.Hold("The Keychain holds no private key")),
+              self.assertRaisesRegex(tools.Hold, "no private key")):
+            tasks.accept(self.cfg, task)
+        self.assertNotIn(task["branch"], tools.git("ls-remote", "--heads", "origin", cwd=self.repo))
+        with patch("deck.github.bot_env", return_value={"GH_TOKEN": "minted"}) as bot:
+            tasks.accept(self.cfg, task)
+        bot.assert_called_once_with(self.cfg["projects"]["demo"])
+        self.assertEqual(task["state"], "pr_open")
+        created = [args[:2] for args in self.fake.gh].index(["pr", "create"])
+        self.assertEqual(self.fake.gh_env[created], {"GH_TOKEN": "minted"})
+        self.assertEqual({str(env) for index, env in enumerate(self.fake.gh_env) if index != created}, {"None"})
+
     def test_accept_never_takes_over_a_fork_or_a_different_commit(self):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
