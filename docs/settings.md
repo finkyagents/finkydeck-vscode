@@ -200,8 +200,8 @@ python3 -m deck app-key 123456 < my-bot.private-key.pem
 
 A key that is missing or not an RSA key, or one of the two ids set without the other, holds Accept before it
 pushes anything. A key too long for the line `security` reads is refused before it is stored; GitHub's App
-keys, of 2048 bits, fit. When `gh pr create` fails, the deck drops the token it gave it, and the next Accept
-mints another.
+keys, of 2048 bits, fit. When GitHub refuses the token with 401, as it does one revoked before it lapses, the
+deck drops it, and the next Accept mints another; any other failure to open the pull request keeps it.
 
 ### Extra folders for the worker
 

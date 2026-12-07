@@ -851,7 +851,7 @@ PULL_URL = re.compile(r"https://github\.com/([A-Za-z0-9-]+)/([\w.-]+)/pull/([0-9
 # The first 100 of the head commit's check runs and statuses, as gh pr view reads them.
 PULL_QUERY = """query PullRequest($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    id url state title body baseRefName headRefOid mergeable autoMergeRequest { mergeMethod }
+    id url state title body baseRefName headRefOid mergeable mergeStateStatus isMergeQueueEnabled autoMergeRequest { mergeMethod }
     commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
       __typename
       ... on CheckRun { name status conclusion detailsUrl }
@@ -863,7 +863,7 @@ OPEN_PULLS = """query OpenPulls($owner: String!, $name: String!, $head: String!,
 MERGES = {False: ("MergePull", "mergePullRequest", "MergePullRequestInput"),
           True: ("AutoMergePull", "enablePullRequestAutoMerge", "EnablePullRequestAutoMergeInput")}
 LOG_LINES = 150  # of a job's log, the end a Fix checks brief carries
-LOG_MOST = 16_000  # characters of those lines
+LOG_MOST = 16_000  # UTF-8 bytes of those lines
 
 
 def pull_ref(url):
@@ -883,8 +883,9 @@ def repo_names(repo):
 
 def pull(url):
     """The pull request at `url` in the fields gh pr view --json gave: id, url, state (OPEN, CLOSED or MERGED),
-    title, body, baseRefName, headRefOid, mergeable (MERGEABLE, CONFLICTING or UNKNOWN), autoMergeRequest, and
-    statusCheckRollup, the check runs and statuses of its head commit."""
+    title, body, baseRefName, headRefOid, mergeable (MERGEABLE, CONFLICTING or UNKNOWN), mergeStateStatus (such as
+    CLEAN or BLOCKED), isMergeQueueEnabled, autoMergeRequest, and statusCheckRollup, the check runs and statuses of
+    its head commit."""
     repo, number = pull_ref(url)
     got = client().graphql(PULL_QUERY, repo_names(repo) | {"number": number}).data
     found = (got.get("repository") or {}).get("pullRequest")
@@ -926,8 +927,9 @@ def merge_pull(pull_id, method, head=None, message=None, auto=False):
 
 
 def job_log(repo, job):
-    """The end of an Actions job's log, up to its last error line: LOG_LINES lines at most, redacted."""
+    """The end of an Actions job's log, up to its last error line: LOG_LINES lines and LOG_MOST bytes at most. It is
+    redacted whole first, so that a secret whose first line falls before the end kept is still known for one."""
     lines = client().download(f"{repo_path(repo)}/actions/jobs/{int(job)}/logs").decode(errors="replace").splitlines()
     errors = [index for index, line in enumerate(lines) if "##[error]" in line]
-    kept = lines[:errors[-1] + 1] if errors else lines
-    return redact("\n".join(kept[-LOG_LINES:])[-LOG_MOST:])
+    kept = redact("\n".join(lines[:errors[-1] + 1] if errors else lines)).splitlines()
+    return "\n".join(kept[-LOG_LINES:]).encode()[-LOG_MOST:].decode(errors="ignore")

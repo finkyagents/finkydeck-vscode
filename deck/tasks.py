@@ -1050,31 +1050,47 @@ Rules:
 {note}"""
 
 
+# UTF-8 bytes of logs a Fix checks brief carries: the session is given its brief as an argument, and macOS takes
+# 1 MiB of those and the environment together.
+LOGS_MOST = 384 * 1024
+LOGS_SECONDS = 60  # how long Fix checks waits on GitHub for all its logs: it waits holding LOCK
+
+
 def failed_checks(task):
-    """The failed checks of a Fix checks round, each with its job's log as the deck downloaded it, fenced."""
-    found = ""
+    """The failed checks of a Fix checks round, each with its job's log as the deck downloaded it, fenced, while
+    they fit in LOGS_MOST. A round queued before the deck downloaded logs downloads them now."""
+    if not (folder(task) / "checks").is_dir():
+        fetch_logs(task, task["fixing"]["checks"])
+    found, room = "", LOGS_MOST
     for index, check in enumerate(task["fixing"]["checks"]):
         log = folder(task) / "checks" / f"{index}.log"
         text = log.read_text(encoding="utf-8").strip() if log.is_file() else ""
         fence = "`" * max([3, *(len(run) + 1 for run in re.findall(r"`+", text))])
-        found += f"\n- {check['name']}" + (f"\n\n{fence}\n{text}\n{fence}\n" if text else "")
+        block = f"\n\n{fence}\n{text}\n{fence}\n" if text else ""
+        if len(block.encode()) > room:
+            block = " (its log is left out: the brief has room for no more)"
+        room -= len(block.encode())
+        found += f"\n- {check['name']}{block}"
     return found
 
 
 def fetch_logs(task, checks):
     """Download the end of each failed Actions job's log into the task folder, so the session reads it in its brief
-    and needs no GitHub sign-in of its own. A log GitHub does not give is said in its place."""
+    and needs no GitHub sign-in of its own, for LOGS_SECONDS at most. A log GitHub does not give is said in its place."""
     logs = folder(task) / "checks"
     shutil.rmtree(logs, ignore_errors=True)
     logs.mkdir(parents=True)
-    repo = github.pull_ref(task["pr"])[0]
+    repo, deadline = github.pull_ref(task["pr"])[0], time.monotonic() + LOGS_SECONDS
     for index, check in enumerate(checks):
-        if check.get("job"):
+        if not check.get("job"):
+            continue
+        text = "The deck ran out of time to download this log."
+        if time.monotonic() < deadline:
             try:
                 text = github.job_log(repo, check["job"])
             except Hold as error:
                 text = f"The deck could not download this log: {redact.redact(str(error))}"
-            (logs / f"{index}.log").write_text(text, encoding="utf-8")
+        (logs / f"{index}.log").write_text(text, encoding="utf-8")
 
 
 FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED"}  # a check's conclusion (or a status's state) that counts as failing
@@ -2513,7 +2529,7 @@ def merge(cfg, task):
     try:
         if pull.get("mergeable") == "CONFLICTING":
             raise Hold("GitHub reports merge conflicts")
-        merge_pull(task, cfg["projects"][task["project"]], pull["id"], message)
+        merge_pull(task, cfg["projects"][task["project"]], pull, message)
     except Hold as error:
         # Words for a pull request that conflicts with its base; failing checks or a protected branch
         # make it not mergeable too, and Resolve would not help them.
@@ -2556,19 +2572,33 @@ def checked_message(cfg, task, pull):
     return {}
 
 
-def merge_pull(task, project, pull_id, message):
-    """Ask GitHub to merge the pull request once its required checks pass. GitHub will not schedule a merge
-    for one that can merge now, which gets a plain merge, as does one in a repository that does not allow
-    auto-merge; a plain merge fails while the checks still run."""
+MERGE_NOW = {"CLEAN", "HAS_HOOKS", "UNSTABLE"}  # merge states GitHub merges at once and will not schedule a merge for
+# The merge states whose base branch rules refuse a merge now, as gh pr merge says them: an account that may bypass
+# the rules would merge anyway, so the deck sends no merge for them.
+MERGE_REFUSED = {"BLOCKED": "the base branch policy prohibits the merge",
+                 "BEHIND": "the head branch is not up to date with the base branch",
+                 "DIRTY": "the merge commit cannot be cleanly created"}
+
+
+def merge_pull(task, project, pull, message):
+    """Merge `pull`, the task's pull request read now, at once when GitHub says it can merge now; otherwise ask
+    GitHub to merge it once its required checks pass, or a merge queue to take it. A repository that does not
+    allow auto-merge gets a plain merge, once the pull request is read again, unless its branch rules refuse one."""
     # Merge only the commit the deck pushed, never one added to the pull request before Merge.
-    method, head = project["merge_method"], task.get("pr_head")
-    try:
-        github.merge_pull(pull_id, method, head, message, auto=True)
-    except Hold as error:
-        if not re.search(r"auto.?merge is not allowed|protected branch rules not configured|is in clean status",
-                         str(error), re.IGNORECASE):
-            raise
-        github.merge_pull(pull_id, method, head, message)
+    method, head, queued = project["merge_method"], task.get("pr_head"), pull.get("isMergeQueueEnabled")
+    if queued or pull.get("mergeStateStatus") not in MERGE_NOW:
+        try:
+            github.merge_pull(pull["id"], method, head, message, auto=True)
+            return
+        except Hold as error:
+            if queued or not re.search(r"auto.?merge is not allowed|protected branch rules not configured|"
+                                       r"is in (clean|unstable|has.hooks) status", str(error), re.IGNORECASE):
+                raise
+        pull = github.pull(task["pr"])  # the checks may have passed since it was read
+    refused = MERGE_REFUSED.get(pull.get("mergeStateStatus"))
+    if refused:
+        raise Hold(f"GitHub will not merge the pull request now: {refused}.")
+    github.merge_pull(pull["id"], method, head, message)
 
 
 def reject(cfg, task):
