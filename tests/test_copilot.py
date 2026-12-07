@@ -232,6 +232,10 @@ class CopilotTaskTest(ProjectTest):
             pass
 
         def sleep(seconds):
+            # The patch replaces time.sleep everywhere, and subprocess waits for a child that has closed its
+            # pipes but not yet exited by sleeping: only the loop's own wait between passes ends a pass.
+            if sys._getframe(1).f_code is not web.loop.__code__:
+                return nap(seconds)
             raise Done
 
         def absent(*args, **kwargs):
