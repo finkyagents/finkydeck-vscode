@@ -66,9 +66,11 @@ function create(context, { call, changed, deck }) {
   }
 
   // With no App set the deck can only refuse a sign-in, so Sign in opens Settings, where the App's client id goes.
+  // Asked for before the deck's sign-in was first read, it waits for that read to know.
   async function signIn() {
     const key = deck();
-    if (of === key && signin && !signin.signed_in && signin.app === false) {
+    if (of !== key || !signin) await read();
+    if (of === key && signin && signin.app === false) {
       await vscode.commands.executeCommand("finkydeck.openSettings");
       return;
     }
@@ -123,12 +125,20 @@ function create(context, { call, changed, deck }) {
     changed();
   }
 
+  const pending = () => Boolean(of === deck() && signin && signin.pending);
+  const shown = () => (of === deck() ? model.githubModel(signin, access, context.globalState.get(REQUESTED, {}), Date.now() / 1000)
+                                     : model.githubModel(null, null, {}, 0));
+
+  // What a read of the deck's state reads of the sign-in too: all of it when the deck comes up, while a code waits
+  // or no App is set, and on every read while no event stream runs, as no signin event then says it changed.
+  function polled({ cameUp, live }) {
+    return cameUp || !live || pending() || !shown().app ? read() : undefined;
+  }
+
   return {
-    read, signIn, signOut, open,
+    read, signIn, signOut, open, polled, pending,
     check: async () => { await check(); },
-    pending: () => Boolean(of === deck() && signin && signin.pending),
-    model: () => (of === deck() ? model.githubModel(signin, access, context.globalState.get(REQUESTED, {}), Date.now() / 1000)
-                                : model.githubModel(null, null, {}, 0)),
+    model: shown,
   };
 }
 

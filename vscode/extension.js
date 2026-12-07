@@ -280,8 +280,7 @@ function activate(context) {
     deck.update(state, offline);
     if (state) stream.kick();
     if (cameUp) board.list(true);
-    // While a code waits, or until a GitHub App is set, a poll reads the sign-in too.
-    if (state && (cameUp || github.pending() || !github.model().app)) github.read();
+    if (state) github.polled({ cameUp, live: stream.mode === "live" });
     side.update();
     board.stateChanged();
     if (moved) config.stateChanged(); // the deck started or stopped: what the tab says waits for a restart
