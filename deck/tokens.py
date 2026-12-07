@@ -157,18 +157,24 @@ def pair(token, label, unless_revoked=False):
     return {"label": label, "pairs": len(entries) + 1}
 
 
-def upgrade(old, token):
-    """Rewrite an older deck's sha256 entry as scrypt, now that token has passed it. Returns the entry token.hash
-    now holds for it, or None when the label was revoked or paired again meanwhile: nothing is written back then."""
-    new = {key: value for key, value in old.items() if key != "sha256"} | {"scrypt": hashed(token)}
+def renewed(old, token):
+    """An older deck's sha256 entry as scrypt of token, under a salt of its own."""
+    return {key: value for key, value in old.items() if key != "sha256"} | {"scrypt": hashed(token)}
+
+
+def upgrade(olds, token):
+    """Rewrite an older deck's sha256 entries as scrypt, now that token has passed them. Returns the entries
+    token.hash now holds for them; one whose label was revoked or paired again meanwhile is left out, and is not
+    written back."""
     with config.locked():
         entries, revoked = load()
-        if old in entries:
-            write([new if entry == old else entry for entry in entries], revoked)
-            return new
-    # Another request rewrote it first: the label's entry now, if it is still this token's.
-    return next((entry for entry in entries if entry["label"] == old["label"] and "scrypt" in entry
-                 and matches(entry, token)), None)
+        rewritten = [renewed(entry, token) if entry in olds else entry for entry in entries]
+        if rewritten != entries:
+            write(rewritten, revoked)
+    # Another deck may have rewritten one first: the label's entry now, if it is still this token's.
+    gone = {old["label"] for old in olds if old not in entries}
+    return ([new for new, entry in zip(rewritten, entries, strict=True) if new is not entry]
+            + [entry for entry in entries if entry["label"] in gone and "scrypt" in entry and matches(entry, token)])
 
 
 def revoke(label):
@@ -239,33 +245,39 @@ class Checker:
         if not sent:
             return False
         mac = self.mac(sent[1])
-        return self.recalled(entries, mac) or self.verify(entries, sent[1], mac)
+        return self.recalled(entries, mac) or self.verify(sent[1], mac)
 
-    def verify(self, entries, token, mac):
+    def verify(self, token, mac):
         """The slow check, against each entry no token has passed yet; on a match the token is remembered, and an
-        older deck's sha256 entry is rewritten as scrypt."""
+        older deck's sha256 entries are rewritten as scrypt."""
         with self.slow:
+            entries = self.current()
+            if self.recalled(entries, mac):  # another request let this token in while this one waited
+                return True
             with self.lock:
                 fresh = [entry for entry in entries if stored(entry) not in self.remembered]
-            passed = None
-            for entry in fresh:  # every one, so the time taken says nothing about which matched
-                if matches(entry, token) and passed is None:
-                    passed = entry
-            if passed is not None and "sha256" in passed:
-                passed = self.upgraded(passed, token)
-        if passed is None:
-            return False
-        with self.lock:
-            self.remembered[stored(passed)] = mac
-        return True
+            # Every one, so the time taken says nothing about which matched; and every match, as an older deck
+            # let one token be paired under several labels.
+            passed = [entry for entry in fresh if matches(entry, token)]
+            kept, unwritten = self.upgraded(passed, token)
+            with self.lock:  # before the next request in line looks
+                self.remembered.update((stored(entry), mac) for entry in kept)
+        return bool(kept) or unwritten
 
     @staticmethod
-    def upgraded(entry, token):
+    def upgraded(passed, token):
+        """(the entries token.hash holds for the passed ones, with an older deck's sha256 rewritten as scrypt,
+        whether that rewrite failed). A failed rewrite still lets the token in, but its entries are not remembered,
+        so the next request tries the rewrite again."""
+        older = [entry for entry in passed if "sha256" in entry]
+        kept = [entry for entry in passed if "sha256" not in entry]
+        if not older:
+            return kept, False
         try:
-            return upgrade(entry, token)
-        except (OSError, ValueError) as error:  # it still lets the token in; the next sign-in tries again
+            return kept + upgrade(older, token), False
+        except (OSError, ValueError) as error:
             print(f"{path()} could not be rewritten as scrypt: {error}", file=sys.stderr, flush=True)
-            return entry
+            return kept, True
 
     def known(self, text):
         """Whether text is a paired token: for redact, which hides the deck's own token if it is ever seen.
