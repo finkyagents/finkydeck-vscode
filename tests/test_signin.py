@@ -309,28 +309,54 @@ def installation(owner, account, selection="all", projects="write"):
             "html_url": f"https://github.com/organizations/{owner}/settings/installations/{len(owner)}"}
 
 
+def reach(double):
+    return github.Client(Mock(token=Mock(return_value=github.Token("t0ken", None))), API, handlers=(double,))
+
+
 class AccessTest(unittest.TestCase):
     """Whether the App reaches each project's repository and board, as a signed-in user's token sees it."""
 
-    def test_each_repository_gets_the_one_problem_that_keeps_the_app_from_it(self):
-        listed = [installation("Acme", "Organization", "selected"), installation("beta", "Organization", projects="read"),
+    def test_a_repository_the_installation_leaves_out_is_not_selected_though_the_user_can_read_it(self):
+        """A user's token reads a public repository outside the installation, so the installation's own list decides."""
+        double = Double((200, {"total_count": 1, "installations": [installation("Acme", "Organization", "selected")]}, {}),
+                        (200, {"total_count": 1, "repositories": [{"full_name": "Acme/tools"}]}, {}))
+        rows = github.access(reach(double), {"acme/widgets": "widgets", "acme/tools": "tools"})
+        self.assertEqual([(row["project"], row["repo"], row["problem"]) for row in rows],
+                         [("widgets", "acme/widgets", "not_selected"), ("tools", "acme/tools", "")])
+        self.assertEqual([seen["path"] for seen in double.seen], ["/user/installations?per_page=100&page=1",
+                                                                  "/user/installations/4/repositories?per_page=100&page=1"])
+        self.assertEqual(rows[0]["url"], "https://github.com/organizations/Acme/settings/installations/4")
+
+    def test_an_installation_the_user_cannot_see_is_not_installed_only_on_their_own_account_or_an_organization_they_own(self):
+        """GitHub lists only the installations the user may see, so elsewhere a missing one may be there, unseen."""
+        double = Double((200, {"total_count": 0, "installations": []}, {}), (200, {"login": "Me"}, {}),
+                        (200, {"login": "acme", "type": "Organization"}, {}), (200, {"state": "active", "role": "member"}, {}),
+                        (200, {"login": "me", "type": "User"}, {}),
+                        (200, {"login": "own", "type": "Organization"}, {}), (200, {"state": "active", "role": "admin"}, {}),
+                        (200, {"login": "zed", "type": "Organization"}, {}), (403, {"message": "Resource not accessible"}, {}))
+        rows = github.access(reach(double), {"acme/a": "a", "me/b": "b", "own/c": "c", "zed/d": "d"})
+        self.assertEqual([(row["project"], row["account"], row["problem"], row["url"]) for row in rows],
+                         [("a", "Organization", "not_visible", ""), ("b", "User", "not_installed", ""),
+                          ("c", "Organization", "not_installed", ""), ("d", "Organization", "not_visible", "")])
+        self.assertEqual([seen["path"] for seen in double.seen][1:], [
+            "/user", "/users/acme", "/user/memberships/orgs/acme", "/users/me", "/users/own", "/user/memberships/orgs/own",
+            "/users/zed", "/user/memberships/orgs/zed"])
+
+    def test_an_owner_wide_problem_is_one_row_for_its_projects_and_a_repository_keeps_each_of_its_own(self):
+        listed = [installation("acme", "Organization", "selected", projects=None), installation("beta", "Organization", projects="read"),
                   installation("solo", "User")]
-        double = Double((200, {"total_count": 3, "installations": listed}, {}), (404, {"message": "Not Found"}, {}),
-                        (200, {"full_name": "acme/widgets"}, {}), (200, {"login": "other", "type": "Organization"}, {}))
-        repos = {"acme/widgets": "widgets", "acme/tools": "tools", "solo/app": "app", "other/x": "x", "beta/y": "y"}
-        rows = github.access(github.Client(Mock(token=Mock(return_value=github.Token("t0ken", None))), API, handlers=(double,)), repos)
-        self.assertEqual([(row["project"], row["account"], row["problem"]) for row in rows],
-                         [("tools", "Organization", "not_selected"), ("widgets", "Organization", ""),
-                          ("y", "Organization", "no_projects"), ("x", "Organization", "not_installed"), ("app", "User", "user_board")])
-        self.assertEqual([seen["path"] for seen in double.seen], ["/user/installations?per_page=100&page=1", "/repos/acme/tools",
-                                                                  "/repos/acme/widgets", "/users/other"])
-        self.assertEqual((rows[0]["url"], rows[3]["url"]), ("https://github.com/organizations/Acme/settings/installations/4", ""))
+        double = Double((200, {"total_count": 3, "installations": listed}, {}),
+                        (200, {"total_count": 1, "repositories": [{"full_name": "acme/tools"}]}, {}))
+        repos = {"acme/widgets": "widgets", "acme/tools": "tools", "beta/x": "x", "beta/y": "y", "solo/app": "app", "solo/web": "web"}
+        rows = github.access(reach(double), repos)
+        self.assertEqual([(row["project"], row["repo"], row["problem"]) for row in rows],
+                         [("widgets", "acme/widgets", "not_selected"), ("tools, widgets", "acme/tools, acme/widgets", "no_projects"),
+                          ("x, y", "beta/x, beta/y", "no_projects"), ("app, web", "solo/app, solo/web", "user_board")])
 
     def test_a_token_github_refuses_is_a_lapsed_sign_in(self):
         double = Double((401, {"message": "Bad credentials"}, {}))
-        client = github.Client(Mock(token=Mock(return_value=github.Token("t0ken", None))), API, handlers=(double,))
         with self.assertRaisesRegex(github.Lapsed, "sign in with: python3 -m deck signin"):
-            github.access(client, {"acme/widgets": "widgets"})
+            github.access(reach(double), {"acme/widgets": "widgets"})
 
 
 class AccessApiTest(Keychain, ApiTest):
