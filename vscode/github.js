@@ -65,8 +65,13 @@ function create(context, { call, changed, deck }) {
     changed();
   }
 
+  // With no App set the deck can only refuse a sign-in, so Sign in opens Settings, where the App's client id goes.
   async function signIn() {
     const key = deck();
+    if (of === key && signin && !signin.signed_in && signin.app === false) {
+      await vscode.commands.executeCommand("finkydeck.openSettings");
+      return;
+    }
     let answer;
     try {
       answer = await call("POST", "/api/signin");

@@ -562,6 +562,8 @@ def reload(cfg):
             cfg[key] = value
     board.configure(cfg)
     events.bump("status")
+    if ("deck", "github_app_client_id") in changed:  # Setup offers the sign-in once there is an App to sign in with
+        events.bump("signin")
     return {"applied": [{"scope": scope, "key": key} for scope, key in changed if key not in restart or scope != "deck"],
             "restart": restart}
 BOARD_ROUTES = {"GET": ("/api/boards", "/api/board"),
@@ -870,13 +872,14 @@ SIGNIN = SignIn()
 
 
 def signin_view(cfg=None, sent=None):
-    """GET /api/signin: whether the deck is signed in to GitHub, and the code to enter while a sign-in waits for it.
-    Read under the lock a finished sign-in keeps its tokens under, so no answer shows both."""
+    """GET /api/signin: whether the deck is signed in to GitHub, whether a GitHub App is set to sign in with (`app`,
+    never its client id), and the code to enter while a sign-in waits for it. Read under the lock a finished sign-in
+    keeps its tokens under, so no answer shows both."""
     with SIGNIN.lock:
         device, error, signed = SIGNIN.device, SIGNIN.error, github.status()
     waiting = device is not None and device.expires > time.time()
-    return signed | {"error": error, "pending": {"user_code": device.user_code, "verification_uri": device.uri,
-                                                           "expires": device.expires} if waiting else None}
+    pending = {"user_code": device.user_code, "verification_uri": device.uri, "expires": device.expires} if waiting else None
+    return signed | {"app": bool((cfg or {}).get("github_app_client_id")), "error": error, "pending": pending}
 
 
 def start_signin(cfg, sent):
@@ -889,7 +892,7 @@ def start_signin(cfg, sent):
             SIGNIN.device, SIGNIN.error = flow.start(), ""
             threading.Thread(target=finish_signin, args=(flow, SIGNIN.device), daemon=True).start()
     events.bump("signin")
-    return signin_view()
+    return signin_view(cfg)
 
 
 def finish_signin(flow, device):
@@ -918,7 +921,7 @@ def signout(cfg, sent):
         SIGNIN.device, SIGNIN.error = None, ""
     github.sign_out()
     events.bump("signin")
-    return signin_view()
+    return signin_view(cfg)
 
 
 def access_view(cfg, sent=None):

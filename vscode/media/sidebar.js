@@ -25,7 +25,8 @@
       items.push(...(github.signedIn
         ? [{ label: "Check GitHub access", icon: "github", run: () => send("githubCheck") },
            { label: "Sign out of GitHub", icon: "sign-out", run: () => send("githubSignOut") }]
-        : [{ label: "Sign in to GitHub", icon: "github", run: () => send("githubSignIn") }]));
+        : github.app === false ? [{ label: "Create GitHub App", icon: "github", run: () => send("openSettings") }]
+          : [{ label: "Sign in to GitHub", icon: "github", run: () => send("githubSignIn") }]));
       items.push({ separator: true });
     }
     items.push({ label: "Show the deck's log", icon: "output", run: () => send("showLog") });

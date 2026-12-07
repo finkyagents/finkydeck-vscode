@@ -4,7 +4,7 @@
 // (?theme=dark|light|hc), gives the page a fake acquireVsCodeApi, and answers the view's messages the way
 // the extension host would: each view's messages pass the same check in the real model.js (loaded before
 // this file, with a `module` shim) that the extension gives them, and the board is laid out with it too.
-// ?variant= picks a made-up state (preview, paused, setup, stopped, polling, empty, restart, github, github-access),
+// ?variant= picks a made-up state (preview, paused, setup, stopped, polling, empty, restart, github, github-app, github-access),
 // ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves.
 // Every message the view sends is kept in window.harness.sent; VS Code's notices and modals show as a box
 // in the corner and are kept in window.harness.notices. Fixtures are made up: nothing here comes from a
@@ -101,11 +101,12 @@
     ? { report: { checks: [{ id: "gh-scope", label: "gh can read GitHub Projects", ok: false, fix: "gh auth refresh -s project", detail: "gh auth status shows no project scope." },
                            { id: "projects", label: "At least one project", ok: variant === "setup", fix: "Add workspace folder as project" }] } }
     : null;
-  // github: a GitHub sign-in waiting for its code; github-access: signed in, with each problem the App can have.
+  // github: a GitHub sign-in waiting for its code; github-app: no GitHub App set yet; github-access: signed in, with each problem the App can have.
   const settingsPage = (owner) => `https://github.com/organizations/${owner}/settings/installations/42`;
   const github = variant === "github"
     ? model.githubModel({ signed_in: false, pending: { user_code: "WDJB-MJHT", verification_uri: "https://github.com/login/device", expires: NOW + 900 } },
                         null, {}, NOW)
+    : variant === "github-app" ? model.githubModel({ signed_in: false, app: false, pending: null, error: "" }, null, {}, NOW)
     : variant === "github-access"
       ? model.githubModel({ signed_in: true }, { install: "https://github.com/apps/example-app/installations/new", projects: [
         { project: "widgets", repo: "acme/widgets", owner: "acme", account: "Organization", problem: "not_selected", url: settingsPage("acme") },

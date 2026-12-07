@@ -112,7 +112,9 @@ def github_signin(cfg):
         return {"id": name, "label": label, "ok": True, "warn": True, "fix": fix, "detail": detail}
     app, signin = "GitHub App client id (github_app_client_id)", "Signed in to GitHub with the App"
     if not cfg["github_app_client_id"]:
-        return [warn("github-app", app, SET_CLIENT_ID, "deck signin needs it")]
+        return [warn("github-app", "No GitHub App yet: create your account's GitHub App, then set its client id "
+                     "(github_app_client_id)", SET_CLIENT_ID, "deck signin needs it"),
+                warn("github-signin", signin, "set github_app_client_id first", "it waits for the GitHub App")]
     try:
         signed = github.status()["signed_in"]
     except tools.Hold as problem:
