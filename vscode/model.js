@@ -591,8 +591,8 @@ function taskCard(task) {
 
 // GitHub in the sidebar's Setup: the deck's sign-in (GET /api/signin) and what keeps the App from each project's
 // repository or board (GET /api/signin/access), one row per problem, each naming its fix. A user's token does not
-// see an install request that an organization's owners have yet to approve, so an organization this profile sent
-// to the install page (`requested`: lower-case owner -> epoch seconds) and that still has no installation reads
+// see an install request that an organization's owners have yet to approve, so an organization the user said they
+// sent a request to (`requested`: lower-case owner -> epoch seconds), where they still see no installation, reads
 // as waiting for that approval, for REQUEST_DAYS.
 const REQUEST_DAYS = 30;
 /** @param {unknown} url @returns {string} the URL if it is a page on github.com, else "" */
@@ -607,6 +607,12 @@ const GITHUB_PROBLEMS = {
     label: `${r.project}: the GitHub App is not installed on ${r.owner}`, fix: install ? "Install the App" : "Name the App in Settings",
     url: install, ...(install ? {} : { action: "openSettings" }),
     detail: `Fix: install FinkyDeck's GitHub App on ${r.owner} and give it ${r.repo}.` +
+            (install ? "" : " For an install button here, set github_app_slug in Settings to the App's name, such as finkydeck.") }),
+  not_visible: (r, install) => ({
+    label: `${r.project}: you can see no installation of the GitHub App on ${r.owner}`,
+    fix: install ? "Install or request the App" : "Name the App in Settings", url: install, ...(install ? {} : { action: "openSettings" }),
+    detail: `It is not installed there, or its installation gives you no repository. Fix: install it on ${r.owner} with ${r.repo}, ` +
+            `or ask an owner of ${r.owner} to install it or to add ${r.repo} to its installation.` +
             (install ? "" : " For an install button here, set github_app_slug in Settings to the App's name, such as finkydeck.") }),
   approval_pending: (r) => ({
     label: `${r.project}: ${r.owner} has not approved the GitHub App yet`, fix: "Open the organization's apps",
@@ -631,7 +637,7 @@ function signInRow(signin, access, now) {
              detail: "Fix: open GitHub and enter the code to sign the deck in. The deck waits for it." };
   }
   const lapsing = signin.signed_in && Number(signin.refresh_expires) > 0 && signin.refresh_expires <= now;
-  if ((access && access.expired) || lapsing) {
+  if ((access && access.expired) || lapsing) { // a check made before then offers no fix beside it
     return { id: "github-expired", label: "The GitHub sign-in expired", fix: "Sign in again", action: "githubSignIn",
              detail: `${access && access.error ? `${access.error}. ` : ""}Fix: sign in to GitHub again.` };
   }
@@ -658,14 +664,17 @@ function githubModel(signin, access, requested, now) {
   const first = signInRow(signin, access, now);
   /** @type {any[]} */
   const rows = first ? [first] : [];
-  const projects = signin.signed_in && access && Array.isArray(access.projects) ? access.projects : [];
+  const expired = first && first.id === "github-expired";
+  const projects = signin.signed_in && !expired && access && Array.isArray(access.projects) ? access.projects : [];
   for (const r of projects) {
     if (!r || typeof r !== "object" || typeof r.owner !== "string" || !Object.hasOwn(GITHUB_PROBLEMS, r.problem)) continue;
-    const asked = r.problem === "not_installed" && r.account === "Organization" && Number((requested || {})[r.owner.toLowerCase()]) > now - REQUEST_DAYS * 86400;
+    const asked = r.problem === "not_visible" && r.account === "Organization" && Number((requested || {})[r.owner.toLowerCase()]) > now - REQUEST_DAYS * 86400;
     const problem = asked ? "approval_pending" : r.problem;
     const shown = GITHUB_PROBLEMS[problem](r, githubLink(access.install));
     const url = githubLink(shown.url);
-    rows.push({ ...shown, id: `github-${problem}-${String(r.project)}`.replace(/[^A-Za-z0-9_-]/g, "-"), url,
+    // not_selected is a repository's own problem; the deck answers the others once for each owner.
+    const of = problem === "not_selected" ? String(r.project) : r.owner;
+    rows.push({ ...shown, id: `github-${problem}-${of}`.replace(/[^A-Za-z0-9_-]/g, "-"), url,
                 ...(url ? { action: "githubOpen" } : shown.action ? {} : { fix: "" }), problem, owner: r.owner, account: String(r.account || "") });
   }
   return { signedIn: Boolean(signin.signed_in), rows };

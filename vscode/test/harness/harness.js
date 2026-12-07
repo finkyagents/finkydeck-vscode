@@ -111,7 +111,8 @@
         { project: "widgets", repo: "acme/widgets", owner: "acme", account: "Organization", problem: "not_selected", url: settingsPage("acme") },
         { project: "ops", repo: "beta/ops", owner: "beta", account: "Organization", problem: "no_projects", url: settingsPage("beta") },
         { project: "site", repo: "gamma/site", owner: "gamma", account: "Organization", problem: "not_installed", url: "" },
-        { project: "api", repo: "delta/api", owner: "delta", account: "Organization", problem: "not_installed", url: "" },
+        { project: "api", repo: "delta/api", owner: "delta", account: "Organization", problem: "not_visible", url: "" },
+        { project: "docs", repo: "omega/docs", owner: "omega", account: "Organization", problem: "not_visible", url: "" },
         { project: "notes", repo: "solo/notes", owner: "solo", account: "User", problem: "user_board", url: "" }] }, { delta: NOW - 600 }, NOW)
       : undefined;
 

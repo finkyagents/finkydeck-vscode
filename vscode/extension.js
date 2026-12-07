@@ -182,7 +182,8 @@ function activate(context) {
                                          attach: (id, session, cwd) => attach(id, session, cwd), refresh: () => refresh(),
                                          changed: () => side.update() });
   const config = settingsTab.create(context, { deck, refresh: () => refresh() });
-  const github = githubSignIn.create(context, { call, changed: () => side.update() });
+  const github = githubSignIn.create(context, { call, changed: () => side.update(),
+                                                deck: () => { const { url, home } = settings(); return `${url}\n${home}`; } });
   const side = sidebar.create(context, { snapshot, known: () => ({ tasks: current.state ? current.state.tasks : [], boards: board.listed().answer,
                                                                      setup: model.setupRows(deck.info().setup), github: github.model().rows }),
                                          run: (message) => fromSidebar(message) });
@@ -509,7 +510,10 @@ function activate(context) {
       if (event.affectsConfiguration("finkydeck")) {
         schedule();
         refresh();
-        if (event.affectsConfiguration("finkydeck.url") || event.affectsConfiguration("finkydeck.home")) stream.restart();
+        if (event.affectsConfiguration("finkydeck.url") || event.affectsConfiguration("finkydeck.home")) {
+          stream.restart();
+          github.read(); // another deck: its own sign-in and check, not the last one's
+        }
         if (event.affectsConfiguration("finkydeck.boardPollSeconds") || event.affectsConfiguration("finkydeck.doneShown")
           || event.affectsConfiguration("finkydeck.laneDoneShown")) board.settingsChanged();
       }
