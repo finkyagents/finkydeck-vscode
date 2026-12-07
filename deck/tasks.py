@@ -17,7 +17,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from . import config, events, github, preflight, redact, system, tools, workers
+from . import config, events, github, preflight, redact, reviewers, system, tools, workers
 from .tools import Hold
 
 LOCK = threading.RLock()
@@ -1283,7 +1283,7 @@ def stage(cfg, task):
 
 def runs(project, role, agent):
     """The project's settings for a role, while that role names the agent the deck runs for it: an agent with no
-    worker or reviewer yet runs as Claude or Codex, which another agent's model or effort would fail."""
+    worker yet runs as Claude, which another agent's model or effort would fail."""
     settings = project.get(role, {})
     return settings if settings.get("agent", agent) == agent else {}
 
@@ -1586,17 +1586,17 @@ Task: {task['title']}
 
 {task['prompt']}"""
     task["state"] = "reviewing"
-    # Codex has usage windows of its own. While one is at stop_at_percent the review waits, and each
-    # pass (step) tries again; the reason shows on the task.
-    held = tools.codex_hold(cfg["stop_at_percent"])
+    # A reviewer may have usage windows of its own. While one is at stop_at_percent the review waits, and
+    # each pass (step) tries again; the reason shows on the task.
+    project = cfg["projects"][task["project"]]
+    reviewer, settings = reviewers.chosen(project)
+    held = reviewer.hold(cfg["stop_at_percent"])
     if held:
         task["review_hold"] = held
         return
     task.pop("review_hold", None)
-    reviewer = runs(cfg["projects"][task["project"]], "reviewer", "codex")
-    effort = (earlier and reviewer.get("recheck_effort")) or reviewer.get("effort", "")
-    tools.start_review(work(task), review_file(task), prompt, reviewer.get("model", ""), effort,
-                       timeout=cfg["codex_timeout_minutes"] * 60, pass_env=cfg["projects"][task["project"]]["pass_env"])
+    reviewer.start(work(task), review_file(task), prompt, settings, recheck=bool(earlier),
+                   timeout=cfg["codex_timeout_minutes"] * 60, pass_env=project["pass_env"])
 
 
 SAID_MOST = 12_000  # characters of the author's narrative a revision check is given; its findings section comes whole
@@ -2007,7 +2007,8 @@ def move(cfg, task, run):
     elif task.get("review_hold") and task["state"] == "reviewing" and run["slots"] <= 0:
         # A held review holds no slot, so queued work may have taken them all. It starts
         # only once one is free again, and claims it, so two held reviews never share one.
-        task["review_hold"] = tools.codex_hold(cfg["stop_at_percent"]) or (
+        reviewer, _ = reviewers.chosen(cfg["projects"][task["project"]])
+        task["review_hold"] = reviewer.hold(cfg["stop_at_percent"]) or (
             f"no free slot, {cfg['max_parallel']} of {cfg['max_parallel']} in use")
     elif task["state"] != "queued":
         resuming = task.get("review_hold") and task["state"] == "reviewing"
