@@ -79,14 +79,16 @@ test("a check that did not finish says why and offers it again; a check with not
   assert.deepEqual(model.githubModel(null, null, {}, NOW), { signedIn: false, rows: [] });
 });
 
-test("a row's link is only ever a github.com page; without the App's install page the row names the fix with no button", () => {
+test("a row's link is only ever a github.com page; with no App name set, the install row opens Settings to pick one", () => {
   assert.equal(model.githubLink("https://github.com/login/device"), "https://github.com/login/device");
   for (const bad of ["http://github.com/x", "https://github.com.evil.test/", "https://github.com/a b", "javascript:alert(1)", 7]) {
     assert.equal(model.githubLink(bad), "", String(bad));
   }
   const [shown] = rows(SIGNED, { ...checked(row("not_installed")), install: "" });
-  assert.deepEqual([shown.fix, shown.action, shown.url], ["", undefined, ""]);
-  assert.match(shown.detail, /^Fix: install/);
+  assert.deepEqual([shown.fix, shown.action, shown.url], ["Name the App in Settings", "openSettings", ""]);
+  assert.match(shown.detail, /^Fix: install FinkyDeck's GitHub App on acme and give it acme\/widgets\. /);
+  assert.match(shown.detail, /set github_app_slug in Settings to the App's name, such as finkydeck/);
+  assert.deepEqual(model.sidebarMessage({ command: shown.action, id: shown.id }, { github: [shown] }), { command: "openSettings" });
   const [moved] = rows(SIGNED, checked(row("not_selected", { url: "https://evil.test/settings" })));
   assert.deepEqual([moved.action, moved.url], [undefined, ""]);
 });
