@@ -14,6 +14,7 @@ if sys.version_info < (3, 11):  # noqa: UP036 -- before the other imports, which
              f"Install one: {system.INSTALL['python']}.")
 
 import argparse
+import concurrent.futures
 import json
 import os
 import re
@@ -132,17 +133,28 @@ def copilot_checks(cfg):
     found = shutil.which("copilot")
     if not found:
         return [check("tool-copilot", "copilot on PATH", False, system.INSTALL["copilot"], "no copilot on the deck's PATH")]
-    return [check("tool-copilot", "copilot on PATH", True, detail=found),
-            *(copilot_signin(name, project) for name, project in on_it)]
+    return [check("tool-copilot", "copilot on PATH", True, detail=found), *copilot_signins(on_it)]
 
 
-def copilot_signin(name, project):
-    """Whether Copilot is signed in as the project's turns and reviews start it: with that project's own pass_env.
-    Its sign-in is looked for where Copilot looks for one (deck.copilot.signed_in), which shows no token. One the
-    deck cannot read fails here, unlike at a start: doctor does not call signed in what it could not see."""
-    signed = copilot.signed_in(tools.agent_env("copilot", project["pass_env"]))
-    why = {False: "Copilot has no token in its environment and no account `copilot login` stored, and gh is not signed in",
-           None: "The deck cannot tell: Copilot's config.json cannot be read, or `gh auth token` did not answer"}
+def copilot_signins(on_it):
+    """Whether Copilot is signed in as each project's turns and reviews start it: with that project's own pass_env.
+    Its sign-in is looked for where Copilot looks for one (deck.copilot.signed_in), which shows no token. Projects
+    that give Copilot the same environment share one look, and the looks run at once, so doctor waits as long as the
+    slowest, whose Keychain and gh calls each have a time limit, however many projects there are."""
+    envs = {name: tools.agent_env("copilot", project["pass_env"]) for name, project in on_it}
+    distinct = {json.dumps(env, sort_keys=True): env for env in envs.values()}
+    with concurrent.futures.ThreadPoolExecutor(len(distinct)) as pool:
+        said = dict(zip(distinct, pool.map(copilot.signed_in, distinct.values()), strict=True))
+    return [copilot_signin(name, said[json.dumps(env, sort_keys=True)]) for name, env in envs.items()]
+
+
+def copilot_signin(name, signed):
+    """The project's row for what deck.copilot.signed_in said. One the deck cannot read fails here, unlike at a
+    start: doctor does not call signed in what it could not see."""
+    why = {False: "Copilot has no token in its environment and no account `copilot login` stored with its credential, "
+                  "and gh is not signed in",
+           None: "The deck cannot tell: Copilot's config.json cannot be read, the Keychain cannot be asked for its "
+                 "credential or Copilot keeps it as plain text, or `gh auth token` did not answer"}
     return check(f"copilot-signin-{name}", f"Project {name}: Copilot CLI signed in", signed, "copilot login",
                  why.get(signed, ""))
 

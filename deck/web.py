@@ -492,10 +492,12 @@ def task_view(task, cfg=None):
 
 
 def attach_env(task, cfg):
-    """What the attach command's terminal is given of its environment (Worker.attach_env), with the pass_env the
-    task's turns ran with; none without the settings that name it."""
+    """What the attach command's terminal is given of its environment (Worker.attach_env): as the session's turns
+    noted it, else from the pass_env its project gives now; none without the settings that name it."""
     agent = tasks.worker(task)
-    return {} if cfg is None or task.get("project") not in cfg["projects"] else agent.attach_env(tasks.env_of(cfg, task, agent))
+    if cfg is None or task.get("project") not in cfg["projects"]:
+        return {}
+    return agent.attach_env(task["session_id"], tasks.env_of(cfg, task, agent))
 
 
 def attach_command(task):

@@ -269,6 +269,17 @@ def keychain_read(service, account, lines=False):
     return secret
 
 
+def keychain_has(service, account):
+    """Whether the login Keychain keeps an item as `service` and `account`: True, False, or None when it cannot be
+    asked. Without -w or -g `security` prints no secret, and what it prints is discarded anyway."""
+    try:
+        done = subprocess.run(["security", "find-generic-password", "-s", service, "-a", account], timeout=10,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return {0: True, KEYCHAIN_MISSING: False}.get(done.returncode)
+
+
 def keychain_write(service, account, secret):
     """Keep `secret` in the login Keychain as `service` and `account`, in place of what it kept. The secret goes
     to `security` on its standard input, as hex, never on a command line that ps shows; one too long for the line

@@ -17,7 +17,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import tools, turns, workers
+from . import system, tools, turns, workers
 
 NANO = 10**9  # nano AIU to an AI credit
 LEAST_CREDITS = 30  # the smallest --max-ai-credits Copilot takes
@@ -29,6 +29,7 @@ LIMITS = re.compile(r"rate limit|quota|AI credit|session limit", re.IGNORECASE)
 MODES = {"bypassPermissions": ("--allow-all",), "auto": ("--assisted-approval",), "acceptEdits": ("--allow-tool=write",)}
 # The tokens Copilot takes from its environment before any stored sign-in, in its order; agent_env passes only the first.
 TOKENS = ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
+KEYCHAIN = "copilot-cli"  # the Keychain service `copilot login` keeps each account's credential under, as host:login
 
 
 class Copilot(turns.Turns):
@@ -62,9 +63,18 @@ class Copilot(turns.Turns):
     def reopen(self, own):
         return [self.name, "--disable-builtin-mcps", "--resume", own]
 
-    def attach_env(self, pass_env=()):
-        # A terminal's own COPILOT_HOME, or none, may name another session store than the turns used.
-        return {"COPILOT_HOME": str(homes(tools.agent_env(self.name, pass_env))[0])}
+    def noted(self, env, cwd):
+        # The session store the turn uses, as an absolute path: Copilot reads a relative COPILOT_HOME from its cwd.
+        return {"home": str(Path(cwd) / homes(env)[0])}
+
+    def attach_env(self, session_id, pass_env=()):
+        # A terminal's own COPILOT_HOME, or none, may name another session store than the turns used. The one the
+        # last turn noted holds the session even once the project or the deck no longer passes it.
+        path = turns.session_folder(session_id)
+        home = turns.read_record(path, turns.last(path)).get("home")
+        if not (isinstance(home, str) and Path(home).is_absolute()):  # a turn begun before turns noted their home
+            home = str(homes(tools.agent_env(self.name, pass_env))[0])
+        return {"COPILOT_HOME": home}
 
     def own_session(self, events):
         started = next((event.get("data") or {} for event in events if event.get("type") == "session.start"), {})
@@ -98,7 +108,8 @@ def homes(env):
 
 
 def record(config):
-    """A Copilot config.json, read past the comment lines Copilot writes above its JSON; {} when there is none."""
+    """A Copilot config.json or settings.json, read past the comment lines Copilot writes above its JSON; {} when
+    there is none."""
     try:
         text = config.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -108,16 +119,42 @@ def record(config):
 
 def signed_in(env):
     """Whether Copilot started with `env` has a sign-in, looked for where Copilot looks, in its order: a token in
-    its environment, an account `copilot login` stored, then gh's sign-in. Copilot has no status command, and
-    gh's is read by its exit code alone, so no token is read or shown. None when the deck cannot tell."""
+    its environment, the credential of the account `copilot login` stored, then gh's sign-in. Copilot has no status
+    command; the Keychain is asked only whether it keeps the credential, and gh is read by its exit code alone, so
+    no token is read or shown. None when the deck cannot tell."""
     if any(env.get(name) for name in TOKENS):
         return True
     try:
-        stored = [record(home / "config.json") for home in homes(env)]
+        kept = stored(env)
     except (OSError, ValueError):
         return None
-    if any(isinstance(found, dict) and found.get("loggedInUsers") for found in stored):
+    if kept:
         return True
+    by_gh = gh_signed_in(env)
+    return True if by_gh else None if kept is None or by_gh is None else False
+
+
+def stored(env):
+    """Whether the account Copilot signs in with, the one it last signed in with among those `copilot login` stored,
+    has its credential kept: False with no account, None when the Keychain cannot be asked or Copilot keeps its
+    credentials as plain text instead, under a name the deck does not know. A record it cannot read raises."""
+    records = [found for found in (record(home / "config.json") for home in homes(env)) if isinstance(found, dict)]
+    users = [user for found in records for user in found.get("loggedInUsers") or [] if isinstance(user, dict)]
+    chosen = [user for user in users if any(same(user, found.get("lastLoggedInUser")) for found in records)] or users
+    kept = [system.keychain_has(KEYCHAIN, f"{user.get('host')}:{user.get('login')}") for user in chosen]
+    if any(kept):
+        return True
+    plain = any(isinstance(found, dict) and found.get("storeTokenPlaintext")
+                for home in homes(env) for found in (record(home / "settings.json"), record(home / "config.json")))
+    return None if users and (plain or None in kept) else False
+
+
+def same(user, other):
+    return isinstance(other, dict) and (user.get("host"), user.get("login")) == (other.get("host"), other.get("login"))
+
+
+def gh_signed_in(env):
+    """Whether gh, which Copilot falls back to, is signed in, by `gh auth token`'s exit code alone; None unread."""
     try:
         done = subprocess.run(["gh", "auth", "token"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, timeout=20, check=False)
