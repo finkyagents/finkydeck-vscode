@@ -613,6 +613,10 @@ PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER, SDDL_REVISION_1 = 
 GENERIC_READ_WRITE, FILE_SHARE_READ_WRITE, CREATE_NEW, FILE_ATTRIBUTE_NORMAL = 0xC0000000, 0x3, 1, 0x80
 ERROR_FILE_EXISTS, INVALID_HANDLE = 80, ctypes.c_void_p(-1).value
 ENTRY = re.compile(r"\((\w+);[^;]*;[^;]*;[^;]*;[^;]*;([^;)]*)")  # an entry of an access list in SDDL: its kind and SID
+ACE = re.compile(r"\((\w+);(\w*);([^;]*);[^;]*;[^;]*;([^;)]*)")  # the same with its flags and rights
+# SYSTEM and the Administrators, who may make any file on this computer theirs anyway, and the rights that only read
+# a file or list a folder and pass through it: as a hex mask, and as SDDL's two-letter codes.
+TRUSTED, READ_MASK, READ_CODES = ("SY", "BA"), 0x1200A9, {"FR", "FX", "GR", "GX", "RC", "CC", "SW", "WP", "LO"}
 
 
 class Security(ctypes.Structure):  # SECURITY_ATTRIBUTES
@@ -796,19 +800,64 @@ def private_folder(path):
     if not made and code != ERROR_ALREADY_EXISTS:
         raise OSError(f"Windows could not make {path} (Windows error {code})")
     if not made and not user_alone(path, folder=True):
-        keep_to_user(path, folder=True)
-        keep_held_to_user(path)
+        adopt(path)
 
 
-def keep_held_to_user(folder):
-    """keep_to_user for all `folder` holds, at any depth, as a list a file has of its own outlives a change to its
-    folder's; a link or junction is left as it is, never followed."""
+def adopt(folder):
+    """keep_to_user for the folder there already and all it holds, as a list a file has of its own outlives a change
+    to its folder's, or, changing nothing, an OSError that says why one cannot be the user's: the user would trust
+    what another account may have written in it. A link or junction in it is left as it is, never followed. The
+    folder goes last, so a start that stops part way finds it still not the user's alone and goes through it all
+    again."""
+    if is_link(os.lstat(folder)):
+        raise OSError(f"{folder} is a link or junction: the deck makes no folder it leads to yours alone")
+    held = [*holding(folder), (folder, True)]
+    for path, is_folder in held:
+        why = untrusted(path, is_folder)
+        if why:
+            raise OSError(f"{path} cannot be made yours alone, as {why}. Check it and remove it, then start the deck "
+                          "again; pair VS Code again if it was token.hash")
+    for path, is_folder in held:
+        keep_to_user(path, folder=is_folder)
+
+
+def holding(folder):
+    """What `folder` holds, at any depth, each folder after what it holds, as its path and whether it is a folder;
+    links and junctions left out."""
     with os.scandir(folder) as entries:
-        held = [entry for entry in entries if not is_link(entry.stat(follow_symlinks=False))]
-    for entry in held:
-        keep_to_user(entry.path, folder=entry.is_dir(follow_symlinks=False))
-        if entry.is_dir(follow_symlinks=False):
-            keep_held_to_user(entry.path)
+        found = [(entry.path, entry.is_dir(follow_symlinks=False)) for entry in entries
+                 if not is_link(entry.stat(follow_symlinks=False))]
+    for path, is_folder in found:
+        if is_folder:
+            yield from holding(path)
+        yield path, is_folder
+
+
+def untrusted(path, is_folder):
+    """Why what `path` holds may not be the user's own: another account than the user, SYSTEM or the Administrators
+    owns it or may change it, or as a file it has a link elsewhere, whose list would change with it; "" when none.
+    An entry only passed on to what a folder holds (IO) gives nothing on the folder itself."""
+    owner, _, listed = access_list(path).removeprefix("O:").partition("D:")
+    trusted = (user_sid(), *TRUSTED)
+    if owner not in trusted:
+        return "another account owns it"
+    if "NO_ACCESS_CONTROL" in listed or any(
+            kind != "D" and who not in trusted and "IO" not in codes(flags) and not read_only(rights)
+            for kind, flags, rights, who in ACE.findall(listed)):
+        return "another account may change it"
+    return "it has another link elsewhere" if not is_folder and os.lstat(path).st_nlink > 1 else ""
+
+
+def codes(text):
+    """SDDL's two-letter codes, as a flags or rights field runs them together."""
+    return [text[at:at + 2] for at in range(0, len(text), 2)]
+
+
+def read_only(rights):
+    """Whether an entry's rights, SDDL's codes or a hex mask, only read, list or pass through."""
+    if rights.lower().startswith("0x"):
+        return not int(rights, 16) & ~READ_MASK
+    return all(code in READ_CODES for code in codes(rights))
 
 
 def open_private(path, flags):
