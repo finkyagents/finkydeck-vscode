@@ -7,7 +7,7 @@ you decide whether it becomes a pull request, and when it merges.
 
 **Status:** macOS only (public preview); Windows next. Linux and WSL are not supported.
 
-![The FinkyDeck sidebar, with the deck running, its usage limits and two tasks that need you, beside a board grouped by epic](docs/images/overview.png)
+<!-- SCREENSHOT overview: the sidebar beside the board grouped by epic, dark theme, made-up data -->
 
 ## What is in this repository
 
@@ -105,7 +105,7 @@ python3 -m deck list
 [docs/api.md](docs/api.md) lists every command and API call, and shows how to call the API with a token
 of your own.
 
-![A task page ready for review: its status, the Accept, Send back and Reject buttons, and the reviewer's two findings, each with a file and line](docs/images/task-page.png)
+<!-- SCREENSHOT task-page: a task ready for review, with its findings and diff, dark theme, made-up data -->
 
 ## The board
 
