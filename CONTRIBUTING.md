@@ -127,6 +127,22 @@ The name before the colon is the file's name; the rest says what to capture. To 
 every commit on every ref, with the private folders and the commit messages. It is not in the
 gate; maintainers run it before the repository is made public.
 
+## Releases
+
+A maintainer releases from `main` by running the `release` workflow by hand. Pushing a `v*` tag by hand is
+refused, and the workflow never runs from a tag. It builds the `.vsix` once on macOS, attests it, and
+puts it in a draft release. Then it waits for a reviewer to approve the `release` environment. Once
+approved, it publishes that same file to the Marketplace by Trusted Publishing, with no stored token.
+Last, it publishes the release, which creates the `v<version>` tag. The repository's immutable releases
+then lock the tag and the file.
+
+The `dry_run` input is on by default. A dry run skips the Marketplace and publishes a prerelease under
+`v<version>-dry-run.<run number>`, a tag that no real release takes. Anyone can check a release:
+
+    gh release verify v<version> --repo finkyagents/finkydeck-vscode
+    gh release verify-asset v<version> finkydeck-<version>.vsix --repo finkyagents/finkydeck-vscode
+    gh attestation verify finkydeck-<version>.vsix --repo finkyagents/finkydeck-vscode
+
 ## Developer Certificate of Origin
 
 Contributions are accepted under the Developer Certificate of Origin 1.1
