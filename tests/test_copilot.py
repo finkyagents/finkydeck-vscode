@@ -439,6 +439,8 @@ class CopilotTaskTest(ProjectTest):
                          source.read_text(encoding="utf-8").replace("name: build-it", "name: deck-skills-build-it"))
         prompt = next(arg for arg in FakeCopilot.args(number, task["session_id"], 1) if arg.startswith("--prompt="))
         self.assertIn("Use the deck-skills-build-it skill", prompt)
+        # Attach reopens the session in a terminal of its own, which finds the copy as its turns did.
+        self.assertEqual(workers.named("copilot").attach_env(task["session_id"])[copilot.SKILLS_DIRS], str(copies))
         self.assertNotIn("Write the tests first and see them fail", prompt)  # not the deck's brief
         self.assertEqual(tasks.tree_git(self.cfg, task, "status", "--porcelain", "--ignored"), "")
 

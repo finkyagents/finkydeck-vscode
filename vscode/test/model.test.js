@@ -1291,6 +1291,19 @@ test("the Attach terminal is given the Copilot home the deck's turns ran with, a
   }
 });
 
+test("the Attach terminal is given the skill folders the deck's turns ran with, beside their Copilot home", () => {
+  const skills = "/srv/deck/tasks/7/deck-skills/.claude/skills,~/mine";
+  assert.deepEqual(model.attachTerminal(7, "/w", { COPILOT_HOME: "/srv/work/.copilot", COPILOT_SKILLS_DIRS: skills }),
+                   { name: "Deck #7", cwd: "/w", hideFromUser: true,
+                     env: { COPILOT_HOME: "/srv/work/.copilot", COPILOT_SKILLS_DIRS: skills } });
+  for (const env of [{ COPILOT_HOME: "/x", COPILOT_SKILLS_DIRS: "/x\nid" }, { COPILOT_HOME: "/x", COPILOT_SKILLS_DIRS: 5 },
+                     { COPILOT_HOME: "/x", COPILOT_SKILLS_DIRS: "" }, { COPILOT_HOME: "relative", COPILOT_SKILLS_DIRS: "/x" },
+                     { COPILOT_HOME: "/x", COPILOT_SKILLS_DIRS: "/" + "a".repeat(32768) },
+                     { COPILOT_HOME: "/x", COPILOT_SKILLS_DIRS: "/y", PATH: "/tmp" }]) {
+    assert.deepEqual(model.attachTerminal(7, "/w", env), { name: "Deck #7", cwd: "/w", hideFromUser: true }, JSON.stringify(env));
+  }
+});
+
 test("Attach types only the deck's attach command, every word of it checked like a session id", () => {
   const id = "aa8b4bdc-739d-4a0e-8017-edcddd568696";
   assert.equal(model.attachLine({ attach: ["claude", "attach", id] }, "/opt/bin/claude"), `/opt/bin/claude attach ${id}`);
