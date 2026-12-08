@@ -6,6 +6,7 @@ Anything unexpected parks the task as held, with the reason.
 """
 import codecs
 import contextlib
+import functools
 import json
 import os
 import re
@@ -64,6 +65,7 @@ WAKE_AFTER = 600  # seconds before a woken session that is still rate limited is
 WAKE_MOST = 3600
 # A session can write anything into its worktree. These switch off the git settings that run commands.
 SAFE = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "diff.external="]
+WORKFLOWS = ".github/workflows"  # GitHub Actions workflows: GitHub refuses a push that changes one without that permission
 
 
 def folder(task):
@@ -81,13 +83,14 @@ def report(task):
     return redact.redact(path.read_text(encoding="utf-8")) if path.is_file() else ""
 
 
-def tree_git(cfg, task, *args, timeout=60, raw=False, tree=True):
+def tree_git(cfg, task, *args, timeout=60, raw=False, tree=True, options=()):
     """Git in the task's worktree, without trusting what the session left there. With raw, its output
     as bytes: file contents keep their line endings, and paths that are not UTF-8 their bytes. Without
-    tree, git reads only the repository (ls-tree, cat-file) and is given no worktree at all."""
+    tree, git reads only the repository (ls-tree, cat-file) and is given no worktree at all. `options`
+    go to git before the command, as -c ones do."""
     # Name the repository ourselves, from what git recorded before the session started,
     # so the .git entry inside the worktree is never read.
-    git = ["git", f"--git-dir={task['gitdir']}", *SAFE]
+    git = ["git", f"--git-dir={task['gitdir']}", *SAFE, *options]
     shown = " ".join(["git", *[arg for arg in args if not arg.startswith("-")][:1]])
     if not tree:
         return tools.run([*git, *args], folder(task), timeout, raw=raw, shown=shown)
@@ -360,7 +363,7 @@ def review_file(task):
 
 # The text a task keeps that came from somewhere else: errors, what a session said and what you told it.
 # A session can print a secret it read from a repository's .env; none of these keeps it.
-SAID = ("reason", "asked", "asked_card", "last", "unblock_error", "review_hold", "rate_limited", "link_error")
+SAID = ("reason", "asked", "asked_card", "last", "unblock_error", "review_hold", "rate_limited", "link_error", "resolve_error")
 
 
 def redact_task(task):
@@ -1009,13 +1012,12 @@ def resolve(cfg, task):
     branch = pull_request(cfg, task)["baseRefName"]
     if not re.fullmatch(r"[\w./-]+", branch) or branch.startswith("-") or ".." in branch:
         raise Hold(f"The pull request's base branch is not one the deck will fetch: {branch[:100]}")
-    remote = project["remote"]
-    base = f"{remote}/{branch}"
-    # Forced (+): a base that was rebased, as a stacked pull request's is, would otherwise be refused.
-    tools.git("fetch", remote, f"+refs/heads/{branch}:refs/remotes/{base}", cwd=project["path"], timeout=120)
+    base = f"{project['remote']}/{branch}"
+    fetch(task, project, branch, base)
     sha = tools.git("rev-parse", "--verify", f"{base}^{{commit}}", cwd=project["path"]).strip()
     task.update(state="queued", resolving={"ref": base, "sha": sha}, round=task["round"] + 1)
     task.pop("conflicts", None)
+    task.pop("resolve_error", None)
     task.pop("revision", None)  # an earlier round's note: a Retry in a later round must not be handed it
     save(task)
 
@@ -1219,7 +1221,7 @@ def start(cfg, task, note="", labels=None):
         ignore(project["path"])
         base, remote = project["base"], project["remote"]
         if base.startswith(f"{remote}/"):
-            tools.git("fetch", remote, base.removeprefix(f"{remote}/"), cwd=project["path"], timeout=120)
+            fetch(task, project, base.removeprefix(f"{remote}/"), base)
         task["branch"] = branch_name(cfg, task)
         tools.git("worktree", "add", "-B", task["branch"], work(task), base, cwd=project["path"])
         # Asked before any session has touched the worktree.
@@ -1691,8 +1693,10 @@ def collect_report(cfg, task):
 def collect(cfg, task):
     """A session finished: keep its report, commit what it left, send it on."""
     take_report(task)
-    if task.get("resolving"):
-        merged(cfg, task)
+    why = task.get("resolving") and unmerged(cfg, task)
+    if why:
+        unresolved(cfg, task, why)
+        return
     if task.get("fixing") and not tree_git(cfg, task, "status", "--porcelain").strip() and (
             tree_git(cfg, task, "rev-parse", "HEAD").strip() == task["fixing"]["head"]):
         # Nothing this branch can fix: the pull request stays as it was, and the report says why.
@@ -1708,7 +1712,7 @@ def collect(cfg, task):
         # The pull request's change is now what the branch adds to the base it merged, so tests, Codex
         # and the Changes tab read it from there, not from where the branch was first cut.
         task["base"] = task.pop("resolving")["sha"]
-        task["unreviewed"] = task["round"]
+        task["unreviewed"] = task["resolved"] = task["round"]
     if task.pop("fixing", None):
         task["unreviewed"] = task["round"]
     if task["head"] == task["base"]:
@@ -1724,17 +1728,42 @@ def collect(cfg, task):
         after_tests(cfg, task)
 
 
-def merged(cfg, task):
-    """Refuse a resolve session's work unless it merged the base and left no conflict unresolved."""
-    unmerged = tree_git(cfg, task, "diff", "--name-only", "--diff-filter=U").split()
-    if unmerged:
-        raise Hold("The session left merge conflicts unresolved in " + ", ".join(unmerged[:5])
-                   + (f" and {len(unmerged) - 5} more" if len(unmerged) > 5 else ""))
+def unmerged(cfg, task):
+    """Why a resolve session's work is refused: it left a conflict unresolved, or did not merge the base; "" when
+    it merged the base and resolved every conflict."""
+    files = tree_git(cfg, task, "diff", "--name-only", "--diff-filter=U").split()
+    if files:
+        return ("The resolve session left merge conflicts unresolved in " + ", ".join(files[:5])
+                + (f" and {len(files) - 5} more" if len(files) > 5 else "") + ".")
     try:
         tree_git(cfg, task, "merge-base", "--is-ancestor", task["resolving"]["sha"], "HEAD")
-    except Hold as error:
-        raise Hold(f"The session did not merge {task['resolving']['ref']} into the branch; "
-                   "read its report and log") from error
+    except Hold:
+        return f"The resolve session did not merge {task['resolving']['ref']} into the branch; its report says why."
+    return ""
+
+
+def unresolved(cfg, task, why):
+    """Send a task whose resolve session failed back to its pull request, for you to resolve by hand. Its worktree goes
+    back to the pull request's head, so no half-done merge is left in the way of a later Resolve; a worktree the session
+    left on another branch, or on none, is left as it is, as resetting it would move that branch instead. A worktree
+    git cannot reset, as when a stopped git command left its lock there, still goes back, with a note to clean it up."""
+    try:
+        on = tree_git(cfg, task, "symbolic-ref", "-q", "HEAD").strip()
+    except Hold:  # a detached HEAD
+        on = ""
+    if on == f"refs/heads/{task['branch']}":
+        try:
+            tree_git(cfg, task, "reset", "-q", "--hard", task["pr_head"])
+        except Hold as error:
+            why += (f" The deck could not put the worktree back on the pull request's head: {error}. Clean it up, such "
+                    "as by removing an index.lock a stopped git command left, and run "
+                    f"`git reset --hard {task['pr_head']}` there before you start Resolve again.")
+    else:
+        why += (f" The worktree is on {on.removeprefix('refs/heads/') or 'a detached HEAD'}, not the task's branch "
+                f"{task['branch']}, so the deck left it as it is: check out {task['branch']} there before you start "
+                "Resolve again.")
+    del task["resolving"]
+    back_to_pull_request(task, why)
 
 
 def tests_file(task):
@@ -2159,6 +2188,9 @@ def follow_session(cfg, task, session, now):
     past stage_minutes."""
     if now.word == "done":
         finish_turn(cfg, task)
+    elif now.word in ("failed", "stopped") and task.get("resolving"):
+        # Ended: nothing writes to the worktree any more, so it can go back to the pull request's head.
+        unresolved(cfg, task, f"The resolve session {now.word}" + (f": {now.detail}" if now.detail else "") + ".")
     elif now.word in ("failed", "stopped"):
         raise Hold(f"The background session {now.word}")
     elif time.time() - task["launched"] - task.get("waited", 0) > cfg["stage_minutes"] * 60:
@@ -2256,6 +2288,7 @@ def check_pr(cfg, task):
         task["conflicts"] = True
     elif pull.get("mergeable") == "MERGEABLE":
         task.pop("conflicts", None)
+        task.pop("resolve_error", None)
     if not pull.get("autoMergeRequest"):
         task.pop("auto_merge", None)  # merged, or turned off on GitHub
     if pull["state"] in ("MERGED", "CLOSED"):
@@ -2592,14 +2625,16 @@ def accept(cfg, task):
         hold_ready(task, "The deny list matched in " + "; ".join(found[:20])
                    + (f"; and {len(found) - 20} more places" if len(found) > 20 else "")
                    + ". Nothing was pushed. Retry has a session take it out, rewriting the commits it is in.")
+    url = push_url(project)
+    there = owner_pushed(cfg, task, pushed, url)
     # The bot's token is minted, or a kept one tried on the repository, before the push, so a key or App that fails
     # leaves nothing pushed.
     bot = None if task.get("pr") or ours else github.bot_installation(project, cfg.get("github_app_id", ""))
     if bot:
         bot.reaching()
-    # Exactly that commit to that branch: no tags (push.followTags) and no submodules go with it.
-    tree_git(cfg, task, "push", "--no-follow-tags", "--recurse-submodules=no", project["remote"],
-             f"{pushed}:refs/heads/{task['branch']}", timeout=120)
+    if not there:
+        push(cfg, task, url, pushed)
+    task.pop("resolved", None)
     if task.get("pr"):
         # A resolved merge, pushed to the pull request the task already has. GitHub may not show the new
         # head yet; Merge matches it with --match-head-commit, and the next check reads the PR again.
@@ -2620,6 +2655,230 @@ def accept(cfg, task):
     link_issue(cfg, task)
     want_board(cfg, task, "accepted")
     save(task)
+
+
+def push(cfg, task, url, pushed):
+    """Push exactly that commit to that branch: no tags (push.followTags) and no submodules go with it. A resolved
+    merge GitHub would not take goes back to its pull request; any other push that fails leaves the task ready."""
+    try:
+        remote_git(cfg, task, url, "push", "--no-follow-tags", "--recurse-submodules=no", url, f"{pushed}:refs/heads/{task['branch']}")
+    except Hold as error:
+        if task.get("resolved") != task["round"]:
+            raise
+        back_to_pull_request(task, f"The resolved merge could not be pushed: {error}")
+        raise Hold(f"{task['resolve_error']} {BY_HAND}") from None
+    track(cfg["projects"][task["project"]], task["branch"], pushed)
+
+
+def track(project, branch, pushed):
+    """Move the project's copy of the remote's `branch` to `pushed`, as a push by the remote's name would: a push to
+    its URL leaves it where it was. The copy is the ref the remote's first fetch refspec that takes the branch, and no
+    negative one refuses, maps it to; none when no refspec does. The push is done, so a copy that cannot be moved, as
+    a ref in its path's way, is left for the next fetch and keeps the pull request waiting on nothing."""
+    try:
+        specs = tools.git("config", "--get-all", f"remote.{project['remote']}.fetch", cwd=project["path"]).splitlines()
+    except Hold:
+        return
+    source = f"refs/heads/{branch}"
+    if any(mapped(spec[1:] + ":", source) is not None for spec in specs if spec.startswith("^")):
+        return
+    copy = next((ref for spec in specs if not spec.startswith("^") and (ref := mapped(spec.lstrip("+"), source))), None)
+    # A session can write the refspec: only a copy of a remote's branch is moved, never a branch of the project.
+    if copy and copy.startswith("refs/remotes/"):
+        with contextlib.suppress(Hold):
+            tools.git("update-ref", copy, pushed, cwd=project["path"])
+
+
+def mapped(spec, ref):
+    """Where the refspec `spec`, "src:dst" with at most one * on each side, maps `ref`; None when its source does not
+    match, and "" when it matches but names no destination."""
+    source, _, destination = spec.partition(":")
+    if "*" not in source:
+        return destination if source == ref else None
+    before, _, after = source.partition("*")
+    if not (ref.startswith(before) and ref.endswith(after) and len(ref) >= len(before) + len(after)):
+        return None
+    return destination.replace("*", ref[len(before):len(ref) - len(after)], 1)
+
+
+BY_HAND = "Resolve the conflict by hand and push it to the pull request."
+
+
+def back_to_pull_request(task, why):
+    """Put a task whose resolve failed back on its pull request, which still conflicts, saying why, for you to resolve
+    by hand; a later Resolve is yours to start. The next pass reads the pull request again."""
+    task.update(state="pr_open", conflicts=True, resolve_error=redact.redact(why), pr_checked=0)
+    task.pop("resolved", None)
+    save(task)
+
+
+def remote_url(project):
+    """The HTTPS URL of the project's GitHub repository when its remote fetches from it over HTTPS, which git reaches
+    with the deck's token; "" for a remote reached over SSH, as your own config may send GitHub's HTTPS URLs, or one
+    not on GitHub: git reaches those as you set it up. The remote is read now, and must reach the repository the deck
+    loaded for the project, which it opens pull requests in: the token goes nowhere else."""
+    used = tools.git("remote", "get-url", project["remote"], cwd=project["path"]).strip()
+    repo, loaded = tools.github_https_repo(used), project.get("repo") or ""
+    if repo and repo.lower() != loaded.lower():
+        raise Hold(f"The project's remote {project['remote']} now fetches from {repo}, not "
+                   f"{loaded or 'the repository the deck read when it started'}; nothing was sent. Restart the deck so "
+                   "it reads the remote again, or point the remote back.")
+    return tools.github_url(repo) if repo else ""
+
+
+def push_url(project):
+    """The one URL Accept pushes the branch to and reads your push of a workflow change from, read from the project's
+    remote now: the HTTPS URL of a GitHub repository, which git reaches with the deck's token, or any other, which it
+    reaches as you set it up. A GitHub address must be the repository the deck opens the pull request in, so a push
+    goes nowhere else over any transport; any other address, such as an SSH host alias only your git setup knows, must
+    be the one the remote pushed to when the deck started. A remote with more than one push URL is refused, as git
+    pushes to each. git prints one URL a line, and a path may hold spaces."""
+    remote, opens = project["remote"], project.get("repo") or ""
+    urls = tools.git("remote", "get-url", "--push", "--all", remote, cwd=project["path"]).splitlines()
+    if len(urls) != 1:
+        raise Hold(f"The project's remote {remote} has {len(urls)} push URLs; the deck pushes a branch to one, in the "
+                   f"repository it opens the pull request in. Nothing was sent. Leave {remote} one push URL.")
+    https = tools.github_https_repo(urls[0])
+    reaches = https or config.github_repo(urls[0])
+    if reaches.lower() != opens.lower() if reaches else urls[0] != project.get("push_address"):
+        raise Hold(f"The project's remote {remote} pushes to {reaches or 'an address not on GitHub that it did not push to when the deck started'}, not "
+                   f"{opens or 'the repository the deck read when it started'}, where the deck opens the pull request; "
+                   "nothing was sent. Point its push URL there, and restart the deck if you changed where it pushes to.")
+    return tools.github_url(https) if https else urls[0]
+
+
+def remote_git(cfg, task, url, *args):
+    """git `args` for the project's remote at `url`, from push_url: with the deck's token for GitHub over HTTPS, in
+    the deck's own repository for the project, and otherwise as you set git up. push_url read `url` after git
+    rewrote the remote's address once; git would rewrite it again were a rule, or a remote named by it in its config
+    or in a file under .git, to match it, and go beyond the address checked: such a URL is refused, as the git that
+    runs the command reads it. Neither query reaches the network."""
+    project = cfg["projects"][task["project"]]
+    queries = (["config", "-z", "--list"], ["ls-remote", "--get-url", url])
+    if tools.github_https_repo(url):
+        own = own_repository(task, project)
+        listed, resolved = (tools.run(["git", f"--git-dir={own}", *query], config.HOME) for query in queries)
+        run = functools.partial(with_token, task, project, url)
+    else:
+        listed, resolved = (tree_git(cfg, task, *query, tree=False) for query in queries)
+        run = functools.partial(tree_git, cfg, task, timeout=120, tree=False, options=refusing_refspecs(listed))
+    if rewrites(listed, url) or resolved.rstrip("\n") != url:
+        raise Hold(f"The git config of the project's remote {project['remote']} would send its push URL on to another "
+                   "address; nothing was sent. Leave one url.<base>.insteadOf or pushInsteadOf rule that reaches it.")
+    if not tools.github_https_repo(url):
+        file_remotes(cfg, task)
+    return run(*args)
+
+
+def file_remotes(cfg, task):
+    """Refuse a remote defined in a file under the repository's git folder, in remotes/ or branches/: its fetch
+    refspecs are not in the config, where refusing_refspecs reads them, so a push could still move what they map."""
+    common = Path(tree_git(cfg, task, "rev-parse", "--path-format=absolute", "--git-common-dir", tree=False).strip())
+    for kind in ("remotes", "branches"):
+        if (common / kind).is_dir() and any((common / kind).iterdir()):
+            raise Hold(f"The project's git folder defines a remote in a file under {kind}/, which the deck does not "
+                       "read; nothing was sent. Define it in the git config instead, or remove the file.")
+
+
+def refusing_refspecs(listed):
+    """git options that add, to each remote with a fetch refspec in `git config -z --list` output `listed`, one that
+    refuses every ref. A git may take a push to a URL as one to the remote with that URL, and move what that remote's
+    fetch refspecs map the pushed branch to: a session can write them to map it to a branch of the project. track
+    moves only a copy under refs/remotes, after the push. git -c splits at the first =, so a remote whose name holds
+    one is refused."""
+    names = []
+    for entry in filter(None, listed.split("\0")):
+        section, _, rest = entry.partition("\n")[0].partition(".")
+        name, _, key = rest.rpartition(".")
+        if section.lower() == "remote" and key.lower() == "fetch" and name not in names:
+            names.append(name)
+    if split := [name for name in names if "=" in name]:
+        raise Hold(f"The project's git config has a remote named {split[0][:100]}, "
+                   "which git would not read whole from the command line; nothing was sent. Rename or remove it.")
+    return [option for name in names for option in ("-c", f"remote.{name}.fetch=^refs/*")]
+
+
+def rewrites(listed, url):
+    """Whether `git config -z --list` output `listed` holds a url.<base>.insteadOf or pushInsteadOf rule that matches
+    `url` and changes it, or a remote named by `url`, which git takes in its place."""
+    for entry in filter(None, listed.split("\0")):
+        key, _, value = entry.partition("\n")
+        section, _, rest = key.partition(".")
+        base, _, name = rest.rpartition(".")
+        if section.lower() == "remote" and base == url:
+            return True
+        if section.lower() == "url" and name.lower() in ("insteadof", "pushinsteadof") and url.startswith(value) and base != value:
+            return True
+    return False
+
+
+def own_repository(task, project):
+    """The deck's own bare repository for the task's project, in the deck's home, where git runs with the token: a
+    session can write the project's git config, but not this one. It borrows the project's objects."""
+    path = config.HOME / "git" / f"{task['project']}.git"
+    if not (path / "objects").is_dir():
+        tools.run(["git", *SAFE, "init", "-q", "--bare", path], timeout=60)
+    common = tools.git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=project["path"]).strip()
+    (path / "objects" / "info" / "alternates").write_text(f"{common}/objects\n", encoding="utf-8")
+    return path
+
+
+def with_token(task, project, url, *args):
+    """git `args` with the deck's GitHub token for `url`, in the deck's own repository for the project. No automatic
+    gc there, as its objects lean on the project's; and none of the project's refs are read through it, as that would
+    start git in the project with the token in its environment: the deck's repository keeps the refs a fetch needs."""
+    return tools.run(["git", f"--git-dir={own_repository(task, project)}", *SAFE, "-c", "gc.auto=0",
+                      "-c", "core.alternateRefsCommand=true", *tools.credentials(url), *args], config.HOME, 120,
+                     shown=f"git {args[0]}", env=tools.credential_env(github.client().token()))
+
+
+def fetch(task, project, branch, tracking):
+    """Fetch `branch` of the project's remote into refs/remotes/<tracking>, such as origin/main. Forced (+), as a
+    remote's own refspec is: a base that was rebased, as a stacked pull request's is, would otherwise be refused. From
+    GitHub over HTTPS, it is fetched with the token into the deck's own repository, then from there with none."""
+    url, ref = remote_url(project), f"refs/remotes/{tracking}"
+    local = ["git", *SAFE, "fetch", "--no-tags", "--no-recurse-submodules"]
+    if not url:
+        tools.run([*local, project["remote"], f"+refs/heads/{branch}:{ref}"], project["path"], 120, shown="git fetch")
+        return
+    own = own_repository(task, project)
+    # The project's copy, kept there, tells GitHub what it need not send.
+    have = tools.git("for-each-ref", "--format=%(objectname)", ref, cwd=project["path"]).strip()
+    if have:
+        tools.run(["git", f"--git-dir={own}", "update-ref", ref, have], config.HOME)
+    with_token(task, project, url, "fetch", "--no-tags", "--no-recurse-submodules", url, f"+refs/heads/{branch}:{ref}")
+    tools.run([*local, own, f"+{ref}:{ref}"], project["path"], 120, shown="git fetch")
+
+
+def workflow_changes(cfg, task, pushed):
+    """The GitHub Actions workflow files the branch changes from the task's base to `pushed`: in any commit of its
+    own, and in its sum, which a merge's own resolution can change."""
+    common = ("--no-replace-objects", "--literal-pathspecs")
+    each = tree_git(cfg, task, *common, "log", "--full-history", "--no-renames", "--format=", "--name-only", "-z",
+                    f"{task['base']}..{pushed}", "--", WORKFLOWS, raw=True, tree=False)
+    whole = tree_git(cfg, task, *common, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", task["base"], pushed,
+                     "--", WORKFLOWS, raw=True, tree=False)
+    return sorted({os.fsdecode(name) for name in (each + b"\0" + whole).split(b"\0") if name})
+
+
+def owner_pushed(cfg, task, pushed, url):
+    """Whether the owner has pushed `pushed` to the task's branch, as one that changes a workflow needs; False when it
+    changes none. Neither GitHub App the deck pushes as may change a workflow, and over SSH the deck would push as
+    you: either way a session's workflow is yours to publish. Until you have, the task is held; Accept then finds the
+    commit there, pushes nothing, and opens the pull request. `url` is push_url's: where `git push <remote>` goes."""
+    changed = workflow_changes(cfg, task, pushed)
+    if not changed:
+        return False
+    project, ref = cfg["projects"][task["project"]], f"refs/heads/{task['branch']}"
+    # ls-remote lists every ref whose name ends in the pattern: only the branch's own counts.
+    listed = remote_git(cfg, task, url, "ls-remote", url, ref).splitlines()
+    if f"{pushed}\t{ref}" in listed:
+        return True
+    task["owner_push"] = True
+    hold_ready(task, "The branch changes GitHub Actions workflows, which only you push: "
+               f"{', '.join(changed[:20])}" + (f" and {len(changed) - 20} more" if len(changed) > 20 else "")
+               + f". Push it yourself with `git push {project['remote']} {pushed}:{ref}`, then Retry and Accept.")
+    return False
 
 
 def pushed_ledger(cfg, task, pushed):
@@ -2796,6 +3055,8 @@ def retry(cfg, task):
         # The round's Codex review or test run is done; only what came after it (stopping the
         # earlier session for the next round) failed. The next pass reads the result again.
         task["state"] = task["held_from"]
+    elif task.pop("owner_push", None):
+        task["state"] = "ready"  # held for the owner to push the branch: Accept, again, needs no session
     elif task.get("held_from") == "reviewing":
         begin_review(cfg, task)
     elif task.get("held_from") == "working" and reported(task) and not task.get("uncollected"):

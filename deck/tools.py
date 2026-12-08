@@ -154,6 +154,45 @@ def git(*args, cwd, timeout=60):
     return run(["git", *args], cwd, timeout)
 
 
+# A push or fetch to GitHub gives git the deck's token through a credential helper that prints it from its own
+# environment, set for that one git process: git keeps no copy, in .git/config or anywhere else. Every helper git is
+# set up with is dropped first, so none of them stores it either. The helper answers for https://github.com alone,
+# git takes no other protocol and runs no askpass program, and TLS is checked for the URL, whatever config git reads.
+GITHUB_GIT = "https://github.com"
+PROTOCOLS = ("ext", "file", "git", "http", "https", "ssh")  # each turned off by name: a repository may allow one by name
+CREDENTIAL_VARIABLE = "FINKYDECK_GIT_TOKEN"  # the helper's own environment variable
+GIT_HELPER = f'!f() {{ test "$1" = get && printf "username=x-access-token\\npassword=%s\\n" "${CREDENTIAL_VARIABLE}"; }}; f'
+
+
+def github_url(repo):
+    """The HTTPS URL git pushes to and fetches from for a GitHub repository, "owner/name"."""
+    return f"{GITHUB_GIT}/{repo}.git"
+
+
+def github_https_repo(url):
+    """owner/name of a GitHub repository's HTTPS URL, which git reaches with the deck's token at github_url, whatever
+    user name the URL carries; "" for any other URL, such as one over SSH, which git reaches as you set it up."""
+    scheme, _, host = GITHUB_GIT.partition("://")
+    found = re.fullmatch(re.escape(f"{scheme}://") + r"(?:[^@/]+@)?" + re.escape(host)
+                         + r"/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?", url.strip())
+    return f"{found[1]}/{found[2]}" if found and found[2] not in (".", "..") else ""
+
+
+def credentials(url):
+    """The git options that give the token in credential_env to GitHub for `url`, and to no other host."""
+    scheme = GITHUB_GIT.partition(":")[0]
+    allowed = [f"protocol.{name}.allow=never" for name in PROTOCOLS] + ["protocol.allow=never", f"protocol.{scheme}.allow=always"]
+    return ["-c", "credential.helper=", "-c", f"credential.{GITHUB_GIT}.helper={GIT_HELPER}", "-c", f"http.{url}.sslVerify=true",
+            "-c", "core.askPass=", *[part for setting in allowed for part in ("-c", setting)]]
+
+
+def credential_env(token, environ=None):
+    """The whole environment of a git command run with `credentials`: the deck's own with no askpass program, the
+    token, and no prompt when GitHub refuses it."""
+    kept = {key: value for key, value in (os.environ if environ is None else environ).items() if key not in ("GIT_ASKPASS", "SSH_ASKPASS", "GIT_SSL_NO_VERIFY")}
+    return kept | {CREDENTIAL_VARIABLE: token, "GIT_TERMINAL_PROMPT": "0"}
+
+
 # What a session or review is given of the deck's environment. The deck's own gh calls need its GitHub
 # sign-in, and whatever else is exported where the deck starts; an agent working through code it was
 # handed gets only what it runs on: these names, its own settings and a project's pass_env. A background
