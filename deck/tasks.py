@@ -1375,8 +1375,9 @@ def deliver(task, source):
     """The folders that give the session the skill at `source`: one, whose .claude/skills holds a copy of it,
     which Claude Code loads from a folder it is given with --add-dir, and Copilot from COPILOT_SKILLS_DIRS.
     The copy is in the task's own folder, outside the worktree, so nothing of it is committed or shows in git
-    status, and a session that writes in it changes no skill that another session runs. It is made again at every start, and removed with none."""
-    added = folder(task) / ADDED_SKILLS
+    status, and a session that writes in it changes no skill that another session runs. It is made again at every start, and removed with none.
+    The folder is absolute, as the session runs in the worktree, where one relative to the deck's own leads elsewhere."""
+    added = folder(task).absolute() / ADDED_SKILLS
     shutil.rmtree(added, ignore_errors=True)
     if source is None:
         return []
