@@ -348,7 +348,8 @@ function activate(context) {
       return;
     }
     [session, cwd] = [now.session_id, now.worktree];
-    const line = model.attachLine(now, settings().claude);
+    // Typed into a terminal of the default profile, so quoted for the shell that profile runs.
+    const line = model.attachLine(now, settings().claude, model.shellKind(vscode.env.shell, process.platform));
     if (!/^\d+$/.test(String(id)) || !model.validSession(session) || !line) {
       vscode.window.showErrorMessage("That is not a deck task and session id.");
       return;

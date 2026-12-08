@@ -3,6 +3,10 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { execFileSync } = require("child_process");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
 const model = require("../model");
 
 const task = (id, state, extra = {}) => ({
@@ -832,20 +836,82 @@ test("a carried deck is updated by installing a newer package, so only Restart i
   assert.deepEqual(model.versionAdvice({ extension: "0.6.0", deck: "0.6.0", checkout: undefined }), []);
 });
 
+// Each candidate as one line, the command and its arguments, to compare lists at a glance.
+const lines = (candidates) => candidates.map(({ command, args }) => [command, ...args].join(" "));
+
 test("Python is looked for in the setting, versioned names, Homebrew, uv's folder and last python3", () => {
-  assert.deepEqual(model.pythonCandidates("~/py/bin/python3", "darwin", "/opt/me/"), [
+  assert.deepEqual(lines(model.pythonCandidates("~/py/bin/python3", "darwin", "/opt/me/")), [
     "~/py/bin/python3", "python3.14", "python3.13", "python3.12", "python3.11", "/opt/homebrew/bin/python3",
     "/usr/local/bin/python3", "/opt/me/.local/bin/python3", "python3"]);
-  const linux = model.pythonCandidates("", "linux", "/home/a");
+  const linux = lines(model.pythonCandidates("", "linux", "/home/a"));
   assert.equal(linux[0], "python3.14");
   assert.ok(!linux.includes("/opt/homebrew/bin/python3"));
-  assert.equal(model.pythonCandidates("python3", "darwin", "").filter((c) => c === "python3").length, 1);
+  assert.equal(lines(model.pythonCandidates("python3", "darwin", "")).filter((c) => c === "python3").length, 1);
+  assert.ok(model.pythonCandidates("", "darwin", "").every((c) => Array.isArray(c.args) && !c.args.length));
   assert.deepEqual(model.parsePythonProbe("3 12\n/opt/homebrew/bin/python3.12\n"),
                    { major: 3, minor: 12, executable: "/opt/homebrew/bin/python3.12", ok: true });
   assert.equal(model.parsePythonProbe("3 9\n/usr/bin/python3\n").ok, false);
   assert.equal(model.parsePythonProbe("4 0\n/x/python4").ok, true);
   for (const bad of ["", "3.12\n/x", "3 12\nrelative/python", "Python 3.12.1", null]) assert.equal(model.parsePythonProbe(bad), null, String(bad));
   assert.ok(model.PYTHON_PROBE.includes("sys.version_info[:2]"));
+});
+
+test("on Windows, Python is looked for through the py launcher, python.exe on PATH, then python.org's install folders", () => {
+  const home = "C:\\Users\\me\\";
+  const found = model.pythonCandidates("D:\\py\\python.exe", "win32", home, { LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local", ProgramFiles: "C:\\Program Files" });
+  assert.deepEqual(found.slice(0, 6), [
+    { command: "D:\\py\\python.exe", args: [] },
+    { command: "py", args: ["-3.14"] }, { command: "py", args: ["-3.13"] }, { command: "py", args: ["-3.12"] }, { command: "py", args: ["-3.11"] },
+    { command: "python.exe", args: [] }]);
+  assert.deepEqual(lines(found.slice(6)), [
+    "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python314\\python.exe",
+    "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+    "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+    "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+    "C:\\Program Files\\Python314\\python.exe", "C:\\Program Files\\Python313\\python.exe",
+    "C:\\Program Files\\Python312\\python.exe", "C:\\Program Files\\Python311\\python.exe"]);
+  // No POSIX names on Windows: python3.14 and python3 are not what python.org installs there.
+  assert.ok(!lines(found).some((line) => line.startsWith("python3") || line.startsWith("/")));
+  // Without the environment, the per-user folder is under the home folder, and Program Files on C:.
+  const bare = lines(model.pythonCandidates("", "win32", home));
+  assert.equal(bare[0], "py -3.14");
+  assert.ok(bare.includes("C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python312\\python.exe"));
+  assert.ok(bare.includes("C:\\Program Files\\Python311\\python.exe"));
+  // The probe gives back Windows' own path for the interpreter it ran.
+  assert.deepEqual(model.parsePythonProbe("3 13\r\nC:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe\r\n"),
+                   { major: 3, minor: 13, executable: "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe", ok: true });
+  for (const bad of ["3 12\nC:python.exe", "3 12\n\\python.exe", "3 12\n1:\\x", "3 12\n\\\\server\\python.exe", "3 12\n\\\\server"]) {
+    assert.equal(model.parsePythonProbe(bad), null, bad);
+  }
+  // One on a network share is absolute too, as finkydeck.python may name it.
+  assert.deepEqual(model.parsePythonProbe("3 12\r\n\\\\files\\tools\\Python312\\python.exe\r\n"),
+                   { major: 3, minor: 12, executable: "\\\\files\\tools\\Python312\\python.exe", ok: true });
+  assert.equal(model.setupRows({ missing: true, platform: "win32" })[0].fix, "winget install Python.Python.3.12");
+  assert.match(model.setupRows({ missing: true, platform: "win32" })[0].detail, /py -3\.14/);
+  assert.doesNotMatch(model.setupRows({ missing: true, platform: "win32" })[0].detail, /Homebrew/);
+});
+
+// The Python this machine runs the tests with, or null when there is none on PATH.
+function localPython() {
+  for (const name of process.platform === "win32" ? ["python"] : ["python3"]) {
+    try {
+      execFileSync(name, ["-c", "pass"], { stdio: "ignore", timeout: 10000 });
+      return name;
+    } catch {
+      // not this one
+    }
+  }
+  return null;
+}
+
+test("the probe prints the interpreter's path as UTF-8 whatever its stdout's own encoding", { skip: !localPython() && "no Python on PATH" }, () => {
+  // Python on Windows writes to a pipe in the ANSI code page; cp1252 stands in for it here, under a user's
+  // folder whose name is not ASCII.
+  const where = "C:\\Users\\Jos\u00e9\\AppData\\Local\\Programs\\Python\\Python313\\python.exe";
+  const env = { ...process.env, PYTHONIOENCODING: "cp1252", PYTHONUTF8: "0" };
+  const printed = execFileSync(localPython(), ["-c", `import sys;sys.executable=${JSON.stringify(where)};${model.PYTHON_PROBE}`],
+                               { env, encoding: "utf8", timeout: 10000 });
+  assert.equal(model.parsePythonProbe(printed).executable, where);
 });
 
 test("a project name is the folder's, made a bare TOML key", () => {
@@ -893,7 +959,15 @@ test("a project's setup gaps offer Trust folder and Create labels, and the sideb
   assert.equal(model.sidebarMessage({ command: "trustFolder", id: "trust-web-1" }, known).check.folder, "/work/shared");
   assert.equal(model.sidebarMessage({ command: "createLabels", id: "labels-web" }, known).check.project, "web");
   assert.equal(model.sidebarMessage({ command: "createLabels", id: "trust-web-1" }, known), null);
-  assert.equal(model.sidebarMessage({ command: "trustFolder", id: "trust-web-2" }, known), null);  // Create labels asks the deck for what its confirm showed: that repository, those labels.
+  assert.equal(model.sidebarMessage({ command: "trustFolder", id: "trust-web-2" }, known), null);
+  // A Windows folder is absolute too, so it gets the button rather than a cd line for a POSIX shell.
+  const windows = model.setupRows({ report: { ok: false, checks: [{ id: "trust-web-0", label: "Not trusted", ok: false,
+    fix: "cd 'C:\\work\\web' && claude", action: { kind: "trust", folder: "C:\\work\\web" } }] } });
+  assert.deepEqual([windows[0].fix, windows[0].action, windows[0].folder], ["Trust folder", "trustFolder", "C:\\work\\web"]);
+  for (const folder of ["C:work", "\\\\server\\share", "1:\\x"]) {
+    assert.equal(model.setupRows({ report: { checks: [{ id: "t", label: "x", ok: false, fix: "f", action: { kind: "trust", folder } }] } })[0].action,
+                 undefined, folder);
+  }  // Create labels asks the deck for what its confirm showed: that repository, those labels.
   assert.deepEqual(model.labelsCommand(rows[1]), ["labels", "web", "--repo=o/web", "--label=parked", "--json"]);
 });
 
@@ -1163,6 +1237,62 @@ test("Attach types only the deck's attach command, every word of it checked like
                         ["claude", "attach", "a".repeat(65)], ["claude", "attach", 5], Array(9).fill("x")]) {
     assert.equal(model.attachLine({ attach }, "claude"), null, JSON.stringify(attach));
   }
+});
+
+test("each shell gets an attach line it reads as one program and its words", () => {
+  const id = "aa8b4bdc-739d-4a0e-8017-edcddd568696";
+  const task = { attach: ["claude", "attach", id] };
+  // A plain command or path is typed as it is, in every shell.
+  for (const shell of ["posix", "powershell", "cmd"]) {
+    assert.equal(model.attachLine(task, "claude", shell), `claude attach ${id}`, shell);
+    assert.equal(model.attachLine({ attach: ["copilot", "--resume", id] }, "claude", shell), `copilot --resume ${id}`, shell);
+  }
+  assert.equal(model.attachLine(task, "C:\\tools\\claude.exe", "powershell"), `C:\\tools\\claude.exe attach ${id}`);
+  assert.equal(model.attachLine(task, "~/bin/claude", "posix"), `~/bin/claude attach ${id}`);
+  // A path with a space is quoted the way that shell quotes; PowerShell needs & to run a quoted string.
+  assert.equal(model.attachLine(task, "C:\\Program Files\\claude.exe", "powershell"), `& 'C:\\Program Files\\claude.exe' attach ${id}`);
+  assert.equal(model.attachLine(task, "C:\\it's here\\claude.exe", "powershell"), `& 'C:\\it''s here\\claude.exe' attach ${id}`);
+  assert.equal(model.attachLine(task, "C:\\Program Files\\claude.exe", "cmd"), `"C:\\Program Files\\claude.exe" attach ${id}`);
+  assert.equal(model.attachLine(task, "/My Apps/claude", "posix"), `'/My Apps/claude' attach ${id}`);
+  assert.equal(model.attachLine(task, "/it's/claude", "posix"), `'/it'\\''s/claude' attach ${id}`);
+  // Git Bash runs a word as a path only when it holds a /, and takes a backslash as an escape: a Windows
+  // path is given there with forward slashes, which it accepts.
+  assert.equal(model.attachLine(task, "C:\\tools\\claude.exe", "posix"), `'C:/tools/claude.exe' attach ${id}`);
+  assert.equal(model.attachLine(task, "C:\\Program Files\\claude.exe", "posix"), `'C:/Program Files/claude.exe' attach ${id}`);
+  // Nothing that cmd would expand, and no line break in any shell.
+  for (const claude of ["%TEMP%\\claude.exe", "a\"b", "x!y"]) assert.equal(model.attachLine(task, claude, "cmd"), null, claude);
+  for (const shell of ["posix", "powershell", "cmd"]) {
+    for (const claude of ["claude\nrm", "claude\r", "", "\0"]) assert.equal(model.attachLine(task, claude, shell), null, `${shell} ${JSON.stringify(claude)}`);
+  }
+  // PowerShell takes curly quotes as quotes too: each is doubled.
+  assert.equal(model.attachLine(task, "C:\\a \u2019b\\c.exe", "powershell"), `& 'C:\\a \u2019\u2019b\\c.exe' attach ${id}`);
+});
+
+test("a POSIX shell runs a Windows program's attach line as that program, not as a name to look up on PATH",
+     { skip: process.platform === "win32" && "a drive path is run here by Git Bash, on the Windows check" }, (t) => {
+  // C: is an ordinary folder name here, so the line runs relative to the folder that holds it, as a path.
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-attach-"));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(folder, "C:", "Program Files"), { recursive: true });
+  const program = path.join(folder, "C:", "Program Files", "claude.exe");
+  fs.writeFileSync(program, "#!/bin/sh\nprintf '%s\\n' ran \"$@\"\n", { mode: 0o755 });
+  const id = "aa8b4bdc-739d-4a0e-8017-edcddd568696";
+  const line = model.attachLine({ attach: ["claude", "attach", id] }, "C:\\Program Files\\claude.exe", "posix");
+  const out = execFileSync("/bin/sh", ["-c", line], { cwd: folder, encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
+  assert.deepEqual(out.trim().split("\n"), ["ran", "attach", id]);
+});
+
+test("the attach terminal's shell is read from its path, and defaults to the platform's", () => {
+  const kinds = {
+    "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe": "powershell",
+    "C:\\Program Files\\PowerShell\\7\\pwsh.exe": "powershell", "/usr/local/bin/pwsh": "powershell",
+    "C:\\Windows\\System32\\cmd.exe": "cmd", "C:\\WINDOWS\\system32\\CMD.EXE": "cmd",
+    "C:\\Program Files\\Git\\bin\\bash.exe": "posix", "/bin/zsh": "posix", "/opt/homebrew/bin/fish": "posix",
+  };
+  for (const [shell, kind] of Object.entries(kinds)) assert.equal(model.shellKind(shell, "win32"), kind, shell);
+  assert.equal(model.shellKind("", "win32"), "powershell");
+  assert.equal(model.shellKind(undefined, "darwin"), "posix");
+  assert.equal(model.shellKind("/bin/bash", "darwin"), "posix");
 });
 
 test("only macOS runs the deck, and elsewhere the extension says what the deck itself says", () => {

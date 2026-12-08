@@ -1,5 +1,6 @@
 // The deck the extension carries, in runtime/deck/, and the stable copy of it that the deck runs from:
-// <deck home>/runtime/<version>/deck/, with runtime/current linking the version Start last ran. An
+// <deck home>/runtime/<version>/deck/, with runtime/current linking the version Start last ran (a
+// symbolic link, or on Windows a directory junction, which needs no administrator). An
 // extension update moves the extension's own folder, so the deck never runs from there. No `vscode`
 // import, so `node --test` can check it against temporary folders.
 "use strict";
@@ -54,14 +55,42 @@ function toRemove(names, version, keep = 2) {
   return others.slice(Math.max(0, keep - 1));
 }
 
+// Point <root>/current at <root>/<version>. Elsewhere a new link is renamed over the old one, so current
+// always names some version. Windows refuses that rename while current exists, so there the junction is
+// removed and made again; Start does this only with the deck stopped. A junction holds an absolute path.
+function pointCurrent(root, version, platform) {
+  const current = path.join(root, "current");
+  if (platform === "win32") {
+    let seen = null;
+    try {
+      seen = fs.lstatSync(current);
+    } catch {
+      // nothing there yet
+    }
+    if (seen && !seen.isSymbolicLink()) throw new Error(`${current} is not the link FinkyDeck makes. Remove it, then Start again.`);
+    if (seen) fs.unlinkSync(current); // removes the junction, never what it points at
+    fs.symlinkSync(path.resolve(root, version), current, "junction");
+    return current;
+  }
+  const link = path.join(root, scratchName("current", version));
+  fs.symlinkSync(version, link);
+  try {
+    fs.renameSync(link, current); // replaces the old link in one step
+  } catch (error) {
+    fs.rmSync(link, { force: true });
+    throw error;
+  }
+  return current;
+}
+
 // Copy the carried deck to <root>/<version> unless it is there already, and return that folder. A copy
 // goes to a scratch folder first and is renamed into place, so a half-written copy is never run. With
 // `start`, the deck is stopped and about to run: a copy that differs from the carried one (a rebuilt
-// package of the same version) is replaced, runtime/current is pointed at this version in one rename,
+// package of the same version) is replaced, runtime/current is pointed at this version (pointCurrent),
 // and all but the two newest versions are removed. Without it, as for doctor, a copy in place is
 // used as it is, since a running deck may be reading it.
-/** @param {{ bundled: string, root: string, start?: boolean, keep?: number, now?: number }} options */
-function prepare({ bundled, root, start = false, keep = 2, now = Date.now() }) {
+/** @param {{ bundled: string, root: string, start?: boolean, keep?: number, now?: number, platform?: string }} options */
+function prepare({ bundled, root, start = false, keep = 2, now = Date.now(), platform = process.platform }) {
   const version = bundledVersion(bundled);
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const target = path.join(root, version);
@@ -85,14 +114,7 @@ function prepare({ bundled, root, start = false, keep = 2, now = Date.now() }) {
   }
   const current = path.join(root, "current");
   if (start) {
-    const link = path.join(root, scratchName("current", version));
-    fs.symlinkSync(version, link);
-    try {
-      fs.renameSync(link, current); // replaces the old link in one step
-    } catch (error) {
-      fs.rmSync(link, { force: true });
-      throw error;
-    }
+    pointCurrent(root, version, platform);
     for (const name of toRemove(fs.readdirSync(root), version, keep)) fs.rmSync(path.join(root, name), { recursive: true, force: true });
     for (const name of fs.readdirSync(root).filter((n) => LEFTOVER.test(n))) {
       const at = path.join(root, name);
