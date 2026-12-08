@@ -36,29 +36,34 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      - name: install Claude Code with its own Windows installer
-        if: matrix.agent == 'claude'
+      # A failed install is one of the results: the probe still runs, is told so, and writes the agent's row.
+      - name: install Claude Code with its own Windows installer, or Codex or Copilot from npm
+        id: install
+        continue-on-error: true
         shell: pwsh
+        env:
+          AGENT: ${{ matrix.agent }}
         run: |
-          irm https://claude.ai/install.ps1 | iex
-          Add-Content $env:GITHUB_PATH "$env:USERPROFILE\.local\bin"
-      - name: install Codex
-        if: matrix.agent == 'codex'
-        run: npm install -g @openai/codex
-      - name: install Copilot
-        if: matrix.agent == 'copilot'
-        run: npm install -g @github/copilot
+          switch ($env:AGENT) {
+            'claude' {
+              irm https://claude.ai/install.ps1 | iex
+              Add-Content $env:GITHUB_PATH "$env:USERPROFILE\.local\bin"
+            }
+            'codex' { npm install -g @openai/codex }
+            'copilot' { npm install -g @github/copilot }
+          }
       - name: probe
         env:
           AGENT: ${{ matrix.agent }}
+          PROBE_INSTALL: ${{ steps.install.outcome }}
           FINKYDECK_HOME: ${{ runner.temp }}/deck-home
           ANTHROPIC_API_KEY: ${{ matrix.agent == 'claude' && secrets.ANTHROPIC_API_KEY || '' }}
           OPENAI_API_KEY: ${{ matrix.agent == 'codex' && secrets.OPENAI_API_KEY || '' }}
           COPILOT_GITHUB_TOKEN: ${{ matrix.agent == 'copilot' && secrets.COPILOT_GITHUB_TOKEN || '' }}
         run: |
           {
-            echo "| agent | found | signin | worker | review | stop | deck_worker | paths |"
-            echo "|---|---|---|---|---|---|---|---|"
+            echo "| agent | install | found | signin | worker | review | stop | deck_worker | paths |"
+            echo "|---|---|---|---|---|---|---|---|---|"
             python scripts/agent_probe.py "$AGENT" probe-out
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

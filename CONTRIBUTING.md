@@ -40,12 +40,12 @@ tests and the deck's own commands on `windows-latest` and uploads each log. Dele
 `sh scripts/windows-probe.sh delete` once the logs are saved.
 
 To see how Claude Code, Codex and Copilot themselves run headless on Windows, run
-`sh scripts/agent-probe.sh push REMOTE`, where REMOTE is a private repository, never this one, whose run
-logs are public. Give that repository an environment `windows-agent-probe` holding `ANTHROPIC_API_KEY`,
-`OPENAI_API_KEY` and `COPILOT_GITHUB_TOKEN` first. `scripts/agent-probe.yml` runs `scripts/agent_probe.py`
+`sh scripts/agent-probe.sh push OWNER/NAME`, where OWNER/NAME is a private repository on GitHub, never this
+one, whose run logs are public. Give that repository an environment `windows-agent-probe` holding
+`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `COPILOT_GITHUB_TOKEN` first; the push stops while one is missing. `scripts/agent-probe.yml` runs `scripts/agent_probe.py`
 once per agent on `windows-latest`: install, sign-in, a turn with JSON events, the deck's reviewer, a stop
 and the processes it leaves, and the files the agent wrote under the home folder. Each job's summary has
-the agent's row. Delete the branch with `sh scripts/agent-probe.sh delete REMOTE`, then the environment.
+the agent's row. Delete the branch with `sh scripts/agent-probe.sh delete OWNER/NAME`, then the environment.
 
 ## How changes are made
 

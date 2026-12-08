@@ -3,14 +3,23 @@
 scripts/agent-probe.yml runs it on a hosted Windows runner, one job per agent, signed in with a key or a token
 from the environment. It writes OUT/AGENT.json and prints one Markdown table row for the job summary.
 
+  install      how the workflow's install step ended; when it failed, every check up to paths is skipped
   found        where the command is, what launches it, its version, and whether its bare name starts, as the
                deck starts every command
-  signin       a key sign-in where the agent takes one, then the deck's own sign-in check
+  signin       a key sign-in where the agent takes one; then what the agent's status command says (for Copilot,
+               whether a token is there), apart from whether the deck's own check lets it start, which it does
+               when it cannot tell
   worker       one turn with JSON events on standard output, one per line: every line is read as JSON
   review       the deck's own reviewer, on a file with a bug in it, and the deck's check of its findings
   stop         a turn that runs a long command, ended first with Ctrl+Break and then with taskkill /T: which
-               of its processes are still there after each (Windows only)
-  deck_worker  the deck's own worker started on that long command, and the deck's own stop
+               of the session's processes are still there after each (Windows only)
+  deck_worker  the deck's own worker started on that long command, and which of the session's processes are
+               still there after the deck's own stop
+
+The long command counts as started once ping itself runs, since the agent's own command line names it. A
+session's processes are the agent the probe started, those whose command line names the long command and the
+processes above them up to the probe, and every process below any of these, gathered at each listing until the
+last, so a process started late or left behind by one that ended is still checked.
   paths        every file changed under the home folder (and ProgramData) since the probe began
 
 worker and stop run with the whole environment, to learn how the agent itself behaves; signin, review and
@@ -97,9 +106,9 @@ def events_of(out):
     return {"lines": len(lines), "not_json": bad, "types": dict(types)}
 
 
-def descendants(table, root):
-    """The pids of `root` and every process below it, from rows that start (pid, parent pid)."""
-    tree, grew = {root}, True
+def descendants(table, *roots):
+    """The pids of `roots` and every process below them, from rows that start (pid, parent pid)."""
+    tree, grew = set(roots), True
     while grew:
         below = {row[0] for row in table if row[1] in tree} - tree
         tree, grew = tree | below, bool(below)
@@ -114,33 +123,60 @@ def processes():
             for row in (rows if isinstance(rows, list) else [rows])]
 
 
+def names_marker(row):
+    return MARKER in row[3]
+
+
 def marked(row):
-    return "-n 297" in row[3]
+    """Whether `row` is the long command itself, not a process whose command line only names it."""
+    return row[2].lower() == "ping.exe" and names_marker(row)
 
 
-def wait_for_marker(root=None, seconds=180, running=lambda: None):
-    """The process rows below `root` (anywhere, for None) once the long command runs there, or when time is up
-    or `running` gives an exit status."""
-    ends, rows = time.monotonic() + seconds, []
+def lineage(parent, pid):
+    """`pid` and each running process above it, from a map of pid to parent pid."""
+    line = set()
+    while pid in parent and pid not in line:
+        line.add(pid)
+        pid = parent[pid]
+    return line
+
+
+def session(table, known, roots=()):
+    """`known` (pid: name) with the session's processes in `table` added: `roots`, every process whose command
+    line names the long command and those above it up to the probe, and every process below any of them."""
+    parent = {row[0]: row[1] for row in table}
+    mine = lineage(parent, os.getpid())
+    seeds = {*known, *roots}.union(*(lineage(parent, row[0]) - mine for row in table if names_marker(row)))
+    tree = descendants(table, *seeds)
+    known.update({row[0]: row[2] for row in table if row[0] in tree})
+    return known
+
+
+def watch(known, roots=(), seconds=180, running=lambda: None):
+    """Gather the session's processes into `known` until the long command runs among them: whether it did before
+    time was up or `running` gave an exit status."""
+    ends = time.monotonic() + seconds
     while time.monotonic() < ends and running() is None:
         table = processes()
-        tree = descendants(table, root) if root else {row[0] for row in table}
-        rows = [row for row in table if row[0] in tree]
-        if any(map(marked, rows)):
-            break
+        session(table, known, roots)
+        if any(marked(row) for row in table if row[0] in known):
+            return True
         time.sleep(2)
-    return rows
+    return False
 
 
-def left(rows, seconds):
-    """The names of `rows` still running after `seconds`, matched by pid and name."""
+def left(known, seconds, roots=()):
+    """The names of the session's processes still running after `seconds`, matched by pid and name, taking in
+    those started since `known` was last gathered."""
     time.sleep(seconds)
-    now = {(row[0], row[2]) for row in processes()}
-    return sorted(row[2] for row in rows if (row[0], row[2]) in now)
+    table = processes()
+    session(table, known, roots)
+    now = {(row[0], row[2]) for row in table}
+    return sorted(name for pid, name in known.items() if (pid, name) in now)
 
 
 def end_marked():
-    for row in filter(marked, processes()):
+    for row in filter(names_marker, processes()):
         subprocess.run(["taskkill", "/F", "/PID", str(row[0])], capture_output=True, check=False)
 
 
@@ -157,10 +193,15 @@ def found(agent, env, cwd):
 
 
 def signin(agent, env, cwd):
-    facts = {}
+    facts, pass_env = {}, PASS_ENV.get(agent, ())
     if agent == "codex" and env.get("OPENAI_API_KEY"):
         facts["key_login_exit"] = run(["codex", "login", "--with-api-key"], env, stdin=env["OPENAI_API_KEY"]).returncode
-    return facts | {"signed_in": tools.signed_in(agent, PASS_ENV.get(agent, ()), fresh=True)}
+    if agent in tools.SIGN_IN:
+        said = tools.SIGN_IN[agent][0](tools.agent_env(agent, pass_env))
+    else:
+        said = tools.status_says(agent, tools.agent_env(agent, pass_env))
+    return facts | {"reading": {True: "signed in", False: "signed out", None: "unread"}[said],
+                    "deck_gate": tools.signed_in(agent, pass_env, fresh=True)}
 
 
 def worker(agent, env, cwd):
@@ -191,16 +232,16 @@ def stop(agent, env, cwd):
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
     try:
-        rows = wait_for_marker(child.pid, running=child.poll)
-        facts = {"marker_ran": any(map(marked, rows)), "tree": sorted(row[2] for row in rows),
+        known = {}
+        facts = {"marker_ran": watch(known, {child.pid}, running=child.poll), "tree": sorted(known.values()),
                  "exit_before_stop": child.poll()}
         try:  # a step with no console of its own cannot send it one
             child.send_signal(signal.CTRL_BREAK_EVENT)
         except OSError as error:
             facts["ctrl_break"] = str(error)
-        facts["left_after_ctrl_break"] = left(rows, 10)
+        facts["left_after_ctrl_break"] = left(known, 10, {child.pid})
         ended = subprocess.run(["taskkill", "/T", "/F", "/PID", str(child.pid)], capture_output=True, check=False)
-        return facts | {"taskkill_exit": ended.returncode, "left_after_taskkill": left(rows, 5)}
+        return facts | {"taskkill_exit": ended.returncode, "left_after_taskkill": left(known, 5, {child.pid})}
     finally:
         end_marked()
 
@@ -210,16 +251,17 @@ def deck_worker(agent, env, cwd):
         return {"skipped": "the deck has no Codex worker"}
     if not WINDOWS:
         return {"skipped": "not Windows"}
+    known = {}
     try:
         if agent == "claude":
-            session = tools.launch(cwd, "deck-1-1", LONG, "bypassPermissions")
-            facts = {"marker_ran": any(map(marked, wait_for_marker()))}
-            tools.stop(session)
+            launched = tools.launch(cwd, "deck-1-1", LONG, "bypassPermissions")
+            facts = {"marker_ran": watch(known), "tree": sorted(known.values())}
+            tools.stop(launched)
         else:
             copilot.Copilot().start(cwd, "deck-1-1", LONG, "bypassPermissions", pass_env=PASS_ENV[agent])
-            facts = {"marker_ran": any(map(marked, wait_for_marker()))}
+            facts = {"marker_ran": watch(known), "tree": sorted(known.values())}
             copilot.Copilot().stop("deck-1-1", PASS_ENV[agent])
-        return facts | {"left_after_stop": left([row for row in processes() if marked(row)], 10)}
+        return facts | {"left_after_stop": left(known, 10)}
     finally:
         end_marked()
 
@@ -278,14 +320,18 @@ def main(agent, out):
     with tempfile.TemporaryDirectory() as work:
         cwd = Path(work).resolve()
         subprocess.run(["git", "init", "-q"], cwd=cwd, capture_output=True, check=False)  # Codex reviews in a repository
+        report["steps"]["install"] = {"outcome": env.get("PROBE_INSTALL") or "unknown"}
         for name, step in STEPS:
-            report["steps"][name] = attempt(step, agent, env, cwd)
+            if env.get("PROBE_INSTALL") == "failure":
+                report["steps"][name] = {"skipped": "the install failed"}
+            else:
+                report["steps"][name] = attempt(step, agent, env, cwd)
         report["steps"]["paths"] = attempt(lambda *_: paths(env, since, [out, cwd]), agent, env, cwd)
     text = clean(json.dumps(report, indent=1), env)
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{agent}.json").write_text(text + "\n", encoding="utf-8")
     steps = json.loads(text)["steps"]
-    print(clean("| " + " | ".join([agent, *(brief(steps[name]) for name in (*dict(STEPS), "paths"))]) + " |", env))
+    print(clean("| " + " | ".join([agent, *(brief(steps[name]) for name in ("install", *dict(STEPS), "paths"))]) + " |", env))
 
 
 if __name__ == "__main__":
