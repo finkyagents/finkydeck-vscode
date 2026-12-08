@@ -403,7 +403,7 @@ WITHOUT_CONFIG = {"doctor": doctor_command, "init": init_command, "add-project":
 
 def main():
     args = parser().parse_args()
-    config.HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    config.make_home()
     if args.action in WITHOUT_CONFIG:
         return WITHOUT_CONFIG[args.action](args)
     cfg = config.load()

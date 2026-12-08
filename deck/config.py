@@ -706,32 +706,57 @@ def clean(value):
     return value
 
 
+def make_home():
+    """Make the deck's home unless it is there, yours alone (0700, or a Windows access list); undone if that fails."""
+    try:
+        HOME.mkdir(mode=0o700, parents=True)
+    except FileExistsError:
+        return
+    try:
+        system.keep_to_user(HOME, folder=True)
+    except OSError:
+        HOME.rmdir()
+        raise
+
+
 @contextlib.contextmanager
 def locked():
     """config.lock, held from a read of config.toml to its replace, so two writers both keep theirs."""
-    HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    make_home()
     with system.locked(HOME / "config.lock"):
         yield
 
 
 def write_private(path, text, replace=False):
-    """Write a file only you can read, in one step. Without replace, refuse one that exists."""
+    """Write a file only you can read, in one step: mode 0600, or on Windows made yours alone before the text is
+    written. Without replace, refuse one that exists. A file not fully written is removed."""
     if not replace:
         with os.fdopen(system.open_no_follow(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "w", encoding="utf-8") as file:
-            file.write(text)
+            written(file, path, text)
         return
     temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     with os.fdopen(system.open_no_follow(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC), "w", encoding="utf-8") as file:
+        written(file, temp, text)
+    temp.replace(path)
+
+
+def written(file, path, text):
+    """Write `text` to the file just created at `path`, once only you can reach it; remove it if that fails."""
+    try:
+        system.keep_to_user(path)
         file.write(text)
         file.flush()
         os.fsync(file.fileno())
-    temp.replace(path)
+    except BaseException:
+        file.close()
+        path.unlink(missing_ok=True)
+        raise
 
 
 def init(port=None):
     """Write a commented config.toml, mode 0600, unless the deck's home already has one. Returns its
     path and whether it was written now."""
-    HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    make_home()
     path = HOME / "config.toml"
     port = int(port) if port else None
     try:

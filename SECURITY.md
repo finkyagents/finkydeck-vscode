@@ -104,6 +104,14 @@ files keeps its original content.
   contents, whatever more the App's manifest grants; it keeps the token in memory until five minutes before it
   lapses, and drops it when GitHub refuses it, as Accept tries a kept one on the repository before it pushes.
   The deck still pushes with your git credentials.
+- **On Windows** the items the login Keychain keeps on macOS are generic credentials in Credential Manager,
+  your own, kept on this computer and not roamed, each named `<service>/<account>` with the same service and
+  account. The deck reads and writes them through Windows's own calls, so no secret passes through another
+  program. One holds at most 2560 bytes: a longer secret is refused before anything is written, never split.
+  Where macOS gives the deck's home mode 0700 and `token.hash`, `config.toml` and its other private files
+  mode 0600, Windows gives each an access list of one entry, your full control, with none inherited from the
+  folders above; a file gets it before anything is written to it, and one Windows refuses it is removed. A
+  home made before the deck did this keeps the access list it had.
 - **The deck holds no other credential.** The `gh`, worker and reviewer sign-ins stay in their own
   keychain entries, and the deck never reads them.
 - **Worker and reviewer sessions get an allow-listed environment.** Of what is exported where the deck

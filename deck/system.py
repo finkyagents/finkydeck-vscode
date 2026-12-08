@@ -7,7 +7,8 @@ descriptor, whether a process runs, when it began and the environment it was sta
 starting one that outlives the deck, leaves its pid and exit status in files and holds a lock while it runs,
 starting a command in a sandbox and what that sandbox blocks, waiting until a pipe has something to read,
 how to install each command the deck runs, where Claude Code's managed settings live, the deck as a login service (a launchd LaunchAgent):
-defining and loading it, whether it runs as one, and unloading it, and a secret kept in the login Keychain.
+defining and loading it, whether it runs as one, and unloading it, and a secret kept in the login Keychain, or on
+Windows in Credential Manager, and a file or folder only the user may reach.
 
 The locks, the opens, the private file and the process groups (a Job Object) have a Windows path too, so the deck imports and its tests run there, and remove_tree removes a folder Windows holds on to."""
 import contextlib
@@ -547,7 +548,9 @@ def failed(done, verb, hexed=False):
 def keychain_read(service, account, lines=False):
     """The secret the login Keychain keeps as `service` and `account`, or None when it keeps none. `security` prints
     a secret with a character it does not print, such as a newline, as hex instead: with `lines`, for a secret that
-    is never hex digits alone, such as a PEM key, that hex is read back to its text."""
+    is never hex digits alone, such as a PEM key, that hex is read back to its text. Windows: Credential Manager."""
+    if WINDOWS:
+        return credential_read(service, account)
     done = security(["find-generic-password", "-s", service, "-a", account, "-w"])
     if done.returncode == KEYCHAIN_MISSING:
         return None
@@ -562,6 +565,11 @@ def keychain_read(service, account, lines=False):
 def keychain_has(service, account, timeout=10):
     """Whether the login Keychain keeps an item as `service` and `account`: True, False, or None when it cannot be
     asked within `timeout` seconds. Without -w or -g `security` prints no secret, and what it prints is discarded."""
+    if WINDOWS:
+        try:
+            return credential_read(service, account) is not None
+        except OSError:
+            return None
     try:
         done = subprocess.run(["security", "find-generic-password", "-s", service, "-a", account], timeout=timeout,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
@@ -576,6 +584,8 @@ def keychain_write(service, account, secret):
     `security` reads is refused before anything is written."""
     if not (KEYCHAIN_NAME.fullmatch(service) and KEYCHAIN_NAME.fullmatch(account)):
         raise ValueError(f"Not a Keychain name the deck uses: {service} {account}")
+    if WINDOWS:
+        return credential_write(service, account, secret)
     command = f"add-generic-password -U -s {service} -a {account} -X "
     encoded = secret.encode()
     if len(command) + 2 * len(encoded) + 2 > SECURITY_LINE:
@@ -588,6 +598,128 @@ def keychain_write(service, account, secret):
 
 def keychain_delete(service, account):
     """Drop what the login Keychain keeps as `service` and `account`, if it keeps anything."""
+    if WINDOWS:
+        return credential_delete(service, account)
     done = security(["delete-generic-password", "-s", service, "-a", account])
     if done.returncode not in (0, KEYCHAIN_MISSING):
         raise failed(done, "delete-generic-password")
+
+
+# On Windows each secret is a generic credential of the user's in Credential Manager, named service/account as keytar
+# names one, kept on this computer and not roamed to others, its blob the secret's UTF-8. Windows refuses a blob
+# over 5 * 512 bytes; a longer secret is refused, not split.
+CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE, CRED_MAX_BLOB, ERROR_NOT_FOUND = 1, 2, 5 * 512, 1168
+# A protected access list (none inherited from above) with one entry: full control for the user, and with OICI
+# inherited by everything a folder holds.
+SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION = 1, 0x4, 0x80000000
+TOKEN_QUERY, TOKEN_USER, SDDL_REVISION_1 = 0x8, 1, 1
+
+
+class Credential(ctypes.Structure):  # CREDENTIALW
+    _fields_ = (("Flags", ctypes.c_uint32), ("Type", ctypes.c_uint32), ("TargetName", ctypes.c_wchar_p),
+                ("Comment", ctypes.c_wchar_p), ("LastWritten", ctypes.c_uint32 * 2),
+                ("CredentialBlobSize", ctypes.c_uint32), ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)),
+                ("Persist", ctypes.c_uint32), ("AttributeCount", ctypes.c_uint32), ("Attributes", ctypes.c_void_p),
+                ("TargetAlias", ctypes.c_wchar_p), ("UserName", ctypes.c_wchar_p))
+
+
+@functools.cache
+def advapi32():
+    """The advapi32 calls for credentials and access lists, with kernel32's LocalFree and GetCurrentProcess, typed."""
+    if sys.platform != "win32":
+        raise OSError(errno.ENOSYS, "Not Windows")
+    out, flag, number, text = ctypes.c_void_p, ctypes.c_int, ctypes.c_uint32, ctypes.c_wchar_p
+    held, written = ctypes.POINTER(ctypes.POINTER(Credential)), ctypes.POINTER(Credential)
+    calls = {"CredWriteW": (flag, (written, number)), "CredReadW": (flag, (text, number, number, held)),
+             "CredDeleteW": (flag, (text, number, number)), "CredFree": (None, (out,)),
+             "OpenProcessToken": (flag, (out, number, ctypes.POINTER(out))),
+             "GetTokenInformation": (flag, (out, flag, out, number, ctypes.POINTER(number))),
+             "ConvertSidToStringSidW": (flag, (out, ctypes.POINTER(out))),
+             "ConvertStringSecurityDescriptorToSecurityDescriptorW": (flag, (text, number, ctypes.POINTER(out), out)),
+             "GetSecurityDescriptorDacl": (flag, (out, ctypes.POINTER(flag), ctypes.POINTER(out), ctypes.POINTER(flag))),
+             "SetNamedSecurityInfoW": (number, (text, flag, number, out, out, out, out)),
+             "LocalFree": (out, (out,)), "GetCurrentProcess": (out, ())}
+    found = {}
+    for name, (result, arguments) in calls.items():
+        library = "kernel32" if name in ("LocalFree", "GetCurrentProcess") else "advapi32"
+        call = getattr(ctypes.WinDLL(library, use_last_error=True), name)
+        call.restype, call.argtypes = result, arguments
+        found[name] = call
+    return SimpleNamespace(**found)
+
+
+def credential_failed(verb, service):
+    return OSError(f"Windows Credential Manager could not {verb} the {service} credential (Windows error {last_error()})")
+
+
+def credential_read(service, account):
+    found, windows = ctypes.POINTER(Credential)(), advapi32()
+    if not windows.CredReadW(f"{service}/{account}", CRED_TYPE_GENERIC, 0, ctypes.pointer(found)):
+        if last_error() == ERROR_NOT_FOUND:
+            return None
+        raise credential_failed("read", service)
+    try:
+        kept = found.contents
+        return ctypes.string_at(kept.CredentialBlob, kept.CredentialBlobSize).decode("utf-8", errors="replace")
+    finally:
+        windows.CredFree(found)
+
+
+def credential_write(service, account, secret):
+    """Keep `secret` as `service` and `account`, in place of what was kept; one too long is refused unwritten."""
+    encoded = secret.encode()
+    if len(encoded) > CRED_MAX_BLOB:
+        raise OSError(f"Windows Credential Manager keeps a secret of {CRED_MAX_BLOB} bytes at most; this one has "
+                      f"{len(encoded)}")
+    blob = (ctypes.c_ubyte * max(len(encoded), 1)).from_buffer_copy(encoded.ljust(1, b"\0"))
+    given = Credential(Type=CRED_TYPE_GENERIC, TargetName=f"{service}/{account}", UserName=account,
+                       Persist=CRED_PERSIST_LOCAL_MACHINE, CredentialBlobSize=len(encoded),
+                       CredentialBlob=ctypes.cast(blob, ctypes.POINTER(ctypes.c_ubyte)))
+    if not advapi32().CredWriteW(ctypes.pointer(given), 0):
+        raise credential_failed("keep", service)
+
+
+def credential_delete(service, account):
+    if not advapi32().CredDeleteW(f"{service}/{account}", CRED_TYPE_GENERIC, 0) and last_error() != ERROR_NOT_FOUND:
+        raise credential_failed("drop", service)
+
+
+@functools.cache
+def user_sid():
+    """The security identifier of the user the deck runs as, such as S-1-5-21-...-1001, from its process's token."""
+    windows, token, text = advapi32(), ctypes.c_void_p(), ctypes.c_void_p()
+    user, size = ctypes.create_string_buffer(256), ctypes.c_uint32(0)  # TOKEN_USER and a SID of 68 bytes at most
+    if not windows.OpenProcessToken(windows.GetCurrentProcess(), TOKEN_QUERY, ctypes.pointer(token)):
+        raise OSError(f"Windows gave no token of this process (Windows error {last_error()})")
+    with opened(token.value):
+        if not (windows.GetTokenInformation(token, TOKEN_USER, user, len(user), ctypes.pointer(size))
+                # TOKEN_USER opens with a pointer to the SID, which lies in the same buffer
+                and windows.ConvertSidToStringSidW(ctypes.c_void_p.from_buffer(user).value, ctypes.pointer(text))):
+            raise OSError(f"Windows did not name the user who runs the deck (Windows error {last_error()})")
+    try:
+        return ctypes.wstring_at(text)
+    finally:
+        windows.LocalFree(text)
+
+
+def keep_to_user(path, folder=False):
+    """Let only the user the deck runs as reach `path` on Windows: its access list becomes the user's full control
+    alone, none inherited from the folders above, and for a `folder` inherited by all it holds. Elsewhere the modes
+    0600 and 0700 the deck creates its files and folders with do this, and nothing is changed."""
+    if not WINDOWS:
+        return
+    windows, described, dacl, present, defaulted = advapi32(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_int(), ctypes.c_int()
+    entry = f"D:P(A;{'OICI' if folder else ''};FA;;;{user_sid()})"
+    try:  # LocalFree of a descriptor never made frees nothing
+        if not (windows.ConvertStringSecurityDescriptorToSecurityDescriptorW(entry, SDDL_REVISION_1,
+                                                                             ctypes.pointer(described), None)
+                and windows.GetSecurityDescriptorDacl(described, ctypes.pointer(present), ctypes.pointer(dacl),
+                                                      ctypes.pointer(defaulted))):
+            raise OSError(f"Windows refused the access list for {path} (Windows error {last_error()})")
+        code = windows.SetNamedSecurityInfoW(str(path), SE_FILE_OBJECT,
+                                             DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                                             None, None, dacl, None)
+    finally:
+        windows.LocalFree(described)
+    if code:
+        raise OSError(f"Windows could not make {path} yours alone (Windows error {code})")
