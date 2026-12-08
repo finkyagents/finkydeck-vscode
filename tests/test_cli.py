@@ -243,6 +243,7 @@ class InstallTest(DeckTest):
         (_, _, _, environment, _), = self.install({"gh": "tools/gh", "git": "/usr/bin/git"})
         self.assertEqual(environment["PATH"], f"{Path.cwd() / 'tools'}:/usr/bin:/bin:/usr/sbin:/sbin")
 
+    @unittest.skipUnless(sys.platform == "darwin", "the login service is a launchd job")
     def test_the_login_service_runs_the_deck_at_login_and_keeps_it_running(self):
         home = Path(self.temp.name)  # a home with no Library/LaunchAgents yet, as on a new account
         ran = []

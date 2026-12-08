@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import sys
 import threading
 import time
 import tomllib
@@ -199,13 +200,14 @@ class BoardTest(ProjectTest):
         self.assertEqual(sorted(path.name for path in elsewhere.iterdir()), ["a.json", "other-1.json"])
         self.assertIn("is a link", said.getvalue())
 
+    @unittest.skipIf(sys.platform == "win32", "Windows opens no folder as a descriptor")
     def test_a_boards_folder_that_cannot_be_read_still_lists_the_boards(self):
         self.widgets()
         folder = config.HOME / "boards"
         folder.mkdir(parents=True)
         (folder / "acme-2.json").write_text("{}", encoding="utf-8")
         opened = []
-        real_open, real_scandir = board.system.open_no_follow, os.scandir
+        real_open, real_scandir = board.system.open_folder, os.scandir
 
         def recorded(*args, **kwargs):
             opened.append(real_open(*args, **kwargs))
@@ -215,7 +217,7 @@ class BoardTest(ProjectTest):
             if isinstance(path, int):
                 raise OSError(errno.EMFILE, "Too many open files")
             return real_scandir(path)
-        with (patch.object(board.system, "open_no_follow", recorded), patch.object(os, "scandir", refused),
+        with (patch.object(board.system, "open_folder", recorded), patch.object(os, "scandir", refused),
               patch.object(os, "close", wraps=os.close) as closed,
               patch("sys.stderr", new_callable=io.StringIO) as said):
             listed = board.boards(self.cfg)

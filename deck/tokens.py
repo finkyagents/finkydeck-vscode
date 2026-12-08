@@ -20,7 +20,6 @@ import hmac
 import json
 import os
 import re
-import stat
 import sys
 import threading
 import time
@@ -112,7 +111,7 @@ def load():
         raise ValueError(f"{path()} could not be read: {error}") from None
     with os.fdopen(handle, "rb") as file:
         found = os.fstat(handle)
-        if not stat.S_ISREG(found.st_mode) or found.st_uid != os.getuid() or found.st_mode & 0o022:
+        if not system.private_file(found):
             raise ValueError(f"{path()} must be a file of your own that only you can write")
         try:
             saved = json.loads(file.read(64_000))

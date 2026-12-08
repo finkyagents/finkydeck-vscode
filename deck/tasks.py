@@ -120,7 +120,7 @@ def take_report(task):
     """Copy the session's report out of the worktree, refusing links and oversized files."""
     source = work(task) / REPORT
     try:
-        handle = system.open_no_follow(source, os.O_RDONLY | os.O_NONBLOCK)
+        handle = system.open_no_follow(source, os.O_RDONLY | system.NO_WAIT)
     except FileNotFoundError:
         return
     except OSError as error:
@@ -152,7 +152,7 @@ def descend(folder_fd, parts):
     """Open each folder in turn below folder_fd, refusing a link at any step; closes folder_fd."""
     try:
         for part in parts:
-            inner = system.open_no_follow(part, os.O_RDONLY | os.O_DIRECTORY, dir_fd=folder_fd)
+            inner = system.open_folder(part, dir_fd=folder_fd)
             os.close(folder_fd)
             folder_fd = inner
     except BaseException:
@@ -171,7 +171,7 @@ def open_work(cfg, task):
     except ValueError as error:
         raise Hold("This task's worktree is not inside its project") from error
     try:
-        return descend(os.open(anchor, os.O_RDONLY | os.O_DIRECTORY), steps)
+        return descend(system.open_folder(anchor, follow=True), steps)
     except FileNotFoundError as error:
         raise Hold("This task has no worktree") from error
     except OSError as error:
@@ -186,7 +186,7 @@ def work_bytes(cfg, task, path):
     try:
         folder_fd = descend(open_work(cfg, task), parts[:-1])
         try:
-            handle = system.open_no_follow(parts[-1], os.O_RDONLY | os.O_NONBLOCK, dir_fd=folder_fd)
+            handle = system.open_no_follow(parts[-1], os.O_RDONLY | system.NO_WAIT, dir_fd=folder_fd)
         finally:
             os.close(folder_fd)
     except FileNotFoundError:

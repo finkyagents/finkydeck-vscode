@@ -1,24 +1,36 @@
 """The calls that tie the deck to one operating system. Every other module reaches them through here, so a
 port to another platform has this one module to change.
 
-Today: an exclusive lock on a file, opening a file without following a symbolic link at its path, running
-a command inside a folder given as an open descriptor, whether a process runs, when it began and the
-environment it was started with, starting a command in a process group of its own and ending that group,
+Today: an exclusive lock on a file, opening a file or a folder without following a link at its path, whether a
+file is the user's own and only theirs to write, running a command inside a folder given as an open
+descriptor, whether a process runs, when it began and the environment it was started with, starting a command in a process group of its own and ending that group,
 starting one that outlives the deck, leaves its pid and exit status in files and holds a lock while it runs,
 starting a command in a sandbox and what that sandbox blocks, waiting until a pipe has something to read,
 how to install each command the deck runs, the deck as a login service (a launchd LaunchAgent):
-defining and loading it, whether it runs as one, and unloading it, and a secret kept in the login Keychain."""
+defining and loading it, whether it runs as one, and unloading it, and a secret kept in the login Keychain.
+
+The locks, the opens and the private file have a Windows path too, so the deck imports and its tests run there."""
 import contextlib
 import ctypes
-import fcntl
+import errno
 import os
 import plistlib
 import re
 import select
+import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+WINDOWS = sys.platform == "win32"
+if WINDOWS:
+    import msvcrt
+else:
+    import fcntl
+
+# os.O_NONBLOCK keeps an open from waiting on a FIFO someone put at the path. Windows has neither.
+NO_WAIT = 0 if WINDOWS else os.O_NONBLOCK
 
 # Ways out of the test sandbox through other processes, which its profile denies: launchd jobs, opening
 # apps, AppleEvents, the Keychain.
@@ -36,8 +48,66 @@ SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")  # the folders a login 
 def open_no_follow(path, flags, mode=0o600, dir_fd=None):
     """os.open that refuses a symbolic link at `path`: a file the deck writes or trusts is never one that
     someone pointed elsewhere. A file it creates gets `mode`, 0600 unless asked otherwise. With `dir_fd`,
-    `path` is a name inside the folder open as that descriptor."""
+    `path` is a name inside the folder open as that descriptor. Only the last name is checked: a folder
+    above it may be a link."""
+    if WINDOWS:
+        return open_no_reparse(path, flags, mode, dir_fd)
     return os.open(path, flags | os.O_NOFOLLOW, mode, dir_fd=dir_fd)
+
+
+def is_link(found):
+    """Whether os.lstat found a link: a symbolic link, or on Windows any reparse point, a junction too."""
+    reparse = getattr(found, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    return stat.S_ISLNK(found.st_mode) or bool(reparse)
+
+
+def refuse_link(path, dir_fd):
+    """os.lstat of `path`, or an OSError when it is a link."""
+    found = os.lstat(path, dir_fd=dir_fd)
+    if is_link(found):
+        raise OSError(errno.ELOOP, "A link, not the file itself", str(path))
+    return found
+
+
+def open_no_reparse(path, flags, mode, dir_fd):
+    """open_no_follow on Windows, which has no O_NOFOLLOW: its open follows a symbolic link or a junction.
+    The path is checked before the open, and again after it, for no link and for the very file the
+    descriptor has open; a file opened to be truncated is truncated only once both checks pass. What that
+    leaves open beside O_NOFOLLOW: a link put there between the first check and the open is followed, so an
+    open that creates a file has created it where the link leads before it is refused. O_BINARY: the deck
+    writes its own line endings."""
+    with contextlib.suppress(FileNotFoundError):  # one the open will create
+        refuse_link(path, dir_fd)
+    handle = os.open(path, flags & ~os.O_TRUNC | getattr(os, "O_BINARY", 0), mode, dir_fd=dir_fd)
+    try:
+        found, opened = refuse_link(path, dir_fd), os.fstat(handle)
+        if (found.st_dev, found.st_ino) != (opened.st_dev, opened.st_ino):
+            raise OSError(errno.ELOOP, "Another file was put in its place while it opened", str(path))
+        if flags & os.O_TRUNC:
+            os.ftruncate(handle, 0)
+    except BaseException:
+        os.close(handle)
+        raise
+    return handle
+
+
+def open_folder(path, dir_fd=None, follow=False):
+    """The folder at `path` open as a descriptor, for names inside it (dir_fd) and for in_folder. A link at
+    `path` is refused unless `follow`. Windows opens no folder as a descriptor and takes no dir_fd: there
+    it is refused."""
+    if WINDOWS:
+        raise OSError(errno.ENOSYS, "Windows opens no folder as a descriptor", str(path))
+    return os.open(path, os.O_RDONLY | os.O_DIRECTORY | (0 if follow else os.O_NOFOLLOW), dir_fd=dir_fd)
+
+
+def private_file(found):
+    """Whether the file os.fstat found is a plain file of this user's that no one else can write. On Windows
+    who owns a file and who may write it are in its access list, which os.stat does not read: there it is
+    only a plain file, and the deck's home is left to the user's profile folder, which only the user, SYSTEM
+    and administrators may write."""
+    if WINDOWS:
+        return stat.S_ISREG(found.st_mode)
+    return stat.S_ISREG(found.st_mode) and found.st_uid == os.getuid() and not found.st_mode & 0o022
 
 
 # Runs a command inside a folder given as an open descriptor. macOS has no chdir into /dev/fd/N, and a
@@ -52,22 +122,60 @@ def in_folder(handle, args):
     return [sys.executable, "-I", "-S", "-c", IN_FOLDER, str(handle), *args]
 
 
+# Windows locks bytes, not a file, and no one else may read or write a locked byte: the deck locks one byte
+# past the end of any file it locks, the last that msvcrt.locking, which takes a 32-bit place, reaches.
+LOCK_AT = 2**31 - 1
+
+
+def lock_byte(handle, mode):
+    """msvcrt.locking on the byte at LOCK_AT of the file open as `handle`, which is left where it was."""
+    was = os.lseek(handle, 0, os.SEEK_CUR)
+    os.lseek(handle, LOCK_AT, os.SEEK_SET)
+    try:
+        msvcrt.locking(handle, mode, 1)
+    finally:
+        os.lseek(handle, was, os.SEEK_SET)
+
+
+def take_lock(handle, wait):
+    """Lock the file open as `handle`: when it is free, waiting for that with `wait`, else BlockingIOError."""
+    if not WINDOWS:
+        fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return
+    while True:
+        try:
+            return lock_byte(handle, msvcrt.LK_NBLCK)
+        except PermissionError:  # another open holds it
+            if not wait:
+                raise BlockingIOError(errno.EAGAIN, "The file is locked") from None
+            time.sleep(0.05)
+
+
+def release_lock(handle):
+    """Windows asks that a lock be released before its file is closed; closing the file releases a flock."""
+    if WINDOWS:
+        with contextlib.suppress(OSError):  # one that was never taken
+            lock_byte(handle, msvcrt.LK_UNLCK)
+
+
 @contextlib.contextmanager
 def locked(path):
     """Hold an exclusive lock on `path` (created 0600 if it is not there) until the block ends. Another
     process, or another thread with its own open of the file, waits for it."""
     handle = open_no_follow(path, os.O_WRONLY | os.O_CREAT)
     try:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        take_lock(handle, wait=True)
         yield
     finally:
+        release_lock(handle)
         os.close(handle)  # and with it the lock
 
 
 def lock_now(handle):
     """Take an exclusive lock on the file open as `handle`, which must be free. Every copy of the descriptor,
-    in this process or a child's, holds it, until the last of them is closed."""
-    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    in this process or a child's, holds it, until the last of them is closed. On Windows the lock is this
+    process's alone, and ends with it."""
+    take_lock(handle, wait=False)
 
 
 def lock_held(path):
@@ -77,7 +185,8 @@ def lock_held(path):
     except OSError:
         return False
     try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        take_lock(handle, wait=False)
+        release_lock(handle)
         return False
     except BlockingIOError:
         return True
