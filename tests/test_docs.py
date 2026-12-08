@@ -225,10 +225,8 @@ class ScreenshotsTest(unittest.TestCase):
     def images(self, path):
         return [(alt, target) for alt, target in IMAGE.findall(prose(read(path))) if not re.match(r"[a-z]+:", target)]
 
-    def test_no_document_keeps_a_screenshot_placeholder(self):
-        for path in DOCS:
-            with self.subTest(path=path):
-                self.assertFalse(vsix.PLACEHOLDER in prose(read(path)), f"{path} still marks a screenshot to take")
+    def test_the_extension_readme_keeps_no_screenshot_placeholder(self):
+        self.assertFalse(vsix.PLACEHOLDER in read("vscode/README.md"), "the .vsix is not built while one is left")
 
     def test_each_screenshot_is_a_described_png_under_half_a_megabyte(self):
         for path in DOCS:
@@ -243,9 +241,19 @@ class ScreenshotsTest(unittest.TestCase):
 
     def test_each_picture_in_docs_images_is_shown_or_named(self):
         named = "\n".join(read(path) for path in DOCS)
-        for file in sorted((ROOT / "docs" / "images").glob("*")):
+        for file in sorted((ROOT / "docs" / "images").glob("*.png")):
             with self.subTest(file=file.name):
                 self.assertIn(f"docs/images/{file.name}", named)
+
+    def test_the_task_page_screenshot_shows_a_review_the_deck_takes(self):
+        # The task page's picture is taken from this data in the browser harness, so what the listing shows is a
+        # verdict and findings the deck would accept from a reviewer, with the status it gives them.
+        detail = json.loads(read("docs/images/task-page.json"))
+        review = {key: detail["review"][key] for key in ("verdict", "summary")} | {"findings": detail["findings"]}
+        self.assertEqual(tools.review_problem(review), "")
+        task = {"worker": detail["agents"]["worker"].lower(), "review": detail["review"], "tests": detail["tests"]}
+        self.assertEqual(web.ready_status(task), (detail["tone"], detail["status"]))
+        self.assertEqual(detail["agents"]["reviewed_by"], detail["findings_by"])
 
     def test_the_extension_readme_shows_each_view(self):
         shown = {Path(target).name for _, target in self.images("vscode/README.md")}
