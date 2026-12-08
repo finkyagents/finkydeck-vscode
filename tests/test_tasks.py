@@ -814,6 +814,24 @@ class TasksTest(ProjectTest):
         tasks.accept(self.cfg, task)
         self.assertEqual((task["state"], tools.git("rev-parse", "main", cwd=self.repo).strip()), ("pr_open", main))
 
+    def test_accept_pushes_with_every_remotes_fetch_refspecs_refusing_each_ref(self):
+        # A git that takes a push to a URL as one to the remote with that URL moves what its fetch refspecs map the
+        # pushed branch to, which may be a branch of the project.
+        self.record_gits()
+        task = self.ready_task()
+        tools.git("remote", "add", "other", str(Path(self.temp.name) / "origin.git"), cwd=self.repo)
+        tasks.accept(self.cfg, task)
+        push, = self.pushes()
+        self.assertEqual(push[:push.index("push")][-4:], ["-c", "remote.origin.fetch=^refs/*", "-c", "remote.other.fetch=^refs/*"])
+
+    def test_accept_refuses_a_remote_whose_name_git_c_would_split(self):
+        self.record_gits()
+        task = self.ready_task()
+        tools.git("config", "remote.a=b.fetch", "+refs/heads/*:refs/heads/*", cwd=self.repo)
+        with self.assertRaisesRegex(tools.Hold, "a=b"):
+            tasks.accept(self.cfg, task)
+        self.assertEqual((task["state"], self.pushes()), ("ready", []))
+
     def ready_task(self):
         """A task whose branch adds a.txt, ready for Accept."""
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
