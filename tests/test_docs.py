@@ -3,16 +3,19 @@ links between the documents resolve, and both READMEs state the platforms the sa
 
 import json
 import re
+import struct
 import unittest
 from pathlib import Path
 
-from deck import config, tasks, tools, web
+from deck import config, tasks, tools, vsix, web
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ["README.md", "vscode/README.md", "SECURITY.md", "CONTRIBUTING.md",
         *sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "docs").glob("*.md"))]
 PLATFORM = "macOS only (public preview); Windows next"
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
+PNG = b"\x89PNG\r\n\x1a\n"
 
 
 def read(path):
@@ -213,6 +216,60 @@ class ClaimsTest(unittest.TestCase):
     def test_contributing_names_the_node_the_lockfile_needs(self):
         self.assertIn(f"Node.js {node_floor()} or newer", read("CONTRIBUTING.md"))
         self.assertRegex(read(".github/workflows/ci.yml"), r"node-version: 22\b")
+
+
+class ScreenshotsTest(unittest.TestCase):
+    """The pictures of the UI: real PNGs in docs/images, none left as a placeholder, and in the extension's
+    README one of each view, at addresses the Marketplace can load from the version's tag."""
+
+    def images(self, path):
+        return [(alt, target) for alt, target in IMAGE.findall(prose(read(path))) if not re.match(r"[a-z]+:", target)]
+
+    def test_no_document_keeps_a_screenshot_placeholder(self):
+        for path in DOCS:
+            with self.subTest(path=path):
+                self.assertFalse(vsix.PLACEHOLDER in prose(read(path)), f"{path} still marks a screenshot to take")
+
+    def test_each_screenshot_is_a_described_png_under_half_a_megabyte(self):
+        for path in DOCS:
+            for alt, target in self.images(path):
+                with self.subTest(path=path, target=target):
+                    file = ((ROOT / path).parent / target).resolve()
+                    self.assertEqual(file.parent, ROOT / "docs" / "images")
+                    self.assertEqual(file.suffix, ".png")
+                    self.assertTrue(file.read_bytes().startswith(PNG))
+                    self.assertLess(file.stat().st_size, 500_000)
+                    self.assertGreater(len(alt.split()), 3, "the alt text says what the picture shows")
+
+    def test_each_picture_in_docs_images_is_shown_or_named(self):
+        named = "\n".join(read(path) for path in DOCS)
+        for file in sorted((ROOT / "docs" / "images").glob("*")):
+            with self.subTest(file=file.name):
+                self.assertIn(f"docs/images/{file.name}", named)
+
+    def test_the_extension_readme_shows_each_view(self):
+        shown = {Path(target).name for _, target in self.images("vscode/README.md")}
+        self.assertLessEqual({"overview.png", "board-grouped.png", "task-page.png", "settings.png"}, shown)
+
+    def test_the_listing_loads_each_image_from_the_version_tag(self):
+        package = json.loads(read("vscode/package.json"))
+        tag = f"{vsix.links(package)['github']}/raw/v{package['version']}/"
+        listing = vsix.readme(read("vscode/README.md"), package)
+        urls = [target for _, target in IMAGE.findall(listing)]
+        self.assertTrue(urls)
+        for url in urls:
+            with self.subTest(url=url):
+                self.assertTrue(url.startswith(tag), url)
+                self.assertTrue((ROOT / url.removeprefix(tag)).is_file())
+
+    def test_contributing_names_the_social_preview(self):
+        text = read("CONTRIBUTING.md")
+        self.assertTrue("docs/images/social-preview.png" in text and "Social preview" in text,
+                        "CONTRIBUTING.md says where the social preview is and where to upload it")
+        data = (ROOT / "docs" / "images" / "social-preview.png").read_bytes()
+        self.assertTrue(data.startswith(PNG))
+        self.assertEqual(struct.unpack(">II", data[16:24]), (1280, 640))
+        self.assertLess(len(data), 1_000_000)
 
 
 if __name__ == "__main__":
