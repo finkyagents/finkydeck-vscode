@@ -122,8 +122,8 @@ jobs:
           private-key: ${{ secrets.RELEASE_APP_KEY }}
           permission-contents: write
       # A draft can be edited while it waits for approval, and publishing locks it for good: send and publish
-      # only the attested package, in the draft this run made, before any tag is there, and restate every field
-      # an editor could move. vsce trades this job's OIDC token for a Marketplace credential that lasts 15 minutes.
+      # only the attested package, in the draft this run made, before any tag is there, restating every field an
+      # editor could move. vsce sees no GitHub token; it trades the OIDC token for a 15-minute Marketplace credential.
       - run: |
           tag_at() {
             gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
@@ -141,7 +141,7 @@ jobs:
           digest=$(shasum -a 256 "dist/$PACKAGE" | cut -d ' ' -f 1)
           unchanged
           if [ "$DRY_RUN" = true ]; then prerelease=true latest=false; else prerelease=false latest=true
-            npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath "dist/$PACKAGE"
+            env -u APP_TOKEN -u GH_TOKEN npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath "dist/$PACKAGE"
           fi
           unchanged
           GH_TOKEN=$APP_TOKEN gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE" -F draft=false \
