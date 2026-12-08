@@ -1,9 +1,11 @@
 """Thin wrappers around the git, gh, claude and codex command lines."""
+import concurrent.futures
 import contextlib
 import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -257,6 +259,33 @@ def status_says(agent, env):
     if done.returncode == 1 and SIGNED_OUT[agent].search(f"{done.stdout}\n{done.stderr}"):
         return False
     return True if done.returncode == 0 else None
+
+
+def exit_says(agent, env, timeout=20):
+    """Whether `agent` is signed in, by its status command's exit code alone: 0 signed in, 1 signed out, None for
+    any other end and for an agent with no status command. Its output goes to /dev/null unread, so nothing it
+    prints, a token among it, can reach what the deck shows."""
+    if agent not in AGENT_LOGIN:
+        return None
+    try:
+        done = subprocess.run(AGENT_LOGIN[agent][0], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return {0: True, 1: False}.get(done.returncode)
+
+
+def agents(names, pass_env=()):
+    """Each agent command line of `names`, as {name: {"path", "signed_in"}}: where it is on PATH, None when it is
+    not, and what its status command's exit code says (exit_says), None for one not installed. The status commands
+    run at once, so this waits as long as the slowest."""
+    paths = {name: shutil.which(name) for name in names}
+
+    def read(name):
+        return exit_says(name, agent_env(name, pass_env)) if paths[name] else None
+    with concurrent.futures.ThreadPoolExecutor(max(len(paths), 1)) as pool:
+        said = dict(zip(paths, pool.map(read, paths), strict=True))
+    return {name: {"path": paths[name], "signed_in": said[name]} for name in paths}
 
 
 def sign_in_fix(agent):

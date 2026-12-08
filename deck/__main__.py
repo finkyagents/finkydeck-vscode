@@ -165,10 +165,46 @@ def copilot_signin(name, signed):
                  why.get(signed, ""))
 
 
+def agent_checks(cfg):
+    """A row per agent command line: whether it is installed, whether its status command's exit code says it is
+    signed in, and the roles it can take. One that a role of the deck or of a project runs warns while it is missing
+    or signed out, with its fix, and passes: the deck runs with no agent and holds only the tasks that need one.
+    Copilot has no status command; its sign-in is read for each project that runs it (copilot_checks)."""
+    found = tools.agents(tuple(config.AGENTS), tasks.passed_env(cfg) if cfg else ())
+    uses = role_uses(cfg)
+    return [agent_check(name, found[name], uses.get(name, [])) for name in config.AGENTS]
+
+
+def role_uses(cfg):
+    """Which roles run each agent, as {agent: ["the deck's worker", "project demo's reviewer", ...]}."""
+    uses = {}
+    if cfg is None:
+        return uses
+    owners = [("the deck's", cfg), *((f"project {name}'s", project) for name, project in cfg["projects"].items())]
+    for owner, table in owners:
+        for role in config.ROLES:
+            agent = (table.get(role) or {}).get("agent")
+            if agent:
+                uses.setdefault(agent, []).append(f"{owner} {role}")
+    return uses
+
+
+def agent_check(name, found, uses):
+    """The row of agent `name`, from what deck.tools.agents found of it and the roles that run it (role_uses)."""
+    signed = {True: "signed in", False: "signed out", None: "sign-in read for each project that runs it"
+              if name not in tools.AGENT_LOGIN else "sign-in unknown"}[found["signed_in"]]
+    state = f"installed, {signed}" if found["path"] else "not installed"
+    can = "can work and review" if name in config.WORKERS else "can review"
+    fix = (system.INSTALL[name] if not found["path"]
+           else tools.AGENT_LOGIN[name][1] if found["signed_in"] is False else "")
+    row = check(f"agent-{name}", f"Agent {name}: {state}; {can}", True, detail=", ".join(uses))
+    return row | {"warn": True, "fix": fix} if fix and uses else row
+
+
 def doctor():
     """What the deck needs and whether it has it, each with how to fix it: Python, the commands it runs,
-    config.toml, the GitHub App's client id and sign-in, and each project's checkout, GitHub
-    remote and setup: Claude Code trusts its folders, its issues repository has the deck's labels (preflight)
+    config.toml, each agent command line (agent_checks), the GitHub App's client id and sign-in, and each
+    project's checkout, GitHub remote and setup: Claude Code trusts its folders, its issues repository has the deck's labels (preflight)
     and Claude Code can find each skill it names under workflows. A setting whose value risks something, such
     as bypassPermissions, is a warning that passes. Shows no secret."""
     version = ".".join(map(str, sys.version_info[:3]))
@@ -186,6 +222,7 @@ def doctor():
             checks.append(check("config", f"Settings in {path}", True))
         except (OSError, ValueError) as error:
             checks.append(check("config", f"Settings in {path}", False, f"fix {path}", str(error)))
+    checks += agent_checks(cfg)
     if cfg is not None:
         checks += github_signin(cfg) + copilot_checks(cfg)
     if cfg is not None and not cfg["projects"]:
@@ -317,8 +354,17 @@ def labels_command(cfg, args):
 
 
 def init_command(args):
-    path, written = config.init(args.port)
+    """deck init: a new config.toml gets the roles of the agents found installed and not signed out (first_roles).
+    Copilot's sign-in is not read here, so it counts once installed."""
+    roles = {}
+    if not (config.HOME / "config.toml").exists():
+        found = tools.agents(tuple(config.AGENTS))
+        roles = config.first_roles({name for name, item in found.items() if item["path"] and item["signed_in"] is not False})
+    path, written = config.init(args.port, roles)
     print(f"Wrote {path}" if written else f"{path} already exists; it was left as it is")
+    if written and roles:
+        print(f"The worker is {roles['worker']['agent']} and the reviewer {roles['reviewer']['agent']}, "
+              "from the agents found on PATH")
 
 
 def add_project_command(args):

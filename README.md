@@ -86,7 +86,7 @@ command that fixes each missing item.
 From a checkout of this repository:
 
 ```sh
-python3 -m deck init                          # writes ~/.finkydeck/config.toml
+python3 -m deck init                          # writes ~/.finkydeck/config.toml, with roles for the agents found
 python3 -m deck add-project ~/projects/widget # a git checkout with a GitHub remote
 python3 -m deck app create                    # create your account's GitHub App (--org ORG for an organization's)
 python3 -m deck signin                        # sign in to GitHub with it, once Enable Device Flow is ticked

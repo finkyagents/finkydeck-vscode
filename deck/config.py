@@ -728,14 +728,31 @@ def write_private(path, text, replace=False):
     temp.replace(path)
 
 
-def init(port=None):
-    """Write a commented config.toml, mode 0600, unless the deck's home already has one. Returns its
-    path and whether it was written now."""
+# The reviewers a first run picks from, first come first: an agent other than the worker, so Claude and Codex keep
+# the pairing the deck has always had.
+FIRST_REVIEWERS = ("codex", "copilot", "claude")
+
+
+def first_roles(found):
+    """The roles a first run writes for the agents `found` usable, as config.toml's [worker] and [reviewer]: the
+    first of WORKERS found works, and the first other agent of FIRST_REVIEWERS reviews. One agent alone takes both
+    roles, and reviews on the worker's model and effort: both are left empty, the agent's own default, so the
+    reviewer is as capable as the worker. {} when no agent found can work: the defaults stay."""
+    worker = next((name for name in WORKERS if name in found), None)
+    if worker is None:
+        return {}
+    reviewer = next((name for name in FIRST_REVIEWERS if name in found and name != worker), worker)
+    return {"worker": {"agent": worker}, "reviewer": {"agent": reviewer}}
+
+
+def init(port=None, roles=None):
+    """Write a commented config.toml, mode 0600, unless the deck's home already has one, with `roles` set
+    (first_roles). Returns its path and whether it was written now."""
     HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = HOME / "config.toml"
     port = int(port) if port else None
     try:
-        write_private(path, render({"port": port} if port and port != DEFAULTS["port"] else {}))
+        write_private(path, render(({"port": port} if port and port != DEFAULTS["port"] else {}) | (roles or {})))
     except FileExistsError:
         return path, False
     return path, True
