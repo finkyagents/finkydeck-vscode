@@ -758,13 +758,17 @@ def init(port=None, roles=None):
     return path, True
 
 
-def rewrite(change):
+def rewrite(change, roles=dict):
     """Apply `change` to the parsed config.toml and write the file again from SCHEMA, under the lock, in
     one step, keeping the file it replaces as config.toml.bak. `change(raw)` edits raw in place and may
-    raise ValueError to refuse. The new file must mean what raw then holds, or nothing is written."""
-    path, _ = init()
+    raise ValueError to refuse. The new file must mean what raw then holds, or nothing is written. With no
+    config.toml yet, the change applies to a new one that sets what `roles()` gives (first_roles), and a
+    refused change writes none."""
+    path = HOME / "config.toml"
+    first = {} if path.exists() else roles()
     with locked():
-        text = path.read_text(encoding="utf-8")
+        new = not path.exists()
+        text = render(first) if new else path.read_text(encoding="utf-8")
         try:
             raw = tomllib.loads(text)
         except tomllib.TOMLDecodeError as error:
@@ -783,7 +787,8 @@ def rewrite(change):
             same = False
         if not same:
             raise ValueError(f"Could not write {path} again without changing what it says; edit it by hand")
-        write_private(HOME / "config.toml.bak", text, replace=True)
+        if not new:
+            write_private(HOME / "config.toml.bak", text, replace=True)
         write_private(path, written, replace=True)
     return raw
 
@@ -820,9 +825,10 @@ def setting(scope, key):
     return item
 
 
-def set_value(scope, key, value, project=None, board=None):
+def set_value(scope, key, value, project=None, board=None, roles=dict):
     """Set one setting in config.toml, or with value None go back to its default. Returns the setting.
-    The value is checked against SCHEMA first, and a refusal is a ValueError that says why."""
+    The value is checked against SCHEMA first, and a refusal is a ValueError that says why. A config.toml
+    this writes first also sets what `roles()` gives (rewrite)."""
     item = setting(scope, key)
     if value is not None:
         check(item, value)
@@ -852,7 +858,7 @@ def set_value(scope, key, value, project=None, board=None):
             table[last] = value
         if before is not None:
             clear_models(raw, role, before)
-    rewrite(change)
+    rewrite(change, roles)
     return item
 
 
@@ -975,10 +981,11 @@ def get():
             "boards": cached_boards(), "restart": list(RESTART)}
 
 
-def add_project(folder, name=None):
+def add_project(folder, name=None, roles=dict):
     """Add a [projects.<name>] block for a git checkout to config.toml, writing the config first if there
-    is none. The name defaults to the checkout's folder name; one in use, or a checkout already listed,
-    is refused. Returns the project's name, path and GitHub repository."""
+    is none, with what `roles()` gives (first_roles), once the checkout is found good. The name defaults to
+    the checkout's folder name; one in use, or a checkout already listed, is refused. Returns the project's
+    name, path and GitHub repository."""
     given = Path(folder).expanduser()
     if not given.is_dir():
         raise ValueError(f"{given} is not a folder")
@@ -993,7 +1000,7 @@ def add_project(folder, name=None):
     name = name or re.sub(r"[^a-z0-9_-]+", "-", top.name.lower()).strip("-_")
     if not NAME.fullmatch(name or ""):
         raise ValueError(f"A project name is letters, digits, - and _, starting with a letter or digit; not {name!r}")
-    path, _ = init()
+    path, _ = init(roles={} if (HOME / "config.toml").exists() else roles())
     with locked():
         text = path.read_text(encoding="utf-8")
         projects = tomllib.loads(text).get("projects", {})

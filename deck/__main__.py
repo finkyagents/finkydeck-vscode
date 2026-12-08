@@ -252,7 +252,6 @@ def config_command(args):
         return
     try:
         if args.config_action == "set":
-            first_config()
             try:
                 change = json.loads(args.change)
             except ValueError:
@@ -260,7 +259,8 @@ def config_command(args):
             if not isinstance(change, dict) or not {"scope", "key", "value"} <= set(change) or set(change) - {
                     "scope", "project", "board", "key", "value"}:
                 raise ValueError('Send {"scope", "key", "value"} and, for a project or a board, "project" or "board"')
-            item = config.set_value(change["scope"], change["key"], change["value"], change.get("project"), change.get("board"))
+            item = config.set_value(change["scope"], change["key"], change["value"], change.get("project"),
+                                    change.get("board"), first_run_roles)
             answer = {"ok": True, "scope": item.scope, "key": item.key, "apply": item.apply}
         else:
             config.remove_project(args.name)
@@ -353,19 +353,12 @@ def labels_command(cfg, args):
 def first_run_roles():
     """The roles a new config.toml gets: those of the agents found installed and not signed out (first_roles), or
     {} once there is a config.toml. Copilot's sign-in is not read here, so it counts once installed. Each command
-    that may write the first config.toml asks (init, first_config), so whichever runs first writes them."""
+    that may write the first config.toml asks, init, add-project and config set, where it writes the file, after
+    its request is found good, so whichever runs first writes them and a refused one writes nothing."""
     if (config.HOME / "config.toml").exists():
         return {}
     found = tools.agents(tuple(config.AGENTS))
     return config.first_roles({name for name, item in found.items() if item["path"] and item["signed_in"] is not False})
-
-
-def first_config():
-    """Write config.toml with the roles first_run_roles picks, when there is none yet and an agent found can work.
-    add-project, config set and app create write a config.toml of their own when there is none, on the defaults
-    alone; the extension runs the first two before any start, so each runs this first."""
-    if roles := first_run_roles():
-        config.init(roles=roles)
 
 
 def init_command(args):
@@ -379,8 +372,7 @@ def init_command(args):
 
 
 def add_project_command(args):
-    first_config()
-    added = config.add_project(args.path, args.name)
+    added = config.add_project(args.path, args.name, first_run_roles)
     print(json.dumps(added) if args.json else
           f"Added the project {added['name']} ({added['path']}). Restart the deck to load it.")
 
@@ -438,7 +430,6 @@ def app_key_command(args):
 
 def app_command(cfg, args):
     """deck app create: the one-shot page that creates the App, opened in a browser, served until it is done."""
-    first_config()
     previous = onboard.app_set(cfg)
     if any(previous) and not args.replace:
         raise ValueError(f"{onboard.SET}; add --replace to create another in its place")

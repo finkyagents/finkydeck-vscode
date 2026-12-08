@@ -1711,12 +1711,14 @@ def profile(cfg, task):
 
 def worker_model(cfg, task, reviewer, settings):
     """The reviewer role's `settings`, with the model the task's worker ran when the reviewer is on the worker's own
-    agent and names no model of its own, so the review is as capable as the work: the stage's or worker role's
-    model as on the first round (profile), else the one Claude Code's user settings save, which a Claude review's
-    --restricted would skip."""
-    if settings.get("model") or reviewer != workers.of(cfg, task["project"]).name:
+    agent and names no model of its own, so the review is as capable as the work: the one its session's transcript
+    shows it ended a turn on outside a revision round (finish_turn), which a settings file or a reload of the config
+    since cannot change; else the stage's or worker role's model as on the first round (profile), else the one Claude
+    Code's user settings save, which a Claude review's --restricted would skip."""
+    if settings.get("model") or reviewer != worker(task).name:
         return settings
-    model = profile(cfg, task | {"round": 1})[0] or (tools.claude_model(passed_env(cfg)) if reviewer == "claude" else "")
+    model = (task.get("worker_ran") or profile(cfg, task | {"round": 1})[0]
+             or (tools.claude_model(passed_env(cfg)) if reviewer == "claude" else ""))
     return settings | {"model": model} if model else settings
 
 
@@ -1860,6 +1862,8 @@ def finish_turn(cfg, task):
     """The session's turn is over: a command's reply or a decision brief waits for the owner; any
     other work is collected."""
     count_usage(task)
+    if not revising(task) and (ran := worker(task).model(task.get("session_uuid"))):
+        task["worker_ran"] = ran  # the model a same-agent review then runs on (worker_model)
     words, _ = hear(task)
     if task["kind"] == "command" or (task["kind"] == "decision" and not changed(cfg, task)):
         # A command's turn, or a decision brief still waiting for the owner's answer.

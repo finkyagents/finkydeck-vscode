@@ -544,6 +544,18 @@ def transcript_rows(session_uuid):
     return rows
 
 
+def session_model(session_uuid):
+    """The model of the last reply in a session's own transcript, a subagent's left out: the one it ran on when its
+    turn ended, whichever of --model, ANTHROPIC_MODEL or a settings file chose it; "" when that is unknown."""
+    found = ""
+    for row in (transcript_rows(session_uuid) or []) if session_uuid else []:
+        message = row.get("message") if row.get("type") == "assistant" and not row.get("isSidechain") else None
+        model = message.get("model") if isinstance(message, dict) else None
+        if isinstance(model, str) and model and model != "<synthetic>":
+            found = model
+    return found
+
+
 def transcript(session_uuid):
     """The rows of the session's transcript, none when it has no transcript."""
     yield from transcript_rows(session_uuid) or []

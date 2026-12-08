@@ -93,6 +93,10 @@ class Worker(Protocol):
     def usage(self, session_uuid):
         """The tokens it used, {model: {input, cache_write, cache_read, output}}; None when unknown."""
 
+    def model(self, session_uuid):
+        """The model the session ran on when its turn ended; "" when unknown."""
+        return ""
+
     def has_room(self, since):
         """Whether the agent's usage windows have room again for a session limited at `since`."""
         return False
@@ -163,6 +167,9 @@ class Claude(Worker):
 
     def usage(self, session_uuid):
         return tools.usage(session_uuid)
+
+    def model(self, session_uuid):
+        return tools.session_model(session_uuid)
 
     def has_room(self, since):
         return tools.has_room(tools._admission, since)
