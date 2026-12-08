@@ -803,6 +803,13 @@ def issue_state(repo, number):
     return got["state"].upper()
 
 
+def issue_text(repo, number):
+    """An issue's body and its comments' bodies, oldest first."""
+    path = issue_path(repo, number)
+    got = client().rest("GET", path).data
+    return (got or {}).get("body") or "", [one.get("body") or "" for one in listed(client(), f"{path}/comments")]
+
+
 def comment_issue(repo, number, body):
     client().rest("POST", f"{issue_path(repo, number)}/comments", {"body": body})
 
