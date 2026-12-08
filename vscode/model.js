@@ -101,14 +101,17 @@ function shellProgram(program, shell) {
 // task's attach_env: only the Copilot home the deck's turns ran with is taken, as an absolute path, so
 // `--resume` looks in the session store that holds the session, and the folders those turns loaded the
 // stage's skill from, a comma-separated list, which the terminal's cwd, the worktree, reads as the turns did.
+// Each is taken on its own, so a list the terminal cannot take still leaves it the home that reopens the session.
 function attachTerminal(id, cwd, env) {
   const plain = (text, most) => typeof text === "string" && text.length > 0 && text.length <= most &&
     ![...text].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
   const keys = env && typeof env === "object" ? Object.keys(env) : [];
-  const ok = keys.every((key) => key === "COPILOT_HOME" || key === "COPILOT_SKILLS_DIRS") &&
-    plain(env?.COPILOT_HOME, 4096) && env.COPILOT_HOME.startsWith("/") &&
-    (!keys.includes("COPILOT_SKILLS_DIRS") || plain(env.COPILOT_SKILLS_DIRS, 32768));
-  return { name: `Deck #${id}`, cwd, hideFromUser: true, ...(ok ? { env: { ...env } } : {}) };
+  const known = keys.every((key) => key === "COPILOT_HOME" || key === "COPILOT_SKILLS_DIRS");
+  const taken = {
+    ...(known && plain(env?.COPILOT_HOME, 4096) && env.COPILOT_HOME.startsWith("/") ? { COPILOT_HOME: env.COPILOT_HOME } : {}),
+    ...(known && plain(env?.COPILOT_SKILLS_DIRS, 32768) ? { COPILOT_SKILLS_DIRS: env.COPILOT_SKILLS_DIRS } : {}),
+  };
+  return { name: `Deck #${id}`, cwd, hideFromUser: true, ...(Object.keys(taken).length ? { env: taken } : {}) };
 }
 
 function needsCount(state) {
