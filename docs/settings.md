@@ -90,15 +90,16 @@ to raise the cap. A turn that stops at a Copilot usage limit holds its task: the
 limit resets, so Retry it once it has. A Copilot turn gets its own project's `pass_env` only, and Claude Code's
 trust and usage limits do not hold a Copilot task. Once a turn is over, **Attach** opens Copilot's own session
 in a terminal (`copilot --disable-builtin-mcps --resume <id>`), with `COPILOT_HOME` set to the folder the turns
-kept their sessions in, as the last turn noted it, so a later change to `pass_env` does not lose the session; while
-a turn runs it waits.
+kept their sessions in, as the turn that named the session noted it, so a later change to `pass_env` does not lose
+the session; while a turn runs it waits.
 
 Copilot has no command that says whether it is signed in. The deck looks where Copilot looks, in its order: a
 `COPILOT_GITHUB_TOKEN` your `pass_env` gives it, an account `copilot login` stored in its `config.json` whose
 credential the login Keychain still keeps (service `copilot-cli`, asked only whether the item is there), then
 whether `gh auth token` succeeds, read by its exit code alone so no token is read. A task held because Copilot is
 signed out names `copilot login`. `deck doctor` and Setup show the same for each project whose worker or reviewer
-is Copilot, read with that project's own `pass_env`, and say when the deck cannot tell.
+is Copilot, read with that project's own `pass_env`, and say when the deck cannot tell, as when the look takes
+longer than 20 seconds or Copilot's `config.json` cannot be read and gh is not signed in.
 
 A `config.toml` written before the roles still loads as it did: `codex_model`, `codex_effort` and
 `codex_recheck_effort` are read as the reviewer's model and efforts, and a project's `review = false` as an
