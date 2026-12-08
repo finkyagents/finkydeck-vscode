@@ -19,7 +19,7 @@ assert SPEC and SPEC.loader
 probe = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(probe)
 SECRETS = {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "COPILOT_GITHUB_TOKEN"}
-GH_ASKED = "secret list --repo acme/private --env windows-agent-probe --json name --jq .[].name"
+GH_ASKED = "secret list --repo github.com/acme/private --env windows-agent-probe --json name --jq .[].name"
 KEY = "probe-secret-value-1234567890"  # no known secret shape: only its value in the environment gives it away
 
 # Codex as far as the probe uses it: a key sign-in that writes a file under the home folder, a JSONL turn and
@@ -80,13 +80,16 @@ def tables(*seen):
 
 
 LAUNCHER = (10, 1, "copilot.exe", f'copilot.exe "--prompt={probe.LONG}" --output-format=json')
-PING = (12, 11, "PING.EXE", probe.MARKER)
+PING = (12, 11, "PING.EXE", '"C:\\Windows\\System32\\PING.EXE" -n 297  127.0.0.1')
 
 
 class MarkerTest(unittest.TestCase):
     def test_the_long_command_runs_only_once_ping_does_not_when_a_prompt_names_it(self):
         self.assertFalse(probe.marked(LAUNCHER))
         self.assertTrue(probe.marked(PING))
+
+    def test_ping_started_by_its_full_quoted_path_with_other_arguments_is_not_the_long_command(self):
+        self.assertFalse(probe.marked((12, 11, "PING.EXE", '"C:\\Windows\\System32\\PING.EXE" -n 2 127.0.0.1')))
 
 
 @mock.patch.object(probe, "WINDOWS", True)
@@ -116,6 +119,20 @@ class StopTest(unittest.TestCase):
         self.assertTrue(facts["marker_ran"])
         self.assertEqual(facts["left_after_taskkill"], ["cmd.exe"])
 
+    def test_a_child_left_by_a_process_that_began_and_ended_while_a_stop_was_awaited_is_found(self, sleep, *_):
+        clock = [0.0]
+        sleep.side_effect = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+        node = (11, 10, "node.exe", "node index.js")
+        between = (14, 11, "cmd.exe", "cmd /c start bash")
+        orphan = (15, 14, "bash.exe", "bash")
+
+        def listing():  # what is running at the time the clock shows
+            return [LAUNCHER, node, PING] if clock[0] < 3 else [node, between] if clock[0] < 5 else [orphan]
+        facts = self.stop(listing, [None] * 3)
+        self.assertTrue(facts["marker_ran"])
+        self.assertEqual(facts["left_after_ctrl_break"], ["bash.exe"])
+        self.assertEqual(facts["left_after_taskkill"], ["bash.exe"])
+
 
 @mock.patch.object(probe, "WINDOWS", True)
 @mock.patch.object(probe, "end_marked")
@@ -131,6 +148,12 @@ class DeckWorkerTest(unittest.TestCase):
 
 
 class SigninTest(unittest.TestCase):
+    def test_a_copilot_token_is_written_down_as_found_not_as_a_sign_in(self):
+        env = {**os.environ, "COPILOT_GITHUB_TOKEN": KEY}
+        with mock.patch.dict(os.environ, {"COPILOT_GITHUB_TOKEN": KEY}):
+            facts = probe.signin("copilot", env, Path())
+        self.assertEqual(facts["reading"], "credential found")
+
     def test_a_status_command_that_gives_no_answer_is_written_down_apart_from_the_deck_letting_it_start(self):
         with tempfile.TemporaryDirectory() as tmp:
             codex = Path(tmp) / "codex"
@@ -167,6 +190,7 @@ class WorkerTest(unittest.TestCase):
                 facts = probe.worker("codex", {**os.environ, "OPENAI_API_KEY": KEY}, Path(tmp))
         self.assertEqual(facts["exit"], 1)
         self.assertNotIn(KEY[-8:], facts["stderr"])
+        self.assertFalse(facts["sign_in_shown"])
 
 
 class RunTest(unittest.TestCase):
@@ -196,6 +220,7 @@ class RunTest(unittest.TestCase):
         self.assertTrue(steps["found"]["path"].endswith("codex"))
         self.assertEqual(steps["found"]["version"], "codex-cli 9.9.9")
         self.assertEqual(steps["signin"]["reading"], "signed in")
+        self.assertTrue(steps["worker"]["sign_in_shown"])
         self.assertEqual(steps["worker"]["events"], {"lines": 3, "not_json": 1,
                                                      "types": {"thread.started": 1, "turn.completed": 1}})
         self.assertEqual(steps["review"], {"verdict": "REVISE", "findings": 1, "schema": "ok"})
@@ -263,6 +288,11 @@ class PushRepo(unittest.TestCase):
 
     def test_push_needs_the_repository_to_push_to(self):
         self.assertEqual(self.push("push").returncode, 2)
+
+    def test_push_refuses_a_repository_named_with_a_host_or_a_path(self):
+        for name in ("example.com/acme/private", "acme/private/x", "acme/../private", "-acme/private"):
+            self.assertEqual(self.push("push", name).returncode, 2, name)
+        self.assertEqual(self.git("branch", "--list", "agent-probe", cwd=self.origin), "")
 
     def test_push_refuses_uncommitted_changes(self):
         (self.repo / "scripts/agent_probe.py").write_text("# changed\n", encoding="utf-8")
