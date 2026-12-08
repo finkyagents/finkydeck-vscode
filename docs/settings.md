@@ -321,8 +321,8 @@ added skills from, ahead of any list your `pass_env` gives it, and every later t
 too. A deck home whose path has a comma holds the task, since Copilot splits the list there. Copilot loads
 the worktree's skills itself, so a skill found anywhere else is told by its name alone. Copilot runs a
 project skill, one of its own (`~/.copilot/skills`, `~/.agents/skills`) or a plugin's over an added one of
-the same name, and has no other name for the added one: give the skill in `skills_path` a name of its own
-to run it.
+the same name, and has no other name for the added one, so the copy is named `deck-skills-<name>`, in its
+folder and in its `SKILL.md`'s `name:`, and the session is told to use that name.
 
 Claude Code runs a managed skill over its own folder's, that over the project's of the same name, and each
 over one in an added folder, which then runs as `deck-skills:<name>`. The project's are the worktree's, or the

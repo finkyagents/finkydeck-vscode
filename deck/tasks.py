@@ -1234,7 +1234,7 @@ def start(cfg, task, note="", labels=None):
     since = time.time()
     agent, (model, effort) = workers.of(cfg, task["project"]), profile(cfg, task)
     skill, source = skill_of(cfg, task, agent)
-    skills = deliver(task, source)
+    skills = deliver(task, source, skill if agent.name == "copilot" else None)
     try:
         session_id = agent.start(work(task), task["session"], brief(cfg, task, note, skill), project["permission_mode"], model,
                                  effort, add_dirs, settings, env_of(cfg, task, agent), budget(cfg, task, agent), skills)
@@ -1298,16 +1298,17 @@ def skill_of(cfg, task, agent):
     A skill is looked for in the skills_path, then in the worktree's committed .claude/skills, then in the
     folders Claude Code loads skills from itself: managed settings', its own and the main checkout's; a command
     file, .claude/commands/<name>.md, in the worktree or Claude's folder is one too. A research or dev stage whose skill is in none of them runs the deck's brief (""); the other stages
-    have no brief, so they keep the name. Copilot is given a copy of a skills_path skill alone: it loads the
-    worktree's skills itself, and has no other name for a copy that one of its own shadows. Another agent is
-    given the name alone."""
+    have no brief, so they keep the name. Copilot is given a copy of a skills_path skill alone, as it loads the
+    worktree's skills itself; it runs any other skill of that name over an added one and has no other name
+    for it, so the copy is named deck-skills-<name>, which no skill of the project, Copilot or a plugin has.
+    Another agent is given the name alone."""
     name = stage_skill(cfg, task)
     if not name or agent.name not in ("claude", "copilot"):
         return name, None
     project = cfg["projects"][task["project"]]
     root = skills_root(project)
     if agent.name == "copilot":
-        return name, (root / name if root and has_skill(root, name) else None)
+        return (f"{ADDED_SKILLS}-{name}", root / name) if root and has_skill(root, name) else (name, None)
     worktree, own = work(task) / ".claude", own_claude()
     above = (managed_skills(), own / "skills")  # what Claude Code runs over any project skill
     if root and has_skill(root, name):
@@ -1371,9 +1372,10 @@ def skills_root(project):
     return root
 
 
-def deliver(task, source):
+def deliver(task, source, name=None):
     """The folders that give the session the skill at `source`: one, whose .claude/skills holds a copy of it,
     which Claude Code loads from a folder it is given with --add-dir, and Copilot from COPILOT_SKILLS_DIRS.
+    The copy keeps the skill's name, or takes `name` when one is given (renamed).
     The copy is in the task's own folder, outside the worktree, so nothing of it is committed or shows in git
     status, and a session that writes in it changes no skill that another session runs. It is made again at every start, and removed with none.
     The folder is absolute, as the session runs in the worktree, where one relative to the deck's own leads elsewhere."""
@@ -1386,15 +1388,27 @@ def deliver(task, source):
     within = work(task).resolve() if source.is_relative_to(work(task)) else None
     if within and not source.resolve().is_relative_to(within):
         raise Hold(f"The {source.name} skill in the worktree leads out of the worktree; the deck does not copy it")
-    copies = added / ".claude" / "skills"
+    copies, name = added / ".claude" / "skills", name or source.name
     try:
-        shutil.copytree(source, copies / source.name, ignore=lambda directory, names: left_out(Path(directory), names, within))
-    except (OSError, shutil.Error) as error:
+        shutil.copytree(source, copies / name, ignore=lambda directory, names: left_out(Path(directory), names, within))
+        if has_skill(copies, name) and name != source.name:
+            renamed(copies / name / "SKILL.md", name)
+    except (OSError, shutil.Error, ValueError) as error:
         raise Hold(f"The deck could not copy the {source.name} skill for the session: {error}") from error
-    if not has_skill(copies, source.name):  # its SKILL.md was a link the copy left out: the session could not run it
+    if not has_skill(copies, name):  # its SKILL.md was a link the copy left out: the session could not run it
         shutil.rmtree(added, ignore_errors=True)
         raise Hold(f"The {source.name} skill's SKILL.md leads out of the worktree; the deck does not copy it")
     return [str(added)]
+
+
+def renamed(path, name):
+    """Give the copied SKILL.md at `path` the name `name` in its frontmatter: a name there wins over the folder's.
+    The skill's own text is left as it is; one that names no skill takes its folder's name."""
+    text = path.read_text(encoding="utf-8")
+    head = re.match(r"---\r?\n(.*?)^---", text, re.DOTALL | re.MULTILINE)
+    if head:
+        named = re.sub(r"^name:.*$", lambda _: f"name: {name}", head[1], count=1, flags=re.MULTILINE)
+        path.write_text(text[:head.start(1)] + named + text[head.end(1):], encoding="utf-8")
 
 
 def left_out(directory, names, within):
