@@ -18,15 +18,19 @@ RELEASE = WORKFLOWS / "release.yml"
 SHA = "c0ffee" * 6 + "abcd"
 PACKAGE = "finkydeck-1.0.0.vsix"
 DIGEST = "sha256:" + hashlib.sha256(b"package").hexdigest()
-# Answers what each step asks GitHub, as gh would after its --jq: the commit $TAG_AT, the draft $DRAFT.
+GOOD = f"true|v1.0.0|{PACKAGE} {DIGEST}"
+# Answers what a step asks GitHub, as gh would after its --jq: the draft $DRAFT, and the tag's commit $TAG_AT,
+# or $TAG_AFTER once the draft is published. A call made with the release App's token is logged as "app: ".
 GH = """#!/bin/sh
+if [ "$GH_TOKEN" = app ]; then printf 'app: ' >> "$GH_LOG"; fi
 printf '%s\\n' "$*" >> "$GH_LOG"
 case "$*" in
-  *matching-refs*) echo "$TAG_AT" ;;
+  *matching-refs*) if grep -q draft=false "$GH_LOG"; then echo "$TAG_AFTER"; else echo "$TAG_AT"; fi ;;
   *"/releases -f "*) echo 42 ;;
   *"/releases/42 --jq"*) echo "$DRAFT" ;;
 esac
 """
+NPX = '#!/bin/sh\nprintf "npx %s\\n" "$*" >> "$GH_LOG"\n'
 
 
 def job_with(found, text):
@@ -71,19 +75,21 @@ def step(body, text):
 
 
 def run(script, **env):
-    """Runs a step's script as Actions would, with gh answered by GH; returns (exit code, gh calls, outputs)."""
+    """Runs a step's script as Actions would, with gh and npx stubbed; returns (exit code, calls, outputs)."""
     with tempfile.TemporaryDirectory() as temp:
         bin_dir, out = Path(temp, "bin"), Path(temp, "output")
         bin_dir.mkdir()
-        Path(bin_dir, "gh").write_text(GH, encoding="utf-8")
-        Path(bin_dir, "gh").chmod(0o755)
+        for name, stub in (("gh", GH), ("npx", NPX)):
+            Path(bin_dir, name).write_text(stub, encoding="utf-8")
+            Path(bin_dir, name).chmod(0o755)
         Path(bin_dir, "python").symlink_to(sys.executable)
         Path(temp, "dist").mkdir()
         Path(temp, "dist", PACKAGE).write_bytes(b"package")
         out.touch()
         base = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "GH_LOG": str(Path(temp, "gh.log")),
                 "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": SHA, "GITHUB_OUTPUT": str(out), "GITHUB_RUN_NUMBER": "7",
-                "RUNNER_TEMP": temp, "TAG": "v1.0.0", "PACKAGE": PACKAGE, "TAG_AT": ""}
+                "RUNNER_TEMP": temp, "TAG": "v1.0.0", "PACKAGE": PACKAGE, "TAG_AT": "", "TAG_AFTER": SHA,
+                "GH_TOKEN": "actions", "APP_TOKEN": "app", "RELEASE": "42", "DRAFT": GOOD, "DRY_RUN": "false"}
         cwd = ROOT if "vscode/package.json" in script else temp
         done = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", script], cwd=cwd, env=base | env,
                               capture_output=True, text=True, check=False)
@@ -99,32 +105,22 @@ class ReleaseWorkflow(unittest.TestCase):
         self.jobs = jobs(self.text)
         self.build = job_with(self.jobs, "python -m deck vscode --package-only")
         self.draft = job_with(self.jobs, "-F draft=true")
-        self.marketplace = job_with(self.jobs, "@vscode/vsce")
-        self.publish = job_with(self.jobs, "-F draft=false")
+        self.release = job_with(self.jobs, "@vscode/vsce")
+        self.script = step(self.jobs[self.release], "@vscode/vsce")
 
-    def test_only_a_person_starts_it_and_never_a_tag(self):
+    def test_only_a_person_starts_it_never_a_tag_and_it_dry_runs_by_default(self):
         # A tag push could start a release nobody approved; the release creates its tag itself.
-        self.assertRegex(self.text, r"\non:\n  workflow_dispatch:\n")
-        on = self.text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        on = self.text.split("\non:\n  workflow_dispatch:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertNotRegex(on, r"\n  (push|pull_request|release|schedule|workflow_run):")
-
-    def test_a_dispatch_is_a_dry_run_unless_it_is_turned_off(self):
-        on = self.text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
-        dry_run = re.search(r"\n      dry_run:\n((?:        .*\n)*)", on)
-        if dry_run is None:
-            self.fail("the workflow takes no dry_run input")
-        self.assertIn("        type: boolean\n", dry_run[1])
-        self.assertIn("        default: true\n", dry_run[1])
-
-    def test_it_releases_only_from_main(self):
+        self.assertRegex(on, r"\n      dry_run:\n(        .*\n)*        type: boolean\n        default: true\n")
         self.assertIn("if: github.ref == 'refs/heads/main'", self.jobs[self.build])
+        self.assertRegex(self.text, r"\nconcurrency:\n  group: release\n  cancel-in-progress: false\n")
 
     def test_the_steps_run_in_order(self):
-        # Built and attested, then a draft, then the approved Marketplace publish, then the public release.
+        # Built and attested, then a draft, then the approved publish of that draft by its ID.
         self.assertIn(self.build, needs(self.jobs[self.draft]))
-        self.assertIn(self.draft, needs(self.jobs[self.marketplace]))
-        self.assertIn(self.marketplace, needs(self.jobs[self.publish]))
-        self.assertIn(self.draft, needs(self.jobs[self.publish]), "it publishes the draft by its ID")
+        self.assertIn(self.draft, needs(self.jobs[self.release]))
+        self.assertIn("RELEASE: ${{ needs." + self.draft + ".outputs.release }}", self.jobs[self.release])
 
     def test_the_vsix_is_built_once_on_macos_and_attested_there(self):
         body = self.jobs[self.build]
@@ -137,8 +133,7 @@ class ReleaseWorkflow(unittest.TestCase):
         self.assertIn(f"subject-path: {home[1]}/*.vsix", attest[1])
         self.assertIn("actions/upload-artifact@", attest[1], "it uploads the package after attesting it")
         self.assertEqual(permissions(body), {"contents": "read", "id-token": "write", "attestations": "write"})
-        others = [name for name in self.jobs if name != self.build]
-        for name in others:
+        for name in (name for name in self.jobs if name != self.build):
             with self.subTest(name):
                 self.assertNotIn("deck vscode", self.jobs[name], "no other job builds the package")
                 self.assertNotIn("actions/checkout@", self.jobs[name], "no other job runs the repository's code")
@@ -154,89 +149,67 @@ class ReleaseWorkflow(unittest.TestCase):
 
     def test_the_draft_holds_the_built_package_at_the_commit_built(self):
         body = self.jobs[self.draft]
-        self.assertIn("actions/download-artifact@", body)
         self.assertIn("PACKAGE: ${{ needs." + self.build + ".outputs.package }}", body)
         self.assertEqual(permissions(body), {"contents": "write"})
-        for dry_run, kind in (("true", "-F prerelease=true -f make_latest=false"),
-                              ("false", "-F prerelease=false -f make_latest=true")):
-            with self.subTest(dry_run=dry_run):
-                code, calls, outputs = run(step(body, "-F draft=true"), DRY_RUN=dry_run)
-                self.assertEqual(code, 0)
-                create = next(call for call in calls if "/releases -f " in call)
-                self.assertIn(f"-f target_commitish={SHA} ", create)
-                self.assertIn("-F draft=true", create)
-                self.assertIn(kind, create)
-                self.assertIn(f"releases/42/assets?name={PACKAGE} ", calls[-1])
-                self.assertIn(f"--input dist/{PACKAGE}", calls[-1])
-                self.assertEqual(outputs, {"release": "42"})
-
-    def test_a_tag_that_is_already_there_stops_the_release_before_the_marketplace(self):
+        code, calls, outputs = run(step(body, "-F draft=true"), DRY_RUN="true")
+        self.assertEqual(code, 0)
+        self.assertIn(f"-f target_commitish={SHA} -f name=v1.0.0 -F draft=true -F prerelease=true", calls[1])
+        self.assertIn(f"releases/42/assets?name={PACKAGE} -H Content-Type: application/octet-stream --input dist/{PACKAGE}",
+                      calls[-1])
+        self.assertEqual(outputs, {"release": "42"})
         # GitHub keeps a tag that exists and ignores the draft's target, so the release would name another commit.
-        draft = run(step(self.jobs[self.draft], "-F draft=true"), DRY_RUN="false", TAG_AT="beef")
-        self.assertNotEqual(draft[0], 0)
-        self.assertEqual(len(draft[1]), 1, "it creates no draft")
-        body = self.jobs[self.marketplace]
-        check = step(body, "matching-refs")
-        self.assertLess(body.index("matching-refs"), body.index("@vscode/vsce"))
-        self.assertNotEqual(run(check, TAG_AT="beef")[0], 0)
-        self.assertEqual(run(check)[0], 0)
+        code, calls, _ = run(step(body, "-F draft=true"), TAG_AT="beef")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(len(calls), 1, "it creates no draft")
 
-    def test_the_marketplace_publish_waits_for_the_release_environment_and_uses_no_token(self):
-        body = self.jobs[self.marketplace]
+    def test_only_the_approved_job_holds_the_app_key_and_no_job_writes_more_than_it_needs(self):
+        body = self.jobs[self.release]
         self.assertRegex(body, r"\n    environment: release\n")
+        self.assertEqual(re.findall(r"secrets\.\w+", self.text), ["secrets.RELEASE_APP_KEY"])
+        self.assertIn("secrets.RELEASE_APP_KEY", body)
+        app = body.split("actions/create-github-app-token@", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}", app)
+        self.assertIn("permission-contents: write", app)
+        self.assertIn("\npermissions: {}\n", self.text)
         self.assertEqual(permissions(body), {"contents": "read", "id-token": "write", "attestations": "read"})
-        command = step(body, "@vscode/vsce")
-        self.assertRegex(command, r"npx --yes @vscode/vsce@\d+\.\d+\.\d+ publish --oidc --packagePath ")
-        self.assertNotRegex(command, r"--pat|VSCE_PAT|--azure-credential")
-        # The bytes it sends are the ones the build job attested.
-        verify = body.index("gh attestation verify")
-        self.assertLess(verify, body.index("@vscode/vsce"))
+        writers = {name for name, job in self.jobs.items() if "write" in permissions(job).values()}
+        self.assertEqual(writers, {self.build, self.draft, self.release})
 
-    def test_a_dry_run_publishes_nothing_to_the_marketplace(self):
-        body = self.jobs[self.marketplace]
-        publish = body[body.rindex("\n      - ", 0, body.index("@vscode/vsce")):]
-        self.assertIn("if: ${{ !inputs.dry_run }}", publish)
-
-    def test_only_the_draft_this_run_made_is_published_and_only_as_it_was_made(self):
-        body = self.jobs[self.publish]
-        self.assertIn("RELEASE: ${{ needs." + self.draft + ".outputs.release }}", body)
-        script = step(body, "-F draft=false")
-        good = f"true|v1.0.0|{PACKAGE} {DIGEST}"
-        code, calls, _ = run(script, RELEASE="42", DRAFT=good)
+    def test_a_release_sends_and_publishes_only_the_attested_package_at_the_commit_built(self):
+        code, calls, _ = run(self.script)
         self.assertEqual(code, 0)
-        self.assertEqual(calls[-1], "api --method PATCH repos/o/r/releases/42 -F draft=false --silent")
+        order = [next(index for index, call in enumerate(calls) if call.startswith(start)) for start in (
+            "attestation verify dist/", "app: api repos/o/r/releases/42 --jq", "npx --yes @vscode/vsce@",
+            "app: api --method PATCH", "release verify v1.0.0 ", "release verify-asset v1.0.0 ")]
+        self.assertEqual(order, sorted(order))
+        self.assertRegex(calls[order[2]], r"publish --oidc --packagePath dist/" + re.escape(PACKAGE) + "$")
+        # Every field a draft's editor could move is set again as it is published.
+        self.assertEqual(calls[order[3]], "app: api --method PATCH repos/o/r/releases/42 -F draft=false -f tag_name=v1.0.0 "
+                         f"-f target_commitish={SHA} -F prerelease=false -f make_latest=true --silent")
+        self.assertNotRegex(self.script, r"--pat|VSCE_PAT|--azure-credential")
+        self.assertNotEqual(run(self.script, TAG_AFTER="beef")[0], 0, "the published tag names another commit")
+
+    def test_a_dry_run_publishes_a_prerelease_and_nothing_to_the_marketplace(self):
+        code, calls, _ = run(self.script, DRY_RUN="true")
+        self.assertEqual(code, 0)
+        self.assertFalse([call for call in calls if call.startswith("npx")])
+        self.assertIn("-F prerelease=true -f make_latest=false --silent", next(c for c in calls if "PATCH" in c))
+        setup = self.jobs[self.release].split("actions/setup-node@", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("if: ${{ !inputs.dry_run }}", setup)
+
+    def test_a_changed_draft_or_a_tag_already_there_stops_it_before_the_marketplace(self):
         changed = {
-            "published": f"false|v1.0.0|{PACKAGE} {DIGEST}",
-            "another tag": f"true|v2.0.0|{PACKAGE} {DIGEST}",
-            "another file": f"true|v1.0.0|{PACKAGE} sha256:{'0' * 64}",
-            "a file added": f"true|v1.0.0|{PACKAGE} {DIGEST},notes.txt sha256:{'0' * 64}",
+            "published": {"DRAFT": f"false|v1.0.0|{PACKAGE} {DIGEST}"},
+            "another tag": {"DRAFT": f"true|v2.0.0|{PACKAGE} {DIGEST}"},
+            "another file": {"DRAFT": f"true|v1.0.0|{PACKAGE} sha256:{'0' * 64}"},
+            "a file added": {"DRAFT": f"{GOOD},notes.txt sha256:{'0' * 64}"},
+            "a tag pushed": {"TAG_AT": "beef"},
         }
-        for name, draft in changed.items():
+        for name, env in changed.items():
             with self.subTest(name):
-                code, calls, _ = run(script, RELEASE="42", DRAFT=draft)
+                code, calls, _ = run(self.script, **env)
                 self.assertNotEqual(code, 0)
-                self.assertFalse([call for call in calls if "draft=false" in call])
-        code, calls, _ = run(script, RELEASE="42", DRAFT=good, TAG_AT="beef")
-        self.assertNotEqual(code, 0, "a tag pushed while the run waited stops it")
-        self.assertFalse([call for call in calls if "draft=false" in call])
-
-    def test_the_published_release_is_checked_at_the_commit_built(self):
-        body = self.jobs[self.publish]
-        self.assertEqual(permissions(body), {"contents": "write", "attestations": "read"})
-        script = step(body, "gh release verify ")
-        self.assertLess(body.index("-F draft=false"), body.index("gh release verify "))
-        code, calls, _ = run(script, TAG_AT=SHA)
-        self.assertEqual(code, 0)
-        # The run checks what the owner would: the release is immutable, and its package is the attested one.
-        for check in ("release verify v1.0.0 ", "release verify-asset v1.0.0 ", "attestation verify "):
-            self.assertTrue([call for call in calls if call.startswith(check)], check)
-        self.assertNotEqual(run(script, TAG_AT="beef")[0], 0)
-
-    def test_it_holds_no_secret_and_only_the_jobs_that_need_it_may_write(self):
-        self.assertRegex(self.text, r"\npermissions: \{\}\n")
-        self.assertNotIn("secrets.", self.text)
-        writers = {name for name, body in self.jobs.items() if "write" in permissions(body).values()}
-        self.assertEqual(writers, {self.build, self.draft, self.marketplace, self.publish})
+                self.assertFalse([call for call in calls if call.startswith("npx") or "draft=false" in call])
 
     def test_no_run_step_expands_an_expression(self):
         # An expression in a run: script is pasted in before the shell reads it; pass values through env: instead.
@@ -254,11 +227,8 @@ class ReleaseWorkflow(unittest.TestCase):
     def test_the_guide_names_the_settings_the_workflow_cannot_read(self):
         guide = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8").split("## Releases\n", 1)[1]
         for setting in ("a required reviewer", "Enable release immutability", "Trusted Publishing policy",
-                        "restrict creations"):
+                        "Restrict creations", "RELEASE_APP_KEY", "RELEASE_APP_CLIENT_ID"):
             self.assertIn(setting, guide.replace("\n", " "))
-
-    def test_two_releases_never_run_at_once(self):
-        self.assertRegex(self.text, r"\nconcurrency:\n  group: release\n  cancel-in-progress: false\n")
 
 
 if __name__ == "__main__":
