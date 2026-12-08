@@ -616,7 +616,7 @@ ENTRY = re.compile(r"\((\w+);[^;]*;[^;]*;[^;]*;[^;]*;([^;)]*)")  # an entry of a
 ACE = re.compile(r"\((\w+);(\w*);([^;]*);[^;]*;[^;]*;([^;)]*)")  # the same with its flags and rights
 # SYSTEM and the Administrators, who may make any file on this computer theirs anyway, and the rights that only read
 # a file or list a folder and pass through it: as a hex mask, and as SDDL's two-letter codes.
-TRUSTED, READ_MASK, READ_CODES = ("SY", "BA"), 0x1200A9, {"FR", "FX", "GR", "GX", "RC", "CC", "SW", "WP", "LO"}
+TRUSTED, READ_MASK, READ_CODES = ("S-1-5-18", "S-1-5-32-544"), 0x1200A9, {"FR", "FX", "GR", "GX", "RC", "CC", "SW", "WP", "LO"}
 
 
 class Security(ctypes.Structure):  # SECURITY_ATTRIBUTES
@@ -644,6 +644,7 @@ def advapi32():
              "OpenProcessToken": (flag, (out, number, ctypes.POINTER(out))),
              "GetTokenInformation": (flag, (out, flag, out, number, ctypes.POINTER(number))),
              "ConvertSidToStringSidW": (flag, (out, ctypes.POINTER(out))),
+             "ConvertStringSidToSidW": (flag, (text, ctypes.POINTER(out))),
              "ConvertStringSecurityDescriptorToSecurityDescriptorW": (flag, (text, number, ctypes.POINTER(out), out)),
              "GetSecurityDescriptorDacl": (flag, (out, ctypes.POINTER(flag), ctypes.POINTER(out), ctypes.POINTER(flag))),
              "GetSecurityDescriptorOwner": (flag, (out, ctypes.POINTER(out), ctypes.POINTER(flag))),
@@ -779,11 +780,34 @@ def user_alone(target, folder=False):
     """Whether only the user the deck runs as may reach a file or folder, by its path or as an open descriptor: that
     user owns it, as its owner may change who reaches it, each entry of its access list allows that user or denies,
     and a `folder`'s inherits nothing from the folders above."""
-    found = access_list(target)
-    listed = found.removeprefix(f"O:{user_sid()}")
-    return listed != found and (listed.startswith("D:P") or not folder) and listed.startswith("D:") \
-        and "NO_ACCESS_CONTROL" not in listed \
-        and all(kind == "D" or (kind == "A" and who == user_sid()) for kind, who in ENTRY.findall(listed))
+    owner, listed = owned_list(target)
+    return owner == user_sid() and listed.startswith("D:P" if folder else "D:") and "NO_ACCESS_CONTROL" not in listed \
+        and all(kind == "D" or (kind == "A" and full_sid(who) == user_sid()) for kind, who in ENTRY.findall(listed))
+
+
+def owned_list(target):
+    """The owner of a file or folder, by its path or as an open descriptor, as its SID, and its access list in SDDL
+    from its "D:"."""
+    owner, marked, listed = access_list(target).removeprefix("O:").partition("D:")
+    return full_sid(owner), marked + listed
+
+
+@functools.cache
+def full_sid(text):
+    """A SID as SDDL writes it, in its S-1-... form. SDDL writes a well-known account by an alias: BA for the
+    Administrators, and LA for the computer's built-in Administrator, which a cloud computer such as a CI runner
+    renames to the account it signs in as. One Windows does not know stays as written, so it is no account's."""
+    if text.startswith("S-"):
+        return text
+    windows, sid, full = advapi32(), ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        if windows.ConvertStringSidToSidW(text, ctypes.pointer(sid)) and windows.ConvertSidToStringSidW(
+                sid, ctypes.pointer(full)):
+            return ctypes.wstring_at(full)
+        return text
+    finally:
+        windows.LocalFree(full)
+        windows.LocalFree(sid)
 
 
 def private_folder(path):
@@ -837,12 +861,12 @@ def untrusted(path, is_folder):
     """Why what `path` holds may not be the user's own: another account than the user, SYSTEM or the Administrators
     owns it or may change it, or as a file it has a link elsewhere, whose list would change with it; "" when none.
     An entry only passed on to what a folder holds (IO) gives nothing on the folder itself."""
-    owner, _, listed = access_list(path).removeprefix("O:").partition("D:")
+    owner, listed = owned_list(path)
     trusted = (user_sid(), *TRUSTED)
     if owner not in trusted:
         return "another account owns it"
     if "NO_ACCESS_CONTROL" in listed or any(
-            kind != "D" and who not in trusted and "IO" not in codes(flags) and not read_only(rights)
+            kind != "D" and full_sid(who) not in trusted and "IO" not in codes(flags) and not read_only(rights)
             for kind, flags, rights, who in ACE.findall(listed)):
         return "another account may change it"
     return "it has another link elsewhere" if not is_folder and os.lstat(path).st_nlink > 1 else ""
