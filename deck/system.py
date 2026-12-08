@@ -28,7 +28,8 @@ BLOCKED_SERVICES = ["com.apple.coreservices.launchservicesd", "com.apple.coreser
 
 # How to get each command the deck runs, for doctor's Setup list.
 INSTALL = {"python": "brew install python@3.12", "claude": "brew install --cask claude-code",
-           "codex": "brew install --cask codex", "gh": "brew install gh", "git": "xcode-select --install"}
+           "codex": "brew install --cask codex", "copilot": "brew install copilot-cli", "gh": "brew install gh",
+           "git": "xcode-select --install"}
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")  # the folders a login service's PATH ends with
 
 
@@ -266,6 +267,17 @@ def keychain_read(service, account, lines=False):
     if lines and re.fullmatch(r"(?:[0-9a-fA-F]{2})+", secret):
         return bytes.fromhex(secret).decode("utf-8", errors="replace")
     return secret
+
+
+def keychain_has(service, account, timeout=10):
+    """Whether the login Keychain keeps an item as `service` and `account`: True, False, or None when it cannot be
+    asked within `timeout` seconds. Without -w or -g `security` prints no secret, and what it prints is discarded."""
+    try:
+        done = subprocess.run(["security", "find-generic-password", "-s", service, "-a", account], timeout=timeout,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return {0: True, KEYCHAIN_MISSING: False}.get(done.returncode)
 
 
 def keychain_write(service, account, secret):

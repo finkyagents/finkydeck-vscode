@@ -94,8 +94,13 @@ class Turns(Worker):
         args = self.command(prompt, mode, model, effort, add_dirs, settings, budget)
         how = {"mode": mode, "model": model, "effort": effort, "add_dirs": [str(path) for path in add_dirs], "settings": settings,
                "budget": budget}
-        start_turn(session_folder(name), args, cwd, tools.agent_env(self.name, pass_env), self.name, how=how)
+        env = tools.agent_env(self.name, pass_env)
+        start_turn(session_folder(name), args, cwd, env, self.name, how=how, **self.noted(env, cwd))
         return name
+
+    def noted(self, env, cwd):
+        """What else a turn's record keeps of how it ran with `env` in `cwd`, beyond what every turn's keeps."""
+        return {}
 
     def sessions(self, pass_env=()):
         """The sessions this agent's turns run in, each a folder of turns. One whose last turn has not noted its
@@ -158,7 +163,8 @@ class Turns(Worker):
         path = session_folder(session_id)
         args = self.resume(self.own(session_id, "resume"), "continue" if words is None else words, *first_run(path))
         told = {} if words is None else {"told": words}
-        start_turn(path, args, cwd, tools.agent_env(self.name, pass_env), self.name, **told)
+        env = tools.agent_env(self.name, pass_env)
+        start_turn(path, args, cwd, env, self.name, **told, **self.noted(env, cwd))
 
     def own(self, session_id, purpose):
         """The agent's own session that the session's turns ran in, the last one its events name, to `purpose`
@@ -166,11 +172,16 @@ class Turns(Worker):
         path = session_folder(session_id)
         if self.reading(session_id)[0] == "running":
             raise tools.Hold(f"The session {session_id}'s turn is still running")
-        own = next(filter(None, (self.own_session(events(path / f"{number}.jsonl", True))
-                                 for number in range(last(path), 0, -1))), "")
+        own = self.own_turn(path)[1]
         if not isinstance(own, str) or not OWN.fullmatch(own):
             raise tools.Hold(f"{self.name} named no session of its own to {purpose} in {session_id}")
         return own
+
+    def own_turn(self, path):
+        """The last of the session's turns whose events name the agent's own session, and the one it names;
+        (0, "") when none does."""
+        return next(((number, own) for number in range(last(path), 0, -1)
+                     if (own := self.own_session(events(path / f"{number}.jsonl", True)))), (0, ""))
 
     def attach(self, session_id):
         return self.reopen(self.own(session_id, "attach to"))

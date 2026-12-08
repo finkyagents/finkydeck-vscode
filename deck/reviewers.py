@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Protocol
 
-from . import tools
+from . import copilot, tools
 
 
 class Reviewer(Protocol):
@@ -129,10 +129,8 @@ def diff_of(git, commits):
 def trusted_folder(env, cwd):
     """The folder Copilot trusts that holds `cwd`, by the config.json of each home Copilot may read under
     `env`; None when none does. Letter case is ignored: on a case-insensitive disk it names the same folder."""
-    homes = [Path(env["COPILOT_HOME"]) if env.get("COPILOT_HOME") else Path(env.get("HOME") or Path.home()) / ".copilot",
-             *([Path(env["XDG_CONFIG_HOME"]) / ".copilot"] if env.get("XDG_CONFIG_HOME") else [])]
     here = [part.casefold() for part in Path(cwd).resolve().parts]
-    for folder in (folder for home in homes for folder in trusted_folders(home / "config.json")):
+    for folder in (folder for home in copilot.homes(env) for folder in trusted_folders(home / "config.json")):
         parts = [part.casefold() for part in Path(folder).expanduser().resolve().parts]
         if here[:len(parts)] == parts:
             return folder
@@ -143,15 +141,11 @@ def trusted_folders(config):
     """The folders a Copilot config.json lists as trusted, under the key's current or older spelling; none
     when there is no such file, as Copilot keeps its trust there alone. One the deck cannot read is a Hold."""
     try:
-        text = config.read_text(encoding="utf-8")
-        # Copilot writes comment lines above the JSON.
-        record = json.loads("".join(line for line in text.splitlines(keepends=True) if not line.lstrip().startswith("//")))
+        record = copilot.record(config)
         folders = [*record.get("trustedFolders", []), *record.get("trusted_folders", [])]
         if not all(isinstance(folder, str) for folder in folders):
             raise TypeError("trusted folders are not paths")
         return folders
-    except FileNotFoundError:
-        return []
     except (OSError, ValueError, AttributeError, TypeError) as error:
         raise tools.Hold("The deck cannot tell which folders Copilot trusts: its config.json cannot be read "
                          "as a list of trusted paths") from error
