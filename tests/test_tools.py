@@ -481,20 +481,8 @@ class CredentialTest(ToolsTest):
                                  env=env, capture_output=True, text=True, encoding="utf-8")
         self.assertIn("transport 'file' not allowed", refused.stderr)
         self.assertEqual(tools.git(*tools.credentials(url), "config", "core.askPass", cwd=repo).strip(), "")
-        self.assertNotIn("GIT_ASKPASS", tools.credential_env(token, {"GIT_ASKPASS": "/bin/echo", "PATH": "/bin"}))
-
-    def test_a_config_that_sends_a_github_url_elsewhere_or_trusts_another_authority_is_named(self):
-        url = tools.github_url("o/r")
-        entries = [("global", f"url.git@github.com:.insteadof\n{url[:19]}"), ("local", "url.https://github.com/.pushinsteadof\nhttps://example.invalid/"),
-                   ("local", f"remote.{url}.pushurl\nssh://example.invalid/x"), ("local", "url.ssh://x/.insteadof\nhttps://gitlab.com/"),
-                   ("local", "remote.origin.url\nhttps://github.com/o/r.git"), ("global", "user.name\nDeck"),
-                   ("worktree", "http.sslcainfo\n/tmp/ca.pem"), ("local", "http.https://github.com/.sslcapath\n/tmp/ca"),
-                   ("local", "http.proxy\nhttp://proxy.invalid:8080"),
-                   ("system", "http.sslcainfo\n/etc/proxy-ca.pem")]  # the machine's own, as a proxy that checks TLS needs
-        listed = b"".join(f"{scope}\0{entry}\0".encode() for scope, entry in entries)  # git config --list --show-scope -z
-        self.assertEqual(tools.diverting(listed, url), ["url.git@github.com:.insteadof", f"remote.{url}.pushurl", "http.sslcainfo",
-                                                        "http.https://github.com/.sslcapath"])
-        self.assertNotIn("GIT_SSL_NO_VERIFY", tools.credential_env("t", {"GIT_SSL_NO_VERIFY": "1", "PATH": "/bin"}))
+        dropped = tools.credential_env(token, {"GIT_ASKPASS": "/bin/echo", "GIT_SSL_NO_VERIFY": "1", "PATH": "/bin"})
+        self.assertEqual(set(dropped) - {tools.CREDENTIAL_VARIABLE, "GIT_TERMINAL_PROMPT"}, {"PATH"})
 
 
 class AgentEnvironmentTest(ToolsTest):

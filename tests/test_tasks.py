@@ -44,11 +44,13 @@ class TasksTest(ProjectTest):
         return self.fake.edits()
 
     def on_github(self):
-        """demo's remote is o/r on GitHub, whose address is a folder here: o/r.git in it is a bare copy of origin. Each
-        push, fetch and ls-remote the deck starts is kept in self.gits, with the environment it was given."""
+        """demo's remote is o/r on GitHub, whose address is a folder here: o/r.git in it is a bare copy of origin, and
+        the remote's URL. Each push, fetch and ls-remote the deck starts is kept in self.gits, with the environment it
+        was given."""
         root = Path(self.temp.name).resolve()
         self.origin, self.url = root / "o" / "r.git", f"file://{root}/o/r.git"
         subprocess.run(["git", "clone", "-q", "--bare", root / "origin.git", self.origin], check=True)
+        tools.git("remote", "set-url", "origin", self.url, cwd=self.repo)
         self.gits = []
         run = tools.run  # the fake's, which runs git for real
 
@@ -64,7 +66,11 @@ class TasksTest(ProjectTest):
             self.addCleanup(patcher.stop)
 
     def git_calls(self, verb):
-        return [(args, env) for args, env in self.gits if verb in args]
+        """The `verb` commands git ran with the deck's token, each in the deck's own repository for demo."""
+        found = [(args, env) for args, env in self.gits if verb in args and env]
+        for args, _ in found:
+            self.assertEqual(args[1], f"--git-dir={config.HOME / 'git' / 'demo.git'}")
+        return found
 
     def transcript(self, uuid, *rows):
         """Write a session's transcript under a fake home; returns that home, for Path.home."""
@@ -557,30 +563,40 @@ class TasksTest(ProjectTest):
         tasks.accept(self.cfg, task)
         self.assertEqual((task["state"], task["pr_head"], len(self.fake.launched)), ("pr_open", head, 1))
 
-    def test_no_token_goes_to_a_github_url_the_repositorys_config_sends_elsewhere(self):
+    def test_the_projects_own_git_config_never_steers_a_command_that_carries_the_token(self):
         self.on_github()
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
         self.edit(task, "one\n")
         for _ in ("testing", "reviewing", "ready"):
             task, = self.tick("done")
+        # A session can write the project's config: each of these would send git elsewhere, were it read.
         elsewhere = Path(self.temp.name).resolve() / "elsewhere.git"
         subprocess.run(["git", "init", "-q", "--bare", elsewhere], check=True)
-        project = self.cfg["projects"]["demo"]
-        for key, value in ((f"url.file://{elsewhere}.insteadOf", self.url), (f"url.file://{elsewhere}.pushInsteadOf", self.url),
-                           (f"remote.{self.url}.pushurl", f"file://{elsewhere}")):
+        for key, value in ((f"url.file://{elsewhere}.pushInsteadOf", self.url), (f"remote.{self.url}.pushurl", f"file://{elsewhere}"),
+                           ("core.askPass", "false"), ("http.sslCAInfo", str(elsewhere))):
             tools.git("config", key, value, cwd=self.repo)
-            with self.subTest(key=key):
-                self.gits.clear()
-                with self.assertRaisesRegex(tools.Hold, "elsewhere"):
-                    tasks.accept(self.cfg, task)
-                with self.assertRaisesRegex(tools.Hold, "elsewhere"):
-                    tasks.fetch(project, "main", "origin/main")
-                self.assertEqual((task["state"], [args for args, _ in self.gits]), ("ready", []))
-                self.assertEqual(tools.git("for-each-ref", cwd=elsewhere), "")
-            tools.git("config", "--unset", key, cwd=self.repo)
+        self.gits.clear()
         tasks.accept(self.cfg, task)
+        tasks.fetch(task, self.cfg["projects"]["demo"], "main", "origin/main")
         self.assertEqual(task["state"], "pr_open")
+        self.assertIn(task["branch"], tools.git("ls-remote", "--heads", str(self.origin), cwd=self.repo))
+        self.assertEqual(tools.git("for-each-ref", cwd=elsewhere), "")
+        self.assertEqual([len(self.git_calls(verb)) for verb in ("push", "fetch")], [1, 1])
+
+    def test_a_remote_reached_over_ssh_is_left_to_your_own_git_setup(self):
+        project = self.cfg["projects"]["demo"]
+        for remote, url in (("https://github.com/o/r.git", "https://github.com/o/r.git"), ("git@github.com:o/r.git", ""),
+                            ("ssh://git@github.com/o/r.git", ""), ("https://gitlab.com/o/r.git", "")):
+            with self.subTest(remote=remote):
+                config.remote_repo.cache_clear()
+                tools.git("remote", "set-url", "origin", remote, cwd=self.repo)
+                self.assertEqual(tasks.remote_url(project), url)
+        # Your config may send GitHub's HTTPS URLs over SSH: git then goes as you set it up.
+        tools.git("remote", "set-url", "origin", "https://github.com/o/r.git", cwd=self.repo)
+        tools.git("config", "url.git@github.com:.insteadOf", "https://github.com/", cwd=self.repo)
+        config.remote_repo.cache_clear()
+        self.assertEqual(tasks.remote_url(project, push=True), "")
 
     def test_a_finished_task_never_asks_for_the_answer_its_session_waited_on(self):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
@@ -1659,6 +1675,32 @@ class TasksTest(ProjectTest):
         tasks.merge(self.cfg, task)
         self.assertEqual(task["state"], "merged")
         self.assertEqual(self.merges()[-1][1]["expectedHeadOid"], task["head"])
+
+    def test_a_resolved_merge_github_will_not_take_goes_back_to_its_pull_request_for_you_to_resolve(self):
+        task = self.conflicting_pr()
+        tasks.resolve(self.cfg, task)
+        task, = self.tick()
+        self.git_in(task, "merge", "origin/main", check=False)
+        (tasks.work(task) / "a.txt").write_text("main\none\n", encoding="utf-8")
+        self.git_in(task, "add", "a.txt")
+        self.git_in(task, "commit", "-q", "--no-edit")
+        (tasks.work(task) / tasks.REPORT).write_text("Kept both lines of a.txt.\n", encoding="utf-8")
+        for _ in ("testing", "ready"):
+            task, = self.tick("done")
+        hook = Path(self.temp.name).resolve() / "origin.git" / "hooks" / "pre-receive"
+        hook.write_text("#!/bin/sh\necho 'refusing this push' >&2\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
+        before = task["pr_head"]
+        with self.assertRaisesRegex(tools.Hold, "by hand"):
+            tasks.accept(self.cfg, task)
+        self.assertEqual((task["state"], task["conflicts"], task["pr_head"]), ("pr_open", True, before))
+        self.assertIn("refusing this push", task["resolve_error"])
+        self.assertTrue(any("could not be pushed" in note and "by hand" in note for note in web.notes(task, self.cfg)))
+        self.fake.pr_view["mergeable"] = "MERGEABLE"  # you resolved it on the pull request
+        task["pr_checked"] = 0
+        tasks.save(task)
+        task, = self.tick()
+        self.assertFalse({"conflicts", "resolve_error"} & set(task))
 
     def test_a_resolve_that_leaves_conflicts_is_held(self):
         task = self.conflicting_pr()
