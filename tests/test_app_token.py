@@ -1,5 +1,6 @@
 """A bot App's installation tokens: minted against the local double of GitHub's API with a JWT signed by a throwaway
-key that the Keychain is faked to hold, kept until near their expiry, and the token a project's new pull request is opened with."""
+key that the Keychain is faked to hold, kept until near their expiry, the installation of the account's own App looked
+up on a project's repository and kept, and the token a project's new pull request is opened with."""
 
 import datetime
 import json
@@ -14,6 +15,7 @@ from test_rs256 import keys, unpadded, verified
 from deck import github, system, tools
 
 APP, INSTALLATION, REPO = "123456", "7654321", "acme/widgets"
+OWN = "4242"  # the account's own App, which onboarding names in github_app_id
 # Fake tokens, joined at run time so that a secret scanner does not take the source for real ones.
 MINTED, NEXT = ("".join(("gh", "s_", word * 3)) for word in ("Minted01234567", "Second01234567"))
 
@@ -29,9 +31,9 @@ class AppTokenTest(unittest.TestCase):
     def setUpClass(cls):
         cls.pem, _ = keys()
 
-    def provider(self, *answers):
+    def provider(self, *answers, installation=INSTALLATION):
         double = Double(*answers)
-        return github.InstallationToken(APP, INSTALLATION, "widgets", BASE, handlers=(double,)), double
+        return github.InstallationToken(APP, installation, REPO, BASE, handlers=(double,)), double
 
     def test_a_token_is_minted_with_a_jwt_the_apps_key_signed_and_kept_until_five_minutes_before_it_lapses(self):
         provider, double = self.provider(minted(MINTED, 3600), minted(NEXT, 3600), minted(MINTED, 3600))
@@ -84,21 +86,68 @@ class AppTokenTest(unittest.TestCase):
                 self.assertNotIn(sent(double)[0], str(caught.exception))
                 self.assertIsNone(provider.held)
 
-    def test_a_pull_request_is_opened_as_the_bot_only_for_a_project_that_names_its_app(self):
+    def test_the_accounts_own_app_looks_up_its_installation_on_the_repository_once_and_mints_with_it(self):
+        provider, double = self.provider((200, {"id": 7654321, "account": {"login": "acme"}}, {}), minted(MINTED, 3600),
+                                         minted(NEXT, 3600), installation="")
+        with patch("deck.system.keychain_read", return_value=self.pem):
+            first = provider.token()
+            self.assertEqual(first.value, MINTED)
+            provider.held = first._replace(expires=time.time() + 299)
+            self.assertEqual(provider.token().value, NEXT)
+        self.assertEqual([(seen["method"], seen["path"]) for seen in double.seen],
+                         [("GET", "/repos/acme/widgets/installation"),  # asked once, then kept
+                          ("POST", "/app/installations/7654321/access_tokens"),
+                          ("POST", "/app/installations/7654321/access_tokens")])
+        head, body, signature = sent(double)[0].split(".")  # the lookup goes as the App itself
+        self.assertEqual(json.loads(unpadded(body))["iss"], int(APP))
+        self.assertTrue(verified(self.pem, f"{head}.{body}".encode(), unpadded(signature)))
+        self.assertEqual(double.seen[1]["body"]["repositories"], ["widgets"])
+
+    def test_an_installation_gone_since_it_was_looked_up_is_looked_up_again_once(self):
+        gone = (404, {"message": "Not Found"}, {})
+        provider, double = self.provider((200, {"id": 111}, {}), minted(MINTED, 3600), gone, (200, {"id": 222}, {}),
+                                         minted(NEXT, 3600), installation="")
+        with patch("deck.system.keychain_read", return_value=self.pem):
+            self.assertEqual(provider.token().value, MINTED)
+            provider.held = None  # as near its expiry: the App was uninstalled and installed again meanwhile
+            self.assertEqual(provider.token().value, NEXT)
+        self.assertEqual([seen["path"] for seen in double.seen],
+                         ["/repos/acme/widgets/installation", "/app/installations/111/access_tokens",
+                          "/app/installations/111/access_tokens", "/repos/acme/widgets/installation",
+                          "/app/installations/222/access_tokens"])
+
+    def test_an_app_not_installed_on_the_repository_holds_naming_the_fix_and_a_named_installation_is_never_looked_up(self):
+        gone = (404, {"message": "Not Found"}, {})
+        for installation, answers, said, paths in (
+                ("", (gone,), f"GitHub App {APP} is not installed on {REPO}", ["/repos/acme/widgets/installation"]),
+                ("", ((200, {"id": "7654321"}, {}),), "named no installation", ["/repos/acme/widgets/installation"]),
+                (INSTALLATION, (gone,), "Not Found", [f"/app/installations/{INSTALLATION}/access_tokens"])):
+            provider, double = self.provider(*answers, installation=installation)
+            with self.subTest(said=said), patch("deck.system.keychain_read", return_value=self.pem):
+                with self.assertRaisesRegex(tools.Hold, said) as caught:
+                    provider.token()
+                self.assertEqual([seen["path"] for seen in double.seen], paths)
+                self.assertNotIn(sent(double)[0], str(caught.exception))
+                self.assertIsNone(provider.held)
+
+    def test_a_pull_request_is_opened_as_the_projects_bot_app_else_as_the_accounts_own_app(self):
         held = Mock(token=Mock(return_value=github.Token(MINTED, None)))
         with patch("deck.github.installation", return_value=held) as made:
             self.assertIsNone(github.bot_installation({}))
-            self.assertIsNone(github.bot_installation({"bot": {"app_id": "", "installation_id": ""}, "repo": REPO}))
+            self.assertIsNone(github.bot_installation({"bot": {"app_id": "", "installation_id": ""}, "repo": REPO}, ""))
             for half in ({"app_id": APP}, {"installation_id": INSTALLATION}):  # Settings saves one at a time
                 with self.assertRaisesRegex(tools.Hold, "both bot.app_id and bot.installation_id"):
-                    github.bot_installation({"bot": half, "repo": REPO})
+                    github.bot_installation({"bot": half, "repo": REPO}, OWN)
             bot = {"bot": {"app_id": APP, "installation_id": INSTALLATION}}
-            self.assertIs(github.bot_installation(bot | {"repo": REPO}), held)
-            with self.assertRaisesRegex(tools.Hold, "no GitHub repository"):
-                github.bot_installation(bot | {"repo": ""})
-        made.assert_called_once_with(APP, INSTALLATION, "widgets")
+            self.assertIs(github.bot_installation(bot | {"repo": REPO}, OWN), held)  # the project's own bot App first
+            self.assertIs(github.bot_installation({"bot": {}, "repo": REPO}, OWN), held)
+            for project in (bot | {"repo": ""}, {"repo": ""}):
+                with self.assertRaisesRegex(tools.Hold, "no GitHub repository"):
+                    github.bot_installation(project, OWN)
+        self.assertEqual([one.args for one in made.call_args_list], [(APP, INSTALLATION, REPO), (OWN, "", REPO)])
         github.installation.cache_clear()
-        self.assertIs(github.installation(APP, INSTALLATION, "widgets"), github.installation(APP, INSTALLATION, "widgets"))
+        self.assertIs(github.installation(OWN, "", REPO), github.installation(OWN, "", REPO))  # its lookup is kept
+        self.assertIsNot(github.installation(OWN, "", REPO), github.installation(OWN, "", "acme/gadgets"))
 
     def test_the_key_is_stored_only_once_it_signs(self):
         with patch("deck.system.keychain_write") as write:

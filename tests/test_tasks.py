@@ -501,9 +501,10 @@ class TasksTest(ProjectTest):
             tasks.accept(self.cfg, task)
         self.assertNotIn(task["branch"], tools.git("ls-remote", "--heads", "origin", cwd=self.repo))
         provider = Mock(cached=False, token=Mock(return_value=github.Token("minted", None)))
+        self.cfg["github_app_id"] = "4242"  # the account's own App, from onboarding
         with patch("deck.github.bot_installation", return_value=provider) as bot:
             tasks.accept(self.cfg, task)
-        bot.assert_called_once_with(self.cfg["projects"]["demo"])
+        bot.assert_called_once_with(self.cfg["projects"]["demo"], "4242")
         self.assertEqual(task["state"], "pr_open")
         created = [index for index, call in enumerate(self.fake.api) if call[:2] == ["POST", "/repos/o/r/pulls"]]
         self.assertEqual([self.fake.tokens[index] for index in created], ["minted"])  # the only call as the bot
@@ -516,7 +517,7 @@ class TasksTest(ProjectTest):
         self.edit(task, "one\n")
         for _ in ("testing", "reviewing", "ready"):
             task, = self.tick("done")
-        provider = github.InstallationToken("123456", "7654321", "widgets")
+        provider = github.InstallationToken("123456", "7654321", "acme/widgets")
         self.fake.refused_tokens = {"revoked"}  # revoked before it lapsed
         hour = time.time() + 3600
         with (patch("deck.github.installation", return_value=provider),

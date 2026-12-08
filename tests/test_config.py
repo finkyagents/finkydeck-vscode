@@ -59,6 +59,12 @@ class ConfigTest(DeckTest):
                           (bot | {"private_key": "x"}, "bot.private_key is named like a secret; config.toml keeps no secrets")):
             self.assertEqual(config.problems_of({"projects": {"demo": project | {"bot": bad}}}), [f"[projects.demo]: {said}"], bad)
 
+    def test_the_accounts_own_app_is_named_by_its_number(self):
+        self.assertEqual(config.load({})["github_app_id"], "")
+        self.assertEqual(config.load({"github_app_id": "4242"})["github_app_id"], "4242")
+        for bad in ("12a", 4242, "0"):
+            self.assertEqual(config.problems_of({"github_app_id": bad}), ["config.toml: github_app_id is a number, or empty"], bad)
+
     def test_settings_turn_the_bot_on_and_off_one_id_at_a_time_and_the_deck_loads_every_step(self):
         # The Settings tab saves one setting at a time, so each step in between is a config.toml the deck must load.
         config.HOME.mkdir(parents=True, exist_ok=True)

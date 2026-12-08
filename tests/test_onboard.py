@@ -88,6 +88,10 @@ class OnboardTest(Keychain, DeckTest):
         self.assertEqual((manifest["public"], manifest["redirect_url"], manifest["default_permissions"]),
                          (False, f"http://127.0.0.1:{PORT}/callback", onboard.PERMISSIONS))
         self.assertFalse(manifest.get("hook_attributes", {}).get("active", False))
+        # One App signs in and opens pull requests: what both need, and no Workflows, Administration or Members.
+        self.assertEqual(manifest["default_permissions"], {
+            "contents": "write", "issues": "write", "pull_requests": "write", "organization_projects": "write",
+            "actions": "read", "checks": "read", "statuses": "read", "metadata": "read"})
         self.assertLessEqual(len(manifest["name"]), 34)
         theirs, _ = self.creation(org="acme")
         self.assertIn('action="https://github.com/organizations/acme/settings/apps/new?state=', theirs.answer("/")[1])
@@ -125,6 +129,7 @@ class OnboardTest(Keychain, DeckTest):
         self.assertEqual(self.keychain, {(github.APP_KEYCHAIN, "4242"): pem})  # the old sign-in was the other App's
         cfg = config.load()
         self.assertEqual((cfg["github_app_client_id"], cfg["github_app_slug"]), ("Iv23newclient", "acme-finkydeck"))
+        self.assertEqual(cfg["github_app_id"], "4242")  # whose bot opens pull requests, with the key the Keychain keeps
         self.assertEqual(mine.app, {"id": 4242, "slug": "acme-finkydeck", "client_id": "Iv23newclient", "owner": "acme"})
         seen = [page, repr(vars(mine)), *self.files()]
         for secret in (SECRET, HOOK, pem, CODE):
