@@ -2,6 +2,7 @@
 junctions and locks."""
 
 import errno
+import importlib
 import json
 import os
 import stat
@@ -67,6 +68,7 @@ print(json.dumps(done))
 """
 
 
+@unittest.skipIf(sys.platform == "win32", "on Windows itself OnWindowsTest runs the same calls")
 class AsIfOnWindowsTest(unittest.TestCase):
     def test_every_module_imports_and_init_locks_tokens_and_safe_opens_work_without_posix_calls(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -86,7 +88,7 @@ class WindowsOpenTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.file = self.root / "plain.txt"
-        self.file.write_text("plain\n", encoding="utf-8")
+        self.file.write_bytes(b"plain\n")
         windows = patch.object(system, "WINDOWS", True)
         windows.start()
         self.addCleanup(windows.stop)
@@ -95,11 +97,35 @@ class WindowsOpenTest(unittest.TestCase):
         with os.fdopen(system.open_no_follow(self.file, os.O_RDONLY), "rb") as file:
             self.assertEqual(file.read(), b"plain\n")
 
+    def link(self, path, target):
+        try:
+            path.symlink_to(target)
+        except OSError as error:  # on Windows creating one needs Developer Mode or an administrator
+            self.skipTest(f"no symbolic link: {error}")
+
     def test_a_symbolic_link_is_refused_before_it_is_opened(self):
-        (self.root / "link").symlink_to(self.file)
+        self.link(self.root / "link", self.file)
         with patch("os.open", side_effect=AssertionError("opened")), self.assertRaises(OSError):
             system.open_no_follow(self.root / "link", os.O_WRONLY | os.O_TRUNC)
-        self.assertEqual(self.file.read_text(encoding="utf-8"), "plain\n")
+        self.assertEqual(self.file.read_bytes(), b"plain\n")
+
+    def test_a_truncating_open_of_a_plain_file_truncates_it(self):
+        os.close(system.open_no_follow(self.file, os.O_WRONLY | os.O_TRUNC))
+        self.assertEqual(self.file.read_bytes(), b"")
+
+    def test_a_link_put_in_place_just_before_the_open_leaves_the_file_it_leads_to_as_it_was(self):
+        target = self.root / "target.txt"
+        target.write_bytes(b"keep\n")
+        real_open = os.open
+
+        def swap_then_open(*args, **options):  # after the check before the open, as a racing process could
+            self.file.unlink()
+            self.link(self.file, target)
+            return real_open(*args, **options)
+        with patch("os.open", swap_then_open), self.assertRaises(OSError) as refused:
+            system.open_no_follow(self.file, os.O_WRONLY | os.O_TRUNC)
+        self.assertEqual(refused.exception.errno, errno.ELOOP)
+        self.assertEqual(target.read_bytes(), b"keep\n")
 
     def test_a_junction_or_other_reparse_point_is_refused_before_it_is_opened(self):
         real_lstat = os.lstat
@@ -113,28 +139,35 @@ class WindowsOpenTest(unittest.TestCase):
             system.open_no_follow(self.file, os.O_RDONLY)
         self.assertEqual(refused.exception.errno, errno.ELOOP)
 
+    # Windows lets no file that is open be deleted or replaced, so what the path shows once the file is open
+    # is faked: the descriptor stays a real one, for the close the test looks for.
     def test_a_link_put_in_place_while_the_file_opens_is_refused_and_the_descriptor_closed(self):
-        self.refused_after_open(lambda: (self.file.unlink(), self.file.symlink_to(self.root / "elsewhere")))
+        self.refused_after_open(lambda found: SimpleNamespace(st_mode=stat.S_IFLNK | 0o777, st_dev=found.st_dev,
+                                                              st_ino=found.st_ino))
 
     def test_a_file_moved_in_place_while_the_file_opens_is_refused_and_the_descriptor_closed(self):
-        other = self.root / "other.txt"
-        other.write_text("other\n", encoding="utf-8")
-        self.refused_after_open(lambda: other.replace(self.file))
+        self.refused_after_open(lambda found: SimpleNamespace(st_mode=found.st_mode, st_dev=found.st_dev,
+                                                              st_ino=found.st_ino + 1))
 
-    def refused_after_open(self, swap):
-        real_open, real_close, closed = os.open, os.close, []
+    def refused_after_open(self, then):
+        real_open, real_close, real_lstat, closed, opened = os.open, os.close, os.lstat, [], []
 
-        def open_then_swap(*args, **options):
-            handle = real_open(*args, **options)
-            swap()
-            return handle
+        def open_and_note(*args, **options):
+            opened.append(real_open(*args, **options))
+            return opened[-1]
+
+        def lstat(path, **options):
+            found = real_lstat(path, **options)
+            return then(found) if opened else found
 
         def close(handle):
             closed.append(handle)
             real_close(handle)
-        with patch("os.open", open_then_swap), patch("os.close", close), self.assertRaises(OSError):
+        with patch("os.open", open_and_note), patch("os.lstat", lstat), patch("os.close", close), \
+                self.assertRaises(OSError) as refused:
             system.open_no_follow(self.file, os.O_RDONLY)
-        self.assertEqual(len(closed), 1)
+        self.assertEqual(refused.exception.errno, errno.ELOOP)
+        self.assertEqual(closed, opened)
 
     def test_a_folder_is_not_opened_as_a_descriptor(self):
         with self.assertRaises(OSError) as refused:
@@ -193,10 +226,19 @@ class OnWindowsTest(unittest.TestCase):
     def test_a_planted_junction_is_refused(self):
         import _winapi
         _winapi.CreateJunction(str(self.root / "inner"), str(self.root / "junction"))
-        with self.assertRaises(OSError):
+        with self.assertRaises(OSError) as refused:
             system.open_no_follow(self.root / "junction", os.O_RDONLY)
-        with self.assertRaises(OSError):
-            system.open_folder(self.root / "junction")
+        self.assertEqual(refused.exception.errno, errno.ELOOP)
+
+    def test_every_module_imports_and_init_and_tokens_work(self):
+        for name in sorted(file.stem for file in (ROOT / "deck").glob("*.py")):
+            if name != "__main__":
+                importlib.import_module(f"deck.{name}")
+        from deck import config, tokens
+        with patch.object(config, "HOME", self.root / "home"):
+            self.assertTrue(config.init()[1])
+            tokens.write([])
+            self.assertEqual(tokens.load(), ([], []))
 
     def test_a_file_written_through_a_safe_open_keeps_its_line_endings(self):
         with os.fdopen(system.open_no_follow(self.root / "bytes", os.O_WRONLY | os.O_CREAT), "wb") as file:

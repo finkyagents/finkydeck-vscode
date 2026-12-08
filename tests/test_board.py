@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import sys
 import threading
 import time
 import tomllib
@@ -199,6 +200,7 @@ class BoardTest(ProjectTest):
         self.assertEqual(sorted(path.name for path in elsewhere.iterdir()), ["a.json", "other-1.json"])
         self.assertIn("is a link", said.getvalue())
 
+    @unittest.skipIf(sys.platform == "win32", "Windows opens no folder as a descriptor")
     def test_a_boards_folder_that_cannot_be_read_still_lists_the_boards(self):
         self.widgets()
         folder = config.HOME / "boards"
