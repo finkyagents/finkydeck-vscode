@@ -141,6 +141,7 @@ catches only what its patterns match, so read the change before you accept it. S
 | [docs/board.md](docs/board.md) | The board: cards, filters, Run ready, Keep going, and how it stays in sync |
 | [docs/api.md](docs/api.md) | The deck's JSON API and command line |
 | [docs/public-private.md](docs/public-private.md) | Running private issues in public code, and the deny list |
+| [docs/release.md](docs/release.md) | Publishing to the Marketplace: the publisher, the release environment and Trusted Publishing |
 | [vscode/README.md](vscode/README.md) | The extension: getting started, commands, privacy |
 | [SECURITY.md](SECURITY.md) | What FinkyDeck trusts, the sandbox, secrets, and reporting |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | The gate, how changes are made, screenshots, and the DCO |
