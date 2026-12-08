@@ -2437,7 +2437,7 @@ def accept(cfg, task):
                    + (f"; and {len(found) - 20} more places" if len(found) > 20 else "")
                    + ". Nothing was pushed. Retry has a session take it out, rewriting the commits it is in.")
     # The bot's token is minted before the push, so a key or App that fails leaves nothing pushed.
-    bot = None if task.get("pr") or ours else github.bot_installation(project)
+    bot = None if task.get("pr") or ours else github.bot_installation(project, cfg.get("github_app_id", ""))
     if bot:
         bot.token()
     # Exactly that commit to that branch: no tags (push.followTags) and no submodules go with it.

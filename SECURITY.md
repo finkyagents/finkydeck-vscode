@@ -90,12 +90,19 @@ files keeps its original content.
   and answers only requests addressed to 127.0.0.1 and that port. It posts the App's manifest to GitHub with a
   random state, and takes back only GitHub's code with that state; a page that is not this one cannot learn
   the state. GitHub's answer to the code holds the App's private key, client secret and webhook secret: the
-  key goes to the login Keychain (service `finkydeck.github-app`, account the App's id), and the client id
-  and the App's name to `config.toml`. The two secrets are kept nowhere, and the listener logs no request,
+  key goes to the login Keychain (service `finkydeck.github-app`, account the App's id), and the App's id,
+  client id and name to `config.toml`. The two secrets are kept nowhere, and the listener logs no request,
   since its addresses carry the code. Its pages send no referrer and allow no script but their own. An App
   already set is replaced only when you say so, and not when another was set since; the client id and name
   are written together. Any sign-in kept is dropped then, a sign-in under way stops, and the tokens of a
   sign-in are kept only while `config.toml` names the App they came from.
+- **Pull requests open as a GitHub App's bot**: the App `github_app_id` names, or a project's own `bot.*`
+  App. For each JWT the deck reads the App's private key from the login Keychain, signs, and drops it: no
+  attribute, log, file or answer keeps it. With it the deck asks GitHub which
+  installation of the App reaches the project's repository, keeping only the id, and mints an installation
+  token that reaches that one repository, with write access to its pull requests and read access to its
+  contents, whatever more the App's manifest grants; it keeps the token in memory until five minutes before it
+  lapses, and drops it when GitHub refuses it. The deck still pushes with your git credentials.
 - **The deck holds no other credential.** The `gh`, worker and reviewer sign-ins stay in their own
   keychain entries, and the deck never reads them.
 - **Worker and reviewer sessions get an allow-listed environment.** Of what is exported where the deck

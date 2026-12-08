@@ -1,6 +1,6 @@
 """Creating the account's own GitHub App from a manifest. A one-shot listener on 127.0.0.1 serves a page that posts the
 manifest to GitHub's new-App page, takes GitHub's code back with the state it sent, and converts the code into the
-App. The App's private key goes to the login Keychain and its client id and name to config.toml; the client secret
+App. The App's private key goes to the login Keychain and its id, client id and name to config.toml; the client secret
 and webhook secret GitHub sends with them are kept nowhere, as the deck signs in with the device flow. The listener
 exists only while it waits: until one App is created, its page lapses, or a newer creation replaces it."""
 
@@ -118,6 +118,7 @@ class Creation:
             raise ValueError("another GitHub App was set while this one was created")
         github.keychain(system.keychain_delete)
         raw["github_app_client_id"], raw["github_app_slug"] = app["client_id"], app["slug"]
+        raw["github_app_id"] = str(app["id"])  # whose bot opens pull requests, signing with the key just kept
 
 
 def page(title, body):
