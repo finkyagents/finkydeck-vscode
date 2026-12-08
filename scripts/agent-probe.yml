@@ -1,0 +1,73 @@
+# The workflow of the branch scripts/agent-probe.sh pushes to a private repository, never to this one, whose
+# run logs are public. Each job installs one agent's command line on windows-latest and runs
+# scripts/agent_probe.py, given that agent's key or token alone, from the repository environment
+# windows-agent-probe. The probe keeps no agent output and redacts what it does keep. The job summary has the
+# agent's row; the artifact probe-AGENT has the whole record.
+name: agent-probe
+
+on:
+  push:
+    branches: [agent-probe]
+
+permissions: {}
+
+jobs:
+  probe:
+    name: ${{ matrix.agent }}
+    runs-on: windows-latest
+    environment: windows-agent-probe
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: [claude, codex, copilot]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.x"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      # A failed install is one of the results: the probe still runs, is told so, and writes the agent's row.
+      - name: install Claude Code with its own Windows installer, or Codex or Copilot from npm
+        id: install
+        continue-on-error: true
+        shell: pwsh
+        env:
+          AGENT: ${{ matrix.agent }}
+        run: |
+          switch ($env:AGENT) {
+            'claude' {
+              irm https://claude.ai/install.ps1 | iex
+              Add-Content $env:GITHUB_PATH "$env:USERPROFILE\.local\bin"
+            }
+            'codex' { npm install -g @openai/codex }
+            'copilot' { npm install -g @github/copilot }
+          }
+      - name: probe
+        env:
+          AGENT: ${{ matrix.agent }}
+          PROBE_INSTALL: ${{ steps.install.outcome }}
+          FINKYDECK_HOME: ${{ runner.temp }}/deck-home
+          ANTHROPIC_API_KEY: ${{ matrix.agent == 'claude' && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ matrix.agent == 'codex' && secrets.OPENAI_API_KEY || '' }}
+          COPILOT_GITHUB_TOKEN: ${{ matrix.agent == 'copilot' && secrets.COPILOT_GITHUB_TOKEN || '' }}
+        run: |
+          {
+            echo "| agent | install | found | signin | worker | review | stop | deck_worker | paths |"
+            echo "|---|---|---|---|---|---|---|---|---|"
+            python scripts/agent_probe.py "$AGENT" probe-out
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: probe-${{ matrix.agent }}
+          path: probe-out
