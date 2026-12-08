@@ -103,6 +103,14 @@ class ProjectTest(DeckTest):
         environment.start()
         self.addCleanup(environment.stop)
         os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        # Claude's own skills and commands are the test's, never those of whoever runs it.
+        self.claude_own = root / "claude-own"
+        self.claude_skills = self.claude_own / "skills"
+        self.claude_managed = root / "claude-managed" / ".claude" / "skills"  # the skills managed settings deploy
+        for name, folder in (("own_claude", self.claude_own), ("managed_skills", self.claude_managed)):
+            patcher = patch(f"deck.tasks.{name}", lambda folder=folder: folder, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         # Claude Code trusts the test's folder, so a task starts; a test of trust writes its own record.
         self.trust_record = root / "claude.json"
         self.trust(root)
@@ -122,8 +130,17 @@ class ProjectTest(DeckTest):
         record = {"projects": {str(folder): {"hasTrustDialogAccepted": True} for folder in folders}}
         self.trust_record.write_text(json.dumps(record), encoding="utf-8")
 
+    def skill(self, folder, name, text="Do the work.\n"):
+        """A skill `name` in a folder of skills, such as Claude's own (claude_skills) or a skills_path."""
+        path = Path(folder) / name / "SKILL.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"---\nname: {name}\ndescription: A test skill.\n---\n{text}", encoding="utf-8")
+        return path
+
     def widgets(self):
-        """A second project that runs its own skills, in the repository on the fake board."""
+        """A second project that runs its own skills, from Claude's own folder, in the repository on the fake board."""
+        for name in ("research-topic", "implement-issue"):
+            self.skill(self.claude_skills, name)
         self.cfg["projects"]["widgets"] = self.cfg["projects"]["demo"] | {
             "workflows": {"research": "research-topic", "dev": "implement-issue"}, "repo": "acme/widgets"}
 

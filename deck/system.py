@@ -6,7 +6,7 @@ file is the user's own and only theirs to write, running a command inside a fold
 descriptor, whether a process runs, when it began and the environment it was started with, starting a command in a process group of its own and ending that group,
 starting one that outlives the deck, leaves its pid and exit status in files and holds a lock while it runs,
 starting a command in a sandbox and what that sandbox blocks, waiting until a pipe has something to read,
-how to install each command the deck runs, the deck as a login service (a launchd LaunchAgent):
+how to install each command the deck runs, where Claude Code's managed settings live, the deck as a login service (a launchd LaunchAgent):
 defining and loading it, whether it runs as one, and unloading it, and a secret kept in the login Keychain.
 
 The locks, the opens and the private file have a Windows path too, so the deck imports and its tests run there."""
@@ -43,6 +43,13 @@ INSTALL = {"python": "brew install python@3.12", "claude": "brew install --cask 
            "codex": "brew install --cask codex", "copilot": "brew install copilot-cli", "gh": "brew install gh",
            "git": "xcode-select --install"}
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")  # the folders a login service's PATH ends with
+
+
+def claude_managed():
+    """The folder Claude Code reads managed settings from, whose .claude/skills it runs over every other skill."""
+    if WINDOWS:
+        return Path("C:/Program Files/ClaudeCode")
+    return Path("/Library/Application Support/ClaudeCode" if sys.platform == "darwin" else "/etc/claude-code")
 
 
 def open_no_follow(path, flags, mode=0o600, dir_fd=None):

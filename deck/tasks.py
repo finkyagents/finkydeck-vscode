@@ -812,11 +812,12 @@ def dev_job(project, again):
             f"then make the change that passes them. {built_in(project)}")
 
 
-def job_of(cfg, task, again):
+def job_of(cfg, task, again, skill=None):
     """The brief's opening for a task's kind: a typed command the session starts with, if any, and what
-    it is asked to do. `again`: the round revises work that is already on the branch."""
+    it is asked to do. `again`: the round revises work that is already on the branch. `skill`: the one
+    skill_of found, "" for none; None takes the one the project names."""
     project = cfg["projects"][task["project"]]
-    skill = project["workflows"].get(task["kind"])
+    skill = project["workflows"].get(task["kind"]) if skill is None else skill
     head = ""
     told = quoted(task)
     if task["kind"] == "spec":
@@ -872,9 +873,10 @@ def job_of(cfg, task, again):
     return head, job
 
 
-def brief(cfg, task, note=""):
+def brief(cfg, task, note="", skill=None):
     if task["kind"] == "command":
-        return task["prompt"]
+        # A tickets command types its skill, which the deck may deliver under its added folder's name.
+        return re.sub(r"^/\S+", lambda _: f"/{skill}", task["prompt"], count=1) if skill else task["prompt"]
     if task.get("resolving"):
         return resolve_brief(cfg, task, note)
     if task.get("fixing"):
@@ -882,7 +884,7 @@ def brief(cfg, task, note=""):
     again = revising(task)
     if again and task.get("revision") and task["revision"] not in note:
         note = task["revision"] + note  # a Retry's session still gets what the round was started for
-    head, job = job_of(cfg, task, again)
+    head, job = job_of(cfg, task, again, skill)
     issue = issue_line(cfg, task)
     title, public = public_rules(cfg, task)
     answers = told_before(task)
@@ -1229,8 +1231,11 @@ def start(cfg, task, note="", labels=None):
     task["session"] = f"deck-{task['id']}-{max(int(time.time()), int(earlier) + 1 if earlier.isdigit() else 0)}"
     since = time.time()
     agent, (model, effort) = workers.of(cfg, task["project"]), profile(cfg, task)
+    skill, source = skill_of(cfg, task, agent)
+    # The skill's folder first: of two added folders, Claude Code runs the first one's skill under its own name.
+    add_dirs = [*deliver(task, source), *add_dirs]
     try:
-        session_id = agent.start(work(task), task["session"], brief(cfg, task, note), project["permission_mode"], model,
+        session_id = agent.start(work(task), task["session"], brief(cfg, task, note, skill), project["permission_mode"], model,
                                  effort, add_dirs, settings, env_of(cfg, task, agent), budget(cfg, task, agent))
     except Hold as error:
         unchecked = preflight.unchecked(project) if agent.name == "claude" else ""
@@ -1279,6 +1284,128 @@ def env_of(cfg, task, agent):
     """What a turn of the task's session gets of the environment beyond agent_env's own names: every project's
     pass_env for Claude (passed_env), and the task's project's own for an agent the deck starts for each turn."""
     return passed_env(cfg) if agent.name == "claude" else sorted(cfg["projects"][task["project"]]["pass_env"])
+
+
+# The folder, in a task's own folder, that a session is given with --add-dir for the skill the deck copies there.
+# Claude Code runs an added folder's skill under this name, as deck-skills:<name>, when another skill has its name.
+ADDED_SKILLS = "deck-skills"
+
+
+def skill_of(cfg, task, agent):
+    """The skill the task's session is told to run, and the folder the deck copies into its added folder, or None.
+    A skill is looked for in the skills_path, then in the worktree's committed .claude/skills, then in the
+    folders Claude Code loads skills from itself: managed settings', its own and the main checkout's; a command
+    file, .claude/commands/<name>.md, in the worktree or Claude's folder is one too. A research or dev stage whose skill is in none of them runs the deck's brief (""); the other stages
+    have no brief, so they keep the name. Another agent takes no added folder, so it is given the name alone."""
+    name = stage_skill(cfg, task)
+    if not name or agent.name != "claude":
+        return name, None
+    project = cfg["projects"][task["project"]]
+    root = skills_root(project)
+    worktree, own = work(task) / ".claude", own_claude()
+    above = (managed_skills(), own / "skills")  # what Claude Code runs over any project skill
+    if root and has_skill(root, name):
+        return shadowed(name, *above, project_skills(project, task)), root / name
+    if has_skill(worktree / "skills", name):
+        # A worktree skill that one above it shadows is delivered as a copy, so the worktree's runs.
+        told = shadowed(name, *above)
+        return told, (None if told == name else worktree / "skills" / name)
+    found = (any(has_skill(place, name) for place in (*above, project_skills(project, task)))
+             or any((place / "commands" / f"{name}.md").is_file() for place in (worktree, own)))
+    return (name if found or task["kind"] not in ("research", "dev") else ""), None
+
+
+def stage_skill(cfg, task):
+    """The skill a task's session runs: the one the project names for its stage, or the one a tickets command
+    types, which was the project's when the command was queued. A session that resolves conflicts or repairs
+    failing checks runs a brief of the deck's own, and no skill."""
+    if task.get("resolving") or task.get("fixing"):
+        return ""
+    if task["kind"] == "command":
+        typed = re.match(r"/(\S+)", task["prompt"])
+        return typed.group(1) if typed and stage(cfg, task) == "tickets" else ""
+    return cfg["projects"][task["project"]]["workflows"].get(task["kind"], "")
+
+
+def has_skill(place, name):
+    return (place / name / "SKILL.md").is_file()
+
+
+def shadowed(name, *above):
+    """The name a skill in the added folder runs under: Claude Code runs a same-named skill of managed settings,
+    of its own folder or of the project in its place, and the added folder's under the folder's name."""
+    return f"{ADDED_SKILLS}:{name}" if any(has_skill(place, name) for place in above) else name
+
+
+def project_skills(project, task):
+    """The project skills Claude Code loads in the task's worktree: the worktree's own .claude/skills, or the
+    main checkout's when the worktree has none."""
+    skills = work(task) / ".claude" / "skills"
+    return skills if skills.is_dir() else Path(project["path"]) / ".claude" / "skills"
+
+
+def managed_skills():
+    """The skills managed settings deploy, which Claude Code runs over every other."""
+    return system.claude_managed() / ".claude" / "skills"
+
+
+def own_claude():
+    """Claude Code's own folder, which holds its skills and commands: ~/.claude, or CLAUDE_CONFIG_DIR."""
+    return tools.claude_home()
+
+
+def skills_root(project):
+    """The project's skills_path, or None when it names none; one that is not a folder is a Hold."""
+    named = project.get("skills_path")
+    if not named:
+        return None
+    root = expanded(named, "skills_path")
+    if not root.is_absolute() or not root.is_dir():
+        raise Hold(f"skills_path: {named} is not a folder")
+    return root
+
+
+def deliver(task, source):
+    """The folders that give the session the skill at `source`: one, whose .claude/skills holds a copy of it,
+    which Claude Code loads from a folder it is given with --add-dir. The copy is in the task's own folder,
+    outside the worktree, so nothing of it is committed or shows in git status, and a session that writes in
+    it changes no skill that another session runs. It is made again at every start, and removed with none."""
+    added = folder(task) / ADDED_SKILLS
+    shutil.rmtree(added, ignore_errors=True)
+    if source is None:
+        return []
+    # A worktree's skill is what the repository gives: a link of it that leads out of the worktree would copy
+    # any file the deck can read into a folder the session reads. The owner's skills_path is followed.
+    within = work(task).resolve() if source.is_relative_to(work(task)) else None
+    if within and not source.resolve().is_relative_to(within):
+        raise Hold(f"The {source.name} skill in the worktree leads out of the worktree; the deck does not copy it")
+    copies = added / ".claude" / "skills"
+    try:
+        shutil.copytree(source, copies / source.name, ignore=lambda directory, names: left_out(Path(directory), names, within))
+    except (OSError, shutil.Error) as error:
+        raise Hold(f"The deck could not copy the {source.name} skill for the session: {error}") from error
+    if not has_skill(copies, source.name):  # its SKILL.md was a link the copy left out: the session could not run it
+        shutil.rmtree(added, ignore_errors=True)
+        raise Hold(f"The {source.name} skill's SKILL.md leads out of the worktree; the deck does not copy it")
+    return [str(added)]
+
+
+def left_out(directory, names, within):
+    """The links in `directory` that a copy leaves out: one that leads nowhere, followed from its own folder
+    (copytree's own check follows a relative link from the deck's working folder), and, when `within` is
+    given, one that leads out of it."""
+    def kept(target):
+        return target is not None and (within is None or target.is_relative_to(within))
+    return {name for name in names if (directory / name).is_symlink() and not kept(target_of(directory / name))}
+
+
+def target_of(link):
+    """Where a link leads, or None when it leads nowhere: to nothing, or round a loop of links, which
+    resolve() raises RuntimeError for before Python 3.13."""
+    try:
+        return link.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
 
 
 def access(cfg, project):

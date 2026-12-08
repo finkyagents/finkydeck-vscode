@@ -43,6 +43,7 @@ kept.
 | `stage_minutes` | `90` | A working session is stopped after this long; time spent waiting for you does not count |
 | `review_rounds` | `3` | Rounds of work, including the first, before failed tests or the reviewer's findings come to you. `3` allows two revisions automatically and `1` allows none. **Send back** always asks for one more round |
 | `revise_on` | `warning` | The least serious finding that sends work back for a revision; `critical` sends back only critical ones |
+| `skills_path` | empty | A folder of skills that a stage's skill comes from first, such as `~/dev-skills`: see [Skills from outside the repository](#skills-from-outside-the-repository). A project's own `skills_path` replaces it |
 | `port` | `8770` | The port the deck's API listens on, on 127.0.0.1. Applies after a restart |
 
 ### Roles
@@ -279,8 +280,47 @@ commit that closes it or why it was not taken.
 | Setting | What it sets |
 |---|---|
 | `workflows.research`, `workflows.dev`, `workflows.spec`, `workflows.tickets`, `workflows.decision` | The skill that runs that kind of task. Empty runs the deck's brief; spec and decision tasks need one |
+| `skills_path` | The project's own folder of skills. Unset is the deck's `skills_path`; empty is none |
 | `models.research`, `models.dev`, `models.spec`, `models.tickets`, `models.decision`, `models.command`, `models.revise` | The worker model: an alias such as `opus` or a full id. Empty is `worker.model`; for `revise`, the stage's own |
 | `efforts.research`, `efforts.dev`, `efforts.spec`, `efforts.tickets`, `efforts.decision`, `efforts.command`, `efforts.revise` | `low`, `medium`, `high`, `xhigh` or `max`. Empty is `worker.effort`; for `revise`, the stage's own |
+
+### Skills from outside the repository
+
+A skill you develop with, kept outside every repository or in a folder git ignores, never reaches a task's
+worktree, which git makes from what is committed. `skills_path` names a folder of such skills, each in
+`<name>/SKILL.md`, as in `~/.claude/skills`. It is read from `config.toml` alone, never from a repository.
+
+When a task's session starts, the deck looks for its stage's skill, the one `workflows.<kind>` names, in this
+order:
+
+1. the project's `skills_path`, else the deck's;
+2. the worktree's committed `.claude/skills`;
+3. the folders Claude Code loads skills from itself: the `.claude/skills` of its managed settings folder
+   (`/Library/Application Support/ClaudeCode` on macOS), its own folder, `~/.claude/skills`
+   (`$CLAUDE_CONFIG_DIR/skills` when that is set), and, when the worktree has no `.claude/skills`, the main
+   checkout's;
+4. a command file, `.claude/commands/<name>.md`, in the worktree or Claude Code's own folder;
+5. none of them: a research or dev task runs the deck's brief, and a spec, tickets or decision task, which
+   has no brief, is still told to use the skill by name.
+
+A tickets command that **Cut tickets** queued runs the skill it types, even when `workflows.tickets` has
+changed since. A session that resolves conflicts or fixes failing checks runs the deck's own brief and
+gets no skill, so a `skills_path` that is gone does not hold it.
+
+A skill found in `skills_path` is copied into the task's folder in the deck's home, as the `.claude/skills`
+of a folder named `deck-skills` that the worker gets with `--add-dir`, before any other added folder, and
+Claude Code loads the skills of such a folder. The copy is made again at every start. It is outside the
+worktree, so nothing of it is committed or shows in `git status`, and a session that writes in it changes no
+skill another session runs. A relative link in the skill is copied as the file it leads to; a link that
+leads nowhere or round a loop is left out, and so is a link of a worktree's skill that leads out of the worktree. A worktree's skill whose folder or
+`SKILL.md` is a link out of the worktree holds the task. A `skills_path` that is not a folder holds the task. Copilot takes no added
+folder, so a Copilot worker is told the skill's name alone.
+
+Claude Code runs a managed skill over its own folder's, that over the project's of the same name, and each
+over one in an added folder, which then runs as `deck-skills:<name>`. The project's are the worktree's, or the
+main checkout's when the worktree has no `.claude/skills`. So when a skill of a later place has the same name,
+the deck tells the session `deck-skills:<name>`, and a worktree's skill that a managed or Claude Code's own
+skill would hide is delivered as a copy too. That name needs Claude Code 2.1.309 or later.
 
 ## Board status
 

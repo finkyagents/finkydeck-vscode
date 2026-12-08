@@ -111,6 +111,9 @@ SCHEMA = (
     Setting("revise_on", "deck", "choice", "warning",
             "The least serious finding that sends work back for a revision; the rest come to you with the work", "Work",
             choices=("warning", "critical")),
+    Setting("skills_path", "deck", "str", "",
+            "A folder of skills, each in <name>/SKILL.md, that a stage's skill comes from first; a session gets a copy, "
+            "outside its worktree", "Work", pattern=r"[^\x00]{0,1024}", example="~/dev-skills"),
     Setting("port", "deck", "int", 8770, "The port the deck's API listens on, on 127.0.0.1", "Work", "restart", min=1024, max=65535),
     *role_settings("deck"),
     *agent_settings("deck"),
@@ -208,6 +211,8 @@ SCHEMA = (
               if kind in ("research", "dev") else f"The project's own skill that runs a {kind} task", "Workflows",
               pattern=SKILL, example={"research": "research-section", "spec": "to-spec", "tickets": "to-tickets"}.get(kind, ""))
       for kind in WORKFLOWS),
+    Setting("skills_path", "project", "str", "", "The project's own folder of skills; empty: none; unset: the deck's",
+            "Workflows", pattern=r"[^\x00]{0,1024}", example="~/dev-skills/widgets", empty="No skills folder"),
     *(Setting(f"models.{stage}", "project", "str", "",
               f"The Claude model a {stage} session runs on, an alias or a full id; empty: the worker's model"
               if stage != "command" else "The Claude model any other command runs on; empty: the worker's model",
@@ -306,7 +311,7 @@ TAKES = {"night": 'two times, "HH:MM-HH:MM", or empty', "branch_prefix": "letter
          "models": "a model's alias (opus, fable, sonnet, haiku) or full id, or empty",
          "efforts": "low, medium, high, xhigh or max, or empty",
          "base": "a branch, such as origin/main", "issues_repo": "a GitHub repository as owner/name, or empty", "notes_dir": "a folder in the repository",
-         "test": "a command line, or empty", "bot": "a number, or empty", "github_app_id": "a number, or empty", "settings": "a file's path, or empty", "prepare": "a command line, or empty"}
+         "test": "a command line, or empty", "bot": "a number, or empty", "github_app_id": "a number, or empty", "settings": "a file's path, or empty", "skills_path": "a folder, or empty", "prepare": "a command line, or empty"}
 
 
 # A key named like one of these is a secret, and config.toml keeps none: the deck needs no secret of its own,
@@ -529,7 +534,8 @@ def load(raw=None):
     for name, project in raw.get("projects", {}).items():
         flat = flatten("project", {key: value for key, value in project.items() if key not in RETIRED}, name)
         project = nest("project", flat)
-        merged = (PROJECT | project | {table: PROJECT[table] | project.get(table, {}) for table in TOP["project"]}
+        merged = (PROJECT | {"skills_path": deck.get("skills_path", "")} | project
+                  | {table: PROJECT[table] | project.get(table, {}) for table in TOP["project"]}
                   | roles(deck_roles, own_roles(flat)) | {"agents": deep(tables["agents"], project.get("agents", {}))})
         path = Path(project["path"]).expanduser()
         projects[name] = merged | {"path": path, "repo": remote_repo(str(path), merged["remote"]),
