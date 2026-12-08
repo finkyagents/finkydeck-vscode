@@ -9,6 +9,7 @@ import contextlib
 import functools
 import json
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -1334,27 +1335,53 @@ def unfound_skills(cfg, name):
     if workers.of(cfg, name).name != "claude" or not any(project["workflows"].values()):
         return None
     root, own, base = skills_root(project), own_claude(), project["base"]
-    committed = base_claude(project)
+    committed = base_entries(project, ".claude/skills", ".claude/commands")
     checkout = None if any(path.startswith(".claude/skills/") for path in committed) else Path(project["path"]) / ".claude" / "skills"
     places = (root, checkout or f"{base}:.claude/skills", managed_skills(), own / "skills")
     folders = tuple(place for place in places if isinstance(place, Path))
 
     def found(skill):
-        return (runnable(skill, folders, (own,)) or f".claude/commands/{skill}.md" in committed
-                or f".claude/skills/{skill}/SKILL.md" in committed)
+        return (runnable(skill, folders, (own,)) or base_file(project, f".claude/commands/{skill}.md", committed)
+                or base_file(project, f".claude/skills/{skill}/SKILL.md", committed))
     skills = tuple(str(place) for place in places if place)
     return ({kind: skill for kind, skill in project["workflows"].items() if skill and not found(skill)},
             skills, (f"{base}:.claude/commands", str(own / "commands")))
 
 
-def base_claude(project):
-    """The files under .claude/skills and .claude/commands committed on the project's base."""
+GIT_FILE_MODES, GIT_LINK_MODE = (b"100644", b"100755"), b"120000"
+
+
+def base_entries(project, *paths, within=True):
+    """The entries committed on the project's base at `paths`, and with `within` under them, as {path: (mode,
+    object)}. git keeps a name as the bytes it was given, so one that is no UTF-8 is read as the file system's own
+    names are, by os.fsdecode."""
+    deep = ["-r"] if within else []
     try:
-        listed = tools.git("ls-tree", "-r", "-z", "--name-only", project["base"], "--", ".claude/skills", ".claude/commands",
-                           cwd=project["path"])
+        listed = tools.run(["git", "ls-tree", *deep, "-z", project["base"], "--", *paths], project["path"], raw=True)
     except Hold as problem:
         raise Hold(f"base: git cannot read {project['base']}, which a task's worktree is made from: {problem}") from problem
-    return set(listed.split("\0")) - {""}
+    entries = {}
+    for line in filter(None, listed.split(b"\0")):
+        meta, _, path = line.partition(b"\t")
+        mode, _, obj = meta.split(b" ")
+        entries[os.fsdecode(path)] = (mode, obj.decode("ascii"))
+    return entries
+
+
+def base_file(project, path, entries, hops=40):
+    """Whether a worktree made from the base reads `path`, one of base_entries, as a file, as is_file() would: a
+    file, or a link that leads to one. A link is followed through the base, or, when absolute, on this machine; one
+    that leads out of the repository by .. leads to whatever lies beside the task's worktree, so it counts as none."""
+    mode, obj = entries.get(path, (b"", ""))
+    if mode != GIT_LINK_MODE or not hops:
+        return mode in GIT_FILE_MODES
+    target = os.fsdecode(tools.run(["git", "cat-file", "blob", obj], project["path"], raw=True))
+    if posixpath.isabs(target):
+        return Path(target).is_file()
+    target = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+    if target in (".", "..") or target.startswith("../"):
+        return False
+    return base_file(project, target, base_entries(project, target, within=False), hops - 1)
 
 
 def unreadable(name, problem):
