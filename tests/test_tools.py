@@ -485,10 +485,13 @@ class CredentialTest(ToolsTest):
 
     def test_a_config_that_sends_a_github_url_elsewhere_or_trusts_another_authority_is_named(self):
         url = tools.github_url("o/r")
-        listed = "\0".join([f"url.git@github.com:.insteadof\n{url[:19]}", "url.https://github.com/.pushinsteadof\nhttps://example.invalid/",
-                             f"remote.{url}.pushurl\nssh://example.invalid/x", "url.ssh://x/.insteadof\nhttps://gitlab.com/",
-                             "remote.origin.url\nhttps://github.com/o/r.git", "user.name\nDeck", "http.sslcainfo\n/tmp/ca.pem",
-                             "http.https://github.com/.sslcapath\n/tmp/ca", "http.proxy\nhttp://proxy.invalid:8080"]).encode() + b"\0"
+        entries = [("global", f"url.git@github.com:.insteadof\n{url[:19]}"), ("local", "url.https://github.com/.pushinsteadof\nhttps://example.invalid/"),
+                   ("local", f"remote.{url}.pushurl\nssh://example.invalid/x"), ("local", "url.ssh://x/.insteadof\nhttps://gitlab.com/"),
+                   ("local", "remote.origin.url\nhttps://github.com/o/r.git"), ("global", "user.name\nDeck"),
+                   ("worktree", "http.sslcainfo\n/tmp/ca.pem"), ("local", "http.https://github.com/.sslcapath\n/tmp/ca"),
+                   ("local", "http.proxy\nhttp://proxy.invalid:8080"),
+                   ("system", "http.sslcainfo\n/etc/proxy-ca.pem")]  # the machine's own, as a proxy that checks TLS needs
+        listed = b"".join(f"{scope}\0{entry}\0".encode() for scope, entry in entries)  # git config --list --show-scope -z
         self.assertEqual(tools.diverting(listed, url), ["url.git@github.com:.insteadof", f"remote.{url}.pushurl", "http.sslcainfo",
                                                         "http.https://github.com/.sslcapath"])
         self.assertNotIn("GIT_SSL_NO_VERIFY", tools.credential_env("t", {"GIT_SSL_NO_VERIFY": "1", "PATH": "/bin"}))
