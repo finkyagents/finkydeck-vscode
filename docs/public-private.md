@@ -26,8 +26,9 @@ Before you accept, read the branch and the pull request's title and body for any
 **Run** as development on a card from the private repository starts the task in the public project.
 Research, specs and decisions on such a card still run in the project whose own repository it is.
 
-- The worker reads the issue with `gh issue view <n> --repo <issues_repo>` and is told the code
-  repository is public, and what must not reach it.
+- The worker's brief quotes the issue's body and the comments of its repository's owner, members and
+  collaborators, as the deck read them through its GitHub sign-in when the task was queued, so the worker
+  needs no `gh`. It is told the code repository is public, and what must not reach it.
 - The branch is `<branch_prefix><id>`, with no title in it. A commit the deck makes itself says only
   `Deck task <id>`.
 - The pull request's title is the first line of the worker's `DECK_REPORT.md` (`# <title>`), and its body
