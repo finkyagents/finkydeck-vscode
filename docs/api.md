@@ -83,7 +83,7 @@ board the deck has read, and an option only when it is one of that board's.
 
 | Call | What it does |
 |---|---|
-| `GET /api/boards` | The GitHub Project boards of the configured repositories' owners: `{boards: [{key, id, owner, number, title, url, closed, updated, repos}], problems}`. An owner that is a personal account lists no board, and gives one problem that names the fix |
+| `GET /api/boards` | The GitHub Project boards of the configured repositories' owners: `{boards: [{key, id, owner, number, title, url, closed, updated, repos}], problems, personal}`. An owner that is a personal account lists no board; `personal` holds its `{owner, problem}`, one sentence that names the fix, which the sidebar shows unless Setup already has the owner's `user_board` row. The list is read again after a sign-in or sign-out |
 | `GET /api/board?owner=&number=` | One board as last read: its fields with their option ids, its items, when it was synced, your GitHub login (`viewer`) and the epics with Keep going on. Reading a board keeps it watched for `board_watch_seconds` |
 | `POST /api/board/item` `{owner, number, repo, title, body?, kind?, priority?, parent?, status?, start?}` | Create an issue on the board, labelled with its kind, with its Priority and parent; `start` (`research`, `dev` or `decision`) runs it at once. Once GitHub has made the issue the answer is 200, so a client never creates it twice |
 | `POST /api/board/move` `{item, status_id, from?}` | Set a card's Status (`null` clears it). The answer's `from` is the Status it had, for Undo. The `from` you send is checked to be one of the board's options and is not compared with the card's Status, so it guards no write against a change made elsewhere |

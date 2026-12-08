@@ -7,7 +7,9 @@ as the user you signed in with your account's GitHub App (**Sign in to GitHub** 
 
 A GitHub App's token cannot reach a Projects board that a personal account owns. For a project whose issues
 repository belongs to a personal account the deck lists none of that account's boards and shows one problem
-instead: keep the board in an organization. Its issues still run as tasks.
+instead. The deck lists the boards of its projects' issues repository owners alone, so the fix is to keep the
+board in an organization that owns the issues repository of one of the deck's projects, and to install the
+GitHub App there with write access to its Projects. Until then the account's issues still run as tasks.
 
 <!-- SCREENSHOT board-grouped: the board grouped by epic, dark theme, made-up data -->
 

@@ -967,6 +967,7 @@ def finish_signin(flow, device):
         with SIGNIN.lock:
             if SIGNIN.device is device:
                 github.sign_in(pair, flow.client_id)
+                board.relist()  # a list read before held the earlier sign-in's answer
                 SIGNIN.device = None
         error = ""
     except (Hold, tools.Stopping) as problem:
@@ -983,6 +984,7 @@ def signout(cfg, sent):
     with SIGNIN.lock:
         SIGNIN.device, SIGNIN.error = None, ""
     github.sign_out()
+    board.relist()
     events.bump("signin")
     return signin_view(cfg)
 
