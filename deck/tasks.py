@@ -1415,9 +1415,8 @@ def deliver(task, source, name=None):
         raise Hold(f"The {source.name} skill in the worktree leads out of the worktree; the deck does not copy it")
     copies, name = added / ".claude" / "skills", name or source.name
     try:
-        shutil.copytree(source, copies / name, ignore=lambda directory, names: left_out(Path(directory), names, within))
-        if has_skill(copies, name) and name != source.name:
-            renamed(copies / name / "SKILL.md", name)
+        shutil.copytree(source, copies / name, ignore=lambda directory, names: left_out(Path(directory), names, within),
+                        copy_function=shutil.copy2 if name == source.name else functools.partial(copied, source / "SKILL.md", name))
     except (OSError, shutil.Error, ValueError) as error:
         raise Hold(f"The deck could not copy the {source.name} skill for the session: {error}") from error
     if not has_skill(copies, name):  # its SKILL.md was a link the copy left out: the session could not run it
@@ -1426,14 +1425,28 @@ def deliver(task, source, name=None):
     return [str(added)]
 
 
-def renamed(path, name):
-    """Give the copied SKILL.md at `path` the name `name` in its frontmatter: a name there wins over the folder's.
-    The skill's own text is left as it is; one that names no skill takes its folder's name."""
-    text = path.read_text(encoding="utf-8")
-    head = re.match(r"---\r?\n(.*?)^---", text, re.DOTALL | re.MULTILINE)
-    if head:
-        named = re.sub(r"^name:.*$", lambda _: f"name: {name}", head[1], count=1, flags=re.MULTILINE)
-        path.write_text(text[:head.start(1)] + named + text[head.end(1):], encoding="utf-8")
+def copied(skill, name, source, copy):
+    """Copy the file `source` to `copy` as copytree does, but for the SKILL.md at `skill`, which is written with the
+    name `name` (renamed) before it takes its source's mode, so one that cannot be written is copied too."""
+    if Path(source) != skill:
+        return shutil.copy2(source, copy)
+    Path(copy).write_text(renamed(Path(source).read_text(encoding="utf-8"), name), encoding="utf-8")
+    shutil.copystat(source, copy)
+    return copy
+
+
+def renamed(text, name):
+    """The SKILL.md `text` with the name `name` in its frontmatter, where a name wins over the folder's: one entry in
+    place of every top-level name entry, whatever YAML value it had. The rest is left as it is; a skill that names
+    none takes its folder's name."""
+    head = FRONT.match(text)
+    entries = front_entries(head[1]) if head else []
+    at = next((index for index, entry in enumerate(entries) if NAME_KEY.match(entry)), None)
+    if not head or at is None:
+        return text
+    kept = [entry for entry in entries if not NAME_KEY.match(entry)]
+    named = "".join([*kept[:at], f"name: {name}\n", *kept[at:]])
+    return text[:head.start(1)] + named + text[head.end(1):]
 
 
 FRONT = re.compile(r"---\r?\n(.*?)^---", re.DOTALL | re.MULTILINE)  # a SKILL.md's frontmatter, YAML
