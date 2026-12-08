@@ -444,8 +444,7 @@ def notes(task, cfg=None):
         verb = "Unblocking tickets gave up" if task["unblock"] == "gave up" else "Unblocking tickets waits"
         found.append(f"{verb}: {task['unblock_error']}")
     found += ledger_notes(task)
-    if task.get("link_error"):
-        found.append(f"The pull request's link was not commented on issue #{task.get('issue')}: {task['link_error']}")
+    found += pull_request_notes(task)
     if task.get("model") or task.get("effort"):
         found.append("Runs on " + (task.get("model") or f"{tasks.agents_of(task)['worker']}'s default model")
                      + (f" at {task['effort']} effort" if task.get("effort") else ""))
@@ -454,6 +453,17 @@ def notes(task, cfg=None):
         found.append("Tokens: " + "; ".join(
             f"{model} {short(sum(counts.values()) - counts['output'])} in ({short(counts['cache_read'])} cached), "
             f"{short(counts['output'])} out" for model, counts in tokens.items()))
+    return found
+
+
+def pull_request_notes(task):
+    """What went wrong around the pull request: its link on the issue, or a resolved merge that was not pushed."""
+    found = []
+    if task.get("link_error"):
+        found.append(f"The pull request's link was not commented on issue #{task.get('issue')}: {task['link_error']}")
+    if task.get("resolve_error"):
+        found.append(f"The resolved merge could not be pushed: {task['resolve_error']}. Resolve the conflict by hand and "
+                     "push it to the pull request.")
     return found
 
 

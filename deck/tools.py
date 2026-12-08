@@ -150,16 +150,14 @@ def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None
     return done.stdout
 
 
-def git(*args, cwd, timeout=60, env=None):
-    return run(["git", *args], cwd, timeout, env=env)
+def git(*args, cwd, timeout=60):
+    return run(["git", *args], cwd, timeout)
 
 
 # A push or fetch to GitHub gives git the deck's token through a credential helper that prints it from its own
 # environment, set for that one git process: git keeps no copy, in .git/config or anywhere else. Every helper git is
-# set up with is dropped first, so none of them stores it either. A session can write the repository's config, so
-# the helper answers for https://github.com alone, git takes no other protocol and runs no askpass program, TLS is
-# checked for the URL whatever that config says, and the deck refuses a config that sends the URL elsewhere, or a
-# repository's own that makes git trust another certificate authority.
+# set up with is dropped first, so none of them stores it either. The helper answers for https://github.com alone,
+# git takes no other protocol and runs no askpass program, and TLS is checked for the URL, whatever config git reads.
 GITHUB_GIT = "https://github.com"
 PROTOCOLS = ("ext", "file", "git", "http", "https", "ssh")  # each turned off by name: a repository may allow one by name
 CREDENTIAL_VARIABLE = "FINKYDECK_GIT_TOKEN"  # the helper's own environment variable
@@ -184,23 +182,6 @@ def credential_env(token, environ=None):
     token, and no prompt when GitHub refuses it."""
     kept = {key: value for key, value in (os.environ if environ is None else environ).items() if key not in ("GIT_ASKPASS", "SSH_ASKPASS", "GIT_SSL_NO_VERIFY")}
     return kept | {CREDENTIAL_VARIABLE: token, "GIT_TERMINAL_PROMPT": "0"}
-
-
-def diverting(listed, url):
-    """The keys of `listed`, as `git config --list --show-scope -z` prints it, that send a push or fetch of `url`
-    elsewhere: a url.<base>.insteadOf or pushInsteadOf that matches it, or a remote named as the URL, whose own URLs git
-    uses; and an http sslCAInfo or sslCAPath of the repository's own config, which a session can write, with which a
-    proxy could read the token through TLS that git still checks. The machine's own may name a proxy's authority."""
-    found = []
-    parts = listed.split(b"\0")
-    for scope, entry in zip(parts[0::2], parts[1::2], strict=False):
-        key, _, value = os.fsdecode(entry).partition("\n")
-        rewritten = key.startswith("url.") and key.endswith((".insteadof", ".pushinsteadof")) and url.startswith(value)
-        named = key.startswith("remote.") and key.removeprefix("remote.").rpartition(".")[0] == url
-        trusted = scope in (b"local", b"worktree") and key.startswith("http.") and key.endswith((".sslcainfo", ".sslcapath"))
-        if rewritten or named or trusted:
-            found.append(key)
-    return found
 
 
 # What a session or review is given of the deck's environment. The deck's own gh calls need its GitHub
