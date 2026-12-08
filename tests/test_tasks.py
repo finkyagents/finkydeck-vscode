@@ -1638,6 +1638,65 @@ class TasksTest(ProjectTest):
         self.assertIn("leads out of the worktree", task["reason"])
         self.assertFalse((tasks.folder(task) / "deck-skills").exists())
 
+    def test_a_skill_that_managed_settings_or_the_main_checkout_give_shadows_the_copy_the_deck_delivers(self):
+        # Claude Code runs a managed skill over every other, and the main checkout's project skills when the
+        # worktree has no .claude/skills of its own: the copy then runs under the added folder's name.
+        skills = Path(self.temp.name).resolve() / "dev-skills"
+        for name in ("managed", "checkout"):
+            self.skill(skills, name, "From the path.\n")
+        self.skill(self.claude_managed, "managed", "Managed.\n")
+        self.skill(self.claude_managed, "only-managed", "Managed.\n")
+        self.skill(self.repo / ".claude" / "skills", "checkout", "Not committed.\n")
+        self.skill(self.repo / ".claude" / "skills", "only-checkout", "Not committed.\n")
+        found, self.cfg["max_parallel"] = {}, 10
+        for name in ("managed", "checkout", "only-managed", "only-checkout"):
+            self.cfg["projects"]["demo"] |= {"workflows": {"dev": name}, "skills_path": str(skills)}
+            task = tasks.add(self.cfg, "demo", "dev", f"Run {name}", "Create a.txt")
+            self.tick()
+            launched = next(item for item in self.fake.launched if item["name"].startswith(f"deck-{task['id']}-"))
+            told = re.search(r"Use the (\S+) skill", launched["prompt"])
+            found[name] = (told and told.group(1), len(launched["add_dirs"]))
+        self.assertEqual(found, {"managed": ("deck-skills:managed", 1), "checkout": ("deck-skills:checkout", 1),
+                                 "only-managed": ("only-managed", 0), "only-checkout": ("only-checkout", 0)})
+
+    def test_a_managed_skill_shadows_a_worktree_skill_so_the_deck_delivers_a_copy(self):
+        self.skill(self.claude_managed, "shadowed", "Managed.\n")
+        self.skill(self.repo / ".claude" / "skills", "shadowed", "From the repository.\n")
+        for args in (["add", "-A"], ["commit", "-qm", "A committed skill"], ["push", "-q", "origin", "main"]):
+            tools.git(*args, cwd=self.repo)
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": "shadowed"}}
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.assertEqual(task["state"], "working")
+        self.assertIn("Use the deck-skills:shadowed skill", self.fake.launched[0]["prompt"])
+
+    def test_a_worktree_skill_whose_skill_file_leads_out_of_the_worktree_holds_the_task(self):
+        outside = Path(self.temp.name).resolve() / "outside.md"
+        outside.write_text("---\nname: shadowed\ndescription: A test skill.\n---\nFrom outside.\n", encoding="utf-8")
+        self.skill(self.claude_skills, "shadowed", "From Claude's own.\n")
+        skill = self.repo / ".claude" / "skills" / "shadowed"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").symlink_to(outside)
+        for args in (["add", "-A"], ["commit", "-qm", "A linked skill"], ["push", "-q", "origin", "main"]):
+            tools.git(*args, cwd=self.repo)
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": "shadowed"}}
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.assertEqual((task["state"], self.fake.launched), ("held", []))
+        self.assertIn("SKILL.md leads out of the worktree", task["reason"])
+        self.assertFalse((tasks.folder(task) / "deck-skills").exists())
+
+    def test_a_skill_with_a_cyclic_link_arrives_without_it(self):
+        skills = Path(self.temp.name).resolve() / "dev-skills"
+        skill = self.skill(skills, "build-it").parent
+        (skill / "loop-a").symlink_to("loop-b")
+        (skill / "loop-b").symlink_to("loop-a")
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": "build-it"}, "skills_path": str(skills)}
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        copy = tasks.folder(task) / "deck-skills" / ".claude" / "skills" / "build-it"
+        self.assertEqual((task["state"], sorted(path.name for path in copy.iterdir())), ("working", ["SKILL.md"]))
+
     def test_a_queued_tickets_command_gets_the_skill_it_types_after_the_project_names_another(self):
         skills = Path(self.temp.name).resolve() / "dev-skills"
         self.skill(skills, "to-tickets", "Cut it.\n")

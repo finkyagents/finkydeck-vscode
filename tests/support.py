@@ -106,9 +106,11 @@ class ProjectTest(DeckTest):
         # Claude's own skills and commands are the test's, never those of whoever runs it.
         self.claude_own = root / "claude-own"
         self.claude_skills = self.claude_own / "skills"
-        patcher = patch("deck.tasks.own_claude", lambda: self.claude_own, create=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.claude_managed = root / "claude-managed" / ".claude" / "skills"  # the skills managed settings deploy
+        for name, folder in (("own_claude", self.claude_own), ("managed_skills", self.claude_managed)):
+            patcher = patch(f"deck.tasks.{name}", lambda folder=folder: folder, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         # Claude Code trusts the test's folder, so a task starts; a test of trust writes its own record.
         self.trust_record = root / "claude.json"
         self.trust(root)
