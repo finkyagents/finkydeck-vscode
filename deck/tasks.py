@@ -83,13 +83,14 @@ def report(task):
     return redact.redact(path.read_text(encoding="utf-8")) if path.is_file() else ""
 
 
-def tree_git(cfg, task, *args, timeout=60, raw=False, tree=True):
+def tree_git(cfg, task, *args, timeout=60, raw=False, tree=True, options=()):
     """Git in the task's worktree, without trusting what the session left there. With raw, its output
     as bytes: file contents keep their line endings, and paths that are not UTF-8 their bytes. Without
-    tree, git reads only the repository (ls-tree, cat-file) and is given no worktree at all."""
+    tree, git reads only the repository (ls-tree, cat-file) and is given no worktree at all. `options`
+    go to git before the command, as -c ones do."""
     # Name the repository ourselves, from what git recorded before the session started,
     # so the .git entry inside the worktree is never read.
-    git = ["git", f"--git-dir={task['gitdir']}", *SAFE]
+    git = ["git", f"--git-dir={task['gitdir']}", *SAFE, *options]
     shown = " ".join(["git", *[arg for arg in args if not arg.startswith("-")][:1]])
     if not tree:
         return tools.run([*git, *args], folder(task), timeout, raw=raw, shown=shown)
@@ -2633,11 +2634,29 @@ def remote_git(cfg, task, url, *args):
         run = functools.partial(with_token, task, project, url)
     else:
         listed, resolved = (tree_git(cfg, task, *query, tree=False) for query in queries)
-        run = functools.partial(tree_git, cfg, task, timeout=120, tree=False)
+        run = functools.partial(tree_git, cfg, task, timeout=120, tree=False, options=refusing_refspecs(listed))
     if rewrites(listed, url) or resolved.rstrip("\n") != url:
         raise Hold(f"The git config of the project's remote {project['remote']} would send its push URL on to another "
                    "address; nothing was sent. Leave one url.<base>.insteadOf or pushInsteadOf rule that reaches it.")
     return run(*args)
+
+
+def refusing_refspecs(listed):
+    """git options that add, to each remote with a fetch refspec in `git config -z --list` output `listed`, one that
+    refuses every ref. A git may take a push to a URL as one to the remote with that URL, and move what that remote's
+    fetch refspecs map the pushed branch to: a session can write them to map it to a branch of the project. track
+    moves only a copy under refs/remotes, after the push. git -c splits at the first =, so a remote whose name holds
+    one is refused."""
+    names = []
+    for entry in filter(None, listed.split("\0")):
+        section, _, rest = entry.partition("\n")[0].partition(".")
+        name, _, key = rest.rpartition(".")
+        if section.lower() == "remote" and key.lower() == "fetch" and name not in names:
+            names.append(name)
+    if split := [name for name in names if "=" in name]:
+        raise Hold(f"The project's git config has a remote named {split[0][:100]}, "
+                   "which git would not read whole from the command line; nothing was sent. Rename or remove it.")
+    return [option for name in names for option in ("-c", f"remote.{name}.fetch=^refs/*")]
 
 
 def rewrites(listed, url):
