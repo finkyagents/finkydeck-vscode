@@ -2468,7 +2468,7 @@ def accept(cfg, task):
                    + (f"; and {len(found) - 20} more places" if len(found) > 20 else "")
                    + ". Nothing was pushed. Retry has a session take it out, rewriting the commits it is in.")
     url = remote_url(project, push=True)
-    options, env = with_token(url)
+    options, env = with_token(url, lambda *args: tree_git(cfg, task, *args, raw=True, tree=False))
     if url:
         owner_pushes(cfg, task, pushed, url, options, env)
     # The bot's token is minted, or a kept one tried on the repository, before the push, so a key or App that fails
@@ -2508,10 +2508,15 @@ def remote_url(project, push=False):
     return tools.github_url(repo) if repo else ""
 
 
-def with_token(url):
-    """The git options and environment that give `url` the deck's GitHub token; none for a remote not on GitHub."""
+def with_token(url, git):
+    """The git options and environment that give `url` the deck's GitHub token; none for a remote not on GitHub.
+    `git(*args)` runs git with the repository's config, as the push or fetch will, to see where it sends `url`."""
     if not url:
         return [], None
+    found = tools.rewrites(git("config", "--list", "-z"), url)
+    if found:
+        raise Hold(f"The repository's git config sends {url} elsewhere ({', '.join(found[:5])}), and the deck gives its "
+                   "GitHub token to that URL alone. Remove those settings, then try again.")
     return tools.credentials(url), tools.credential_env(github.client().token())
 
 
@@ -2519,9 +2524,9 @@ def fetch(project, branch, tracking):
     """Fetch `branch` of the project's remote into refs/remotes/<tracking>, such as origin/main. Forced (+), as a
     remote's own refspec is: a base that was rebased, as a stacked pull request's is, would otherwise be refused."""
     url = remote_url(project)
-    options, env = with_token(url)
-    tools.run(["git", *SAFE, *options, "fetch", "--no-tags", url or project["remote"], f"+refs/heads/{branch}:refs/remotes/{tracking}"],
-              project["path"], 120, shown="git fetch", env=env)
+    options, env = with_token(url, lambda *args: tools.run(["git", *SAFE, *args], project["path"], raw=True))
+    tools.run(["git", *SAFE, *options, "fetch", "--no-tags", "--no-recurse-submodules", url or project["remote"],
+               f"+refs/heads/{branch}:refs/remotes/{tracking}"], project["path"], 120, shown="git fetch", env=env)
 
 
 def workflow_changes(cfg, task, pushed):
