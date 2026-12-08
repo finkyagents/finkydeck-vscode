@@ -1014,6 +1014,12 @@ def admission(cap, max_age=300, night=NIGHT, pass_env=()):
         return _admission
 
 
+def claude_hold():
+    """Why new work on Claude waits, by the last admission() reading: a usage window at the cap, a reading
+    the deck could not take, or none taken yet. Reads nothing: the loop and the limits loop keep it fresh."""
+    return _admission["hold"]
+
+
 # Codex's usage windows. Codex writes each reading into its session log (a rollout) as a token_count
 # event; with no recent one, `codex app-server` is asked.
 

@@ -47,6 +47,60 @@ class Codex:
                            timeout=timeout, pass_env=pass_env)
 
 
+class Claude:
+    """One blocking `claude -p` for each review, in a new session that saves no transcript, so it never
+    reads the worker's and leaves none to resume. It has Read, Grep and Glob alone, kept to the worktree, so
+    the diff comes in its prompt, and Claude checks its reply against the findings schema before it ends.
+
+    --restricted ignores the settings files, the worktree's among them, which the branch under review may
+    have written; the settings given here turn off every hook and the project's memory, a worker's notes.
+    Not --bare: it signs in only with an API key, never with the owner's subscription. A review starts as
+    a session does, while Claude's usage reading has room under stop_at_percent."""
+
+    name = "claude"
+    TOOLS = "Read,Grep,Glob"
+
+    def hold(self, cap):
+        return tools.claude_hold()  # the reading the loop judged at cap
+
+    def start(self, cwd, result, prompt, settings, recheck=False, timeout=1800, pass_env=(), commits=None,
+              git=None):
+        # Every option takes its value after "=": a variadic one such as --tools would take the prompt too.
+        # The one allow rule is the worktree's, which Read's rules give Grep and Glob as well: a read anywhere
+        # else would ask, and dontAsk refuses what would ask, should --restricted ever let one through.
+        args = ["claude", "-p", "--restricted", f"--tools={self.TOOLS}", f"--allowedTools=Read(/{Path(cwd).resolve()}/**)",
+                "--permission-mode=dontAsk", "--strict-mcp-config", '--mcp-config={"mcpServers":{}}',
+                '--settings={"disableAllHooks":true,"autoMemoryEnabled":false}', "--no-session-persistence",
+                f"--json-schema={json.dumps(json.loads(tools.SCHEMA.read_text(encoding='utf-8')))}",
+                "--output-format=json", *([f"--model={settings['model']}"] if settings.get("model") else []),
+                *([f"--effort={effort}"] if (effort := effort_of(settings, recheck)) else [])]
+        env = tools.agent_env(self.name, pass_env)
+
+        def work():
+            words = prompt + diff_of(git, commits, "Claude")
+            # Named in a failure's message as "claude -p": its last argument is the whole prompt and diff.
+            return structured(tools.run([*args, words], cwd, timeout=timeout, shown="claude -p", env=env))
+
+        tools.review_in_thread(result, work)
+
+
+def structured(out):
+    """The findings in what `claude -p --output-format json` printed: its result's structured output, once
+    it passes the deck's check."""
+    try:
+        ended = json.loads(out)
+    except ValueError as error:
+        raise tools.Hold("Claude's review printed no result") from error
+    if not isinstance(ended, dict):
+        raise tools.Hold("Claude's review printed no result")
+    if ended.get("is_error") or ended.get("subtype") != "success":
+        raise tools.Hold(f"Claude's review ended without findings: {ended.get('result') or ended.get('subtype')}")
+    review = ended.get("structured_output")
+    if problem := tools.review_problem(review):
+        raise tools.Hold(f"Claude's findings {problem}")
+    return review
+
+
 # Copilot has no output schema it enforces, so its prompt shows the shape and the deck checks the reply.
 # An example rather than the schema itself: given the schema, a model may answer with the schema.
 SHAPE = """
@@ -102,7 +156,7 @@ class Copilot:
                 raise tools.Hold(f"Copilot trusts {trusted}, which holds this worktree, so it would run the hooks "
                                  "the branch's repository settings name: take it out of Copilot's trusted folders "
                                  "for Copilot to review here")
-            review, problem = findings_in(turn(prompt + diff_of(git, commits) + SHAPE))
+            review, problem = findings_in(turn(prompt + diff_of(git, commits, "Copilot") + SHAPE))
             if problem:
                 review, problem = findings_in(turn(REPAIR.format(problem=problem)))
             if problem:
@@ -112,16 +166,16 @@ class Copilot:
         tools.review_in_thread(result, work)
 
 
-def diff_of(git, commits):
-    """The diff between `commits`, for a prompt: its stat, then the whole diff, or a Hold when it is longer
-    than DIFF_MOST characters. Text that is not UTF-8 reaches the prompt with its odd bytes replaced."""
+def diff_of(git, commits, agent):
+    """The diff between `commits`, for `agent`'s prompt: its stat, then the whole diff, or a Hold when it is
+    longer than DIFF_MOST characters. Text that is not UTF-8 reaches the prompt with its odd bytes replaced."""
     if not commits:
         return ""
     old, new = commits
     stat, diff = (git(*DIFF, *how, old, new).decode(errors="replace") for how in (("--stat",), ()))
     if len(diff) > DIFF_MOST:
         raise tools.Hold(f"The diff under review is {len(diff)} characters, more than the {DIFF_MOST} characters "
-                         "a Copilot prompt carries: review this change yourself")
+                         f"a {agent} prompt carries: review this change yourself")
     return (f"\n\nThe diff under review (git diff {old} {new}). You have no shell, so it is given here:\n"
             f"{stat}```diff\n{diff}\n```")
 
@@ -191,13 +245,13 @@ def findings_in(reply):
     return None, problem or "reply holds no JSON object"
 
 
-REVIEWERS: dict[str, Reviewer] = {"codex": Codex(), "copilot": Copilot()}
+REVIEWERS: dict[str, Reviewer] = {"claude": Claude(), "codex": Codex(), "copilot": Copilot()}
 FALLBACK = "codex"
 
 
 def chosen(project):
     """The reviewer a project's reviewer role names, and the role's settings. A role naming an agent the deck
-    has no reviewer for yet gets Codex on its own defaults: that agent's model and effort would fail Codex."""
+    has no reviewer for gets Codex on its own defaults: that agent's model and effort would fail Codex."""
     role = project.get("reviewer", {})
     named = role.get("agent", FALLBACK)
     return (REVIEWERS[named], role) if named in REVIEWERS else (REVIEWERS[FALLBACK], {})

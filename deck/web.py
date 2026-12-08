@@ -252,10 +252,10 @@ def limits_loop(cfg):
 
 
 def reads_often(all_tasks):
-    """Whether the limits loop reads every limits_often_seconds: someone watches, work waits to start, or
-    a working session waits at a usage limit, since it is woken from a reading taken after the reset."""
+    """Whether the limits loop reads every limits_often_seconds: someone watches, work or a review waits to
+    start, or a working session waits at a usage limit, since it is woken from a reading taken after the reset."""
     return events.streams() > 0 or any(task["state"] == "queued" or (task["state"] == "working" and task.get("rate_limited"))
-                                       for task in all_tasks)
+                                       or (task["state"] == "reviewing" and task.get("review_hold")) for task in all_tasks)
 
 
 def codex_quota(cfg, max_age):
