@@ -89,7 +89,7 @@ class AsIfOnWindowsTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout), {"init": True, "held": True, "free": False,
                                                    "lock byte": [2**31 - 1], "tokens": [[], []], "link": "refused",
-                                                   "kept": ["config", "config", "token", "token"]})
+                                                   "kept": ["config", "token"]})
 
 
 class WindowsOpenTest(unittest.TestCase):
@@ -274,8 +274,10 @@ class OnWindowsTest(unittest.TestCase):
             self.addCleanup(system.keychain_delete, service, account)
         kept = {service: None for service in items}
         with patch("os.open", side_effect=AssertionError("a file was opened")):
+            oauth, app = items
+            # each in turn, so the other is there unchanged; each deleted while the other is kept
             for step, service, at in [("write", name, 0) for name in items] + [("write", name, 1) for name in items] + \
-                    [("delete", name, None) for name in items]:  # each in turn, so the other is there unchanged
+                    [("delete", oauth, None), ("write", oauth, 0), ("delete", app, None), ("delete", oauth, None)]:
                 if step == "write":
                     system.keychain_write(service, account, items[service][at])
                 else:
@@ -291,13 +293,16 @@ class OnWindowsTest(unittest.TestCase):
             tokens.write([])
         for path in (home, home / tokens.FILE):
             with self.subTest(path=path.name):
-                found = system.access_list(path)
-                self.assertTrue(found.startswith("D:P"), found)  # nothing inherited from the folders above
+                found = system.access_list(path)  # the user's own, inheriting nothing from the folders above
+                self.assertTrue(found.startswith(f"O:{system.user_sid()}D:P"), found)
                 self.assertEqual(system.ENTRY.findall(found), [("A", system.user_sid())])
 
     def test_a_home_there_already_that_others_may_reach_is_made_the_users_alone_with_what_it_holds(self):
         home = self.root / "inner"  # made as a plain folder is, inheriting the temporary folder's list
         self.assertFalse(system.user_alone(home, folder=True), system.access_list(home))
+        # a list of the file's own, that the folder's does not replace, letting everyone read it
+        subprocess.run(["icacls", str(self.file), "/inheritance:r", "/grant:r", "*S-1-1-0:R"], check=True,
+                       capture_output=True)
         with patch.object(config, "HOME", home):
             tokens.write([])
             self.assertEqual(tokens.load(), ([], []))
@@ -312,7 +317,7 @@ class OnWindowsTest(unittest.TestCase):
     def test_a_private_file_made_where_others_may_reach_is_the_users_alone(self):
         config.write_private(self.root / "inner" / "secret", "text")
         found = system.access_list(self.root / "inner" / "secret")
-        self.assertTrue(found.startswith("D:P"), found)
+        self.assertTrue(found.startswith(f"O:{system.user_sid()}D:P"), found)
         self.assertEqual(system.ENTRY.findall(found), [("A", system.user_sid())])
 
 
@@ -526,11 +531,16 @@ class WindowsCredentialTest(unittest.TestCase):
         self.assertEqual(self.store.read, 0)
 
 
-SID = "S-1-5-21-1004336348-1177238915-682003330-1001"
+SID, OTHER = "S-1-5-21-1004336348-1177238915-682003330-1001", "S-1-5-21-1004336348-1177238915-682003330-1002"
 
 
-BROAD = f"D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;{SID})"  # as a folder in the user's profile inherits
-FOLDER, FILE = f"D:P(A;OICI;FA;;;{SID})", f"D:P(A;;FA;;;{SID})"
+BROAD = f"O:{SID}D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;{SID})"  # as a folder in the user's profile inherits
+FOLDER, FILE = f"O:{SID}D:P(A;OICI;FA;;;{SID})", f"O:{SID}D:P(A;;FA;;;{SID})"
+
+
+def kept(name, text, size=None):
+    """What FakeAccess notes as system makes a file or folder there already the user's alone: its list, then its owner."""
+    return [(name, "set", text, size), (name, "owner", SID, size)]
 
 
 class FakeAccess:
@@ -555,14 +565,28 @@ class FakeAccess:
         present[0], dacl[0], defaulted[0] = 1, described.value + 5000, 0
         return 1
 
+    def GetSecurityDescriptorOwner(self, described, owner, defaulted):
+        owner[0], defaulted[0] = described.value + 6000, 0
+        return 1
+
     def keep(self, path, verb, text):
         self.done.append((path.name, verb, text, path.stat().st_size if path.is_file() else None))
         self.lists[path.stat().st_ino] = text
 
     def SetNamedSecurityInfoW(self, name, kind, info, owner, group, dacl, sacl):
-        if not self.code and (kind, info) == (1, 0x80000004):  # a file's, protected: nothing inherited
-            self.keep(Path(name), "set", self.made[dacl.value - 5000])
-        return self.code
+        path = Path(name)
+        owned, _, listed = self.lists.get(path.stat().st_ino, BROAD).partition("D:")
+        if self.code or kind != 1:
+            return self.code or 87
+        if info == 0x80000004:  # a file's list, protected: nothing inherited; its owner kept
+            self.keep(path, "set", self.made[dacl.value - 5000])
+            self.lists[path.stat().st_ino] = owned + "D:" + self.done[-1][2].partition("D:")[2]
+        elif info == 0x1:  # a file's owner; its list kept
+            self.keep(path, "owner", self.made[owner.value - 6000].partition("D:")[0].removeprefix("O:"))
+            self.lists[path.stat().st_ino] = f"O:{self.done[-1][2]}D:{listed}"
+        else:
+            return 87  # ERROR_INVALID_PARAMETER
+        return 0
 
     def CreateDirectoryW(self, name, given):
         self.error = 183 if Path(name).exists() else self.code  # ERROR_ALREADY_EXISTS
@@ -617,17 +641,17 @@ class WindowsPrivateTest(unittest.TestCase):
         config.init()
         tokens.write([])
         config.init()  # there already: neither is made or set again
-        tokens.write([])
         temp = f"{tokens.FILE}.{os.getpid()}.tmp"
+        (self.home / temp).write_text("left behind", encoding="utf-8")  # never reused: made anew
+        tokens.write([])
         self.assertEqual(self.access.done, [("home", "made", FOLDER, None), ("config.toml", "made", FILE, 0),
-                                            ("config.toml", "set", FILE, 0), (temp, "made", FILE, 0),
-                                            (temp, "set", FILE, 0), (temp, "made", FILE, 0), (temp, "set", FILE, 0)])
+                                            (temp, "made", FILE, 0), (temp, "made", FILE, 0)])
         self.assertEqual(tokens.load(), ([], []))
         self.assertEqual(sorted(self.access.freed), sorted(self.access.given))
 
     def test_a_private_file_made_where_others_may_reach_is_given_the_users_alone_as_it_is_made(self):
         config.write_private(self.home.parent / "secret", "text")
-        self.assertEqual(self.access.done, [("secret", "made", FILE, 0), ("secret", "set", FILE, 0)])
+        self.assertEqual(self.access.done, [("secret", "made", FILE, 0)])
 
     def test_a_home_there_already_that_others_may_reach_is_made_the_users_alone_before_anything_is_written(self):
         self.home.mkdir()
@@ -635,7 +659,32 @@ class WindowsPrivateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "only you"):
             tokens.load()
         config.init()
-        self.assertEqual(self.access.done[:2], [("home", "set", FOLDER, None), ("config.toml", "made", FILE, 0)])
+        self.assertEqual(self.access.done, kept("home", FOLDER) + kept(tokens.FILE, FILE, 14) +
+                         [("config.toml", "made", FILE, 0)])
+
+    def test_a_home_or_token_hash_another_account_owns_is_not_the_users_alone_as_its_owner_may_change_its_list(self):
+        self.home.mkdir()
+        (self.home / tokens.FILE).write_text('{"pairs": []}\n', encoding="utf-8")
+        for path, text in ((self.home, FOLDER), (self.home / tokens.FILE, FILE)):
+            self.access.lists[path.stat().st_ino] = text.replace(SID, OTHER, 1)  # only the user in its list
+        with self.assertRaisesRegex(ValueError, "only you"):
+            tokens.load()
+        config.make_home()
+        self.assertEqual(self.access.done, kept("home", FOLDER) + kept(tokens.FILE, FILE, 14))
+        self.assertEqual(tokens.load(), ([], []))
+
+    def test_what_a_home_there_already_holds_is_made_the_users_alone_with_it_never_through_a_link(self):
+        (self.home / "boards").mkdir(parents=True)
+        (self.home / "boards" / "cache.json").write_text("{}", encoding="utf-8")
+        (self.home / "config.toml").write_text("x = 1\n", encoding="utf-8")
+        # a list of its own, inheriting nothing, that the home's does not replace
+        self.access.lists[(self.home / "config.toml").stat().st_ino] = f"O:{SID}D:P(A;;FA;;;{SID})(A;;FR;;;WD)"
+        (self.home.parent / "elsewhere").write_text("theirs", encoding="utf-8")
+        (self.home / "link").symlink_to(self.home.parent / "elsewhere")
+        config.make_home()
+        self.assertEqual(sorted(self.access.done), sorted(kept("home", FOLDER) + kept("boards", FOLDER) +
+                                                          kept("cache.json", FILE, 2) + kept("config.toml", FILE, 6)))
+        self.assertTrue(system.user_alone(self.home / "config.toml"))
 
     def test_a_home_windows_will_not_make_the_users_alone_is_not_used(self):
         self.access.code = 5
