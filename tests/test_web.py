@@ -686,7 +686,7 @@ class BoardCallTest(ApiTest):
         self.assertEqual(self.card(call, 5)["project"], "widgets")  # the repository's own project, for the card
         code, run = call("/api/board/run", "POST", {"item": "PVTI_5", "kind": "dev"})
         self.assertEqual((code, run.get("project"), run.get("issue")), (200, "demo", 5), run)
-        self.assertIn("Read it with `gh issue view 5 --repo acme/widgets`", tasks.get(run["id"])["prompt"])
+        self.assertEqual(tasks.get(run["id"])["issue_text"], "Body:\n> Body of Build the ledger")
         self.assertEqual({edit[0] for edit in self.edits()}, {"acme/widgets#5"})
         # The card finds the task in the code project, and research on the same issue is refused.
         self.assertEqual(self.card(call, 5)["task"]["id"], run["id"])
