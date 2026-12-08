@@ -170,9 +170,11 @@ def github_url(repo):
 
 
 def github_https_repo(url):
-    """owner/name of a GitHub repository's HTTPS URL, which git reaches with the deck's token; "" for any other URL,
-    such as one over SSH or with a user name of its own, which git reaches as you set it up."""
-    found = re.fullmatch(re.escape(GITHUB_GIT) + r"/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?", url.strip())
+    """owner/name of a GitHub repository's HTTPS URL, which git reaches with the deck's token at github_url, whatever
+    user name the URL carries; "" for any other URL, such as one over SSH, which git reaches as you set it up."""
+    scheme, _, host = GITHUB_GIT.partition("://")
+    found = re.fullmatch(re.escape(f"{scheme}://") + r"(?:[^@/]+@)?" + re.escape(host)
+                         + r"/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?", url.strip())
     return f"{found[1]}/{found[2]}" if found and found[2] not in (".", "..") else ""
 
 
