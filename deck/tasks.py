@@ -2841,6 +2841,9 @@ def finish(cfg, task, state, force=True):
                 raise Hold("The worktree has uncommitted changes; commit or discard them there, "
                            f"or use Reject to remove it anyway. {error}") from error
             # Git on Windows removes no read-only file, nor one that a command which just ended may still hold.
+            # A worktree git does not list, or one locked to keep it, is left to git.
+            if not unlocked(repo, work(task)):
+                raise
             try:
                 system.remove_tree(work(task))
             except OSError as gone:
@@ -2855,6 +2858,15 @@ def finish(cfg, task, state, force=True):
     for key in ASKING:
         task.pop(key, None)
     task["state"] = state
+
+
+def unlocked(repo, tree):
+    """Whether git lists `tree` as a worktree of `repo` that is not locked."""
+    for entry in tools.git("worktree", "list", "--porcelain", cwd=repo).split("\n\n"):
+        lines = entry.splitlines()
+        if lines and lines[0].startswith("worktree ") and Path(lines[0][9:]).resolve() == tree.resolve():
+            return not any(line.partition(" ")[0] == "locked" for line in lines)
+    return False
 
 
 def unblock(cfg, task):
