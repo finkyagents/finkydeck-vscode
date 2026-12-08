@@ -117,6 +117,45 @@ class CommandLineTest(DeckTest):
             self.write_config(demo)
             self.assertFalse({"tool-copilot", "copilot-signin-demo"} & {item["id"] for item in cli.doctor()["checks"]})
 
+    def test_doctor_reports_each_agent_by_its_exit_codes_and_never_shows_a_token(self):
+        root = Path(self.temp.name)
+        bin_, token = root / "bin", "sk-ant-oat01-" + "Q" * 40
+        bin_.mkdir()
+
+        def program(name, code):  # prints a token, as a status command may, and exits with `code`
+            (bin_ / name).write_text(f"#!/bin/sh\necho {token}\necho {token} >&2\nexit {code}\n", encoding="utf-8")
+            (bin_ / name).chmod(0o755)
+
+        def doctor(*args):
+            done = subprocess.run([sys.executable, "-m", "deck", "doctor", *args], cwd=ROOT, capture_output=True,
+                                  text=True, encoding="utf-8", timeout=60,
+                                  env={"PATH": f"{bin_}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(root),
+                                       "FINKYDECK_HOME": str(config.HOME), "PYTHONDONTWRITEBYTECODE": "1"})
+            self.assertNotIn(token, done.stdout + done.stderr)
+            return done.stdout
+
+        program("claude", 1)  # signed out, by its exit code alone: nothing it prints says so
+        program("codex", 0)
+        self.write_config(f'[projects.demo]\npath = "{root / "demo"}"\n')
+        report = json.loads(doctor("--json"))
+        rows = {item["id"]: item for item in report["checks"] if item["id"].startswith("agent-")}
+        self.assertEqual(set(rows), {"agent-claude", "agent-codex", "agent-copilot"})
+        claude, codex, copilot = rows["agent-claude"], rows["agent-codex"], rows["agent-copilot"]
+        # The worker the deck runs is signed out: a warning with its fix, which leaves doctor passing as it was.
+        self.assertEqual((claude["ok"], claude.get("warn"), claude["fix"]), (True, True, "claude auth login"))
+        self.assertEqual(claude["label"], "Agent claude: installed, signed out; can work and review")
+        self.assertIn("worker", claude["detail"])
+        self.assertEqual((codex["ok"], codex.get("warn"), codex["fix"]), (True, None, ""))
+        self.assertEqual(codex["label"], "Agent codex: installed, signed in; can review")
+        # An agent no role runs is reported, with nothing to fix.
+        self.assertEqual((copilot["ok"], copilot.get("warn"), copilot["fix"]), (True, None, ""))
+        self.assertEqual(copilot["label"], "Agent copilot: not installed; can work and review")
+        self.assertIn("WARN Agent claude: installed, signed out; can work and review - claude auth login", doctor())
+        # A reviewer that is not installed warns with its install command.
+        (bin_ / "codex").unlink()
+        codex = {item["id"]: item for item in json.loads(doctor("--json"))["checks"]}["agent-codex"]
+        self.assertEqual((codex["ok"], codex.get("warn"), codex["fix"]), (True, True, system.INSTALL["codex"]))
+
     def test_doctor_reads_each_copilot_project_s_sign_in_with_that_project_s_own_pass_env(self):
         root = Path(self.temp.name)
         bin_ = root / "bin"
@@ -480,6 +519,30 @@ class CarriedCommandLineTest(DeckTest):
         subprocess.run(["git", "remote", "remove", "origin"], cwd=repo, check=True)
         problem = self.failing()["project-repo"]
         self.assertEqual(problem["fix"], f"git -C {repo} remote add origin https://github.com/OWNER/NAME.git")
+
+    def test_init_writes_the_roles_of_the_agents_it_finds_installed_and_not_signed_out(self):
+        bin_ = Path(self.env["PATH"])
+
+        def agents(**codes):
+            for name in ("claude", "codex", "copilot"):
+                (bin_ / name).unlink(missing_ok=True)
+            for name, code in codes.items():
+                (bin_ / name).write_text(f"#!/bin/sh\nexit {code}\n", encoding="utf-8")
+                (bin_ / name).chmod(0o755)
+            (config.HOME / "config.toml").unlink(missing_ok=True)
+            code, out, _ = self.run_deck("init")
+            parsed = tomllib.loads((config.HOME / "config.toml").read_text(encoding="utf-8"))
+            return code, out, parsed.get("worker", {}).get("agent"), parsed.get("reviewer", {}).get("agent")
+
+        home = config.HOME / "config.toml"
+        self.assertEqual(agents(claude=0, codex=0), (0, f"Wrote {home}\nThe worker is claude and the reviewer codex, "
+                                                         "from the agents found on PATH\n", "claude", "codex"))
+        self.assertEqual(agents(claude=0, codex=0, copilot=0)[2:], ("claude", "codex"))
+        self.assertEqual(agents(claude=0)[2:], ("claude", "claude"))
+        # A signed-out agent is not chosen; Copilot's sign-in is not read here, so it counts once installed.
+        self.assertEqual(agents(claude=1, copilot=0)[2:], ("copilot", "copilot"))
+        # With no agent that can work, init writes no role and says nothing of them.
+        self.assertEqual(agents(codex=0), (0, f"Wrote {home}\n", None, None))
 
 
 if __name__ == "__main__":
