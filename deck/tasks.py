@@ -1359,7 +1359,7 @@ def skill_names(place):
         for skill in place.iterdir():
             names.add(skill.name)
             with contextlib.suppress(OSError, ValueError):
-                names.add(front_name((skill / "SKILL.md").read_text(encoding="utf-8")))
+                names |= front_names((skill / "SKILL.md").read_text(encoding="utf-8"))
     return names
 
 
@@ -1465,15 +1465,26 @@ def front_entries(head):
     return entries
 
 
-def front_name(text):
-    """The name the frontmatter of the SKILL.md `text` gives its skill, a plain, quoted or block YAML value; "" when
-    it gives none."""
+def front_names(text):
+    """The names the frontmatter of the SKILL.md `text` may give its skill: the value of each top-level name entry, as
+    a YAML reader takes the last of them."""
     head = FRONT.match(text)
-    entry = next((entry for entry in front_entries(head[1]) if NAME_KEY.match(entry)), "") if head else ""
+    return {name_value(entry) for entry in (front_entries(head[1]) if head else []) if NAME_KEY.match(entry)}
+
+
+def name_value(entry):
+    """The value of the frontmatter entry `entry`, read as YAML reads a plain, quoted or block value."""
     first, _, rest = entry.partition(":")[2].partition("\n")
     value = " ".join((rest if first.strip()[:1] in ("|", ">") else f"{first}\n{rest}").split())
     quoted = re.fullmatch(r"""(["'])(.*?)\1(?:\s+#.*)?""", value)
-    return quoted[2] if quoted else value.partition(" #")[0]
+    if not quoted:
+        return value.partition(" #")[0]
+    if quoted[1] == "'":
+        return quoted[2].replace("''", "'")
+    try:
+        return codecs.decode(quoted[2], "unicode_escape")  # the escapes of a double-quoted value
+    except UnicodeError:
+        return quoted[2]
 
 
 def left_out(directory, names, within):
