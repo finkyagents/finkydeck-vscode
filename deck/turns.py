@@ -266,7 +266,7 @@ def end_turn(path, number):
     runs: a child the agent started need not hold the lock. The waiter may not have noted its pid yet. While
     the lock is held, or the group has a member, the group's id is not another's."""
     held = path / f"{number}.json"
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+    for sig in (signal.SIGTERM, system.KILL):
         deadline, sent = time.monotonic() + STOP_SECONDS, False
         while time.monotonic() < deadline:
             noted = read_text(path / f"{number}.pid").strip()

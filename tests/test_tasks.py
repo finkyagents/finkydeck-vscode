@@ -1583,6 +1583,32 @@ class TasksTest(ProjectTest):
         self.assertEqual(task["state"], "rejected")
         self.assertIn(task["branch"], tools.git("branch", "--list", task["branch"], cwd=self.repo))
 
+    def test_reject_removes_a_worktree_that_git_could_not_and_git_forgets_it(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        tree, real = tasks.work(task), tools.git
+
+        def git(*args, **options):  # as git on Windows, which removes no read-only file or one still open
+            if args[:2] == ("worktree", "remove"):
+                raise tools.Hold("error: failed to delete 'kept.txt': Permission denied")
+            return real(*args, **options)
+        with patch("deck.tools.git", git):
+            tasks.reject(self.cfg, task)
+        self.assertEqual(task["state"], "rejected")
+        self.assertFalse(tree.exists())
+        self.assertNotIn(str(tree.resolve()), tools.git("worktree", "list", "--porcelain", cwd=self.repo))
+
+    def test_reject_leaves_a_locked_worktree_as_it_is(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        tree = tasks.work(task)
+        (tree / "kept.txt").write_text("kept\n", encoding="utf-8")
+        tools.git("worktree", "lock", "--reason", "kept by the owner", tree, cwd=self.repo)
+        with self.assertRaisesRegex(tools.Hold, "locked"):
+            tasks.reject(self.cfg, task)
+        self.assertEqual((tree / "kept.txt").read_text(encoding="utf-8"), "kept\n")
+        self.assertIn("locked kept by the owner", tools.git("worktree", "list", "--porcelain", cwd=self.repo))
+
     def test_session_cannot_plant_a_report_link_or_a_git_directory(self):
         secret = Path(self.temp.name) / "secret"
         secret.write_text("private key\n", encoding="utf-8")
