@@ -65,5 +65,6 @@ change, and they do not name the tools, reviews or tickets behind it.
 - Pass `encoding=` to every `open()`, `read_text()` and `write_text()` of text (ruff's `PLW1514`), so
   a file does not change meaning with the user's locale.
 - Calls that tie the deck to one operating system live in `deck/system.py` only: `fcntl`,
-  `os.killpg`, `os.setsid`, `launchctl`, `sandbox-exec`, `os.fchdir` and `O_NOFOLLOW`. Other modules
+  `msvcrt`, `os.killpg`, `os.setsid`, `launchctl`, `sandbox-exec`, `os.fchdir`, `O_NOFOLLOW`,
+  `O_DIRECTORY` and `os.getuid`. Other modules
   call `deck.system`, so a port to another platform has one module to change.

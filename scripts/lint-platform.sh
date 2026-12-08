@@ -4,7 +4,7 @@
 set -eu
 cd "$(git rev-parse --show-toplevel)"
 
-words='fcntl|killpg|setsid|launchctl|sandbox-exec|fchdir|O_NOFOLLOW'
+words='fcntl|msvcrt|killpg|setsid|launchctl|sandbox-exec|fchdir|O_NOFOLLOW|O_DIRECTORY|getuid'
 status=0
 hits=$(git grep --untracked -nIE "(^|[^[:alnum:]_])($words)([^[:alnum:]_]|\$)" -- deck ':!deck/system.py') || status=$?
 case $status in

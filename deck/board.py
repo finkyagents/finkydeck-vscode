@@ -278,7 +278,7 @@ def prune(folder, doomed):
     folder, or in place of it while this runs, never deletes files elsewhere. Only names disk() gives
     a board are deleted: any other file in the folder is not the deck's to remove."""
     try:
-        handle = system.open_no_follow(folder, os.O_RDONLY | os.O_DIRECTORY)
+        handle = system.open_folder(folder)
     except FileNotFoundError:
         return
     except OSError as error:
