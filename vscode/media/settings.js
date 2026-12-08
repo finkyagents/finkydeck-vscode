@@ -142,7 +142,7 @@
 
   function extensionSection() {
     return section("extension", "Extension", { body: el("div", { class: "project" },
-      el("p", {}, "Where the deck serves, its home folder, the Python and Claude Code commands, how often the sidebar and boards read, and notices are VS Code settings of the extension."),
+      el("p", {}, "Where the deck serves, its home folder, the Python and agent commands, how often the sidebar and boards read, and notices are VS Code settings of the extension."),
       el("div", { class: "row-tools" }, button("Open VS Code settings", () => send("openExtensionSettings"), { kind: "secondary", icon: "settings-gear" }))) });
   }
 

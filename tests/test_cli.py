@@ -278,7 +278,7 @@ class TasksCommandTest(ProjectTest):
         tasks.add(self.cfg, "demo", "research", "Two\nlines", "Find out")
         self.tick()  # starts the first three
         task = tasks.get(2)
-        task["state"] = "reviewing"
+        task |= {"state": "reviewing", "reviewer": "codex"}  # as a review that began records its reviewer
         tasks.save(task)
         lines = self.deck("list").splitlines()
         self.assertEqual(len(lines), 11)

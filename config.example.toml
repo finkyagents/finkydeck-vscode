@@ -2,11 +2,11 @@
 # VS Code's FinkyDeck: Settings tab edits this file, and comments other than these are not kept.
 
 # Work
-# max_parallel = 3                 # Sessions, test runs and Codex reviews running at once; one waiting on you holds none
+# max_parallel = 3                 # Sessions, test runs and reviews running at once; one waiting on you holds none
 # stop_at_percent = 75             # No new work once a subscription window is this full
 # stage_minutes = 90               # A working session is stopped after this long
-# review_rounds = 3                # Codex rounds before the work goes to you regardless
-# revise_on = "warning"            # The least serious Codex finding that sends work back for a revision; the rest come to you with the work
+# review_rounds = 3                # Review rounds before the work goes to you regardless
+# revise_on = "warning"            # The least serious finding that sends work back for a revision; the rest come to you with the work
 # port = 8770                      # The port the deck's API listens on, on 127.0.0.1
 
 # Roles
@@ -35,7 +35,7 @@
 # limits_idle_seconds = 1800       # How old a usage reading may be otherwise
 # night = "20:00-08:00"            # At night a window that resets before morning may be used up; empty turns this off
 # test_timeout_minutes = 20        # A project's test run is stopped after this long
-# codex_timeout_minutes = 30       # A Codex review is stopped after this long
+# codex_timeout_minutes = 30       # A review is stopped after this long
 # unblock_give_up_minutes = 60     # After a merge, how long the deck keeps trying to unblock the tickets it waited on
 # keep_finished_days = 30          # A finished task's folder (report, test output, reviews) is removed after this many days; 0 keeps it
 
@@ -98,7 +98,7 @@ path = "~/projects/example"        # The project's git checkout
 # models.tickets = ""              # The Claude model a tickets session runs on, an alias or a full id; empty: the worker's model, e.g. "opus"
 # models.decision = ""             # The Claude model a decision session runs on, an alias or a full id; empty: the worker's model, e.g. "opus"
 # models.command = ""              # The Claude model any other command runs on; empty: the worker's model, e.g. "opus"
-# models.revise = ""               # The Claude model a revision round runs on, after a Codex review or failed tests; empty: the stage's own, e.g. "sonnet"
+# models.revise = ""               # The Claude model a revision round runs on, after a review or failed tests; empty: the stage's own, e.g. "sonnet"
 # efforts.research = ""            # The effort a research session runs at: low, medium, high, xhigh or max; empty: the worker's effort, e.g. "high"
 # efforts.dev = ""                 # The effort a dev session runs at: low, medium, high, xhigh or max; empty: the worker's effort, e.g. "high"
 # efforts.spec = ""                # The effort a spec session runs at: low, medium, high, xhigh or max; empty: the worker's effort, e.g. "high"

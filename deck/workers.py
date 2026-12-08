@@ -7,9 +7,19 @@ An agent says what it can do in its capabilities, and the loop leaves out what a
 - live_questions: a session can stop mid-turn on a question for the owner (`question`);
 - quota: it reads its own usage windows, so a session stopped at a usage limit is woken once they have room.
 """
+import shutil
 from typing import NamedTuple, Protocol
 
-from . import tools
+from . import system, tools
+
+# How UI text and prompts name each agent, whichever role it takes: the task loop and the web interface
+# name an agent only through these, so a role moved to another agent is named for that agent.
+LABELS = {"claude": "Claude", "codex": "Codex", "copilot": "Copilot"}
+
+
+def label(name):
+    """The label of the agent called `name`; the name itself for one with no label here."""
+    return LABELS.get(name, name)
 
 
 class Capabilities(NamedTuple):
@@ -36,6 +46,10 @@ class Worker(Protocol):
 
     name: str = ""
     capabilities: Capabilities = Capabilities(detached=False, live_questions=False, quota=False)
+
+    @property
+    def label(self):
+        return label(self.name)
 
     def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=(), budget=None):
         """Start a session on `prompt` in `cwd` and return its id; an empty model or effort is the agent's own.
@@ -137,6 +151,9 @@ class Claude(Worker):
         tools.stop(session_id, pass_env)
 
     def logs(self, session_id, pass_env=()):
+        if not shutil.which("claude"):
+            raise tools.Hold("`claude` is not on the deck's PATH, so the session log cannot be read. Install it with "
+                             f"`{system.INSTALL['claude']}`.")
         return tools.logs(session_id, pass_env)
 
     def usage(self, session_uuid):

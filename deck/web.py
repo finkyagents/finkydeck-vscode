@@ -243,11 +243,11 @@ def limits_loop(cfg):
         # Codex first: reviews wait until its first reading has been tried. Each read on its own, so one
         # that fails never keeps the other from being read.
         # Each lambda is called in the same pass that made it, so the age it reads is this pass's (B023).
-        for name, read in (("Codex", lambda: codex_quota(cfg, age)), ("Claude", lambda: claude_quota(cfg, age))):  # noqa: B023
+        for name, read in (("codex", lambda: codex_quota(cfg, age)), ("claude", lambda: claude_quota(cfg, age))):  # noqa: B023
             try:
                 read()
             except Exception as error:  # noqa: BLE001 -- the next pass tries again; the limits show as stale meanwhile
-                print(f"Reading {name} usage limits: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+                print(f"Reading {workers.label(name)} usage limits: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
         SHUTTING.wait(10)
 
 
@@ -283,7 +283,18 @@ def limits_view(cfg):
             "read_at": {"claude": claude["read_at"], "codex": codex["read_at"]},
             "stale": {"claude": bool(claude["stale"]), "codex": bool(codex["stale"])},
             "hold": {"claude": claude["hold"] if claude["at"] else None, "codex": tools.codex_hold(cap, now)},
-            "error": {"claude": "" if not claude["stale"] else claude["hold"] or "", "codex": codex["error"]}}
+            "error": {"claude": "" if not claude["stale"] else claude["hold"] or "", "codex": codex["error"]},
+            "labels": {name: workers.label(name) for name in READ},
+            "unreported": {name: workers.label(name) for name in roles_agents(cfg) if name not in READ}}
+
+
+READ = ("claude", "codex")  # the agents whose usage windows the deck reads
+
+
+def roles_agents(cfg):
+    """The agents the projects' roles run on, in the order the projects name them."""
+    return [name for name in dict.fromkeys(project.get(role, {}).get("agent", "") for project in cfg["projects"].values()
+                                           for role in ("worker", "reviewer")) if name]
 
 
 # What a task is and where it stands, in the words the extension shows.
@@ -313,8 +324,8 @@ def allowed(task, cfg=None):
 
 def waiting_for(task):
     """What a waiting session needs from you, in the same words wherever the deck shows it."""
-    asked = tasks.waiting(task).lower()
-    return "Claude needs a permission approved" if "permission" in asked else "Claude needs your answer"
+    asked, agent = tasks.waiting(task).lower(), tasks.agents_of(task)["worker"]
+    return f"{agent} needs a permission approved" if "permission" in asked else f"{agent} needs your answer"
 
 
 def status(task):
@@ -327,29 +338,29 @@ def status(task):
     if state == "held":
         return "warn", f"Held: {task.get('reason') or 'see the task'}"
     if state == "answered":
-        return "good", "Claude replied"
+        return "good", tasks.state_label(task)
     if state == "ready":
         return ready_status(task)
     if state == "pr_open":
         return pr_status(task)
     if state == "reviewing" and task.get("review_hold"):
-        return "warn", f"Codex review waits: {task['review_hold']}"
+        return "warn", tasks.sentence(f"{tasks.agents_of(task)['reviewer']} review waits: {task['review_hold']}")
     if state in tasks.ACTIVE:
         again = f", round {task['round']}" if task.get("round", 1) > 1 else ""
-        return "active", tasks.LABELS[state] + again
+        return "active", tasks.state_label(task) + again
     if state == "merged" and task.get("unblocked"):
         return "good", "Merged, unblocked " + ", ".join(f"#{number}" for number in task["unblocked"])
-    return TONES.get(state, "neutral"), tasks.LABELS[state]
+    return TONES.get(state, "neutral"), tasks.state_label(task)
 
 
 def ready_status(task):
-    """Where a task ready for you stands: whether its tests and Codex passed it."""
-    review, tests = task.get("review"), task.get("tests")
+    """Where a task ready for you stands: whether its tests and its reviewer passed it."""
+    review, tests, reviewer = task.get("review"), task.get("tests"), tasks.agents_of(task)["reviewed_by"] or "the reviewer"
     if tests and not tests["passed"]:
         return "warn", "Yours to judge: tests failed"
     if review and review["verdict"] != "APPROVED":
-        return "warn", "Yours to judge: Codex still asks for changes"
-    return "good", "Ready to accept" + (", Codex approved" if review else "")
+        return "warn", f"Yours to judge: {reviewer} still asks for changes"
+    return "good", "Ready to accept" + (f", {reviewer} approved" if review else "")
 
 
 def pr_status(task):
@@ -383,7 +394,7 @@ def ours(all_tasks):
 
 
 def others(mine):
-    """The Claude sessions the deck did not start and that have not finished."""
+    """The agents' sessions the deck did not start and that have not finished."""
     found = []
     for item in STATUS["listing"]:
         state = item.get("state") or item.get("status") or "unknown"
@@ -436,7 +447,7 @@ def notes(task, cfg=None):
     if task.get("link_error"):
         found.append(f"The pull request's link was not commented on issue #{task.get('issue')}: {task['link_error']}")
     if task.get("model") or task.get("effort"):
-        found.append("Runs on " + (task.get("model") or "Claude Code's default model")
+        found.append("Runs on " + (task.get("model") or f"{tasks.agents_of(task)['worker']}'s default model")
                      + (f" at {task['effort']} effort" if task.get("effort") else ""))
     tokens = token_totals(task)
     if tokens:
@@ -481,7 +492,8 @@ def task_view(task, cfg=None):
     return {key: task.get(key) for key in ("id", "project", "kind", "title", "state", "session_id", "pr", "issue",
                                            "branch", "reason", "review", "tests", "round", "updated", "created",
                                            "review_hold", "board", "history")} | {
-        "kind_label": KINDS[task["kind"]], "state_label": tasks.LABELS[task["state"]], "tone": tone, "status": text,
+        "kind_label": KINDS[task["kind"]], "state_label": tasks.state_label(task), "agents": tasks.agents_of(task),
+        "tone": tone, "status": text,
         "needs_you": needs_you(task), "waiting": bool(tasks.waiting(task)),
         "asked": (task.get("asked_card") or task.get("asked") or "")[-4000:], "last": (task.get("last") or "")[-4000:],
         "attachable": attach is not None, "attach": attach, "attach_env": attach_env(task, cfg) if attach else {},
@@ -530,7 +542,7 @@ def state_view(cfg):
 
 
 def task_detail(cfg, task):
-    """One task with what its page shows: report, Codex findings, your answers and the brief."""
+    """One task with what its page shows: report, the reviewer's findings, your answers and the brief."""
     findings, result = [], tasks.review_file(task)
     if result.is_file() and not tools.running(result):
         with contextlib.suppress(Hold):
@@ -540,8 +552,12 @@ def task_detail(cfg, task):
     if run:
         tests = (tests or {}) | {"round": task["round"]} | run
     findings = [{key: redact.redact(value) for key, value in item.items()} if isinstance(item, dict) else item
-                for item in findings]  # Codex quotes the change it read
+                for item in findings]  # the reviewer quotes the change it read
+    # This round's findings come from the review that last began, which may run on another agent than the one
+    # whose verdict the task still keeps from an earlier round; with none of this round's, the verdict's show.
+    agents = tasks.agents_of(task)
     return task_view(task, cfg) | {"report": tasks.report(task), "findings": findings, "prompt": task["prompt"],
+                                   "findings_by": agents["reviewer"] if findings else agents["reviewed_by"],
                                    "answers": [{"at": item["at"], "text": item["text"]} for item in task.get("messages", [])],
                                    "asked": task.get("asked") or "", "last": task.get("last") or "",
                                    "tests": tests,
@@ -833,10 +849,8 @@ def task_read(cfg, task, sub, params):
     if sub == "log":
         if not task.get("session_id"):
             raise Hold(f"Task {task['id']} has no session yet")
-        if not shutil.which("claude"):
-            raise Hold(f"`claude` is not on the deck's PATH, so the session log cannot be read. Install it with "
-                       f"`{AGENTS['claude']}`.")
-        # Claude owns the transcript, so it is left as it is; what is served is redacted.
+        # The worker reads its own log and says what it lacks to; the agent owns the transcript, so it is
+        # left as it is, and what is served is redacted.
         return {"text": redact.redact(tasks.worker(task).logs(task["session_id"], tasks.passed_env(cfg)))}
     if sub == "changes":
         return changes_view(cfg, task)
@@ -883,14 +897,14 @@ def pause(paused):
 
 def shutdown(cfg, sent):
     """POST /api/shutdown. A stop that would cut work short is refused, naming it, unless `force` is true."""
-    # A review held for Codex's window runs nothing yet, so a stop cuts nothing short.
+    # A review held for its reviewer's window runs nothing yet, so a stop cuts nothing short.
     busy = [task for task in tasks.load_all() if task["state"] in STOPPING and not task.get("review_hold")]
     if busy and sent.get("force") is not True:
-        named = ", ".join(f"#{task['id']} {tasks.LABELS[task['state']].lower()}" for task in busy)
+        named = ", ".join(f"#{task['id']} {tasks.state_label(task).lower()}" for task in busy)
         raise Answer(HTTPStatus.CONFLICT, {
             "error": f"Stopping the deck cuts short {named}; the deck runs it again after it starts",
             "busy": [{"id": task["id"], "title": task["title"], "state": task["state"],
-                      "state_label": tasks.LABELS[task["state"]]} for task in busy]})
+                      "state_label": tasks.state_label(task), "agents": tasks.agents_of(task)} for task in busy]})
     SHUTTING.set()
     events.close()
     return {"stopping": True, "pid": os.getpid(), "managed": DECK["managed"]}

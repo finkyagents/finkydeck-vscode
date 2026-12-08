@@ -95,7 +95,8 @@
               limits: { claude: [{ kind: "five_hour", used: 41, limit: 75, resets: NOW + 2 * 3600 }, { kind: "seven_day", used: 78, limit: 75, resets: NOW + 3 * 86400 }],
                         codex: [{ kind: "five_hour", used: 82, limit: 75, resets: NOW + 1500 }, { kind: "seven_day", used: 30, limit: 75, resets: NOW + 5 * 86400 }],
                         read_at: { claude: NOW - 200, codex: NOW - 2400 }, stale: { claude: false, codex: true },
-                        hold: { codex: "Codex 5h window 82%, resets soon" }, error: { codex: "codex app-server did not answer in 15 s" } } },
+                        hold: { codex: "Codex 5h window 82%, resets soon" }, error: { codex: "codex app-server did not answer in 15 s" },
+                        labels: { claude: "Claude", codex: "Codex" }, unreported: { copilot: "Copilot" } } },
   };
   const boardsAnswer = { boards: [{ key: "acme/7", title: "Launch plan", owner: "acme", number: 7 }, { key: "acme/2", title: "Operations", owner: "acme", number: 2 }], problems: [] };
   const setup = variant === "setup" || variant === "stopped"
@@ -322,6 +323,7 @@
     ...tasks[variant === "preview" ? 0 : 1], prompt: "Add rate limiting to the public API (issue #18).\n\nLimit each key to 100 requests a minute; answer 429 with Retry-After.",
     report: "# Rate limiting\n\nAdded a token bucket per API key in src/limits.ts, with a 429 and Retry-After when it is empty.\n\n<img src=x onerror=alert(1)> stays text.",
     review: { verdict: "APPROVE", round: 2, summary: "The limiter is correct; one note on the header." },
+    agents: { worker: "Claude", reviewer: "Copilot", reviewed_by: "Copilot" }, findings_by: "Copilot",
     findings: [{ severity: "warning", file: "src/limits.ts", line: 41, claim: "Retry-After is sent in milliseconds", why_it_matters: "Clients read it as seconds and wait 1000x too long.", fix: "Divide by 1000 and round up." },
                { severity: "note", file: "/elsewhere/x.ts", line: 3, claim: "A file outside the worktree", why_it_matters: "Shown as text, not a link.", fix: null }],
     tests: { passed: true, round: 2, seconds: 14, command: "npm test", code: 0, output: "> app@1.0.0 test\n> node --test\n\n✔ limits (12ms)\nℹ pass 48\nℹ fail 0" },

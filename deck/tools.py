@@ -829,10 +829,10 @@ def read_review(result):
     try:
         review = json.loads(result.read_text(encoding="utf-8"))
     except ValueError as error:
-        raise Hold("Codex findings are not valid JSON") from error
+        raise Hold("The review's findings are not valid JSON") from error
     problem = review_problem(review)
     if problem:
-        raise Hold(f"Codex findings {problem}")
+        raise Hold(f"The review's findings {problem}")
     return review
 
 

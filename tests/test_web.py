@@ -241,7 +241,8 @@ class TaskCallTest(ApiTest):
         self.assertEqual(state["runner"]["limits"],
                          {"claude": [], "codex": [], "read_at": {"claude": None, "codex": None},
                           "stale": {"claude": True, "codex": True}, "hold": {"claude": None, "codex": None},
-                          "error": {"claude": "Quota not read yet", "codex": ""}})
+                          "error": {"claude": "Quota not read yet", "codex": ""},
+                          "labels": {"claude": "Claude", "codex": "Codex"}, "unreported": {}})
         self.assertEqual(state["projects"][0], {"name": "demo", "path": str(self.repo), "repo": "", "issues": "", "workflows": {}})
         self.assertEqual([item["name"] for item in state["projects"]], ["demo", "widgets"])
         package = json.loads((ROOT / "vscode" / "package.json").read_text(encoding="utf-8"))
@@ -268,6 +269,24 @@ class TaskCallTest(ApiTest):
         with patch("deck.tools.logs", lambda session, pass_env=(): f"● Read .env\n{fake['text']}\n"), \
                 patch("deck.web.shutil.which", lambda name: f"/bin/{name}"):
             self.assertEqual(call(f"/api/task/{task['id']}/log"), (200, {"text": f"● Read .env\n{fake['redacted']}\n"}))
+
+    def test_a_tasks_findings_are_named_for_the_review_that_wrote_them(self):
+        # A new round's review can finish on another agent before the loop records its verdict, while the
+        # last round's verdict, by the first agent, still shows on the page.
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+        self.edit(tasks.get(1), "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            self.tick("done")
+        task = tasks.get(1) | {"round": 2, "state": "reviewing", "reviewer": "claude"}
+        tasks.save(task)
+        finding = {"severity": "warning", "file": "a.txt", "line": 1, "claim": "Wrong", "why_it_matters": "Breaks", "fix": None}
+        tasks.review_file(task).write_text(json.dumps({"verdict": "REVISE", "summary": "Checked.", "findings": [finding]}),
+                                           encoding="utf-8")
+        detail = web.task_detail(self.cfg, task)
+        self.assertEqual((detail["agents"]["reviewed_by"], detail["findings_by"], len(detail["findings"])), ("Codex", "Claude", 1))
+        tasks.review_file(task).unlink()  # with no findings of this round's own, the page shows the saved verdict's
+        self.assertEqual(web.task_detail(self.cfg, task)["findings_by"], "Codex")
 
     def test_a_tasks_page_its_changes_and_files_and_nothing_outside_its_worktree(self):
         call = self.api()
@@ -391,11 +410,12 @@ class TaskCallTest(ApiTest):
         call = self.api()
         tasks.add(self.cfg, "demo", "research", "Why", "Find out")
         reviewing = tasks.get(1)
-        reviewing["state"] = "reviewing"
+        reviewing |= {"state": "reviewing", "reviewer": "codex"}  # as a review that began records its reviewer
         tasks.save(reviewing)
         code, refused = call("/api/shutdown", "POST")
         self.assertEqual((code, refused["busy"]), (409, [{"id": 1, "title": "Why", "state": "reviewing",
-                                                           "state_label": "Codex reviewing"}]))
+                                                           "state_label": "Codex reviewing",
+                                                           "agents": {"worker": "Claude", "reviewer": "Codex", "reviewed_by": ""}}]))
         self.assertIn("#1 codex reviewing", refused["error"])
         self.assertEqual(call("/api/shutdown", "POST", {"force": "yes"})[0], 409)
         # A review held for Codex's window runs nothing yet, so stopping cuts nothing short.
@@ -1152,6 +1172,15 @@ class AgentTest(ApiTest):
             self.assertEqual(call(f"/api/task/{task['id']}/log"),
                              (409, {"error": "`claude` is not on the deck's PATH, so the session log cannot be read. "
                                              "Install it with `brew install --cask claude-code`."}))
+
+    def test_a_session_log_of_a_worker_that_needs_no_claude_is_read_without_it(self):
+        call = self.api()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task |= {"session_id": "id0", "worker": "copilot"}
+        tasks.save(task)
+        with self.which("claude"), patch("deck.tools.logs", absent("claude")), \
+                patch.object(workers.WORKERS["copilot"], "logs", lambda session_id, pass_env=(): "Turn 1\n"):
+            self.assertEqual(call(f"/api/task/{task['id']}/log"), (200, {"text": "Turn 1\n"}))
 
 
 class EventStreamTest(ApiTest):

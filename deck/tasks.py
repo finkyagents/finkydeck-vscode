@@ -55,9 +55,9 @@ def uses_slot(task):
 KINDS = ("research", "dev", "spec", "decision", "command")
 NEEDS_SKILL = ("spec", "decision")  # kinds the deck has no brief of its own for
 PHASES = range(7)  # the phases a spec may be written for, 0 to 6
-LABELS = {"queued": "Queued", "working": "Working", "testing": "Running tests", "reviewing": "Codex reviewing", "ready": "Ready for you",
+LABELS = {"queued": "Queued", "working": "Working", "testing": "Running tests", "reviewing": "{reviewer} reviewing", "ready": "Ready for you",
           "held": "Held", "pr_open": "PR open", "merged": "Merged", "rejected": "Rejected",
-          "answered": "Claude replied", "closed": "Closed"}
+          "answered": "{worker} replied", "closed": "Closed"}
 REPORT = "DECK_REPORT.md"
 RETIRED_ISSUES = "retired_issues.json"  # in the tasks folder: the issues of the tasks retire removed
 WAKE_AFTER = 600  # seconds before a woken session that is still rate limited is woken again; doubles each time
@@ -394,7 +394,7 @@ def load_all():
 
 def summary():
     """One line per task: id, state as the deck names it, and title, in aligned columns."""
-    rows = [(str(task["id"]), LABELS[task["state"]], " ".join(task["title"].split())) for task in load_all()]
+    rows = [(str(task["id"]), state_label(task), " ".join(task["title"].split())) for task in load_all()]
     number = max((len(row[0]) for row in rows), default=0)
     state = max((len(row[1]) for row in rows), default=0)
     return [f"{id_:>{number}}  {label:<{state}}  {title}" for id_, label, title in rows]
@@ -414,7 +414,7 @@ def add(cfg, project, kind, title, prompt, issue=None, **extra):
     if kind in NEEDS_SKILL and not cfg["projects"][project]["workflows"].get(kind):
         raise Hold(f"Project {project} names no {kind} skill under workflows")
     if prompt.startswith("-"):
-        raise Hold("A prompt cannot start with '-'; Claude would read it as an option")
+        raise Hold(f"A prompt cannot start with '-'; {workers.label(workers.of(cfg, project).name)} would read it as an option")
     if kind == "spec" and not extra.get("spec_path"):
         # A spec queued by hand names its section and phase as Write spec does; the runner and the
         # finished-work check read the spec's path from them.
@@ -777,11 +777,12 @@ def slug(title):
 
 def built_in(project):
     """How a dev or research session with no skill of its own works: the parts of a project's own workflow
-    that hold in any repository. It starts no reviewer of its own, and the reason names Codex only where the
-    project has a reviewer agent, since with none the work goes straight to Ready. The deck reads a finished turn
+    that hold in any repository. It starts no reviewer of its own, and the reason names the reviewer only where
+    the project has a reviewer agent, since with none the work goes straight to Ready. The deck reads a finished turn
     as finished work, so work still running in a background subagent would be collected before it is done.
     The two report headings end the first round's report; a revision's report goes on to answer the note."""
-    review = ": Codex reviews the branch once you finish" if project["reviewer"]["agent"] else ""
+    reviewer = project["reviewer"]["agent"] and workers.label(reviewers.chosen(project)[0].name)
+    review = f": {reviewer} reviews the branch once you finish" if reviewer else ""
     return ("Do the work yourself, in this session: a subagent may search or read for you, but do not leave the work "
             "to background subagents or end your turn while one still runs, because the deck reads a finished turn "
             f"as finished work. Start no reviewer, neither a review subagent nor a review command{review}. Run no "
@@ -829,11 +830,11 @@ def job_of(cfg, task, again):
                    f"{task['spec_path']}; it was written with the {skill} skill. {REVISION} Keep to that skill's "
                    "conventions for a spec and run none of its steps again. Never end a turn on a question in "
                    "plain text, because the deck reads a finished turn as finished work. You run under "
-                   f"FinkyDeck: do not run Codex, push or open a pull request. {landing}")
+                   f"FinkyDeck: do not run a reviewer, push or open a pull request. {landing}")
             return head, job
         head = f"/{skill} {task['prompt']}\n\n"
         job = (f"You run under FinkyDeck: the rules below replace the {skill} skill's steps for its "
-               "Codex review, its branch and its pull request. Ask the owner each question with "
+               "review, its branch and its pull request. Ask the owner each question with "
                "AskUserQuestion; the deck shows it in VS Code and the owner answers it in this session. Never "
                "end a turn on a question in plain text, because the deck reads a finished turn as finished "
                f"work. Write the spec at {task['spec_path']}. {landing} Apply these rules to every subagent "
@@ -842,12 +843,12 @@ def job_of(cfg, task, again):
         # The project's own skill owns the workflow; the deck only replaces how the work lands.
         job = (f"Use the {skill} skill for this task. You run under FinkyDeck: the rules below "
                "replace the skill's steps for claiming or assigning the issue, writing to GitHub, "
-               "running Codex and landing the work. Apply them to every subagent you start.")
+               "running a reviewer and landing the work. Apply them to every subagent you start.")
         if again:
             job = (f"This is a revision round. The work for this task is already committed on this branch; it was "
                    f"done with the {skill} skill. {REVISION} Keep to that skill's conventions for code, tests and "
                    "the report, and run none of its steps again: no new test list, no review step and no reviewer "
-                   "subagents. You run under FinkyDeck: do not assign the issue, write to GitHub or run Codex.")
+                   "subagents. You run under FinkyDeck: do not assign the issue, write to GitHub or run a reviewer.")
         if task["kind"] == "research":
             job += (f" In {REPORT}, list the research IDs you answered and the ones left awaiting the "
                     "owner, with the path of the note.")
@@ -1248,6 +1249,26 @@ def worker(task):
     return workers.named(task.get("worker", ""))
 
 
+def agents_of(task):
+    """How UI text names the task's agents: the worker that runs its sessions, the reviewer that last began a
+    review of it, and the one that gave its saved verdict, which a later round's review may run on another
+    agent than. A reviewer the task does not record, as one saved before tasks named theirs, is empty."""
+    reviewer, verdict = task.get("reviewer", ""), (task.get("review") or {}).get("reviewer", "")
+    return {"worker": workers.label(worker(task).name), "reviewer": reviewer and workers.label(reviewer),
+            "reviewed_by": verdict and workers.label(verdict)}
+
+
+def sentence(text):
+    """`text` as the start of a sentence: an empty agent's name leaves no space, and the first letter is a capital."""
+    text = text.strip()
+    return text[:1].upper() + text[1:]
+
+
+def state_label(task):
+    """The task's state as UI text names it, with its own agents in it."""
+    return sentence(LABELS[task["state"]].format(**agents_of(task)))
+
+
 def passed_env(cfg):
     """What every claude command the deck runs gets of its environment beyond agent_env's own names: each
     project's pass_env, since Claude Code's one supervisor gives every background session its environment."""
@@ -1637,6 +1658,7 @@ def begin_review(cfg, task):
                         "- the tests cover the behaviour the task asks for.")
     project = cfg["projects"][task["project"]]
     reviewer, settings = reviewers.chosen(project)
+    task["reviewer"] = reviewer.name
     if why := signed_out(cfg, task, "reviewer", reviewer.name):
         # Held as a review that has not started, whichever stage began it: Retry begins it again.
         task.update(held_from="reviewing", state="held", reason=why)
@@ -1714,10 +1736,13 @@ Task: {task['title']}
 
 
 SAID_MOST = 12_000  # characters of the author's narrative a revision check is given; its findings section comes whole
-ANSWERS = "## Codex findings"  # the heading a revision's report ends with: each finding and what became of it
+ANSWERS = "## Reviewer's findings"  # the heading a revision's report ends with: each finding and what became of it
+# The heading an older deck asked a revision for, named for its first reviewer: a report written to it before an
+# upgrade is read the same, so a recheck or a retry after the upgrade keeps its answers.
+EARLIER_ANSWERS = f"## {workers.label(reviewers.FALLBACK)} findings"
 
 
-HEADING = re.compile(rf"^{re.escape(ANSWERS)}[ \t]*$", re.MULTILINE)
+HEADING = re.compile(rf"^(?:{re.escape(ANSWERS)}|{re.escape(EARLIER_ANSWERS)})[ \t]*$", re.MULTILINE)
 
 
 def answers_at(text):
@@ -1737,7 +1762,8 @@ def kept_answers(cfg, task):
     text = report(task) if task.get("reported") == task["round"] else ""
     at = answers_at(text)
     said = f"Your report this round answered them so:\n{text[at:].rstrip()}\n" if at >= 0 else ""
-    return (f" Codex then checks this revision against the findings below: end the new {REPORT} with `{ANSWERS}`: "
+    # The next review runs on the reviewer the project names when it begins, so the note names none for it.
+    return (f" The reviewer then checks this revision against the findings below: end the new {REPORT} with `{ANSWERS}`: "
             "each finding, and either the commit that closes it or why it was not taken.\n"
             f"{json.dumps(earlier[1], indent=1)}\n{said}")
 
@@ -1782,13 +1808,15 @@ def sends_back(cfg, review):
     return any(SEVERITIES.index(finding["severity"]) >= least for finding in review["findings"])
 
 
-def findings_note(findings):
-    """The note of a revision round that answers a Codex review."""
-    return ("\nCodex reviewed your earlier work on this branch. Close each finding "
+def findings_note(findings, task):
+    """The note of a revision round that answers the task's saved review: it names the agent that gave the
+    findings, and none for the next review, which runs on the reviewer the project names when it begins."""
+    reviewer = agents_of(task)["reviewed_by"] or "The reviewer"
+    return (f"\n{reviewer} reviewed your earlier work on this branch. Close each finding "
             "below that shows a defect against the task's stated requirements, with a test that fails without "
             "the fix. A finding that is wrong, or that asks for more than the task states, is not to be built: "
             f"leave the code as it is. Rewrite {REPORT} for the whole change, and end it with `{ANSWERS}`: "
-            "each finding, and either the commit that closes it or why it was not taken. Codex then "
+            f"each finding, and either the commit that closes it or why it was not taken. The reviewer then "
             "checks the revision against these findings and any request from the owner.\n" + json.dumps(findings, indent=1))
 
 
@@ -1823,7 +1851,7 @@ def came_with(cfg, task):
             return tests_note(json.loads(tests_file(task).read_text(encoding="utf-8")), kept_answers(cfg, task))
         if review.get("round") == task["round"]:
             findings = tools.read_review(review_file(task))["findings"]
-            return findings_note(findings) if findings else ""
+            return findings_note(findings, task) if findings else ""
     except (OSError, ValueError, KeyError) as error:
         raise Hold(f"Could not read this round's result to send back: {type(error).__name__}: {error}") from error
     return ""
@@ -1841,7 +1869,7 @@ def revise(cfg, task, note=""):
         raise Hold(f"Say it in at most {NOTE_MOST:,} characters")
     about = came_with(cfg, task)
     if not about and not note:
-        raise Hold("Nothing came with this work to send back (no failed tests, no Codex findings): say what to change")
+        raise Hold("Nothing came with this work to send back (no failed tests, no findings): say what to change")
     task.update(state="queued", round=task["round"] + 1)
     note = redact.redact(note)
     task["sent_back"] = {"round": task["round"], "text": note}
@@ -1910,7 +1938,7 @@ def step_working(cfg, task, listing):
     session = listed(task, listing)
     if session is None:
         if time.time() - task["launched"] > 120:
-            raise Hold("The background session is missing from Claude's session list")
+            raise Hold(f"The background session is missing from {agents_of(task)['worker']}'s session list")
         return
     task["session_uuid"] = session.get("sessionId") or task.get("session_uuid")
     check_cap(cfg, task)
@@ -2048,7 +2076,8 @@ def step_reviewing(cfg, task):
         begin_review(cfg, task)
         return
     review = tools.read_review(result)
-    task["review"] = {"verdict": review["verdict"], "summary": review["summary"], "round": task["round"]}
+    task["review"] = {"verdict": review["verdict"], "summary": review["summary"], "round": task["round"],
+                      "reviewer": task.get("reviewer", "")}
     task["reviewed"] = {"round": task["round"], "head": task["head"]}
     if not sends_back(cfg, review) or not revises(cfg, task):
         task["state"] = "ready"
@@ -2056,7 +2085,7 @@ def step_reviewing(cfg, task):
     need_worker(cfg, task)
     leave(cfg, task)  # before the round moves on: a session that won't stop holds the task in this round
     task["round"] += 1
-    task["revision"] = findings_note(review["findings"])
+    task["revision"] = findings_note(review["findings"], task)
     start(cfg, task, task["revision"])
 
 
@@ -2541,7 +2570,8 @@ def merge(cfg, task):
         if re.search(r"cannot be cleanly created|merge conflicts?\b", str(error), re.IGNORECASE):
             task["conflicts"] = True
             save(task)
-            raise Hold("The pull request conflicts with its base. Resolve has Claude merge the base into the "
+            agent = workers.label(workers.of(cfg, task["project"]).name)
+            raise Hold(f"The pull request conflicts with its base. Resolve has {agent} merge the base into the "
                        f"branch. {error}") from error
         raise
     try:

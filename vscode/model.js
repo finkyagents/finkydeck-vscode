@@ -129,8 +129,9 @@ function statusBar(state, offline = "stopped", link = "", now = Date.now() / 100
     `**${runner.in_use} of ${runner.slots}** slots in use` + (runner.idle ? `, ${runner.idle} waiting on you` : ""),
     runner.paused ? "New work is paused." : "",
     runner.queue_reason || runner.hold || "",
-    ...limitRows(runner.limits, now).map((w) => `${w.label}: ${w.used}% used` + (w.resets ? `, resets ${w.resets}` : "") + (w.stale ? " (stale)" : "")),
-    runner.limits && runner.limits.hold && runner.limits.hold.codex ? `Codex reviews wait: ${runner.limits.hold.codex}` : "",
+    ...limitRows(runner.limits, now).map((w) => !w.reported ? `${w.label}: usage not reported`
+      : `${w.label}: ${w.used}% used` + (w.resets ? `, resets ${w.resets}` : "") + (w.stale ? " (stale)" : "")),
+    runner.limits && runner.limits.hold && runner.limits.hold.codex ? `${reviewsWait(runner.limits)}: ${runner.limits.hold.codex}` : "",
     runner.error ? `Loop error: ${runner.error}` : "",
     link === "live" ? "Live: the deck tells VS Code what changed" : link === "polling" ? "Polling: no live connection to the deck" : "",
   ].filter(Boolean);
@@ -199,14 +200,26 @@ function resetText(stamp, now) {
   return stamp - now < 86400 ? time : `${DAYS[at.getDay()]} ${time}`;
 }
 
-const SOURCES = { claude: "Claude", codex: "Codex" };
+// How a usage source is named: the label the deck sends for its agent, or "" from a deck that sends none, where
+// a row shows the source by the deck's own key for it, which tells the rows apart but names no agent in a sentence.
+function sourceLabel(limits, source) {
+  const label = limits && limits.labels && limits.labels[source];
+  return typeof label === "string" ? label : "";
+}
+
+// The heading over a hold on reviews, named for the reviewer's agent where the deck labels it.
+function reviewsWait(limits) {
+  const agent = sourceLabel(limits, "codex");
+  return agent ? `${agent} reviews wait` : "Reviews wait";
+}
 
 /**
- * @typedef {{ id: string, source: string, kind: string, label: string, used: number, limit: number, resets: string,
- *             stale: boolean, over: boolean, readAt: number | null }} LimitRow
+ * @typedef {{ id: string, source: string, kind: string, label: string, agent: string, waits: string, used: number | null, limit: number,
+ *             resets: string, stale: boolean, over: boolean, readAt: number | null, reported: boolean }} LimitRow
  */
 
 // runner.limits as one row per window, Claude's first: "Claude 5h", 41% of the 75% where work waits.
+// Then one row for each agent a role runs on that reports no usage: its usage is not reported, never 0%.
 /** @returns {LimitRow[]} */
 function limitRows(limits, now) {
   if (!limits || typeof limits !== "object") return [];
@@ -219,9 +232,17 @@ function limitRows(limits, now) {
     for (const w of windows) {
       if (!w || typeof w.kind !== "string" || !Number.isFinite(w.used)) continue;
       const limit = Number.isFinite(w.limit) ? w.limit : 100;
-      rows.push({ id: `limit-${source}-${w.kind}`, source, kind: w.kind, label: `${SOURCES[source]} ${windowName(w.kind, w.model)}`,
-                  used: w.used, limit, resets: resetText(w.resets, now), stale, over: w.used >= limit, readAt });
+      const agent = sourceLabel(limits, source);
+      rows.push({ id: `limit-${source}-${w.kind}`, source, kind: w.kind, label: `${agent || source} ${windowName(w.kind, w.model)}`, agent,
+                  waits: source === "codex" ? (agent ? `New ${agent} reviews wait` : "New reviews wait") : "New work waits",
+                  used: w.used, limit, resets: resetText(w.resets, now), stale, over: w.used >= limit, readAt, reported: true });
     }
+  }
+  const unreported = limits.unreported && typeof limits.unreported === "object" ? limits.unreported : {};
+  for (const source of Object.keys(unreported)) {
+    const agent = typeof unreported[source] === "string" && unreported[source] ? unreported[source] : sourceLabel(limits, source);
+    rows.push({ id: `limit-${source}`, source, kind: "", label: agent || source, agent, waits: "", used: null, limit: 100, resets: "",
+                stale: false, over: false, readAt: null, reported: false });
   }
   return rows;
 }
@@ -426,7 +447,7 @@ function setupRows(setup) {
 }
 
 // The deck's own section of the sidebar: whether it runs, its slots, what to update, Setup, the usage
-// limits, why work waits, and the Claude sessions it did not start. `offline` is null while it answers.
+// limits, why work waits, and the agents' sessions it did not start. `offline` is null while it answers.
 /**
  * @param {{ state: any, offline: string | null, error?: string, url: string, now: number,
  *           versions: { extension?: string, checkout?: string }, setup?: any, link?: string }} input
@@ -454,6 +475,7 @@ function deckModel({ state, offline, error, url, now, versions, setup, link }) {
     uptime: deck && Number.isFinite(deck.started) ? uptime(now - deck.started) : "", managed: Boolean(deck && deck.managed),
     slots: runner.slots, inUse: runner.in_use, idle: runner.idle || 0, paused: Boolean(runner.paused),
     codexHold: (runner.limits && runner.limits.hold && runner.limits.hold.codex) || "",
+    codexWaits: reviewsWait(runner.limits),
     waits: runner.queue_reason || runner.hold || "", waitsLabel: runner.queue_reason ? "Queue waits" : "Quota",
     loopError: runner.error || "",
     others: (state.others || []).map((o) => ({ id: String(o.id), name: o.name || String(o.id), state: o.state || "", kind: o.kind || "",
@@ -489,13 +511,35 @@ function parseSse(buffer) {
   return { events, comments, rest };
 }
 
+// The task commands VS Code registers, each with the question it asks first. Fix checks and Resolve start a new
+// session on the worker the project names now, which need not be the one the task ran on, so they name none.
+const COMMAND_ACTIONS = {
+  accept: { label: "Accept", confirm: (t) => `Accept task #${t.id}? This pushes ${t.branch} and opens a pull request.` },
+  merge: { label: "Merge", confirm: (t) => `Merge the pull request of task #${t.id}?\n${t.pr}` },
+  reject: { label: "Reject", confirm: (t) => `Reject task #${t.id}? Its session is stopped and its worktree removed, uncommitted changes included. The branch stays.` },
+  close: { label: "Close", confirm: (t) => `Close task #${t.id}? Its worktree is removed; the deck refuses while it holds uncommitted changes.` },
+  cut: { label: "Cut tickets", confirm: (t) => `Cut tickets from task #${t.id}'s spec? The tickets skill publishes them to GitHub.` },
+  retry: { label: "Retry" },
+  revise: { label: "Send back" },
+  fix: { label: "Fix checks", confirm: (t) => `Fix the failing checks of task #${t.id}? A new agent session reads the failed jobs' logs and fixes ${t.branch} in its worktree. The project's tests check it, no reviewer checks it, and Accept pushes it to the same pull request.` },
+  resolve: { label: "Resolve", confirm: (t) => `Resolve the merge conflicts of task #${t.id}? A new agent session merges the base into ${t.branch} in its worktree. The project's tests check it, no reviewer checks it again, and Accept pushes it to the same pull request.` },
+};
+
 // The 409 from /api/shutdown, as the question before Stop anyway.
 function stopWarning(busy) {
-  const named = busy.map((t) => `#${t.id} is ${t.state === "reviewing" ? "in Codex review" : "running its tests"}`);
-  const costs = busy.some((t) => t.state === "reviewing") ? ", which costs another Codex run" : "";
+  const reviewer = (t) => (t.agents && t.agents.reviewer ? `${t.agents.reviewer} ` : "");
+  const named = busy.map((t) => `#${t.id} is ${t.state === "reviewing" ? `in ${reviewer(t)}review` : "running its tests"}`);
+  const review = busy.find((t) => t.state === "reviewing");
+  const costs = review ? `, which costs another ${reviewer(review)}run` : "";
   return `${named.join("; ")}. Stopping cuts ${busy.length > 1 ? "them" : "it"} short, and the deck runs ` +
          `${busy.length > 1 ? "them" : "it"} again after it starts${costs}. ` +
-         "Background Claude sessions keep running and the deck picks them up again.";
+         "Background sessions keep running and the deck picks them up again.";
+}
+
+// The question before Force stop, which is asked when the deck may not answer, so it cannot say which agents run.
+function forceStopWarning(pid) {
+  return `Force stop the deck, pid ${pid}? Reviews and test runs in it end, and the deck runs them again after it starts. ` +
+         "Background sessions keep running.";
 }
 
 // deck.pid: one pid and nothing else.
@@ -573,7 +617,7 @@ function taskForm(form, projects) {
   if (!title) errors.title = "Give the task a title";
   else if (title.length > TITLE_LIMIT) errors.title = `Keep the title to ${TITLE_LIMIT} characters`;
   if (!prompt) errors.prompt = "Say what the agent should do";
-  else if (prompt.startsWith("-")) errors.prompt = "A prompt cannot start with '-'; Claude would read it as an option";
+  else if (prompt.startsWith("-")) errors.prompt = "A prompt cannot start with '-'; the agent would read it as an option";
   else if (kind === "spec" && !specPrompt(prompt)) {
     errors.prompt = "A spec names one section and one phase from 0 to 6, such as 'Section A, Phase 1'";
   }
@@ -1406,7 +1450,7 @@ function taskTabs(task) {
   if (task.waiting && task.asked) tabs.push({ key: "question", label: "Question" });
   else if (task.state === "answered" && task.last) tabs.push({ key: "question", label: "Last message" });
   if (task.report) tabs.push({ key: "report", label: "Report" });
-  if ((task.findings && task.findings.length) || task.review) tabs.push({ key: "findings", label: "Codex findings" });
+  if ((task.findings && task.findings.length) || task.review) tabs.push({ key: "findings", label: task.findings_by ? `${task.findings_by} findings` : "Findings" });
   if (task.worktree) tabs.push({ key: "changes", label: "Changes" });
   if (task.tests) tabs.push({ key: "tests", label: "Tests" });
   if (task.session_id) tabs.push({ key: "session", label: "Session output" });
@@ -1793,7 +1837,7 @@ module.exports = {
   readsTokenHash, MACOS_ONLY, runsHere, REMOTE_WINDOW, refusal, URL_REFUSED, loopbackUrl,
   REDACTION_KINDS, redact,
   taskSections, icon, validSession, attachLine, shellKind, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
-  offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, parsePid,
+  offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, forceStopWarning, COMMAND_ACTIONS, parsePid,
   pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, setupRows, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf,
   KINDS, kindChoices, taskForm, specPrompt, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,

@@ -124,7 +124,7 @@ function create(context, { call, state, refresh, openTask, startDeck }) {
 
   function page(view) {
     return webview.html(view, media, { title: "New deck task", styles: ["form.css"], scripts: ["form.js"], body: `<main>
-<header class="head"><h1>New task</h1><p class="muted">Queue work for a Claude Code session in one of your deck projects.</p></header>
+<header class="head"><h1>New task</h1><p class="muted">Queue work for an agent session in one of your deck projects.</p></header>
 <p class="callout error" id="alert" role="alert" hidden></p>
 <div class="layout">
 <form id="form" novalidate>

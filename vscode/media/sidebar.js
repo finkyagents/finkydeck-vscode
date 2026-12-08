@@ -66,7 +66,7 @@
     const state = el("div", { class: "deck-state", "data-tone": TONE[deck.status] },
       el("span", { class: "dot", "aria-hidden": "true" }),
       el("span", { text: deck.status === "running" && deck.paused ? "Paused" : LABEL[deck.status] }),
-      deck.status === "running" ? el("span", { class: "slots", title: "Slots in use: sessions, test runs and Codex reviews. A session waiting on you holds none." },
+      deck.status === "running" ? el("span", { class: "slots", title: "Slots in use: sessions, test runs and reviews. A session waiting on you holds none." },
         pips(deck), el("span", { text: `${deck.inUse} of ${deck.slots}` })) : null);
     const out = [el("div", { class: "deck-line" }, state, el("div", { class: "deck-tools" }, tools))];
     if (deck.status === "running") {
@@ -114,17 +114,20 @@
 
   function limits(deck) {
     if (deck.status !== "running") return null;
-    const rows = (deck.limits || []).flatMap((w) => [
+    const rows = (deck.limits || []).flatMap((w) => !w.reported ? [
+      el("span", { class: "limit-label", text: w.label }),
+      el("span", { class: "limit-none", text: "usage not reported", title: `${w.agent || "This agent"} reports no usage the deck can read` }),
+    ] : [
       el("span", { class: "limit-label", text: w.label }),
       meter(w.used, { limit: w.limit, label: `${w.label}: ${w.used}% used`, stale: w.stale }),
       el("span", { class: "limit-used", text: `${Math.round(w.used)}%` }),
       el("span", { class: "limit-when", "data-stale": w.stale || null,
-                   title: `New ${w.source === "codex" ? "Codex reviews wait" : "work waits"} at ${w.limit}%${w.read ? `; read ${w.read}` : ""}` +
+                   title: `${w.waits} at ${w.limit}%${w.read ? `; read ${w.read}` : ""}` +
                           (w.stale ? `. Stale: ${w.why}` : "") },
         [w.resets ? `resets ${w.resets}` : "", w.stale ? `${w.resets ? ", " : ""}stale` : ""].join("")),
     ]);
     const body = rows.length ? [el("div", { class: "limits" }, rows)] : [el("p", { class: "limits-empty", text: "No usage reading yet." })];
-    if (deck.codexHold) body.push(el("div", { class: "callout", "data-tone": "ask" }, icon("clock"), el("p", {}, el("strong", { text: "Codex reviews wait: " }), deck.codexHold)));
+    if (deck.codexHold) body.push(el("div", { class: "callout", "data-tone": "ask" }, icon("clock"), el("p", {}, el("strong", { text: `${deck.codexWaits}: ` }), deck.codexHold)));
     return section("limits", "Usage limits", { body });
   }
 
@@ -228,8 +231,8 @@
 
   function others(deck) {
     if (deck.status !== "running" || !deck.others.length) return null;
-    return section("others", "Other Claude sessions", { count: deck.others.length, open: false, body: [
-      el("p", { class: "muted", text: "Claude sessions the deck did not start." }),
+    return section("others", "Other agent sessions", { count: deck.others.length, open: false, body: [
+      el("p", { class: "muted", text: "Agent sessions the deck did not start." }),
       el("ul", { class: "others" }, deck.others.map((o) => el("li", { class: "other", title: o.cwd },
         icon("terminal"), el("span", { text: o.name }),
         el("span", { class: "other-facts", text: [o.state, o.kind, o.folder].filter(Boolean).join(", ") })))),

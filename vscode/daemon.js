@@ -362,9 +362,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
       vscode.window.showErrorMessage(`pid ${pid} from deck.pid is not the deck now (it runs ${seen.command.slice(0, 120)}); nothing was stopped.`);
       return false;
     }
-    const choice = await vscode.window.showWarningMessage(
-      `Force stop the deck, pid ${pid}? Codex reviews and test runs in it end, and the deck runs them again after it starts. ` +
-      "Background Claude sessions keep running.", { modal: true }, "Force stop");
+    const choice = await vscode.window.showWarningMessage(model.forceStopWarning(pid), { modal: true }, "Force stop");
     if (choice !== "Force stop") return false;
     const still = async () => {
       if (model.sameProcess(seen, await processOf(pid))) return true;

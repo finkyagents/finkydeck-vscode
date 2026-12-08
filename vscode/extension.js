@@ -22,17 +22,7 @@ const signin = require("./signin");
 const githubSignIn = require("./github");
 
 const SEEN = "finkydeck.announced";
-const ACTIONS = {
-  accept: { label: "Accept", confirm: (t) => `Accept task #${t.id}? This pushes ${t.branch} and opens a pull request.` },
-  merge: { label: "Merge", confirm: (t) => `Merge the pull request of task #${t.id}?\n${t.pr}` },
-  reject: { label: "Reject", confirm: (t) => `Reject task #${t.id}? Its session is stopped and its worktree removed, uncommitted changes included. The branch stays.` },
-  close: { label: "Close", confirm: (t) => `Close task #${t.id}? Its worktree is removed; the deck refuses while it holds uncommitted changes.` },
-  cut: { label: "Cut tickets", confirm: (t) => `Cut tickets from task #${t.id}'s spec? The tickets skill publishes them to GitHub.` },
-  retry: { label: "Retry" },
-  revise: { label: "Send back" },
-  fix: { label: "Fix checks", confirm: (t) => `Fix the failing checks of task #${t.id}? A new Claude session reads the failed jobs' logs and fixes ${t.branch} in its worktree. The project's tests check it, Codex does not review it, and Accept pushes it to the same pull request.` },
-  resolve: { label: "Resolve", confirm: (t) => `Resolve the merge conflicts of task #${t.id}? A new Claude session merges the base into ${t.branch} in its worktree. The project's tests check it, Codex does not review it again, and Accept pushes it to the same pull request.` },
-};
+const ACTIONS = model.COMMAND_ACTIONS;
 
 const LIVE_POLL_SECONDS = 60; // while the stream is up, a slow read anyway: uptime, and a safety net
 /** @type {ReturnType<typeof signin.create> | null} */
