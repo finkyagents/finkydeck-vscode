@@ -112,7 +112,7 @@ def load():
         raise ValueError(f"{path()} could not be read: {error}") from None
     with os.fdopen(handle, "rb") as file:
         found = os.fstat(handle)
-        if not system.private_file(found):
+        if not system.private_file(found, handle):
             raise ValueError(f"{path()} must be a file of your own that only you can write")
         try:
             saved = json.loads(file.read(64_000))

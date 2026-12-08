@@ -707,16 +707,10 @@ def clean(value):
 
 
 def make_home():
-    """Make the deck's home unless it is there, yours alone (0700, or a Windows access list); undone if that fails."""
-    try:
-        HOME.mkdir(mode=0o700, parents=True)
-    except FileExistsError:
-        return
-    try:
-        system.keep_to_user(HOME, folder=True)
-    except OSError:
-        HOME.rmdir()
-        raise
+    """Make the deck's home yours alone, as system.private_folder makes a folder: on Windows one there already is
+    made yours alone too, or refused."""
+    HOME.parent.mkdir(parents=True, exist_ok=True)
+    system.private_folder(HOME)
 
 
 @contextlib.contextmanager
@@ -728,20 +722,21 @@ def locked():
 
 
 def write_private(path, text, replace=False):
-    """Write a file only you can read, in one step: mode 0600, or on Windows made yours alone before the text is
-    written. Without replace, refuse one that exists. A file not fully written is removed."""
+    """Write a file only you can read, in one step: mode 0600, or on Windows made yours alone as it is made.
+    Without replace, refuse one that exists. A file not fully written is removed."""
     if not replace:
-        with os.fdopen(system.open_no_follow(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "w", encoding="utf-8") as file:
+        with os.fdopen(system.open_private(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "w", encoding="utf-8") as file:
             written(file, path, text)
         return
     temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    with os.fdopen(system.open_no_follow(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC), "w", encoding="utf-8") as file:
+    with os.fdopen(system.open_private(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC), "w", encoding="utf-8") as file:
         written(file, temp, text)
     temp.replace(path)
 
 
 def written(file, path, text):
-    """Write `text` to the file just created at `path`, once only you can reach it; remove it if that fails."""
+    """Write `text` to the file just opened at `path`, once only you can reach it, as one there before may not
+    be; remove it if that fails."""
     try:
         system.keep_to_user(path)
         file.write(text)

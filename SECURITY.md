@@ -110,8 +110,11 @@ files keeps its original content.
   program. One holds at most 2560 bytes: a longer secret is refused before anything is written, never split.
   Where macOS gives the deck's home mode 0700 and `token.hash`, `config.toml` and its other private files
   mode 0600, Windows gives each an access list of one entry, your full control, with none inherited from the
-  folders above; a file gets it before anything is written to it, and one Windows refuses it is removed. A
-  home made before the deck did this keeps the access list it had.
+  folders above, in the call that makes it, so no one else can open it first; a file Windows refuses it is
+  removed. A home there already that anyone else may reach is given that list, with what it holds, or the
+  deck stops; a `token.hash` whose list lets anyone else reach it is refused. Credential Manager tells
+  whether it keeps an item only by handing over its secret, so on Windows the deck does not ask whether
+  Copilot's sign-in is kept: it asks `gh`, or says it cannot tell.
 - **The deck holds no other credential.** The `gh`, worker and reviewer sign-ins stay in their own
   keychain entries, and the deck never reads them.
 - **Worker and reviewer sessions get an allow-listed environment.** Of what is exported where the deck

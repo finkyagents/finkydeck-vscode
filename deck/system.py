@@ -81,16 +81,16 @@ def refuse_link(path, dir_fd):
     return found
 
 
-def open_no_reparse(path, flags, mode, dir_fd):
+def open_no_reparse(path, flags, mode, dir_fd, opener=None):
     """open_no_follow on Windows, which has no O_NOFOLLOW: its open follows a symbolic link or a junction.
     The path is checked before the open, and again after it, for no link and for the very file the
     descriptor has open; a file opened to be truncated is truncated only once both checks pass. What that
     leaves open beside O_NOFOLLOW: a link put there between the first check and the open is followed, so an
     open that creates a file has created it where the link leads before it is refused. O_BINARY: the deck
-    writes its own line endings."""
+    writes its own line endings. `opener`, os.open unless given, opens as os.open does."""
     with contextlib.suppress(FileNotFoundError):  # one the open will create
         refuse_link(path, dir_fd)
-    handle = os.open(path, flags & ~os.O_TRUNC | getattr(os, "O_BINARY", 0), mode, dir_fd=dir_fd)
+    handle = (opener or os.open)(path, flags & ~os.O_TRUNC | getattr(os, "O_BINARY", 0), mode, dir_fd=dir_fd)
     try:
         found, opened = refuse_link(path, dir_fd), os.fstat(handle)
         if (found.st_dev, found.st_ino) != (opened.st_dev, opened.st_ino):
@@ -112,13 +112,12 @@ def open_folder(path, dir_fd=None, follow=False):
     return os.open(path, os.O_RDONLY | os.O_DIRECTORY | (0 if follow else os.O_NOFOLLOW), dir_fd=dir_fd)
 
 
-def private_file(found):
-    """Whether the file os.fstat found is a plain file of this user's that no one else can write. On Windows
-    who owns a file and who may write it are in its access list, which os.stat does not read: there it is
-    only a plain file, and the deck's home is left to the user's profile folder, which only the user, SYSTEM
-    and administrators may write."""
+def private_file(found, handle=None):
+    """Whether the file os.fstat found, open as the descriptor `handle`, is a plain file of this user's that no
+    one else can write. On Windows who may reach a file is in its access list, which os.stat does not read:
+    there that list, read through `handle`, must let no one else reach it at all."""
     if WINDOWS:
-        return stat.S_ISREG(found.st_mode)
+        return stat.S_ISREG(found.st_mode) and handle is not None and user_alone(handle)
     return stat.S_ISREG(found.st_mode) and found.st_uid == os.getuid() and not found.st_mode & 0o022
 
 
@@ -564,12 +563,10 @@ def keychain_read(service, account, lines=False):
 
 def keychain_has(service, account, timeout=10):
     """Whether the login Keychain keeps an item as `service` and `account`: True, False, or None when it cannot be
-    asked within `timeout` seconds. Without -w or -g `security` prints no secret, and what it prints is discarded."""
+    asked within `timeout` seconds. Without -w or -g `security` prints no secret, and what it prints is discarded.
+    Windows: None, as Credential Manager tells whether it keeps an item only by handing over its secret."""
     if WINDOWS:
-        try:
-            return credential_read(service, account) is not None
-        except OSError:
-            return None
+        return None
     try:
         done = subprocess.run(["security", "find-generic-password", "-s", service, "-a", account], timeout=timeout,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
@@ -613,6 +610,13 @@ CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE, CRED_MAX_BLOB, ERROR_NOT_FOUND = 
 # inherited by everything a folder holds.
 SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION = 1, 0x4, 0x80000000
 TOKEN_QUERY, TOKEN_USER, SDDL_REVISION_1 = 0x8, 1, 1
+GENERIC_READ_WRITE, FILE_SHARE_READ_WRITE, CREATE_NEW, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL = 0xC0000000, 0x3, 1, 4, 0x80
+ERROR_FILE_EXISTS, INVALID_HANDLE = 80, ctypes.c_void_p(-1).value
+ENTRY = re.compile(r"\((\w+);[^;]*;[^;]*;[^;]*;[^;]*;([^;)]*)")  # an entry of an access list in SDDL: its kind and SID
+
+
+class Security(ctypes.Structure):  # SECURITY_ATTRIBUTES
+    _fields_ = (("nLength", ctypes.c_uint32), ("lpSecurityDescriptor", ctypes.c_void_p), ("bInheritHandle", ctypes.c_int))
 
 
 class Credential(ctypes.Structure):  # CREDENTIALW
@@ -625,7 +629,8 @@ class Credential(ctypes.Structure):  # CREDENTIALW
 
 @functools.cache
 def advapi32():
-    """The advapi32 calls for credentials and access lists, with kernel32's LocalFree and GetCurrentProcess, typed."""
+    """The advapi32 calls for credentials and access lists, with kernel32's that make a file or folder with one, and
+    its LocalFree and GetCurrentProcess, typed."""
     if sys.platform != "win32":
         raise OSError(errno.ENOSYS, "Not Windows")
     out, flag, number, text = ctypes.c_void_p, ctypes.c_int, ctypes.c_uint32, ctypes.c_wchar_p
@@ -638,10 +643,14 @@ def advapi32():
              "ConvertStringSecurityDescriptorToSecurityDescriptorW": (flag, (text, number, ctypes.POINTER(out), out)),
              "GetSecurityDescriptorDacl": (flag, (out, ctypes.POINTER(flag), ctypes.POINTER(out), ctypes.POINTER(flag))),
              "SetNamedSecurityInfoW": (number, (text, flag, number, out, out, out, out)),
-             "LocalFree": (out, (out,)), "GetCurrentProcess": (out, ())}
+             "GetNamedSecurityInfoW": (number, (text, flag, number, out, out, out, out, ctypes.POINTER(out))),
+             "GetSecurityInfo": (number, (out, flag, number, out, out, out, out, ctypes.POINTER(out))),
+             "ConvertSecurityDescriptorToStringSecurityDescriptorW": (flag, (out, number, number, ctypes.POINTER(out), out)),
+             "LocalFree": (out, (out,)), "GetCurrentProcess": (out, ()), "CreateDirectoryW": (flag, (text, out)),
+             "CreateFileW": (out, (text, number, number, out, number, number, out))}
     found = {}
     for name, (result, arguments) in calls.items():
-        library = "kernel32" if name in ("LocalFree", "GetCurrentProcess") else "advapi32"
+        library = "kernel32" if name in ("LocalFree", "GetCurrentProcess", "CreateDirectoryW", "CreateFileW") else "advapi32"
         call = getattr(ctypes.WinDLL(library, use_last_error=True), name)
         call.restype, call.argtypes = result, arguments
         found[name] = call
@@ -702,24 +711,105 @@ def user_sid():
         windows.LocalFree(text)
 
 
+@contextlib.contextmanager
+def user_only(folder=False):
+    """A security descriptor whose access list gives the user the deck runs as full control and no one else
+    anything, none of it inherited from the folders above, and for a `folder` inherited by all it holds; freed
+    once the block ends."""
+    windows, described = advapi32(), ctypes.c_void_p()
+    try:  # LocalFree of a descriptor never made frees nothing
+        if not windows.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                f"D:P(A;{'OICI' if folder else ''};FA;;;{user_sid()})", SDDL_REVISION_1, ctypes.pointer(described), None):
+            raise OSError(f"Windows made no access list (Windows error {last_error()})")
+        yield described
+    finally:
+        windows.LocalFree(described)
+
+
 def keep_to_user(path, folder=False):
-    """Let only the user the deck runs as reach `path` on Windows: its access list becomes the user's full control
-    alone, none inherited from the folders above, and for a `folder` inherited by all it holds. Elsewhere the modes
-    0600 and 0700 the deck creates its files and folders with do this, and nothing is changed."""
+    """Let only the user the deck runs as reach `path` on Windows: its access list becomes user_only's, and a
+    folder's is passed on to what it holds. Elsewhere the modes 0600 and 0700 the deck creates its files and
+    folders with do this, and nothing is changed."""
     if not WINDOWS:
         return
-    windows, described, dacl, present, defaulted = advapi32(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_int(), ctypes.c_int()
-    entry = f"D:P(A;{'OICI' if folder else ''};FA;;;{user_sid()})"
-    try:  # LocalFree of a descriptor never made frees nothing
-        if not (windows.ConvertStringSecurityDescriptorToSecurityDescriptorW(entry, SDDL_REVISION_1,
-                                                                             ctypes.pointer(described), None)
-                and windows.GetSecurityDescriptorDacl(described, ctypes.pointer(present), ctypes.pointer(dacl),
-                                                      ctypes.pointer(defaulted))):
+    windows, dacl, present, defaulted = advapi32(), ctypes.c_void_p(), ctypes.c_int(), ctypes.c_int()
+    with user_only(folder) as described:
+        if not windows.GetSecurityDescriptorDacl(described, ctypes.pointer(present), ctypes.pointer(dacl),
+                                                 ctypes.pointer(defaulted)):
             raise OSError(f"Windows refused the access list for {path} (Windows error {last_error()})")
         code = windows.SetNamedSecurityInfoW(str(path), SE_FILE_OBJECT,
                                              DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
                                              None, None, dacl, None)
-    finally:
-        windows.LocalFree(described)
     if code:
         raise OSError(f"Windows could not make {path} yours alone (Windows error {code})")
+
+
+def access_list(target):
+    """The access list of a file or folder, by its path or as an open descriptor, in SDDL as Windows writes it."""
+    windows, described, text = advapi32(), ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        if isinstance(target, int):
+            code = windows.GetSecurityInfo(msvcrt.get_osfhandle(target), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                                           None, None, None, None, ctypes.pointer(described))
+        else:
+            code = windows.GetNamedSecurityInfoW(str(target), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                                                 None, None, None, None, ctypes.pointer(described))
+        if code or not windows.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                described, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, ctypes.pointer(text), None):
+            raise OSError(f"Windows did not read who may reach {target} (Windows error {code or last_error()})")
+        return ctypes.wstring_at(text)
+    finally:
+        windows.LocalFree(described)
+        windows.LocalFree(text)
+
+
+def user_alone(target, folder=False):
+    """Whether only the user the deck runs as may reach a file or folder, by its path or as an open descriptor: each
+    entry of its access list allows that user or denies, and a `folder`'s inherits nothing from the folders above."""
+    found = access_list(target)
+    return (found.startswith("D:P") or not folder) and found.startswith("D:") and "NO_ACCESS_CONTROL" not in found \
+        and all(kind == "D" or (kind == "A" and who == user_sid()) for kind, who in ENTRY.findall(found))
+
+
+def private_folder(path):
+    """Make the folder `path` the user's alone: mode 0700, or on Windows user_only's access list from the moment
+    it is made. On Windows a folder there already that someone else may reach is given that list, or refused;
+    elsewhere it is left as it is."""
+    if not WINDOWS:
+        with contextlib.suppress(FileExistsError):
+            path.mkdir(mode=0o700)
+        return
+    with user_only(folder=True) as described:
+        made = advapi32().CreateDirectoryW(str(path), ctypes.pointer(Security(ctypes.sizeof(Security), described, 0)))
+        code = last_error()
+    if not made and code != ERROR_ALREADY_EXISTS:
+        raise OSError(f"Windows could not make {path} (Windows error {code})")
+    if not made and not user_alone(path, folder=True):
+        keep_to_user(path, folder=True)
+
+
+def open_private(path, flags):
+    """open_no_follow of a file to write for the user alone: one it creates gets mode 0600, or on Windows
+    user_only's access list from the moment it is made, so no one else has it open first."""
+    if not WINDOWS:
+        return open_no_follow(path, flags)
+    return open_no_reparse(path, flags, 0o600, None, opener=create_private)
+
+
+def create_private(path, flags, mode, dir_fd=None):
+    """os.open, for open_private on Windows, of a file to write that Windows makes with user_only's access list
+    when it makes it; with O_EXCL one there already is refused."""
+    with user_only() as described:
+        handle = advapi32().CreateFileW(str(path), GENERIC_READ_WRITE, FILE_SHARE_READ_WRITE,
+                                        ctypes.pointer(Security(ctypes.sizeof(Security), described, 0)),
+                                        CREATE_NEW if flags & os.O_EXCL else OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, None)
+        code = last_error()
+    if handle in (None, INVALID_HANDLE):
+        if code == ERROR_FILE_EXISTS:
+            raise FileExistsError(errno.EEXIST, "There already", str(path))
+        raise OSError(f"Windows could not make {path} (Windows error {code})")
+    try:
+        return msvcrt.open_osfhandle(handle, 0)
+    except BaseException:
+        kernel32().CloseHandle(handle)
+        raise
