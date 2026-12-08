@@ -2638,7 +2638,19 @@ def remote_git(cfg, task, url, *args):
     if rewrites(listed, url) or resolved.rstrip("\n") != url:
         raise Hold(f"The git config of the project's remote {project['remote']} would send its push URL on to another "
                    "address; nothing was sent. Leave one url.<base>.insteadOf or pushInsteadOf rule that reaches it.")
+    if not tools.github_https_repo(url):
+        file_remotes(cfg, task)
     return run(*args)
+
+
+def file_remotes(cfg, task):
+    """Refuse a remote defined in a file under the repository's git folder, in remotes/ or branches/: its fetch
+    refspecs are not in the config, where refusing_refspecs reads them, so a push could still move what they map."""
+    common = Path(tree_git(cfg, task, "rev-parse", "--path-format=absolute", "--git-common-dir", tree=False).strip())
+    for kind in ("remotes", "branches"):
+        if (common / kind).is_dir() and any((common / kind).iterdir()):
+            raise Hold(f"The project's git folder defines a remote in a file under {kind}/, which the deck does not "
+                       "read; nothing was sent. Define it in the git config instead, or remove the file.")
 
 
 def refusing_refspecs(listed):
