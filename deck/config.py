@@ -723,22 +723,21 @@ def locked():
 
 def write_private(path, text, replace=False):
     """Write a file only you can read, in one step: mode 0600, or on Windows made yours alone as it is made.
-    Without replace, refuse one that exists. A file not fully written is removed."""
-    if not replace:
-        with os.fdopen(system.open_private(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "w", encoding="utf-8") as file:
-            written(file, path, text)
-        return
-    temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    with os.fdopen(system.open_private(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC), "w", encoding="utf-8") as file:
-        written(file, temp, text)
-    temp.replace(path)
+    Without replace, refuse one that exists. With it, the text goes to a temporary file made now, never one left
+    there, which whoever has it open would read, that then takes the file's place. A file not fully written is
+    removed."""
+    made = path.with_name(f"{path.name}.{os.getpid()}.tmp") if replace else path
+    if replace:
+        made.unlink(missing_ok=True)
+    with os.fdopen(system.open_private(made, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "w", encoding="utf-8") as file:
+        written(file, made, text)
+    if replace:
+        made.replace(path)
 
 
 def written(file, path, text):
-    """Write `text` to the file just opened at `path`, once only you can reach it, as one there before may not
-    be; remove it if that fails."""
+    """Write `text` to the file just made at `path`; remove it if that fails."""
     try:
-        system.keep_to_user(path)
         file.write(text)
         file.flush()
         os.fsync(file.fileno())

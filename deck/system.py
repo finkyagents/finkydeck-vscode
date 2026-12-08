@@ -606,11 +606,11 @@ def keychain_delete(service, account):
 # names one, kept on this computer and not roamed to others, its blob the secret's UTF-8. Windows refuses a blob
 # over 5 * 512 bytes; a longer secret is refused, not split.
 CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE, CRED_MAX_BLOB, ERROR_NOT_FOUND = 1, 2, 5 * 512, 1168
-# A protected access list (none inherited from above) with one entry: full control for the user, and with OICI
-# inherited by everything a folder holds.
-SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION = 1, 0x4, 0x80000000
-TOKEN_QUERY, TOKEN_USER, SDDL_REVISION_1 = 0x8, 1, 1
-GENERIC_READ_WRITE, FILE_SHARE_READ_WRITE, CREATE_NEW, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL = 0xC0000000, 0x3, 1, 4, 0x80
+# The user as owner, as an owner may always change who reaches a file, and a protected access list (none inherited
+# from above) with one entry: full control for the user, and with OICI inherited by everything a folder holds.
+SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, DACL_SECURITY_INFORMATION = 1, 0x1, 0x4
+PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER, SDDL_REVISION_1 = 0x80000000, 0x8, 1, 1
+GENERIC_READ_WRITE, FILE_SHARE_READ_WRITE, CREATE_NEW, FILE_ATTRIBUTE_NORMAL = 0xC0000000, 0x3, 1, 0x80
 ERROR_FILE_EXISTS, INVALID_HANDLE = 80, ctypes.c_void_p(-1).value
 ENTRY = re.compile(r"\((\w+);[^;]*;[^;]*;[^;]*;[^;]*;([^;)]*)")  # an entry of an access list in SDDL: its kind and SID
 
@@ -642,6 +642,7 @@ def advapi32():
              "ConvertSidToStringSidW": (flag, (out, ctypes.POINTER(out))),
              "ConvertStringSecurityDescriptorToSecurityDescriptorW": (flag, (text, number, ctypes.POINTER(out), out)),
              "GetSecurityDescriptorDacl": (flag, (out, ctypes.POINTER(flag), ctypes.POINTER(out), ctypes.POINTER(flag))),
+             "GetSecurityDescriptorOwner": (flag, (out, ctypes.POINTER(out), ctypes.POINTER(flag))),
              "SetNamedSecurityInfoW": (number, (text, flag, number, out, out, out, out)),
              "GetNamedSecurityInfoW": (number, (text, flag, number, out, out, out, out, ctypes.POINTER(out))),
              "GetSecurityInfo": (number, (out, flag, number, out, out, out, out, ctypes.POINTER(out))),
@@ -713,13 +714,13 @@ def user_sid():
 
 @contextlib.contextmanager
 def user_only(folder=False):
-    """A security descriptor whose access list gives the user the deck runs as full control and no one else
-    anything, none of it inherited from the folders above, and for a `folder` inherited by all it holds; freed
-    once the block ends."""
-    windows, described = advapi32(), ctypes.c_void_p()
+    """A security descriptor whose owner is the user the deck runs as and whose access list gives that user full
+    control and no one else anything, none of it inherited from the folders above, and for a `folder` inherited by
+    all it holds; freed once the block ends."""
+    windows, described, sid = advapi32(), ctypes.c_void_p(), user_sid()
     try:  # LocalFree of a descriptor never made frees nothing
         if not windows.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                f"D:P(A;{'OICI' if folder else ''};FA;;;{user_sid()})", SDDL_REVISION_1, ctypes.pointer(described), None):
+                f"O:{sid}D:P(A;{'OICI' if folder else ''};FA;;;{sid})", SDDL_REVISION_1, ctypes.pointer(described), None):
             raise OSError(f"Windows made no access list (Windows error {last_error()})")
         yield described
     finally:
@@ -727,35 +728,42 @@ def user_only(folder=False):
 
 
 def keep_to_user(path, folder=False):
-    """Let only the user the deck runs as reach `path` on Windows: its access list becomes user_only's, and a
-    folder's is passed on to what it holds. Elsewhere the modes 0600 and 0700 the deck creates its files and
-    folders with do this, and nothing is changed."""
+    """Let only the user the deck runs as reach `path` on Windows: its access list, then its owner, become
+    user_only's, and a folder's list is passed on to what it holds. The list goes first, as an owner may always
+    change it, and it lets the user take a file another account owns. Elsewhere the modes 0600 and 0700 the deck
+    creates its files and folders with do this, and nothing is changed."""
     if not WINDOWS:
         return
-    windows, dacl, present, defaulted = advapi32(), ctypes.c_void_p(), ctypes.c_int(), ctypes.c_int()
+    windows, dacl, owner, present, defaulted = advapi32(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_int(), \
+        ctypes.c_int()
     with user_only(folder) as described:
-        if not windows.GetSecurityDescriptorDacl(described, ctypes.pointer(present), ctypes.pointer(dacl),
-                                                 ctypes.pointer(defaulted)):
+        if not (windows.GetSecurityDescriptorDacl(described, ctypes.pointer(present), ctypes.pointer(dacl),
+                                                  ctypes.pointer(defaulted))
+                and windows.GetSecurityDescriptorOwner(described, ctypes.pointer(owner), ctypes.pointer(defaulted))):
             raise OSError(f"Windows refused the access list for {path} (Windows error {last_error()})")
         code = windows.SetNamedSecurityInfoW(str(path), SE_FILE_OBJECT,
                                              DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                                             None, None, dacl, None)
+                                             None, None, dacl, None) \
+            or windows.SetNamedSecurityInfoW(str(path), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, owner, None, None,
+                                             None)
     if code:
         raise OSError(f"Windows could not make {path} yours alone (Windows error {code})")
 
 
 def access_list(target):
-    """The access list of a file or folder, by its path or as an open descriptor, in SDDL as Windows writes it."""
-    windows, described, text = advapi32(), ctypes.c_void_p(), ctypes.c_void_p()
+    """The owner and access list of a file or folder, by its path or as an open descriptor, in SDDL as Windows
+    writes them."""
+    windows, described, text, info = advapi32(), ctypes.c_void_p(), ctypes.c_void_p(), \
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
     try:
         if isinstance(target, int):
-            code = windows.GetSecurityInfo(msvcrt.get_osfhandle(target), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+            code = windows.GetSecurityInfo(msvcrt.get_osfhandle(target), SE_FILE_OBJECT, info,
                                            None, None, None, None, ctypes.pointer(described))
         else:
-            code = windows.GetNamedSecurityInfoW(str(target), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+            code = windows.GetNamedSecurityInfoW(str(target), SE_FILE_OBJECT, info,
                                                  None, None, None, None, ctypes.pointer(described))
         if code or not windows.ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                described, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, ctypes.pointer(text), None):
+                described, SDDL_REVISION_1, info, ctypes.pointer(text), None):
             raise OSError(f"Windows did not read who may reach {target} (Windows error {code or last_error()})")
         return ctypes.wstring_at(text)
     finally:
@@ -764,17 +772,20 @@ def access_list(target):
 
 
 def user_alone(target, folder=False):
-    """Whether only the user the deck runs as may reach a file or folder, by its path or as an open descriptor: each
-    entry of its access list allows that user or denies, and a `folder`'s inherits nothing from the folders above."""
+    """Whether only the user the deck runs as may reach a file or folder, by its path or as an open descriptor: that
+    user owns it, as its owner may change who reaches it, each entry of its access list allows that user or denies,
+    and a `folder`'s inherits nothing from the folders above."""
     found = access_list(target)
-    return (found.startswith("D:P") or not folder) and found.startswith("D:") and "NO_ACCESS_CONTROL" not in found \
-        and all(kind == "D" or (kind == "A" and who == user_sid()) for kind, who in ENTRY.findall(found))
+    listed = found.removeprefix(f"O:{user_sid()}")
+    return listed != found and (listed.startswith("D:P") or not folder) and listed.startswith("D:") \
+        and "NO_ACCESS_CONTROL" not in listed \
+        and all(kind == "D" or (kind == "A" and who == user_sid()) for kind, who in ENTRY.findall(listed))
 
 
 def private_folder(path):
     """Make the folder `path` the user's alone: mode 0700, or on Windows user_only's access list from the moment
-    it is made. On Windows a folder there already that someone else may reach is given that list, or refused;
-    elsewhere it is left as it is."""
+    it is made. On Windows a folder there already that someone else may reach is given that list, with all it
+    holds, or refused; elsewhere it is left as it is."""
     if not WINDOWS:
         with contextlib.suppress(FileExistsError):
             path.mkdir(mode=0o700)
@@ -786,23 +797,35 @@ def private_folder(path):
         raise OSError(f"Windows could not make {path} (Windows error {code})")
     if not made and not user_alone(path, folder=True):
         keep_to_user(path, folder=True)
+        keep_held_to_user(path)
+
+
+def keep_held_to_user(folder):
+    """keep_to_user for all `folder` holds, at any depth, as a list a file has of its own outlives a change to its
+    folder's; a link or junction is left as it is, never followed."""
+    with os.scandir(folder) as entries:
+        held = [entry for entry in entries if not is_link(entry.stat(follow_symlinks=False))]
+    for entry in held:
+        keep_to_user(entry.path, folder=entry.is_dir(follow_symlinks=False))
+        if entry.is_dir(follow_symlinks=False):
+            keep_held_to_user(entry.path)
 
 
 def open_private(path, flags):
-    """open_no_follow of a file to write for the user alone: one it creates gets mode 0600, or on Windows
-    user_only's access list from the moment it is made, so no one else has it open first."""
+    """open_no_follow of a file to make, with O_EXCL, for the user alone: mode 0600, or on Windows user_only's owner
+    and access list from the moment it is made, so no one else has it open first."""
     if not WINDOWS:
         return open_no_follow(path, flags)
     return open_no_reparse(path, flags, 0o600, None, opener=create_private)
 
 
 def create_private(path, flags, mode, dir_fd=None):
-    """os.open, for open_private on Windows, of a file to write that Windows makes with user_only's access list
-    when it makes it; with O_EXCL one there already is refused."""
+    """os.open, for open_private on Windows, of a file to write that Windows makes with user_only's owner and
+    access list as it makes it. One there already is refused, as Windows would keep its list."""
     with user_only() as described:
         handle = advapi32().CreateFileW(str(path), GENERIC_READ_WRITE, FILE_SHARE_READ_WRITE,
                                         ctypes.pointer(Security(ctypes.sizeof(Security), described, 0)),
-                                        CREATE_NEW if flags & os.O_EXCL else OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, None)
+                                        CREATE_NEW, FILE_ATTRIBUTE_NORMAL, None)
         code = last_error()
     if handle in (None, INVALID_HANDLE):
         if code == ERROR_FILE_EXISTS:
