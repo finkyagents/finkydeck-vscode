@@ -17,6 +17,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -26,6 +27,20 @@ from unittest.mock import patch
 from support import REDACT_CASES, ROOT, TOKEN, FakeGitHub, ProjectTest
 
 from deck import board, config, events, reviewers, system, tasks, tokens, tools, web, workers
+
+
+def loop_sleep(done, seen=lambda seconds: None):
+    """A `time.sleep` that ends `web.loop` at its wait between passes by raising `done`, after handing the
+    seconds to `seen`. The patch replaces time.sleep everywhere, and subprocess waits for a child that has
+    closed its pipes but not yet exited by sleeping: any other caller really sleeps."""
+    nap = time.sleep
+
+    def sleep(seconds):
+        if sys._getframe(1).f_code is not web.loop.__code__:
+            return nap(seconds)
+        seen(seconds)
+        raise done
+    return sleep
 
 
 def binds():
@@ -809,9 +824,7 @@ class LoopTest(ApiTest):
         class Done(Exception):
             pass
 
-        def sleep(seconds):
-            slept.append(seconds)
-            raise Done
+        sleep = loop_sleep(Done, slept.append)
         with patch("deck.tools.admission", admission), patch("deck.tools.sessions", lambda *_: []), \
                 patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), \
                 patch("deck.web.time.sleep", sleep), self.assertRaises(Done):
@@ -851,8 +864,7 @@ class LoopTest(ApiTest):
         class Done(Exception):
             pass
 
-        def sleep(seconds):
-            raise Done
+        sleep = loop_sleep(Done)
         with patch.object(self.fake, "api_answer", label_list), patch("deck.tools.sessions", lambda *_: []), \
                 patch("deck.web.claude_quota", lambda cfg, age: tools._admission | {"hold": None}), \
                 patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), patch("deck.web.time.sleep", sleep), \
@@ -864,8 +876,7 @@ class LoopTest(ApiTest):
         class Done(Exception):
             pass
 
-        def sleep(seconds):
-            raise Done
+        sleep = loop_sleep(Done)
         fake = REDACT_CASES["cases"][2]
         with patch("deck.tools.sessions", lambda *_: (_ for _ in ()).throw(ValueError(fake["text"]))), \
                 patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), patch("deck.web.time.sleep", sleep), \
@@ -887,9 +898,7 @@ class AgentTest(ApiTest):
             pass
         errors = []
 
-        def sleep(seconds):
-            errors.append(web.STATUS["error"])
-            raise Done
+        sleep = loop_sleep(Done, lambda seconds: errors.append(web.STATUS["error"]))
         with contextlib.ExitStack() as stack:
             if "claude" in missing:
                 for name in ("sessions", "launch", "stop"):
