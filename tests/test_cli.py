@@ -570,8 +570,13 @@ class CarriedCommandLineTest(DeckTest):
         parsed = added("other")
         self.assertEqual((parsed["worker"], parsed["reviewer"]), ({"agent": "copilot"}, {"agent": "copilot"}))
         self.assertEqual(set(parsed["projects"]), {"repo", "other"})
-        # The Settings tab's first change may write the first config.toml too.
+        # A refused first request writes no config.toml, so the next good one still reads the agents found then.
         (config.HOME / "config.toml").unlink()
+        self.assertNotEqual(self.run_deck("add-project", self.temp.name, "--json")[0], 0)  # not a git checkout
+        for change in ("not json", '{"scope": "deck", "key": "max_parallel", "value": "two"}'):
+            self.assertNotEqual(self.run_deck("config", "set", "--json", change)[0], 0)
+        self.assertFalse((config.HOME / "config.toml").exists())
+        # The Settings tab's first change may write the first config.toml too.
         self.assertEqual(self.run_deck("config", "set", "--json", '{"scope": "deck", "key": "max_parallel", "value": 2}')[0], 0)
         parsed = tomllib.loads((config.HOME / "config.toml").read_text(encoding="utf-8"))
         self.assertEqual((parsed["worker"], parsed["reviewer"], parsed["max_parallel"]),
