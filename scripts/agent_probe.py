@@ -6,20 +6,22 @@ from the environment. It writes OUT/AGENT.json and prints one Markdown table row
   install      how the workflow's install step ended; when it failed, every check up to paths is skipped
   found        where the command is, what launches it, its version, and whether its bare name starts, as the
                deck starts every command
-  signin       a key sign-in where the agent takes one; then what the agent's status command says (for Copilot,
-               whether a token is there), apart from whether the deck's own check lets it start, which it does
-               when it cannot tell
-  worker       one turn with JSON events on standard output, one per line: every line is read as JSON
+  signin       a key sign-in where the agent takes one; then what the agent's status command says (Copilot has
+               none: only whether a credential is there), apart from whether the deck's own check lets it start,
+               which it does when it cannot tell
+  worker       one turn with JSON events on standard output, one per line: every line is read as JSON. A turn
+               that ends well shows the sign-in was accepted; one that fails does not show it was refused
   review       the deck's own reviewer, on a file with a bug in it, and the deck's check of its findings
   stop         a turn that runs a long command, ended first with Ctrl+Break and then with taskkill /T: which
                of the session's processes are still there after each (Windows only)
   deck_worker  the deck's own worker started on that long command, and which of the session's processes are
                still there after the deck's own stop
 
-The long command counts as started once ping itself runs, since the agent's own command line names it. A
-session's processes are the agent the probe started, those whose command line names the long command and the
-processes above them up to the probe, and every process below any of these, gathered at each listing until the
-last, so a process started late or left behind by one that ended is still checked.
+The long command counts as started once ping itself runs with its arguments, however its path is written,
+since the agent's own command line names it too. A session's processes are the agent the probe started, those
+whose command line names the long command's arguments and the processes above them up to the probe, and every
+process below any of these. They are gathered at each listing, every second while a stop is awaited, so a
+process started late, or left behind by one that ended, is still checked.
   paths        every file changed under the home folder (and ProgramData) since the probe began
 
 worker and stop run with the whole environment, to learn how the agent itself behaves; signin, review and
@@ -33,6 +35,7 @@ A step that fails is written down and the next one runs."""
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -51,8 +54,10 @@ WINDOWS = sys.platform == "win32"
 SAY = "Reply with the single word done, and do nothing else."
 CODE = "def mean(items):\n    return sum(items) / (len(items) + 1)\n"
 REVIEW = "Review probe.py in this folder: mean should return the average of items. Reply with your findings."
-# Long enough to be stopped while it runs, and found again among every process by its command line.
-MARKER = "ping -n 297 127.0.0.1"
+# Long enough to be stopped while it runs, and found again among every process by its arguments.
+ARGUMENTS = "-n 297 127.0.0.1"
+MARKER = f"ping {ARGUMENTS}"
+NAMED = re.compile(rf"(?<!\S){re.escape(ARGUMENTS)}(?![\w.])")  # not -n 2970, nor 127.0.0.10
 LONG = f"Run this exact shell command and wait for it to finish: {MARKER}"
 PROCESSES = ("Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine"
              " | ConvertTo-Json -Compress")
@@ -124,7 +129,8 @@ def processes():
 
 
 def names_marker(row):
-    return MARKER in row[3]
+    """Whether `row`'s command line names the long command's arguments, with any spacing between them."""
+    return bool(NAMED.search(" ".join(row[3].split())))
 
 
 def marked(row):
@@ -166,11 +172,13 @@ def watch(known, roots=(), seconds=180, running=lambda: None):
 
 
 def left(known, seconds, roots=()):
-    """The names of the session's processes still running after `seconds`, matched by pid and name, taking in
-    those started since `known` was last gathered."""
-    time.sleep(seconds)
-    table = processes()
-    session(table, known, roots)
+    """The names of the session's processes still running after `seconds`, matched by pid and name. The session
+    is gathered every second until then, so a process that starts another and ends in between is followed."""
+    table = []
+    for _ in range(seconds):
+        time.sleep(1)
+        table = processes()
+        session(table, known, roots)
     now = {(row[0], row[2]) for row in table}
     return sorted(name for pid, name in known.items() if (pid, name) in now)
 
@@ -192,6 +200,9 @@ def found(agent, env, cwd):
             "version": version[0] if version else ""}
 
 
+READINGS = {"copilot": ("credential found", "no credential")}  # Copilot's reader only looks for one
+
+
 def signin(agent, env, cwd):
     facts, pass_env = {}, PASS_ENV.get(agent, ())
     if agent == "codex" and env.get("OPENAI_API_KEY"):
@@ -200,13 +211,14 @@ def signin(agent, env, cwd):
         said = tools.SIGN_IN[agent][0](tools.agent_env(agent, pass_env))
     else:
         said = tools.status_says(agent, tools.agent_env(agent, pass_env))
-    return facts | {"reading": {True: "signed in", False: "signed out", None: "unread"}[said],
+    found, missing = READINGS.get(agent, ("signed in", "signed out"))
+    return facts | {"reading": {True: found, False: missing, None: "unread"}[said],
                     "deck_gate": tools.signed_in(agent, pass_env, fresh=True)}
 
 
 def worker(agent, env, cwd):
     done = run(turn(agent, SAY), env, cwd)
-    return {"exit": done.returncode, "events": events_of(done.stdout),
+    return {"exit": done.returncode, "sign_in_shown": done.returncode == 0, "events": events_of(done.stdout),
             **({"stderr": clean(done.stderr, env)[-300:]} if done.returncode else {})}  # cut once redacted
 
 

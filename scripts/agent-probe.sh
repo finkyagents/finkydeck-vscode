@@ -17,7 +17,7 @@ SECRETS="ANTHROPIC_API_KEY OPENAI_API_KEY COPILOT_GITHUB_TOKEN"
 # A name the environment lacks would be filled, unseen, from a secret of the same name the repository or its
 # organisation holds, so the run starts only once the environment holds all three.
 check() {
-  held=$(gh secret list --repo "$1" --env "$ENVIRONMENT" --json name --jq '.[].name') ||
+  held=$(gh secret list --repo "github.com/$1" --env "$ENVIRONMENT" --json name --jq '.[].name') ||
     { echo "agent-probe: cannot list the secrets of the environment $ENVIRONMENT of $1" >&2; exit 1; }
   missing=""
   for name in $SECRETS; do
@@ -50,8 +50,10 @@ usage() {
   exit 2
 }
 
+# OWNER/NAME on github.com alone: the secrets are read where the branch is pushed, whatever host gh defaults to.
 [ $# = 2 ] || usage
-case $2 in */*) ;; *) usage ;; esac
+printf '%s\n' "$2" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+' || usage
+case $2 in */.|*/..) usage ;; esac
 case $1 in
   push) push "$2" ;;
   delete) delete "$2" ;;
