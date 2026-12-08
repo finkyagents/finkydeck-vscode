@@ -22,6 +22,11 @@ const signin = require("./signin");
 const githubSignIn = require("./github");
 
 const SEEN = "finkydeck.announced";
+// How a confirmation names the task's worker or reviewer: the label the deck sends with the task.
+function agentOf(task, role) {
+  return (task.agents && task.agents[role]) || (role === "worker" ? "agent" : "the reviewer");
+}
+
 const ACTIONS = {
   accept: { label: "Accept", confirm: (t) => `Accept task #${t.id}? This pushes ${t.branch} and opens a pull request.` },
   merge: { label: "Merge", confirm: (t) => `Merge the pull request of task #${t.id}?\n${t.pr}` },
@@ -30,8 +35,8 @@ const ACTIONS = {
   cut: { label: "Cut tickets", confirm: (t) => `Cut tickets from task #${t.id}'s spec? The tickets skill publishes them to GitHub.` },
   retry: { label: "Retry" },
   revise: { label: "Send back" },
-  fix: { label: "Fix checks", confirm: (t) => `Fix the failing checks of task #${t.id}? A new Claude session reads the failed jobs' logs and fixes ${t.branch} in its worktree. The project's tests check it, Codex does not review it, and Accept pushes it to the same pull request.` },
-  resolve: { label: "Resolve", confirm: (t) => `Resolve the merge conflicts of task #${t.id}? A new Claude session merges the base into ${t.branch} in its worktree. The project's tests check it, Codex does not review it again, and Accept pushes it to the same pull request.` },
+  fix: { label: "Fix checks", confirm: (t) => `Fix the failing checks of task #${t.id}? A new ${agentOf(t, "worker")} session reads the failed jobs' logs and fixes ${t.branch} in its worktree. The project's tests check it, ${agentOf(t, "reviewer")} does not review it, and Accept pushes it to the same pull request.` },
+  resolve: { label: "Resolve", confirm: (t) => `Resolve the merge conflicts of task #${t.id}? A new ${agentOf(t, "worker")} session merges the base into ${t.branch} in its worktree. The project's tests check it, ${agentOf(t, "reviewer")} does not review it again, and Accept pushes it to the same pull request.` },
 };
 
 const LIVE_POLL_SECONDS = 60; // while the stream is up, a slow read anyway: uptime, and a safety net

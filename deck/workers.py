@@ -11,6 +11,15 @@ from typing import NamedTuple, Protocol
 
 from . import tools
 
+# How UI text and prompts name each agent, whichever role it takes: the task loop and the web interface
+# name an agent only through these, so a role moved to another agent is named for that agent.
+LABELS = {"claude": "Claude", "codex": "Codex", "copilot": "Copilot"}
+
+
+def label(name):
+    """The label of the agent called `name`; the name itself for one with no label here."""
+    return LABELS.get(name, name)
+
 
 class Capabilities(NamedTuple):
     detached: bool
@@ -36,6 +45,10 @@ class Worker(Protocol):
 
     name: str = ""
     capabilities: Capabilities = Capabilities(detached=False, live_questions=False, quota=False)
+
+    @property
+    def label(self):
+        return label(self.name)
 
     def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=(), budget=None):
         """Start a session on `prompt` in `cwd` and return its id; an empty model or effort is the agent's own.

@@ -396,7 +396,8 @@ class TaskCallTest(ApiTest):
         tasks.save(reviewing)
         code, refused = call("/api/shutdown", "POST")
         self.assertEqual((code, refused["busy"]), (409, [{"id": 1, "title": "Why", "state": "reviewing",
-                                                           "state_label": "Codex reviewing"}]))
+                                                           "state_label": "Codex reviewing",
+                                                           "agents": {"worker": "Claude", "reviewer": "Codex"}}]))
         self.assertIn("#1 codex reviewing", refused["error"])
         self.assertEqual(call("/api/shutdown", "POST", {"force": "yes"})[0], 409)
         # A review held for Codex's window runs nothing yet, so stopping cuts nothing short.

@@ -69,11 +69,12 @@
   const PANELS = {
     question(task, page) {
       const asking = task.waiting && task.asked;
+      const agent = (task.agents && task.agents.worker) || "The agent";
       return [
-        el("h2", {}, asking ? (/permission/i.test(task.status) ? "Claude needs a permission approved" : "Claude is asking") : "Claude's last message"),
+        el("h2", {}, asking ? (/permission/i.test(task.status) ? `${agent} needs a permission approved` : `${agent} is asking`) : `${agent}'s last message`),
         pre(asking ? task.asked : task.last, { class: "said" }),
         page.attach
-          ? el("p", { class: "note" }, `Answer in the session: claude attach ${task.session_id}. `, button("Attach in terminal", "attach"))
+          ? el("p", { class: "note" }, `Answer in the session: ${(task.attach || []).join(" ")}. `, button("Attach in terminal", "attach"))
           : el("p", { class: "note" }, "The deck never writes to a session; answer it in its terminal."),
       ];
     },
@@ -105,8 +106,9 @@
     },
     findings(task, page) {
       const review = task.review;
+      const reviewer = (task.agents && task.agents.reviewer) || "The reviewer";
       const items = (task.findings || []).map((f, index) => {
-        // Only a place inside the worktree is a link; anything else Codex named stays text.
+        // Only a place inside the worktree is a link; anything else the reviewer named stays text.
         const place = (page.places || [])[index];
         const where = place ? `${place.path}:${place.line}` : f.file ? `${f.file}${f.line ? ":" + f.line : ""}` : "";
         return el("li", {},
@@ -116,9 +118,9 @@
           el("h3", {}, f.claim), el("p", {}, f.why_it_matters), f.fix ? el("p", {}, el("strong", {}, "Fix "), f.fix) : null);
       });
       return [
-        el("h2", {}, "Codex findings"),
-        review ? el("p", {}, el("strong", {}, `Codex ${review.verdict}`), `, round ${review.round}: `, review.summary) : null,
-        items.length ? el("ol", { class: "findings" }, items) : el("p", { class: "note" }, review ? "No findings." : "Codex has not reviewed this round yet."),
+        el("h2", {}, task.agents && task.agents.reviewer ? `${reviewer} findings` : "Findings"),
+        review ? el("p", {}, el("strong", {}, `${reviewer} ${review.verdict}`), `, round ${review.round}: `, review.summary) : null,
+        items.length ? el("ol", { class: "findings" }, items) : el("p", { class: "note" }, review ? "No findings." : `${reviewer} has not reviewed this round yet.`),
         items.length ? el("p", { class: "note" }, "A file:line opens the worktree's copy read-only, as the deck reads it.") : null,
       ];
     },
