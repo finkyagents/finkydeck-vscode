@@ -1622,6 +1622,22 @@ class TasksTest(ProjectTest):
         copy = tasks.folder(task) / "deck-skills" / ".claude" / "skills" / "shadowed"
         self.assertEqual((task["state"], sorted(path.name for path in copy.iterdir())), ("working", ["SKILL.md", "inside.md", "notes.md"]))
 
+    def test_a_worktree_skill_whose_folder_leads_out_of_the_worktree_is_not_copied(self):
+        outside = Path(self.temp.name).resolve() / "outside"
+        self.skill(outside, "shadowed", "From outside.\n")
+        (outside / "shadowed" / "key.txt").write_text("private\n", encoding="utf-8")
+        self.skill(self.claude_skills, "shadowed", "From Claude's own.\n")
+        (self.repo / ".claude" / "skills").mkdir(parents=True)
+        (self.repo / ".claude" / "skills" / "shadowed").symlink_to(outside / "shadowed")
+        for args in (["add", "-A"], ["commit", "-qm", "A linked skill"], ["push", "-q", "origin", "main"]):
+            tools.git(*args, cwd=self.repo)
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": "shadowed"}}
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.assertEqual((task["state"], self.fake.launched), ("held", []))
+        self.assertIn("leads out of the worktree", task["reason"])
+        self.assertFalse((tasks.folder(task) / "deck-skills").exists())
+
     def test_a_queued_tickets_command_gets_the_skill_it_types_after_the_project_names_another(self):
         skills = Path(self.temp.name).resolve() / "dev-skills"
         self.skill(skills, "to-tickets", "Cut it.\n")
