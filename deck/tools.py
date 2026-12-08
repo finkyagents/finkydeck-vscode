@@ -1015,10 +1015,9 @@ def admission(cap, max_age=300, night=NIGHT, pass_env=()):
 
 
 def claude_hold(cap, night, max_age):
-    """Why a review on Claude waits, by the last admission() reading, as the loop admits a new session: a
-    usage window at the cap, a reading the deck could not take or none taken yet, a reading more than
-    `max_age` seconds old, or one judged under another (cap, night). Reads nothing: the limits loop reads
-    often while a review waits, and judges the last reading again under the policy in force."""
+    """Why a review on Claude waits, as the loop admits a new session: the last admission() reading's hold, or
+    that reading being over `max_age` seconds old or judged under another (cap, night). Reads nothing: while
+    a review waits, the limits loop reads often and judges the reading again under the policy in force."""
     if _admission["at"] and time.time() - _admission["at"] > max_age:
         return (f"Claude usage was last read {int((time.time() - _admission['at']) // 60)} minutes ago: "
                 "the review starts on a fresh reading")
