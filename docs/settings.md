@@ -318,7 +318,7 @@ leads nowhere or round a loop is left out, and so is a link of a worktree's skil
 A Copilot worker gets the copy of a `skills_path` skill the same way, in the same `deck-skills` folder: its
 `.claude/skills` comes first in `COPILOT_SKILLS_DIRS`, the comma-separated list of folders Copilot loads
 added skills from, ahead of any list your `pass_env` gives it, and every later turn of the session gets it
-too. A deck home whose path has a comma holds the task, since Copilot splits the list there. Copilot loads
+too, as does the terminal **Attach** opens on the session. A deck home whose path has a comma holds the task, since Copilot splits the list there. Copilot loads
 the worktree's skills itself, so a skill found anywhere else is told by its name alone. Copilot runs a
 project skill, one of its own (`~/.copilot/skills`, `~/.agents/skills`) or a plugin's over an added one of
 the same name, and has no other name for the added one, so the copy is named `deck-skills-<name>`, in its

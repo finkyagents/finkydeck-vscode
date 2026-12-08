@@ -91,7 +91,9 @@ class Copilot(turns.Turns):
         home = turns.read_record(path, self.own_turn(path)[0]).get("home")
         if not (isinstance(home, str) and Path(home).is_absolute()):  # a turn begun before turns noted their home
             home = str(homes(tools.agent_env(self.name, pass_env))[0])
-        return {"COPILOT_HOME": home}
+        # The stage's skill the deck delivered, which `--resume` there loads as the session's turns did.
+        skills = turns.delivered(path)
+        return {"COPILOT_HOME": home, **({SKILLS_DIRS: self.environment(pass_env, skills)[SKILLS_DIRS]} if skills else {})}
 
     def own_session(self, events):
         started = next((event.get("data") or {} for event in events if event.get("type") == "session.start"), {})
