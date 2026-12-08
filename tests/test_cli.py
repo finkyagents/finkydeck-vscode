@@ -361,6 +361,35 @@ class SkillCheckTest(ProjectTest):
         self.assertEqual(set(gone), {"skills-path-demo"})
         self.assertIn("origin/gone", gone["skills-path-demo"]["label"])
 
+    def test_doctor_counts_a_committed_link_only_when_it_leads_to_a_file_on_the_base(self):
+        skills, commands = self.repo / ".claude" / "skills", self.repo / ".claude" / "commands"
+        self.command(self.repo / "docs", "shared")
+        commands.mkdir(parents=True)
+        (commands / "linked.md").symlink_to("../../docs/shared.md")
+        (commands / "twice.md").symlink_to("linked.md")
+        (commands / "dangling.md").symlink_to("../../docs/missing.md")
+        (commands / "outside.md").symlink_to("../../../outside.md")
+        (skills / "dangling-skill").mkdir(parents=True)
+        (skills / "dangling-skill" / "SKILL.md").symlink_to("missing.md")
+        self.commit("Add linked commands and a skill", push=True)
+        named = {"research": "linked", "dev": "twice", "spec": "dangling", "tickets": "dangling-skill", "decision": "outside"}
+        self.assertEqual({key: item["ok"] for key, item in self.skill_checks(named).items()},
+                         {"skill-demo-research": True, "skill-demo-dev": True, "skill-demo-spec": False,
+                          "skill-demo-tickets": False, "skill-demo-decision": False})
+
+    def test_doctor_reads_a_base_that_holds_a_file_name_that_is_no_utf8(self):
+        self.skill(self.repo / ".claude" / "skills", "build-it")
+        self.commit("Add a skill")
+        blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], input=b"x\n", cwd=self.repo, capture_output=True,
+                              check=True).stdout.strip()
+        # A file system that takes only UTF-8 names cannot hold this one: git's index can.
+        subprocess.run([b"git", b"update-index", b"--add", b"--cacheinfo", b"100644," + blob + b",.claude/skills/caf\xe9.md"],
+                       cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Add a file whose name is no UTF-8"], cwd=self.repo, check=True)
+        subprocess.run(["git", "push", "-q", "origin", "main"], cwd=self.repo, check=True)
+        checks = self.skill_checks({"dev": "build-it", "spec": "implment-issue"})
+        self.assertEqual({key: item["ok"] for key, item in checks.items()}, {"skill-demo-dev": True, "skill-demo-spec": False})
+
     def test_doctor_reports_a_folder_of_skills_it_cannot_read_and_goes_on(self):
         unreadable = str(self.claude_skills / "build-it" / "SKILL.md")
         with patch("deck.tasks.has_skill", side_effect=PermissionError(13, "Permission denied", unreadable)):
