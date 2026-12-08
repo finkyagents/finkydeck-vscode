@@ -106,6 +106,27 @@ def warnings(name, project):
 
 
 
+def skill_checks(cfg, name):
+    """A check per skill the project names under workflows: found where a Claude session's skill is looked for, so a
+    misspelt name shows before a task starts, not inside its session."""
+    project, where = cfg["projects"][name], config.HOME / "config.toml"
+    try:
+        found = tasks.unfound_skills(cfg, name)
+    except tools.Hold as problem:
+        return [check(f"skills-path-{name}", f"Project {name}: {problem}", False,
+                      f"correct skills_path under [projects.{name}], or the deck's, in {where}")]
+    if found is None:
+        return []
+    unfound, skills, claude_folders = found
+
+    def looked(skill):
+        return (f"Looked for {skill}/SKILL.md in {', '.join(map(str, skills))}, and for {skill}.md in "
+                f"{' and '.join(str(place / 'commands') for place in claude_folders)}")
+    return [check(f"skill-{name}-{kind}", tasks.unfound(cfg, name, kind, skill, kind not in unfound), kind not in unfound,
+                  f"correct workflows.{kind} under [projects.{name}] in {where}, or add the skill", looked(skill) if kind in unfound else "")
+            for kind, skill in project["workflows"].items() if skill]
+
+
 def github_signin(cfg):
     """The GitHub App's client id and the sign-in, as checks that warn while missing: the deck's GitHub calls still
     go through gh, so neither stops a start yet. Reads whether the Keychain holds a sign-in, never a token."""
@@ -162,9 +183,9 @@ def copilot_signin(name, signed):
 def doctor():
     """What the deck needs and whether it has it, each with how to fix it: Python, the commands it runs,
     gh's project scope, config.toml, the GitHub App's client id and sign-in, and each project's checkout, GitHub
-    remote and setup: Claude Code trusts its folders and its issues repository has the deck's labels
-    (preflight). A setting whose value risks something, such as bypassPermissions, is a warning that passes.
-    Shows no secret."""
+    remote and setup: Claude Code trusts its folders, its issues repository has the deck's labels (preflight)
+    and Claude Code can find each skill it names under workflows. A setting whose value risks something, such
+    as bypassPermissions, is a warning that passes. Shows no secret."""
     version = ".".join(map(str, sys.version_info[:3]))
     checks = [check("python", f"Python {version} ({sys.executable})", sys.version_info >= (3, 11),
                     system.INSTALL["python"])]
@@ -195,7 +216,7 @@ def doctor():
                                 f"clone it to {folder}, or remove [projects.{name}] from {path}", said.strip()[:200]))
         else:
             checks.append(github_remote(name, project))
-            checks += preflight.checks(cfg, name)
+            checks += preflight.checks(cfg, name) + skill_checks(cfg, name)
         # A risky setting stays risky while the checkout is missing, so its warning shows either way.
         checks += warnings(name, project)
     return {"ok": all(item["ok"] for item in checks), "version": web.VERSION, "home": str(config.HOME),

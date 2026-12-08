@@ -303,6 +303,13 @@ order:
 5. none of them: a research or dev task runs the deck's brief, and a spec, tickets or decision task, which
    has no brief, is still told to use the skill by name.
 
+`python3 -m deck doctor`, and Setup in the sidebar, which runs it, look for each skill a project's
+`workflows` names in the same places before any task starts, with the main checkout standing in for the
+worktree. A name found in none of them, a misspelt one say, fails its check and names the folders looked in,
+and so does a `skills_path` that is not a folder. The deck also writes each such problem to `deck.log` when
+it starts. A project whose worker is Copilot is not checked: Copilot is given the name alone and looks for it
+where it looks.
+
 A tickets command that **Cut tickets** queued runs the skill it types, even when `workflows.tickets` has
 changed since. A session that resolves conflicts or fixes failing checks runs the deck's own brief and
 gets no skill, so a `skills_path` that is gone does not hold it.

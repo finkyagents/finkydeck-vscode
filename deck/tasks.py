@@ -1312,9 +1312,37 @@ def skill_of(cfg, task, agent):
         # A worktree skill that one above it shadows is delivered as a copy, so the worktree's runs.
         told = shadowed(name, *above)
         return told, (None if told == name else worktree / "skills" / name)
-    found = (any(has_skill(place, name) for place in (*above, project_skills(project, task)))
-             or any((place / "commands" / f"{name}.md").is_file() for place in (worktree, own)))
+    found = runnable(name, (*above, project_skills(project, task)), (worktree, own))
     return (name if found or task["kind"] not in ("research", "dev") else ""), None
+
+
+def runnable(name, skills, claude_folders):
+    """Whether Claude Code runs `name` from one of the folders of skills, or from a command file in one of the
+    .claude folders."""
+    return (any(has_skill(place, name) for place in skills)
+            or any((place / "commands" / f"{name}.md").is_file() for place in claude_folders))
+
+
+def unfound_skills(cfg, name):
+    """The skills project `name` names under workflows that skill_of would find nowhere, as ({kind: name}, the
+    folders of skills and the .claude folders looked in): not in its skills_path, its checkout's .claude/skills or
+    commands, which a task's worktree is made from, nor Claude Code's own or managed skills. A skills_path that is
+    not a folder is a Hold, as at a start. None when nothing is looked for: another agent is given the name alone,
+    and a start looks in skills_path only for a skill a stage names."""
+    project = cfg["projects"][name]
+    if workers.of(cfg, name).name != "claude" or not any(project["workflows"].values()):
+        return None
+    root, checkout, own = skills_root(project), Path(project["path"]) / ".claude", own_claude()
+    skills, claude_folders = (*([root] if root else []), checkout / "skills", managed_skills(), own / "skills"), (checkout, own)
+    return ({kind: name for kind, name in project["workflows"].items() if name and not runnable(name, skills, claude_folders)},
+            skills, claude_folders)
+
+
+def unfound(cfg, name, kind, skill, found=False):
+    """What doctor and deck.log say of a skill project `name` names under workflows, which unfound_skills found
+    nowhere, or with `found`, somewhere."""
+    agent = workers.label(workers.of(cfg, name).name)
+    return f"Project {name}: workflows.{kind} names the skill {skill}, which {agent} {'can run' if found else 'cannot find'}"
 
 
 def stage_skill(cfg, task):
