@@ -150,8 +150,35 @@ def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None
     return done.stdout
 
 
-def git(*args, cwd, timeout=60):
-    return run(["git", *args], cwd, timeout)
+def git(*args, cwd, timeout=60, env=None):
+    return run(["git", *args], cwd, timeout, env=env)
+
+
+# A push or fetch to GitHub gives git the deck's token through a credential helper that prints it from its own
+# environment, set for that one git process: git keeps no copy, in .git/config or anywhere else. Every helper git is
+# set up with is dropped first, so none of them stores it either. The helper answers for https://github.com alone, so
+# a URL that a repository's config rewrites to another host (url.<base>.insteadOf) is given no token, and TLS is
+# checked for the URL pushed to whatever that config says.
+GITHUB_GIT = "https://github.com"
+CREDENTIAL_VARIABLE = "FINKYDECK_GIT_TOKEN"  # the helper's own environment variable
+GIT_HELPER = f'!f() {{ test "$1" = get && printf "username=x-access-token\\npassword=%s\\n" "${CREDENTIAL_VARIABLE}"; }}; f'
+
+
+def github_url(repo):
+    """The HTTPS URL git pushes to and fetches from for a GitHub repository, "owner/name"."""
+    return f"{GITHUB_GIT}/{repo}.git"
+
+
+def credentials(url):
+    """The git options that give the token in credential_env to GitHub for `url`, and to no other host."""
+    return ["-c", "credential.helper=", "-c", f"credential.{GITHUB_GIT}.helper={GIT_HELPER}",
+            "-c", f"http.{url}.sslVerify=true"]
+
+
+def credential_env(token, environ=None):
+    """The whole environment of a git command run with `credentials`: the deck's own, the token, and no prompt
+    when GitHub refuses it."""
+    return {**(os.environ if environ is None else environ), CREDENTIAL_VARIABLE: token, "GIT_TERMINAL_PROMPT": "0"}
 
 
 # What a session or review is given of the deck's environment. The deck's own gh calls need its GitHub
