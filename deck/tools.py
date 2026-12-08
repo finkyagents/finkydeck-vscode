@@ -544,16 +544,21 @@ def transcript_rows(session_uuid):
     return rows
 
 
+# A model's name as Claude Code takes it for --model: an alias, an id, or one with a [1m] context suffix.
+MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}(?:\[[A-Za-z0-9]{1,16}\])?")
+
+
 def session_model(session_uuid):
     """The model of the last reply in a session's own transcript, a subagent's left out: the one it ran on when its
-    turn ended, whichever of --model, ANTHROPIC_MODEL or a settings file chose it; "" when that is unknown."""
+    turn ended, whichever of --model, ANTHROPIC_MODEL or a settings file chose it; "" when that is unknown or does
+    not read as a model's name, since the deck may pass it on as an argument."""
     found = ""
     for row in (transcript_rows(session_uuid) or []) if session_uuid else []:
         message = row.get("message") if row.get("type") == "assistant" and not row.get("isSidechain") else None
         model = message.get("model") if isinstance(message, dict) else None
         if isinstance(model, str) and model and model != "<synthetic>":
             found = model
-    return found
+    return found if MODEL_NAME.fullmatch(found) else ""
 
 
 def transcript(session_uuid):

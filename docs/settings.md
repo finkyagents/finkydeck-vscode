@@ -79,11 +79,11 @@ either. Codex alone cannot work, so init then writes no role. Copilot's sign-in 
 counts once installed. `deck add-project` and `deck config set` pick the roles the same way when they are
 the first to write `config.toml`; one that refuses its request writes no `config.toml`.
 
-A reviewer on the worker's own agent with no model of its own reviews on the model the worker ran: the
-one the session's transcript shows it ended its turn on, outside a revision round, whatever chose it. With
-no transcript to read, it is the stage's or the worker role's model, else, for Claude, the `model` its user
-`settings.json` saves, which a review would otherwise skip; `ANTHROPIC_MODEL` reaches both, so with it set
-the deck then names no model.
+A reviewer on the worker's own agent with no model of its own reviews on the model the worker ran outside
+a revision round: the one the deck gave the session, else the one its transcript shows it ended its turn
+on, whatever chose it. With neither, it is the stage's or the worker role's model, else, for Claude, the
+`model` its user `settings.json` saves, which a review would otherwise skip; `ANTHROPIC_MODEL` reaches
+both, so with it set the deck then names no model.
 
 `deck doctor` reports each agent on a row of its own: installed or not, signed in or out by its status
 command's exit code alone (`claude auth status`, `codex login status`), whose output is never read, and
