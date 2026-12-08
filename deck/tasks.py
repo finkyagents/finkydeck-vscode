@@ -2555,7 +2555,8 @@ def track(project, branch, pushed):
     if any(mapped(spec[1:] + ":", source) is not None for spec in specs if spec.startswith("^")):
         return
     copy = next((ref for spec in specs if not spec.startswith("^") and (ref := mapped(spec.lstrip("+"), source))), None)
-    if copy:
+    # A session can write the refspec: only a copy of a remote's branch is moved, never a branch of the project.
+    if copy and copy.startswith("refs/remotes/"):
         with contextlib.suppress(Hold):
             tools.git("update-ref", copy, pushed, cwd=project["path"])
 
@@ -2621,16 +2622,19 @@ def push_url(project):
 def remote_git(cfg, task, url, *args):
     """git `args` for the project's remote at `url`, from push_url: with the deck's token for GitHub over HTTPS, in
     the deck's own repository for the project, and otherwise as you set git up. push_url read `url` after git
-    rewrote the remote's address once; git would rewrite it again were a rule, or a remote named by it, to match it, and
-    go beyond the address checked: such a URL is refused, in the config git reads for the command."""
+    rewrote the remote's address once; git would rewrite it again were a rule, or a remote named by it in its config
+    or in a file under .git, to match it, and go beyond the address checked: such a URL is refused, as the git that
+    runs the command reads it. Neither query reaches the network."""
     project = cfg["projects"][task["project"]]
+    queries = (["config", "-z", "--list"], ["ls-remote", "--get-url", url])
     if tools.github_https_repo(url):
-        listed = tools.run(["git", f"--git-dir={own_repository(task, project)}", "config", "-z", "--list"], config.HOME)
+        own = own_repository(task, project)
+        listed, resolved = (tools.run(["git", f"--git-dir={own}", *query], config.HOME) for query in queries)
         run = functools.partial(with_token, task, project, url)
     else:
-        listed = tree_git(cfg, task, "config", "-z", "--list", tree=False)
+        listed, resolved = (tree_git(cfg, task, *query, tree=False) for query in queries)
         run = functools.partial(tree_git, cfg, task, timeout=120, tree=False)
-    if rewrites(listed, url):
+    if rewrites(listed, url) or resolved.rstrip("\n") != url:
         raise Hold(f"The git config of the project's remote {project['remote']} would send its push URL on to another "
                    "address; nothing was sent. Leave one url.<base>.insteadOf or pushInsteadOf rule that reaches it.")
     return run(*args)

@@ -729,7 +729,7 @@ class TasksTest(ProjectTest):
                 self.gits.clear()
                 with self.assertRaisesRegex(tools.Hold, "on to another address"):
                     tasks.accept(self.cfg, task)
-                self.assertEqual((task["state"], self.gits), ("ready", []))
+                self.assertEqual((task["state"], self.reached()), ("ready", []))
                 tools.git("config", "--unset", key, cwd=self.repo)
         self.assertEqual(tools.git("for-each-ref", "refs/heads/deck", cwd=beyond), "")
         tasks.accept(self.cfg, task)
@@ -748,7 +748,12 @@ class TasksTest(ProjectTest):
         self.gits.clear()
         with self.assertRaisesRegex(tools.Hold, "on to another address"):
             tasks.accept(self.cfg, task)
-        self.assertEqual(self.gits, [])
+        self.assertEqual(self.reached(), [])
+
+    def reached(self):
+        """Every push, fetch and ls-remote git ran since self.gits was last cleared that reaches a remote: all but
+        `ls-remote --get-url`, which only prints where git would go."""
+        return [args for args, _ in self.gits if "--get-url" not in args]
 
     def test_accept_refuses_a_push_url_git_would_read_as_the_name_of_a_remote_file(self):
         self.record_gits()
