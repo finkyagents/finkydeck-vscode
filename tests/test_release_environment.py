@@ -85,6 +85,33 @@ class ProblemsTest(unittest.TestCase):
         found = release.problems(environment(login="someone"), "octocat")
         self.assertEqual(len(found), 1)
         self.assertIn("octocat", found[0])
+        self.assertIn("someone", found[0])
+
+    def test_another_user_beside_the_maintainer_is_one(self):
+        # Any one listed reviewer can approve a run, so a second reviewer could release without the maintainer.
+        reviewers = [
+            {"type": "User", "reviewer": {"login": "octocat", "id": 1}},
+            {"type": "User", "reviewer": {"login": "someone", "id": 2}},
+        ]
+        found = release.problems(environment(reviewers=reviewers), "octocat")
+        self.assertEqual(len(found), 1)
+        self.assertIn("someone", found[0])
+
+    def test_a_team_beside_the_maintainer_is_one(self):
+        reviewers = [
+            {"type": "User", "reviewer": {"login": "octocat", "id": 1}},
+            {"type": "Team", "reviewer": {"slug": "releasers", "name": "Releasers", "id": 3}},
+        ]
+        found = release.problems(environment(reviewers=reviewers), "octocat")
+        self.assertEqual(len(found), 1)
+        self.assertIn("releasers", found[0])
+
+    def test_a_team_alone_is_one(self):
+        reviewers = [{"type": "Team", "reviewer": {"slug": "releasers", "name": "Releasers", "id": 3}}]
+        found = release.problems(environment(reviewers=reviewers), "octocat")
+        self.assertEqual(len(found), 1)
+        self.assertIn("octocat", found[0])
+        self.assertIn("releasers", found[0])
 
     def test_no_reviewer_rule_at_all_is_one(self):
         env = environment()
