@@ -269,11 +269,11 @@ def keychain_read(service, account, lines=False):
     return secret
 
 
-def keychain_has(service, account):
+def keychain_has(service, account, timeout=10):
     """Whether the login Keychain keeps an item as `service` and `account`: True, False, or None when it cannot be
-    asked. Without -w or -g `security` prints no secret, and what it prints is discarded anyway."""
+    asked within `timeout` seconds. Without -w or -g `security` prints no secret, and what it prints is discarded."""
     try:
-        done = subprocess.run(["security", "find-generic-password", "-s", service, "-a", account], timeout=10,
+        done = subprocess.run(["security", "find-generic-password", "-s", service, "-a", account], timeout=timeout,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None

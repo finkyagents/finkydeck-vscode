@@ -172,11 +172,16 @@ class Turns(Worker):
         path = session_folder(session_id)
         if self.reading(session_id)[0] == "running":
             raise tools.Hold(f"The session {session_id}'s turn is still running")
-        own = next(filter(None, (self.own_session(events(path / f"{number}.jsonl", True))
-                                 for number in range(last(path), 0, -1))), "")
+        own = self.own_turn(path)[1]
         if not isinstance(own, str) or not OWN.fullmatch(own):
             raise tools.Hold(f"{self.name} named no session of its own to {purpose} in {session_id}")
         return own
+
+    def own_turn(self, path):
+        """The last of the session's turns whose events name the agent's own session, and the one it names;
+        (0, "") when none does."""
+        return next(((number, own) for number in range(last(path), 0, -1)
+                     if (own := self.own_session(events(path / f"{number}.jsonl", True)))), (0, ""))
 
     def attach(self, session_id):
         return self.reopen(self.own(session_id, "attach to"))

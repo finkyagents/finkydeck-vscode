@@ -140,7 +140,7 @@ def copilot_signins(on_it):
     """Whether Copilot is signed in as each project's turns and reviews start it: with that project's own pass_env.
     Its sign-in is looked for where Copilot looks for one (deck.copilot.signed_in), which shows no token. Projects
     that give Copilot the same environment share one look, and the looks run at once, so doctor waits as long as the
-    slowest, whose Keychain and gh calls each have a time limit, however many projects there are."""
+    slowest, which keeps to one time limit for all its Keychain and gh calls, however many projects there are."""
     envs = {name: tools.agent_env("copilot", project["pass_env"]) for name, project in on_it}
     distinct = {json.dumps(env, sort_keys=True): env for env in envs.values()}
     with concurrent.futures.ThreadPoolExecutor(len(distinct)) as pool:

@@ -15,6 +15,7 @@ the prompt, not a flag."""
 import json
 import re
 import subprocess
+import time
 from pathlib import Path
 
 from . import system, tools, turns, workers
@@ -30,6 +31,9 @@ MODES = {"bypassPermissions": ("--allow-all",), "auto": ("--assisted-approval",)
 # The tokens Copilot takes from its environment before any stored sign-in, in its order; agent_env passes only the first.
 TOKENS = ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
 KEYCHAIN = "copilot-cli"  # the Keychain service `copilot login` keeps each account's credential under, as host:login
+SECONDS = 20  # the most one look for Copilot's sign-in takes, its Keychain and gh calls together
+# A JSON string, kept whole, or a comment, dropped: Copilot takes comments anywhere in its JSON files.
+COMMENTS = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.DOTALL)
 
 
 class Copilot(turns.Turns):
@@ -69,9 +73,9 @@ class Copilot(turns.Turns):
 
     def attach_env(self, session_id, pass_env=()):
         # A terminal's own COPILOT_HOME, or none, may name another session store than the turns used. The one the
-        # last turn noted holds the session even once the project or the deck no longer passes it.
+        # turn that named the session noted holds it, even once the project or the deck no longer passes it.
         path = turns.session_folder(session_id)
-        home = turns.read_record(path, turns.last(path)).get("home")
+        home = turns.read_record(path, self.own_turn(path)[0]).get("home")
         if not (isinstance(home, str) and Path(home).is_absolute()):  # a turn begun before turns noted their home
             home = str(homes(tools.agent_env(self.name, pass_env))[0])
         return {"COPILOT_HOME": home}
@@ -108,40 +112,45 @@ def homes(env):
 
 
 def record(config):
-    """A Copilot config.json or settings.json, read past the comment lines Copilot writes above its JSON; {} when
-    there is none."""
+    """A Copilot config.json or settings.json, read past its comments; {} when there is none."""
     try:
         text = config.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
-    return json.loads("".join(line for line in text.splitlines(keepends=True) if not line.lstrip().startswith("//")))
+    return json.loads(COMMENTS.sub(lambda match: match[1] or "", text))
 
 
-def signed_in(env):
+def signed_in(env, seconds=SECONDS):
     """Whether Copilot started with `env` has a sign-in, looked for where Copilot looks, in its order: a token in
     its environment, the credential of the account `copilot login` stored, then gh's sign-in. Copilot has no status
     command; the Keychain is asked only whether it keeps the credential, and gh is read by its exit code alone, so
-    no token is read or shown. None when the deck cannot tell."""
+    no token is read or shown. None when the deck cannot tell, such as when the look takes longer than `seconds`."""
     if any(env.get(name) for name in TOKENS):
         return True
+    deadline = time.monotonic() + seconds
     try:
-        kept = stored(env)
-    except (OSError, ValueError):
-        return None
+        kept = stored(env, deadline)
+    except (OSError, ValueError):  # gh's sign-in may still tell
+        kept = None
     if kept:
         return True
-    by_gh = gh_signed_in(env)
+    by_gh = gh_signed_in(env, deadline)
     return True if by_gh else None if kept is None or by_gh is None else False
 
 
-def stored(env):
+def stored(env, deadline):
     """Whether the account Copilot signs in with, the one it last signed in with among those `copilot login` stored,
     has its credential kept: False with no account, None when the Keychain cannot be asked or Copilot keeps its
-    credentials as plain text instead, under a name the deck does not know. A record it cannot read raises."""
+    credentials as plain text instead, under a name the deck does not know. A record it cannot read raises, and
+    a lookup made after `deadline` tells nothing."""
     records = [found for found in (record(home / "config.json") for home in homes(env)) if isinstance(found, dict)]
-    users = [user for found in records for user in found.get("loggedInUsers") or [] if isinstance(user, dict)]
+    listed = [found.get("loggedInUsers") or [] for found in records]
+    if not all(isinstance(users, list) for users in listed):
+        raise ValueError("loggedInUsers is not a list")
+    users = [user for users in listed for user in users if isinstance(user, dict)]
     chosen = [user for user in users if any(same(user, found.get("lastLoggedInUser")) for found in records)] or users
-    kept = [system.keychain_has(KEYCHAIN, f"{user.get('host')}:{user.get('login')}") for user in chosen]
+    kept = [system.keychain_has(KEYCHAIN, f"{user.get('host')}:{user.get('login')}", left)
+            if (left := deadline - time.monotonic()) > 0 else None for user in chosen]
     if any(kept):
         return True
     plain = any(isinstance(found, dict) and found.get("storeTokenPlaintext")
@@ -153,11 +162,14 @@ def same(user, other):
     return isinstance(other, dict) and (user.get("host"), user.get("login")) == (other.get("host"), other.get("login"))
 
 
-def gh_signed_in(env):
-    """Whether gh, which Copilot falls back to, is signed in, by `gh auth token`'s exit code alone; None unread."""
+def gh_signed_in(env, deadline):
+    """Whether gh, which Copilot falls back to, is signed in, by `gh auth token`'s exit code alone; None unread,
+    as when it does not answer by `deadline`."""
+    if (left := deadline - time.monotonic()) <= 0:
+        return None
     try:
         done = subprocess.run(["gh", "auth", "token"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=20, check=False)
+                              stderr=subprocess.DEVNULL, timeout=left, check=False)
     except FileNotFoundError:
         return False
     except (OSError, subprocess.TimeoutExpired):
