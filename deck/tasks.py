@@ -1702,14 +1702,15 @@ Task: {task['title']}
     task["state"] = "reviewing"
     # A reviewer may have usage windows of its own. While one is at stop_at_percent the review waits, and
     # each pass (step) tries again; the reason shows on the task.
-    held = reviewer.hold(cfg["stop_at_percent"])
+    held = reviewer.hold(cfg)
     if held:
         task["review_hold"] = held
         return
     task.pop("review_hold", None)
     reviewer.start(work(task), review_file(task), prompt, settings, recheck=bool(earlier),
                    timeout=cfg["codex_timeout_minutes"] * 60, pass_env=project["pass_env"], commits=commits,
-                   git=lambda *args: tree_git(cfg, task, *args, raw=True, tree=False))
+                   git=lambda *args: tree_git(cfg, task, *args, raw=True, tree=False),
+                   issue=(issues_of(cfg, task), task["issue"]) if task.get("issue") else None)
 
 
 SAID_MOST = 12_000  # characters of the author's narrative a revision check is given; its findings section comes whole
@@ -2177,7 +2178,7 @@ def move(cfg, task, run):
         # A held review holds no slot, so queued work may have taken them all. It starts
         # only once one is free again, and claims it, so two held reviews never share one.
         reviewer, _ = reviewers.chosen(cfg["projects"][task["project"]])
-        task["review_hold"] = reviewer.hold(cfg["stop_at_percent"]) or (
+        task["review_hold"] = reviewer.hold(cfg) or (
             f"no free slot, {cfg['max_parallel']} of {cfg['max_parallel']} in use")
     elif task["state"] != "queued":
         resuming = task.get("review_hold") and task["state"] == "reviewing"

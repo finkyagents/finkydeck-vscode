@@ -1028,6 +1028,18 @@ def admission(cap, max_age=300, night=NIGHT, pass_env=()):
         return _admission
 
 
+def claude_hold(cap, night, max_age):
+    """Why a review on Claude waits, as the loop admits a new session: the last admission() reading's hold, or
+    that reading being over `max_age` seconds old or judged under another (cap, night). Reads nothing: while
+    a review waits, the limits loop reads often and judges the reading again under the policy in force."""
+    if _admission["at"] and time.time() - _admission["at"] > max_age:
+        return (f"Claude usage was last read {int((time.time() - _admission['at']) // 60)} minutes ago: "
+                "the review starts on a fresh reading")
+    if _admission["at"] and _admission.get("policy") != (cap, night):
+        return f"Claude usage is judged at stop_at_percent {cap} on the next reading: the review starts then"
+    return _admission["hold"]
+
+
 # Codex's usage windows. Codex writes each reading into its session log (a rollout) as a token_count
 # event; with no recent one, `codex app-server` is asked.
 

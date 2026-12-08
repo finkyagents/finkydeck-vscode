@@ -68,7 +68,16 @@ else, such as **No review**, has a button that sets it empty.
 Changing a role's agent, in the Settings tab or with `deck config set`, clears that role's model wherever
 the agent changed: a model named for one agent means nothing to another. The deck runs each agent as found
 on its `PATH`, whatever `agents` names. A role on an agent the deck cannot run in that role, such as
-`claude` as the reviewer, gets Claude or Codex in its place, on its own defaults.
+`codex` as the worker, gets Claude or Codex in its place, on its own defaults.
+
+A reviewer on `claude` runs one `claude -p` for each review, on the role's model and effort, in a new
+session that keeps no transcript: it sees the diff, the task and the repository's own instructions, never
+the worker's session. For a task from an issue, the prompt carries the issue's body and the comments of
+the repository's owner, members and collaborators, since the review has no shell to fetch them. It has only
+Read, Grep and Glob, in restricted mode, with no MCP servers or settings files, and the findings schema as
+its output schema. Hooks are off, but Claude Code's managed settings still apply, and their hooks still
+run: only managed settings can turn those off. A review on Claude waits, like a new session, while a
+Claude usage window is at `stop_at_percent` or the last reading is older than `limits_often_seconds`.
 
 A worker on `copilot` runs each turn as `copilot -p`, with its JSON output, on the role's model and effort;
 the stage models and efforts under `models` and `efforts` name Claude's, so it does not take them. The

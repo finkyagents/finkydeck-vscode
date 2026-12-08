@@ -29,12 +29,17 @@ repository.
   links to, can still carry text from anyone who can write there. Run only issues you have read.
 - **Tests run the branch's code.** A project's `test` command runs code the session wrote. It runs in
   the test sandbox below, which is a fence against accidents, not a virtual machine.
-- **The reviewer is optional.** The Codex or Copilot reviewer, when on, reads the change and returns
-  findings. Codex runs in its read-only sandbox; Copilot is given only its tools that view, search and list
-  files, with writes, shell commands, URLs and its built-in MCP servers turned off. Copilot runs the hooks a
-  repository's settings name in a folder it trusts, so the deck holds a Copilot review when a folder in
-  Copilot's trusted folders holds the task's worktree. It is a second opinion, not a guarantee; you still
-  review and accept every pull request yourself.
+- **The reviewer is optional.** The Codex, Claude or Copilot reviewer, when on, reads the change and returns
+  findings. Codex runs in its read-only sandbox. Claude runs in restricted mode with only Read, Grep and
+  Glob, kept to the worktree, with no MCP servers and none of your own or the repository's settings files
+  or hooks, in a new session that keeps no transcript. Claude Code's managed settings still apply, and
+  their hooks still run: only managed settings can turn those off. A task from an issue gives Claude the
+  issue's body and the comments of the repository's owner, members and collaborators, no one else's.
+  Copilot is given only its tools that view, search and list files, with writes, shell commands, URLs and
+  its built-in MCP servers turned off. Copilot runs the hooks a repository's settings name in a folder it
+  trusts, so the deck holds a Copilot review when a folder in Copilot's trusted folders holds the task's
+  worktree. It is a second opinion, not a guarantee; you still review and accept every
+  pull request yourself.
 
 ## The deck's API
 

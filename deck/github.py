@@ -803,6 +803,15 @@ def issue_state(repo, number):
     return got["state"].upper()
 
 
+def issue_text(repo, number):
+    """An issue's body and the bodies of its comments by the repository's owner, members and collaborators,
+    oldest first: anyone else may comment on an issue too."""
+    path = issue_path(repo, number)
+    got = client().rest("GET", path).data
+    return (got or {}).get("body") or "", [one.get("body") or "" for one in listed(client(), f"{path}/comments")
+                                           if one.get("author_association") in tools.TRUSTED]
+
+
 def comment_issue(repo, number, body):
     client().rest("POST", f"{issue_path(repo, number)}/comments", {"body": body})
 
