@@ -824,6 +824,16 @@ class TasksTest(ProjectTest):
         push, = self.pushes()
         self.assertEqual(push[:push.index("push")][-4:], ["-c", "remote.origin.fetch=^refs/*", "-c", "remote.other.fetch=^refs/*"])
 
+    def test_accept_refuses_a_remote_defined_in_a_file_under_git(self):
+        # Such a remote's fetch refspecs are not in the config, where the push is given one refusing every ref.
+        self.record_gits()
+        task = self.ready_task()
+        (self.repo / ".git" / "branches").mkdir(exist_ok=True)
+        (self.repo / ".git" / "branches" / "other").write_text(f"{Path(self.temp.name) / 'origin.git'}#main\n", encoding="utf-8")
+        with self.assertRaisesRegex(tools.Hold, "branches"):
+            tasks.accept(self.cfg, task)
+        self.assertEqual((task["state"], self.pushes()), ("ready", []))
+
     def test_accept_refuses_a_remote_whose_name_git_c_would_split(self):
         self.record_gits()
         task = self.ready_task()
