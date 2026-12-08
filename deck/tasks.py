@@ -6,6 +6,7 @@ Anything unexpected parks the task as held, with the reason.
 """
 import codecs
 import contextlib
+import functools
 import itertools
 import json
 import os
@@ -2468,15 +2469,16 @@ def accept(cfg, task):
                    + (f"; and {len(found) - 20} more places" if len(found) > 20 else "")
                    + ". Nothing was pushed. Retry has a session take it out, rewriting the commits it is in.")
     url = remote_url(project, push=True)
-    options, env = with_token(url, lambda *args: tree_git(cfg, task, *args, raw=True, tree=False))
+    in_repository = functools.partial(tree_git, cfg, task, raw=True, tree=False)
     if url:
-        owner_pushes(cfg, task, pushed, url, options, env)
+        owner_pushes(cfg, task, pushed, url, in_repository)
     # The bot's token is minted, or a kept one tried on the repository, before the push, so a key or App that fails
     # leaves nothing pushed.
     bot = None if task.get("pr") or ours else github.bot_installation(project, cfg.get("github_app_id", ""))
     if bot:
         bot.reaching()
     # Exactly that commit to that branch: no tags (push.followTags) and no submodules go with it.
+    options, env = with_token(url, in_repository)
     tree_git(cfg, task, *options, "push", "--no-follow-tags", "--recurse-submodules=no", url or project["remote"],
              f"{pushed}:refs/heads/{task['branch']}", timeout=120, env=env)
     if task.get("pr"):
@@ -2510,13 +2512,15 @@ def remote_url(project, push=False):
 
 def with_token(url, git):
     """The git options and environment that give `url` the deck's GitHub token; none for a remote not on GitHub.
-    `git(*args)` runs git with the repository's config, as the push or fetch will, to see where it sends `url`."""
+    `git(*args)` runs git with the repository's config, as the command will, to see where it sends `url`: read just
+    before the command, as a session can write that config."""
     if not url:
         return [], None
-    found = tools.rewrites(git("config", "--list", "-z"), url)
+    found = tools.diverting(git("config", "--list", "--show-scope", "-z"), url)
     if found:
-        raise Hold(f"The repository's git config sends {url} elsewhere ({', '.join(found[:5])}), and the deck gives its "
-                   "GitHub token to that URL alone. Remove those settings, then try again.")
+        raise Hold(f"The repository's git config sends {url} elsewhere or trusts another certificate authority "
+                   f"({', '.join(found[:5])}), and the deck gives its GitHub token to that URL alone, over TLS checked "
+                   "as the system checks it. Remove those settings, then try again.")
     return tools.credentials(url), tools.credential_env(github.client().token())
 
 
@@ -2540,12 +2544,13 @@ def workflow_changes(cfg, task, pushed):
     return sorted({os.fsdecode(name) for name in (each + b"\0" + whole).split(b"\0") if name})
 
 
-def owner_pushes(cfg, task, pushed, url, options, env):
+def owner_pushes(cfg, task, pushed, url, in_repository):
     """Hold a task whose branch changes a workflow, which neither GitHub App the deck pushes as may do, until the
     owner has pushed `pushed` to its branch: Accept then finds it there and opens the pull request."""
     changed = workflow_changes(cfg, task, pushed)
     if not changed:
         return
+    options, env = with_token(url, in_repository)
     there = tree_git(cfg, task, *options, "ls-remote", url, f"refs/heads/{task['branch']}", timeout=120, tree=False, env=env)
     if there.split()[:1] == [pushed]:
         return
