@@ -200,6 +200,20 @@ class BoardTest(ProjectTest):
         self.assertEqual(sorted(path.name for path in elsewhere.iterdir()), ["a.json", "other-1.json"])
         self.assertIn("is a link", said.getvalue())
 
+    def test_a_personal_account_owner_lists_no_board_and_one_problem_naming_the_fix(self):
+        self.widgets()
+        self.cfg["projects"]["notes"] = self.cfg["projects"]["demo"] | {"repo": "solo/notes"}
+        self.github.personal.add("solo")
+        board.watch("acme/2")  # a board that left acme's list is forgotten though solo lists none
+        listed = board.boards(self.cfg)
+        self.assertEqual(board.watched(), [])
+        self.assertEqual([entry["key"] for entry in listed["boards"]], ["acme/1"])
+        self.assertEqual(listed["problems"], [
+            "solo is a personal account: a GitHub App cannot reach a Projects board that a personal account owns, so "
+            "the deck shows none of its boards. Fix: keep the board in an organization; tasks still run from the "
+            "issues of solo/notes."])
+        self.assertEqual(self.github.ops(), ["Boards", "Boards"])  # one call per owner, answered without an error
+
     @unittest.skipIf(sys.platform == "win32", "Windows opens no folder as a descriptor")
     def test_a_boards_folder_that_cannot_be_read_still_lists_the_boards(self):
         self.widgets()
