@@ -309,7 +309,8 @@ of a folder named `deck-skills` that the worker gets with `--add-dir`, before an
 Claude Code loads the skills of such a folder. The copy is made again at every start. It is outside the
 worktree, so nothing of it is committed or shows in `git status`, and a session that writes in it changes no
 skill another session runs. A relative link in the skill is copied as the file it leads to; a link that
-leads nowhere is left out, and so is a link of a worktree's skill that leads out of that skill's folder. A `skills_path` that is not a folder holds the task. Copilot takes no added
+leads nowhere is left out, and so is a link of a worktree's skill that leads out of the worktree. A worktree's skill whose folder is
+a link out of the worktree holds the task. A `skills_path` that is not a folder holds the task. Copilot takes no added
 folder, so a Copilot worker is told the skill's name alone.
 
 Claude Code runs a skill of its own folder over the worktree's of the same name, and either over one in an

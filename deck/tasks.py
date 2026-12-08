@@ -1359,9 +1359,11 @@ def deliver(task, source):
     shutil.rmtree(added, ignore_errors=True)
     if source is None:
         return []
-    # A worktree's skill is what the repository gives: a link of it that leads out of the skill would copy
+    # A worktree's skill is what the repository gives: a link of it that leads out of the worktree would copy
     # any file the deck can read into a folder the session reads. The owner's skills_path is followed.
-    within = source.resolve() if source.is_relative_to(work(task)) else None
+    within = work(task).resolve() if source.is_relative_to(work(task)) else None
+    if within and not source.resolve().is_relative_to(within):
+        raise Hold(f"The {source.name} skill in the worktree leads out of the worktree; the deck does not copy it")
     try:
         shutil.copytree(source, added / ".claude" / "skills" / source.name,
                         ignore=lambda directory, names: left_out(Path(directory), names, within))
