@@ -40,9 +40,12 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   const pages = new Map();
   let listed = { answer: null, at: 0, error: "" };
   let listing = null;
+  let relisting = null; // a forced read waiting for the one under way, which may have begun before what forced it
 
-  // GET /api/boards, kept for LIST_MS. Never throws: a failure is kept as `error`.
+  // GET /api/boards, kept for LIST_MS. Never throws: a failure is kept as `error`. Forced, it is read again,
+  // after any read under way ends.
   function list(force = false) {
+    if (listing && force) return (relisting ||= listing.then(() => { relisting = null; return list(true); }));
     if (listing) return listing;
     if (!force && listed.answer && Date.now() - listed.at < LIST_MS) return Promise.resolve(listed);
     listing = (async () => {

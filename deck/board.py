@@ -256,7 +256,7 @@ def boards(cfg, max_age=None):
         if LISTED["signed"] == signed:  # a list read under a sign-in that has changed since is not kept
             LISTED.update(at=time.time(), boards=found, problems=problems, personal=alone)
     if not unread:  # a personal account has no boards to lose, so the others' gone boards are still forgotten
-        forget_gone({board["key"] for board in found}, began)
+        forget_gone({board["key"] for board in found}, began, signed)
     return {"boards": list(found), "problems": problems, "personal": alone}
 
 
@@ -266,7 +266,7 @@ def relist():
         LISTED.update(at=0, boards=None, problems=[], personal=[], signed=LISTED["signed"] + 1)
 
 
-def forget_gone(keys, began):
+def forget_gone(keys, began, signed=None):
     """Forget the boards that left the list (deleted, or of an owner no project names any more): their
     saved copies, their rows in memory and their watch, so the loop reads them no more. A board's items
     stay on disk only while the deck may still read it. A read of one already under way when it left
@@ -274,9 +274,12 @@ def forget_gone(keys, began):
     answer keeps its copies.
 
     The list began at `began`. A board dropped after that is still forgotten, even when the list names
-    it: the list read the owners as they were before, so it does not clear that board's mark in GONE."""
+    it: the list read the owners as they were before, so it does not clear that board's mark in GONE. A list read
+    under the sign-in count `signed` forgets nothing once a sign-in or sign-out has changed it (relist)."""
     kept = {disk(key).name for key in keys}
     with BOARD_LOCK:
+        if signed is not None and LISTED["signed"] != signed:
+            return
         drop([key for key in {*CACHE, *WATCHED} if key not in keys])
         for key in [key for key, at in GONE.items() if key in keys and at < began]:
             del GONE[key]  # on the list again
