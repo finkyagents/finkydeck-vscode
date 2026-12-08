@@ -5,6 +5,7 @@ interface's strings, and what they show is the task's own worker and reviewer.""
 import ast
 import re
 import unittest
+from unittest.mock import patch
 
 from support import ROOT
 
@@ -54,6 +55,17 @@ class AgentNames(unittest.TestCase):
         self.assertIn("Claude reviewed your earlier work", note)
         self.assertIn(f"end it with `{tasks.ANSWERS}`", note)
         self.assertIsNone(NAMES.search(tasks.ANSWERS))
+
+    def test_a_revision_note_names_no_agent_for_the_next_review(self):
+        # The next review runs on the reviewer the project names then, which may not be the one that gave the findings.
+        note = tasks.findings_note([], {"reviewer": "claude", "review": {"verdict": "REVISE", "reviewer": "claude"}})
+        self.assertIn("Claude reviewed your earlier work", note)
+        self.assertNotIn("Claude then checks", note)
+        self.assertIn("The reviewer then checks the revision", note)
+        with patch("deck.tasks.reviewed_before", return_value=("abc", [{"claim": "Wrong"}])):
+            kept = tasks.kept_answers({}, {"reviewer": "claude", "round": 2})
+        self.assertIn("The reviewer then checks this revision", kept)
+        self.assertIsNone(NAMES.search(kept))
 
     def test_a_saved_verdict_names_the_reviewer_that_gave_it(self):
         # A new round may begin its review on another agent while the last round's verdict still shows.

@@ -697,9 +697,13 @@ test("a task page opens on what needs you, and has a tab only for what the task 
                                  review: { verdict: "REVISE" }, tests: { passed: false, round: 1 } })),
                    ["question", "report", "findings", "changes", "tests", "session", "brief"]);
   assert.equal(model.taskTabs(detail({ state: "answered", last: "Done." }))[0].label, "Last message");
-  assert.equal(model.taskTabs(detail({ review: { verdict: "APPROVED" }, agents: { worker: "Copilot", reviewer: "Copilot", reviewed_by: "Claude" } }))[0].label,
-               "Claude findings");  // the agent that gave the verdict, not the one a later round's review runs on
-  assert.equal(model.taskTabs(detail({ review: { verdict: "APPROVED" }, agents: { worker: "Copilot", reviewer: "Claude", reviewed_by: "" } }))[0].label,
+  // The tab names the agent whose findings the page shows, as the deck sends it: a later round's findings can come
+  // from another agent than the saved verdict.
+  const agents = { worker: "Copilot", reviewer: "Copilot", reviewed_by: "Claude" };
+  assert.equal(model.taskTabs(detail({ review: { verdict: "APPROVED" }, agents, findings_by: "Claude" }))[0].label, "Claude findings");
+  assert.equal(model.taskTabs(detail({ review: { verdict: "APPROVED" }, findings: [{ claim: "Wrong" }], agents, findings_by: "Copilot" }))[0].label,
+               "Copilot findings");
+  assert.equal(model.taskTabs(detail({ review: { verdict: "APPROVED" }, agents: { worker: "Copilot", reviewer: "Claude", reviewed_by: "" }, findings_by: "" }))[0].label,
                "Findings");
   assert.deepEqual(keys(detail({ worktree: null, waiting: true, asked: "" })), ["brief"]);  // a question with no text has no tab
 });
@@ -1067,7 +1071,10 @@ test("limit rows take each source's label from the deck, and an agent that repor
 test("a deck that sends no labels has its sources shown by its own keys, and no agent named for them", () => {
   const { labels, ...bare } = limits;
   const rows = model.limitRows(bare, 1000);
-  assert.deepEqual([labels.codex, rows[0].label, rows[3].label, rows[3].agent], ["Codex", "claude 5h", "codex 5h", "codex"]);
+  // The key tells the rows apart; it is no agent's name, so a tooltip about reviews names none.
+  assert.deepEqual([labels.codex, rows[0].label, rows[3].label, rows[3].agent], ["Codex", "claude 5h", "codex 5h", ""]);
+  assert.deepEqual([rows[0].waits, rows[3].waits], ["New work waits", "New reviews wait"]);
+  assert.equal(model.limitRows(limits, 1000)[3].waits, "New Codex reviews wait");
   const runner = { paused: false, slots: 3, in_use: 0, idle: 0, hold: null, queue_reason: "", error: "", windows: [], limits: bare };
   assert.equal(model.deckModel({ state: { runner, tasks: [] }, offline: null, url: "u", now: 1000, versions: {} }).codexWaits, "Reviews wait");
   assert.match(model.statusBar({ runner, tasks: [] }).tooltip, /\nReviews wait: Codex 5h window/);

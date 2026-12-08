@@ -270,6 +270,24 @@ class TaskCallTest(ApiTest):
                 patch("deck.web.shutil.which", lambda name: f"/bin/{name}"):
             self.assertEqual(call(f"/api/task/{task['id']}/log"), (200, {"text": f"● Read .env\n{fake['redacted']}\n"}))
 
+    def test_a_tasks_findings_are_named_for_the_review_that_wrote_them(self):
+        # A new round's review can finish on another agent before the loop records its verdict, while the
+        # last round's verdict, by the first agent, still shows on the page.
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+        self.edit(tasks.get(1), "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            self.tick("done")
+        task = tasks.get(1) | {"round": 2, "state": "reviewing", "reviewer": "claude"}
+        tasks.save(task)
+        finding = {"severity": "warning", "file": "a.txt", "line": 1, "claim": "Wrong", "why_it_matters": "Breaks", "fix": None}
+        tasks.review_file(task).write_text(json.dumps({"verdict": "REVISE", "summary": "Checked.", "findings": [finding]}),
+                                           encoding="utf-8")
+        detail = web.task_detail(self.cfg, task)
+        self.assertEqual((detail["agents"]["reviewed_by"], detail["findings_by"], len(detail["findings"])), ("Codex", "Claude", 1))
+        tasks.review_file(task).unlink()  # with no findings of this round's own, the page shows the saved verdict's
+        self.assertEqual(web.task_detail(self.cfg, task)["findings_by"], "Codex")
+
     def test_a_tasks_page_its_changes_and_files_and_nothing_outside_its_worktree(self):
         call = self.api()
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
