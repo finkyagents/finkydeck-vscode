@@ -1293,22 +1293,25 @@ ADDED_SKILLS = "deck-skills"
 
 def skill_of(cfg, task, agent):
     """The skill the task's session is told to run, and the folder the deck copies into its added folder, or None.
-    A skill is looked for in the skills_path, then in the worktree's committed .claude/skills, then in Claude
-    Code's own folder; a command file, .claude/commands/<name>.md, in the worktree or Claude's folder is one
-    too. A research or dev stage whose skill is in none of them runs the deck's brief (""); the other stages
+    A skill is looked for in the skills_path, then in the worktree's committed .claude/skills, then in the
+    folders Claude Code loads skills from itself: managed settings', its own and the main checkout's; a command
+    file, .claude/commands/<name>.md, in the worktree or Claude's folder is one too. A research or dev stage whose skill is in none of them runs the deck's brief (""); the other stages
     have no brief, so they keep the name. Another agent takes no added folder, so it is given the name alone."""
     name = stage_skill(cfg, task)
     if not name or agent.name != "claude":
         return name, None
-    root = skills_root(cfg["projects"][task["project"]])
+    project = cfg["projects"][task["project"]]
+    root = skills_root(project)
     worktree, own = work(task) / ".claude", own_claude()
+    above = (managed_skills(), own / "skills")  # what Claude Code runs over any project skill
     if root and has_skill(root, name):
-        return shadowed(name, worktree / "skills", own / "skills"), root / name
+        return shadowed(name, *above, project_skills(project, task)), root / name
     if has_skill(worktree / "skills", name):
-        # Claude Code runs Claude's own skill over the worktree's, so a shadowed one is delivered as a copy.
-        told = shadowed(name, own / "skills")
+        # A worktree skill that one above it shadows is delivered as a copy, so the worktree's runs.
+        told = shadowed(name, *above)
         return told, (None if told == name else worktree / "skills" / name)
-    found = has_skill(own / "skills", name) or any((place / "commands" / f"{name}.md").is_file() for place in (worktree, own))
+    found = (any(has_skill(place, name) for place in (*above, project_skills(project, task)))
+             or any((place / "commands" / f"{name}.md").is_file() for place in (worktree, own)))
     return (name if found or task["kind"] not in ("research", "dev") else ""), None
 
 
@@ -1329,9 +1332,21 @@ def has_skill(place, name):
 
 
 def shadowed(name, *above):
-    """The name a skill in the added folder runs under: Claude Code runs a same-named skill of Claude's own
-    folder or of the worktree in its place, and the added folder's under the folder's name."""
+    """The name a skill in the added folder runs under: Claude Code runs a same-named skill of managed settings,
+    of its own folder or of the project in its place, and the added folder's under the folder's name."""
     return f"{ADDED_SKILLS}:{name}" if any(has_skill(place, name) for place in above) else name
+
+
+def project_skills(project, task):
+    """The project skills Claude Code loads in the task's worktree: the worktree's own .claude/skills, or the
+    main checkout's when the worktree has none."""
+    skills = work(task) / ".claude" / "skills"
+    return skills if skills.is_dir() else Path(project["path"]) / ".claude" / "skills"
+
+
+def managed_skills():
+    """The skills managed settings deploy, which Claude Code runs over every other."""
+    return system.claude_managed() / ".claude" / "skills"
 
 
 def own_claude():
@@ -1364,11 +1379,14 @@ def deliver(task, source):
     within = work(task).resolve() if source.is_relative_to(work(task)) else None
     if within and not source.resolve().is_relative_to(within):
         raise Hold(f"The {source.name} skill in the worktree leads out of the worktree; the deck does not copy it")
+    copies = added / ".claude" / "skills"
     try:
-        shutil.copytree(source, added / ".claude" / "skills" / source.name,
-                        ignore=lambda directory, names: left_out(Path(directory), names, within))
+        shutil.copytree(source, copies / source.name, ignore=lambda directory, names: left_out(Path(directory), names, within))
     except (OSError, shutil.Error) as error:
         raise Hold(f"The deck could not copy the {source.name} skill for the session: {error}") from error
+    if not has_skill(copies, source.name):  # its SKILL.md was a link the copy left out: the session could not run it
+        shutil.rmtree(added, ignore_errors=True)
+        raise Hold(f"The {source.name} skill's SKILL.md leads out of the worktree; the deck does not copy it")
     return [str(added)]
 
 
@@ -1377,8 +1395,17 @@ def left_out(directory, names, within):
     (copytree's own check follows a relative link from the deck's working folder), and, when `within` is
     given, one that leads out of it."""
     def kept(target):
-        return target.exists() and (within is None or target.is_relative_to(within))
-    return {name for name in names if (directory / name).is_symlink() and not kept((directory / name).resolve())}
+        return target is not None and (within is None or target.is_relative_to(within))
+    return {name for name in names if (directory / name).is_symlink() and not kept(target_of(directory / name))}
+
+
+def target_of(link):
+    """Where a link leads, or None when it leads nowhere: to nothing, or round a loop of links, which
+    resolve() raises RuntimeError for before Python 3.13."""
+    try:
+        return link.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
 
 
 def access(cfg, project):

@@ -295,7 +295,10 @@ order:
 
 1. the project's `skills_path`, else the deck's;
 2. the worktree's committed `.claude/skills`;
-3. Claude Code's own folder, `~/.claude/skills` (`$CLAUDE_CONFIG_DIR/skills` when that is set);
+3. the folders Claude Code loads skills from itself: the `.claude/skills` of its managed settings folder
+   (`/Library/Application Support/ClaudeCode` on macOS), its own folder, `~/.claude/skills`
+   (`$CLAUDE_CONFIG_DIR/skills` when that is set), and, when the worktree has no `.claude/skills`, the main
+   checkout's;
 4. a command file, `.claude/commands/<name>.md`, in the worktree or Claude Code's own folder;
 5. none of them: a research or dev task runs the deck's brief, and a spec, tickets or decision task, which
    has no brief, is still told to use the skill by name.
@@ -309,14 +312,15 @@ of a folder named `deck-skills` that the worker gets with `--add-dir`, before an
 Claude Code loads the skills of such a folder. The copy is made again at every start. It is outside the
 worktree, so nothing of it is committed or shows in `git status`, and a session that writes in it changes no
 skill another session runs. A relative link in the skill is copied as the file it leads to; a link that
-leads nowhere is left out, and so is a link of a worktree's skill that leads out of the worktree. A worktree's skill whose folder is
-a link out of the worktree holds the task. A `skills_path` that is not a folder holds the task. Copilot takes no added
+leads nowhere or round a loop is left out, and so is a link of a worktree's skill that leads out of the worktree. A worktree's skill whose folder or
+`SKILL.md` is a link out of the worktree holds the task. A `skills_path` that is not a folder holds the task. Copilot takes no added
 folder, so a Copilot worker is told the skill's name alone.
 
-Claude Code runs a skill of its own folder over the worktree's of the same name, and either over one in an
-added folder, which then runs as `deck-skills:<name>`. So when a skill of a later place has the same name,
-the deck tells the session `deck-skills:<name>`, and a worktree's skill that Claude Code's own would hide is
-delivered as a copy too. That name needs Claude Code 2.1.309 or later.
+Claude Code runs a managed skill over its own folder's, that over the project's of the same name, and each
+over one in an added folder, which then runs as `deck-skills:<name>`. The project's are the worktree's, or the
+main checkout's when the worktree has no `.claude/skills`. So when a skill of a later place has the same name,
+the deck tells the session `deck-skills:<name>`, and a worktree's skill that a managed or Claude Code's own
+skill would hide is delivered as a copy too. That name needs Claude Code 2.1.309 or later.
 
 ## Board status
 
