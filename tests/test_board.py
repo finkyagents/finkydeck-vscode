@@ -249,6 +249,20 @@ class BoardTest(ProjectTest):
         self.github.fail.clear()
         self.assertEqual([entry["key"] for entry in board.boards(self.cfg)["boards"]], ["acme/1"])
 
+    def test_a_list_read_across_a_sign_in_forgets_no_board(self):
+        self.widgets()
+        board.watch("acme/2")  # a board the new sign-in may list, which the earlier one's list lacks
+        reading = board.graphql
+
+        def signed_in_meanwhile(*args, **variables):
+            try:
+                return reading(*args, **variables)
+            finally:
+                board.relist()
+        with patch("deck.board.graphql", signed_in_meanwhile):
+            board.boards(self.cfg)
+        self.assertEqual(board.watched(), ["acme/2"])
+
     @unittest.skipIf(sys.platform == "win32", "Windows opens no folder as a descriptor")
     def test_a_boards_folder_that_cannot_be_read_still_lists_the_boards(self):
         self.widgets()
