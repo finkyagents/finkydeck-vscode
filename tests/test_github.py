@@ -198,15 +198,15 @@ class GitHubTest(unittest.TestCase):
             self.assertEqual([github.client().token() for _ in range(2)], ["first-token", "second-token"])
 
     def test_no_command_line_of_the_deck_runs_gh_but_to_ask_for_its_sign_in(self):
-        """The deck's GitHub calls go through the client; gh is run only for the token it is signed in with, and
-        by doctor for that sign-in's scopes."""
+        """The deck's GitHub calls go through the client; gh is run only for the token it is signed in with, by
+        doctor for that sign-in's scopes, and by the Copilot worker to tell whether gh, Copilot's fallback, is signed in."""
         found = []
         for path in sorted((Path(__file__).resolve().parent.parent / "deck").glob("*.py")):
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                 words = [item.value if isinstance(item, ast.Constant) else None for item in getattr(node, "elts", [])[:2]]
                 if isinstance(node, ast.List) and words[:1] == ["gh"]:
                     found.append((path.name, words[1]))
-        self.assertEqual(sorted(found), [("__main__.py", "auth"), ("github.py", "auth")])
+        self.assertEqual(sorted(found), [("__main__.py", "auth"), ("copilot.py", "auth"), ("github.py", "auth")])
 
     def test_the_gh_provider_reads_gh_auth_token_and_cannot_tell_its_expiry(self):
         with patch("deck.tools.run", side_effect=[f"{SHAPED}\n", "", FileNotFoundError(2, "No such file")]) as run:
