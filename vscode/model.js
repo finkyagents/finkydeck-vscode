@@ -97,9 +97,14 @@ function shellProgram(program, shell) {
 }
 
 // The Attach terminal's options. hideFromUser keeps the Python Environments extension from typing
-// `source .../activate` into it, which could land in Claude's input; show() still brings it up.
-function attachTerminal(id, cwd) {
-  return { name: `Deck #${id}`, cwd, hideFromUser: true };
+// `source .../activate` into it, which could land in Claude's input; show() still brings it up. `env` is the
+// task's attach_env: only the Copilot home the deck's turns ran with is taken, as an absolute path, so
+// `--resume` looks in the session store that holds the session.
+function attachTerminal(id, cwd, env) {
+  const home = env && typeof env === "object" && Object.keys(env).length === 1 ? env.COPILOT_HOME : undefined;
+  const ok = typeof home === "string" && home.length <= 4096 && home.startsWith("/") &&
+    ![...home].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
+  return { name: `Deck #${id}`, cwd, hideFromUser: true, ...(ok ? { env: { COPILOT_HOME: home } } : {}) };
 }
 
 function needsCount(state) {

@@ -10,8 +10,8 @@ A project's own bot App (its bot.app_id and bot.installation_id) opens its pull 
 the App's installation tokens with JWTs that AppKey signs with the App's private key, read from the login Keychain
 for each signing.
 
-The deck's other issue, label and pull request calls, and its reads of checks and their logs, go as the account gh
-is signed in with (client)."""
+The deck's other issue, label and pull request calls, its Projects board's reads and writes, and its reads of checks
+and their logs, go as the account gh is signed in with (client)."""
 import contextlib
 import datetime
 import functools
@@ -756,7 +756,7 @@ class ActiveGhToken(GhToken):
 
 @functools.cache
 def client():
-    """The client of the deck's issue, label and pull request calls, with the token gh is signed in with."""
+    """The client of the deck's issue, label, board and pull request calls, with the token gh is signed in with."""
     return Client(ActiveGhToken())
 
 

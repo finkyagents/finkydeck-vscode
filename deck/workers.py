@@ -63,6 +63,11 @@ class Worker(Protocol):
     def attach(self, session_id):
         """The command line that opens the session for the owner to talk to."""
 
+    def attach_env(self, session_id, pass_env=()):
+        """What the terminal that attach's command runs in is given of its environment, so the agent there finds
+        the session, whose turns ran with `pass_env`. None but the folder it keeps sessions in, never a credential."""
+        return {}
+
     def stop(self, session_id, pass_env=()):
         """Stop the session."""
 

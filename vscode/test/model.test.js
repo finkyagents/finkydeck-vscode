@@ -1228,10 +1228,21 @@ test("the Attach terminal is created hidden, so no environment activation is typ
   assert.deepEqual(model.attachTerminal(7, "/w"), { name: "Deck #7", cwd: "/w", hideFromUser: true });
 });
 
+test("the Attach terminal is given the Copilot home the deck's turns ran with, and nothing else of the task's", () => {
+  assert.deepEqual(model.attachTerminal(7, "/w", { COPILOT_HOME: "/srv/work/.copilot" }),
+                   { name: "Deck #7", cwd: "/w", hideFromUser: true, env: { COPILOT_HOME: "/srv/work/.copilot" } });
+  for (const env of [undefined, null, {}, "COPILOT_HOME=/x", { COPILOT_HOME: "relative" }, { COPILOT_HOME: 5 },
+                     { COPILOT_HOME: "/x\nid" }, { COPILOT_GITHUB_TOKEN: "gho_x" }, { COPILOT_HOME: "/x", PATH: "/tmp" }]) {
+    assert.deepEqual(model.attachTerminal(7, "/w", env), { name: "Deck #7", cwd: "/w", hideFromUser: true }, JSON.stringify(env));
+  }
+});
+
 test("Attach types only the deck's attach command, every word of it checked like a session id", () => {
   const id = "aa8b4bdc-739d-4a0e-8017-edcddd568696";
   assert.equal(model.attachLine({ attach: ["claude", "attach", id] }, "/opt/bin/claude"), `/opt/bin/claude attach ${id}`);
-  assert.equal(model.attachLine({ attach: ["copilot", "--resume", id] }, "claude"), `copilot --resume ${id}`);
+  // Copilot's own session as the deck gives it: typed as it is, never as this window's Claude command.
+  assert.equal(model.attachLine({ attach: ["copilot", "--disable-builtin-mcps", "--resume", id] }, "/opt/bin/claude"),
+               `copilot --disable-builtin-mcps --resume ${id}`);
   for (const attach of [undefined, null, "claude attach x", [], ["claude"], ["claude", "attach", "x; rm -rf ~"], ["claude", "attach", "$(id)"],
                         ["claude", "attach", "a b"], ["claude", "attach", "-x"], ["-claude", "attach", id], ["/bin/sh", "-c", "id"],
                         ["claude", "attach", "a".repeat(65)], ["claude", "attach", 5], Array(9).fill("x")]) {

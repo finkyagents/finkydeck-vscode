@@ -1,8 +1,9 @@
 # The board
 
 The board is a GitHub Project (v2), opened in a VS Code editor tab. From it you run issues as tasks,
-move cards, set priorities and add issues. The deck reads and writes the board with `gh api graphql`, so
-`gh` must be signed in with the `project` scope (`gh auth login -s project`).
+move cards, set priorities and add issues. The deck reads and writes the board through GitHub's GraphQL API
+with the token `gh` is signed in with, so `gh` must be signed in with the `project` scope
+(`gh auth login -s project`).
 
 <!-- SCREENSHOT board-grouped: the board grouped by epic, dark theme, made-up data -->
 

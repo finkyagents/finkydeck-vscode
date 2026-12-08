@@ -1,7 +1,7 @@
 """The board: a GitHub Projects board read whole, then by stamp and delta, kept in memory and on disk; its
 writes (Status, Priority, a new issue), each checked against the rows and fields the deck has read; where
-a ticket stands for Run ready; and the Status syncs the task state machine asks for. gh answers for the
-fake board acme/1."""
+a ticket stands for Run ready; and the Status syncs the task state machine asks for. The GitHub client's
+double answers for the fake board acme/1."""
 
 import importlib.util
 import unittest
@@ -453,7 +453,7 @@ class BoardTest(ProjectTest):
         self.fake.api.clear()
         row = board.set_priority(self.cfg, "PVTI_5", "IFSSO_low")
         self.assertEqual((row["priority"], row["priority_id"]), ("Low", "IFSSO_low"))
-        self.assertEqual(self.over_http(), ["BoardPriority"])  # an issue field, set through the deck's client
+        self.assertEqual(self.over_http(), ["BoardItem", "BoardPriority", "BoardItem"])  # an issue field, read again after
         self.assertEqual(github.calls[-2][1]["input"], {"issueId": "I_5", "issueFields": [
             {"fieldId": "IFSS_prio", "singleSelectOptionId": "IFSSO_low"}]})
         self.assertIsNone(board.set_priority(self.cfg, "PVTI_5", None)["priority"])
@@ -468,7 +468,7 @@ class BoardTest(ProjectTest):
         del github.items["PVTI_4"]
         # An item that left the board: GitHub refuses the write, and reading it again drops it.
         del github.items["PVTI_6"]
-        with self.assertRaisesRegex(tools.Hold, "^GitHub: Could not resolve to a node with the global id of 'PVTI_6'$"):
+        with self.assertRaisesRegex(tools.Hold, "^GitHub refused POST /graphql: Could not resolve to a node with the global id of 'PVTI_6'$"):
             board.move(self.cfg, "PVTI_6", "s_ready")
         with self.assertRaisesRegex(board.Gone, "^That item is no longer on the board$"):
             board.refresh("acme/1", "PVTI_6")
@@ -494,8 +494,8 @@ class BoardTest(ProjectTest):
         self.assertNotIn("BoardCreate", github.ops())
         self.fake.api.clear()
         made = board.create(self.cfg, **good)
-        # The repository's label and the new issue are asked of GitHub through the deck's client, not gh.
-        self.assertEqual(self.over_http(), ["RepoLabel", "BoardCreate"])
+        # The repository's label, then the new issue, its Status and the card read again.
+        self.assertEqual(self.over_http(), ["RepoLabel", "BoardCreate", "BoardMove", "BoardItem"])
         sent = next(variables for operation, variables in github.calls if operation == "BoardCreate")["input"]
         self.assertEqual(sent, {"repositoryId": "R_widgets", "title": "Find out", "body": "Why?", "projectV2Ids": ["PVT_acme1"],
                                 "labelIds": ["LA_kind:research"], "parentIssueId": "I_5",
@@ -749,7 +749,7 @@ class BoardTest(ProjectTest):
         board.drain(self.cfg)
         task = tasks.get(made["id"])
         self.assertEqual((task["state"], self.github.status(6)), ("merged", "Review"))
-        self.assertIn("Board Status not set for merged: `gh api graphql` failed: gh: BoardMove refused", task["history"][-1]["text"])
+        self.assertIn("Board Status not set for merged: GitHub refused POST /graphql: BoardMove refused", task["history"][-1]["text"])
         # A task with no issue, or in a project without a GitHub repository, has no card to move.
         self.assertNotIn("board_sync", tasks.add(self.cfg, "widgets", "dev", "No issue", "Do it"))
         self.assertNotIn("board_sync", tasks.add(self.cfg, "demo", "dev", "Local", "Do it", issue=3))
@@ -804,19 +804,37 @@ class BoardTest(ProjectTest):
         self.assertEqual((entry["names"]["status"], entry["fields"]["status"]), ("Stage", None))  # re-read under the new names
         self.assertEqual(old, "PVTSSF_status")
 
-    def test_a_graphql_body_goes_through_a_private_file_that_is_removed_after(self):
-        seen = []
+    def test_every_board_call_goes_through_the_deck_github_client_and_none_runs_gh(self):
+        self.widgets()
+        self.github.issue(5, "Five", "kind:implementation")
+        self.fake.api.clear()
+        board.boards(self.cfg)
+        board.view(self.cfg, "acme/1")
+        board.CACHE["acme/1"]["checked"] = 0
+        board.sync("acme/1")
+        board.move(self.cfg, "PVTI_5", "s_ready")
+        board.move(self.cfg, "PVTI_5", None)
+        board.set_priority(self.cfg, "PVTI_5", "IFSSO_low")
+        board.create(self.cfg, key="acme/1", repo="acme/widgets", title="New", body="", kind="research",
+                     priority=None, parent=None, status=None)
+        board.viewer()
+        task = tasks.add(self.cfg, "widgets", "dev", "Five", "Work issue 5", issue=5)
+        board.set_status(self.cfg, task, "queued")
+        self.assertEqual(self.fake.gh, [])
+        self.assertEqual(set(self.over_http()), {"Boards", "BoardSchema", "BoardStamp", "BoardItems", "BoardItem", "BoardMove",
+                                                 "BoardClear", "BoardPriority", "RepoLabel", "BoardCreate", "Viewer", "IssueItems"})
+        self.assertEqual(self.over_http(), self.github.ops())  # the fake board answered nothing that came another way
+        self.assertEqual(set(self.fake.tokens), {"fake-token"})
 
-        def run(args, **kwargs):
-            path = Path(args[4])
-            seen.append((path, path.stat().st_mode & 0o777, json.loads(path.read_text(encoding="utf-8"))))
-            return json.dumps({"errors": [{"message": "Bad credentials ☹"}]})
-        with patch("deck.tools.run", run), self.assertRaisesRegex(tools.Hold, "^GitHub: Bad credentials ☹$"):
-            board.graphql(board.VIEWER_QUERY, note="Café ✓")
-        (path, mode, sent), = seen
-        self.assertEqual((mode, sent), (0o600, {"query": board.VIEWER_QUERY, "variables": {"note": "Café ✓"}}))
-        self.assertFalse(path.exists())
-
+    def test_a_board_call_github_refuses_is_a_hold_saying_what_github_said(self):
+        self.widgets()
+        self.github.issue(5, "Five", "kind:implementation")
+        board.view(self.cfg, "acme/1")
+        del self.github.items["PVTI_5"]
+        with self.assertRaisesRegex(tools.Hold, "^GitHub refused POST /graphql: Could not resolve to a node with the global "
+                                                 "id of 'PVTI_5'$"):
+            board.move(self.cfg, "PVTI_5", "s_ready")
+        self.assertEqual(self.fake.gh, [])
 
 if __name__ == "__main__":
     unittest.main()

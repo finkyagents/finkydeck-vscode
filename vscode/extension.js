@@ -364,7 +364,7 @@ function activate(context) {
     }
     if (!terminal) {
       terminal = vscode.window.createTerminal({
-        ...model.attachTerminal(id, cwd && fs.existsSync(cwd) ? cwd : undefined), iconPath: new vscode.ThemeIcon("layers"),
+        ...model.attachTerminal(id, cwd && fs.existsSync(cwd) ? cwd : undefined, now.attach_env), iconPath: new vscode.ThemeIcon("layers"),
       });
       terminals.set(key, { terminal, line });
       terminal.sendText(line);

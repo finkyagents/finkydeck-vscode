@@ -1181,8 +1181,11 @@ def stand_in(cfg, task, role, agent):
 
 def signed_out(cfg, task, role, agent):
     """The hold of a task whose `role` is about to start `agent` while it is signed out, or None. The sign-in
-    is read again here rather than trusted from an earlier read: the owner may have signed out since."""
-    if tools.signed_in(agent, passed_env(cfg), fresh=True):
+    is read again here rather than trusted from an earlier read: the owner may have signed out since. It is read
+    with the environment the agent starts with: every project's pass_env for Claude, the task's project's own for
+    another, as its turns and reviews get."""
+    pass_env = passed_env(cfg) if agent == "claude" else sorted(cfg["projects"][task["project"]]["pass_env"])
+    if tools.signed_in(agent, pass_env, fresh=True):
         return None
     return tools.sign_in_fix(agent) + stand_in(cfg, task, role, agent)
 
