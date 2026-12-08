@@ -1,6 +1,7 @@
 """The reviewer interface: which reviewer a project's role picks, a stand-in reviewer driving the review
-and revision rounds through it the way Codex does, and Copilot's review, whose reply is checked and repaired
-here. Claude, gh and copilot are faked; git runs for real."""
+and revision rounds through it the way Codex does, Copilot's review, whose reply is checked and repaired
+here, and Claude's, which waits for Claude's usage like a session. Claude, gh and copilot are faked; git
+runs for real."""
 
 import importlib.util
 import unittest
@@ -10,6 +11,7 @@ if importlib.util.find_spec("deck.reviewers") is None:
 
 import json
 import os
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -75,9 +77,11 @@ class ReviewersTest(ProjectTest):
                          (self.double, self.cfg["projects"]["demo"]["reviewer"]))
         project["reviewer"]["agent"] = "copilot"
         self.assertEqual(reviewers.chosen(project), (reviewers.REVIEWERS["copilot"], project["reviewer"]))
-        # The deck has no reviewer on Claude yet: Codex reviews, on its own defaults, since gpt-6.2-sol names
-        # no Claude model the owner meant for Codex.
         project["reviewer"]["agent"] = "claude"
+        self.assertEqual(reviewers.chosen(project), (reviewers.REVIEWERS["claude"], project["reviewer"]))
+        # An agent the deck has no reviewer for: Codex reviews, on its own defaults, since gpt-6.2-sol names
+        # no model the owner meant for Codex.
+        project["reviewer"]["agent"] = "gemini"
         self.assertEqual(reviewers.chosen(project), (reviewers.REVIEWERS["codex"], {}))
 
     def test_a_stand_in_reviewer_drives_a_revision_round(self):
@@ -338,6 +342,156 @@ class CopilotTest(ProjectTest):
         task = self.tick_until(task, "held")
         self.assertEqual((task["held_from"], self.calls), ("reviewing", []))
         self.assertIn(f"more than the {reviewers.DIFF_MOST} characters", task["reason"])
+
+
+def result_of(review, **fields):
+    """What `claude -p --output-format json --json-schema ...` prints for a session that returned `review`."""
+    return json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "Done.",
+                       "session_id": "0b3f", "structured_output": review, **fields})
+
+
+class ClaudeTest(ProjectTest):
+    """Claude's review: one blocking `claude -p` in a new session that saves nothing, with Read, Grep and Glob
+    alone, the findings schema as its output schema and the diff in its prompt, started only while Claude's
+    usage reading lets new work start."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg["projects"]["demo"]["reviewer"] = {"agent": "claude", "model": "opus", "effort": "high",
+                                                    "recheck_effort": "low"}
+        self.replies, self.calls = [], []
+        others = tools.run
+
+        def run(args, cwd=None, timeout=60, raw=False, env=None, **passed):
+            if args[:2] != ["claude", "-p"]:
+                return others(args, cwd, timeout, raw, env=env, **passed)
+            self.calls.append({"args": [str(arg) for arg in args], "cwd": cwd, "timeout": timeout, "env": env,
+                               "shown": passed.get("shown")})
+            reply = self.replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        for patcher in (patch("deck.tools.run", run), inline_threads()):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        tools._admission.update(at=time.time(), hold=None)  # a fresh reading with room in every window
+
+    tick_until = ReviewersTest.tick_until
+
+    def option(self, call, name):
+        """The value `call` gives option `name`, written as name=value."""
+        values = [arg.split("=", 1)[1] for arg in call["args"] if arg.startswith(f"{name}=")]
+        return values[0] if values else None
+
+    def review(self, *replies, recheck=False, pass_env=("NODE_OPTIONS",)):
+        """Run one Claude review of a new commit on `replies`; its findings as tools.read_review reads them, or
+        None and the reason in its .error file."""
+        self.replies = list(replies)
+        result = Path(self.temp.name) / "review.json"
+        for path in (result, result.with_suffix(".error")):
+            path.unlink(missing_ok=True)
+        with (self.repo / "a.txt").open("a", encoding="utf-8") as file:
+            file.write("one\n")
+        tools.git("add", "a.txt", cwd=self.repo)
+        tools.git("commit", "-qm", "Add a", cwd=self.repo)
+        commits = (tools.git("rev-parse", "HEAD~1", cwd=self.repo).strip(), tools.git("rev-parse", "HEAD", cwd=self.repo).strip())
+        claude, settings = reviewers.chosen(self.cfg["projects"]["demo"])
+        claude.start(self.repo, result, "Goal: review.", settings, recheck=recheck, timeout=600,
+                     pass_env=list(pass_env), commits=commits,
+                     git=lambda *args: tools.run(["git", *args], self.repo, raw=True))
+        self.assertFalse(tools.running(result))
+        if result.exists():
+            return tools.read_review(result)
+        return None, result.with_suffix(".error").read_text(encoding="utf-8")
+
+    def test_claude_reviews_in_a_new_read_only_session_with_the_schema_and_the_diff_in_its_prompt(self):
+        with patch.dict(os.environ, {"GH_TOKEN": "t", "NODE_OPTIONS": "--x", "ANTHROPIC_BASE_URL": "http://proxy"}):
+            self.assertEqual(self.review(result_of(APPROVED)), APPROVED)
+        call, = self.calls
+        args, prompt = call["args"], call["args"][-1]
+        self.assertEqual((args[:2], call["cwd"], call["shown"]), (["claude", "-p"], self.repo, "claude -p"))
+        self.assertLessEqual(call["timeout"], 600)
+        # A new session that keeps no transcript: it never sees the worker's, and leaves none to resume.
+        self.assertIn("--no-session-persistence", args)
+        for flag in ("--resume", "-r", "--continue", "-c", "--session-id", "--fork-session"):
+            self.assertFalse(any(arg == flag or arg.startswith(f"{flag}=") for arg in args), flag)
+        # It reads, searches and lists the worktree's files, and nothing else: no shell, edits or MCP servers,
+        # and none of the settings or hooks the branch under review may have written. Its one allow rule is
+        # the worktree's: a read anywhere else would ask, and dontAsk refuses it.
+        self.assertIn("--restricted", args)
+        self.assertEqual(self.option(call, "--tools"), "Read,Grep,Glob")
+        self.assertEqual(self.option(call, "--allowedTools"), f"Read(/{self.repo.resolve()}/**)")
+        self.assertEqual(self.option(call, "--permission-mode"), "dontAsk")
+        self.assertIn("--strict-mcp-config", args)
+        self.assertEqual(json.loads(self.option(call, "--mcp-config")), {"mcpServers": {}})
+        self.assertEqual(json.loads(self.option(call, "--settings")), {"disableAllHooks": True, "autoMemoryEnabled": False})
+        self.assertEqual(json.loads(self.option(call, "--json-schema")), SCHEMA_ECHO)
+        self.assertEqual(self.option(call, "--output-format"), "json")
+        self.assertEqual((self.option(call, "--model"), self.option(call, "--effort")), ("opus", "high"))
+        # Every option takes its value after "=", so none can take the prompt, the last argument, as its own.
+        options = [arg for arg in args[2:-1] if arg.startswith("--")]
+        self.assertEqual(args[2:-1], options)
+        for words in ("Goal: review.", "diff --git a/a.txt b/a.txt", "+one"):
+            self.assertIn(words, prompt, words)
+        self.assertEqual((call["env"].get("GH_TOKEN"), call["env"].get("NODE_OPTIONS"),
+                          call["env"].get("ANTHROPIC_BASE_URL")), (None, "--x", "http://proxy"))
+
+    def test_a_recheck_takes_its_own_effort_and_a_role_with_none_names_none(self):
+        revise = {"verdict": "REVISE", "summary": "One defect.", "findings": [{
+            "severity": "warning", "file": "a.txt", "line": 1, "claim": "Wrong", "why_it_matters": "Breaks", "fix": None}]}
+        self.assertEqual(self.review(result_of(revise), recheck=True), revise)
+        self.assertEqual(self.option(self.calls[0], "--effort"), "low")
+        self.cfg["projects"]["demo"]["reviewer"] = {"agent": "claude"}
+        self.assertEqual(self.review(result_of(APPROVED)), APPROVED)
+        self.assertEqual((self.option(self.calls[1], "--model"), self.option(self.calls[1], "--effort")), (None, None))
+
+    def test_a_result_with_no_findings_the_deck_takes_leaves_an_error(self):
+        disagrees = {"verdict": "APPROVED", "summary": "x", "findings": [{
+            "severity": "critical", "file": None, "line": None, "claim": "Wrong", "why_it_matters": "Breaks", "fix": None}]}
+        self.assertEqual(self.review(result_of(disagrees)), (None, "Claude's findings disagree with its verdict"))
+        self.assertEqual(self.review(result_of(SCHEMA_ECHO)), (None, "Claude's findings do not match the schema"))
+        self.assertEqual(self.review(result_of(None)), (None, "Claude's findings do not match the schema"))
+        self.assertEqual(self.review("Not JSON at all"), (None, "Claude's review printed no result"))
+        ended = result_of(None, subtype="error_max_structured_output_retries", is_error=True, result="")
+        self.assertEqual(self.review(ended), (None, "Claude's review ended without findings: "
+                                                     "error_max_structured_output_retries"))
+        self.assertEqual(self.review(tools.Hold("`claude -p` failed: You've hit your limit")),
+                         (None, "`claude -p` failed: You've hit your limit"))
+
+    def test_findings_that_quote_a_secret_reach_disk_redacted(self):
+        fake = REDACT_CASES["cases"][2]
+        quoted = {"verdict": "APPROVED", "summary": f"It logs {fake['text']}", "findings": []}
+        self.assertEqual(self.review(result_of(quoted))["summary"], f"It logs {fake['redacted']}")
+
+    def test_a_review_waits_while_claude_usage_is_exhausted(self):
+        tools._admission["hold"] = "Claude 5h window 96%, resets 15:05"
+        self.replies = [result_of(APPROVED)]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        task = self.tick_until(task, "reviewing")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["review_hold"], self.calls),
+                         ("reviewing", "Claude 5h window 96%, resets 15:05", []))
+        tools._admission["hold"] = None  # the window reset
+        task = self.tick_until(task, "ready")
+        self.assertEqual((task["review"]["verdict"], len(self.calls)), ("APPROVED", 1))
+        self.assertIn("diff --git a/a.txt b/a.txt", self.calls[0]["args"][-1])
+
+    def test_no_review_starts_before_claude_usage_is_read(self):
+        tools._admission.update(at=0, hold="Quota not read yet")
+        self.assertEqual(reviewers.REVIEWERS["claude"].hold(75), "Quota not read yet")
+        tools._admission.update(at=time.time(), hold=None)
+        self.assertIsNone(reviewers.REVIEWERS["claude"].hold(75))
+
+    def test_a_diff_too_long_for_the_prompt_holds_the_task(self):
+        self.replies = [result_of(APPROVED)]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "".join(f"line {number}\n" for number in range(reviewers.DIFF_MOST // 8)) + "last hunk\n")
+        task = self.tick_until(task, "held")
+        self.assertEqual((task["held_from"], self.calls), ("reviewing", []))
+        self.assertIn(f"more than the {reviewers.DIFF_MOST} characters a Claude prompt carries", task["reason"])
 
 
 if __name__ == "__main__":

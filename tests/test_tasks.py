@@ -998,13 +998,13 @@ class TasksTest(ProjectTest):
         self.assertEqual((task["state"], self.fake.review_args), ("ready", []))
 
     def test_a_reviewer_the_deck_does_not_run_yet_leaves_codex_on_its_own_defaults(self):
-        self.cfg["projects"]["demo"]["reviewer"] = {"agent": "claude", "model": "opus", "effort": "max", "recheck_effort": "low"}
+        self.cfg["projects"]["demo"]["reviewer"] = {"agent": "gemini", "model": "pro", "effort": "max", "recheck_effort": "low"}
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
         self.edit(task, "one\n")
         while task["state"] != "reviewing":
             task, = self.tick("done")
-        self.assertEqual(self.fake.review_args, [("", "")])  # Codex still reviews, and opus is no Codex model
+        self.assertEqual(self.fake.review_args, [("", "")])  # Codex still reviews, and pro is no Codex model
 
     def test_sessions_get_every_projects_pass_env_and_reviews_their_own(self):
         # Claude Code's one supervisor gives every background session its environment, whichever claude

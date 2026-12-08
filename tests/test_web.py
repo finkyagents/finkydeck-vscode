@@ -830,6 +830,9 @@ class LoopTest(ApiTest):
         self.assertEqual(ages, [120, 120])  # work is queued: often
         self.assertTrue(web.reads_often([{"state": "working", "rate_limited": "resets at 5"}]))
         self.assertFalse(web.reads_often([{"state": "working"}]))
+        # A review waiting for its reviewer's usage starts from a reading taken after the window resets.
+        self.assertTrue(web.reads_often([{"state": "reviewing", "review_hold": "Claude 5h window 96%"}]))
+        self.assertFalse(web.reads_often([{"state": "reviewing"}]))
 
     def test_the_loop_reads_a_first_starts_labels_before_it_takes_the_task_lock(self):
         self.widgets()
@@ -1025,7 +1028,7 @@ class AgentTest(ApiTest):
     def test_a_role_naming_an_agent_the_deck_cannot_run_yet_names_it_in_the_hold(self):
         # The shipped workers and reviewers: Claude works and Codex reviews in place of an agent they lack.
         project = self.cfg["projects"]["demo"]
-        project |= {"worker": project["worker"] | {"agent": "gemini"}, "reviewer": project["reviewer"] | {"agent": "claude"}}
+        project |= {"worker": project["worker"] | {"agent": "gemini"}, "reviewer": project["reviewer"] | {"agent": "gemini"}}
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.pass_("claude")
         self.assertEqual((task["state"], task["reason"]), ("held", INSTALL_CLAUDE + " The deck runs `claude` as this "
@@ -1038,7 +1041,7 @@ class AgentTest(ApiTest):
         self.fake.signed_out = {"codex"}
         task, = self.tick("done")  # tests: the review
         self.assertEqual((task["state"], task["reason"]), ("held", SIGN_IN_CODEX + " The deck runs `codex` as this "
-                                                           "project's reviewer in place of `claude`, which it cannot run yet."))
+                                                           "project's reviewer in place of `gemini`, which it cannot run yet."))
 
     def test_a_first_review_and_its_retry_wait_for_a_signed_out_reviewer(self):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
