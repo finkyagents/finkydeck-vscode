@@ -1359,17 +1359,24 @@ def deliver(task, source):
     shutil.rmtree(added, ignore_errors=True)
     if source is None:
         return []
+    # A worktree's skill is what the repository gives: a link of it that leads out of the skill would copy
+    # any file the deck can read into a folder the session reads. The owner's skills_path is followed.
+    within = source.resolve() if source.is_relative_to(work(task)) else None
     try:
-        shutil.copytree(source, added / ".claude" / "skills" / source.name, ignore=dangling)
+        shutil.copytree(source, added / ".claude" / "skills" / source.name,
+                        ignore=lambda directory, names: left_out(Path(directory), names, within))
     except (OSError, shutil.Error) as error:
-        raise Hold(f"skills_path: the deck could not copy the {source.name} skill: {error}") from error
+        raise Hold(f"The deck could not copy the {source.name} skill for the session: {error}") from error
     return [str(added)]
 
 
-def dangling(directory, names):
-    """The links in `directory` that lead nowhere, which a copy leaves out. A relative link is followed from
-    its own folder: copytree's own check follows it from the deck's working folder."""
-    return {name for name in names if (Path(directory) / name).is_symlink() and not (Path(directory) / name).exists()}
+def left_out(directory, names, within):
+    """The links in `directory` that a copy leaves out: one that leads nowhere, followed from its own folder
+    (copytree's own check follows a relative link from the deck's working folder), and, when `within` is
+    given, one that leads out of it."""
+    def kept(target):
+        return target.exists() and (within is None or target.is_relative_to(within))
+    return {name for name in names if (directory / name).is_symlink() and not kept((directory / name).resolve())}
 
 
 def access(cfg, project):
