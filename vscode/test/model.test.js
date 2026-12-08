@@ -152,9 +152,9 @@ test("versions that part offer Restart for an older deck and Reinstall for an ol
 });
 
 test("Stop's question names what it cuts short and what it costs", () => {
-  const text = model.stopWarning([{ id: 13, state: "reviewing" }]);
-  assert.equal(text, "#13 is in Codex review. Stopping cuts it short, and the deck runs it again after it starts, which costs " +
-                     "another Codex run. Background Claude sessions keep running and the deck picks them up again.");
+  const text = model.stopWarning([{ id: 13, state: "reviewing", agents: { worker: "Claude", reviewer: "Copilot" } }]);
+  assert.equal(text, "#13 is in Copilot review. Stopping cuts it short, and the deck runs it again after it starts, which costs " +
+                     "another Copilot run. Background sessions keep running and the deck picks them up again.");
   assert.match(model.stopWarning([{ id: 3, state: "testing" }, { id: 4, state: "testing" }]),
                /^#3 is running its tests; #4 is running its tests\. Stopping cuts them short, and the deck runs them again after it starts\. /);
 });
@@ -680,6 +680,8 @@ test("a task page opens on what needs you, and has a tab only for what the task 
                                  review: { verdict: "REVISE" }, tests: { passed: false, round: 1 } })),
                    ["question", "report", "findings", "changes", "tests", "session", "brief"]);
   assert.equal(model.taskTabs(detail({ state: "answered", last: "Done." }))[0].label, "Last message");
+  assert.equal(model.taskTabs(detail({ review: { verdict: "APPROVED" }, agents: { worker: "Copilot", reviewer: "Claude" } }))[0].label,
+               "Claude findings");
   assert.deepEqual(keys(detail({ worktree: null, waiting: true, asked: "" })), ["brief"]);  // a question with no text has no tab
 });
 
@@ -1024,6 +1026,21 @@ test("limit rows name both sources' windows, with reset times, the stop and stal
   assert.equal(rows[2].resets, "");
   assert.deepEqual(model.limitRows(undefined, 0), []);
   assert.equal(model.windowName("seven_day_claude_opus"), "7d Claude Opus");
+});
+
+test("limit rows take each source's label from the deck, and an agent that reports no usage reads not reported, never 0%", () => {
+  const named = { ...limits, labels: { claude: "Claude", codex: "Codex" }, unreported: { copilot: "Copilot" } };
+  const rows = model.limitRows(named, 1000);
+  const last = rows[rows.length - 1];
+  assert.deepEqual([last.id, last.label, last.agent, last.used, last.reported, last.over], ["limit-copilot", "Copilot", "Copilot", null, false, false]);
+  assert.ok(rows.slice(0, -1).every((r) => r.reported && Number.isFinite(r.used)));
+  assert.equal(rows[3].agent, "Codex");
+  const runner = { paused: false, slots: 3, in_use: 0, idle: 0, hold: null, queue_reason: "", error: "", windows: [], limits: named };
+  assert.match(model.statusBar({ runner, tasks: [] }).tooltip, /Copilot: usage not reported/);
+  assert.doesNotMatch(model.statusBar({ runner, tasks: [] }).tooltip, /Copilot.*0%/);
+  const deck = model.deckModel({ state: { runner, tasks: [] }, offline: null, url: "u", now: 1000, versions: {} });
+  assert.equal(deck.limits[deck.limits.length - 1].reported, false);
+  assert.deepEqual([deck.codexWaits, deck.codexHold], ["Codex reviews wait", "Codex 5h window 82%, resets 15:05"]);
 });
 
 test("the sidebar's limits and the status bar show runner.limits, the Codex hold, and whether updates are live", () => {

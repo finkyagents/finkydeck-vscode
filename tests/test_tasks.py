@@ -608,7 +608,7 @@ class TasksTest(ProjectTest):
         # The new session revises: it does not start the skill over, and it may decline a finding with a reason.
         self.assertEqual((again["model"], again["effort"]), ("sonnet", "high"))
         self.assertNotIn("Use the implement-issue skill", again["prompt"])
-        for words in ("This is a revision round", "no reviewer subagents", "## Codex findings", '"claim": "Wrong"',
+        for words in ("This is a revision round", "no reviewer subagents", "## Reviewer's findings", '"claim": "Wrong"',
                       "is not to be built"):
             self.assertIn(words, " ".join(again["prompt"].split()), words)
         # A session started again in the same round (a Retry) is still told what the round is for.
@@ -653,7 +653,7 @@ class TasksTest(ProjectTest):
         head = task["head"]
         # Round 2 changes no file: its report declines the finding. The deck takes the report out of the
         # worktree before it commits, so the branch stays where Codex last read it.
-        (tasks.work(task) / tasks.REPORT).write_text("## Codex findings\n- Wrong: not taken, a.txt is what the task asks for.\n", encoding="utf-8")
+        (tasks.work(task) / tasks.REPORT).write_text("## Reviewer's findings\n- Wrong: not taken, a.txt is what the task asks for.\n", encoding="utf-8")
         for _ in range(3):
             task, = self.tick("done")
         check = self.fake.reviews[1]
@@ -664,14 +664,14 @@ class TasksTest(ProjectTest):
         self.assertNotIn("for every changed file", check)
 
     def test_a_long_report_keeps_its_findings_section_for_the_revision_check(self):
-        answers = "## Codex findings\n- Wrong: declined, the task never asks for it.\n"
+        answers = "## Reviewer's findings\n- Wrong: declined, the task never asks for it.\n"
         self.assertEqual(tasks.answered("short\n" + answers), "short\n" + answers)
         said = tasks.answered("n" * 12_600 + "\n" + answers)
         self.assertEqual((len(said), said.endswith(answers), said.startswith("nnn"), "[...]" in said), (tasks.SAID_MOST, True, True, True))
         self.assertEqual(tasks.answered("n" * 13_000), "n" * tasks.SAID_MOST)  # no such section: the start, as before
-        huge = tasks.answered("n" * 100 + "\n## Codex findings\n" + "f" * 20_000)
-        self.assertEqual(huge, "## Codex findings\n" + "f" * 20_000)  # the section alone is past the limit: it comes whole
-        many = "## Codex findings\n" + "".join(f"- finding {number}: declined, {'x' * 400}\n" for number in range(30))
+        huge = tasks.answered("n" * 100 + "\n## Reviewer's findings\n" + "f" * 20_000)
+        self.assertEqual(huge, "## Reviewer's findings\n" + "f" * 20_000)  # the section alone is past the limit: it comes whole
+        many = "## Reviewer's findings\n" + "".join(f"- finding {number}: declined, {'x' * 400}\n" for number in range(30))
         said = tasks.answered("n" * 5_000 + "\n" + many)
         self.assertEqual((said.endswith(many), "nnn" in said), (True, False))  # the last finding and its reason are kept
 
@@ -695,15 +695,15 @@ class TasksTest(ProjectTest):
         for _ in range(3):
             task, = self.tick("done")  # the tests pass and Codex asks for a revision: round 2
         (tasks.work(task) / "a.txt").write_text("two\n", encoding="utf-8")
-        (tasks.work(task) / tasks.REPORT).write_text("Changed a.txt.\n\n## Codex findings\n- Wrong: declined, the task asks for it.\n",
+        (tasks.work(task) / tasks.REPORT).write_text("Changed a.txt.\n\n## Reviewer's findings\n- Wrong: declined, the task asks for it.\n",
                                                      encoding="utf-8")
         for _ in range(2):
             task, = self.tick("done")  # the tests fail: round 3
         self.assertEqual((task["state"], task["round"]), ("working", 3))
         # The deck took the report out of the worktree: the note hands the section on for the next check.
         brief = self.fake.launched[-1]["prompt"]
-        for words in ("FAILED: test_a", "## Codex findings\n- Wrong: declined, the task asks for it.", '"claim": "Wrong"',
-                      "end the new DECK_REPORT.md with `## Codex findings`"):
+        for words in ("FAILED: test_a", "## Reviewer's findings\n- Wrong: declined, the task asks for it.", '"claim": "Wrong"',
+                      "end the new DECK_REPORT.md with `## Reviewer's findings`"):
             self.assertIn(words, brief, words)
 
     def test_failing_tests_in_a_round_that_wrote_no_report_hand_on_the_findings_the_next_check_uses(self):
@@ -716,7 +716,7 @@ class TasksTest(ProjectTest):
         for _ in range(3):
             task, = self.tick("done")  # Codex asks for a revision: round 2
         (tasks.work(task) / "a.txt").write_text("two\n", encoding="utf-8")
-        (tasks.work(task) / tasks.REPORT).write_text("## Codex findings\n- Wrong: declined in round 2.\n", encoding="utf-8")
+        (tasks.work(task) / tasks.REPORT).write_text("## Reviewer's findings\n- Wrong: declined in round 2.\n", encoding="utf-8")
         for _ in range(3):
             task, = self.tick("done")  # the check of round 2 asks for another: round 3
         (tasks.work(task) / "a.txt").write_text("three\n", encoding="utf-8")  # round 3 writes no report
@@ -726,15 +726,15 @@ class TasksTest(ProjectTest):
         brief = self.fake.launched[-1]["prompt"]
         # Round 2's answers were to round 1's findings: the next check is of round 2's review.
         self.assertNotIn("declined in round 2", brief)
-        for words in ("FAILED: test_a", "end the new DECK_REPORT.md with `## Codex findings`", '"claim": "Wrong"'):
+        for words in ("FAILED: test_a", "end the new DECK_REPORT.md with `## Reviewer's findings`", '"claim": "Wrong"'):
             self.assertIn(words, brief, words)
 
     def test_the_findings_section_is_found_by_its_heading_line_not_a_quote_of_it(self):
-        section = ("## Codex findings\n- Wrong: declined, the task asks for it.\n"
-                   "- Late: closed; the report's `## Codex findings` section says so.\n")
+        section = ("## Reviewer's findings\n- Wrong: declined, the task asks for it.\n"
+                   "- Late: closed; the report's `## Reviewer's findings` section says so.\n")
         self.assertTrue(tasks.answered("n" * 13_000 + "\n" + section).endswith(section))
         self.assertEqual(tasks.answers_at("Did it.\n" + section), len("Did it.\n"))
-        self.assertEqual(tasks.answers_at("Mentions ## Codex findings inline only.\n"), -1)
+        self.assertEqual(tasks.answers_at("Mentions ## Reviewer's findings inline only.\n"), -1)
 
     def test_a_resolve_does_not_hand_a_retry_an_earlier_rounds_codex_note(self):
         task = self.conflicting_pr()
@@ -786,7 +786,7 @@ class TasksTest(ProjectTest):
         self.assertEqual((task["state"], len(self.fake.launched)), ("working", 2))
         brief = " ".join(self.fake.launched[1]["prompt"].split())
         for words in ("This is a revision round", "> Take the finding, and rename a.txt's heading too.", '"claim": "Wrong"',
-                      "## Codex findings"):
+                      "## Reviewer's findings"):
             self.assertIn(words, brief, words)
         self.assertLess(brief.index("> Take the finding"), brief.index('"claim": "Wrong"'))
         self.edit(task, "two\n")
@@ -833,7 +833,7 @@ class TasksTest(ProjectTest):
         tasks.revise(self.cfg, task)
         task, = self.tick()
         (tasks.work(task) / "a.txt").write_text("two\n", encoding="utf-8")
-        (tasks.work(task) / tasks.REPORT).write_text("Changed a.txt.\n\n## Codex findings\n- Wrong: declined, the task asks for it.\n",
+        (tasks.work(task) / tasks.REPORT).write_text("Changed a.txt.\n\n## Reviewer's findings\n- Wrong: declined, the task asks for it.\n",
                                                      encoding="utf-8")
         self.fake.test_runs = [1]
         for _ in range(2):
@@ -843,8 +843,8 @@ class TasksTest(ProjectTest):
         tasks.revise(self.cfg, task)
         task, = self.tick()
         brief = self.fake.launched[-1]["prompt"]
-        for words in ("FAILED: test_a", '"claim": "Wrong"', "## Codex findings\n- Wrong: declined, the task asks for it.",
-                      "end the new DECK_REPORT.md with `## Codex findings`"):
+        for words in ("FAILED: test_a", '"claim": "Wrong"', "## Reviewer's findings\n- Wrong: declined, the task asks for it.",
+                      "end the new DECK_REPORT.md with `## Reviewer's findings`"):
             self.assertIn(words, brief, words)
 
     def test_send_back_holds_if_the_worktree_disappears_in_the_queue(self):
@@ -1134,7 +1134,7 @@ class TasksTest(ProjectTest):
         task, = self.tick("done")
         self.assertEqual((task["state"], task["round"], task["tests"]["passed"]), ("working", 2, False))
         self.assertIn("FAILED: test_a", self.fake.launched[1]["prompt"])
-        self.assertNotIn("## Codex findings", self.fake.launched[1]["prompt"])  # no review yet: no findings to answer
+        self.assertNotIn("## Reviewer's findings", self.fake.launched[1]["prompt"])  # no review yet: no findings to answer
         self.edit(task, "two\n")
         self.tick("done")
         task, = self.tick("done")

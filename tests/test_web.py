@@ -241,7 +241,8 @@ class TaskCallTest(ApiTest):
         self.assertEqual(state["runner"]["limits"],
                          {"claude": [], "codex": [], "read_at": {"claude": None, "codex": None},
                           "stale": {"claude": True, "codex": True}, "hold": {"claude": None, "codex": None},
-                          "error": {"claude": "Quota not read yet", "codex": ""}})
+                          "error": {"claude": "Quota not read yet", "codex": ""},
+                          "labels": {"claude": "Claude", "codex": "Codex"}, "unreported": {}})
         self.assertEqual(state["projects"][0], {"name": "demo", "path": str(self.repo), "repo": "", "issues": "", "workflows": {}})
         self.assertEqual([item["name"] for item in state["projects"]], ["demo", "widgets"])
         package = json.loads((ROOT / "vscode" / "package.json").read_text(encoding="utf-8"))
