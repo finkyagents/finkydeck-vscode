@@ -687,6 +687,29 @@ test("the sidebar's snapshot keeps the picked board only while the deck lists it
   assert.deepEqual([stopped.sections, stopped.board, stopped.boardProblems], [[], "", ["down"]]);
 });
 
+test("a personal account's board is told once: by Setup's row when it has one, else by the Board section", () => {
+  const state = { runner: { slots: 2, in_use: 0, windows: [], paused: false }, tasks: [], deck: { pid: 1, started: 0, version: "0.9.0" },
+                  others: [], projects: [{ name: "notes" }] };
+  const boards = { boards: [], problems: ["acme: no access"], personal: [{ owner: "Solo", problem: "Solo is a personal account: fix it" }] };
+  const signin = { signed_in: true, app: true, expires: null, refresh_expires: null };
+  const access = { signed_in: true, expired: false, error: "", install: "", projects: [
+    { project: "notes", repo: "solo/notes", owner: "solo", account: "User", problem: "user_board", url: "" }] };
+  const shown = (github) => model.sidebarModel({ state, offline: null, url: "u", now: 0, versions: {}, boards, boardsError: "slow", github });
+  const both = shown(model.githubModel(signin, access, {}, 0));
+  assert.deepEqual(both.deck.setup.filter((r) => r.problem === "user_board").map((r) => r.owner), ["solo"]);
+  assert.deepEqual(both.boardProblems, ["acme: no access", "slow"]);
+  const unchecked = shown(model.githubModel(signin, { ...access, projects: [] }, {}, 0));
+  assert.deepEqual(unchecked.boardProblems, ["acme: no access", "Solo is a personal account: fix it", "slow"]);
+  assert.deepEqual(model.boardProblems({ problems: ["x"] }), ["x"]);
+});
+
+test("a sign-in or sign-out reads the board list again, with the GitHub rows", () => {
+  assert.deepEqual(model.heardReads(["signin"]), { github: true, boards: true, state: true, board: [] });
+  assert.deepEqual(model.heardReads(["*"]), { github: true, boards: true, state: true, board: ["*"] });
+  assert.deepEqual(model.heardReads(["board:acme/1", "board:acme/2"]), { github: false, boards: false, state: false, board: ["acme/1", "acme/2"] });
+  assert.deepEqual(model.heardReads(["status"]), { github: false, boards: false, state: true, board: [] });
+});
+
 const detail = (extra = {}) => task(14, "working", {
   prompt: "Fix it", report: "", findings: [], answers: [], tickets: [], worktree: "/src/fund/.claude/worktrees/t14", ...extra });
 
