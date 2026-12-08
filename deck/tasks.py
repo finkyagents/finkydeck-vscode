@@ -1709,6 +1709,17 @@ def profile(cfg, task):
     return model, effort
 
 
+def worker_model(cfg, task, reviewer, settings):
+    """The reviewer role's `settings`, with the model the task's worker ran when the reviewer is on the worker's own
+    agent and names no model of its own, so the review is as capable as the work: the stage's or worker role's
+    model as on the first round (profile), else the one Claude Code's user settings save, which a Claude review's
+    --restricted would skip."""
+    if settings.get("model") or reviewer != workers.of(cfg, task["project"]).name:
+        return settings
+    model = profile(cfg, task | {"round": 1})[0] or (tools.claude_model(passed_env(cfg)) if reviewer == "claude" else "")
+    return settings | {"model": model} if model else settings
+
+
 def count_usage(task):
     """Note the tokens, per model, of the task's current session and of every earlier one not yet
     counted. A transcript already counted is read again only while it is the current session's, so a
@@ -1992,6 +2003,7 @@ def begin_review(cfg, task):
                         "- the tests cover the behaviour the task asks for.")
     project = cfg["projects"][task["project"]]
     reviewer, settings = reviewers.chosen(project)
+    settings = worker_model(cfg, task, reviewer.name, settings)
     task["reviewer"] = reviewer.name
     if why := signed_out(cfg, task, "reviewer", reviewer.name):
         # Held as a review that has not started, whichever stage began it: Retry begins it again.

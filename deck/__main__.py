@@ -131,15 +131,11 @@ def github_signin(cfg):
 
 
 def copilot_checks(cfg):
-    """Copilot on the deck's PATH, and signed in for each project whose worker or reviewer is Copilot."""
+    """Whether Copilot is signed in for each project whose worker or reviewer is Copilot, once it is on the deck's
+    PATH. Its agent row (agent_checks) says whether it is installed."""
     on_it = [(name, project) for name, project in cfg["projects"].items()
              if workers.of(cfg, name).name == "copilot" or reviewers.chosen(project)[0].name == "copilot"]
-    if not on_it:
-        return []
-    found = shutil.which("copilot")
-    if not found:
-        return [check("tool-copilot", "copilot on PATH", False, system.INSTALL["copilot"], "no copilot on the deck's PATH")]
-    return [check("tool-copilot", "copilot on PATH", True, detail=found), *copilot_signins(on_it)]
+    return copilot_signins(on_it) if on_it and shutil.which("copilot") else []
 
 
 def copilot_signins(on_it):
@@ -256,6 +252,7 @@ def config_command(args):
         return
     try:
         if args.config_action == "set":
+            first_config()
             try:
                 change = json.loads(args.change)
             except ValueError:
@@ -353,13 +350,27 @@ def labels_command(cfg, args):
           f"Created in {repo}: {', '.join(created)}" if created else f"{repo} has every label the deck sets")
 
 
+def first_run_roles():
+    """The roles a new config.toml gets: those of the agents found installed and not signed out (first_roles), or
+    {} once there is a config.toml. Copilot's sign-in is not read here, so it counts once installed. Each command
+    that may write the first config.toml asks (init, first_config), so whichever runs first writes them."""
+    if (config.HOME / "config.toml").exists():
+        return {}
+    found = tools.agents(tuple(config.AGENTS))
+    return config.first_roles({name for name, item in found.items() if item["path"] and item["signed_in"] is not False})
+
+
+def first_config():
+    """Write config.toml with the roles first_run_roles picks, when there is none yet and an agent found can work.
+    add-project, config set and app create write a config.toml of their own when there is none, on the defaults
+    alone; the extension runs the first two before any start, so each runs this first."""
+    if roles := first_run_roles():
+        config.init(roles=roles)
+
+
 def init_command(args):
-    """deck init: a new config.toml gets the roles of the agents found installed and not signed out (first_roles).
-    Copilot's sign-in is not read here, so it counts once installed."""
-    roles = {}
-    if not (config.HOME / "config.toml").exists():
-        found = tools.agents(tuple(config.AGENTS))
-        roles = config.first_roles({name for name, item in found.items() if item["path"] and item["signed_in"] is not False})
+    """deck init: a new config.toml, with the roles first_run_roles picks."""
+    roles = first_run_roles()
     path, written = config.init(args.port, roles)
     print(f"Wrote {path}" if written else f"{path} already exists; it was left as it is")
     if written and roles:
@@ -368,6 +379,7 @@ def init_command(args):
 
 
 def add_project_command(args):
+    first_config()
     added = config.add_project(args.path, args.name)
     print(json.dumps(added) if args.json else
           f"Added the project {added['name']} ({added['path']}). Restart the deck to load it.")
@@ -426,6 +438,7 @@ def app_key_command(args):
 
 def app_command(cfg, args):
     """deck app create: the one-shot page that creates the App, opened in a browser, served until it is done."""
+    first_config()
     previous = onboard.app_set(cfg)
     if any(previous) and not args.replace:
         raise ValueError(f"{onboard.SET}; add --replace to create another in its place")

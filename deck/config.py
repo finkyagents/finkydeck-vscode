@@ -736,8 +736,8 @@ FIRST_REVIEWERS = ("codex", "copilot", "claude")
 def first_roles(found):
     """The roles a first run writes for the agents `found` usable, as config.toml's [worker] and [reviewer]: the
     first of WORKERS found works, and the first other agent of FIRST_REVIEWERS reviews. One agent alone takes both
-    roles, and reviews on the worker's model and effort: both are left empty, the agent's own default, so the
-    reviewer is as capable as the worker. {} when no agent found can work: the defaults stay."""
+    roles, with no model set for either: its reviews then run on the model its worker runs (tasks.worker_model), so
+    the reviewer is as capable as the worker. {} when no agent found can work: the defaults stay."""
     worker = next((name for name in WORKERS if name in found), None)
     if worker is None:
         return {}

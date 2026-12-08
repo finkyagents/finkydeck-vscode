@@ -437,6 +437,19 @@ def claude_home():
     return Path(configured).expanduser() if configured else Path.home() / ".claude"
 
 
+def claude_model(pass_env=()):
+    """The model Claude Code's user settings save (settings.json's "model"), which a session given no --model runs
+    on; "" when they save none or cannot be read, and when ANTHROPIC_MODEL, which comes before them, is in the
+    environment Claude is started with."""
+    if agent_env("claude", pass_env).get("ANTHROPIC_MODEL"):
+        return ""
+    try:
+        saved = json.loads((claude_home() / "settings.json").read_text(encoding="utf-8")).get("model")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return saved if isinstance(saved, str) else ""
+
+
 def copilot_home():
     """The Copilot CLI's own folder, which holds its sign-in, settings and trusted folders: COPILOT_HOME
     when set, else ~/.copilot."""
