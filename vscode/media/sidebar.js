@@ -116,13 +116,13 @@
     if (deck.status !== "running") return null;
     const rows = (deck.limits || []).flatMap((w) => !w.reported ? [
       el("span", { class: "limit-label", text: w.label }),
-      el("span", { class: "limit-none", text: "usage not reported", title: `${w.agent} reports no usage the deck can read` }),
+      el("span", { class: "limit-none", text: "usage not reported", title: `${w.agent || "This agent"} reports no usage the deck can read` }),
     ] : [
       el("span", { class: "limit-label", text: w.label }),
       meter(w.used, { limit: w.limit, label: `${w.label}: ${w.used}% used`, stale: w.stale }),
       el("span", { class: "limit-used", text: `${Math.round(w.used)}%` }),
       el("span", { class: "limit-when", "data-stale": w.stale || null,
-                   title: `New ${w.source === "codex" ? `${w.agent} reviews wait` : "work waits"} at ${w.limit}%${w.read ? `; read ${w.read}` : ""}` +
+                   title: `${w.waits} at ${w.limit}%${w.read ? `; read ${w.read}` : ""}` +
                           (w.stale ? `. Stale: ${w.why}` : "") },
         [w.resets ? `resets ${w.resets}` : "", w.stale ? `${w.resets ? ", " : ""}stale` : ""].join("")),
     ]);

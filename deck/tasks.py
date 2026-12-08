@@ -1762,7 +1762,8 @@ def kept_answers(cfg, task):
     text = report(task) if task.get("reported") == task["round"] else ""
     at = answers_at(text)
     said = f"Your report this round answered them so:\n{text[at:].rstrip()}\n" if at >= 0 else ""
-    return (f" {agents_of(task)['reviewer'] or 'The reviewer'} then checks this revision against the findings below: end the new {REPORT} with `{ANSWERS}`: "
+    # The next review runs on the reviewer the project names when it begins, so the note names none for it.
+    return (f" The reviewer then checks this revision against the findings below: end the new {REPORT} with `{ANSWERS}`: "
             "each finding, and either the commit that closes it or why it was not taken.\n"
             f"{json.dumps(earlier[1], indent=1)}\n{said}")
 
@@ -1808,13 +1809,14 @@ def sends_back(cfg, review):
 
 
 def findings_note(findings, task):
-    """The note of a revision round that answers the task's saved review."""
+    """The note of a revision round that answers the task's saved review: it names the agent that gave the
+    findings, and none for the next review, which runs on the reviewer the project names when it begins."""
     reviewer = agents_of(task)["reviewed_by"] or "The reviewer"
     return (f"\n{reviewer} reviewed your earlier work on this branch. Close each finding "
             "below that shows a defect against the task's stated requirements, with a test that fails without "
             "the fix. A finding that is wrong, or that asks for more than the task states, is not to be built: "
             f"leave the code as it is. Rewrite {REPORT} for the whole change, and end it with `{ANSWERS}`: "
-            f"each finding, and either the commit that closes it or why it was not taken. {reviewer} then "
+            f"each finding, and either the commit that closes it or why it was not taken. The reviewer then "
             "checks the revision against these findings and any request from the owner.\n" + json.dumps(findings, indent=1))
 
 

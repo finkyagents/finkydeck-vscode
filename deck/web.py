@@ -542,7 +542,7 @@ def state_view(cfg):
 
 
 def task_detail(cfg, task):
-    """One task with what its page shows: report, Codex findings, your answers and the brief."""
+    """One task with what its page shows: report, the reviewer's findings, your answers and the brief."""
     findings, result = [], tasks.review_file(task)
     if result.is_file() and not tools.running(result):
         with contextlib.suppress(Hold):
@@ -552,8 +552,12 @@ def task_detail(cfg, task):
     if run:
         tests = (tests or {}) | {"round": task["round"]} | run
     findings = [{key: redact.redact(value) for key, value in item.items()} if isinstance(item, dict) else item
-                for item in findings]  # Codex quotes the change it read
+                for item in findings]  # the reviewer quotes the change it read
+    # This round's findings come from the review that last began, which may run on another agent than the one
+    # whose verdict the task still keeps from an earlier round; with none of this round's, the verdict's show.
+    agents = tasks.agents_of(task)
     return task_view(task, cfg) | {"report": tasks.report(task), "findings": findings, "prompt": task["prompt"],
+                                   "findings_by": agents["reviewer"] if findings else agents["reviewed_by"],
                                    "answers": [{"at": item["at"], "text": item["text"]} for item in task.get("messages", [])],
                                    "asked": task.get("asked") or "", "last": task.get("last") or "",
                                    "tests": tests,

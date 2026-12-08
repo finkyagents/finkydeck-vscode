@@ -120,7 +120,8 @@
           el("h3", {}, f.claim), el("p", {}, f.why_it_matters), f.fix ? el("p", {}, el("strong", {}, "Fix "), f.fix) : null);
       });
       return [
-        el("h2", {}, task.agents && task.agents.reviewed_by ? `${verdict} findings` : "Findings"),
+        // The deck names the agent whose findings these are, which may not be the one the saved verdict came from.
+        el("h2", {}, task.findings_by ? `${task.findings_by} findings` : "Findings"),
         review ? el("p", {}, el("strong", {}, `${verdict} ${review.verdict}`), `, round ${review.round}: `, review.summary) : null,
         items.length ? el("ol", { class: "findings" }, items) : el("p", { class: "note" }, review ? "No findings." : `${reviewer} has not reviewed this round yet.`),
         items.length ? el("p", { class: "note" }, "A file:line opens the worktree's copy read-only, as the deck reads it.") : null,

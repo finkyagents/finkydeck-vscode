@@ -201,7 +201,7 @@ function resetText(stamp, now) {
 }
 
 // How a usage source is named: the label the deck sends for its agent, or "" from a deck that sends none, where
-// a row shows the source by the deck's own key for it.
+// a row shows the source by the deck's own key for it, which tells the rows apart but names no agent in a sentence.
 function sourceLabel(limits, source) {
   const label = limits && limits.labels && limits.labels[source];
   return typeof label === "string" ? label : "";
@@ -214,7 +214,7 @@ function reviewsWait(limits) {
 }
 
 /**
- * @typedef {{ id: string, source: string, kind: string, label: string, agent: string, used: number | null, limit: number,
+ * @typedef {{ id: string, source: string, kind: string, label: string, agent: string, waits: string, used: number | null, limit: number,
  *             resets: string, stale: boolean, over: boolean, readAt: number | null, reported: boolean }} LimitRow
  */
 
@@ -232,16 +232,17 @@ function limitRows(limits, now) {
     for (const w of windows) {
       if (!w || typeof w.kind !== "string" || !Number.isFinite(w.used)) continue;
       const limit = Number.isFinite(w.limit) ? w.limit : 100;
-      const agent = sourceLabel(limits, source) || source;
-      rows.push({ id: `limit-${source}-${w.kind}`, source, kind: w.kind, label: `${agent} ${windowName(w.kind, w.model)}`, agent,
+      const agent = sourceLabel(limits, source);
+      rows.push({ id: `limit-${source}-${w.kind}`, source, kind: w.kind, label: `${agent || source} ${windowName(w.kind, w.model)}`, agent,
+                  waits: source === "codex" ? (agent ? `New ${agent} reviews wait` : "New reviews wait") : "New work waits",
                   used: w.used, limit, resets: resetText(w.resets, now), stale, over: w.used >= limit, readAt, reported: true });
     }
   }
   const unreported = limits.unreported && typeof limits.unreported === "object" ? limits.unreported : {};
   for (const source of Object.keys(unreported)) {
-    const agent = typeof unreported[source] === "string" && unreported[source] ? unreported[source] : sourceLabel(limits, source) || source;
-    rows.push({ id: `limit-${source}`, source, kind: "", label: agent, agent, used: null, limit: 100, resets: "", stale: false,
-                over: false, readAt: null, reported: false });
+    const agent = typeof unreported[source] === "string" && unreported[source] ? unreported[source] : sourceLabel(limits, source);
+    rows.push({ id: `limit-${source}`, source, kind: "", label: agent || source, agent, waits: "", used: null, limit: 100, resets: "",
+                stale: false, over: false, readAt: null, reported: false });
   }
   return rows;
 }
@@ -1449,7 +1450,7 @@ function taskTabs(task) {
   if (task.waiting && task.asked) tabs.push({ key: "question", label: "Question" });
   else if (task.state === "answered" && task.last) tabs.push({ key: "question", label: "Last message" });
   if (task.report) tabs.push({ key: "report", label: "Report" });
-  if ((task.findings && task.findings.length) || task.review) tabs.push({ key: "findings", label: task.agents && task.agents.reviewed_by ? `${task.agents.reviewed_by} findings` : "Findings" });
+  if ((task.findings && task.findings.length) || task.review) tabs.push({ key: "findings", label: task.findings_by ? `${task.findings_by} findings` : "Findings" });
   if (task.worktree) tabs.push({ key: "changes", label: "Changes" });
   if (task.tests) tabs.push({ key: "tests", label: "Tests" });
   if (task.session_id) tabs.push({ key: "session", label: "Session output" });
