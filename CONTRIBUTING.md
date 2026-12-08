@@ -123,6 +123,11 @@ The name before the colon is the file's name; the rest says what to capture. To 
 5. **Change a picture with the view.** A pull request that changes how a view looks replaces its
    screenshots in the same pull request.
 
+The repository's social preview is `docs/images/social-preview.png`, 1280×640: the name, one line about
+the extension and the overview screenshot. GitHub does not read it from the repository: a maintainer
+uploads it under the repository's **Settings → General → Social preview**, again whenever the overview
+changes.
+
 `sh scripts/lint-public.sh --history` runs the public lint's name and home-path checks over
 every commit on every ref, with the private folders and the commit messages. It is not in the
 gate; maintainers run it before the repository is made public.

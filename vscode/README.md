@@ -7,6 +7,8 @@ run, the reviewer's findings and diff are on one page, and you decide whether it
 **Status:** macOS only (public preview); Windows next. Linux and WSL are not supported. On Windows
 and Linux the extension shows one message and starts nothing.
 
+![The FinkyDeck sidebar, with the deck running, its usage limits and two tasks that need you, beside a board grouped by epic](../docs/images/overview.png)
+
 ## What you can do
 
 - **Delegate work** from your GitHub Project board in an editor tab, from the **New task** form, or from a
@@ -17,6 +19,10 @@ and Linux the extension shows one message and starts nothing.
   diff of each file. **Accept** opens a pull request; **Merge** merges it when you say so. Where the
   repository allows auto-merge, it merges once its required checks pass; elsewhere it is a plain merge,
   which fails while they still run.
+
+![A board grouped by epic: each epic's band shows its progress, Keep going and Run ready, above columns of cards with priority, kind, readiness and the deck task on each](../docs/images/board-grouped.png)
+
+![A task page ready for review: its status, the Accept, Send back and Reject buttons, and the reviewer's two findings, each with a file and line](../docs/images/task-page.png)
 
 ## Agents
 
@@ -83,7 +89,11 @@ The deck keeps running when VS Code is closed.
 
 **FinkyDeck: Settings** edits the deck's `config.toml`: slots, usage limits, timeouts, labels, and for
 each project its base branch, test command, reviewer and models. The extension's own `finkydeck.*`
-settings say where the deck is and how to start it. The ones you are most likely to change:
+settings say where the deck is and how to start it.
+
+![The Settings tab: the deck's work and role settings as cards, each with its key, what it does, its bounds and its value](../docs/images/settings.png)
+
+The ones you are most likely to change:
 
 | Setting | Default | What it does |
 |---|---|---|

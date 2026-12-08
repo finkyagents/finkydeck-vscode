@@ -11,7 +11,7 @@ instead. The deck lists the boards of its projects' issues repository owners alo
 board in an organization that owns the issues repository of one of the deck's projects, and to install the
 GitHub App there with write access to its Projects. Until then the account's issues still run as tasks.
 
-<!-- SCREENSHOT board-grouped: the board grouped by epic, dark theme, made-up data -->
+![A board grouped by epic: each epic's band shows its progress, Keep going and Run ready, above columns of cards with priority, kind, readiness and the deck task on each](images/board-grouped.png)
 
 ## Opening a board
 
