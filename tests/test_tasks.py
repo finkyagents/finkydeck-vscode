@@ -496,14 +496,16 @@ class TasksTest(ProjectTest):
         self.edit(task, "one\n")
         for _ in ("testing", "reviewing", "ready"):
             task, = self.tick("done")
-        with (patch("deck.github.bot_installation", return_value=Mock(cached=False, token=Mock(side_effect=tools.Hold(
-                "The Keychain holds no private key")))), self.assertRaisesRegex(tools.Hold, "no private key")):
+        failing = Mock(side_effect=tools.Hold("The Keychain holds no private key"))
+        with (patch("deck.github.bot_installation", return_value=Mock(cached=False, token=failing, reaching=failing)),
+              self.assertRaisesRegex(tools.Hold, "no private key")):
             tasks.accept(self.cfg, task)
         self.assertNotIn(task["branch"], tools.git("ls-remote", "--heads", "origin", cwd=self.repo))
         provider = Mock(cached=False, token=Mock(return_value=github.Token("minted", None)))
+        self.cfg["github_app_id"] = "4242"  # the account's own App, from onboarding
         with patch("deck.github.bot_installation", return_value=provider) as bot:
             tasks.accept(self.cfg, task)
-        bot.assert_called_once_with(self.cfg["projects"]["demo"])
+        bot.assert_called_once_with(self.cfg["projects"]["demo"], "4242")
         self.assertEqual(task["state"], "pr_open")
         created = [index for index, call in enumerate(self.fake.api) if call[:2] == ["POST", "/repos/o/r/pulls"]]
         self.assertEqual([self.fake.tokens[index] for index in created], ["minted"])  # the only call as the bot
@@ -516,7 +518,7 @@ class TasksTest(ProjectTest):
         self.edit(task, "one\n")
         for _ in ("testing", "reviewing", "ready"):
             task, = self.tick("done")
-        provider = github.InstallationToken("123456", "7654321", "widgets")
+        provider = github.InstallationToken("123456", "7654321", "acme/widgets")
         self.fake.refused_tokens = {"revoked"}  # revoked before it lapsed
         hour = time.time() + 3600
         with (patch("deck.github.installation", return_value=provider),
@@ -527,6 +529,26 @@ class TasksTest(ProjectTest):
         self.assertEqual(task["state"], "pr_open")
         created = [token for call, token in zip(self.fake.api, self.fake.tokens, strict=True) if call[:2] == ["POST", "/repos/acme/widgets/pulls"]]
         self.assertEqual(created, ["revoked", "fresh"])
+
+    def test_accept_pushes_nothing_once_the_app_kept_a_token_for_has_lost_the_repository(self):
+        self.cfg["github_app_id"] = "4242"  # the account's own App, from onboarding
+        self.cfg["projects"]["demo"]["repo"] = "acme/widgets"
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        provider = github.InstallationToken("4242", "", "acme/widgets")
+        gone = tools.Hold("GitHub App 4242 is not installed on acme/widgets")
+        with (patch("deck.github.installation", return_value=provider),
+              patch.object(provider, "minted", side_effect=[github.Token("kept", time.time() + 3600), gone])):
+            provider.token()  # kept from an earlier Accept
+            self.fake.refused_tokens = {"kept"}  # the App was uninstalled since, which revokes its tokens
+            with self.assertRaisesRegex(tools.Hold, "not installed on acme/widgets"):
+                tasks.accept(self.cfg, task)
+        self.assertNotIn(task["branch"], tools.git("ls-remote", "--heads", "origin", cwd=self.repo))
+        self.assertEqual((task["state"], provider.held), ("ready", None))
+        self.assertNotIn(["POST", "/repos/acme/widgets/pulls"], [call[:2] for call in self.fake.api])
 
     def test_accept_never_takes_over_a_fork_or_a_different_commit(self):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")

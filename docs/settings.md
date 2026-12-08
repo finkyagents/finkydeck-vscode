@@ -132,6 +132,7 @@ such as `agents.codex.command = "/opt/codex/bin/codex"`.
 | Setting | Default | What it does |
 |---|---|---|
 | `github_app_client_id` | empty | The client id of the GitHub App that `deck signin` signs in with. It is not a secret, and the deck needs no client secret with it. Empty: there is no sign-in, and `deck doctor` lists setting it as a step, then `deck signin` |
+| `github_app_id` | empty | The id of the same App. Its bot opens the pull requests of every project that sets no `bot.app_id`: see [A bot for pull requests](#a-bot-for-pull-requests). Creating the App sets it. Empty: you open them |
 | `github_app_slug` | empty | The GitHub App's name, as in its `github.com/apps/<name>` address. VS Code's Setup links to its install page when a project's owner has not installed it |
 
 ### Timing
@@ -199,20 +200,29 @@ Each project is a `[projects.<name>]` table. **FinkyDeck: Add workspace folder a
 | `fix_checks_rounds` | `1` | How many Fix checks rounds the deck starts on its own for one pull request, each the first time its checks fail on a new head commit. `0` leaves every round to the **Fix checks** button |
 | `branch_prefix` | `deck/` | What a task's branch name starts with |
 | `issues_repo` | empty | The repository the project's tickets come from, when it is not the project's own. Setting it makes the project public: see [public code, private issues](public-private.md) |
-| `bot.app_id`, `bot.installation_id` | empty | A GitHub App whose bot opens the project's pull requests in place of you: see [A bot for pull requests](#a-bot-for-pull-requests). It takes both |
+| `bot.app_id`, `bot.installation_id` | empty | A GitHub App of the project's own whose bot opens its pull requests, in place of the App `github_app_id` names: see [A bot for pull requests](#a-bot-for-pull-requests). It takes both |
 | `worker.*`, `reviewer.*`, `agents.*.command` | the deck's | The project's own roles and agent programs: see [Roles](#roles) and [Agents](#agents). With a reviewer agent and Codex missing, a finished task waits, naming the install command |
 
 ### A bot for pull requests
 
-With `bot.app_id` and `bot.installation_id` set, Accept opens a new pull request as the App's bot. The deck
-signs a JWT with the App's private key, exchanges it for an installation token, which it keeps until five
-minutes before it lapses, and opens the pull request with that token. The token reaches the project's
-repository alone, with write access to its pull requests and read access to its contents, whatever else the
-App may do; the App needs those two. The deck still pushes the branch with your git credentials, and still
+Accept opens a new pull request as a GitHub App's bot: the project's own, when it sets `bot.app_id` and
+`bot.installation_id`, else your account's own App, the one `github_app_id` names. With neither, you open it.
+The deck signs a JWT with the App's private key, exchanges it for an installation token, which it keeps until
+five minutes before it lapses, and opens the pull request with that token.
+
+Your account's App needs no installation id: with the JWT, the deck asks GitHub for the App's installation on
+the project's repository (`GET /repos/{owner}/{repo}/installation`) and keeps the answer while it runs. When
+GitHub no longer knows that installation, as after the App is uninstalled and installed again, the deck asks
+once more. An App not installed on the repository holds Accept before it pushes anything, naming the
+repository: install the App there, or name another App in the project's `bot.*`. So does one uninstalled since
+its token was kept: before each push, Accept tries a kept token on the repository, and mints another when
+GitHub refuses it. The token reaches the project's repository alone, with write access to its pull requests
+and read access to its contents, whatever else the App may do; the App needs those two. The deck still pushes the branch with your git credentials, and still
 reads and merges pull requests with the token your `gh` is signed in with.
 
 The key stays in your login Keychain, never in `config.toml`. The deck reads it for each signing and keeps it
-no longer. Store it once for each App, then delete the `.pem` file GitHub gave you:
+no longer. Creating your account's App from Setup or `deck app create` stores its key and sets
+`github_app_id`. For any other App, store its key once, then delete the `.pem` file GitHub gave you:
 
 ```sh
 python3 -m deck app-key 123456 < my-bot.private-key.pem

@@ -26,6 +26,7 @@
 
 # GitHub
 # github_app_client_id = ""        # The client id of your account's own GitHub App, which deck signin signs in with; empty: no sign-in
+# github_app_id = ""               # The id of your account's own GitHub App, whose bot opens pull requests where a project names no bot App; empty: you open them, e.g. "123456"
 # github_app_slug = ""             # Your GitHub App's name in its github.com/apps/ address; VS Code links to its install page, e.g. "acme-finkydeck"
 
 # Timing

@@ -6,9 +6,10 @@ The user's own token comes from a GitHub App's device flow (DeviceFlow), which n
 github_app_client_id setting, and no client secret. DeviceToken keeps the token and its refresh token in the login Keychain, never in a
 file, and replaces them both near expiry.
 
-A project's own bot App (its bot.app_id and bot.installation_id) opens its pull requests: InstallationToken mints
-the App's installation tokens with JWTs that AppKey signs with the App's private key, read from the login Keychain
-for each signing.
+The account's own App (github_app_id, which onboarding sets) opens the deck's pull requests, or a project's own bot
+App (its bot.app_id and bot.installation_id) opens that project's: InstallationToken mints the App's installation
+tokens with JWTs that AppKey signs with the App's private key, read from the login Keychain for each signing. The
+account's App's installation on a project's repository is asked of GitHub with such a JWT, and kept.
 
 The deck's other issue, label and pull request calls, its Projects board's reads and writes, and its reads of checks
 and their logs, go as the account gh is signed in with (client)."""
@@ -680,13 +681,16 @@ def epoch(text):
 
 class InstallationToken:
     """An installation token of a GitHub App, which calls GitHub's API as the App's bot on one repository of its
-    installation, `repository` by name alone, with BOT_PERMISSIONS only, whatever else the App may do. It is minted
-    with a JWT from AppKey and kept until five minutes before it lapses, an hour after."""
+    installation, `repo` (owner/name), with BOT_PERMISSIONS only, whatever else the App may do. It is minted with a
+    JWT from AppKey and kept until five minutes before it lapses, an hour after. With no installation id, the App's
+    installation on `repo` is asked of GitHub and kept; asked again once GitHub no longer knows it, as an App
+    uninstalled and installed again has a new one."""
     cached = False  # it keeps the token itself, to its own margin
 
-    def __init__(self, app_id, installation_id, repository, base=API, handlers=()):
-        self.path = f"/app/installations/{installation_id}/access_tokens"
-        self.scope = {"repositories": [repository], "permissions": BOT_PERMISSIONS}
+    def __init__(self, app_id, installation_id, repo, base=API, handlers=()):
+        self.app_id, self.repo, self.installation_id = app_id, repo, installation_id
+        self.looked_up = not installation_id  # one the project names is its owner's to change
+        self.scope = {"repositories": [repo.partition("/")[2]], "permissions": BOT_PERMISSIONS}
         self.app = Client(AppKey(app_id), base, handlers=handlers)
         self.lock = threading.Lock()
         self.held: Token | None = None
@@ -694,16 +698,56 @@ class InstallationToken:
     def token(self):
         with self.lock:
             held = self.held
-            if held is None or held.expires is None or held.expires - time.time() <= INSTALLATION_MARGIN:
+            if not serving(held):
                 held = self.held = self.minted()
             return held
 
+    def reaching(self):
+        """The token, known to reach the repository now, for Accept to ask before it pushes. One just minted does, as
+        GitHub mints it for that repository alone; one kept is tried on the repository first, as an App uninstalled
+        or taken off the repository since leaves it refused there, and is dropped and minted again then."""
+        with self.lock:
+            kept = self.held if serving(self.held) else None
+        if kept is not None:
+            try:
+                client().acting_as(self).rest("GET", repo_path(self.repo))
+            except Refused as refused:
+                if refused.status not in (401, 403, 404):
+                    raise
+                self.refused(kept.value)
+        return self.token()
+
     def minted(self):
-        got = self.app.rest("POST", self.path, self.scope).data
+        try:
+            got = self.app.rest("POST", self.path(), self.scope).data
+        except Refused as refused:
+            if refused.status != 404 or not self.looked_up:
+                raise
+            self.installation_id = ""
+            got = self.app.rest("POST", self.path(), self.scope).data
         value, expires = (got.get("token"), epoch(got.get("expires_at"))) if isinstance(got, dict) else (None, None)
         if not (isinstance(value, str) and usable(value)) or expires is None:
             raise tools.Hold("GitHub minted no usable installation token")
         return Token(value, expires)
+
+    def path(self):
+        if not self.installation_id:
+            self.installation_id = self.lookup()
+        return f"/app/installations/{self.installation_id}/access_tokens"
+
+    def lookup(self):
+        """The id of the App's installation on the repository, as GitHub answers the App itself."""
+        try:
+            got = self.app.rest("GET", f"{repo_path(self.repo)}/installation").data
+        except Refused as refused:
+            if refused.status != 404:
+                raise
+            raise tools.Hold(f"GitHub App {self.app_id} is not installed on {self.repo}: install it on that repository, "
+                             "or name another App in the project's bot.app_id and bot.installation_id") from None
+        found = got.get("id") if isinstance(got, dict) else None
+        if type(found) is not int:
+            raise tools.Hold(f"GitHub named no installation of App {self.app_id} on {self.repo}")
+        return str(found)
 
     def refused(self, token):
         """Drop the token GitHub refused, so the next call mints another: the App's access may have changed."""
@@ -712,24 +756,30 @@ class InstallationToken:
                 self.held = None
 
 
+def serving(held):
+    """Whether a kept installation token serves a while yet: it is replaced five minutes before it lapses."""
+    return held is not None and held.expires is not None and held.expires - time.time() > INSTALLATION_MARGIN
+
+
 @functools.lru_cache(maxsize=16)
-def installation(app_id, installation_id, repository):
-    """The one InstallationToken of an App's installation on a repository, so its token serves every call until near
-    expiry."""
-    return InstallationToken(app_id, installation_id, repository)
+def installation(app_id, installation_id, repo):
+    """The one InstallationToken of an App's installation on a repository, so its token, and the installation it
+    looked up, serve every call until near expiry."""
+    return InstallationToken(app_id, installation_id, repo)
 
 
-def bot_installation(project):
-    """The InstallationToken of the project's bot App, or None when it names none."""
+def bot_installation(project, app_id=""):
+    """The InstallationToken that opens the project's pull requests: of the bot App its bot.* names, else of the
+    account's own App, `app_id`, on its repository; None when neither is set."""
     bot = project.get("bot") or {}
     ids = bot.get("app_id"), bot.get("installation_id")
-    if not any(ids):
+    if not any(ids) and not app_id:
         return None
-    if not all(ids):  # Settings saves one at a time, so the deck loads a project with one alone
+    if any(ids) and not all(ids):  # Settings saves one at a time, so the deck loads a project with one alone
         raise tools.Hold("The project's bot App needs both bot.app_id and bot.installation_id; set the other, or clear both")
     if not project.get("repo"):
         raise tools.Hold("The project's remote names no GitHub repository for its bot App to open pull requests in")
-    return installation(bot["app_id"], bot["installation_id"], project["repo"].partition("/")[2])
+    return installation(*(ids if any(ids) else (app_id, "")), project["repo"])
 
 
 def store_app_key(app_id, pem):

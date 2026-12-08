@@ -1,6 +1,6 @@
 """Creating the account's own GitHub App from a manifest. A one-shot listener on 127.0.0.1 serves a page that posts the
 manifest to GitHub's new-App page, takes GitHub's code back with the state it sent, and converts the code into the
-App. The App's private key goes to the login Keychain and its client id and name to config.toml; the client secret
+App. The App's private key goes to the login Keychain and its id, client id and name to config.toml; the client secret
 and webhook secret GitHub sends with them are kept nowhere, as the deck signs in with the device flow. The listener
 exists only while it waits: until one App is created, its page lapses, or a newer creation replaces it."""
 
@@ -30,12 +30,19 @@ OWNER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 CODE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 NAME_MOST = 34  # GitHub's longest App name
 LAPSED = "GitHub no longer takes this page's code: it lapsed, an hour after the App was created, or was taken already"
+SET = "A GitHub App is set already (github_app_client_id or github_app_id)"
+
+
+def app_set(cfg):
+    """The App config.toml names, by its client id and its id: either one set alone is an App a creation replaces only
+    when told, as its id alone has its bot open pull requests."""
+    return cfg.get("github_app_client_id") or "", cfg.get("github_app_id") or ""
 
 
 class Creation:
     """One App being created: the state GitHub must send back, and how it ended (`app`, or `error`)."""
 
-    def __init__(self, port, org="", name="", previous="", base=github.API, handlers=()):
+    def __init__(self, port, org="", name="", previous=("", ""), base=github.API, handlers=()):
         if org and not OWNER.fullmatch(org):
             raise tools.Hold(f"Not a GitHub organization's name: {org[:40]!r}")
         if not isinstance(name, str) or len(name) > NAME_MOST or not name.isprintable():
@@ -114,10 +121,11 @@ class Creation:
     def name_app(self, raw, app):
         """Name the App in config.toml in one write, unless another was set since the user said to replace this one.
         The sign-in kept goes first: one the Keychain does not drop leaves config.toml naming the App it came from."""
-        if (raw.get("github_app_client_id") or "") != self.previous:
+        if app_set(raw) != self.previous:
             raise ValueError("another GitHub App was set while this one was created")
         github.keychain(system.keychain_delete)
         raw["github_app_client_id"], raw["github_app_slug"] = app["client_id"], app["slug"]
+        raw["github_app_id"] = str(app["id"])  # whose bot opens pull requests, signing with the key just kept
 
 
 def page(title, body):
@@ -181,7 +189,7 @@ class Listener(HTTPServer):
         self.server_name, self.server_port = self.socket.getsockname()[:2]
 
 
-def start(org="", name="", previous=""):
+def start(org="", name="", previous=("", "")):
     """A Creation and its listener, on a port of 127.0.0.1 the system picks."""
     server = Listener(("127.0.0.1", 0), Page)
     try:

@@ -117,6 +117,10 @@ SCHEMA = (
     Setting("github_app_client_id", "deck", "str", "",
             "The client id of your account's own GitHub App, which deck signin signs in with; empty: no sign-in", "GitHub",
             pattern=r"[A-Za-z0-9._-]{0,64}"),
+    Setting("github_app_id", "deck", "str", "",
+            "The id of your account's own GitHub App, whose bot opens pull requests where a project names no bot App; "
+            "empty: you open them", "GitHub",
+            pattern=r"(?:[1-9][0-9]{0,19})?", example="123456"),
     Setting("github_app_slug", "deck", "str", "",
             "Your GitHub App's name in its github.com/apps/ address; VS Code links to its install page", "GitHub",
             pattern=r"(?:[a-z0-9][a-z0-9-]{0,62})?", example="acme-finkydeck"),
@@ -302,7 +306,7 @@ TAKES = {"night": 'two times, "HH:MM-HH:MM", or empty', "branch_prefix": "letter
          "models": "a model's alias (opus, fable, sonnet, haiku) or full id, or empty",
          "efforts": "low, medium, high, xhigh or max, or empty",
          "base": "a branch, such as origin/main", "issues_repo": "a GitHub repository as owner/name, or empty", "notes_dir": "a folder in the repository",
-         "test": "a command line, or empty", "bot": "a number, or empty", "settings": "a file's path, or empty", "prepare": "a command line, or empty"}
+         "test": "a command line, or empty", "bot": "a number, or empty", "github_app_id": "a number, or empty", "settings": "a file's path, or empty", "prepare": "a command line, or empty"}
 
 
 # A key named like one of these is a secret, and config.toml keeps none: the deck needs no secret of its own,

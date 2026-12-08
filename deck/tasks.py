@@ -2436,10 +2436,11 @@ def accept(cfg, task):
         hold_ready(task, "The deny list matched in " + "; ".join(found[:20])
                    + (f"; and {len(found) - 20} more places" if len(found) > 20 else "")
                    + ". Nothing was pushed. Retry has a session take it out, rewriting the commits it is in.")
-    # The bot's token is minted before the push, so a key or App that fails leaves nothing pushed.
-    bot = None if task.get("pr") or ours else github.bot_installation(project)
+    # The bot's token is minted, or a kept one tried on the repository, before the push, so a key or App that fails
+    # leaves nothing pushed.
+    bot = None if task.get("pr") or ours else github.bot_installation(project, cfg.get("github_app_id", ""))
     if bot:
-        bot.token()
+        bot.reaching()
     # Exactly that commit to that branch: no tags (push.followTags) and no submodules go with it.
     tree_git(cfg, task, "push", "--no-follow-tags", "--recurse-submodules=no", project["remote"],
              f"{pushed}:refs/heads/{task['branch']}", timeout=120)

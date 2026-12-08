@@ -199,6 +199,17 @@
    "default": ""
   },
   {
+   "key": "github_app_id",
+   "scope": "deck",
+   "type": "str",
+   "help": "The id of your account's own GitHub App, whose bot opens pull requests where a project names no bot App; empty: you open them",
+   "group": "GitHub",
+   "apply": "live",
+   "pattern": "(?:[1-9][0-9]{0,19})?",
+   "example": "123456",
+   "default": ""
+  },
+  {
    "key": "github_app_slug",
    "scope": "deck",
    "type": "str",

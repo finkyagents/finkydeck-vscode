@@ -88,6 +88,10 @@ class OnboardTest(Keychain, DeckTest):
         self.assertEqual((manifest["public"], manifest["redirect_url"], manifest["default_permissions"]),
                          (False, f"http://127.0.0.1:{PORT}/callback", onboard.PERMISSIONS))
         self.assertFalse(manifest.get("hook_attributes", {}).get("active", False))
+        # One App signs in and opens pull requests: what both need, and no Workflows, Administration or Members.
+        self.assertEqual(manifest["default_permissions"], {
+            "contents": "write", "issues": "write", "pull_requests": "write", "organization_projects": "write",
+            "actions": "read", "checks": "read", "statuses": "read", "metadata": "read"})
         self.assertLessEqual(len(manifest["name"]), 34)
         theirs, _ = self.creation(org="acme")
         self.assertIn('action="https://github.com/organizations/acme/settings/apps/new?state=', theirs.answer("/")[1])
@@ -117,7 +121,7 @@ class OnboardTest(Keychain, DeckTest):
         pem, _ = keys()
         self.write_config('github_app_client_id = "Iv23oldclient"\n')
         github.sign_in(github.Pair("old", None, None, None))  # the App it replaces signed in
-        mine, _ = self.creation(created(pem), previous="Iv23oldclient", org="acme")
+        mine, _ = self.creation(created(pem), previous=("Iv23oldclient", ""), org="acme")
         status, page = mine.answer(f"/callback?code={CODE}&state={mine.state}")
         self.assertEqual(status, 200, page)
         self.assertIn("https://github.com/organizations/acme/settings/apps/acme-finkydeck", page)  # tick Device Flow
@@ -125,6 +129,7 @@ class OnboardTest(Keychain, DeckTest):
         self.assertEqual(self.keychain, {(github.APP_KEYCHAIN, "4242"): pem})  # the old sign-in was the other App's
         cfg = config.load()
         self.assertEqual((cfg["github_app_client_id"], cfg["github_app_slug"]), ("Iv23newclient", "acme-finkydeck"))
+        self.assertEqual(cfg["github_app_id"], "4242")  # whose bot opens pull requests, with the key the Keychain keeps
         self.assertEqual(mine.app, {"id": 4242, "slug": "acme-finkydeck", "client_id": "Iv23newclient", "owner": "acme"})
         seen = [page, repr(vars(mine)), *self.files()]
         for secret in (SECRET, HOOK, pem, CODE):
@@ -133,12 +138,17 @@ class OnboardTest(Keychain, DeckTest):
     @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
     def test_an_app_set_elsewhere_while_github_creates_another_stays_set(self):
         pem, _ = keys()
-        mine, _ = self.creation(created(pem))
-        config.set_value("deck", "github_app_client_id", "Iv23other")  # in Settings, while the page waited
-        status, page = mine.answer(f"/callback?code={CODE}&state={mine.state}")
-        self.assertEqual(status, 502, page)
-        self.assertEqual(named(), ("Iv23other", ""))
-        self.assertIn("acme-finkydeck", mine.error)  # the App made on GitHub, which the user deletes or sets by hand
+        # Its client id, or its id alone, whose bot opens pull requests, set in Settings while the page waited.
+        for key, value in (("github_app_client_id", "Iv23other"), ("github_app_id", "123456")):
+            with self.subTest(key=key):
+                self.write_config("")
+                mine, _ = self.creation(created(pem))
+                config.set_value("deck", key, value)
+                status, page = mine.answer(f"/callback?code={CODE}&state={mine.state}")
+                self.assertEqual(status, 502, page)
+                cfg = config.load()
+                self.assertEqual((cfg[key], cfg["github_app_slug"]), (value, ""))
+                self.assertIn("acme-finkydeck", mine.error)  # the App made on GitHub, which the user deletes or sets by hand
 
     @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
     def test_a_write_of_the_settings_that_fails_leaves_them_naming_one_app(self):
@@ -177,7 +187,7 @@ class OnboardTest(Keychain, DeckTest):
         pem, _ = keys()
         self.write_config('github_app_client_id = "Iv23oldclient"\n')
         github.sign_in(github.Pair("old", None, None, None))
-        mine, _ = self.creation(created(pem), previous="Iv23oldclient")
+        mine, _ = self.creation(created(pem), previous=("Iv23oldclient", ""))
 
         def refusing(service, account):
             if service == github.KEYCHAIN:
@@ -233,7 +243,7 @@ class OnboardApiTest(Keychain, ApiTest):
     def test_the_api_opens_a_listener_and_replaces_a_set_app_only_when_asked(self):
         call = self.api()
         code, answer = call("/api/app", "POST", {"org": "acme"})
-        self.assertEqual((code, answer["url"], self.started), (200, f"http://127.0.0.1:{PORT}/", [("acme", "", "")]))
+        self.assertEqual((code, answer["url"], self.started), (200, f"http://127.0.0.1:{PORT}/", [("acme", "", ("", ""))]))
         self.assertNotIn(web.ONBOARDING.creation.state, json.dumps(answer))
         first = web.ONBOARDING.creation
         call.server.cfg["github_app_client_id"] = "Iv23set"
@@ -241,8 +251,17 @@ class OnboardApiTest(Keychain, ApiTest):
         self.assertEqual((code, len(self.started)), (409, 1))
         self.assertIn("replace", refused["error"])
         self.assertEqual(call("/api/app", "POST", {"replace": True})[0], 200)
-        self.assertEqual((self.started[-1], first.done.is_set()), (("", "", "Iv23set"), True))  # the first page stops
+        self.assertEqual((self.started[-1], first.done.is_set()), (("", "", ("Iv23set", "")), True))  # the first page stops
         self.assertNotIn("Iv23set", json.dumps(call("/api/signin")))
+
+    def test_the_api_replaces_an_app_set_by_its_id_alone_only_when_asked(self):
+        call = self.api()
+        call.server.cfg["github_app_id"] = "123456"  # its bot opens pull requests, though no sign-in is set
+        code, refused = call("/api/app", "POST", {})
+        self.assertEqual((code, self.started), (409, []))
+        self.assertIn("replace", refused["error"])
+        self.assertEqual(call("/api/app", "POST", {"replace": True})[0], 200)
+        self.assertEqual(self.started, [("", "", ("", "123456"))])
 
     def test_a_created_app_is_taken_at_once_and_raises_signin(self):
         call = self.api()
@@ -319,8 +338,9 @@ class OnboardApiTest(Keychain, ApiTest):
 
 class AppCommandTest(Keychain, DeckTest):
     def test_deck_app_create_refuses_to_replace_a_set_app_without_replace(self):
-        self.write_config('github_app_client_id = "Iv23set"\n')
-        with (patch("sys.argv", ["deck", "app", "create"]), patch("deck.onboard.start") as start,
-              self.assertRaisesRegex(ValueError, "--replace")):
-            cli.main()
-        start.assert_not_called()
+        for written in ('github_app_client_id = "Iv23set"\n', 'github_app_id = "123456"\n'):
+            self.write_config(written)
+            with (self.subTest(written=written), patch("sys.argv", ["deck", "app", "create"]),
+                  patch("deck.onboard.start") as start, self.assertRaisesRegex(ValueError, "--replace")):
+                cli.main()
+            start.assert_not_called()
