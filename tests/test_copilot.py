@@ -494,7 +494,8 @@ class CopilotTaskTest(ProjectTest):
 
         def signed_in(agent, pass_env=(), fresh=False):  # Copilot has a token only where pass_env gives it one
             return agent != "copilot" or "COPILOT_GITHUB_TOKEN" in pass_env
-        with patch("deck.tools.signed_in", signed_in):
+        # The other project's worker is Claude, whose session list is not this machine's to read.
+        with patch("deck.tools.signed_in", signed_in), patch("deck.tools.sessions", lambda *_: []):
             number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")["id"]
             task = self.pass_until(number, lambda task: task["state"] != "queued")
         self.assertEqual((task["state"], task["held_from"]), ("held", "queued"))
