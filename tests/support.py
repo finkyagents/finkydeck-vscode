@@ -103,9 +103,10 @@ class ProjectTest(DeckTest):
         environment.start()
         self.addCleanup(environment.stop)
         os.environ.pop("CLAUDE_CONFIG_DIR", None)
-        # Claude's own skills are the test's, never those of whoever runs it.
-        self.claude_skills = root / "claude-skills"
-        patcher = patch("deck.tasks.own_skills", lambda: self.claude_skills, create=True)
+        # Claude's own skills and commands are the test's, never those of whoever runs it.
+        self.claude_own = root / "claude-own"
+        self.claude_skills = self.claude_own / "skills"
+        patcher = patch("deck.tasks.own_claude", lambda: self.claude_own, create=True)
         patcher.start()
         self.addCleanup(patcher.stop)
         # Claude Code trusts the test's folder, so a task starts; a test of trust writes its own record.

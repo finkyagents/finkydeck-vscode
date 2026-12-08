@@ -1530,7 +1530,7 @@ class TasksTest(ProjectTest):
         self.assertNotIn("Write the tests first and see them fail", launched["prompt"])  # not the deck's brief
         # Claude Code loads the .claude/skills of a folder given with --add-dir: the deck's own copy, in the task's folder.
         added, = launched["add_dirs"]
-        self.assertEqual(Path(added), tasks.folder(task) / "skills")
+        self.assertEqual(Path(added), tasks.folder(task) / "deck-skills")
         delivered = Path(added) / ".claude" / "skills" / "build-it" / "SKILL.md"
         self.assertEqual(delivered.read_text(encoding="utf-8"), source.read_text(encoding="utf-8"))
         self.assertEqual(tasks.tree_git(self.cfg, task, "status", "--porcelain", "--ignored"), "")
@@ -1542,24 +1542,100 @@ class TasksTest(ProjectTest):
 
     def test_a_stages_skill_comes_from_the_skills_path_then_the_worktree_then_claudes_own_then_the_deck_brief(self):
         skills, own = Path(self.temp.name).resolve() / "dev-skills", self.claude_skills
-        self.skill(skills, "build-it")
-        self.skill(own, "build-it")  # the skills_path comes first: the deck still delivers its copy
+        self.skill(skills, "build-it", "From the path.\n")
+        # Claude Code runs a personal skill over a project one, and both over one in an added folder, which then
+        # runs under the added folder's name: the deck names the copy it delivers that way, so its source runs.
+        self.skill(own, "build-it", "From Claude's own.\n")
         self.skill(own, "from-claude")
+        self.skill(own, "shadowed", "From Claude's own.\n")
         committed = self.skill(self.repo / ".claude" / "skills", "from-repo")
+        self.skill(self.repo / ".claude" / "skills", "shadowed", "From the repository.\n")
         tools.git("add", "-A", cwd=self.repo)
         tools.git("commit", "-qm", "A committed skill", cwd=self.repo)
         tools.git("push", "-q", "origin", "main", cwd=self.repo)
         self.assertTrue(committed.is_file())
         found, self.cfg["max_parallel"] = {}, 10
-        for name in ("build-it", "from-repo", "from-claude", "nowhere"):
+        for name in ("build-it", "from-repo", "shadowed", "from-claude", "nowhere"):
             self.cfg["projects"]["demo"] |= {"workflows": {"dev": name}, "skills_path": str(skills)}
             task = tasks.add(self.cfg, "demo", "dev", f"Run {name}", "Create a.txt")
             self.tick()
             launched = next(item for item in self.fake.launched if item["name"].startswith(f"deck-{task['id']}-"))
-            found[name] = (f"Use the {name} skill" in launched["prompt"], "Write the tests first and see them fail" in launched["prompt"],
-                           [Path(added).relative_to(tasks.folder(task)) for added in launched["add_dirs"]])
-        self.assertEqual(found, {"build-it": (True, False, [Path("skills")]), "from-repo": (True, False, []),
-                                 "from-claude": (True, False, []), "nowhere": (False, True, [])})
+            told = re.search(r"Use the (\S+) skill", launched["prompt"])
+            copies = [Path(added) / ".claude" / "skills" / name / "SKILL.md" for added in launched["add_dirs"]]
+            found[name] = (told and told.group(1), "Write the tests first and see them fail" in launched["prompt"],
+                           [Path(added).relative_to(tasks.folder(task)) for added in launched["add_dirs"]],
+                           [copy.read_text(encoding="utf-8").rpartition("---\n")[2] for copy in copies])
+        self.assertEqual(found, {"build-it": ("deck-skills:build-it", False, [Path("deck-skills")], ["From the path.\n"]),
+                                 "from-repo": ("from-repo", False, [], []),
+                                 "shadowed": ("deck-skills:shadowed", False, [Path("deck-skills")], ["From the repository.\n"]),
+                                 "from-claude": ("from-claude", False, [], []), "nowhere": (None, True, [], [])})
+
+    def test_a_command_file_in_the_worktree_or_claudes_own_folder_is_a_skill_the_stage_runs(self):
+        commands = self.repo / ".claude" / "commands"
+        commands.mkdir(parents=True)
+        (commands / "from-repo.md").write_text("Do the work.\n", encoding="utf-8")
+        tools.git("add", "-A", cwd=self.repo)
+        tools.git("commit", "-qm", "A committed command", cwd=self.repo)
+        tools.git("push", "-q", "origin", "main", cwd=self.repo)
+        (self.claude_own / "commands").mkdir(parents=True)
+        (self.claude_own / "commands" / "from-claude.md").write_text("Do the work.\n", encoding="utf-8")
+        self.cfg["max_parallel"] = 10
+        for name in ("from-repo", "from-claude"):
+            self.cfg["projects"]["demo"] |= {"workflows": {"dev": name}}
+            task = tasks.add(self.cfg, "demo", "dev", f"Run {name}", "Create a.txt")
+            self.tick()
+            launched = next(item for item in self.fake.launched if item["name"].startswith(f"deck-{task['id']}-"))
+            self.assertIn(f"Use the {name} skill", launched["prompt"])
+            self.assertNotIn("Write the tests first and see them fail", launched["prompt"])
+
+    def test_a_skill_whose_files_are_relative_links_arrives_whole(self):
+        skills = Path(self.temp.name).resolve() / "dev-skills"
+        shared = skills / "shared"
+        shared.mkdir(parents=True)
+        (shared / "SKILL.md").write_text("---\nname: build-it\ndescription: A test skill.\n---\nShared.\n", encoding="utf-8")
+        (shared / "run.sh").write_text("echo run\n", encoding="utf-8")
+        (skills / "build-it").mkdir()
+        (skills / "build-it" / "SKILL.md").symlink_to(Path("..") / "shared" / "SKILL.md")
+        (skills / "build-it" / "run.sh").symlink_to(Path("..") / "shared" / "run.sh")
+        (skills / "build-it" / "gone.md").symlink_to(Path("..") / "shared" / "gone.md")  # a dangling link is left out
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": "build-it"}, "skills_path": str(skills)}
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        copy = tasks.folder(task) / "deck-skills" / ".claude" / "skills" / "build-it"
+        self.assertEqual((task["state"], sorted(path.name for path in copy.iterdir())), ("working", ["SKILL.md", "run.sh"]))
+        self.assertEqual((copy / "run.sh").read_text(encoding="utf-8"), "echo run\n")
+        self.assertFalse((copy / "run.sh").is_symlink())
+
+    def test_a_queued_tickets_command_gets_the_skill_it_types_after_the_project_names_another(self):
+        skills = Path(self.temp.name).resolve() / "dev-skills"
+        self.skill(skills, "to-tickets", "Cut it.\n")
+        self.skill(skills, "cut-tickets", "Cut it another way.\n")
+        self.cfg["projects"]["demo"] |= {"workflows": {"tickets": "to-tickets"}, "skills_path": str(skills)}
+        tasks.add(self.cfg, "demo", "command", "Tickets: widgets", "/to-tickets docs/spec.md")
+        self.cfg["projects"]["demo"]["workflows"] = {"tickets": "cut-tickets"}
+        task, = self.tick()
+        launched, = self.fake.launched
+        added = tasks.folder(task) / "deck-skills" / ".claude" / "skills"
+        self.assertEqual((task["state"], launched["prompt"], [path.name for path in added.iterdir()]),
+                         ("working", "/to-tickets docs/spec.md", ["to-tickets"]))
+
+    def test_resolve_starts_when_the_skills_path_is_gone(self):
+        gone = Path(self.temp.name).resolve() / "no-skills"
+        task = self.conflicting_pr()
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": "build-it"}, "skills_path": str(gone)}
+        tasks.resolve(self.cfg, task)
+        task, = self.tick()
+        self.assertEqual((task["state"], self.fake.launched[-1]["add_dirs"]), ("working", []))
+        self.assertIn("conflicts with origin/main", self.fake.launched[-1]["prompt"])
+
+    def test_fix_checks_starts_when_the_skills_path_is_gone(self):
+        gone = Path(self.temp.name).resolve() / "no-skills"
+        task = self.failing_pr()
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": "build-it"}, "skills_path": str(gone)}
+        tasks.fix(self.cfg, task)
+        task, = self.tick()
+        self.assertEqual((task["state"], self.fake.launched[-1]["add_dirs"]), ("working", []))
+        self.assertIn("Run `make test`", self.fake.launched[-1]["prompt"])
 
     def test_a_skills_path_that_is_no_folder_holds_the_task(self):
         gone = Path(self.temp.name).resolve() / "no-skills"
