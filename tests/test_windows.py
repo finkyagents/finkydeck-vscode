@@ -550,6 +550,7 @@ class FakeAccess:
     def __init__(self):
         self.made, self.lists, self.done, self.given, self.freed, self.texts, self.code, self.error = \
             {}, {}, [], [], [], [], 0, 0
+        self.refused = set()  # names whose list or owner Windows will not set
 
     def give(self, out, value):
         out[0] = value
@@ -576,8 +577,8 @@ class FakeAccess:
     def SetNamedSecurityInfoW(self, name, kind, info, owner, group, dacl, sacl):
         path = Path(name)
         owned, _, listed = self.lists.get(path.stat().st_ino, BROAD).partition("D:")
-        if self.code or kind != 1:
-            return self.code or 87
+        if self.code or kind != 1 or path.name in self.refused:
+            return self.code or (5 if path.name in self.refused else 87)
         if info == 0x80000004:  # a file's list, protected: nothing inherited; its owner kept
             self.keep(path, "set", self.made[dacl.value - 5000])
             self.lists[path.stat().st_ino] = owned + "D:" + self.done[-1][2].partition("D:")[2]
@@ -658,20 +659,61 @@ class WindowsPrivateTest(unittest.TestCase):
         (self.home / tokens.FILE).write_text('{"pairs": []}\n', encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "only you"):
             tokens.load()
-        config.init()
-        self.assertEqual(self.access.done, kept("home", FOLDER) + kept(tokens.FILE, FILE, 14) +
+        config.init()  # what it holds first, the home last
+        self.assertEqual(self.access.done, kept(tokens.FILE, FILE, 14) + kept("home", FOLDER) +
                          [("config.toml", "made", FILE, 0)])
 
-    def test_a_home_or_token_hash_another_account_owns_is_not_the_users_alone_as_its_owner_may_change_its_list(self):
-        self.home.mkdir()
-        (self.home / tokens.FILE).write_text('{"pairs": []}\n', encoding="utf-8")
-        for path, text in ((self.home, FOLDER), (self.home / tokens.FILE, FILE)):
-            self.access.lists[path.stat().st_ino] = text.replace(SID, OTHER, 1)  # only the user in its list
-        with self.assertRaisesRegex(ValueError, "only you"):
-            tokens.load()
+    def test_a_home_there_already_is_not_taken_as_the_users_when_another_account_may_have_written_what_it_holds(self):
+        token, others = self.home / tokens.FILE, f"(A;;FA;;;{OTHER})"
+        for path, text in ((self.home, FOLDER.replace(SID, OTHER, 1)),  # another account owns it
+                           (token, FILE.replace(SID, OTHER, 1)),
+                           (token, BROAD + others),  # another account may change it
+                           (token, BROAD + "(A;;FW;;;WD)"),  # anyone may write it
+                           (token, BROAD + f"(A;CIOI;FA;;;{OTHER})")):  # inherited by what it would hold, and its own
+            with self.subTest(path=path.name, text=text):
+                (self.home / "boards").mkdir(parents=True, exist_ok=True)
+                token.write_text('{"pairs": [{"label": "theirs"}]}\n', encoding="utf-8")
+                self.access.lists = {path.stat().st_ino: text}
+                with self.assertRaisesRegex(OSError, f"{path.name} cannot be made yours alone"):
+                    config.make_home()
+                self.assertEqual(self.access.done, [])  # nothing changed: it is never trusted
+                with self.assertRaisesRegex(ValueError, "only you"):
+                    tokens.load()
+        # one only the user, SYSTEM and the Administrators may change, that anyone may only read, is taken
+        self.access.lists = {token.stat().st_ino: BROAD + "(A;;FR;;;WD)(A;OICIIO;FA;;;CO)(D;;FA;;;" + OTHER + ")",
+                             self.home.stat().st_ino: f"O:BAD:(A;;0x1200a9;;;{OTHER})(A;;FA;;;{SID})"}
         config.make_home()
-        self.assertEqual(self.access.done, kept("home", FOLDER) + kept(tokens.FILE, FILE, 14))
-        self.assertEqual(tokens.load(), ([], []))
+        self.assertEqual(sorted(self.access.done), sorted(kept(tokens.FILE, FILE, 33) + kept("boards", FOLDER) +
+                                                          kept("home", FOLDER)))
+
+    def test_a_home_made_the_users_alone_part_way_is_made_so_again_with_all_it_holds(self):
+        (self.home / "boards").mkdir(parents=True)
+        for name in ("config.toml", tokens.FILE):
+            (self.home / name).write_text("x", encoding="utf-8")
+        self.access.refused = {tokens.FILE}
+        with self.assertRaisesRegex(OSError, "Windows error 5"):
+            config.make_home()
+        self.assertFalse(system.user_alone(self.home, folder=True))  # so the next start goes through it all again
+        self.access.refused = set()
+        config.make_home()
+        for path in (self.home / "config.toml", self.home / tokens.FILE, self.home / "boards"):
+            with self.subTest(path=path.name):
+                self.assertTrue(system.user_alone(path, folder=path.is_dir()), system.access_list(path))
+        self.assertTrue(system.user_alone(self.home, folder=True))
+
+    def test_a_home_that_is_a_link_or_holds_a_file_linked_elsewhere_is_refused_and_nothing_changed(self):
+        elsewhere = self.home.parent / "elsewhere"
+        (elsewhere / "theirs").mkdir(parents=True)
+        self.home.symlink_to(elsewhere, target_is_directory=True)
+        with self.assertRaisesRegex(OSError, "is a link or junction"):
+            config.make_home()
+        self.home.unlink()
+        self.home.mkdir()
+        (self.home / "config.toml").write_text("x", encoding="utf-8")
+        os.link(self.home / "config.toml", elsewhere / "shared")  # one file, reached from outside the home too
+        with self.assertRaisesRegex(OSError, "config.toml cannot be made yours alone, as it has another link"):
+            config.make_home()
+        self.assertEqual(self.access.done, [])
 
     def test_what_a_home_there_already_holds_is_made_the_users_alone_with_it_never_through_a_link(self):
         (self.home / "boards").mkdir(parents=True)

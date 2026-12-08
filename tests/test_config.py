@@ -5,6 +5,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 import tomllib
@@ -14,7 +15,7 @@ from unittest.mock import patch
 
 from support import REDACT_CASES, DeckTest, git_checkout
 
-from deck import config
+from deck import config, system
 
 
 class ConfigTest(DeckTest):
@@ -478,4 +479,6 @@ class ConfigTest(DeckTest):
         os.link(stale, config.HOME / "held")  # as one who has it open would go on reading it
         config.write_private(path, "secret", replace=True)
         self.assertEqual((config.HOME / "held").read_text(encoding="utf-8"), "old")
-        self.assertEqual((path.read_text(encoding="utf-8"), path.stat().st_mode & 0o777), ("secret", 0o600))
+        self.assertEqual(path.read_text(encoding="utf-8"), "secret")
+        # Windows reports no mode of a file's own: its access list says who may reach it
+        self.assertTrue(system.user_alone(path) if sys.platform == "win32" else path.stat().st_mode & 0o777 == 0o600)
