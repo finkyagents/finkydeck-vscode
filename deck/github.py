@@ -698,9 +698,24 @@ class InstallationToken:
     def token(self):
         with self.lock:
             held = self.held
-            if held is None or held.expires is None or held.expires - time.time() <= INSTALLATION_MARGIN:
+            if not serving(held):
                 held = self.held = self.minted()
             return held
+
+    def reaching(self):
+        """The token, known to reach the repository now, for Accept to ask before it pushes. One just minted does, as
+        GitHub mints it for that repository alone; one kept is tried on the repository first, as an App uninstalled
+        or taken off the repository since leaves it refused there, and is dropped and minted again then."""
+        with self.lock:
+            kept = self.held if serving(self.held) else None
+        if kept is not None:
+            try:
+                client().acting_as(self).rest("GET", repo_path(self.repo))
+            except Refused as refused:
+                if refused.status not in (401, 403, 404):
+                    raise
+                self.refused(kept.value)
+        return self.token()
 
     def minted(self):
         try:
@@ -739,6 +754,11 @@ class InstallationToken:
         with self.lock:
             if self.held is not None and self.held.value == token:
                 self.held = None
+
+
+def serving(held):
+    """Whether a kept installation token serves a while yet: it is replaced five minutes before it lapses."""
+    return held is not None and held.expires is not None and held.expires - time.time() > INSTALLATION_MARGIN
 
 
 @functools.lru_cache(maxsize=16)

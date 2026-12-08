@@ -102,7 +102,8 @@ files keeps its original content.
   installation of the App reaches the project's repository, keeping only the id, and mints an installation
   token that reaches that one repository, with write access to its pull requests and read access to its
   contents, whatever more the App's manifest grants; it keeps the token in memory until five minutes before it
-  lapses, and drops it when GitHub refuses it. The deck still pushes with your git credentials.
+  lapses, and drops it when GitHub refuses it, as Accept tries a kept one on the repository before it pushes.
+  The deck still pushes with your git credentials.
 - **The deck holds no other credential.** The `gh`, worker and reviewer sign-ins stay in their own
   keychain entries, and the deck never reads them.
 - **Worker and reviewer sessions get an allow-listed environment.** Of what is exported where the deck

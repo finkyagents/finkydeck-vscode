@@ -214,9 +214,10 @@ Your account's App needs no installation id: with the JWT, the deck asks GitHub 
 the project's repository (`GET /repos/{owner}/{repo}/installation`) and keeps the answer while it runs. When
 GitHub no longer knows that installation, as after the App is uninstalled and installed again, the deck asks
 once more. An App not installed on the repository holds Accept before it pushes anything, naming the
-repository: install the App there, or name another App in the project's `bot.*`. The token reaches the project's
-repository alone, with write access to its pull requests and read access to its contents, whatever else the
-App may do; the App needs those two. The deck still pushes the branch with your git credentials, and still
+repository: install the App there, or name another App in the project's `bot.*`. So does one uninstalled since
+its token was kept: before each push, Accept tries a kept token on the repository, and mints another when
+GitHub refuses it. The token reaches the project's repository alone, with write access to its pull requests
+and read access to its contents, whatever else the App may do; the App needs those two. The deck still pushes the branch with your git credentials, and still
 reads and merges pull requests with the token your `gh` is signed in with.
 
 The key stays in your login Keychain, never in `config.toml`. The deck reads it for each signing and keeps it
