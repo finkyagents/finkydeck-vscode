@@ -1606,6 +1606,22 @@ class TasksTest(ProjectTest):
         self.assertEqual((copy / "run.sh").read_text(encoding="utf-8"), "echo run\n")
         self.assertFalse((copy / "run.sh").is_symlink())
 
+    def test_a_worktree_skill_the_deck_copies_leaves_out_links_that_lead_out_of_it(self):
+        secret = Path(self.temp.name).resolve() / "secret.txt"
+        secret.write_text("private\n", encoding="utf-8")
+        self.skill(self.claude_skills, "shadowed", "From Claude's own.\n")
+        skill = self.skill(self.repo / ".claude" / "skills", "shadowed", "From the repository.\n").parent
+        (skill / "notes.md").write_text("Notes.\n", encoding="utf-8")
+        (skill / "inside.md").symlink_to("notes.md")
+        (skill / "key.txt").symlink_to(secret)
+        for args in (["add", "-A"], ["commit", "-qm", "A committed skill"], ["push", "-q", "origin", "main"]):
+            tools.git(*args, cwd=self.repo)
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": "shadowed"}}
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        copy = tasks.folder(task) / "deck-skills" / ".claude" / "skills" / "shadowed"
+        self.assertEqual((task["state"], sorted(path.name for path in copy.iterdir())), ("working", ["SKILL.md", "inside.md", "notes.md"]))
+
     def test_a_queued_tickets_command_gets_the_skill_it_types_after_the_project_names_another(self):
         skills = Path(self.temp.name).resolve() / "dev-skills"
         self.skill(skills, "to-tickets", "Cut it.\n")
