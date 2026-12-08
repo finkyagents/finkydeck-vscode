@@ -129,12 +129,26 @@ gate; maintainers run it before the repository is made public.
 
 ## Releases
 
-A maintainer releases from `main` by running the `release` workflow by hand. Pushing a `v*` tag by hand is
-refused, and the workflow never runs from a tag. It builds the `.vsix` once on macOS, attests it, and
-puts it in a draft release. Then it waits for a reviewer to approve the `release` environment. Once
-approved, it publishes that same file to the Marketplace by Trusted Publishing, with no stored token.
-Last, it publishes the release, which creates the `v<version>` tag. The repository's immutable releases
-then lock the tag and the file.
+A maintainer releases from `main` by running the `release` workflow by hand; it never runs from a tag. It
+builds the `.vsix` once on macOS, attests it, and puts it in a draft release. Then it waits for a reviewer
+to approve the `release` environment. Once approved, it publishes that same file to the Marketplace by
+Trusted Publishing, with no stored token. Last, it publishes the draft, which creates the `v<version>` tag
+at the commit built; immutable releases then lock the tag and the file. A `v<version>` tag that is already
+there stops the run, before the Marketplace and again before the draft is published, and the published
+tag must name the commit built.
+
+Before the first run, a repository admin checks three settings, since the workflow cannot read them:
+
+- **Environments → `release`**: a required reviewer, and `main` as its only deployment branch. A run
+  creates the environment with no reviewer if it is missing, and then nothing waits for approval.
+- **General → Releases → Enable release immutability** is on. Without it the published release can be
+  changed, and `gh release verify` fails only after it is public.
+- The Marketplace publisher's Trusted Publishing policy names this repository, `release.yml` and the
+  `release` environment.
+
+The `v*` tag ruleset forbids moving or deleting a `v*` tag. To refuse a `v*` tag pushed by hand it must
+also restrict creations, with GitHub Actions as its one bypass so that publishing a release can still
+create the tag.
 
 The `dry_run` input is on by default. A dry run skips the Marketplace and publishes a prerelease under
 `v<version>-dry-run.<run number>`, a tag that no real release takes. Anyone can check a release:

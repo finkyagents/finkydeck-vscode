@@ -1,9 +1,8 @@
 name: release
 
-# A release starts by hand from main, never from a tag: the tag rules refuse a v* tag pushed by hand, and
-# publishing the draft below is what creates it. The .vsix is built once, attested, held in a draft
-# release, and sent to the Marketplace only after the release environment approves it. The repository's
-# immutable releases then lock the tag and the package.
+# A release starts by hand from main, never from a tag. The .vsix is built once, attested, held in a draft
+# release, and sent to the Marketplace only after the release environment approves it. Publishing the draft
+# creates the tag; the repository's immutable releases then lock the tag and the package.
 on:
   workflow_dispatch:
     inputs:
@@ -66,16 +65,28 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    outputs:
+      release: ${{ steps.draft.outputs.release }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: finkydeck-vsix
           path: dist
-      # The tag does not exist yet: publishing the draft creates it at the commit built.
-      - run: |
-          if [ "$DRY_RUN" = true ]; then kind=--prerelease; else kind=--latest; fi
-          gh release create "$TAG" "dist/$PACKAGE" --repo "$GITHUB_REPOSITORY" --draft "$kind" \
-            --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+      # Publishing the draft creates the tag at the commit built. GitHub keeps a tag that is already there and
+      # ignores the target, so such a tag stops the release. The draft is made and filled by its ID, since
+      # another draft can hold the same tag.
+      - id: draft
+        run: |
+          found=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
+            --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | .object.sha')
+          if [ -n "$found" ]; then echo "::error::$TAG already exists at $found"; exit 1; fi
+          if [ "$DRY_RUN" = true ]; then prerelease=true latest=false; else prerelease=false latest=true; fi
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" \
+            -f name="$TAG" -F draft=true -F prerelease="$prerelease" -f make_latest="$latest" \
+            -F generate_release_notes=true --jq .id)
+          gh api --method POST "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release/assets?name=$PACKAGE" \
+            -H "Content-Type: application/octet-stream" --input "dist/$PACKAGE" --silent
+          echo "release=$release" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build.outputs.tag }}
@@ -90,6 +101,7 @@ jobs:
     # workflow and this environment, so no other job can exchange a token for a publish.
     environment: release
     permissions:
+      contents: read
       id-token: write
       attestations: read
     steps:
@@ -104,6 +116,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PACKAGE: ${{ needs.build.outputs.package }}
+      # A tag pushed while the run waited for approval would hold the release at another commit.
+      - run: |
+          found=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
+            --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | .object.sha')
+          if [ -n "$found" ]; then echo "::error::$TAG already exists at $found"; exit 1; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ !inputs.dry_run }}
         with:
@@ -117,7 +137,7 @@ jobs:
 
   publish:
     name: publish the release
-    needs: [build, marketplace]
+    needs: [build, draft, marketplace]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -127,12 +147,26 @@ jobs:
         with:
           name: finkydeck-vsix
           path: dist
-      # Creates the tag; immutable releases lock it and the package from here on.
-      - run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+      # A draft's files can change while it waits for approval, and publishing locks them for good: publish
+      # only the draft this run made, still holding the one package with the attested digest, and no tag yet.
+      - run: |
+          digest=$(shasum -a 256 "dist/$PACKAGE" | cut -d ' ' -f 1)
+          draft=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE" \
+            --jq '[(.draft | tostring), .tag_name, (.assets | map(.name + " " + .digest) | join(","))] | join("|")')
+          if [ "$draft" != "true|$TAG|$PACKAGE sha256:$digest" ]; then echo "::error::draft $RELEASE changed: $draft"; exit 1; fi
+          found=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
+            --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | .object.sha')
+          if [ -n "$found" ]; then echo "::error::$TAG already exists at $found"; exit 1; fi
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE" -F draft=false --silent
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ needs.draft.outputs.release }}
           TAG: ${{ needs.build.outputs.tag }}
+          PACKAGE: ${{ needs.build.outputs.package }}
       - run: |
+          found=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
+            --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | .object.sha')
+          if [ "$found" != "$GITHUB_SHA" ]; then echo "::error::$TAG is at $found, not $GITHUB_SHA"; exit 1; fi
           gh release verify "$TAG" --repo "$GITHUB_REPOSITORY"
           gh release verify-asset "$TAG" "dist/$PACKAGE" --repo "$GITHUB_REPOSITORY"
           gh attestation verify "dist/$PACKAGE" --repo "$GITHUB_REPOSITORY" \
