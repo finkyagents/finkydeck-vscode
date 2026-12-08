@@ -72,16 +72,19 @@ def refuse_link(path, dir_fd):
 def open_no_reparse(path, flags, mode, dir_fd):
     """open_no_follow on Windows, which has no O_NOFOLLOW: its open follows a symbolic link or a junction.
     The path is checked before the open, and again after it, for no link and for the very file the
-    descriptor has open. What that leaves open beside O_NOFOLLOW: a link put there between the first check
-    and the open is followed, so an open that creates, truncates or appends has done that to the file the
-    link leads to before it is refused. O_BINARY: the deck writes its own line endings."""
+    descriptor has open; a file opened to be truncated is truncated only once both checks pass. What that
+    leaves open beside O_NOFOLLOW: a link put there between the first check and the open is followed, so an
+    open that creates a file has created it where the link leads before it is refused. O_BINARY: the deck
+    writes its own line endings."""
     with contextlib.suppress(FileNotFoundError):  # one the open will create
         refuse_link(path, dir_fd)
-    handle = os.open(path, flags | getattr(os, "O_BINARY", 0), mode, dir_fd=dir_fd)
+    handle = os.open(path, flags & ~os.O_TRUNC | getattr(os, "O_BINARY", 0), mode, dir_fd=dir_fd)
     try:
         found, opened = refuse_link(path, dir_fd), os.fstat(handle)
         if (found.st_dev, found.st_ino) != (opened.st_dev, opened.st_ino):
             raise OSError(errno.ELOOP, "Another file was put in its place while it opened", str(path))
+        if flags & os.O_TRUNC:
+            os.ftruncate(handle, 0)
     except BaseException:
         os.close(handle)
         raise
