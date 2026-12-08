@@ -7,6 +7,7 @@ Anything unexpected parks the task as held, with the reason.
 import codecs
 import contextlib
 import functools
+import itertools
 import json
 import os
 import re
@@ -20,7 +21,7 @@ from typing import Any
 
 from . import (
     config,
-    copilot,  # noqa: F401 -- adds the Copilot worker to workers.WORKERS, which the loop picks from
+    copilot,  # also adds the Copilot worker to workers.WORKERS, which the loop picks from
     events,
     github,
     preflight,
@@ -1300,15 +1301,17 @@ def skill_of(cfg, task, agent):
     file, .claude/commands/<name>.md, in the worktree or Claude's folder is one too. A research or dev stage whose skill is in none of them runs the deck's brief (""); the other stages
     have no brief, so they keep the name. Copilot is given a copy of a skills_path skill alone, as it loads the
     worktree's skills itself; it runs any other skill of that name over an added one and has no other name
-    for it, so the copy is named deck-skills-<name>, which no skill of the project, Copilot or a plugin has.
-    Another agent is given the name alone."""
+    for it, so the copy takes a name none of those has (added_name). Another agent is given the name alone."""
     name = stage_skill(cfg, task)
     if not name or agent.name not in ("claude", "copilot"):
         return name, None
     project = cfg["projects"][task["project"]]
     root = skills_root(project)
     if agent.name == "copilot":
-        return (f"{ADDED_SKILLS}-{name}", root / name) if root and has_skill(root, name) else (name, None)
+        if not (root and has_skill(root, name)):
+            return name, None
+        env = tools.agent_env(agent.name, env_of(cfg, task, agent))
+        return added_name(name, copilot.skill_folders(env, work(task))), root / name
     worktree, own = work(task) / ".claude", own_claude()
     above = (managed_skills(), own / "skills")  # what Claude Code runs over any project skill
     if root and has_skill(root, name):
@@ -1336,6 +1339,28 @@ def stage_skill(cfg, task):
 
 def has_skill(place, name):
     return (place / name / "SKILL.md").is_file()
+
+
+def added_name(name, folders):
+    """The name Copilot is told for the copy of the skill `name`: deck-skills-<name>, cut to the characters Copilot
+    takes, and then with -2, -3 and on at its end, until no skill in `folders`, which Copilot finds before an added
+    one, has it as its folder's or its SKILL.md's name."""
+    taken = {found for place in folders for found in skill_names(place)}
+    told = (f"{ADDED_SKILLS}-{name}"[:copilot.NAME_MOST - len(end)].rstrip("-") + end
+            for end in itertools.chain([""], (f"-{number}" for number in itertools.count(2))))
+    return next(alias for alias in told if alias not in taken)
+
+
+def skill_names(place):
+    """The names the skills in the folder `place` may run under: each one's folder's, and the one its SKILL.md
+    gives."""
+    names = set()
+    with contextlib.suppress(OSError):
+        for skill in place.iterdir():
+            names.add(skill.name)
+            with contextlib.suppress(OSError, ValueError):
+                names.add(front_name((skill / "SKILL.md").read_text(encoding="utf-8")))
+    return names
 
 
 def shadowed(name, *above):
@@ -1409,6 +1434,33 @@ def renamed(path, name):
     if head:
         named = re.sub(r"^name:.*$", lambda _: f"name: {name}", head[1], count=1, flags=re.MULTILINE)
         path.write_text(text[:head.start(1)] + named + text[head.end(1):], encoding="utf-8")
+
+
+FRONT = re.compile(r"---\r?\n(.*?)^---", re.DOTALL | re.MULTILINE)  # a SKILL.md's frontmatter, YAML
+NAME_KEY = re.compile(r"""(?:name|"name"|'name')[ \t]*:(?=\s|$)""")  # the key of the skill's name, at a line's start
+
+
+def front_entries(head):
+    """The frontmatter `head` cut into its top-level entries: each a key's line and the indented or blank lines its
+    value goes on to, as a YAML block value does."""
+    entries = []
+    for line in head.splitlines(keepends=True):
+        if entries and (not line.strip() or line[0] in " \t"):
+            entries[-1] += line
+        else:
+            entries.append(line)
+    return entries
+
+
+def front_name(text):
+    """The name the frontmatter of the SKILL.md `text` gives its skill, a plain, quoted or block YAML value; "" when
+    it gives none."""
+    head = FRONT.match(text)
+    entry = next((entry for entry in front_entries(head[1]) if NAME_KEY.match(entry)), "") if head else ""
+    first, _, rest = entry.partition(":")[2].partition("\n")
+    value = " ".join((rest if first.strip()[:1] in ("|", ">") else f"{first}\n{rest}").split())
+    quoted = re.fullmatch(r"""(["'])(.*?)\1(?:\s+#.*)?""", value)
+    return quoted[2] if quoted else value.partition(" #")[0]
 
 
 def left_out(directory, names, within):

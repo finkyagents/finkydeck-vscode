@@ -31,6 +31,7 @@ MODES = {"bypassPermissions": ("--allow-all",), "auto": ("--assisted-approval",)
 # The tokens Copilot takes from its environment before any stored sign-in, in its order; agent_env passes only the first.
 TOKENS = ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
 SKILLS_DIRS = "COPILOT_SKILLS_DIRS"  # the folders, a comma-separated list, Copilot loads added skills from
+NAME_MOST = 64  # the most characters a skill's name may have
 KEYCHAIN = "copilot-cli"  # the Keychain service `copilot login` keeps each account's credential under, as host:login
 SECONDS = 20  # the most one look for Copilot's sign-in takes, its Keychain and gh calls together
 # A JSON string, kept whole, or a comment, dropped: Copilot takes comments anywhere in its JSON files.
@@ -118,6 +119,15 @@ class Copilot(turns.Turns):
         totals = [total for event in events if event.get("type") == "session.usage_checkpoint"
                   and isinstance(total := (event.get("data") or {}).get("totalNanoAiu"), int) and not isinstance(total, bool)]
         return max(totals, default=0) / NANO
+
+
+def skill_folders(env, cwd):
+    """The folders Copilot started with `env` in `cwd`, a repository's top folder, finds skills in before an added one,
+    which a skill of the same name in them shadows: the project's, every .github/skills before .agents/skills and
+    those before .claude/skills, then its own, in each folder it may keep its settings in, and ~/.agents/skills. A
+    plugin's skill runs as <plugin>:<name>, or as the plugin's name when it has that name, and is not read."""
+    return [*(Path(cwd) / kind / "skills" for kind in (".github", ".agents", ".claude")), *(home / "skills" for home in homes(env)),
+            Path(env.get("HOME") or Path.home()) / ".agents" / "skills"]
 
 
 def homes(env):

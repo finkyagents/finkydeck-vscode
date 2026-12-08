@@ -322,7 +322,10 @@ too, as does the terminal **Attach** opens on the session. A deck home whose pat
 the worktree's skills itself, so a skill found anywhere else is told by its name alone. Copilot runs a
 project skill, one of its own (`~/.copilot/skills`, `~/.agents/skills`) or a plugin's over an added one of
 the same name, and has no other name for the added one, so the copy is named `deck-skills-<name>`, in its
-folder and in its `SKILL.md`'s `name:`, and the session is told to use that name.
+folder and in its `SKILL.md`'s `name:`, and the session is told to use that name. The name is cut to the 64
+characters Copilot takes, and when a project skill or one of Copilot's own already has it, as its folder's or
+its `SKILL.md`'s name, it ends in `-2`, `-3` and on instead. A plugin's skill runs as `<plugin>:<name>`, so the
+deck does not look among them.
 
 Claude Code runs a managed skill over its own folder's, that over the project's of the same name, and each
 over one in an added folder, which then runs as `deck-skills:<name>`. The project's are the worktree's, or the
