@@ -8,14 +8,17 @@ file, and replaces them both near expiry.
 
 A project's own bot App (its bot.app_id and bot.installation_id) opens its pull requests: InstallationToken mints
 the App's installation tokens with JWTs that AppKey signs with the App's private key, read from the login Keychain
-for each signing."""
+for each signing.
+
+The deck's other issue, label and pull request calls, and its reads of checks and their logs, go as the account gh
+is signed in with (client)."""
 import contextlib
 import datetime
 import functools
 import hashlib
 import http.client
 import json
-import os
+import re
 import threading
 import time
 import urllib.error
@@ -41,7 +44,9 @@ APP_KEYCHAIN = "finkydeck.github-app"  # the service of the Keychain items holdi
 STORE_KEY = "store it with: python3 -m deck app-key {} < key.pem"
 JWT_SECONDS = 540  # how long an App's JWT lasts: GitHub refuses one that lasts over ten minutes
 INSTALLATION_MARGIN = 300  # an installation token this close to its expiry is replaced
-BOT_PERMISSIONS = {"pull_requests": "write", "contents": "read"}  # what gh pr create needs of an installation token
+BOT_PERMISSIONS = {"pull_requests": "write", "contents": "read"}  # what opening a pull request needs of an installation token
+REDIRECTS = {301, 302, 303, 307, 308}
+DOWNLOAD_MOST = 4 * 2**20  # bytes of a download kept, from its end: a job's log can run to hundreds of megabytes
 
 
 class Token(NamedTuple):
@@ -172,14 +177,29 @@ class SameOrigin(urllib.request.HTTPRedirectHandler):
         return new
 
 
+def tail(answer):
+    """The last DOWNLOAD_MOST bytes of a reply's body, read in chunks so that a large one is never held whole."""
+    kept = bytearray()
+    while chunk := answer.read(2**16):
+        kept += chunk
+        if len(kept) > 2 * DOWNLOAD_MOST:
+            del kept[:-DOWNLOAD_MOST]
+    return bytes(kept[-DOWNLOAD_MOST:])
+
+
 class Client:
     """Calls to GitHub's API with the token `auth` gives; `handlers` go to urllib's opener, as a test's double does."""
 
     def __init__(self, auth: AuthProvider, base=API, timeout=30, handlers=()):
-        self.auth, self.base, self.timeout = auth, checked_base(base), timeout
+        self.auth, self.base, self.timeout, self.handlers = auth, checked_base(base), timeout, handlers
         self.opener = urllib.request.build_opener(SameOrigin(), *handlers)
+        self.direct = urllib.request.build_opener(NoRedirect(), *handlers)
         self.lock = threading.Lock()
         self.held: Token | None = None
+
+    def acting_as(self, auth: AuthProvider):
+        """A client of the same API with the token `auth` gives, such as a bot App's."""
+        return Client(auth, self.base, self.timeout, self.handlers)
 
     def rest(self, method, path, body=None):
         """A REST call: `path` from the API's root, such as /repos/acme/widgets/issues; `body` sent as JSON."""
@@ -193,6 +213,41 @@ class Client:
         if not path.startswith("/"):  # which keeps it on the root's host, as the root has no user, query or fragment
             raise ValueError(f"A GitHub API path starts with /: {redact(path)}")
         return self.send(method, self.base + path, body, self.token(), graphql)
+
+    def download(self, path):
+        """The bytes GitHub serves at `path` by redirecting to a short-lived signed URL on another host, as it serves an
+        Actions job's log. The token goes to GitHub alone: the signed URL is its own permission."""
+        if tools.STOPPING.is_set():
+            raise tools.Stopping("The deck is stopping")
+        token, shown = self.token(), f"GET {path.split('?')[0]}"
+        request = urllib.request.Request(self.base + path, headers=HEADERS)  # noqa: S310 checked_base allowed the scheme
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+        try:
+            with self.direct.open(request, timeout=self.timeout) as answer:
+                return tail(answer)  # served from GitHub itself
+        except urllib.error.HTTPError as error:
+            if error.code not in REDIRECTS:
+                raise self.refused(shown, error, token) from None
+            with error:
+                location = error.headers.get("Location") or ""
+        except (OSError, http.client.HTTPException) as error:
+            reason = error.reason if isinstance(error, urllib.error.URLError) else error
+            raise tools.Hold(scrub(f"Could not reach GitHub for {shown}: {reason}", token)) from None
+        return self.fetched(location, shown)
+
+    def fetched(self, location, shown):
+        """What a URL GitHub redirected `shown` to serves, fetched with no token; the URL is never said, as it signs."""
+        if not location.startswith("https://"):
+            raise tools.Hold(f"GitHub redirected {shown} to a URL not over HTTPS, which the deck does not follow")
+        try:
+            with self.direct.open(urllib.request.Request(location, headers={"User-Agent": HEADERS["User-Agent"]}),  # noqa: S310 HTTPS alone
+                                  timeout=self.timeout) as answer:
+                return tail(answer)
+        except urllib.error.HTTPError as error:
+            error.close()
+            raise tools.Hold(f"The file GitHub redirected {shown} to could not be read ({error.code})") from None
+        except (OSError, http.client.HTTPException):
+            raise tools.Hold(f"Could not reach the file GitHub redirected {shown} to") from None
 
     def token(self):
         with self.lock:
@@ -677,23 +732,6 @@ def bot_installation(project):
     return installation(bot["app_id"], bot["installation_id"], project["repo"].partition("/")[2])
 
 
-def bot_env(project, environ=None):
-    """The environment a gh command runs with to act as the project's bot App: the deck's, with GH_TOKEN an
-    installation token. None when the project names no bot App."""
-    provider = bot_installation(project)
-    if provider is None:
-        return None
-    return {**(os.environ if environ is None else environ), "GH_TOKEN": provider.token().value}
-
-
-def bot_refused(project, env):
-    """Drop the installation token a gh command failed with, so the next one mints another: gh's failure does not
-    say whether GitHub revoked the token, and a new one costs a call."""
-    provider = bot_installation(project)
-    if provider is not None:
-        provider.refused(env["GH_TOKEN"])
-
-
 def store_app_key(app_id, pem):
     """Keep a GitHub App's private key in the login Keychain, once it signs as an RSA key."""
     try:
@@ -718,7 +756,7 @@ class ActiveGhToken(GhToken):
 
 @functools.cache
 def client():
-    """The client of the deck's issue and label calls, with the token gh is signed in with."""
+    """The client of the deck's issue, label and pull request calls, with the token gh is signed in with."""
     return Client(ActiveGhToken())
 
 
@@ -805,3 +843,93 @@ def label_names(repo):
 def create_label(repo, name):
     """Create a label in GitHub's default grey: GitHub asks for a color with the name."""
     client().rest("POST", f"{repo_path(repo)}/labels", {"name": name, "color": LABEL_COLOR})
+
+
+# The pull requests of a project's repository, the checks of their head commits and the logs of failed Actions jobs
+
+PULL_URL = re.compile(r"https://github\.com/([A-Za-z0-9-]+)/([\w.-]+)/pull/([0-9]+)/?")
+# The first 100 of the head commit's check runs and statuses, as gh pr view reads them.
+PULL_QUERY = """query PullRequest($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    id url state title body baseRefName headRefOid mergeable mergeStateStatus isMergeQueueEnabled autoMergeRequest { mergeMethod }
+    commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
+      __typename
+      ... on CheckRun { name status conclusion detailsUrl }
+      ... on StatusContext { context state targetUrl } } } } } } } } } }"""
+OPEN_PULLS = """query OpenPulls($owner: String!, $name: String!, $head: String!, $base: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(headRefName: $head, baseRefName: $base, states: OPEN, first: 100) {
+      nodes { url isCrossRepository headRefOid title body } } } }"""
+MERGES = {False: ("MergePull", "mergePullRequest", "MergePullRequestInput"),
+          True: ("AutoMergePull", "enablePullRequestAutoMerge", "EnablePullRequestAutoMergeInput")}
+LOG_LINES = 150  # of a job's log, the end a Fix checks brief carries
+LOG_MOST = 16_000  # UTF-8 bytes of those lines
+
+
+def pull_ref(url):
+    """(owner/name, number) of a pull request's URL on github.com, or a Hold for any other."""
+    found = PULL_URL.fullmatch(str(url))
+    if not found:
+        raise tools.Hold(f"{redact(str(url))[:200]} is not a pull request on github.com")
+    return f"{found[1]}/{found[2]}", int(found[3])
+
+
+def repo_names(repo):
+    """GraphQL's owner and name of an "owner/name", or a Hold as repo_path gives."""
+    repo_path(repo)
+    owner, name = repo.split("/")
+    return {"owner": owner, "name": name}
+
+
+def pull(url):
+    """The pull request at `url` in the fields gh pr view --json gave: id, url, state (OPEN, CLOSED or MERGED),
+    title, body, baseRefName, headRefOid, mergeable (MERGEABLE, CONFLICTING or UNKNOWN), mergeStateStatus (such as
+    CLEAN or BLOCKED), isMergeQueueEnabled, autoMergeRequest, and statusCheckRollup, the check runs and statuses of
+    its head commit."""
+    repo, number = pull_ref(url)
+    got = client().graphql(PULL_QUERY, repo_names(repo) | {"number": number}).data
+    found = (got.get("repository") or {}).get("pullRequest")
+    if not isinstance(found, dict):
+        raise tools.Hold(f"GitHub has no pull request {url}")
+    heads = (found.pop("commits", None) or {}).get("nodes") or [{}]
+    rollup = ((heads[-1] or {}).get("commit") or {}).get("statusCheckRollup") or {}
+    contexts = (rollup.get("contexts") or {}).get("nodes") or []
+    return found | {"statusCheckRollup": [one for one in contexts if isinstance(one, dict)]}
+
+
+def open_pulls(repo, head, base):
+    """The open pull requests of branch `head` into `base`, a fork's branch of that name among them: each one's
+    url, isCrossRepository, headRefOid, title and body."""
+    got = client().graphql(OPEN_PULLS, repo_names(repo) | {"head": head, "base": base}).data
+    return [one for one in ((got.get("repository") or {}).get("pullRequests") or {}).get("nodes") or [] if isinstance(one, dict)]
+
+
+def create_pull(repo, head, base, title, body, auth=None):
+    """Open a pull request of branch `head` into `base`: its URL. It is opened as `auth` gives, such as a project's
+    bot App, else as the deck's own calls go; a token GitHub refuses with 401 is told to `auth`, which drops it."""
+    acting = client() if auth is None else client().acting_as(auth)
+    got = acting.rest("POST", f"{repo_path(repo)}/pulls", {"title": title, "head": head, "base": base, "body": body}).data
+    return got["html_url"]
+
+
+def edit_pull(url, body):
+    repo, number = pull_ref(url)
+    client().rest("PATCH", f"{repo_path(repo)}/pulls/{number}", {"body": body})
+
+
+def merge_pull(pull_id, method, head=None, message=None, auto=False):
+    """Merge a pull request by its node id, with `method` (merge, squash or rebase), or with `auto` have GitHub merge it
+    once its required checks pass. `head` is the only commit it may merge, `message` the commitHeadline and commitBody
+    that replace GitHub's own."""
+    operation, field, kind = MERGES[auto]
+    sent = {"pullRequestId": pull_id, "mergeMethod": method.upper()} | ({"expectedHeadOid": head} if head else {}) | (message or {})
+    client().graphql(f"mutation {operation}($input: {kind}!) {{ done: {field}(input: $input) {{ clientMutationId }} }}", {"input": sent})
+
+
+def job_log(repo, job):
+    """The end of an Actions job's log, up to its last error line: LOG_LINES lines and LOG_MOST bytes at most. It is
+    redacted whole first, so that a secret whose first line falls before the end kept is still known for one."""
+    lines = client().download(f"{repo_path(repo)}/actions/jobs/{int(job)}/logs").decode(errors="replace").splitlines()
+    errors = [index for index, line in enumerate(lines) if "##[error]" in line]
+    kept = redact("\n".join(lines[:errors[-1] + 1] if errors else lines)).splitlines()
+    return "\n".join(kept[-LOG_LINES:]).encode()[-LOG_MOST:].decode(errors="ignore")

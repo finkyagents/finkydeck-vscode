@@ -309,6 +309,7 @@ class TaskCallTest(ApiTest):
         self.assertEqual((code, sent_back["state"], sent_back["actions"]), (200, "queued", ["reject"]))
         self.assertIn("You sent it back: Add a test.", sent_back["notes"])
         tasks.save(before)  # the task as it was, for the calls below
+        self.cfg["projects"]["demo"]["repo"] = "o/r"  # where its pull request opens
         self.assertEqual(call("/api/task/1/accept", "POST")[1]["state"], "pr_open")
         self.assertEqual(call("/api/task/1")[1]["status"], "Pull request open, checks not read yet")
         self.assertEqual(call("/api/task/9")[0], 409)
@@ -921,6 +922,7 @@ class AgentTest(ApiTest):
         self.edit(task, "one\n")
         for _ in ("testing", "reviewing", "ready"):
             self.tick("done")
+        self.cfg["projects"]["demo"]["repo"] = "o/r"  # where its pull request opens
         self.assertEqual(call("/api/task/1/accept", "POST")[1]["state"], "pr_open")
         self.fake.checks_pending = True
         code, shown = call("/api/task/1/merge", "POST")

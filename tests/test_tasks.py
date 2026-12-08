@@ -12,12 +12,13 @@ if importlib.util.find_spec("deck.tasks") is None:
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from support import ProjectTest
 
@@ -25,6 +26,10 @@ from deck import config, github, system, tasks, tools, web
 
 
 class TasksTest(ProjectTest):
+    def setUp(self):
+        super().setUp()
+        self.cfg["projects"]["demo"]["repo"] = "o/r"  # where its pull requests open
+
     def card(self, number):
         """Issue `number` on the fake board, as Run reads its card: the fields run_issue looks at."""
         content = self.github.items[f"PVTI_{number}"]["content"]
@@ -128,6 +133,7 @@ class TasksTest(ProjectTest):
             {"name": "links`; rm -rf $(x)", "conclusion": "FAILURE", "detailsUrl": "https://github.com/o/r/actions/runs/11/job/22"},
             {"name": "unit", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/o/r/actions/runs/11/job/23"},
             {"context": "ci/outside", "state": "ERROR", "detailsUrl": "https://ci.example/build/5; echo"}]
+        self.fake.job_logs = {"22": "step 1\nran ```make links```\n##[error]Process completed with exit code 1.\nCleaning up orphan processes\n"}
         task["pr_checked"] = 0
         tasks.save(task)
         if not read:
@@ -196,7 +202,7 @@ class TasksTest(ProjectTest):
         tasks.accept(self.cfg, task)
         self.assertEqual((task["state"], task["pr"]), ("pr_open", "https://github.com/o/r/pull/7"))
         self.assertIn(task["branch"], tools.git("ls-remote", "--heads", "origin", cwd=self.repo))
-        self.assertEqual(self.fake.gh[-1][self.fake.gh[-1].index("--base") + 1], "main")
+        self.assertEqual(self.fake.sent("CreatePull")[-1]["base"], "main")
         tasks.merge(self.cfg, task)
         self.assertEqual(task["state"], "merged")
         self.assertFalse(tasks.work(task).exists())
@@ -291,9 +297,10 @@ class TasksTest(ProjectTest):
         self.assertEqual(tasks.scan(self.cfg, task), [])
         tasks.accept(self.cfg, task)
         self.assertEqual((task["state"], pushed()), ("pr_open", True))
-        create, = [args for args in self.fake.gh if args[:2] == ["pr", "create"]]
-        self.assertEqual(create[create.index("--title") + 1], "Add the parser")
+        create, = self.fake.sent("CreatePull")
+        self.assertEqual(create["title"], "Add the parser")
         body = (tasks.folder(task) / "pr.md").read_text(encoding="utf-8")
+        self.assertEqual(create["body"], body)
         ledger = tasks.ledger_line(tasks.ledger(self.cfg, task, task["pr_head"]))  # of the commit pushed, not the round
         self.assertEqual(body, f"{ledger}\n\n## Why the change\nConfig files need reading.\n")  # the ledger; no Closes, no issue, no prompt
         self.assertIn(["POST", "/repos/acme/widgets/issues/5/comments", {"body": "Pull request: https://github.com/o/r/pull/7"}],
@@ -310,9 +317,8 @@ class TasksTest(ProjectTest):
         self.assertEqual(task["state"], "pr_open")
         self.assertNotIn("unblock", task)
         # GitHub makes the commit later, from the text checked now, not from an edit made in between.
-        merged = self.merges()[-1]
-        self.assertIn("--subject=Add the parser (#7)", merged)
-        self.assertIn("--body=Config files need reading.", merged)
+        _, merged = self.merges()[-1]
+        self.assertEqual((merged["commitHeadline"], merged["commitBody"]), ("Add the parser (#7)", "Config files need reading."))
         self.fake.pr_view["state"] = "MERGED"
         tasks.check_pr(self.cfg, task)
         self.assertEqual((task["state"], task["unblock"]), ("merged", "pending"))
@@ -446,8 +452,7 @@ class TasksTest(ProjectTest):
         self.fake.pr_view["body"] = f"{line}\n\nThe session's own words."
         tasks.accept(self.cfg, task)
         self.assertEqual((tasks.folder(task) / "pr.md").read_text(encoding="utf-8"), f"{pushed}\n\nThe session's own words.")  # the old line replaced
-        edit, = [args for args in self.fake.gh if args[:2] == ["pr", "edit"]]
-        self.assertEqual(edit[:4], ["pr", "edit", "https://github.com/o/r/pull/9", "--body-file"])
+        self.assertIn(["PATCH", "/repos/o/r/pulls/9", {"body": f"{pushed}\n\nThe session's own words."}], self.fake.api)
         # A new pull request starts with the line too.
         self.assertEqual(tasks.pr_text(self.cfg, task, tasks.ledger(self.cfg, task, head))[1].splitlines()[:2], [pushed, ""])
 
@@ -464,7 +469,7 @@ class TasksTest(ProjectTest):
                               {"url": "https://github.com/o/r/pull/9", "isCrossRepository": False, "headRefOid": head}]
         tasks.accept(self.cfg, task)
         self.assertEqual((task["state"], task["pr"], task["pr_head"]), ("pr_open", "https://github.com/o/r/pull/9", head))
-        self.assertNotIn("create", [args[1] for args in self.fake.gh if args[0] == "pr"])
+        self.assertEqual(self.fake.sent("CreatePull"), [])
         self.assertIn(task["branch"], tools.git("ls-remote", "--heads", "origin", cwd=self.repo))
 
     def test_a_finished_task_never_asks_for_the_answer_its_session_waited_on(self):
@@ -491,19 +496,20 @@ class TasksTest(ProjectTest):
         self.edit(task, "one\n")
         for _ in ("testing", "reviewing", "ready"):
             task, = self.tick("done")
-        with (patch("deck.github.bot_env", side_effect=tools.Hold("The Keychain holds no private key")),
-              self.assertRaisesRegex(tools.Hold, "no private key")):
+        with (patch("deck.github.bot_installation", return_value=Mock(cached=False, token=Mock(side_effect=tools.Hold(
+                "The Keychain holds no private key")))), self.assertRaisesRegex(tools.Hold, "no private key")):
             tasks.accept(self.cfg, task)
         self.assertNotIn(task["branch"], tools.git("ls-remote", "--heads", "origin", cwd=self.repo))
-        with patch("deck.github.bot_env", return_value={"GH_TOKEN": "minted"}) as bot:
+        provider = Mock(cached=False, token=Mock(return_value=github.Token("minted", None)))
+        with patch("deck.github.bot_installation", return_value=provider) as bot:
             tasks.accept(self.cfg, task)
         bot.assert_called_once_with(self.cfg["projects"]["demo"])
         self.assertEqual(task["state"], "pr_open")
-        created = [args[:2] for args in self.fake.gh].index(["pr", "create"])
-        self.assertEqual(self.fake.gh_env[created], {"GH_TOKEN": "minted"})
-        self.assertEqual({str(env) for index, env in enumerate(self.fake.gh_env) if index != created}, {"None"})
+        created = [index for index, call in enumerate(self.fake.api) if call[:2] == ["POST", "/repos/o/r/pulls"]]
+        self.assertEqual([self.fake.tokens[index] for index in created], ["minted"])  # the only call as the bot
+        self.assertEqual({token for index, token in enumerate(self.fake.tokens) if index not in created}, {"fake-token"})
 
-    def test_a_bot_token_gh_failed_with_is_dropped_so_the_next_accept_mints_another(self):
+    def test_a_bot_token_github_refused_is_dropped_so_the_next_accept_mints_another(self):
         self.cfg["projects"]["demo"] |= {"bot": {"app_id": "123456", "installation_id": "7654321"}, "repo": "acme/widgets"}
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
@@ -511,21 +517,15 @@ class TasksTest(ProjectTest):
         for _ in ("testing", "reviewing", "ready"):
             task, = self.tick("done")
         provider = github.InstallationToken("123456", "7654321", "widgets")
-        answer, refusals = self.fake.gh_answer, ["HTTP 401: Bad credentials (https://api.github.com/graphql)"]
-
-        def gh(args):
-            if args[1:3] == ["pr", "create"] and refusals:
-                raise tools.Hold(f"`gh pr create` failed: {refusals.pop()}")
-            return answer(args)
+        self.fake.refused_tokens = {"revoked"}  # revoked before it lapsed
         hour = time.time() + 3600
         with (patch("deck.github.installation", return_value=provider),
-              patch.object(provider, "minted", side_effect=[github.Token("revoked", hour), github.Token("fresh", hour)]),
-              patch.object(self.fake, "gh_answer", gh)):
+              patch.object(provider, "minted", side_effect=[github.Token("revoked", hour), github.Token("fresh", hour)])):
             with self.assertRaisesRegex(tools.Hold, "Bad credentials"):
                 tasks.accept(self.cfg, task)
             tasks.accept(self.cfg, task)
         self.assertEqual(task["state"], "pr_open")
-        created = [env["GH_TOKEN"] for args, env in zip(self.fake.gh, self.fake.gh_env, strict=True) if args[:2] == ["pr", "create"]]
+        created = [token for call, token in zip(self.fake.api, self.fake.tokens, strict=True) if call[:2] == ["POST", "/repos/acme/widgets/pulls"]]
         self.assertEqual(created, ["revoked", "fresh"])
 
     def test_accept_never_takes_over_a_fork_or_a_different_commit(self):
@@ -540,8 +540,7 @@ class TasksTest(ProjectTest):
         tasks.accept(self.cfg, task)
         self.assertEqual(task["pr"], "https://github.com/o/r/pull/7")  # the deck opened its own
         tasks.merge(self.cfg, task)
-        merged, = [args for args in self.fake.gh if args[:2] == ["pr", "merge"]]
-        self.assertEqual(merged[merged.index("--match-head-commit") + 1], head)
+        self.assertEqual({sent["expectedHeadOid"] for _, sent in self.merges()}, {head})
 
     def test_slots_pause_and_quota_hold_limit_what_starts(self):
         self.cfg["max_parallel"] = 2
@@ -1503,11 +1502,11 @@ class TasksTest(ProjectTest):
         tasks.accept(self.cfg, task)  # GitHub need not list the new head yet: the task's own PR is kept
         self.assertEqual((task["state"], task["pr"], task["pr_head"]), ("pr_open", "https://github.com/o/r/pull/7", task["head"]))
         self.assertEqual(tools.git("rev-parse", f"origin/{task['branch']}", cwd=self.repo).strip(), task["head"])
-        self.assertEqual(sum(args[:2] == ["pr", "create"] for args in self.fake.gh), 1)
+        self.assertEqual(len(self.fake.sent("CreatePull")), 1)
+        self.fake.pr_view["mergeable"] = "MERGEABLE"  # GitHub has read the pushed merge
         tasks.merge(self.cfg, task)
         self.assertEqual(task["state"], "merged")
-        merged = self.merges()[-1]
-        self.assertEqual(merged[merged.index("--match-head-commit") + 1], task["head"])
+        self.assertEqual(self.merges()[-1][1]["expectedHeadOid"], task["head"])
 
     def test_a_resolve_that_leaves_conflicts_is_held(self):
         task = self.conflicting_pr()
@@ -1586,7 +1585,7 @@ class TasksTest(ProjectTest):
         self.assertEqual(task["state"], "held")
         self.assertIn("did not merge origin/main", task["reason"])
 
-    def test_a_merge_gh_refuses_for_conflicts_offers_resolve(self):
+    def test_a_merge_of_a_pull_request_github_finds_conflicting_offers_resolve(self):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
         self.edit(task, "one\n")
@@ -1595,13 +1594,15 @@ class TasksTest(ProjectTest):
         tasks.accept(self.cfg, task)
         with self.assertRaises(tools.Hold):
             tasks.resolve(self.cfg, task)
-        self.fake.merge_error = ("X Pull request o/r#7 is not mergeable: the merge commit cannot be cleanly created.")
+        self.fake.pr_view["mergeable"] = "CONFLICTING"
         with self.assertRaises(tools.Hold) as refused:
             tasks.merge(self.cfg, task)
         self.assertIn("Resolve has Claude merge the base", str(refused.exception))
+        self.assertEqual(self.merges(), [])  # nothing asked of GitHub that it would refuse
         task, = tasks.load_all()
         self.assertEqual((task["state"], task["conflicts"]), ("pr_open", True))
-        self.fake.merge_error = "X Pull request o/r#7 is not mergeable: checks are failing"
+        self.fake.pr_view["mergeable"] = "MERGEABLE"
+        self.fake.merge_error = 'Pull request Required status check "unit" is failing.'
         task.pop("conflicts")
         tasks.save(task)
         with self.assertRaises(tools.Hold):
@@ -1619,16 +1620,16 @@ class TasksTest(ProjectTest):
         return task
 
     def merges(self):
-        return [args for args in self.fake.gh if args[:2] == ["pr", "merge"]]
+        """(operation, input) of each merge asked of GitHub: MergePull, or AutoMergePull once the checks pass."""
+        return [(done, sent["input"]) for done, sent in self.fake.pulls if done in ("MergePull", "AutoMergePull")]
 
     def test_merge_waits_for_the_required_checks_and_the_poll_finishes_it(self):
         task = self.open_pr()
         self.fake.checks_pending = True
         tasks.merge(self.cfg, task)
-        merged, = self.merges()
-        self.assertIn("--auto", merged)
-        self.assertEqual(merged[merged.index("--match-head-commit") + 1], task["pr_head"])
-        self.assertNotIn("--subject", " ".join(merged))  # a private project keeps GitHub's message
+        (done, merged), = self.merges()
+        self.assertEqual((done, merged), ("AutoMergePull", {"pullRequestId": "PR_7", "mergeMethod": "SQUASH", "expectedHeadOid": task["pr_head"]}))
+        # A private project keeps GitHub's message.
         task, = tasks.load_all()
         self.assertEqual((task["state"], task["auto_merge"]), ("pr_open", True))
         self.assertTrue(tasks.work(task).exists())
@@ -1656,36 +1657,86 @@ class TasksTest(ProjectTest):
     def test_merge_finishes_a_pull_request_with_nothing_pending_at_once(self):
         task = self.open_pr()
         tasks.merge(self.cfg, task)
-        merged, = self.merges()
-        self.assertIn("--auto", merged)
+        # GitHub will not schedule a merge for a pull request that can merge now: it is merged at once.
+        (plain, sent), = self.merges()
+        self.assertEqual((plain, sent["expectedHeadOid"]), ("MergePull", task["pr_head"]))
         self.assertEqual(task["state"], "merged")
         self.assertNotIn("auto_merge", task)
+        self.assertEqual(self.fake.gh, [])  # GitHub's API alone, never gh
 
-    def test_merge_falls_back_to_a_plain_merge_where_auto_merge_is_not_allowed(self):
+    def test_merge_finishes_at_once_a_pull_request_whose_failing_check_is_not_required(self):
+        task = self.open_pr()
+        self.fake.pr_view["mergeStateStatus"] = "UNSTABLE"
+        tasks.merge(self.cfg, task)
+        self.assertEqual([done for done, _ in self.merges()], ["MergePull"])
+        self.assertEqual(task["state"], "merged")
+
+    def test_merge_queues_a_pull_request_where_the_base_has_a_merge_queue(self):
+        task = self.open_pr()
+        self.fake.pr_view["isMergeQueueEnabled"] = True
+        tasks.merge(self.cfg, task)
+        self.assertEqual([done for done, _ in self.merges()], ["AutoMergePull"])
+        self.assertEqual((task["state"], task["auto_merge"]), ("pr_open", True))
+
+    def test_merge_merges_one_whose_last_required_check_passed_after_it_was_read(self):
+        task = self.open_pr()
+        self.fake.checks_pending = self.fake.passes_before_auto = True
+        tasks.merge(self.cfg, task)
+        self.assertEqual([done for done, _ in self.merges()], ["AutoMergePull", "MergePull"])
+        self.assertEqual(task["state"], "merged")
+
+    def test_merge_falls_back_to_a_plain_merge_where_auto_merge_is_not_allowed_but_never_past_the_branch_rules(self):
         task = self.open_pr()
         self.fake.auto_merge_allowed = False
-        self.fake.checks_pending = True
-        with self.assertRaisesRegex(tools.Hold, "the base branch policy prohibits the merge"):
-            tasks.merge(self.cfg, task)
-        auto, plain = self.merges()
-        self.assertEqual(auto, [*plain, "--auto"])
-        self.assertIn("--squash", plain)
+        self.fake.checks_pending = self.fake.may_bypass = True  # an administrator, whom GitHub would let merge
+        for state, words in (("BLOCKED", "the base branch policy prohibits the merge"),
+                             ("BEHIND", "the head branch is not up to date with the base branch")):
+            self.fake.pr_view["mergeStateStatus"] = state
+            with self.subTest(state=state), self.assertRaisesRegex(tools.Hold, words):
+                tasks.merge(self.cfg, task)
+        self.assertEqual([done for done, _ in self.merges()], ["AutoMergePull", "AutoMergePull"])  # no merge sent
         task, = tasks.load_all()
         self.assertEqual(task["state"], "pr_open")
         self.assertNotIn("auto_merge", task)
-        self.fake.checks_pending = False
+        self.fake.pr_view["mergeStateStatus"] = "UNKNOWN"  # GitHub has not worked it out yet: the merge is GitHub's to refuse
+        self.fake.checks_pending = self.fake.may_bypass = False
         tasks.merge(self.cfg, task)
+        self.assertEqual(self.merges()[-1][0], "MergePull")
+        self.assertEqual(self.merges()[-1][1]["mergeMethod"], "SQUASH")
         self.assertEqual(task["state"], "merged")
 
-    def test_merge_merges_at_once_when_the_checks_pass_before_github_schedules_it(self):
-        task = self.open_pr()
-        self.fake.checks_pending = True
-        self.fake.passes_before_auto = True
-        tasks.merge(self.cfg, task)
-        auto, plain = self.merges()
-        self.assertEqual(auto, [*plain, "--auto"])
-        self.assertIn("--match-head-commit", plain)
-        self.assertEqual(task["state"], "merged")
+    def test_a_fix_checks_brief_stays_small_enough_to_launch_whatever_its_logs_hold(self):
+        # A session's brief goes to it as an argument, and macOS takes 1 MiB of those and the environment.
+        error = "\n##[error]Process completed with exit code 1."
+        logs = {str(job): ("\N{GRINNING FACE}" * 16_000 if job % 2 else "`" * 15_000) + error for job in range(100, 120)}
+        task = self.failing_pr()
+        self.fake.job_logs = logs
+        self.fake.pr_view["statusCheckRollup"] = [
+            {"name": f"check {job}", "conclusion": "FAILURE", "detailsUrl": f"https://github.com/o/r/actions/runs/11/job/{job}"}
+            for job in logs]
+        tasks.fix(self.cfg, task)
+        self.tick()
+        brief = self.fake.launched[-1]["prompt"]
+        self.assertLess(len(brief.encode()), 512 * 1024)
+        self.assertIn("\n- check 100\n\n" + "`" * 15_001 + "\n", brief)
+        self.assertIn("\n- check 119", brief)
+
+    def test_fix_checks_waits_on_github_for_its_logs_no_longer_than_its_limit(self):
+        task = self.failing_pr()
+        with patch("deck.tasks.LOGS_SECONDS", 0):
+            tasks.fix(self.cfg, task)
+        self.assertEqual(self.fake.log_reads, [])
+        self.tick()
+        self.assertIn("\n- links rm -rf (x)\n\n```\nThe deck ran out of time", self.fake.launched[-1]["prompt"])
+
+    def test_a_fix_checks_round_queued_without_its_logs_downloads_them_when_it_starts(self):
+        task = self.failing_pr()
+        tasks.fix(self.cfg, task)
+        shutil.rmtree(tasks.folder(task) / "checks")  # queued by a deck that gave the session gh commands instead
+        self.fake.log_reads.clear()
+        self.tick()
+        self.assertEqual(len(self.fake.log_reads), 1)
+        self.assertIn("##[error]Process completed with exit code 1.\n````\n", self.fake.launched[-1]["prompt"])
 
     def test_fix_checks_briefs_the_failed_checks_and_lands_on_the_same_pull_request(self):
         task = self.failing_pr()
@@ -1697,7 +1748,12 @@ class TasksTest(ProjectTest):
                                                                     {"name": "ci/outside"}]})
         task, = self.tick()
         brief = self.fake.launched[-1]["prompt"]
-        self.assertIn("- links rm -rf (x): `gh run view 11 --job 22 --log-failed`", brief)
+        # The deck downloads the failed job's log, up to its last error, and the session reads it in the brief.
+        self.assertIn("\n- links rm -rf (x)\n\n````\nstep 1\nran ```make links```\n##[error]Process completed with exit code 1.\n````\n", brief)
+        self.assertNotIn("Cleaning up", brief)
+        self.assertNotIn("gh run", brief)
+        self.assertEqual(self.fake.log_reads, [("https://results.example.invalid/logs/22?sig=signed", False)])  # no token there
+        self.assertIn(["GET", "/repos/o/r/actions/jobs/22/logs", None], self.fake.api)
         self.assertIn("\n- ci/outside\n", brief)
         self.assertNotIn("ci.example", brief)
         self.assertIn(f"commit {pushed}", brief)
@@ -1714,7 +1770,7 @@ class TasksTest(ProjectTest):
         self.assertEqual((task["state"], task["pr_head"], "checks" in task), ("pr_open", task["head"], False))
         self.assertNotEqual(task["head"], pushed)
         self.assertEqual(tools.git("rev-parse", f"origin/{task['branch']}", cwd=self.repo).strip(), task["head"])
-        self.assertEqual(sum(args[:2] == ["pr", "create"] for args in self.fake.gh), 1)
+        self.assertEqual(len(self.fake.sent("CreatePull")), 1)
 
     def test_a_fix_checks_session_that_changes_nothing_leaves_the_pull_request_open(self):
         task = self.failing_pr()
@@ -1752,9 +1808,9 @@ class TasksTest(ProjectTest):
             task, = tasks.load_all()
             task["pr_checked"] = time.time() - seconds
             tasks.save(task)
-            reads = sum(args[:2] == ["pr", "view"] for args in self.fake.gh)
+            reads = len(self.fake.sent("PullRequest"))
             task, = self.tick()
-            return sum(args[:2] == ["pr", "view"] for args in self.fake.gh) > reads, task.get("checks")
+            return len(self.fake.sent("PullRequest")) > reads, task.get("checks")
 
         self.assertEqual(self.tick()[0]["checks"], "running")  # not read yet: read on the first pass
         self.assertEqual(read_after(50), (False, "running"))
@@ -1873,6 +1929,7 @@ class TasksTest(ProjectTest):
             tasks.resolve(self.cfg, task)
 
     def test_ticket_opens_an_issue_and_queues_development(self):
+        self.cfg["projects"]["demo"]["repo"] = ""
         task = tasks.add(self.cfg, "demo", "research", "Pick a library", "Compare them")
         with self.assertRaises(tools.Hold):
             tasks.ticket(self.cfg, task, "Use library X")
@@ -2167,6 +2224,7 @@ class TasksTest(ProjectTest):
 
     def test_project_workflows_hand_each_case_to_the_projects_skill(self):
         self.widgets()
+        self.cfg["projects"]["demo"]["repo"] = ""  # whose labels are not read
         for name in ("demo", "widgets"):  # each project's own reviewer
             self.cfg["projects"][name]["reviewer"] = config.ROLE_DEFAULTS["reviewer"] | {"model": "gpt-6.2-sol", "effort": "high"}
         tasks.add(self.cfg, "widgets", "research", "Research REF-C3", "Answer REF-C3", issue=8)
@@ -2261,8 +2319,8 @@ class TasksTest(ProjectTest):
         self.assertEqual(self.edits(), [[f"acme/widgets#{number}", change, [label]] for number in (42, 48)
                                         for change, label in (("+labels", "ready-for-agent"), ("-labels", "blocked"))])
         # Every call names the project's repository, never gh's default for the checkout.
-        self.assertEqual({call[1].split("/")[3] for call in self.fake.api}, {"widgets"})
-        self.assertTrue(all("--repo=acme/widgets" in args for args in self.fake.gh if args[:2] in (["pr", "list"], ["pr", "create"])))
+        self.assertEqual({call[1].split("/")[3] for call in self.fake.api if call[1] != "/graphql"}, {"widgets"})
+        self.assertEqual({(sent["owner"], sent["name"]) for sent in self.fake.sent("OpenPulls")}, {("acme", "widgets")})
         tasks.add(self.cfg, "demo", "dev", "No issue", "Do it")
         self.assertNotIn("unblock", self.to_merged(self.tick()[-1]))
 

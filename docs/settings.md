@@ -186,10 +186,10 @@ Each project is a `[projects.<name>]` table. **FinkyDeck: Add workspace folder a
 
 With `bot.app_id` and `bot.installation_id` set, Accept opens a new pull request as the App's bot. The deck
 signs a JWT with the App's private key, exchanges it for an installation token, which it keeps until five
-minutes before it lapses, and gives `gh pr create` that token. The token reaches the project's repository
-alone, with write access to its pull requests and read access to its contents, whatever else the App may do;
-the App needs those two. The deck still pushes the branch with your git credentials, and still reads and
-merges pull requests with your `gh`.
+minutes before it lapses, and opens the pull request with that token. The token reaches the project's
+repository alone, with write access to its pull requests and read access to its contents, whatever else the
+App may do; the App needs those two. The deck still pushes the branch with your git credentials, and still
+reads and merges pull requests with the token your `gh` is signed in with.
 
 The key stays in your login Keychain, never in `config.toml`. The deck reads it for each signing and keeps it
 no longer. Store it once for each App, then delete the `.pem` file GitHub gave you:
@@ -200,8 +200,8 @@ python3 -m deck app-key 123456 < my-bot.private-key.pem
 
 A key that is missing or not an RSA key, or one of the two ids set without the other, holds Accept before it
 pushes anything. A key too long for the line `security` reads is refused before it is stored; GitHub's App
-keys, of 2048 bits, fit. When `gh pr create` fails, the deck drops the token it gave it, and the next Accept
-mints another.
+keys, of 2048 bits, fit. When GitHub refuses the token with 401, as it does one revoked before it lapses, the
+deck drops it, and the next Accept mints another; any other failure to open the pull request keeps it.
 
 ### Extra folders for the worker
 

@@ -1,6 +1,6 @@
 """What the deck's tests share: a throwaway deck home, a git checkout, the fake sign-in token, the
 redaction cases that the extension's tests read too, fakes for the commands deck.tools starts and for the
-issue and label calls of GitHub's REST API, and a fake of GitHub's GraphQL API for one board."""
+issue, label, pull request and Actions log calls of GitHub's API, and a fake of GitHub's GraphQL API for one board."""
 
 import http.client
 import io
@@ -137,9 +137,11 @@ class ProjectTest(DeckTest):
         return tasks.load_all()
 
     def to_merged(self, task, path="a.txt"):
-        """Run a started task through tests, Codex, Accept and Merge."""
+        """Run a started task through tests, Codex, Accept and Merge, in o/r when its project names no repository."""
         from deck import tasks
 
+        project = self.cfg["projects"][task["project"]]
+        project["repo"] = project.get("repo") or "o/r"
         tree = tasks.work(task)
         (tree / path).parent.mkdir(parents=True, exist_ok=True)
         (tree / path).write_text("done\n", encoding="utf-8")
@@ -183,16 +185,23 @@ class FakeTools:
         self.test_runs = []  # one exit code per test run; 0 once the list is empty
         self.issue_states = {}  # issue number -> OPEN or CLOSED, as GitHub's REST API reads an issue
         self.api = []  # [method, path with its query, JSON body] per REST call to GitHub
-        self.open_prs = []  # open pull requests gh pr list reports for a branch
+        self.open_prs = []  # the open pull requests GitHub lists for a branch
+        self.pulls = []  # (operation, what was sent) per pull request call: GraphQL variables, or a REST body
+        self.tokens = []  # the token of each call in api
+        self.refused_tokens = set()  # the tokens GitHub answers 401 for
+        self.job_logs = {}  # Actions job id -> its log, as the host GitHub redirects a log download to serves it
+        self.log_reads = []  # (URL, whether it carried a token) per call to that host
         self.blocked_rows = []  # the open issues GitHub lists by the blocked label
         self.prepares = []  # the prepare command of each test run
         self.timeouts = []  # ("tests" or "review", seconds) per run started
         self.github = None  # a fake board with answer(body), for gh api graphql --input <file>
+        # The pull request, in the fields of GitHub's GraphQL PullRequest; statusCheckRollup is its head's checks.
         self.pr_view = {"state": "OPEN", "statusCheckRollup": [], "mergeable": "MERGEABLE", "baseRefName": "main"}
-        self.merge_error = ""  # what gh pr merge fails with, if anything
-        self.checks_pending = False  # required checks still run: --auto waits for them, a plain merge is refused
+        self.merge_error = ""  # GitHub's refusal of any merge, if anything
+        self.checks_pending = False  # required checks still run: auto-merge waits for them, a merge is refused
         self.auto_merge_allowed = True  # whether the repository allows auto-merge
-        self.passes_before_auto = False  # the last required check passes after gh read the status, before --auto
+        self.may_bypass = False  # the account may merge past the base branch's rules, as an administrator may
+        self.passes_before_auto = False  # the last required check passes after the deck read the pull request, before auto-merge
         self.login = "me"  # whom the token GitHub is called with belongs to
         self.repo_labels = [value for key, value in config.DEFAULTS["labels"].items() if key != "section"]  # the repository's
 
@@ -242,15 +251,12 @@ class FakeTools:
             if self.github is None:
                 raise self.hold("`gh api graphql` failed: this test has no fake board")
             return self.github.answer(Path(args[4]).read_text(encoding="utf-8"))
-        if args[1:4] == ["pr", "merge", "https://github.com/o/r/pull/7"]:
-            return self.merge(args)
-        if command == ("pr", "create"):
-            self.pr_view["state"] = "OPEN"
-            self.pr_view.pop("autoMergeRequest", None)
-        printed = {("pr", "list"): self.open_prs, ("pr", "view"): self.pr_view}
-        if command in printed:
-            return json.dumps(printed[command])
-        return {"pr": "https://github.com/o/r/pull/7\n"}[args[1]]
+        raise self.hold(f"`gh {' '.join(args[1:3])}` failed: this fake gh answers only the board's calls")
+
+    def sent(self, operation):
+        """What each pull request call of `operation` sent, in order: CreatePull and EditPull a REST body,
+        the others their GraphQL variables."""
+        return [sent for done, sent in self.pulls if done == operation]
 
     def edits(self):
         """The issue edits asked of GitHub, one per call: [issue, change, names], such as
@@ -269,8 +275,13 @@ class FakeTools:
         if path == "/user":
             return 200, {"login": self.login}
         if path == "/graphql":
-            return self.graphql_answer(body)
+            operation = re.search(r"(?:query|mutation) (\w+)", body["query"])[1]
+            return self.pull_answer(operation, body["variables"]) if operation in PULL_CALLS else self.graphql_answer(body)
         rest = path.split("/")[4:]
+        if rest[:1] == ["pulls"]:
+            return self.pulls_answer(method, body)
+        if rest[:2] == ["actions", "jobs"] and rest[3:] == ["logs"]:
+            return 302, None, {"Location": f"https://results.example.invalid/logs/{rest[2]}?sig=signed"}
         if rest == ["labels"]:
             return self.labels_answer(method, body)
         if rest == ["issues"]:
@@ -306,32 +317,61 @@ class FakeTools:
         except self.hold as refused:
             return 200, {"errors": [{"message": str(refused)}]}
 
-    def merge(self, args):
-        """gh pr merge as GitHub answers it: with --auto, a pull request whose required checks still run
-        waits for them, and one with nothing pending merges at once."""
-        auto = "--auto" in args
+    def pulls_answer(self, method, body):
+        """A pull request opened (POST), whose URL is always that of #7, or one's body edited (PATCH)."""
+        self.pulls.append(("CreatePull" if method == "POST" else "EditPull", body))
+        if method == "POST":
+            self.pr_view["state"] = "OPEN"
+            self.pr_view.pop("autoMergeRequest", None)
+            return 201, {"number": 7, "html_url": "https://github.com/o/r/pull/7"}
+        self.pr_view["body"] = body["body"]
+        return 200, {}
+
+    def pull_answer(self, operation, variables):
+        """GitHub's GraphQL answer about the pull request: it, the open ones for a branch, or a merge."""
+        self.pulls.append((operation, variables))
+        if operation == "OpenPulls":
+            return 200, {"data": {"repository": {"pullRequests": {"nodes": self.open_prs}}}}
+        if operation == "PullRequest":
+            node = {"id": "PR_7", "url": "https://github.com/o/r/pull/7", "title": "", "body": "", "autoMergeRequest": None,
+                    "isMergeQueueEnabled": False} | self.pr_view | {"mergeStateStatus": self.merge_state()}
+            node["commits"] = {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": node.pop("statusCheckRollup")}}}}]}
+            return 200, {"data": {"repository": {"pullRequest": node}}}
+        refused = self.merge_refusal(operation == "AutoMergePull")
+        return 200, {"errors": [{"type": "UNPROCESSABLE", "message": refused}]} if refused else {"data": {"done": {"clientMutationId": None}}}
+
+    def merge_state(self):
+        """The pull request's mergeStateStatus: pr_view's, else BLOCKED while required checks run and CLEAN after."""
+        return self.pr_view.get("mergeStateStatus") or ("BLOCKED" if self.checks_pending else "CLEAN")
+
+    def merge_refusal(self, auto):
+        """What GitHub refuses a merge with, or None: auto-merge waits for required checks that still run, and is
+        refused for a pull request that can merge now unless a merge queue takes it; a merge is refused while they
+        run, unless the account may bypass the base branch's rules."""
         if self.merge_error:
-            raise self.hold(f"`gh pr merge` failed: {self.merge_error}")
+            return self.merge_error
         if auto and not self.auto_merge_allowed:
-            raise self.hold("`gh pr merge` failed: GraphQL: Auto merge is not allowed for this repository "
-                            "(enablePullRequestAutoMerge)")
+            return "Pull request Auto merge is not allowed for this repository"
         if auto and self.passes_before_auto:
             self.checks_pending = False
-            raise self.hold("`gh pr merge` failed: GraphQL: Pull request Pull request is in clean status "
-                            "(enablePullRequestAutoMerge)")
-        if self.checks_pending:
-            if not auto:
-                raise self.hold("`gh pr merge` failed: X Pull request o/r#7 is not mergeable: "
-                                "the base branch policy prohibits the merge.")
+        state = self.merge_state()
+        if auto and state in ("CLEAN", "HAS_HOOKS", "UNSTABLE") and not self.pr_view.get("isMergeQueueEnabled"):
+            return f"Pull request Pull request is in {state.lower()} status"
+        if auto:
             self.pr_view["autoMergeRequest"] = {"mergeMethod": "SQUASH"}
-            return ""
-        self.pr_view["state"] = "MERGED"
-        return ""
+        elif self.checks_pending and not self.may_bypass:
+            return 'Pull request Required status check "unit" is expected.'
+        else:
+            self.pr_view["state"] = "MERGED"
+        return None
+
+
+PULL_CALLS = {"PullRequest", "OpenPulls", "MergePull", "AutoMergePull"}  # the GraphQL operations FakeTools answers itself
 
 
 class FakeAPI(urllib.request.HTTPSHandler):
-    """GitHub's REST API answered in this process from a FakeTools' fields, which records each call: no request
-    leaves the machine."""
+    """GitHub's API answered in this process from a FakeTools' fields, which records each call, and the host GitHub
+    redirects a log download to: no request leaves the machine."""
 
     def __init__(self, fake):
         super().__init__()
@@ -339,10 +379,24 @@ class FakeAPI(urllib.request.HTTPSHandler):
 
     def https_open(self, req):
         url = urllib.parse.urlsplit(req.full_url)
+        token = req.unredirected_hdrs.get("Authorization", "").removeprefix("Bearer ")
+        if url.hostname != "api.github.com":
+            self.fake.log_reads.append((req.full_url, bool(token) or req.has_header("Authorization")))
+            return self.answer(req, 200, self.fake.job_logs[url.path.rsplit("/", 1)[-1]].encode(), {})
         body = json.loads(req.data) if req.data else None
         self.fake.api.append([req.get_method(), url.path + (f"?{url.query}" if url.query else ""), body])
-        status, payload = self.fake.api_answer(req.get_method(), url.path, body, url.query)
-        answer = urllib.response.addinfourl(io.BytesIO(json.dumps(payload).encode()), http.client.HTTPMessage(), req.full_url, status)
+        self.fake.tokens.append(token)
+        if token in self.fake.refused_tokens:
+            return self.answer(req, 401, b'{"message": "Bad credentials"}', {})
+        status, payload, *headers = self.fake.api_answer(req.get_method(), url.path, body, url.query)
+        return self.answer(req, status, b"" if payload is None else json.dumps(payload).encode(), *headers)
+
+    @staticmethod
+    def answer(req, status, raw, headers=None):
+        message = http.client.HTTPMessage()
+        for name, value in (headers or {}).items():
+            message[name] = value
+        answer = urllib.response.addinfourl(io.BytesIO(raw), message, req.full_url, status)
         answer.msg = http.client.responses[status]
         return answer
 
