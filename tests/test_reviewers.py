@@ -13,7 +13,7 @@ import json
 import os
 import time
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from support import REDACT_CASES, ProjectTest
 
@@ -28,10 +28,11 @@ class Double:
     def __init__(self, *verdicts):
         self.verdicts, self.started, self.held = list(verdicts), [], None
 
-    def hold(self, cap):
+    def hold(self, cfg):
         return self.held
 
-    def start(self, cwd, result, prompt, settings, recheck=False, timeout=None, pass_env=(), commits=None, git=None):
+    def start(self, cwd, result, prompt, settings, recheck=False, timeout=None, pass_env=(), commits=None, git=None,
+              issue=None):
         self.started.append({"cwd": cwd, "prompt": prompt, "settings": settings, "recheck": recheck,
                              "timeout": timeout, "pass_env": list(pass_env), "commits": commits})
         verdict = self.verdicts.pop(0) if self.verdicts else "APPROVED"
@@ -125,7 +126,7 @@ class ReviewersTest(ProjectTest):
         codex.start(self.repo, result, "Check", {"effort": "high"}, recheck=True, timeout=60)
         self.assertEqual(self.fake.review_args, [("gpt-6.2-sol", "high"), ("gpt-6.2-sol", "low"), ("", "high")])
         self.assertEqual((self.fake.review_env, self.fake.reviews), ([["NODE_OPTIONS"], [], []], ["Review", "Check", "Check"]))
-        self.assertEqual(codex.hold(75), None)
+        self.assertEqual(codex.hold(self.cfg), None)
 
 
 APPROVED = {"verdict": "APPROVED", "summary": "Read the change.", "findings": []}
@@ -222,7 +223,7 @@ class CopilotTest(ProjectTest):
         for words in ("Goal: review.", "diff --git a/a.txt b/a.txt", "+one", '"verdict"', "nothing else"):
             self.assertIn(words, prompt, words)
         self.assertEqual((call["env"].get("GH_TOKEN"), call["env"].get("NODE_OPTIONS")), (None, "--x"))
-        self.assertIsNone(reviewers.REVIEWERS["copilot"].hold(75))
+        self.assertIsNone(reviewers.REVIEWERS["copilot"].hold(self.cfg))
 
     def test_a_reply_with_words_around_its_findings_is_read_and_a_recheck_takes_its_own_effort(self):
         revise = {"verdict": "REVISE", "summary": "One defect.", "findings": [{
@@ -374,7 +375,8 @@ class ClaudeTest(ProjectTest):
         for patcher in (patch("deck.tools.run", run), inline_threads()):
             patcher.start()
             self.addCleanup(patcher.stop)
-        tools._admission.update(at=time.time(), hold=None)  # a fresh reading with room in every window
+        # A fresh reading, judged under the settings' stop_at_percent and night, with room in every window.
+        tools._admission.update(at=time.time(), hold=None, policy=(self.cfg["stop_at_percent"], config.night(self.cfg)))
 
     tick_until = ReviewersTest.tick_until
 
@@ -480,9 +482,44 @@ class ClaudeTest(ProjectTest):
 
     def test_no_review_starts_before_claude_usage_is_read(self):
         tools._admission.update(at=0, hold="Quota not read yet")
-        self.assertEqual(reviewers.REVIEWERS["claude"].hold(75), "Quota not read yet")
+        self.assertEqual(reviewers.REVIEWERS["claude"].hold(self.cfg), "Quota not read yet")
         tools._admission.update(at=time.time(), hold=None)
-        self.assertIsNone(reviewers.REVIEWERS["claude"].hold(75))
+        self.assertIsNone(reviewers.REVIEWERS["claude"].hold(self.cfg))
+
+    def test_a_reading_too_old_or_judged_at_another_cap_starts_no_review(self):
+        # A review starts as a session does: on a reading at most limits_often_seconds old, judged at the
+        # stop_at_percent in force. A held review makes the limits loop read often, so a fresh one follows.
+        claude, now = reviewers.REVIEWERS["claude"], time.time()
+        tools._admission.update(at=now - self.cfg["limits_often_seconds"] - 60)
+        self.assertEqual(claude.hold(self.cfg), "Claude usage was last read 6 minutes ago: the review starts on a fresh reading")
+        tools._admission.update(at=now, policy=(self.cfg["stop_at_percent"] + 5, config.night(self.cfg)))
+        self.assertEqual(claude.hold(self.cfg), f"Claude usage is judged at stop_at_percent {self.cfg['stop_at_percent']} "
+                                                "on the next reading: the review starts then")
+        tools._admission.update(policy=(self.cfg["stop_at_percent"], config.night(self.cfg)))
+        self.assertIsNone(claude.hold(self.cfg))
+
+    def test_a_task_from_an_issue_is_reviewed_with_the_issue_and_its_comments(self):
+        # The task's own prompt says to read the issue with gh, which a reviewer with no shell cannot run.
+        paths = []
+
+        def rest(method, path, body=None):
+            paths.append(path)
+            if path.startswith("/repos/acme/plans/issues/5/comments"):
+                return Mock(data=[{"body": "Also keep b.txt."}])
+            return Mock(data={"number": 5, "title": "Add a file", "body": "Acceptance: a.txt holds one line."})
+        self.replies = [result_of(APPROVED)]
+        tasks.add(self.cfg, "demo", "dev", "#5 Add a file", "Work GitHub issue #5. Read it with gh.")
+        task, = self.tick()
+        # The issue a board's task records when it is queued; set once it works, past the labels its start checks.
+        tasks.save(task := task | {"issue": 5, "issues_repo": "acme/plans"})
+        with patch("deck.github.client", lambda: Mock(rest=rest)):
+            self.edit(task, "one\n")
+            task = self.tick_until(task, "ready")
+        prompt = self.calls[0]["args"][-1]
+        self.assertEqual([path.split("?")[0] for path in paths], ["/repos/acme/plans/issues/5", "/repos/acme/plans/issues/5/comments"])
+        for words in ("> Acceptance: a.txt holds one line.", "> Also keep b.txt.", "diff --git a/a.txt b/a.txt"):
+            self.assertIn(words, prompt)
+        self.assertLess(prompt.index("Acceptance"), prompt.index("diff --git"))
 
     def test_a_diff_too_long_for_the_prompt_holds_the_task(self):
         self.replies = [result_of(APPROVED)]
