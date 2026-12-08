@@ -114,14 +114,16 @@ def skill_checks(cfg, name):
         found = tasks.unfound_skills(cfg, name)
     except tools.Hold as problem:
         return [check(f"skills-path-{name}", f"Project {name}: {problem}", False,
-                      f"correct skills_path under [projects.{name}], or the deck's, in {where}")]
+                      f"correct skills_path or base under [projects.{name}], or the deck's, in {where}")]
+    except OSError as problem:
+        return [check(f"skills-read-{name}", tasks.unreadable(name, problem), False,
+                      "let the user the deck runs as read that folder, then run doctor again")]
     if found is None:
         return []
-    unfound, skills, claude_folders = found
+    unfound, skills, commands = found
 
     def looked(skill):
-        return (f"Looked for {skill}/SKILL.md in {', '.join(map(str, skills))}, and for {skill}.md in "
-                f"{' and '.join(str(place / 'commands') for place in claude_folders)}")
+        return f"Looked for {skill}/SKILL.md in {', '.join(skills)}, and for {skill}.md in {' and '.join(commands)}"
     return [check(f"skill-{name}-{kind}", tasks.unfound(cfg, name, kind, skill, kind not in unfound), kind not in unfound,
                   f"correct workflows.{kind} under [projects.{name}] in {where}, or add the skill", looked(skill) if kind in unfound else "")
             for kind, skill in project["workflows"].items() if skill]
@@ -322,6 +324,8 @@ def doctor_command(args):
     for item in report["checks"]:
         mark = "FIX  " if not item["ok"] else "WARN " if item.get("warn") else "ok   "
         print(mark + item["label"] + (f" - {item['fix']}" if item["fix"] else ""))
+        if not item["ok"] and item["detail"]:
+            print(f"     {item['detail']}")
     sys.exit(0 if report["ok"] else 1)
 
 

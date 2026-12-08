@@ -1259,13 +1259,17 @@ def serve(cfg, port=None):
 
 def skill_problems(cfg):
     """What deck.log says at start of each skill a project names under workflows that Claude Code cannot find, and
-    of a skills_path that is not a folder: what doctor's skill checks fail on, without where it looked."""
+    of a skills_path that is not a folder or a folder of skills the deck may not read: what doctor's skill checks
+    fail on, without where it looked. Neither stops the start: a task meets the same problem when it starts."""
     found = []
     for name in cfg["projects"]:
         try:
             unfound = (tasks.unfound_skills(cfg, name) or ({},))[0]
         except Hold as problem:
             found.append(f"Project {name}: {problem}")
+            continue
+        except OSError as problem:
+            found.append(tasks.unreadable(name, problem))
             continue
         found += [f"{tasks.unfound(cfg, name, kind, skill)}; `python3 -m deck doctor` names the folders it looked in"
                   for kind, skill in unfound.items()]

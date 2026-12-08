@@ -304,11 +304,14 @@ order:
    has no brief, is still told to use the skill by name.
 
 `python3 -m deck doctor`, and Setup in the sidebar, which runs it, look for each skill a project's
-`workflows` names in the same places before any task starts, with the main checkout standing in for the
-worktree. A name found in none of them, a misspelt one say, fails its check and names the folders looked in,
-and so does a `skills_path` that is not a folder. The deck also writes each such problem to `deck.log` when
-it starts. A project whose worker is Copilot is not checked: Copilot is given the name alone and looks for it
-where it looks.
+`workflows` names in the same places before any task starts. In place of the worktree they read what is
+committed on the project's `base` as git last fetched it, and the main checkout's `.claude/skills` when the
+base has none. A name found in none of them, a misspelt one say, fails its check, and doctor prints the
+places it looked in under it. So does a `skills_path` that is not a folder, a `base` git cannot read and a
+folder of skills the deck may not read. The deck also reports each such problem when it starts, and starts
+anyway: to `deck.log` when VS Code or the LaunchAgent starts it, and to the terminal's standard error when
+you run `python3 -m deck serve` yourself. A project whose worker is Copilot is not checked: Copilot is given
+the name alone and looks for it where it looks.
 
 A tickets command that **Cut tickets** queued runs the skill it types, even when `workflows.tickets` has
 changed since. A session that resolves conflicts or fixes failing checks runs the deck's own brief and

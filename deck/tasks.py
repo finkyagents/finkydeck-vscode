@@ -1325,17 +1325,41 @@ def runnable(name, skills, claude_folders):
 
 def unfound_skills(cfg, name):
     """The skills project `name` names under workflows that skill_of would find nowhere, as ({kind: name}, the
-    folders of skills and the .claude folders looked in): not in its skills_path, its checkout's .claude/skills or
-    commands, which a task's worktree is made from, nor Claude Code's own or managed skills. A skills_path that is
-    not a folder is a Hold, as at a start. None when nothing is looked for: another agent is given the name alone,
-    and a start looks in skills_path only for a skill a stage names."""
+    folders of skills and the places of command files looked in): not in its skills_path, the .claude/skills or
+    commands committed on its base, which a task's worktree is made from (the checkout's .claude/skills when the
+    base has none: Claude Code then loads those), nor Claude Code's own or managed skills. A skills_path that is
+    not a folder is a Hold, as at a start, and so is a base git cannot read. None when nothing is looked for:
+    another agent is given the name alone, and a start looks in skills_path only for a skill a stage names."""
     project = cfg["projects"][name]
     if workers.of(cfg, name).name != "claude" or not any(project["workflows"].values()):
         return None
-    root, checkout, own = skills_root(project), Path(project["path"]) / ".claude", own_claude()
-    skills, claude_folders = (*([root] if root else []), checkout / "skills", managed_skills(), own / "skills"), (checkout, own)
-    return ({kind: name for kind, name in project["workflows"].items() if name and not runnable(name, skills, claude_folders)},
-            skills, claude_folders)
+    root, own, base = skills_root(project), own_claude(), project["base"]
+    committed = base_claude(project)
+    checkout = None if any(path.startswith(".claude/skills/") for path in committed) else Path(project["path"]) / ".claude" / "skills"
+    places = (root, checkout or f"{base}:.claude/skills", managed_skills(), own / "skills")
+    folders = tuple(place for place in places if isinstance(place, Path))
+
+    def found(skill):
+        return (runnable(skill, folders, (own,)) or f".claude/commands/{skill}.md" in committed
+                or f".claude/skills/{skill}/SKILL.md" in committed)
+    skills = tuple(str(place) for place in places if place)
+    return ({kind: skill for kind, skill in project["workflows"].items() if skill and not found(skill)},
+            skills, (f"{base}:.claude/commands", str(own / "commands")))
+
+
+def base_claude(project):
+    """The files under .claude/skills and .claude/commands committed on the project's base."""
+    try:
+        listed = tools.git("ls-tree", "-r", "-z", "--name-only", project["base"], "--", ".claude/skills", ".claude/commands",
+                           cwd=project["path"])
+    except Hold as problem:
+        raise Hold(f"base: git cannot read {project['base']}, which a task's worktree is made from: {problem}") from problem
+    return set(listed.split("\0")) - {""}
+
+
+def unreadable(name, problem):
+    """What doctor and deck.log say of a folder of skills the deck may not read."""
+    return f"Project {name}: the deck cannot read {problem.filename or 'a folder of skills'} to look for its skills: {problem.strerror or problem}"
 
 
 def unfound(cfg, name, kind, skill, found=False):
