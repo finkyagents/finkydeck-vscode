@@ -485,6 +485,16 @@ class CredentialTest(ToolsTest):
         self.assertEqual(set(dropped) - {tools.CREDENTIAL_VARIABLE, "GIT_TERMINAL_PROMPT"}, {"PATH"})
 
 
+    def test_a_github_https_url_names_its_repository_with_a_user_name_or_without(self):
+        for url in ("https://github.com/o/r.git", "https://alice@github.com/o/r.git", "https://github.com/o/r/"):
+            with self.subTest(url=url):
+                self.assertEqual(tools.github_https_repo(url), "o/r")
+        for url in ("git@github.com:o/r.git", "https://gitlab.com/o/r.git", "https://a@b@github.com/o/r.git",
+                    "https://github.com.example/o/r.git", "https://github.com/o/.."):
+            with self.subTest(url=url):
+                self.assertEqual(tools.github_https_repo(url), "")
+
+
 class AgentEnvironmentTest(ToolsTest):
     """What a session or review is given of the deck's environment."""
 

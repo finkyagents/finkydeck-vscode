@@ -554,6 +554,16 @@ class TasksTest(ProjectTest):
         self.held_workflow_change("origin")
         self.assertEqual([env for _, env in self.gits if env], [])
 
+    def test_a_workflow_change_is_looked_for_where_the_remote_pushes(self):
+        self.record_gits()
+        pushes_to = Path(self.temp.name).resolve() / "pushes.git"
+        subprocess.run(["git", "clone", "-q", "--bare", Path(self.temp.name) / "origin.git", pushes_to], check=True)
+        tools.git("remote", "set-url", "--push", "origin", str(pushes_to), cwd=self.repo)
+        self.held_workflow_change("origin")
+        branches = [tools.git("ls-remote", "--heads", str(bare), cwd=self.repo)
+                    for bare in (pushes_to, Path(self.temp.name) / "origin.git")]
+        self.assertEqual(["deck/" in found for found in branches], [True, False])
+
     def held_workflow_change(self, origin):
         """A branch that adds a workflow is held at Accept, and nothing is pushed, until the owner pushes it to
         `origin`; Accept then opens the pull request without pushing again."""
@@ -571,13 +581,17 @@ class TasksTest(ProjectTest):
         self.assertIn(".github/workflows/ci.yml", task["reason"])
         self.assertEqual(self.pushes(), [])
         self.assertNotIn(task["branch"], tools.git("ls-remote", "--heads", origin, cwd=self.repo))
+        # A ref whose name only ends in the branch's is not the branch.
+        head = tasks.tree_git(self.cfg, task, "rev-parse", "HEAD").strip()
+        tools.git("push", "-q", origin, f"{head}:refs/a/refs/heads/{task['branch']}", cwd=self.repo)
+        self.gits.clear()
         # Retry before the owner pushed: ready again, with no session started, and Accept holds it again.
         tasks.retry(self.cfg, task)
         self.assertEqual((task["state"], len(self.fake.launched)), ("ready", 1))
         with self.assertRaisesRegex(tools.Hold, "workflows"):
             tasks.accept(self.cfg, task)
+        self.assertEqual(self.pushes(), [])
         # The owner pushes the branch; Accept then opens the pull request.
-        head = tasks.tree_git(self.cfg, task, "rev-parse", "HEAD").strip()
         tools.git("push", "-q", origin, f"{head}:refs/heads/{task['branch']}", cwd=self.repo)
         self.gits.clear()
         tasks.retry(self.cfg, task)
@@ -610,14 +624,20 @@ class TasksTest(ProjectTest):
         project = self.cfg["projects"]["demo"] | {"repo": "o/r", "push_repo": "o/r"}
         for remote, url in (("https://github.com/o/r.git", "https://github.com/o/r.git"), ("git@github.com:o/r.git", ""),
                             ("ssh://git@github.com/o/r.git", ""), ("https://gitlab.com/o/r.git", ""),
-                            ("https://github.com/o/r", "https://github.com/o/r.git")):
+                            ("https://github.com/o/r", "https://github.com/o/r.git"),
+                            ("https://alice@github.com/o/r.git", "https://github.com/o/r.git")):
             with self.subTest(remote=remote):
                 tools.git("remote", "set-url", "origin", remote, cwd=self.repo)
                 self.assertEqual(tasks.remote_url(project), url)
+                if "gitlab" in remote:  # the deck read o/r when it started: a push goes nowhere else
+                    with self.assertRaisesRegex(tools.Hold, "not on GitHub, not o/r"):
+                        tasks.push_url(project)
+                else:
+                    self.assertEqual(tasks.push_url(project), url or remote)
         # Your config may send GitHub's HTTPS URLs over SSH: git then goes as you set it up.
         tools.git("remote", "set-url", "origin", "https://github.com/o/r.git", cwd=self.repo)
         tools.git("config", "url.git@github.com:.insteadOf", "https://github.com/", cwd=self.repo)
-        self.assertEqual(tasks.remote_url(project, push=True), "")
+        self.assertEqual(tasks.push_url(project), "git@github.com:o/r.git")
 
     def test_the_token_goes_only_to_the_repository_the_deck_opens_pull_requests_in(self):
         self.on_github()
@@ -648,6 +668,41 @@ class TasksTest(ProjectTest):
                 tools.git("remote", "set-url", "origin", self.url, cwd=self.repo)
         self.assertEqual(tools.git("for-each-ref", cwd=other) + tools.git("for-each-ref", cwd=elsewhere), "")
         self.assertNotIn(task["branch"], tools.git("ls-remote", "--heads", str(self.origin), cwd=self.repo))
+
+    def test_accept_pushes_nowhere_but_the_repository_it_opens_the_pull_request_in(self):
+        self.on_github()
+        task = self.ready_task()
+        other = Path(self.temp.name).resolve() / "o" / "other.git"
+        subprocess.run(["git", "init", "-q", "--bare", other], check=True)
+        # The remote already pushed to another repository when the deck started.
+        tools.git("remote", "set-url", "--push", "origin", f"file://{other}", cwd=self.repo)
+        self.cfg["projects"]["demo"]["push_repo"] = "o/other"
+        with self.assertRaisesRegex(tools.Hold, "o/other"):
+            tasks.accept(self.cfg, task)
+        self.assertEqual((task["state"], self.pushes()), ("ready", []))
+        self.assertEqual(tools.git("for-each-ref", cwd=other), "")
+
+    def test_accept_pushes_nothing_to_a_remote_with_more_than_one_push_url(self):
+        self.record_gits()
+        task = self.ready_task()
+        bares = [Path(self.temp.name).resolve() / f"{name}.git" for name in ("one", "two")]
+        for bare in bares:
+            subprocess.run(["git", "init", "-q", "--bare", bare], check=True)
+            tools.git("remote", "set-url", "--add", "--push", "origin", str(bare), cwd=self.repo)
+        self.gits.clear()
+        with self.assertRaisesRegex(tools.Hold, "2 push URLs"):
+            tasks.accept(self.cfg, task)
+        self.assertEqual((task["state"], self.pushes()), ("ready", []))
+        self.assertEqual([tools.git("for-each-ref", cwd=bare) for bare in bares], ["", ""])
+
+    def ready_task(self):
+        """A task whose branch adds a.txt, ready for Accept."""
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        return task
 
     def test_a_finished_task_never_asks_for_the_answer_its_session_waited_on(self):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
@@ -1844,6 +1899,20 @@ class TasksTest(ProjectTest):
         self.git_in(task, "merge", "origin/main", check=False)  # left half done
         task, = self.tick(word)
         self.assert_back_on_its_pull_request(task, f"The resolve session {word}")
+
+    def test_a_failed_resolve_whose_worktree_cannot_be_reset_still_goes_back_to_its_pull_request(self):
+        task = self.conflicting_pr()
+        tasks.resolve(self.cfg, task)
+        task, = self.tick()
+        self.git_in(task, "merge", "origin/main", check=False)
+        # A git command the stop cut short left its lock behind.
+        (Path(self.git_in(task, "rev-parse", "--absolute-git-dir").stdout.strip()) / "index.lock").write_text("", encoding="utf-8")
+        task, = self.tick("stopped")
+        self.assertEqual((task["state"], task["conflicts"]), ("pr_open", True))
+        self.assertNotIn("resolving", task)
+        self.assertIn("The resolve session stopped", task["resolve_error"])
+        self.assertIn("index.lock", task["resolve_error"])
+        self.assertIn(f"git reset --hard {task['pr_head']}", task["resolve_error"])
 
     def test_a_failed_resolve_leaves_a_worktree_on_another_branch_as_it_is(self):
         task = self.conflicting_pr()
