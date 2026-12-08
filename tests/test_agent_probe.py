@@ -19,6 +19,7 @@ assert SPEC and SPEC.loader
 probe = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(probe)
 SECRETS = {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "COPILOT_GITHUB_TOKEN"}
+GH_ASKED = "secret list --repo acme/private --env windows-agent-probe --json name --jq .[].name"
 KEY = "probe-secret-value-1234567890"  # no known secret shape: only its value in the environment gives it away
 
 # Codex as far as the probe uses it: a key sign-in that writes a file under the home folder, a JSONL turn and
@@ -66,6 +67,81 @@ class TreeTest(unittest.TestCase):
         self.assertEqual(probe.descendants([(5, 6, "a"), (6, 5, "b")], 5), {5, 6})
 
 
+def tables(*seen):
+    """A process listing that gives each of `seen` in turn, then the last one again."""
+    calls = iter(seen)
+    last = []
+
+    def listing():
+        nonlocal last
+        last = next(calls, last)
+        return last
+    return listing
+
+
+LAUNCHER = (10, 1, "copilot.exe", f'copilot.exe "--prompt={probe.LONG}" --output-format=json')
+PING = (12, 11, "PING.EXE", probe.MARKER)
+
+
+class MarkerTest(unittest.TestCase):
+    def test_the_long_command_runs_only_once_ping_does_not_when_a_prompt_names_it(self):
+        self.assertFalse(probe.marked(LAUNCHER))
+        self.assertTrue(probe.marked(PING))
+
+
+@mock.patch.object(probe, "WINDOWS", True)
+@mock.patch.object(probe, "end_marked")
+@mock.patch.object(probe.time, "sleep")
+@mock.patch.object(probe.signal, "CTRL_BREAK_EVENT", 1, create=True)
+@mock.patch.object(probe.subprocess, "CREATE_NEW_PROCESS_GROUP", 512, create=True)
+class StopTest(unittest.TestCase):
+    """The stop of a turn the probe starts itself, against a process listing made up for each test."""
+
+    def stop(self, listing, exits):
+        child = mock.Mock(pid=10)
+        child.poll.side_effect = [*exits, *[0] * 20]
+        with mock.patch.object(probe.subprocess, "Popen", return_value=child), \
+                mock.patch.object(probe.subprocess, "run", return_value=mock.Mock(returncode=0)), \
+                mock.patch.object(probe, "processes", side_effect=listing):
+            return probe.stop("copilot", {}, Path())
+
+    def test_an_agent_whose_prompt_names_the_long_command_has_not_started_it(self, *_):
+        facts = self.stop(tables([LAUNCHER]), [None, None])
+        self.assertFalse(facts["marker_ran"])
+
+    def test_a_process_the_session_starts_after_the_long_command_is_checked_after_the_stop(self, *_):
+        node = (11, 10, "node.exe", "node index.js")
+        later = (13, 11, "cmd.exe", "cmd /c echo later")
+        facts = self.stop(tables([LAUNCHER, node, PING], [LAUNCHER, node, PING, later], [later]), [None] * 3)
+        self.assertTrue(facts["marker_ran"])
+        self.assertEqual(facts["left_after_taskkill"], ["cmd.exe"])
+
+
+@mock.patch.object(probe, "WINDOWS", True)
+@mock.patch.object(probe, "end_marked")
+@mock.patch.object(probe.time, "sleep")
+class DeckWorkerTest(unittest.TestCase):
+    def test_a_process_of_the_session_that_outlives_the_stop_is_found_without_the_command_in_its_line(self, *_):
+        node = (11, 10, "node.exe", "node index.js")
+        with mock.patch.object(probe.copilot, "Copilot"), \
+                mock.patch.object(probe, "processes", side_effect=tables([LAUNCHER, node, PING], [node])):
+            facts = probe.deck_worker("copilot", {}, Path())
+        self.assertTrue(facts["marker_ran"])
+        self.assertEqual(facts["left_after_stop"], ["node.exe"])
+
+
+class SigninTest(unittest.TestCase):
+    def test_a_status_command_that_gives_no_answer_is_written_down_apart_from_the_deck_letting_it_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            codex = Path(tmp) / "codex"
+            codex.write_text("#!/bin/sh\nexit 2\n", encoding="utf-8")
+            codex.chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"}):
+                facts = probe.signin("codex", dict(os.environ), Path(tmp))
+        self.assertEqual(facts["reading"], "unread")
+        self.assertTrue(facts["deck_gate"])
+
+
 class WrittenTest(unittest.TestCase):
     def test_lists_files_changed_since_a_time_under_each_root_skipping_folders_named(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -96,7 +172,7 @@ class WorkerTest(unittest.TestCase):
 class RunTest(unittest.TestCase):
     """The whole probe against a fake Codex: what it writes down, and that no secret is in it."""
 
-    def test_codex_steps_are_written_down_without_its_key(self):
+    def probe(self, install):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "bin").mkdir()
@@ -104,7 +180,7 @@ class RunTest(unittest.TestCase):
             (tmp / "bin/codex").chmod(0o755)
             (tmp / "home").mkdir()
             env = {"PATH": f"{tmp / 'bin'}{os.pathsep}{os.environ['PATH']}", "HOME": str(tmp / "home"),
-                   "OPENAI_API_KEY": KEY, "FINKYDECK_HOME": str(tmp / "deck"),
+                   "OPENAI_API_KEY": KEY, "FINKYDECK_HOME": str(tmp / "deck"), "PROBE_INSTALL": install,
                    "TMPDIR": os.environ.get("TMPDIR", tempfile.gettempdir())}
             done = subprocess.run([sys.executable, str(ROOT / "scripts/agent_probe.py"), "codex", str(tmp / "out")],
                                   env=env, capture_output=True, text=True, timeout=120)
@@ -112,16 +188,27 @@ class RunTest(unittest.TestCase):
             written = (tmp / "out/codex.json").read_text(encoding="utf-8")
         for text in (written, done.stdout, done.stderr):
             self.assertNotIn(KEY, text)
-        steps = json.loads(written)["steps"]
+        return json.loads(written)["steps"], done.stdout
+
+    def test_codex_steps_are_written_down_without_its_key(self):
+        steps, row = self.probe("success")
+        self.assertEqual(steps["install"], {"outcome": "success"})
         self.assertTrue(steps["found"]["path"].endswith("codex"))
         self.assertEqual(steps["found"]["version"], "codex-cli 9.9.9")
-        self.assertTrue(steps["signin"]["signed_in"])
+        self.assertEqual(steps["signin"]["reading"], "signed in")
         self.assertEqual(steps["worker"]["events"], {"lines": 3, "not_json": 1,
                                                      "types": {"thread.started": 1, "turn.completed": 1}})
         self.assertEqual(steps["review"], {"verdict": "REVISE", "findings": 1, "schema": "ok"})
         self.assertIn("HOME/.codex/auth.json", steps["paths"]["written"])
         self.assertIn("the deck has no Codex worker", steps["deck_worker"]["skipped"])
-        self.assertTrue(done.stdout.startswith("| codex |"), done.stdout)
+        self.assertTrue(row.startswith("| codex | outcome \"success\" |"), row)
+
+    def test_a_failed_install_still_gives_the_row_with_the_checks_after_it_skipped(self):
+        steps, row = self.probe("failure")
+        self.assertEqual(steps["install"], {"outcome": "failure"})
+        for name in ("found", "signin", "worker", "review", "stop", "deck_worker"):
+            self.assertEqual(steps[name], {"skipped": "the install failed"})
+        self.assertEqual(row.count(" | "), 8, row)
 
 
 class PushRepo(unittest.TestCase):
@@ -131,7 +218,17 @@ class PushRepo(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.repo, self.origin = Path(tmp.name) / "repo", Path(tmp.name) / "other.git"
+        fakes = Path(tmp.name) / "bin"
+        fakes.mkdir()
+        # gh as the push script asks it: the names of the secrets the environment of acme/private holds.
+        (fakes / "gh").write_text(f'#!/bin/sh\n[ "$*" = "{GH_ASKED}" ] || exit 1\n'
+                                'for name in $FAKE_SECRETS; do echo "$name"; done\n', encoding="utf-8")
+        (fakes / "gh").chmod(0o755)
+        # the repository on GitHub is the bare one here
         self.env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{self.origin}.insteadOf",
+                    "GIT_CONFIG_VALUE_0": "https://github.com/acme/private.git",
+                    "PATH": f"{fakes}{os.pathsep}{os.environ['PATH']}", "FAKE_SECRETS": " ".join(sorted(SECRETS)),
                     "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",
                     "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com"}
         for name in ("scripts/agent-probe.sh", "scripts/agent-probe.yml", "scripts/agent_probe.py"):
@@ -153,7 +250,7 @@ class PushRepo(unittest.TestCase):
                               capture_output=True, text=True)
 
     def test_push_makes_a_branch_with_no_history_whose_one_workflow_is_the_probe(self):
-        result = self.push("push", str(self.origin))
+        result = self.push("push", "acme/private")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.git("rev-list", "--parents", "-n", "1", "agent-probe", cwd=self.origin).split()[1:], [])
         files = self.git("ls-tree", "-r", "--name-only", "agent-probe", cwd=self.origin).split()
@@ -169,12 +266,19 @@ class PushRepo(unittest.TestCase):
 
     def test_push_refuses_uncommitted_changes(self):
         (self.repo / "scripts/agent_probe.py").write_text("# changed\n", encoding="utf-8")
-        self.assertEqual(self.push("push", str(self.origin)).returncode, 1)
+        self.assertEqual(self.push("push", "acme/private").returncode, 1)
+        self.assertEqual(self.git("branch", "--list", "agent-probe", cwd=self.origin), "")
+
+    def test_push_refuses_an_environment_missing_a_secret_one_of_another_scope_would_stand_in_for(self):
+        self.env["FAKE_SECRETS"] = "ANTHROPIC_API_KEY OPENAI_API_KEY"
+        result = self.push("push", "acme/private")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("COPILOT_GITHUB_TOKEN", result.stderr)
         self.assertEqual(self.git("branch", "--list", "agent-probe", cwd=self.origin), "")
 
     def test_delete_removes_the_branch(self):
-        self.assertEqual(self.push("push", str(self.origin)).returncode, 0)
-        result = self.push("delete", str(self.origin))
+        self.assertEqual(self.push("push", "acme/private").returncode, 0)
+        result = self.push("delete", "acme/private")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.git("branch", "--list", "agent-probe", cwd=self.origin), "")
 
@@ -198,6 +302,14 @@ class WorkflowTest(unittest.TestCase):
         assert step
         self.assertEqual(step[1].count("secrets."), self.workflow.count("secrets."))
         self.assertNotRegex(self.workflow, r"echo[^\n]*(secrets\.|_KEY|_TOKEN)")
+
+    def test_a_failed_install_lets_the_probe_run_and_tells_it_so(self):
+        install = re.search(r"      - name: install.*\n((?:        .*\n)+)", self.workflow)
+        assert install
+        self.assertIn("        id: install\n", install[1])
+        self.assertIn("        continue-on-error: true\n", install[1])
+        self.assertIn("PROBE_INSTALL: ${{ steps.install.outcome }}", self.workflow)
+        self.assertIn('echo "| agent | install | found |', self.workflow)
 
 
 if __name__ == "__main__":
