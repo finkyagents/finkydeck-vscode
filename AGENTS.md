@@ -16,7 +16,8 @@ Run `sh scripts/check.sh` before every commit; it must exit 0. It runs:
 
 `sh scripts/check.sh lint`, `test` or `vscode` runs one part. CI runs the lint and type check on Linux,
 the tests on macOS, `pre-commit run --all-files` and its manual stage (gitleaks on the committed history),
-and `scripts/lint-commits.sh` on the pull request's commits.
+and `scripts/lint-commits.sh` on the pull request's commits, on every pull request, one from a fork too,
+without secrets. It also builds the `.vsix` on macOS and attaches it to the run.
 
 `sh scripts/lint-public.sh --history` is not part of the gate. It searches every commit on every ref
 instead of the files: lines added or removed, paths under the private folders `.gitignore` lists, and
