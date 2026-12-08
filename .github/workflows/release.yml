@@ -1,8 +1,8 @@
 name: release
 
 # A release starts by hand from main, never from a tag. The .vsix is built once, attested, held in a draft
-# release, and sent to the Marketplace only after the release environment approves it. Publishing the draft
-# creates the tag; the repository's immutable releases then lock the tag and the package.
+# release, and sent to the Marketplace only after the release environment approves it. Publishing the draft, as
+# the release App, creates the tag; the repository's immutable releases then lock the tag and the package.
 on:
   workflow_dispatch:
     inputs:
@@ -93,12 +93,13 @@ jobs:
           PACKAGE: ${{ needs.build.outputs.package }}
           DRY_RUN: ${{ inputs.dry_run }}
 
-  marketplace:
-    name: publish to the Marketplace
+  release:
+    name: publish to the Marketplace and GitHub
     needs: [build, draft]
     runs-on: ubuntu-24.04
-    # Waits for the environment's reviewer. The Marketplace's Trusted Publishing policy names this
-    # workflow and this environment, so no other job can exchange a token for a publish.
+    # Waits for the environment's reviewer. The Marketplace's Trusted Publishing policy names this workflow and
+    # this environment, and the release App's key is a secret of this environment alone, so only an approved
+    # run can publish the package or create a v* tag.
     environment: release
     permissions:
       contents: read
@@ -109,69 +110,51 @@ jobs:
         with:
           name: finkydeck-vsix
           path: dist
-      # Sends only the bytes this workflow built and attested on main.
-      - run: |
-          gh attestation verify "dist/$PACKAGE" --repo "$GITHUB_REPOSITORY" \
-            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-ref refs/heads/main
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PACKAGE: ${{ needs.build.outputs.package }}
-      # A tag pushed while the run waited for approval would hold the release at another commit.
-      - run: |
-          found=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
-            --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | .object.sha')
-          if [ -n "$found" ]; then echo "::error::$TAG already exists at $found"; exit 1; fi
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.build.outputs.tag }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ !inputs.dry_run }}
         with:
           node-version: 22
-      # vsce exchanges this job's OIDC token for a Marketplace credential that lasts 15 minutes; no token is stored.
-      - if: ${{ !inputs.dry_run }}
-        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath "dist/$PACKAGE"
-        env:
-          PACKAGE: ${{ needs.build.outputs.package }}
-          NPM_CONFIG_IGNORE_SCRIPTS: "true"
-
-  publish:
-    name: publish the release
-    needs: [build, draft, marketplace]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-      attestations: read
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      # The v* tag ruleset lets only the release App create a tag: GitHub takes no GITHUB_TOKEN as a bypass.
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          name: finkydeck-vsix
-          path: dist
-      # A draft's files can change while it waits for approval, and publishing locks them for good: publish
-      # only the draft this run made, still holding the one package with the attested digest, and no tag yet.
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          permission-contents: write
+      # A draft can be edited while it waits for approval, and publishing locks it for good: send and publish
+      # only the attested package, in the draft this run made, before any tag is there, and restate every field
+      # an editor could move. vsce trades this job's OIDC token for a Marketplace credential that lasts 15 minutes.
       - run: |
+          tag_at() {
+            gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
+              --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | .object.sha'
+          }
+          unchanged() {
+            draft=$(GH_TOKEN=$APP_TOKEN gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE" \
+              --jq '[(.draft | tostring), .tag_name, (.assets | map(.name + " " + .digest) | join(","))] | join("|")')
+            if [ "$draft" != "true|$TAG|$PACKAGE sha256:$digest" ]; then echo "::error::draft $RELEASE changed: $draft"; exit 1; fi
+            found=$(tag_at)
+            if [ -n "$found" ]; then echo "::error::$TAG already exists at $found"; exit 1; fi
+          }
+          gh attestation verify "dist/$PACKAGE" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-ref refs/heads/main
           digest=$(shasum -a 256 "dist/$PACKAGE" | cut -d ' ' -f 1)
-          draft=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE" \
-            --jq '[(.draft | tostring), .tag_name, (.assets | map(.name + " " + .digest) | join(","))] | join("|")')
-          if [ "$draft" != "true|$TAG|$PACKAGE sha256:$digest" ]; then echo "::error::draft $RELEASE changed: $draft"; exit 1; fi
-          found=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
-            --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | .object.sha')
-          if [ -n "$found" ]; then echo "::error::$TAG already exists at $found"; exit 1; fi
-          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE" -F draft=false --silent
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE: ${{ needs.draft.outputs.release }}
-          TAG: ${{ needs.build.outputs.tag }}
-          PACKAGE: ${{ needs.build.outputs.package }}
-      - run: |
-          found=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
-            --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | .object.sha')
+          unchanged
+          if [ "$DRY_RUN" = true ]; then prerelease=true latest=false; else prerelease=false latest=true
+            npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath "dist/$PACKAGE"
+          fi
+          unchanged
+          GH_TOKEN=$APP_TOKEN gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE" -F draft=false \
+            -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -F prerelease="$prerelease" -f make_latest="$latest" --silent
+          found=$(tag_at)
           if [ "$found" != "$GITHUB_SHA" ]; then echo "::error::$TAG is at $found, not $GITHUB_SHA"; exit 1; fi
           gh release verify "$TAG" --repo "$GITHUB_REPOSITORY"
           gh release verify-asset "$TAG" "dist/$PACKAGE" --repo "$GITHUB_REPOSITORY"
-          gh attestation verify "dist/$PACKAGE" --repo "$GITHUB_REPOSITORY" \
-            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-ref refs/heads/main
         env:
           GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          RELEASE: ${{ needs.draft.outputs.release }}
           TAG: ${{ needs.build.outputs.tag }}
           PACKAGE: ${{ needs.build.outputs.package }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          NPM_CONFIG_IGNORE_SCRIPTS: "true"

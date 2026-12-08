@@ -132,12 +132,12 @@ gate; maintainers run it before the repository is made public.
 A maintainer releases from `main` by running the `release` workflow by hand; it never runs from a tag. It
 builds the `.vsix` once on macOS, attests it, and puts it in a draft release. Then it waits for a reviewer
 to approve the `release` environment. Once approved, it publishes that same file to the Marketplace by
-Trusted Publishing, with no stored token. Last, it publishes the draft, which creates the `v<version>` tag
-at the commit built; immutable releases then lock the tag and the file. A `v<version>` tag that is already
-there stops the run, before the Marketplace and again before the draft is published, and the published
-tag must name the commit built.
+Trusted Publishing, with no stored token. Last, the release App publishes the draft, restating its tag,
+commit and prerelease flag, which creates the `v<version>` tag at the commit built; immutable releases then
+lock the tag and the file. A changed draft or a `v<version>` tag that is already there stops the run before
+the Marketplace and again before the draft is published, and the published tag must name the commit built.
 
-Before the first run, a repository admin checks three settings, since the workflow cannot read them:
+Before the first run, a repository admin sets up what the workflow cannot read:
 
 - **Environments → `release`**: a required reviewer, and `main` as its only deployment branch. A run
   creates the environment with no reviewer if it is missing, and then nothing waits for approval.
@@ -145,10 +145,16 @@ Before the first run, a repository admin checks three settings, since the workfl
   changed, and `gh release verify` fails only after it is public.
 - The Marketplace publisher's Trusted Publishing policy names this repository, `release.yml` and the
   `release` environment.
+- A release App owned by the organization, installed on this repository alone with **Contents: read and
+  write** and nothing else. Its client ID is the `release` environment's variable `RELEASE_APP_CLIENT_ID`
+  and its private key the environment's secret `RELEASE_APP_KEY`, so only an approved run can read it.
+- Two `v*` tag rulesets. One restricts updates and deletions and has no bypass. The other has only
+  **Restrict creations**, with the release App as its one bypass: a bypass skips every rule of its
+  ruleset, so the App can create a tag but not move or delete one. GitHub does not take GitHub Actions,
+  the identity behind `GITHUB_TOKEN`, as a ruleset's bypass, so the workflow publishes as the App.
 
-The `v*` tag ruleset forbids moving or deleting a `v*` tag. To refuse a `v*` tag pushed by hand it must
-also restrict creations, with GitHub Actions as its one bypass so that publishing a release can still
-create the tag.
+Before a real release, check the rulesets on the dry run: push a `v<version>-check` tag by hand and see it
+refused, then run the dry run and see it create its tag.
 
 The `dry_run` input is on by default. A dry run skips the Marketplace and publishes a prerelease under
 `v<version>-dry-run.<run number>`, a tag that no real release takes. Anyone can check a release:
