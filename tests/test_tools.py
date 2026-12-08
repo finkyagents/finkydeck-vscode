@@ -402,19 +402,6 @@ class CommandTest(ToolsTest):
             if escaped.exists():
                 os.kill(int(escaped.read_text(encoding="utf-8")), signal.SIGKILL)
 
-    def test_a_timeout_ends_the_command_and_the_child_it_started(self):
-        marker = Path(self.temp.name) / "child"
-        script = ("import subprocess, sys, time; "
-                  "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
-                  f"open({str(marker)!r}, 'w').write(str(child.pid)); time.sleep(60)")
-        with self.assertRaises(tools.Hold):
-            tools.run([sys.executable, "-c", script], timeout=3)
-        child = int(marker.read_text(encoding="utf-8"))
-        deadline = time.monotonic() + 5
-        while system.alive(child) and time.monotonic() < deadline:  # once ended, its new parent reaps it
-            time.sleep(0.05)
-        self.assertFalse(system.alive(child))
-
     @unittest.skipIf(NO_PS, "ps cannot run in this sandbox; reap reads start times with it")
     def test_reap_ends_what_a_killed_deck_left_running_and_nothing_else(self):
         listed = Path(self.temp.name) / "children.json"

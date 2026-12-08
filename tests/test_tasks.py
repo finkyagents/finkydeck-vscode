@@ -1220,6 +1220,17 @@ class TasksTest(ProjectTest):
         self.assertFalse(tree.exists())
         self.assertNotIn(str(tree.resolve()), tools.git("worktree", "list", "--porcelain", cwd=self.repo))
 
+    def test_reject_leaves_a_locked_worktree_as_it_is(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        tree = tasks.work(task)
+        (tree / "kept.txt").write_text("kept\n", encoding="utf-8")
+        tools.git("worktree", "lock", "--reason", "kept by the owner", tree, cwd=self.repo)
+        with self.assertRaisesRegex(tools.Hold, "locked"):
+            tasks.reject(self.cfg, task)
+        self.assertEqual((tree / "kept.txt").read_text(encoding="utf-8"), "kept\n")
+        self.assertIn("locked kept by the owner", tools.git("worktree", "list", "--porcelain", cwd=self.repo))
+
     def test_session_cannot_plant_a_report_link_or_a_git_directory(self):
         secret = Path(self.temp.name) / "secret"
         secret.write_text("private key\n", encoding="utf-8")

@@ -10,13 +10,14 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from deck import system
+from deck import system, tools
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -409,3 +410,72 @@ class RemoveTreeTest(unittest.TestCase):
         with self.refusing(busy=10**6), self.assertRaises(PermissionError):
             system.remove_tree(self.tree, seconds=0.3)
         self.assertLess(time.monotonic() - began, 3)
+
+
+# A command that starts a child, which notes its pid once it runs and then waits. A `stubborn` child ignores the
+# deck's request to end, SIGTERM or on Windows a Ctrl+Break, as one on a console of its own never gets it.
+WITH_CHILD = """import subprocess, sys, time
+subprocess.Popen([sys.executable, "-I", "-c", sys.argv[1], *sys.argv[2:]])
+time.sleep(60)"""
+CHILD = """import os, signal, sys, time
+if sys.argv[2] == "stubborn":
+    signal.signal(getattr(signal, "SIGBREAK", signal.SIGTERM), signal.SIG_IGN)
+with open(sys.argv[1] + ".tmp", "w", encoding="utf-8") as file:
+    file.write(str(os.getpid()))
+os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+time.sleep(60)"""
+
+
+class CommandEndTest(unittest.TestCase):
+    """A command the deck runs is ended with what it started: on a timeout, when the deck stops, and when the app
+    server is shut down. Real processes, on Windows as on macOS."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.marker = Path(temp.name) / "child"
+        self.addCleanup(tools.STOPPING.clear)
+
+    def command(self, how="plain"):
+        return [sys.executable, "-I", "-c", WITH_CHILD, CHILD, str(self.marker), how]
+
+    def child(self):
+        deadline = time.monotonic() + 10
+        while not self.marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return int(self.marker.read_text(encoding="utf-8"))
+
+    def assert_ended(self, pid):
+        deadline = time.monotonic() + 5
+        while system.alive(pid) and time.monotonic() < deadline:  # once ended, its new parent reaps it
+            time.sleep(0.05)
+        self.assertFalse(system.alive(pid))
+
+    def test_a_timeout_ends_the_command_and_the_child_it_started(self):
+        with self.assertRaises(tools.Hold):
+            tools.run(self.command(), timeout=3)
+        self.assert_ended(self.child())
+
+    def test_stopping_the_deck_ends_the_command_and_the_child_it_started(self):
+        ended = []
+
+        def run():
+            try:
+                tools.run(self.command(), timeout=60)
+            except tools.Stopping:
+                ended.append(True)
+        runner = threading.Thread(target=run)
+        runner.start()
+        child = self.child()
+        tools.stop_children(grace=2)
+        runner.join(10)
+        self.assertEqual(ended, [True])
+        self.assert_ended(child)
+
+    def test_shutting_the_app_server_down_ends_a_child_that_outlives_it(self):
+        server = system.start_group(self.command("stubborn"), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        self.addCleanup(system.end_group, server.pid, system.KILL)
+        child = self.child()
+        tools.end_app_server(server, [])
+        self.assertIsNotNone(server.returncode)
+        self.assert_ended(child)
