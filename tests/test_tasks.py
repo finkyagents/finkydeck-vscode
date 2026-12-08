@@ -44,10 +44,11 @@ class TasksTest(ProjectTest):
         return self.fake.edits()
 
     def on_github(self):
-        """demo's remote is o/r on github.com, which git reaches at the bare origin, as url.<base>.insteadOf sends it
-        there. Each push, fetch and ls-remote the deck starts is kept in self.gits, with the environment it was given."""
-        self.origin = Path(self.temp.name).resolve() / "origin.git"
-        tools.git("config", f"url.{self.origin}.insteadOf", "https://github.com/o/r.git", cwd=self.repo)
+        """demo's remote is o/r on GitHub, whose address is a folder here: o/r.git in it is a bare copy of origin. Each
+        push, fetch and ls-remote the deck starts is kept in self.gits, with the environment it was given."""
+        root = Path(self.temp.name).resolve()
+        self.origin, self.url = root / "o" / "r.git", f"file://{root}/o/r.git"
+        subprocess.run(["git", "clone", "-q", "--bare", root / "origin.git", self.origin], check=True)
         self.gits = []
         run = tools.run  # the fake's, which runs git for real
 
@@ -56,7 +57,8 @@ class TasksTest(ProjectTest):
                 self.gits.append(([str(arg) for arg in args], passed.get("env")))
             return run(args, *more, **passed)
 
-        for name, stand_in in (("deck.config.remote_repo", lambda *_, **__: "o/r"), ("deck.tools.run", recorded)):
+        for name, stand_in in (("deck.config.remote_repo", lambda *_, **__: "o/r"), ("deck.tools.run", recorded),
+                               ("deck.tools.GITHUB_GIT", f"file://{root}")):
             patcher = patch(name, stand_in)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -505,7 +507,7 @@ class TasksTest(ProjectTest):
         self.assertEqual(task["state"], "pr_open")
         self.assertIn(task["branch"], tools.git("ls-remote", "--heads", str(self.origin), cwd=self.repo))
         (args, env), = self.git_calls("push")
-        self.assertIn("https://github.com/o/r.git", args)
+        self.assertIn(self.url, args)
         self.assertEqual(env[tools.CREDENTIAL_VARIABLE], "fake-token")
         self.assertNotIn("fake-token", " ".join(args))
         self.assertNotIn("fake-token", (self.repo / ".git" / "config").read_text(encoding="utf-8"))
@@ -524,7 +526,7 @@ class TasksTest(ProjectTest):
         self.assertEqual(task["base"], moved)
         self.assertEqual(tools.git("rev-parse", "origin/main", cwd=self.repo).strip(), moved)
         (args, env), = self.git_calls("fetch")
-        self.assertIn("https://github.com/o/r.git", args)
+        self.assertIn(self.url, args)
         self.assertEqual(env[tools.CREDENTIAL_VARIABLE], "fake-token")
 
     def test_accept_holds_a_workflow_change_for_the_owner_to_push_and_opens_the_pull_request_after(self):
@@ -554,6 +556,31 @@ class TasksTest(ProjectTest):
         tasks.retry(self.cfg, task)
         tasks.accept(self.cfg, task)
         self.assertEqual((task["state"], task["pr_head"], len(self.fake.launched)), ("pr_open", head, 1))
+
+    def test_no_token_goes_to_a_github_url_the_repositorys_config_sends_elsewhere(self):
+        self.on_github()
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        elsewhere = Path(self.temp.name).resolve() / "elsewhere.git"
+        subprocess.run(["git", "init", "-q", "--bare", elsewhere], check=True)
+        project = self.cfg["projects"]["demo"]
+        for key, value in ((f"url.file://{elsewhere}.insteadOf", self.url), (f"url.file://{elsewhere}.pushInsteadOf", self.url),
+                           (f"remote.{self.url}.pushurl", f"file://{elsewhere}")):
+            tools.git("config", key, value, cwd=self.repo)
+            with self.subTest(key=key):
+                self.gits.clear()
+                with self.assertRaisesRegex(tools.Hold, "elsewhere"):
+                    tasks.accept(self.cfg, task)
+                with self.assertRaisesRegex(tools.Hold, "elsewhere"):
+                    tasks.fetch(project, "main", "origin/main")
+                self.assertEqual((task["state"], [args for args, _ in self.gits]), ("ready", []))
+                self.assertEqual(tools.git("for-each-ref", cwd=elsewhere), "")
+            tools.git("config", "--unset", key, cwd=self.repo)
+        tasks.accept(self.cfg, task)
+        self.assertEqual(task["state"], "pr_open")
 
     def test_a_finished_task_never_asks_for_the_answer_its_session_waited_on(self):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")

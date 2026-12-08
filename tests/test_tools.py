@@ -474,6 +474,21 @@ class CredentialTest(ToolsTest):
             tools.git("config", key, "false", cwd=repo)
         checked = tools.git(*tools.credentials(url), "config", "--type=bool", "--get-urlmatch", "http.sslVerify", url, cwd=repo)
         self.assertEqual(checked.strip(), "true")
+        # Git takes no other protocol, whatever the repository allows, and asks no askpass program it names.
+        tools.git("config", "protocol.file.allow", "always", cwd=repo)
+        tools.git("config", "core.askPass", "false", cwd=repo)
+        refused = subprocess.run(["git", *tools.credentials(url), "ls-remote", repo.as_uri()], cwd=repo,
+                                 env=env, capture_output=True, text=True, encoding="utf-8")
+        self.assertIn("transport 'file' not allowed", refused.stderr)
+        self.assertEqual(tools.git(*tools.credentials(url), "config", "core.askPass", cwd=repo).strip(), "")
+        self.assertNotIn("GIT_ASKPASS", tools.credential_env(token, {"GIT_ASKPASS": "/bin/echo", "PATH": "/bin"}))
+
+    def test_a_config_that_sends_a_github_url_elsewhere_is_named(self):
+        url = tools.github_url("o/r")
+        listed = "\0".join([f"url.git@github.com:.insteadof\n{url[:19]}", "url.https://github.com/.pushinsteadof\nhttps://example.invalid/",
+                             f"remote.{url}.pushurl\nssh://example.invalid/x", "url.ssh://x/.insteadof\nhttps://gitlab.com/",
+                             "remote.origin.url\nhttps://github.com/o/r.git", "user.name\nDeck"]).encode() + b"\0"
+        self.assertEqual(tools.rewrites(listed, url), ["url.git@github.com:.insteadof", f"remote.{url}.pushurl"])
 
 
 class AgentEnvironmentTest(ToolsTest):
