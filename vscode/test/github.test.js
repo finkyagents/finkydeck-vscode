@@ -90,7 +90,8 @@ test("an organization the user said they asked for the App, which they still can
 test("a personal account's board names what still works, and offers no page to open", () => {
   const [shown] = rows(SIGNED, checked(row("user_board", { account: "User", url: "https://github.com/settings/installations/7" })));
   assert.match(shown.label, /acme is a personal account/);
-  assert.match(shown.detail, /Fix: keep the board in an organization; tasks still run from the issues of acme\/widgets/);
+  assert.match(shown.detail, /Fix: keep the board in an organization that owns the issues repository of one of the deck's projects, /);
+  assert.match(shown.detail, /install the GitHub App there with write access to its Projects; until then tasks still run from the issues of acme\/widgets/);
   assert.equal(shown.fix, "");
   assert.equal(shown.action, undefined);
 });

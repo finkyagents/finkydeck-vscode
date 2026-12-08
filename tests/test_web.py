@@ -686,7 +686,7 @@ class BoardCallTest(ApiTest):
         self.assertEqual(self.card(call, 5)["project"], "widgets")  # the repository's own project, for the card
         code, run = call("/api/board/run", "POST", {"item": "PVTI_5", "kind": "dev"})
         self.assertEqual((code, run.get("project"), run.get("issue")), (200, "demo", 5), run)
-        self.assertIn("Read it with `gh issue view 5 --repo acme/widgets`", tasks.get(run["id"])["prompt"])
+        self.assertEqual(tasks.get(run["id"])["issue_text"], "Body:\n> Body of Build the ledger")
         self.assertEqual({edit[0] for edit in self.edits()}, {"acme/widgets#5"})
         # The card finds the task in the code project, and research on the same issue is refused.
         self.assertEqual(self.card(call, 5)["task"]["id"], run["id"])
@@ -1277,16 +1277,15 @@ class ServeTest(ApiTest):
         finally:
             connection.close()
 
-    def test_serve_refuses_to_start_without_gh_or_git_and_only_them(self):
+    def test_serve_refuses_to_start_without_git_and_needs_no_gh(self):
         config.HOME.mkdir(parents=True, exist_ok=True)
-        for missing in ("gh", "git"):
-            with patch("deck.web.shutil.which", lambda name, missing=missing: None if name == missing else f"/bin/{name}"), \
-                    self.assertRaises(tools.Hold) as refused:
-                web.serve(self.cfg, 0)
-            self.assertIn(f"The deck runs gh, git, and cannot find {missing} on its PATH", str(refused.exception))
-            self.assertIn(f"`which {missing}`", str(refused.exception))
+        with patch("deck.web.shutil.which", lambda name: None if name == "git" else f"/bin/{name}"), \
+                self.assertRaises(tools.Hold) as refused:
+            web.serve(self.cfg, 0)
+        self.assertIn("The deck runs git, and cannot find git on its PATH", str(refused.exception))
+        self.assertIn("`which git`", str(refused.exception))
         self.assertFalse((config.HOME / "deck.pid").exists())
-        self.assertEqual(web.NEEDED, ("gh", "git"))
+        self.assertEqual(web.NEEDED, ("git",))  # its GitHub calls go as the App's sign-in, so gh is never run
         self.assertEqual(sorted(web.AGENTS), ["claude", "codex"])  # what tasks need, held without; serve starts
 
     def test_serve_logs_each_workflows_skill_claude_cannot_find_before_it_listens(self):

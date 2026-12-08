@@ -35,7 +35,8 @@ installs it.
 - macOS, with desktop VS Code 1.90 or later.
 - Python 3.11 or later (`brew install python@3.12`; macOS's own `python3` is too old). The extension
   carries the deck and runs it with the first Python 3.11 or newer it finds.
-- Git, and the GitHub CLI signed in with the `project` scope: `gh auth login -s project`.
+- Git, and your account's own GitHub App, installed on each project's repository: **Setup** in the sidebar
+  creates it and signs the deck in with it. The deck does not need the GitHub CLI.
 - A local git checkout of the project you want to work on, with its remote on GitHub.
 
 ## Get started
@@ -110,7 +111,7 @@ Every setting is described in [docs/settings.md](https://github.com/finkyagents/
 | **No GitHub App yet** under **Setup** | Press **Create GitHub App**, name an organization or leave it empty for your account, and press **Create** on the GitHub page it opens. The page it comes back to links to the App's settings, where you tick **Enable Device Flow**, and to its install page; **Sign in to GitHub** follows |
 | **Not signed in to GitHub** under **Setup**, or a row about the GitHub App | Press **Sign in to GitHub**, enter the code it shows on the page it opens, and the deck signs in by itself. Each row about the App names its fix and opens the GitHub page for it; **Check GitHub access** in the deck's menu checks again |
 | A task held because Claude Code does not trust a folder, or a repository lacks the deck's labels | Press **Trust folder** (accept Claude Code's prompt in the terminal it opens) or **Create labels** under **Setup**, then **Retry** on the task |
-| `gh` or `git` missing from the deck's `PATH` | Quit VS Code and start it from a terminal that finds them (`code .`), then Restart the deck |
+| `git` missing from the deck's `PATH` | Quit VS Code and start it from a terminal that finds them (`code .`), then Restart the deck |
 | The sidebar stays on *FinkyDeck is not running* | Press **Start the deck**. If you run the deck from a terminal, check that `finkydeck.url` names its `port` |
 
 **FinkyDeck: Show the deck's log** opens `deck.log` from the deck's home (`~/.finkydeck`), redacted. From a
@@ -123,7 +124,7 @@ terminal, `python3 -m deck doctor` checks the deck's needs and prints the fix fo
   `finkydeck.url` on this machine (`127.0.0.1`, `[::1]` or `localhost`, with a port) and refuses any other.
 - The extension runs only in a local window that you trust. In a remote window (SSH, WSL, a container,
   Codespaces) it shows one message and starts nothing; in Restricted Mode or a virtual workspace it stays off.
-- FinkyDeck sends no telemetry. It talks to GitHub through your `gh`, and the agents talk to their own
+- FinkyDeck sends no telemetry. It talks to GitHub as the user you signed in with its GitHub App, and the agents talk to their own
   services with their own sign-ins.
 - Secrets in logs, reports and test output are redacted before they are written or shown.
 - Tests run in a macOS sandbox that reaches only this machine's network (loopback) and cannot read your

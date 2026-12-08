@@ -69,7 +69,9 @@ you**, and **Attach** opens a terminal on that session.
 ## Requirements
 
 - macOS, with Python 3.11 or later (`brew install python@3.12`; macOS's own `python3` is older).
-- Git, and the GitHub CLI signed in with the `project` scope: `gh auth login -s project`.
+- Git, and your account's own GitHub App, installed on each project's repository, that the deck signs in
+  with: **Setup** in the sidebar creates it and signs in, as do `python3 -m deck app create` and
+  `python3 -m deck signin`. The deck does not need the GitHub CLI.
 - The agents a project's roles name, installed and signed in: Claude Code works and Codex reviews unless
   you choose others. The deck starts without them; a task whose next step needs one that is missing or
   signed out is held, naming the command that fixes it, and **Retry** runs it once that is done.
@@ -111,7 +113,9 @@ Open a GitHub Project as an editor tab: columns are its Status options, and each
 priority, kind, size, assignees, pull request and the deck task on it. Run a card as research,
 development or a decision, move cards, set priorities and add issues without leaving VS Code. **Run
 ready** queues an epic's unblocked tickets, up to 50 at a press, and **Keep going** keeps starting them
-as merges unblock more. See [docs/board.md](docs/board.md).
+as merges unblock more. A GitHub App cannot reach a Projects board that a personal account owns, so the deck
+shows no board for a repository of a personal account, and says so once; its issues still run as tasks. See
+[docs/board.md](docs/board.md).
 
 ## Public code, private issues
 

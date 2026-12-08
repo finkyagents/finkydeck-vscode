@@ -119,7 +119,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
   const pair = (label, token, { unlessRevoked = false } = {}) => pairCommand(signin.pair, { label, token, unlessRevoked });
   const revoke = (label) => pairCommand(signin.revoke, { label });
 
-  // `deck doctor --json`, shown as the sidebar's Setup checklist. The extension itself never runs gh.
+  // `deck doctor --json`, shown as the sidebar's Setup checklist.
   function checkSetup() {
     if (!checking) {
       checking = (async () => {

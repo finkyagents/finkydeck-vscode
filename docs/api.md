@@ -83,7 +83,7 @@ board the deck has read, and an option only when it is one of that board's.
 
 | Call | What it does |
 |---|---|
-| `GET /api/boards` | The GitHub Project boards of the configured repositories' owners: `{boards: [{key, id, owner, number, title, url, closed, updated, repos}], problems}` |
+| `GET /api/boards` | The GitHub Project boards of the configured repositories' owners: `{boards: [{key, id, owner, number, title, url, closed, updated, repos}], problems, personal}`. An owner that is a personal account lists no board; `personal` holds its `{owner, problem}`, one sentence that names the fix, which the sidebar shows unless Setup already has the owner's `user_board` row. The list is read again after a sign-in or sign-out |
 | `GET /api/board?owner=&number=` | One board as last read: its fields with their option ids, its items, when it was synced, your GitHub login (`viewer`) and the epics with Keep going on. Reading a board keeps it watched for `board_watch_seconds` |
 | `POST /api/board/item` `{owner, number, repo, title, body?, kind?, priority?, parent?, status?, start?}` | Create an issue on the board, labelled with its kind, with its Priority and parent; `start` (`research`, `dev` or `decision`) runs it at once. Once GitHub has made the issue the answer is 200, so a client never creates it twice |
 | `POST /api/board/move` `{item, status_id, from?}` | Set a card's Status (`null` clears it). The answer's `from` is the Status it had, for Undo. The `from` you send is checked to be one of the board's options and is not compared with the card's Status, so it guards no write against a change made elsewhere |
@@ -108,7 +108,7 @@ The same deck, from a checkout of this repository, with a Python 3.11 or newer:
 | `python3 -m deck serve` | Run the API and the task loop in this terminal |
 | `python3 -m deck install` | Start the deck at login, as a macOS LaunchAgent |
 | `python3 -m deck init` | Write a commented `config.toml` if there is none |
-| `python3 -m deck doctor` | Check what the deck needs: Python, `gh` and `git`, `gh`'s `project` scope, `config.toml`, the GitHub App's client id and sign-in (warnings for now) and each project: its checkout, its GitHub remote, whether Claude Code trusts its folders, and whether its issues repository has the deck's labels |
+| `python3 -m deck doctor` | Check what the deck needs: Python, `git`, `config.toml`, the GitHub App's client id and sign-in (warnings for now) and each project: its checkout, its GitHub remote, whether Claude Code trusts its folders, and whether its issues repository has the deck's labels |
 | `python3 -m deck labels <project>` | Create the labels the deck sets that the project's issues repository lacks, and only those; `--repo` and `--label` hold it to the repository and labels a confirm showed |
 | `python3 -m deck add-project <path>` | Add a git checkout as a project |
 | `python3 -m deck config get\|set\|remove-project` | Read or change `config.toml`, as the Settings tab does |

@@ -38,9 +38,6 @@ finally:
     print(json.dumps(sorted(name for name in sys.modules if name.startswith("deck."))))
 """
 
-FAKE_GH = ("#!/bin/sh\n[ \"$2\" = token ] && exit\nprintf 'github.com\\n  Logged in to github.com account someone (keyring)\\n"
-           "  - Token: gho_************************************\\n  - Token scopes: %s\\n' \"$SCOPES\"\n")
-
 
 class OtherSystemsTest(unittest.TestCase):
     def test_other_systems_get_one_line_and_exit_1_before_any_deck_import(self):
@@ -74,11 +71,10 @@ class CommandLineTest(DeckTest):
         with patch("deck.__main__.shutil.which", lambda name: None):
             report = cli.doctor()
         failing = {item["id"]: item for item in report["checks"] if not item["ok"]}
-        self.assertEqual(set(failing), {"tool-gh", "tool-git", "config"})
+        self.assertEqual(set(failing), {"tool-git", "config"})  # gh is not among the commands the deck runs
         self.assertIn("looks like a secret", failing["config"]["detail"])
         # Missing tools are named, never the PATH they were looked for on.
         self.assertEqual((failing["tool-git"]["detail"], failing["tool-git"]["fix"]), ("no git on the deck's PATH", "xcode-select --install"))
-        self.assertEqual(failing["tool-gh"]["fix"], "brew install gh")
         self.assertEqual((report["ok"], report["platform"], report["install"]), (False, sys.platform, system.INSTALL))
 
     def test_doctor_checks_copilot_for_a_project_on_it_and_never_shows_a_token(self):
@@ -227,21 +223,21 @@ class InstallTest(DeckTest):
         return asked
 
     def test_install_names_the_needed_command_it_cannot_find(self):
-        with self.assertRaisesRegex(ValueError, "cannot find gh on this one"):
-            self.install({"git": "/usr/bin/git", "claude": "/opt/claude/bin/claude"})
+        with self.assertRaisesRegex(ValueError, "puts the folders of git on the deck's PATH, and cannot find git on this one"):
+            self.install({"gh": "/opt/homebrew/bin/gh", "claude": "/opt/claude/bin/claude"})
 
     def test_install_puts_the_needed_commands_and_each_agent_found_on_the_path(self):
         (label, args, cwd, environment, log), = self.install({
-            "gh": "/opt/homebrew/bin/gh", "git": "/usr/bin/git", "claude": "/opt/claude/bin/claude"})  # no codex
+            "gh": "/opt/gh/bin/gh", "git": "/usr/bin/git", "claude": "/opt/claude/bin/claude"})  # no codex; gh is not asked for
         self.assertEqual((label, args, cwd, log), (web.LABEL, [sys.executable, "-m", "deck", "serve"], cli.working_directory(),
                                                    config.HOME / "deck.log"))
-        self.assertEqual(environment, {"PATH": "/opt/homebrew/bin:/usr/bin:/opt/claude/bin:/bin:/usr/sbin:/sbin",
+        self.assertEqual(environment, {"PATH": "/usr/bin:/opt/claude/bin:/bin:/usr/sbin:/sbin",
                                        "FINKYDECK_HOME": str(config.HOME)})
 
     def test_install_puts_a_command_found_through_a_relative_folder_on_the_path_as_an_absolute_one(self):
         # launchd starts the deck in another folder, where a relative one names nothing.
-        (_, _, _, environment, _), = self.install({"gh": "tools/gh", "git": "/usr/bin/git"})
-        self.assertEqual(environment["PATH"], f"{Path.cwd() / 'tools'}:/usr/bin:/bin:/usr/sbin:/sbin")
+        (_, _, _, environment, _), = self.install({"git": "tools/git", "claude": "/opt/claude/bin/claude"})
+        self.assertEqual(environment["PATH"], f"{Path.cwd() / 'tools'}:/opt/claude/bin:/usr/bin:/bin:/usr/sbin:/sbin")
 
     @unittest.skipUnless(sys.platform == "darwin", "the login service is a launchd job")
     def test_the_login_service_runs_the_deck_at_login_and_keeps_it_running(self):
@@ -423,29 +419,29 @@ class SkillCheckTest(ProjectTest):
 
 
 class CarriedCommandLineTest(DeckTest):
-    """`python -m deck` from this checkout, as the extension runs it, with a fake gh and the real git on its
-    PATH and neither claude nor codex."""
+    """`python -m deck` from this checkout, as the extension runs it, with the real git on its PATH, a `security`
+    whose Keychain keeps no sign-in, and neither gh, claude nor codex."""
 
     def setUp(self):
         super().setUp()
         bin_ = Path(self.temp.name) / "bin"
         bin_.mkdir()
-        (bin_ / "gh").write_text(FAKE_GH, encoding="utf-8")
-        (bin_ / "gh").chmod(0o755)
+        (bin_ / "security").write_text(f"#!/bin/sh\nexit {system.KEYCHAIN_MISSING}\n", encoding="utf-8")
+        (bin_ / "security").chmod(0o755)
         (bin_ / "git").symlink_to(shutil.which("git"))
         # Claude Code trusts the test's folder.
         (Path(self.temp.name) / ".claude.json").write_text(json.dumps(
             {"projects": {str(Path(self.temp.name).resolve()): {"hasTrustDialogAccepted": True}}}), encoding="utf-8")
         self.env = {"PATH": str(bin_), "HOME": os.environ["HOME"], "FINKYDECK_HOME": str(config.HOME),
-                    "PYTHONDONTWRITEBYTECODE": "1", "SCOPES": "'gist', 'read:org', 'repo'", "CLAUDE_CONFIG_DIR": self.temp.name}
+                    "PYTHONDONTWRITEBYTECODE": "1", "CLAUDE_CONFIG_DIR": self.temp.name}
 
-    def run_deck(self, *args, scopes=None):
+    def run_deck(self, *args):
         done = subprocess.run([sys.executable, "-m", "deck", *args], cwd=ROOT, capture_output=True, text=True,
-                              encoding="utf-8", timeout=60, env=self.env | ({"SCOPES": scopes} if scopes else {}))
+                              encoding="utf-8", timeout=60, env=self.env)
         return done.returncode, done.stdout, done.stderr
 
-    def failing(self, scopes=None):
-        code, out, _ = self.run_deck("doctor", "--json", scopes=scopes)
+    def failing(self):
+        code, out, _ = self.run_deck("doctor", "--json")
         self.assertEqual(code, 0)
         return {item["id"]: item for item in json.loads(out)["checks"] if not item["ok"]}
 
@@ -454,16 +450,15 @@ class CarriedCommandLineTest(DeckTest):
         code, out, _ = self.run_deck("doctor", "--json")
         report = json.loads(out)
         self.assertEqual((code, report["ok"], report["version"], report["home"]), (0, False, web.VERSION, str(home)))
-        self.assertEqual({key: item["fix"] for key, item in self.failing().items()},
-                         {"gh-auth": "gh auth refresh -s project", "config": "python3 -m deck init"})
-        self.assertNotIn("gho_", out)  # gh's masked token is never passed on
+        self.assertEqual({key: item["fix"] for key, item in self.failing().items()}, {"config": "python3 -m deck init"})
+        self.assertFalse([item for item in report["checks"] if "gh" in item["id"].split("-")])  # gh is not asked for
         self.assertEqual(self.run_deck("doctor")[0], 1)  # in words, a failing check is exit code 1
         # init writes a commented config, only you can read it, and never replaces one.
         self.assertEqual(self.run_deck("init", "--port", "8781")[:2], (0, f"Wrote {home / 'config.toml'}\n"))
         self.assertEqual((home / "config.toml").stat().st_mode & 0o777, 0o600)
         written = (home / "config.toml").read_text(encoding="utf-8")
         self.assertRegex(written, r"\nport = 8781 +# The port")
-        self.assertEqual({key: item["fix"] for key, item in self.failing("'project', 'repo'").items()},
+        self.assertEqual({key: item["fix"] for key, item in self.failing().items()},
                          {"projects": "FinkyDeck: Add workspace folder as project, or python3 -m deck add-project <path>"})
         # add-project checks the folder, names the project after it, and reads its GitHub repository from origin.
         repo = git_checkout(Path(self.temp.name).resolve() / "repo")
@@ -472,18 +467,18 @@ class CarriedCommandLineTest(DeckTest):
         self.assertEqual((code, json.loads(out)), (0, {"name": "repo", "path": str(repo), "repo": "someone/demo-repo"}))
         code, _, said = self.run_deck("add-project", str(repo), "--name", "other")
         self.assertEqual((code, said.strip()), (1, f"{repo} is already the project repo"))
-        # The labels are read from GitHub with gh's token, which this gh does not give: nothing is sent.
-        unread = self.failing("'project'")["labels-repo"]
+        # The labels are read from GitHub as the deck's own sign-in, which the Keychain does not keep: nothing is sent.
+        unread = self.failing()["labels-repo"]
         self.assertEqual((unread["fix"], unread["detail"]),
-                         ("gh auth status", "`gh auth token` printed no token: sign in with gh auth login --hostname github.com"))
+                         ("python3 -m deck signin", "FinkyDeck is not signed in to GitHub; sign in with: python3 -m deck signin"))
         # A project whose origin is not on GitHub is listed with its fix.
         subprocess.run(["git", "remote", "set-url", "origin", "https://gitlab.com/someone/demo-repo.git"], cwd=repo, check=True)
-        problem = self.failing("'project'")["project-repo"]
+        problem = self.failing()["project-repo"]
         self.assertEqual(problem["detail"], "its origin remote is not on github.com")
         self.assertEqual(problem["fix"], f"git -C {repo} remote set-url origin https://github.com/OWNER/NAME.git")
         # With no origin at all, the fix adds one.
         subprocess.run(["git", "remote", "remove", "origin"], cwd=repo, check=True)
-        problem = self.failing("'project'")["project-repo"]
+        problem = self.failing()["project-repo"]
         self.assertEqual(problem["fix"], f"git -C {repo} remote add origin https://github.com/OWNER/NAME.git")
 
 

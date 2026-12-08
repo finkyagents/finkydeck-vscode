@@ -204,6 +204,7 @@ class FakeTools:
         self.review_env = []  # the project's pass_env per Codex round
         self.test_runs = []  # one exit code per test run; 0 once the list is empty
         self.issue_states = {}  # issue number -> OPEN or CLOSED, as GitHub's REST API reads an issue
+        self.issue_comments = {}  # issue number -> its comments, as GitHub's REST API lists them
         self.api = []  # [method, path with its query, JSON body] per REST call to GitHub
         self.open_prs = []  # the open pull requests GitHub lists for a branch
         self.pulls = []  # (operation, what was sent) per pull request call: GraphQL variables, or a REST body
@@ -301,12 +302,21 @@ class FakeTools:
             return self.labels_answer(method, body)
         if rest == ["issues"]:
             return (201, {"number": 12, "html_url": "https://github.com/o/r/issues/12"}) if method == "POST" else (200, self.page_of(query))
+        if rest[:1] == ["issues"] and rest[2:] == ["comments"] and method == "GET":
+            return 200, self.issue_comments.get(int(rest[1]), []) if dict(urllib.parse.parse_qsl(query)).get("page") == "1" else []
         if rest[:1] == ["issues"] and len(rest) == 2:
-            state = self.issue_states.get(int(rest[1]))
-            if method == "PATCH" and state:
-                self.issue_states[int(rest[1])] = state = body.get("state", state.lower()).upper()
-            return (200, {"number": int(rest[1]), "state": state.lower()}) if state else (404, {"message": "Not Found"})
+            return self.issue_answer(method, int(rest[1]), body)
         return 200, {}
+
+    def issue_answer(self, method, number, body):
+        """One issue: its state as issue_states has it, else its body as the fake board's item has it."""
+        state = self.issue_states.get(number)
+        if method == "PATCH" and state:
+            self.issue_states[number] = state = body.get("state", state.lower()).upper()
+        item = (self.github.items if self.github else {}).get(f"PVTI_{number}")
+        if state is None and method == "GET" and item:
+            return 200, {"number": number, "state": item["content"]["state"].lower(), "body": item["content"].get("body")}
+        return (200, {"number": number, "state": state.lower()}) if state else (404, {"message": "Not Found"})
 
     def labels_answer(self, method, body):
         """GitHub lists the repository's labels, and creates one only with a six-digit hexadecimal color."""
@@ -432,6 +442,8 @@ class FakeGitHub:
         self.fail = set()  # operations that answer with an error
         self.labels = {"kind:research", "kind:implementation", "kind:decision"}
         self.other_boards = []  # the issue's items on boards before the acme/1 one, for IssueItems
+        self.personal = set()  # logins of personal accounts, whose Projects boards an App's token cannot reach
+        self.query = ""  # the document of the last call
 
     def project(self):
         return {"id": "PVT_acme1", "number": 1, "title": "Widgets", "url": "https://github.com/orgs/acme/projects/1",
@@ -484,6 +496,7 @@ class FakeGitHub:
         operation = re.search(r"(?:query|mutation) (\w+)", sent["query"])[1]
         variables = sent["variables"]
         self.calls.append((operation, variables))
+        self.query = sent["query"]
         if operation in self.fail:
             from deck import tools  # here, not at the top, as in fake_tools
 
@@ -492,7 +505,12 @@ class FakeGitHub:
         return json.dumps({"data": data} if "errors" not in data else data)
 
     def Boards(self, variables):
-        return {"repositoryOwner": {"login": "acme", "projectsV2": {"nodes": [self.project()]}}}
+        login = variables["login"]
+        if login in self.personal:
+            if "... on ProjectV2Owner" in self.query or "... on User {" in self.query:  # a user's Projects asked for
+                return {"errors": [{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}]}
+            return {"repositoryOwner": {"__typename": "User", "login": login}}
+        return {"repositoryOwner": {"__typename": "Organization", "login": "acme", "projectsV2": {"nodes": [self.project()]}}}
 
     def BoardSchema(self, variables):
         if (variables["login"].lower(), variables["number"]) != ("acme", 1):

@@ -219,7 +219,7 @@ repository: install the App there, or name another App in the project's `bot.*`.
 its token was kept: before each push, Accept tries a kept token on the repository, and mints another when
 GitHub refuses it. The token reaches the project's repository alone, with write access to its pull requests
 and read access to its contents, whatever else the App may do; the App needs those two. The deck still pushes the branch with your git credentials, and still
-reads and merges pull requests with the token your `gh` is signed in with.
+reads and merges pull requests as the user you signed in with (`python3 -m deck signin`).
 
 The key stays in your login Keychain, never in `config.toml`. The deck reads it for each signing and keeps it
 no longer. Creating your account's App from Setup or `deck app create` stores its key and sets

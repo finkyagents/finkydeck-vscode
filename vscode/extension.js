@@ -185,20 +185,17 @@ function activate(context) {
   let updates = {}; // task id -> updated, to refresh open task pages and diffs
   let reading = /** @type {Promise<void> | null} */ (null);
   let again = false;
-  // Going live, the stream itself asks for a read; going back to polling, read now to show it. A board
-  // topic reads that board again; any other topic, the state.
+  // Going live, the stream itself asks for a read; going back to polling, read now to show it. What each
+  // topic reads again is model.heardReads'.
   const stream = live.create({ open: openEvents, changed: (topics) => heard(topics),
                                linked: (mode) => { schedule(); if (mode !== "live") refresh(); side.update(); } });
 
   function heard(topics) {
-    if (topics.includes("*") || topics.includes("signin")) github.read();
-    if (topics.includes("*")) {
-      refresh();
-      board.boardChanged("*");
-      return;
-    }
-    if (topics.some((topic) => !topic.startsWith("board:"))) refresh();
-    for (const topic of topics) if (topic.startsWith("board:")) board.boardChanged(topic.slice("board:".length));
+    const reads = model.heardReads(topics);
+    if (reads.github) github.read();
+    if (reads.boards) board.list(true);
+    if (reads.state) refresh();
+    for (const key of reads.board) board.boardChanged(key);
   }
 
   // What the sidebar shows now.

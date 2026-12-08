@@ -1,6 +1,6 @@
 """What a project needs before its first task: Claude Code trusts each folder its sessions work in, and its
 issues repository has every label the deck sets. doctor lists each gap with one sentence and one fix, and a
-task's first start holds with the same sentence, so neither Claude Code's trust prompt nor a raw gh error is
+task's first start holds with the same sentence, so neither Claude Code's trust prompt nor a raw GitHub error is
 what the owner sees. The deck never writes Claude Code's trust record: the owner accepts its prompt."""
 import json
 import os
@@ -94,13 +94,13 @@ def trust_checks(name, project, record):
 
 
 def label_check(cfg, name, repo):
-    """Whether `repo` has the deck's labels. Labels that cannot be read fail too, with GitHub's words, or
-    those of the gh that gives the deck its token, as the detail."""
+    """Whether `repo` has the deck's labels. Labels that cannot be read fail too, with GitHub's words, or why the
+    deck has no sign-in to read them with, as the detail."""
     label = f"Project {name}: {repo} has the labels the deck sets"
     try:
         missing = missing_labels(cfg, repo)
     except (Hold, ValueError, KeyError, TypeError) as error:
-        return check(f"labels-{name}", unread(repo), False, "gh auth status", str(error))
+        return check(f"labels-{name}", unread(repo), False, "python3 -m deck signin", str(error))
     return check(f"labels-{name}", unlabelled(repo, missing) if missing else label, not missing,
                  f"python3 -m deck labels {name}", action={"kind": "labels", "project": name, "repo": repo, "labels": missing})
 
@@ -137,7 +137,7 @@ FIXES = {"trust": "Trust folder", "labels": "Create labels"}
 
 
 def held(item, then="Retry"):
-    """A failed check as the reason a start holds: its sentence and its one fix, without gh's or Claude
+    """A failed check as the reason a start holds: its sentence and its one fix, without GitHub's or Claude
     Code's own output, which doctor shows as the check's detail."""
     kind = item["action"].get("kind")
     how = f"{FIXES[kind]} under Setup in the sidebar (or `{item['fix']}`)" if kind in FIXES else f"`{item['fix']}`"
