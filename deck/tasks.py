@@ -1371,7 +1371,8 @@ def deliver(task, source):
     outside the worktree, so nothing of it is committed or shows in git status, and a session that writes in
     it changes no skill that another session runs. It is made again at every start, and removed with none."""
     added = folder(task) / ADDED_SKILLS
-    shutil.rmtree(added, ignore_errors=True)
+    with contextlib.suppress(OSError):  # a copy left behind makes copytree fail below, which says so
+        system.remove_tree(added)
     if source is None:
         return []
     # A worktree's skill is what the repository gives: a link of it that leads out of the worktree would copy
@@ -2836,8 +2837,15 @@ def finish(cfg, task, state, force=True):
         try:
             tools.git("worktree", "remove", *(["--force"] if force else []), work(task), cwd=repo)
         except Hold as error:
-            raise Hold("The worktree has uncommitted changes; commit or discard them there, "
-                       f"or use Reject to remove it anyway. {error}") from error
+            if not force:
+                raise Hold("The worktree has uncommitted changes; commit or discard them there, "
+                           f"or use Reject to remove it anyway. {error}") from error
+            # Git on Windows removes no read-only file, nor one that a command which just ended may still hold.
+            try:
+                system.remove_tree(work(task))
+            except OSError as gone:
+                raise Hold(f"The deck could not remove the worktree: {gone}") from gone
+            tools.git("worktree", "prune", cwd=repo)
     if state == "merged":
         with contextlib.suppress(Hold):
             tools.git("branch", "-D", task["branch"], cwd=repo)

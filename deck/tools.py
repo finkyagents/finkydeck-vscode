@@ -52,7 +52,7 @@ def spawn(args, cwd=None, timeout=60, env=None, **output):
     try:
         out, err = child.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        end_group(child, signal.SIGKILL)
+        end_group(child, system.KILL)
         try:
             out, err = child.communicate(timeout=5)
         except subprocess.TimeoutExpired:
@@ -105,7 +105,7 @@ def reap(path, grace=5):
     while any(system.alive(pid) for pid in ours) and time.monotonic() < deadline:
         time.sleep(0.1)
     for pid in ours:
-        system.end_group(pid, signal.SIGKILL)
+        system.end_group(pid, system.KILL)
     path.unlink(missing_ok=True)
     return ours
 
@@ -126,7 +126,7 @@ def stop_children(grace=5):
     for child in running:
         with contextlib.suppress(subprocess.TimeoutExpired):
             child.wait(max(0, deadline - time.monotonic()))
-        end_group(child, signal.SIGKILL)  # anything it started is gone too, even when it already exited
+        end_group(child, system.KILL)  # anything it started is gone too, even when it already exited
 
 
 def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None):
@@ -806,7 +806,9 @@ def start_tests(cwd, command, result, readable=(), timeout=1200, prepare=""):
             else:
                 output = f"`{prepare}` failed before the tests ran (exit code {code}).\n{output}"
         finally:
-            scratch.cleanup()
+            with contextlib.suppress(OSError):  # on Windows a file the command's child has not let go yet is waited for
+                system.remove_tree(scratch.name)
+            scratch.cleanup()  # what remove_tree could not remove; a folder already gone is no error
         if STOPPING.is_set():
             return  # cut short by a stop, not a result: the deck runs the tests again after it starts
         temp = result.with_suffix(".tmp")
@@ -1207,7 +1209,7 @@ def end_app_server(child, pipes):
     try:
         child.wait(5)
     except subprocess.TimeoutExpired:
-        end_group(child, signal.SIGKILL)
+        end_group(child, system.KILL)
         child.wait()
     for pipe in pipes:
         with contextlib.suppress(OSError):
