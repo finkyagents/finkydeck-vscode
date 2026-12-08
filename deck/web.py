@@ -36,7 +36,7 @@ from .tools import Hold
 
 ROOT = Path(__file__).resolve().parents[1]  # the checkout the deck runs from
 LABEL = "local.finkydeck"  # the LaunchAgent `deck install` writes
-NEEDED = ("gh", "git")  # the command lines serve cannot start without
+NEEDED = ("git",)  # the command lines serve cannot start without
 # The agent command lines a task's stages run, each with the command that installs it. The deck starts
 # without them; a task whose next stage needs one that is missing or signed out is held, naming the fix
 # (unavailable, hold_missing).
@@ -196,7 +196,7 @@ def loop(cfg):
             # Its hold is Claude's, so it holds only work on Claude.
             quota = claude_quota(cfg, cfg["limits_often_seconds"]) if waiting else tools._admission
             hold = quota["hold"] if waiting else None
-            labels = preflight.survey(cfg, tasks.first_starts(cfg, hold))  # gh, before the lock
+            labels = preflight.survey(cfg, tasks.first_starts(cfg, hold))  # GitHub, before the lock
             with tasks.LOCK:
                 if SHUTTING.is_set():
                     return
@@ -635,7 +635,7 @@ BOARD_ROUTES = {"GET": ("/api/boards", "/api/board"),
                 "POST": ("/api/board/item", "/api/board/move", "/api/board/priority", "/api/board/run", "/api/board/run-ready",
                          "/api/board/keep-going", "/api/board/spec")}
 READY_MOST = 50  # the tickets one Run ready may name
-# Run ready starts no ticket after this long. One ticket may still take 120 s (a 60 s re-read, a 60 s gh
+# Run ready starts no ticket after this long. One ticket may still take 120 s (a 60 s re-read, a 60 s GitHub
 # edit) once begun, so its answer comes by about 210 s; the extension waits 300 s for it.
 READY_SECONDS = 90
 
@@ -728,7 +728,7 @@ def board_call(cfg, method, path, params, sent):
     if method == "GET" and path == "/api/boards":
         return board.boards(cfg)
     if method == "GET":
-        # `viewer` is your GitHub login, for the board's "assigned to me" filter; null when gh cannot say.
+        # `viewer` is your GitHub login, for the board's "assigned to me" filter; null when GitHub cannot say.
         # Read first: a ticket assigned to you can still be one Run ready starts (board.flow).
         login = me()
         key = board.board_key(params.get("owner"), params.get("number"))
@@ -821,7 +821,7 @@ class Answer(Exception):
 
 
 def board_answer(cfg, method, path, params, sent):
-    """A board call. GitHub is read and written outside the task lock, so a slow `gh` holds up neither the
+    """A board call. GitHub is read and written outside the task lock, so a slow GitHub holds up neither the
     loop nor other calls; only queueing a task takes it."""
     if method == "POST" and SHUTTING.is_set():
         raise Hold("The deck is stopping")

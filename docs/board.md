@@ -2,8 +2,12 @@
 
 The board is a GitHub Project (v2), opened in a VS Code editor tab. From it you run issues as tasks,
 move cards, set priorities and add issues. The deck reads and writes the board through GitHub's GraphQL API
-with the token `gh` is signed in with, so `gh` must be signed in with the `project` scope
-(`gh auth login -s project`).
+as the user you signed in with your account's GitHub App (**Sign in to GitHub** under Setup, or
+`python3 -m deck signin`); the App's installation needs write access to the organization's Projects.
+
+A GitHub App's token cannot reach a Projects board that a personal account owns. For a project whose issues
+repository belongs to a personal account the deck lists none of that account's boards and shows one problem
+instead: keep the board in an organization. Its issues still run as tasks.
 
 <!-- SCREENSHOT board-grouped: the board grouped by epic, dark theme, made-up data -->
 

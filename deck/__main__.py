@@ -17,14 +17,13 @@ import argparse
 import concurrent.futures
 import json
 import os
-import re
 import shutil
 import subprocess
 import time
 import webbrowser
 from pathlib import Path
 
-from . import config, copilot, github, onboard, preflight, redact, reviewers, tasks, tokens, tools, vsix, web, workers
+from . import config, copilot, github, onboard, preflight, reviewers, tasks, tokens, tools, vsix, web, workers
 
 LABEL = web.LABEL
 
@@ -69,23 +68,6 @@ def command(args, timeout=20):
     return done.returncode, done.stdout + done.stderr
 
 
-def github_scopes():
-    """Whether gh is signed in to github.com with the project scope, as (check). Only the scopes line of
-    `gh auth status` is read; the token it masks is never asked for."""
-    code, said = command(["gh", "auth", "status", "--hostname", "github.com"])
-    label = "GitHub CLI signed in, with the project scope"
-    if code is None:
-        return check("gh-auth", label, False, "gh auth login -s project", redact.redact(f"gh did not run: {said}"))
-    if "Logged in to github.com" not in said:
-        return check("gh-auth", label, False, "gh auth login -s project", "gh is not signed in to github.com")
-    scopes = re.search(r"Token scopes:\s*(.*)", said)
-    if not scopes:  # a fine-grained token or an app: scopes are not listed, and project access may be granted
-        return check("gh-auth", label, True, detail="gh lists no token scopes; project access is not checked")
-    listed = set(re.findall(r"'([^']+)'", scopes[1]))
-    return check("gh-auth", label, "project" in listed, "gh auth refresh -s project",
-                 f"scopes: {', '.join(sorted(listed)) or 'none'}")
-
-
 def github_remote(name, project):
     """Whether a project's remote is on GitHub, as (check). The fix points a remote that exists elsewhere
     at GitHub with set-url, since git refuses to add a remote by a name it already has."""
@@ -107,8 +89,9 @@ def warnings(name, project):
 
 
 def github_signin(cfg):
-    """The GitHub App's client id and the sign-in, as checks that warn while missing: the deck's GitHub calls still
-    go through gh, so neither stops a start yet. Reads whether the Keychain holds a sign-in, never a token."""
+    """The GitHub App's client id and the sign-in, as checks that warn while missing: Setup in the sidebar offers each
+    as a step of its own, with the App's access to each project, so a failing check would show it twice. Reads
+    whether the Keychain holds a sign-in, never a token."""
     def warn(name, label, fix, detail=""):
         return {"id": name, "label": label, "ok": True, "warn": True, "fix": fix, "detail": detail}
     app, signin = "GitHub App client id (github_app_client_id)", "Signed in to GitHub with the App"
@@ -161,7 +144,7 @@ def copilot_signin(name, signed):
 
 def doctor():
     """What the deck needs and whether it has it, each with how to fix it: Python, the commands it runs,
-    gh's project scope, config.toml, the GitHub App's client id and sign-in, and each project's checkout, GitHub
+    config.toml, the GitHub App's client id and sign-in, and each project's checkout, GitHub
     remote and setup: Claude Code trusts its folders and its issues repository has the deck's labels
     (preflight). A setting whose value risks something, such as bypassPermissions, is a warning that passes.
     Shows no secret."""
@@ -171,8 +154,6 @@ def doctor():
     for name in web.NEEDED:
         found = shutil.which(name)
         checks.append(check(f"tool-{name}", f"{name} on PATH", found, system.INSTALL[name], found or f"no {name} on the deck's PATH"))
-    if shutil.which("gh"):
-        checks.append(github_scopes())
     path, cfg = config.HOME / "config.toml", None
     if not path.is_file():
         checks.append(check("config", f"Settings in {path}", False, "python3 -m deck init", "there is no config.toml"))
@@ -247,7 +228,7 @@ def parser():
                       help="make Start run this checkout, with this Python, instead of the deck the extension carries")
     code.add_argument("--package-only", action="store_true", help="only write the .vsix, to share it")
     sub.add_parser("reap", help="end the reviews and test runs a deck that was killed left running")
-    sub.add_parser("doctor", help="check what the deck needs: Python, commands, gh scopes, config and projects"
+    sub.add_parser("doctor", help="check what the deck needs: Python, commands, config, the GitHub sign-in and projects"
                    ).add_argument("--json", action="store_true")
     labels = sub.add_parser("labels", help="create the labels the deck sets that a project's issues repository lacks")
     labels.add_argument("project")

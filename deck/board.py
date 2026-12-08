@@ -69,8 +69,9 @@ SAVED = re.compile(rf"{LOGIN.pattern}-[1-9][0-9]{{0,8}}\.json")  # a name disk()
 
 PROJECT = "id number title url closed updatedAt repositories(first: 20) { nodes { nameWithOwner } }"
 OWNER = "owner { ... on Organization { login } ... on User { login } }"
+# A personal account's Projects are not asked for: GitHub refuses them to an App's token, so its owner is told apart.
 BOARDS_QUERY = f"""query Boards($login: String!) {{
-  repositoryOwner(login: $login) {{ login ... on ProjectV2Owner {{
+  repositoryOwner(login: $login) {{ __typename login ... on Organization {{
     projectsV2(first: 20, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ nodes {{ {PROJECT} }} }} }} }}
 }}"""
 SCHEMA_QUERY = f"""query BoardSchema($login: String!, $number: Int!) {{
@@ -212,26 +213,43 @@ def project_of(node, login):
             "repos": [repo["nameWithOwner"] for repo in ((node.get("repositories") or {}).get("nodes") or []) if repo]}
 
 
+def personal(cfg, login):
+    """The problem of a personal account's owner, whose Projects boards an App's token cannot reach: one sentence
+    that names the fix and the repositories whose issues still run as tasks."""
+    owned = ", ".join(sorted(repo for repo in repos(cfg) if repo.split("/")[0] == login.lower()))
+    return (f"{login} is a personal account: a GitHub App cannot reach a Projects board that a personal account owns, "
+            f"so the deck shows none of its boards. Fix: keep the board in an organization; tasks still run from the "
+            f"issues of {owned}.")
+
+
+def owner_boards(cfg, login):
+    """One owner's boards and its problem, or "": (boards, problem, unread), unread when GitHub gave no list."""
+    try:
+        owner = graphql(BOARDS_QUERY, login=login).get("repositoryOwner")
+    except Hold as problem:
+        return [], f"{login}: {problem}", True
+    if not owner:
+        return [], f"{login}: no such GitHub owner", True
+    if owner.get("__typename") == "User":
+        return [], personal(cfg, owner["login"]), False
+    return [project_of(node, owner["login"]) for node in ((owner.get("projectsV2") or {}).get("nodes") or []) if node], "", False
+
+
 def boards(cfg, max_age=None):
-    """The boards of the configured projects' owners, newest first: {boards, problems}. Read at most
-    every BOARDS_AGE seconds."""
+    """The boards of the configured projects' owners, newest first: {boards, problems}. A personal account lists
+    no board, and is a problem of its own (personal). Read at most every BOARDS_AGE seconds."""
     with BOARD_LOCK:
         if LISTED["boards"] is not None and time.time() - LISTED["at"] < (BOARDS_AGE if max_age is None else max_age):
             return {"boards": list(LISTED["boards"]), "problems": list(LISTED["problems"])}
-    began, found, problems = time.time(), [], []
+    began, found, problems, unread = time.time(), [], [], False
     for login in owners(cfg):
-        try:
-            owner = graphql(BOARDS_QUERY, login=login).get("repositoryOwner")
-        except Hold as problem:
-            problems.append(f"{login}: {problem}")
-            continue
-        if not owner:
-            problems.append(f"{login}: no such GitHub owner")
-            continue
-        found.extend(project_of(node, owner["login"]) for node in ((owner.get("projectsV2") or {}).get("nodes") or []) if node)
+        listed, problem, failed = owner_boards(cfg, login)
+        found += listed
+        problems += [problem] if problem else []
+        unread = unread or failed
     with BOARD_LOCK:
         LISTED.update(at=time.time(), boards=found, problems=problems)
-    if not problems:
+    if not unread:  # a personal account has no boards to lose, so the others' gone boards are still forgotten
         forget_gone({board["key"] for board in found}, began)
     return {"boards": list(found), "problems": problems}
 
