@@ -71,6 +71,33 @@ class ReviewersTest(ProjectTest):
         self.assertEqual(task["state"], state, f"still {task['state']} after {ticks} ticks: {said}")
         return task
 
+    def test_a_reviewer_on_the_worker_s_agent_with_no_model_reviews_on_the_worker_s(self):
+        home = Path(self.temp.name) / "claude-home"
+        home.mkdir()
+        (home / "settings.json").write_text(json.dumps({"model": "fable"}), encoding="utf-8")
+        self.double.name = "claude"
+        project = self.cfg["projects"]["demo"]
+        project.update(worker={"agent": "claude"}, reviewer={"agent": "claude"})
+        with patch.dict(reviewers.REVIEWERS, {"claude": self.double}), \
+                patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
+            task = self.to_review()
+            # The worker runs the model Claude Code's user settings save; a Claude review skips those settings, so
+            # the deck names that model for it.
+            self.assertEqual(self.double.started[0]["settings"], {"agent": "claude", "model": "fable"})
+
+            def model(worker, reviewer, environ=()):
+                project.update(worker={"agent": "claude"} | worker, reviewer={"agent": "claude"} | reviewer)
+                with patch.dict(os.environ, dict(environ)):
+                    return tasks.worker_model(self.cfg, task, "claude", project["reviewer"]).get("model")
+
+            # The worker role's model, and a reviewer's own model, come before it.
+            self.assertEqual(model({"model": "opus"}, {}), "opus")
+            self.assertEqual(model({"model": "opus"}, {"model": "sonnet"}), "sonnet")
+            # ANTHROPIC_MODEL comes before the settings and reaches the reviewer too, so nothing is named.
+            self.assertIsNone(model({}, {}, {"ANTHROPIC_MODEL": "haiku"}))
+            # A reviewer on another agent keeps its own defaults: the worker's model would mean nothing to it.
+            self.assertIsNone(tasks.worker_model(self.cfg, task, "codex", {"agent": "codex"}).get("model"))
+
     def test_a_role_picks_its_reviewer_and_codex_reviews_for_an_agent_with_none_yet(self):
         project = config.PROJECT | {"reviewer": {"agent": "codex", "model": "gpt-6.2-sol"}}
         self.assertEqual(reviewers.chosen(project), (reviewers.REVIEWERS["codex"], project["reviewer"]))

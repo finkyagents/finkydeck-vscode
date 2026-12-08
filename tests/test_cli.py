@@ -100,7 +100,10 @@ class CommandLineTest(DeckTest):
         self.write_config(demo + '[projects.demo.worker]\nagent = "copilot"\n')
         environment = {"PATH": f"{bin_}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(root)}
         checks = doctor()
-        self.assertEqual((checks["tool-copilot"]["ok"], checks["tool-copilot"]["detail"]), (True, str(bin_ / "copilot")))
+        # Copilot's install is on its agent row alone; its sign-in on a row for each project that runs it.
+        self.assertNotIn("tool-copilot", checks)
+        self.assertEqual(checks["agent-copilot"]["label"],
+                         "Agent copilot: installed, sign-in read for each project that runs it; can work and review")
         signin = checks["copilot-signin-demo"]
         self.assertEqual((signin["ok"], signin["fix"], signin["label"]), (False, "copilot login", "Project demo: Copilot CLI signed in"))
         self.assertIn("gh is not signed in", signin["detail"])
@@ -111,7 +114,9 @@ class CommandLineTest(DeckTest):
             (bin_ / "copilot").unlink()
             self.write_config(demo + '[projects.demo.reviewer]\nagent = "copilot"\n')
             checks = {item["id"]: item for item in cli.doctor()["checks"]}
-            self.assertEqual((checks["tool-copilot"]["ok"], checks["tool-copilot"]["fix"]), (False, system.INSTALL["copilot"]))
+            copilot = checks["agent-copilot"]
+            self.assertEqual((copilot["ok"], copilot.get("warn"), copilot["fix"]), (True, True, system.INSTALL["copilot"]))
+            self.assertNotIn("tool-copilot", checks)
             self.assertNotIn("copilot-signin-demo", checks)
             # A deck with no project on Copilot is not asked about it.
             self.write_config(demo)
@@ -543,6 +548,34 @@ class CarriedCommandLineTest(DeckTest):
         self.assertEqual(agents(claude=1, copilot=0)[2:], ("copilot", "copilot"))
         # With no agent that can work, init writes no role and says nothing of them.
         self.assertEqual(agents(codex=0), (0, f"Wrote {home}\n", None, None))
+
+    def test_add_project_or_config_set_before_init_writes_the_roles_of_the_agents_it_finds(self):
+        bin_ = Path(self.env["PATH"])
+        (bin_ / "copilot").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (bin_ / "copilot").chmod(0o755)
+
+        def added(name):
+            repo = git_checkout(Path(self.temp.name).resolve() / name)
+            self.assertEqual(self.run_deck("add-project", str(repo), "--json")[0], 0)
+            return tomllib.loads((config.HOME / "config.toml").read_text(encoding="utf-8"))
+
+        # The extension's Add workspace folder as project may run before any start: the config it writes has the
+        # roles init would have written, so a Copilot-only deck does not run agents it lacks.
+        parsed = added("repo")
+        self.assertEqual((parsed["worker"], parsed["reviewer"]), ({"agent": "copilot"}, {"agent": "copilot"}))
+        self.assertEqual(set(parsed["projects"]), {"repo"})
+        # A config.toml already there keeps its roles: another project adds only its own block.
+        (bin_ / "claude").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (bin_ / "claude").chmod(0o755)
+        parsed = added("other")
+        self.assertEqual((parsed["worker"], parsed["reviewer"]), ({"agent": "copilot"}, {"agent": "copilot"}))
+        self.assertEqual(set(parsed["projects"]), {"repo", "other"})
+        # The Settings tab's first change may write the first config.toml too.
+        (config.HOME / "config.toml").unlink()
+        self.assertEqual(self.run_deck("config", "set", "--json", '{"scope": "deck", "key": "max_parallel", "value": 2}')[0], 0)
+        parsed = tomllib.loads((config.HOME / "config.toml").read_text(encoding="utf-8"))
+        self.assertEqual((parsed["worker"], parsed["reviewer"], parsed["max_parallel"]),
+                         ({"agent": "claude"}, {"agent": "copilot"}, 2))
 
 
 if __name__ == "__main__":
