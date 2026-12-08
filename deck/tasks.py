@@ -6,6 +6,7 @@ Anything unexpected parks the task as held, with the reason.
 """
 import codecs
 import contextlib
+import functools
 import json
 import os
 import re
@@ -2538,9 +2539,37 @@ def push(cfg, task, url, pushed):
             raise
         back_to_pull_request(task, f"The resolved merge could not be pushed: {error}")
         raise Hold(f"{task['resolve_error']} {BY_HAND}") from None
-    # A push to the URL leaves the project's copy of the remote's branch where it was; a push by the remote's name moves it.
-    project = cfg["projects"][task["project"]]
-    tools.git("update-ref", f"refs/remotes/{project['remote']}/{task['branch']}", pushed, cwd=project["path"])
+    track(cfg["projects"][task["project"]], task["branch"], pushed)
+
+
+def track(project, branch, pushed):
+    """Move the project's copy of the remote's `branch` to `pushed`, as a push by the remote's name would: a push to
+    its URL leaves it where it was. The copy is the ref the remote's first fetch refspec that takes the branch, and no
+    negative one refuses, maps it to; none when no refspec does. The push is done, so a copy that cannot be moved, as
+    a ref in its path's way, is left for the next fetch and keeps the pull request waiting on nothing."""
+    try:
+        specs = tools.git("config", "--get-all", f"remote.{project['remote']}.fetch", cwd=project["path"]).splitlines()
+    except Hold:
+        return
+    source = f"refs/heads/{branch}"
+    if any(mapped(spec[1:] + ":", source) is not None for spec in specs if spec.startswith("^")):
+        return
+    copy = next((ref for spec in specs if not spec.startswith("^") and (ref := mapped(spec.lstrip("+"), source))), None)
+    if copy:
+        with contextlib.suppress(Hold):
+            tools.git("update-ref", copy, pushed, cwd=project["path"])
+
+
+def mapped(spec, ref):
+    """Where the refspec `spec`, "src:dst" with at most one * on each side, maps `ref`; None when its source does not
+    match, and "" when it matches but names no destination."""
+    source, _, destination = spec.partition(":")
+    if "*" not in source:
+        return destination if source == ref else None
+    before, _, after = source.partition("*")
+    if not (ref.startswith(before) and ref.endswith(after) and len(ref) >= len(before) + len(after)):
+        return None
+    return destination.replace("*", ref[len(before):len(ref) - len(after)], 1)
 
 
 BY_HAND = "Resolve the conflict by hand and push it to the pull request."
@@ -2571,29 +2600,54 @@ def remote_url(project):
 def push_url(project):
     """The one URL Accept pushes the branch to and reads your push of a workflow change from, read from the project's
     remote now: the HTTPS URL of a GitHub repository, which git reaches with the deck's token, or any other, which it
-    reaches as you set it up. It must reach the repository the deck opens the pull request in, so a push goes nowhere
-    else over any transport; an address only your git setup knows, such as an SSH host alias, is taken when the
-    remote pushed to one when the deck started. A remote with more than one push URL is refused, as git pushes to each."""
+    reaches as you set it up. A GitHub address must be the repository the deck opens the pull request in, so a push
+    goes nowhere else over any transport; any other address, such as an SSH host alias only your git setup knows, must
+    be the one the remote pushed to when the deck started. A remote with more than one push URL is refused, as git
+    pushes to each. git prints one URL a line, and a path may hold spaces."""
     remote, opens = project["remote"], project.get("repo") or ""
-    urls = tools.git("remote", "get-url", "--push", "--all", remote, cwd=project["path"]).split()
+    urls = tools.git("remote", "get-url", "--push", "--all", remote, cwd=project["path"]).splitlines()
     if len(urls) != 1:
         raise Hold(f"The project's remote {remote} has {len(urls)} push URLs; the deck pushes a branch to one, in the "
                    f"repository it opens the pull request in. Nothing was sent. Leave {remote} one push URL.")
     https = tools.github_https_repo(urls[0])
     reaches = https or config.github_repo(urls[0])
-    if reaches.lower() != opens.lower() and (reaches or project.get("push_repo")):
-        raise Hold(f"The project's remote {remote} pushes to {reaches or 'a repository not on GitHub'}, not "
+    if reaches.lower() != opens.lower() if reaches else urls[0] != project.get("push_address"):
+        raise Hold(f"The project's remote {remote} pushes to {reaches or 'an address not on GitHub that it did not push to when the deck started'}, not "
                    f"{opens or 'the repository the deck read when it started'}, where the deck opens the pull request; "
-                   "nothing was sent. Point its push URL there, and restart the deck if you changed where it fetches from.")
+                   "nothing was sent. Point its push URL there, and restart the deck if you changed where it pushes to.")
     return tools.github_url(https) if https else urls[0]
 
 
 def remote_git(cfg, task, url, *args):
     """git `args` for the project's remote at `url`, from push_url: with the deck's token for GitHub over HTTPS, in
-    the deck's own repository for the project, and otherwise as you set git up."""
+    the deck's own repository for the project, and otherwise as you set git up. push_url read `url` after git
+    rewrote the remote's address once; git would rewrite it again were a rule, or a remote named by it, to match it, and
+    go beyond the address checked: such a URL is refused, in the config git reads for the command."""
+    project = cfg["projects"][task["project"]]
     if tools.github_https_repo(url):
-        return with_token(task, cfg["projects"][task["project"]], url, *args)
-    return tree_git(cfg, task, *args, timeout=120, tree=False)
+        listed = tools.run(["git", f"--git-dir={own_repository(task, project)}", "config", "-z", "--list"], config.HOME)
+        run = functools.partial(with_token, task, project, url)
+    else:
+        listed = tree_git(cfg, task, "config", "-z", "--list", tree=False)
+        run = functools.partial(tree_git, cfg, task, timeout=120, tree=False)
+    if rewrites(listed, url):
+        raise Hold(f"The git config of the project's remote {project['remote']} would send its push URL on to another "
+                   "address; nothing was sent. Leave one url.<base>.insteadOf or pushInsteadOf rule that reaches it.")
+    return run(*args)
+
+
+def rewrites(listed, url):
+    """Whether `git config -z --list` output `listed` holds a url.<base>.insteadOf or pushInsteadOf rule that matches
+    `url` and changes it, or a remote named by `url`, which git takes in its place."""
+    for entry in filter(None, listed.split("\0")):
+        key, _, value = entry.partition("\n")
+        section, _, rest = key.partition(".")
+        base, _, name = rest.rpartition(".")
+        if section.lower() == "remote" and base == url:
+            return True
+        if section.lower() == "url" and name.lower() in ("insteadof", "pushinsteadof") and url.startswith(value) and base != value:
+            return True
+    return False
 
 
 def own_repository(task, project):

@@ -489,6 +489,20 @@ def remote_repo(path, remote="origin", push=False):
     return github_repo(done.stdout) if done.returncode == 0 else ""
 
 
+@functools.cache
+def push_address(path, remote="origin"):
+    """The one URL a project's remote pushes to, as git gives it with no network call; "" when it has none or more.
+    Accept pushes to an address that is not a GitHub repository's only when the remote pushed to it when the deck
+    started, as it cannot tell which repository such an address, an SSH host alias say, reaches."""
+    try:
+        done = subprocess.run(["git", "-C", str(path), "remote", "get-url", "--push", "--all", remote], capture_output=True,
+                              text=True, timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    urls = done.stdout.splitlines() if done.returncode == 0 else []
+    return urls[0] if len(urls) == 1 else ""
+
+
 def issues_of(project):
     """The repository a project's task issues are numbered in: its issues_repo, else its own."""
     return project.get("issues_repo") or project.get("repo") or ""
@@ -533,7 +547,8 @@ def load(raw=None):
                   | roles(deck_roles, own_roles(flat)) | {"agents": deep(tables["agents"], project.get("agents", {}))})
         path = Path(project["path"]).expanduser()
         projects[name] = merged | {"path": path, "repo": remote_repo(str(path), merged["remote"]),
-                                   "push_repo": remote_repo(str(path), merged["remote"], push=True)}
+                                   "push_repo": remote_repo(str(path), merged["remote"], push=True),
+                                   "push_address": push_address(str(path), merged["remote"])}
     # GitHub logins ignore case, and the board names its boards in lower case.
     board_status = {key.lower() if isinstance(value, dict) else key: value for key, value in raw.get("board_status", {}).items()}
     return DEFAULTS | deck | tables | deck_roles | {"board_status": board_status, "projects": projects}
