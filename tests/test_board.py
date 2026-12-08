@@ -1,7 +1,7 @@
 """The board: a GitHub Projects board read whole, then by stamp and delta, kept in memory and on disk; its
 writes (Status, Priority, a new issue), each checked against the rows and fields the deck has read; where
-a ticket stands for Run ready; and the Status syncs the task state machine asks for. gh answers for the
-fake board acme/1."""
+a ticket stands for Run ready; and the Status syncs the task state machine asks for. The GitHub client's
+double answers for the fake board acme/1."""
 
 import importlib.util
 import unittest
@@ -453,7 +453,7 @@ class BoardTest(ProjectTest):
         self.fake.api.clear()
         row = board.set_priority(self.cfg, "PVTI_5", "IFSSO_low")
         self.assertEqual((row["priority"], row["priority_id"]), ("Low", "IFSSO_low"))
-        self.assertEqual(self.over_http(), ["BoardPriority"])  # an issue field, set through the deck's client
+        self.assertEqual(self.over_http(), ["BoardItem", "BoardPriority", "BoardItem"])  # an issue field, read again after
         self.assertEqual(github.calls[-2][1]["input"], {"issueId": "I_5", "issueFields": [
             {"fieldId": "IFSS_prio", "singleSelectOptionId": "IFSSO_low"}]})
         self.assertIsNone(board.set_priority(self.cfg, "PVTI_5", None)["priority"])
@@ -494,8 +494,8 @@ class BoardTest(ProjectTest):
         self.assertNotIn("BoardCreate", github.ops())
         self.fake.api.clear()
         made = board.create(self.cfg, **good)
-        # The repository's label and the new issue are asked of GitHub through the deck's client, not gh.
-        self.assertEqual(self.over_http(), ["RepoLabel", "BoardCreate"])
+        # The repository's label, then the new issue, its Status and the card read again.
+        self.assertEqual(self.over_http(), ["RepoLabel", "BoardCreate", "BoardMove", "BoardItem"])
         sent = next(variables for operation, variables in github.calls if operation == "BoardCreate")["input"]
         self.assertEqual(sent, {"repositoryId": "R_widgets", "title": "Find out", "body": "Why?", "projectV2Ids": ["PVT_acme1"],
                                 "labelIds": ["LA_kind:research"], "parentIssueId": "I_5",
