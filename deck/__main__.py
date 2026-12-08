@@ -282,7 +282,7 @@ def parser():
     create = app.add_parser("create", help="create it on GitHub from a manifest, in a browser; its key goes to the Keychain")
     create.add_argument("--org", default="", help="the organization to create it for; your own account by default")
     create.add_argument("--name", default="", help="its name on GitHub; FinkyDeck and the organization by default")
-    create.add_argument("--replace", action="store_true", help="create one in place of the App github_app_client_id names")
+    create.add_argument("--replace", action="store_true", help="create one in place of the App github_app_client_id or github_app_id names")
     key = sub.add_parser("app-key", help="keep a GitHub App's private key, read as PEM on standard input, in the Keychain")
     key.add_argument("app_id", type=int, help="the App's id, which a project's bot.app_id names")
     add = sub.add_parser("add", help="queue a task")
@@ -374,9 +374,9 @@ def app_key_command(args):
 
 def app_command(cfg, args):
     """deck app create: the one-shot page that creates the App, opened in a browser, served until it is done."""
-    previous = cfg["github_app_client_id"]
-    if previous and not args.replace:
-        raise ValueError("A GitHub App is set already (github_app_client_id); add --replace to create another in its place")
+    previous = onboard.app_set(cfg)
+    if any(previous) and not args.replace:
+        raise ValueError(f"{onboard.SET}; add --replace to create another in its place")
     creation, server = onboard.start(args.org, args.name, previous)
     print(f"Open {creation.url} to create the GitHub App on GitHub. Waiting for GitHub...", flush=True)
     webbrowser.open(creation.url)

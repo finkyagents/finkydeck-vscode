@@ -93,9 +93,9 @@ files keeps its original content.
   key goes to the login Keychain (service `finkydeck.github-app`, account the App's id), and the App's id,
   client id and name to `config.toml`. The two secrets are kept nowhere, and the listener logs no request,
   since its addresses carry the code. Its pages send no referrer and allow no script but their own. An App
-  already set is replaced only when you say so, and not when another was set since; the client id and name
-  are written together. Any sign-in kept is dropped then, a sign-in under way stops, and the tokens of a
-  sign-in are kept only while `config.toml` names the App they came from.
+  already set, by its client id or by its id alone, is replaced only when you say so, and not when another was
+  set since; the id, client id and name are written together. Any sign-in kept is dropped then, a sign-in
+  under way stops, and the tokens of a sign-in are kept only while `config.toml` names the App they came from.
 - **Pull requests open as a GitHub App's bot**: the App `github_app_id` names, or a project's own `bot.*`
   App. For each JWT the deck reads the App's private key from the login Keychain, signs, and drops it: no
   attribute, log, file or answer keeps it. With it the deck asks GitHub which

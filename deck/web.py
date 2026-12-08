@@ -996,9 +996,9 @@ def create_app(cfg, sent):
     user's account, and answer its `url` for the extension to open. An App already set is replaced only when `replace`
     is true; a page that waits already stops answering."""
     not_stopping()
-    previous = cfg["github_app_client_id"]
-    if previous and sent.get("replace") is not True:
-        raise Hold("A GitHub App is set already (github_app_client_id); send replace to create another in its place")
+    previous = onboard.app_set(cfg)
+    if any(previous) and sent.get("replace") is not True:
+        raise Hold(f"{onboard.SET}; send replace to create another in its place")
     org, name = sent.get("org") or "", sent.get("name") or ""
     if not (isinstance(org, str) and isinstance(name, str)):
         raise Hold("Send org and name as text")
