@@ -421,6 +421,19 @@ class CopilotTaskTest(ProjectTest):
         self.assertNotIn("Write the tests first and see them fail", prompt)  # not the deck's brief
         self.assertEqual(tasks.tree_git(self.cfg, task, "status", "--porcelain", "--ignored"), "")
 
+    def test_a_deck_home_relative_to_the_deck_s_folder_gives_copilot_the_copy_s_absolute_folder(self):
+        skills = Path(self.temp.name).resolve() / "dev-skills"
+        self.skill(skills, "build-it")
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": "build-it"}, "skills_path": str(skills)}
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(config.HOME.parent)
+        with patch("deck.config.HOME", Path(config.HOME.name)):
+            number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")["id"]
+            task = self.pass_until(number, lambda task: task["state"] == "working")
+            folders = FakeCopilot.args(number, task["session_id"], 1, "skills")
+            # Copilot runs in the worktree, so a folder relative to the deck's own would lead elsewhere.
+            self.assertEqual(folders, [str(tasks.folder(task).absolute() / "deck-skills" / ".claude" / "skills")])
+
     def test_a_later_session_is_given_what_earlier_sessions_left_of_the_cap(self):
         task = {"id": "7", "project": "demo", "earlier": ["deck-7-1"], "session_uuid": "deck-7-2"}
         worker = workers.named("copilot")
