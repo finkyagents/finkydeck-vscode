@@ -490,7 +490,7 @@ class BoardCallTest(ApiTest):
         # An item that left the board: GitHub refuses the write, and the read before a run drops it.
         del github.items["PVTI_6"]
         self.assertEqual(call("/api/board/move", "POST", {"item": "PVTI_6", "status_id": "s_ready"}),
-                         (409, {"error": "GitHub: Could not resolve to a node with the global id of 'PVTI_6'"}))
+                         (409, {"error": "GitHub refused POST /graphql: Could not resolve to a node with the global id of 'PVTI_6'"}))
         self.assertEqual(call("/api/board/run", "POST", {"item": "PVTI_6", "kind": "research"}),
                          (409, {"error": "That item is no longer on the board"}))
         self.assertNotIn(6, [row["number"] for row in call("/api/board?owner=acme&number=1")[1]["items"]])

@@ -472,7 +472,7 @@ class FakeGitHub:
         if operation in self.fail:
             from deck import tools  # here, not at the top, as in fake_tools
 
-            raise tools.Hold(f"`gh api graphql` failed: gh: {operation} refused")
+            raise tools.Hold(f"{operation} refused")
         data = getattr(self, operation)(variables)
         return json.dumps({"data": data} if "errors" not in data else data)
 
