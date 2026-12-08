@@ -773,7 +773,7 @@ class ReviewTest(ToolsTest):
         with inline_threads(), patch("deck.tools.run", codex):
             tools.start_review(self.repo, result, "Review", "")
         self.assertFalse(result.exists() or seen[1].exists())
-        self.assertEqual(result.with_suffix(".error").read_text(encoding="utf-8"), "Codex findings do not match the schema")
+        self.assertEqual(result.with_suffix(".error").read_text(encoding="utf-8"), "The review's findings do not match the schema")
 
     def test_findings_must_agree_with_their_verdict(self):
         result = Path(self.temp.name) / "review.json"

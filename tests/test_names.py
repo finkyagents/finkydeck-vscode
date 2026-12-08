@@ -40,22 +40,45 @@ class AgentNames(unittest.TestCase):
         self.assertEqual(web.status(on | {"state": "reviewing"}), ("active", "Copilot reviewing"))
         self.assertEqual(web.status(on | {"state": "reviewing", "review_hold": "no free slot"}),
                          ("warn", "Copilot review waits: no free slot"))
-        approved, revise = {"verdict": "APPROVED"}, {"verdict": "REVISE"}
+        approved, revise = {"verdict": "APPROVED", "reviewer": "copilot"}, {"verdict": "REVISE", "reviewer": "copilot"}
         self.assertEqual(web.status(on | {"state": "ready", "review": approved}), ("good", "Ready to accept, Copilot approved"))
         self.assertEqual(web.status(on | {"state": "ready", "review": revise}),
                          ("warn", "Yours to judge: Copilot still asks for changes"))
         self.assertEqual(tasks.state_label(on | {"state": "answered"}), "Copilot replied")
-        # A task saved before tasks named their reviewer was reviewed by the deck's first reviewer.
-        self.assertEqual(tasks.state_label({"state": "reviewing"}), "Codex reviewing")
         self.assertIn("Runs on Copilot's default model at high effort", web.notes(on | {"state": "working", "effort": "high"}))
 
     def test_the_brief_and_a_revision_note_name_the_projects_reviewer(self):
         self.assertIn("a review command: Copilot reviews the branch once you finish", tasks.built_in({"reviewer": {"agent": "copilot"}}))
         self.assertNotIn("reviews the branch", tasks.built_in({"reviewer": {"agent": ""}}))
-        note = tasks.findings_note([], {"reviewer": "claude"})
+        note = tasks.findings_note([], {"reviewer": "copilot", "review": {"verdict": "REVISE", "reviewer": "claude"}})
         self.assertIn("Claude reviewed your earlier work", note)
         self.assertIn(f"end it with `{tasks.ANSWERS}`", note)
         self.assertIsNone(NAMES.search(tasks.ANSWERS))
+
+    def test_a_saved_verdict_names_the_reviewer_that_gave_it(self):
+        # A new round may begin its review on another agent while the last round's verdict still shows.
+        task = {"kind": "dev", "worker": "copilot", "reviewer": "copilot", "round": 2, "state": "ready",
+                "review": {"verdict": "APPROVED", "reviewer": "claude"}}
+        self.assertEqual(web.status(task), ("good", "Ready to accept, Claude approved"))
+        self.assertEqual(tasks.agents_of(task), {"worker": "Copilot", "reviewer": "Copilot", "reviewed_by": "Claude"})
+
+    def test_a_task_that_never_named_its_reviewer_is_shown_without_one(self):
+        saved = {"kind": "dev", "round": 1, "review": {"verdict": "REVISE"}}
+        self.assertEqual(tasks.agents_of(saved)["reviewer"], "")
+        self.assertEqual(web.status(saved | {"state": "ready"}), ("warn", "Yours to judge: the reviewer still asks for changes"))
+        self.assertEqual(web.status(saved | {"state": "ready", "review": {"verdict": "APPROVED"}}),
+                         ("good", "Ready to accept, the reviewer approved"))
+        self.assertEqual(tasks.state_label(saved | {"state": "reviewing"}), "Reviewing")
+        self.assertEqual(web.status(saved | {"state": "reviewing", "review_hold": "no free slot"}), ("warn", "Review waits: no free slot"))
+        self.assertIn("The reviewer reviewed your earlier work", tasks.findings_note([], saved))
+        self.assertIsNone(NAMES.search(web.status(saved | {"state": "reviewing"})[1]))
+
+    def test_the_settings_help_of_the_shared_review_controls_names_no_agent(self):
+        # The Settings tab shows this help as it is; these controls hold for every reviewer.
+        exported = {(item["scope"], item["key"]): item["help"] for item in config.schema_json()}
+        for key in ("max_parallel", "review_rounds", "revise_on", "codex_timeout_minutes"):
+            self.assertIsNone(NAMES.search(exported["deck", key]), key)
+        self.assertIn("after a review or failed tests", exported["project", "models.revise"])
 
     def test_limits_name_their_sources_and_the_agents_whose_usage_is_not_reported(self):
         cfg = config.DEFAULTS | {"projects": {"a": {"worker": {"agent": "copilot"}, "reviewer": {"agent": "codex"}},

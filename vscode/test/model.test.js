@@ -75,7 +75,8 @@ test("session ids that could not have come from claude --bg never reach a termin
 
 test("status bar shows slots, what needs you and the pause", () => {
   const runner = { paused: false, slots: 3, in_use: 1, idle: 1, hold: null, queue_reason: "", error: "", windows: [],
-                   limits: { claude: [{ source: "claude", kind: "five_hour", model: null, used: 40, limit: 75, resets: null }] } };
+                   limits: { claude: [{ source: "claude", kind: "five_hour", model: null, used: 40, limit: 75, resets: null }],
+                             labels: { claude: "Claude" } } };
   const state = { runner, tasks: [task(1, "ready"), task(2, "working")] };
   assert.equal(model.statusBar(state).text, "$(layers) Deck 1/3  $(bell) 1");
   assert.match(model.statusBar(state).tooltip, /1 waiting on you/);
@@ -110,7 +111,8 @@ test("only the deck's own state counts as an answer from the deck", () => {
 test("the sidebar's deck shows the process, slots, quota, why work waits, errors and other sessions", () => {
   const runner = { paused: true, slots: 3, in_use: 2, idle: 1, hold: null, queue_reason: "Every slot is in use", error: "Hold: gh failed",
                    windows: [], limits: { claude: [{ source: "claude", kind: "five_hour", model: null, used: 41, limit: 75, resets: null },
-                                                    { source: "claude", kind: "seven_day", model: null, used: 80, limit: 75, resets: null }] } };
+                                                    { source: "claude", kind: "seven_day", model: null, used: 80, limit: 75, resets: null }],
+                                       labels: { claude: "Claude" } } };
   const state = { runner, tasks: [], deck: { pid: 4242, started: 1000, path: "/src/finkydeck", version: "0.2.0", managed: false },
                   others: [{ id: "x1", name: "mine", state: "running", cwd: "/tmp/proj", kind: "interactive" }] };
   const deck = model.deckModel({ state, offline: null, url: "http://127.0.0.1:8770", now: 1000 + 7500,
@@ -157,6 +159,21 @@ test("Stop's question names what it cuts short and what it costs", () => {
                      "another Copilot run. Background sessions keep running and the deck picks them up again.");
   assert.match(model.stopWarning([{ id: 3, state: "testing" }, { id: 4, state: "testing" }]),
                /^#3 is running its tests; #4 is running its tests\. Stopping cuts them short, and the deck runs them again after it starts\. /);
+});
+
+test("Force stop's question names no agent: the deck that would say which may not answer", () => {
+  assert.equal(model.forceStopWarning(42), "Force stop the deck, pid 42? Reviews and test runs in it end, and the deck runs " +
+                                           "them again after it starts. Background sessions keep running.");
+});
+
+test("Fix checks and Resolve start a new session on the project's worker now, which the task's agents may not name", () => {
+  const task = { id: 7, branch: "deck/7", agents: { worker: "Claude", reviewer: "Codex", reviewed_by: "Codex" } };
+  for (const name of ["fix", "resolve"]) {
+    const text = model.COMMAND_ACTIONS[name].confirm(task);
+    assert.match(text, /\? A new agent session /, name);
+    assert.doesNotMatch(text, /Claude|Codex/, name);
+  }
+  assert.equal(model.COMMAND_ACTIONS.accept.confirm(task), "Accept task #7? This pushes deck/7 and opens a pull request.");
 });
 
 test("Force stop takes only a plain pid, and only a process running -m deck serve", () => {
@@ -680,8 +697,10 @@ test("a task page opens on what needs you, and has a tab only for what the task 
                                  review: { verdict: "REVISE" }, tests: { passed: false, round: 1 } })),
                    ["question", "report", "findings", "changes", "tests", "session", "brief"]);
   assert.equal(model.taskTabs(detail({ state: "answered", last: "Done." }))[0].label, "Last message");
-  assert.equal(model.taskTabs(detail({ review: { verdict: "APPROVED" }, agents: { worker: "Copilot", reviewer: "Claude" } }))[0].label,
-               "Claude findings");
+  assert.equal(model.taskTabs(detail({ review: { verdict: "APPROVED" }, agents: { worker: "Copilot", reviewer: "Copilot", reviewed_by: "Claude" } }))[0].label,
+               "Claude findings");  // the agent that gave the verdict, not the one a later round's review runs on
+  assert.equal(model.taskTabs(detail({ review: { verdict: "APPROVED" }, agents: { worker: "Copilot", reviewer: "Claude", reviewed_by: "" } }))[0].label,
+               "Findings");
   assert.deepEqual(keys(detail({ worktree: null, waiting: true, asked: "" })), ["brief"]);  // a question with no text has no tab
 });
 
@@ -1014,6 +1033,7 @@ const limits = {
           { source: "codex", kind: "seven_day", used: "?", limit: 75, resets: null }],
   read_at: { claude: 900, codex: 800 }, stale: { claude: false, codex: true },
   hold: { claude: null, codex: "Codex 5h window 82%, resets 15:05" }, error: { claude: "", codex: "`codex app-server` refused" },
+  labels: { claude: "Claude", codex: "Codex" },
 };
 
 test("limit rows name both sources' windows, with reset times, the stop and staleness", () => {
@@ -1029,18 +1049,28 @@ test("limit rows name both sources' windows, with reset times, the stop and stal
 });
 
 test("limit rows take each source's label from the deck, and an agent that reports no usage reads not reported, never 0%", () => {
-  const named = { ...limits, labels: { claude: "Claude", codex: "Codex" }, unreported: { copilot: "Copilot" } };
+  const named = { ...limits, labels: { claude: "Claude Code", codex: "Codex CLI" }, unreported: { copilot: "Copilot" } };
   const rows = model.limitRows(named, 1000);
   const last = rows[rows.length - 1];
   assert.deepEqual([last.id, last.label, last.agent, last.used, last.reported, last.over], ["limit-copilot", "Copilot", "Copilot", null, false, false]);
   assert.ok(rows.slice(0, -1).every((r) => r.reported && Number.isFinite(r.used)));
-  assert.equal(rows[3].agent, "Codex");
+  assert.deepEqual([rows[0].label, rows[3].label, rows[3].agent], ["Claude Code 5h", "Codex CLI 5h", "Codex CLI"]);
   const runner = { paused: false, slots: 3, in_use: 0, idle: 0, hold: null, queue_reason: "", error: "", windows: [], limits: named };
   assert.match(model.statusBar({ runner, tasks: [] }).tooltip, /Copilot: usage not reported/);
   assert.doesNotMatch(model.statusBar({ runner, tasks: [] }).tooltip, /Copilot.*0%/);
   const deck = model.deckModel({ state: { runner, tasks: [] }, offline: null, url: "u", now: 1000, versions: {} });
   assert.equal(deck.limits[deck.limits.length - 1].reported, false);
-  assert.deepEqual([deck.codexWaits, deck.codexHold], ["Codex reviews wait", "Codex 5h window 82%, resets 15:05"]);
+  assert.deepEqual([deck.codexWaits, deck.codexHold], ["Codex CLI reviews wait", "Codex 5h window 82%, resets 15:05"]);
+  assert.match(model.statusBar({ runner, tasks: [] }).tooltip, /Codex CLI reviews wait: /);
+});
+
+test("a deck that sends no labels has its sources shown by its own keys, and no agent named for them", () => {
+  const { labels, ...bare } = limits;
+  const rows = model.limitRows(bare, 1000);
+  assert.deepEqual([labels.codex, rows[0].label, rows[3].label, rows[3].agent], ["Codex", "claude 5h", "codex 5h", "codex"]);
+  const runner = { paused: false, slots: 3, in_use: 0, idle: 0, hold: null, queue_reason: "", error: "", windows: [], limits: bare };
+  assert.equal(model.deckModel({ state: { runner, tasks: [] }, offline: null, url: "u", now: 1000, versions: {} }).codexWaits, "Reviews wait");
+  assert.match(model.statusBar({ runner, tasks: [] }).tooltip, /\nReviews wait: Codex 5h window/);
 });
 
 test("the sidebar's limits and the status bar show runner.limits, the Codex hold, and whether updates are live", () => {

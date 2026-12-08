@@ -197,6 +197,7 @@ class TasksTest(ProjectTest):
         self.assertEqual(tasks.tree_git(self.cfg, task, "status", "--porcelain"), "")
         task, = self.tick("done")
         self.assertEqual((task["state"], task["review"]["verdict"]), ("ready", "APPROVED"))
+        self.assertEqual(task["review"]["reviewer"], "codex")  # the verdict keeps the agent that gave it
         with self.assertRaises(tools.Hold):
             tasks.merge(self.cfg, task)
         tasks.accept(self.cfg, task)
@@ -735,6 +736,26 @@ class TasksTest(ProjectTest):
         self.assertTrue(tasks.answered("n" * 13_000 + "\n" + section).endswith(section))
         self.assertEqual(tasks.answers_at("Did it.\n" + section), len("Did it.\n"))
         self.assertEqual(tasks.answers_at("Mentions ## Reviewer's findings inline only.\n"), -1)
+
+    def test_a_report_that_ends_with_the_earlier_findings_heading_keeps_its_answers(self):
+        # A revision begun by an older deck asked for this heading; a recheck or retry after an upgrade reads it.
+        section = "## Codex findings\n- Wrong: declined, the task asks for it.\n"
+        self.assertTrue(tasks.answered("n" * 13_000 + "\n" + section).endswith(section))
+        self.assertEqual(tasks.answers_at("Did it.\n" + section), len("Did it.\n"))
+        self.assertEqual(tasks.answers_at("Mentions ## Codex findings inline only.\n"), -1)
+
+    def test_a_review_result_that_cannot_be_read_holds_the_task_naming_no_agent(self):
+        # Every reviewer's result is read by the same code, so what it says of a bad one fits any of them.
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        while task["state"] != "reviewing":
+            task, = self.tick("done")
+        task["reviewer"] = "claude"
+        tasks.save(task)
+        tasks.review_file(task).write_text("not json", encoding="utf-8")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["reason"]), ("held", "The review's findings are not valid JSON"))
 
     def test_a_resolve_does_not_hand_a_retry_an_earlier_rounds_codex_note(self):
         task = self.conflicting_pr()

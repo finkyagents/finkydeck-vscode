@@ -8,6 +8,8 @@ const ts = require('typescript');
 
 const ROOT = path.join(__dirname, '..');
 const NAMES = /\b(Claude|Codex|Copilot)\b/;
+// A literal with a space in it is text a person reads, where even an agent's program name names the agent.
+const NAMED = (text) => NAMES.test(text) || (/\s/.test(text) && /\b(claude|codex|copilot)\b/i.test(text));
 const FILES = ['model.js', 'extension.js', 'form.js',
   ...fs.readdirSync(path.join(ROOT, 'media')).filter((name) => name.endsWith('.js')).map((name) => `media/${name}`)];
 
@@ -28,9 +30,13 @@ function strings(name, text) {
 
 for (const file of FILES) {
   test(`${file} names no agent in its strings`, () => {
-    assert.deepEqual(strings(file, fs.readFileSync(path.join(ROOT, file), 'utf8')).filter(([, text]) => NAMES.test(text)), []);
+    assert.deepEqual(strings(file, fs.readFileSync(path.join(ROOT, file), 'utf8')).filter(([, text]) => NAMED(text)), []);
   });
 }
+
+test('the scan finds a program name in text a person reads, and not a key compared in code', () => {
+  assert.deepEqual(['Reading claude logs', 'codex', 'claudeCommand', 'Codex'].map(NAMED), [true, false, false, true]);
+});
 
 test('the scan reads template parts and leaves comments out', () => {
   const script = "// Claude\nconst a = 'plain' + `head ${x} tail`; /* Codex */";
