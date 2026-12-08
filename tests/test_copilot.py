@@ -16,7 +16,8 @@ from support import DeckTest, ProjectTest
 from deck import config, copilot, system, tasks, tools, turns, web, workers
 
 OWN = "3c688d3c-5087-4907-abb4-5954d325c53e"
-# The fake copilot: names its arguments, the DECK_PASS_ variables it was given and the home it keeps its sessions in, starts a session (or resumes the one --session-id names), calls a
+# The fake copilot: names its arguments, the DECK_PASS_ variables it was given, the home it keeps its sessions in and the
+# folders it looks for added skills in (COPILOT_SKILLS_DIRS, a comma-separated list), starts a session (or resumes the one --session-id names), calls a
 # tool, waits for its gate file, then ends as the gate's text says: "" done, "limit" at a rate limit, "fail"
 # on a model that is not there. Its AI credits so far are counted across the session's turns, as Copilot's are.
 FAKE = textwrap.dedent("""\
@@ -29,7 +30,8 @@ FAKE = textwrap.dedent("""\
     def say(kind, **event):
         print(json.dumps({"type": kind, **event}), flush=True)
     say("fake.args", args=args, env=sorted(key for key in os.environ if key.startswith("DECK_PASS_")),
-        home=os.environ.get("COPILOT_HOME") or os.path.join(os.environ["HOME"], ".copilot"))
+        home=os.environ.get("COPILOT_HOME") or os.path.join(os.environ["HOME"], ".copilot"),
+        skills=[part for part in os.environ.get("COPILOT_SKILLS_DIRS", "").split(",") if part])
     say("session.resume" if resumed else "session.start", data={} if resumed else {"sessionId": own})
     say("assistant.message", data={"content": "", "toolRequests": [{"name": "view"}]})
     deadline = time.monotonic() + 60
@@ -65,7 +67,8 @@ class FakeCopilot:
     @staticmethod
     def args(task_id, session_id, number, key="args"):
         """The arguments the fake copilot was given for a turn, once it has said them; key="env" for the
-        DECK_PASS_ variables it was started with, key="home" for the home it keeps its sessions in."""
+        DECK_PASS_ variables it was started with, key="home" for the home it keeps its sessions in, key="skills" for
+        the folders it looks for added skills in."""
         path = turns.session_folder(session_id)
         assert path.parent.parent.name == str(task_id)
         deadline = time.monotonic() + 10
@@ -126,6 +129,26 @@ class CopilotTurnTest(DeckTest):
         # Copilot counts a session's credits across its turns: the second turn's total holds the first's.
         self.assertAlmostEqual(self.worker.spent(session_id), 0.370572)
         self.assertEqual([item["text"] for item in self.worker.heard(session_id)[0]], ["Use blue"])
+
+    def test_every_turn_finds_the_skills_the_deck_delivered_ahead_of_the_owners_own_added_folders(self):
+        delivered = Path(self.temp.name) / "deck-skills"
+        with patch.dict(os.environ, {"COPILOT_SKILLS_DIRS": "~/mine"}):
+            session_id = self.worker.start(self.work, "deck-7-1700000000", "Add a file", "auto",
+                                           pass_env=["COPILOT_SKILLS_DIRS"], skills=[delivered])
+            self.fake.gate.write_text("", encoding="utf-8")
+            settle(self.worker, session_id, "done")
+            self.fake.gate.unlink()
+            self.worker.answer(self.work, session_id, session_id, "Use blue", pass_env=["COPILOT_SKILLS_DIRS"])
+            self.fake.gate.write_text("", encoding="utf-8")
+            settle(self.worker, session_id, "done")
+        # Of two added skills with one name, Copilot runs the one in the folder it finds first.
+        self.assertEqual([self.fake.args(7, session_id, number, "skills") for number in (1, 2)],
+                         [[str(delivered / ".claude" / "skills"), "~/mine"]] * 2)
+        self.fake.gate.unlink()
+        session_id = self.worker.start(self.work, "deck-8-1700000000", "Add a file", "auto")
+        self.fake.gate.write_text("", encoding="utf-8")
+        settle(self.worker, session_id, "done")
+        self.assertEqual(self.fake.args(8, session_id, 1, "skills"), [])
 
     def test_a_turn_fails_with_copilot_s_error_or_stops_at_a_rate_limit(self):
         for task, said, reading in (("7", "fail", ("failed", 'Execution failed: Model "gpt-0" is not available.')),
@@ -328,6 +351,10 @@ class CopilotCommandTest(DeckTest):
         with self.assertRaisesRegex(tools.Hold, "add_dirs"):
             copilot.Copilot().command("Go", "auto", "", "", ("/srv/docs",), "/srv/deck/settings.json")
 
+    def test_a_skills_folder_whose_path_has_a_comma_holds_since_copilot_splits_its_list_there(self):
+        with self.assertRaisesRegex(tools.Hold, "comma"):
+            workers.named("copilot").environment((), [Path("/deck,home/tasks/7/deck-skills")])
+
     def test_the_events_copilot_prints_are_read_for_its_session_its_words_and_its_credits(self):
         events = [{"type": "session.start", "data": {"sessionId": OWN}},
                   {"type": "assistant.message", "data": {"content": "Reading."}},
@@ -379,6 +406,20 @@ class CopilotTaskTest(ProjectTest):
         task = self.pass_until(number, lambda task: task["state"] not in ("working", "testing", "reviewing"))
         self.assertEqual((task["state"], len(self.fake.reviews), self.fake.launched), ("ready", 1, []))
         self.assertEqual(json.loads(tasks.review_file(task).read_text(encoding="utf-8"))["verdict"], "APPROVED")
+
+    def test_a_dev_stage_on_copilot_runs_the_skill_from_the_skills_path_as_a_copy_outside_the_worktree(self):
+        skills = Path(self.temp.name).resolve() / "dev-skills"
+        source = self.skill(skills, "build-it", "Write the tests first.\n")
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": "build-it"}, "skills_path": str(skills)}
+        number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")["id"]
+        task = self.pass_until(number, lambda task: task["state"] == "working")
+        copies = tasks.folder(task) / "deck-skills" / ".claude" / "skills"
+        self.assertEqual(FakeCopilot.args(number, task["session_id"], 1, "skills"), [str(copies)])
+        self.assertEqual((copies / "build-it" / "SKILL.md").read_text(encoding="utf-8"), source.read_text(encoding="utf-8"))
+        prompt = next(arg for arg in FakeCopilot.args(number, task["session_id"], 1) if arg.startswith("--prompt="))
+        self.assertIn("Use the build-it skill", prompt)
+        self.assertNotIn("Write the tests first and see them fail", prompt)  # not the deck's brief
+        self.assertEqual(tasks.tree_git(self.cfg, task, "status", "--porcelain", "--ignored"), "")
 
     def test_a_later_session_is_given_what_earlier_sessions_left_of_the_cap(self):
         task = {"id": "7", "project": "demo", "earlier": ["deck-7-1"], "session_uuid": "deck-7-2"}

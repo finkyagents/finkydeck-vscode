@@ -18,7 +18,8 @@ class Double(workers.Worker):
         self.started, self.stopped, self.asked, self.answered = [], [], [], []
         self.now = {}  # session id -> State
 
-    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=(), budget=None):
+    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=(), budget=None,
+              skills=()):
         self.started.append({"cwd": cwd, "name": name, "prompt": prompt, "model": model, "effort": effort})
         session_id = f"d{len(self.started)}"
         self.now[session_id] = workers.State("running", busy=True)
