@@ -167,7 +167,7 @@ class CopilotSignInTest(DeckTest):
         # The login Keychain, faked: what each lookup finds by (service, account), and every lookup made.
         self.keychain, self.looked_up = {}, []
 
-        def keychain_has(service, account):
+        def keychain_has(service, account, timeout):
             self.looked_up.append((service, account))
             return self.keychain.get((service, account), False)
         keychain = patch("deck.system.keychain_has", side_effect=keychain_has)
@@ -256,6 +256,38 @@ class CopilotSignInTest(DeckTest):
         (self.home / ".copilot").mkdir(parents=True)
         (self.home / ".copilot" / "config.json").write_text("{not json", encoding="utf-8")
         self.assertTrue(tools.signed_in("copilot"))
+
+    def test_a_record_the_deck_cannot_read_still_leaves_gh_s_sign_in_to_tell(self):
+        for broken in ("{not json", '{"loggedInUsers": true}'):
+            with self.subTest(broken=broken):
+                (self.home / ".copilot").mkdir(parents=True, exist_ok=True)
+                (self.home / ".copilot" / "config.json").write_text(broken, encoding="utf-8")
+                self.gh(1)
+                self.assertIsNone(copilot.signed_in(tools.agent_env("copilot")))
+                self.gh(0)
+                self.assertTrue(copilot.signed_in(tools.agent_env("copilot")))
+
+    def test_settings_are_read_past_the_comments_copilot_takes_anywhere_in_them(self):
+        self.account(self.home / ".copilot", [{"host": "https://github.com", "login": "someone"}], kept=False)
+        (self.home / ".copilot" / "settings.json").write_text(
+            '{\n  "logLevel": "all", // and the URL below keeps its slashes\n  /* a block\n  comment */'
+            '"allowedUrls": ["https://github.com//x"]\n}\n', encoding="utf-8")
+        self.assertEqual(copilot.record(self.home / ".copilot" / "settings.json"),
+                         {"logLevel": "all", "allowedUrls": ["https://github.com//x"]})
+        self.assertFalse(copilot.signed_in(tools.agent_env("copilot")))
+
+    def test_a_look_gives_up_within_its_time_however_many_lookups_stall(self):
+        users = [{"host": "https://github.com", "login": login} for login in ("first", "second", "third")]
+        self.account(self.home / ".copilot", users)  # no account it last signed in with: each is asked for
+        clock, given = [0.0], []
+
+        def stalls(service, account, timeout):  # each lookup takes all the time it is given, and tells nothing
+            given.append(timeout)
+            clock[0] += timeout
+        with patch("deck.copilot.time", Mock(monotonic=lambda: clock[0])), \
+                patch("deck.system.keychain_has", side_effect=stalls):
+            self.assertIsNone(copilot.signed_in(tools.agent_env("copilot")))
+        self.assertEqual((sum(given), self.ran_gh()), (copilot.SECONDS, []))  # nothing left for gh: not run
 
 
 class KeychainLookupTest(DeckTest):
@@ -498,6 +530,20 @@ class CopilotTaskTest(ProjectTest):
         self.assertEqual(noted.pop("home"), elsewhere)
         record.write_text(json.dumps(noted), encoding="utf-8")
         self.assertEqual(web.task_view(task, self.cfg)["attach_env"], {"COPILOT_HOME": str(Path(os.environ["HOME"]) / ".copilot")})
+
+    def test_attach_opens_on_the_home_of_the_turn_that_named_the_session_not_a_later_one_that_named_none(self):
+        elsewhere = str(Path(self.temp.name) / "elsewhere")
+        number = tasks.add(self.cfg, "demo", "command", "Say hello", "Say hello")["id"]
+        self.pass_until(number, lambda task: task["state"] == "working")
+        self.copilot.gate.write_text("", encoding="utf-8")
+        task = self.pass_until(number, lambda task: task["state"] == "answered")
+        # A later turn, begun on another home after the project changed it, that failed before Copilot named a session.
+        path = turns.session_folder(task["session_id"])
+        (path / "2.json").write_text(json.dumps({"began": time.time(), "agent": "copilot", "home": elsewhere}), encoding="utf-8")
+        (path / "2.jsonl").write_text("", encoding="utf-8")
+        (path / "2.exit").write_text("1", encoding="utf-8")
+        shown = web.task_view(task, self.cfg)
+        self.assertEqual((shown["attach"][-1], shown["attach_env"]), (OWN, {"COPILOT_HOME": str(Path(os.environ["HOME"]) / ".copilot")}))
 
     def test_a_copilot_home_relative_to_the_turn_s_folder_is_noted_as_the_absolute_folder_copilot_used(self):
         self.cfg["projects"]["demo"]["pass_env"] = ["COPILOT_HOME"]
