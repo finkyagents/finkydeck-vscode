@@ -696,7 +696,8 @@ test("a personal account's board is told once: by Setup's row when it has one, e
     { project: "notes", repo: "solo/notes", owner: "solo", account: "User", problem: "user_board", url: "" }] };
   const shown = (github) => model.sidebarModel({ state, offline: null, url: "u", now: 0, versions: {}, boards, boardsError: "slow", github });
   const both = shown(model.githubModel(signin, access, {}, 0));
-  assert.deepEqual(both.deck.setup.filter((r) => r.problem === "user_board").map((r) => r.owner), ["solo"]);
+  const setup = /** @type {any[]} */ (both.deck.setup);
+  assert.deepEqual(setup.filter((r) => r.problem === "user_board").map((r) => r.owner), ["solo"]);
   assert.deepEqual(both.boardProblems, ["acme: no access", "slow"]);
   const unchecked = shown(model.githubModel(signin, { ...access, projects: [] }, {}, 0));
   assert.deepEqual(unchecked.boardProblems, ["acme: no access", "Solo is a personal account: fix it", "slow"]);
