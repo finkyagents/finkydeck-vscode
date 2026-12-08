@@ -1308,6 +1308,22 @@ class ServeTest(ApiTest):
             "`python3 -m deck doctor` names the folders it looked in",
             f"Project pathless: skills_path: {gone} is not a folder"])
 
+    def test_serve_logs_a_folder_of_skills_it_cannot_read_and_goes_on_to_listen(self):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": "build-it"}}
+        unreadable = str(self.claude_skills / "build-it" / "SKILL.md")
+        printed = io.StringIO()
+        with patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), \
+                patch("deck.tasks.has_skill", side_effect=PermissionError(13, "Permission denied", unreadable)), \
+                patch("deck.web.DeckServer", side_effect=OSError("Address already in use")), \
+                contextlib.redirect_stderr(printed), self.assertRaises(OSError) as ended:
+            web.serve(self.cfg, 0)
+        self.assertEqual(str(ended.exception), "Address already in use")  # it got as far as the port
+        logged, = printed.getvalue().splitlines()
+        self.assertTrue(logged.startswith("Project demo: "), logged)
+        self.assertIn(unreadable, logged)
+        self.assertIn("Permission denied", logged)
+
     @unittest.skipIf(NO_BIND, "this sandbox refuses to listen on a port of 127.0.0.1")
     def test_serve_starts_without_claude_or_codex_and_keeps_a_pid_file(self):
         config.HOME.mkdir(parents=True, exist_ok=True)
