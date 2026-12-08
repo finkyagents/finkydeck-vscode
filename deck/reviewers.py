@@ -54,7 +54,8 @@ class Claude:
     the diff comes in its prompt, and Claude checks its reply against the findings schema before it ends.
 
     --restricted ignores the settings files, the worktree's among them, which the branch under review may
-    have written; the settings given here turn off every hook and the project's memory, a worker's notes.
+    have written; the settings given here turn off the project's memory, a worker's notes, and every hook
+    but a managed one, which only managed settings can turn off.
     Not --bare: it signs in only with an API key, never with the owner's subscription. A review starts as
     a session does, on a fresh usage reading with room under stop_at_percent. With no shell it cannot read
     the task's issue either, so the issue's text comes in its prompt as well."""
