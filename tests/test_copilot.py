@@ -369,6 +369,32 @@ class CopilotCommandTest(DeckTest):
             "---\nname: deck-skills-build-it\ndescription: A test skill.\n---\nSay name: build-it as you start.\n",
             "---\ndescription: No name.\n---\nSay name: build-it as you start.\n", "Say name: build-it as you start.\n"])
 
+    def copied(self, head, mode=0o644):
+        """The SKILL.md that tasks.deliver copies for Copilot as deck-skills-build-it, of a skill build-it whose
+        frontmatter is `head`, and the copy's mode."""
+        source = Path(self.temp.name) / "skills" / "build-it"
+        source.mkdir(parents=True, exist_ok=True)
+        (source / "SKILL.md").unlink(missing_ok=True)
+        (source / "SKILL.md").write_text(f"{head}Say name: build-it as you start.\n", encoding="utf-8")
+        (source / "SKILL.md").chmod(mode)
+        added, = tasks.deliver({"id": "7"}, source, "deck-skills-build-it")
+        copy = Path(added) / ".claude" / "skills" / "deck-skills-build-it" / "SKILL.md"
+        return copy.read_text(encoding="utf-8"), copy.stat().st_mode & 0o777
+
+    def test_a_copy_for_copilot_takes_its_new_name_however_its_yaml_frontmatter_writes_the_old_one(self):
+        body = "Say name: build-it as you start.\n"
+        for head, renamed in (
+                ('---\n"name": build-it\ndescription: A quoted key.\n---\n', "---\nname: deck-skills-build-it\ndescription: A quoted key.\n---\n"),
+                ("---\ndescription: A block value.\nname: >-\n  build-it\n\nlicense: MIT\n---\n",
+                 "---\ndescription: A block value.\nname: deck-skills-build-it\nlicense: MIT\n---\n"),
+                ("---\n'name':\n  build-it\nname: build-it\nmetadata:\n  name: kept\n---\n",
+                 "---\nname: deck-skills-build-it\nmetadata:\n  name: kept\n---\n")):
+            self.assertEqual(self.copied(head), (renamed + body, 0o644), head)
+
+    def test_a_read_only_skill_is_copied_for_copilot_under_its_new_name_and_stays_read_only(self):
+        self.assertEqual(self.copied("---\nname: build-it\n---\n", 0o444),
+                         ("---\nname: deck-skills-build-it\n---\nSay name: build-it as you start.\n", 0o444))
+
     def test_the_events_copilot_prints_are_read_for_its_session_its_words_and_its_credits(self):
         events = [{"type": "session.start", "data": {"sessionId": OWN}},
                   {"type": "assistant.message", "data": {"content": "Reading."}},
