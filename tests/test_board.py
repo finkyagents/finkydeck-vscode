@@ -205,7 +205,7 @@ class BoardTest(ProjectTest):
         folder.mkdir(parents=True)
         (folder / "acme-2.json").write_text("{}", encoding="utf-8")
         opened = []
-        real_open, real_scandir = board.system.open_no_follow, os.scandir
+        real_open, real_scandir = board.system.open_folder, os.scandir
 
         def recorded(*args, **kwargs):
             opened.append(real_open(*args, **kwargs))
@@ -215,7 +215,7 @@ class BoardTest(ProjectTest):
             if isinstance(path, int):
                 raise OSError(errno.EMFILE, "Too many open files")
             return real_scandir(path)
-        with (patch.object(board.system, "open_no_follow", recorded), patch.object(os, "scandir", refused),
+        with (patch.object(board.system, "open_folder", recorded), patch.object(os, "scandir", refused),
               patch.object(os, "close", wraps=os.close) as closed,
               patch("sys.stderr", new_callable=io.StringIO) as said):
             listed = board.boards(self.cfg)

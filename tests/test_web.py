@@ -1407,6 +1407,7 @@ class ServeTest(ApiTest):
 
 
 class ServiceTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "the login service is a launchd job")
     def test_the_login_service_is_named_by_launchd_and_unloaded_by_launchctl(self):
         with patch.dict(os.environ, {"XPC_SERVICE_NAME": "local.finkydeck"}):
             self.assertTrue(system.runs_as_service("local.finkydeck"))
