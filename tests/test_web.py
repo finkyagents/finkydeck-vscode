@@ -17,6 +17,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -50,6 +51,24 @@ def absent(name):
     def fail(*args, **kwargs):
         raise FileNotFoundError(2, "No such file or directory", name)
     return fail
+
+
+class Done(Exception):
+    """Ends a test's run of the loop at its wait between passes."""
+
+
+def end_of_pass(then=lambda seconds: None):
+    """A stand-in for time.sleep that ends the loop at its wait between passes, calling `then` with the wait
+    first. The patch replaces time.sleep everywhere, and subprocess waits for a child that has closed its
+    pipes but not yet exited by sleeping: that sleep really sleeps, so the pass it is part of goes on."""
+    nap = time.sleep
+
+    def sleep(seconds):
+        if sys._getframe(1).f_code is not web.loop.__code__:
+            return nap(seconds)
+        then(seconds)
+        raise Done
+    return sleep
 PORT = 8770  # the port the handler believes it answers on, which a request's Host header must name
 
 
@@ -806,15 +825,9 @@ class LoopTest(ApiTest):
             asked.append((max_age, night, pass_env))
             return tools._admission | {"at": 1, "hold": "wait"}
 
-        class Done(Exception):
-            pass
-
-        def sleep(seconds):
-            slept.append(seconds)
-            raise Done
         with patch("deck.tools.admission", admission), patch("deck.tools.sessions", lambda *_: []), \
                 patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), \
-                patch("deck.web.time.sleep", sleep), self.assertRaises(Done):
+                patch("deck.web.time.sleep", end_of_pass(slept.append)), self.assertRaises(Done):
             web.loop(self.cfg)
         self.assertEqual((asked, slept), ([(120, (60, 360), ["HTTPS_PROXY"])], [7]))
         self.assertEqual((web.STATUS["hold"], tasks.load_all()[0]["state"]), ("wait", "queued"))
@@ -850,28 +863,17 @@ class LoopTest(ApiTest):
             other.start()
             other.join()
             return 200, [{"name": name} for name in self.fake.repo_labels]
-
-        class Done(Exception):
-            pass
-
-        def sleep(seconds):
-            raise Done
         with patch.object(self.fake, "api_answer", label_list), patch("deck.tools.sessions", lambda *_: []), \
                 patch("deck.web.claude_quota", lambda cfg, age: tools._admission | {"hold": None}), \
-                patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), patch("deck.web.time.sleep", sleep), \
+                patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), patch("deck.web.time.sleep", end_of_pass()), \
                 self.assertRaises(Done):
             web.loop(self.cfg)
         self.assertEqual((held, tasks.load_all()[0]["state"]), ([False], "working"))
 
     def test_a_failing_pass_keeps_the_loop_alive_and_shows_why(self):
-        class Done(Exception):
-            pass
-
-        def sleep(seconds):
-            raise Done
         fake = REDACT_CASES["cases"][2]
         with patch("deck.tools.sessions", lambda *_: (_ for _ in ()).throw(ValueError(fake["text"]))), \
-                patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), patch("deck.web.time.sleep", sleep), \
+                patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), patch("deck.web.time.sleep", end_of_pass()), \
                 patch.dict(web.STATUS), contextlib.redirect_stderr(io.StringIO()) as printed, self.assertRaises(Done):
             web.loop(self.cfg)
             self.assertEqual(web.STATUS["error"], f"ValueError: {fake['redacted']}")
@@ -886,13 +888,7 @@ class AgentTest(ApiTest):
         """One pass of the loop with `missing` not on the deck's PATH, where Claude lists the sessions in
         `listing`. Without Claude, starting or stopping a session fails as it would, and its session list is
         never read."""
-        class Done(Exception):
-            pass
         errors = []
-
-        def sleep(seconds):
-            errors.append(web.STATUS["error"])
-            raise Done
         with contextlib.ExitStack() as stack:
             if "claude" in missing:
                 for name in ("sessions", "launch", "stop"):
@@ -901,7 +897,8 @@ class AgentTest(ApiTest):
                 stack.enter_context(patch("deck.tools.sessions", lambda *_: list(listing)))
             stack.enter_context(patch("deck.tools.admission", lambda *_: tools._admission | {"at": 1, "hold": None}))
             stack.enter_context(patch.dict(web.STATUS))
-            with self.which(*missing), patch("deck.web.time.sleep", sleep), self.assertRaises(Done):
+            with self.which(*missing), patch("deck.web.time.sleep", end_of_pass(lambda _: errors.append(web.STATUS["error"]))), \
+                    self.assertRaises(Done):
                 web.loop(self.cfg)
         self.assertEqual(errors, [""])
         return tasks.load_all()
