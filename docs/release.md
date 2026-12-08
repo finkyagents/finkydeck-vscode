@@ -15,8 +15,9 @@ and a display name. The ID cannot be changed later, and it must match the manife
 
 ## The release environment
 
-The `release` environment has the maintainer as required reviewer, self-review allowed, since the maintainer
-starts a release and is its only reviewer, and admin bypass off, so no one can skip the approval.
+The `release` environment has the maintainer as its only required reviewer, since any one listed reviewer
+can approve a run; self-review allowed, since the maintainer starts a release and is its only reviewer; and
+admin bypass off, so no one can skip the approval.
 `scripts/release_environment.py` makes it through `gh api` and checks it, signed in as a repository admin:
 
 ```sh

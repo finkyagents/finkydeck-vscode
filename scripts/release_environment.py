@@ -1,8 +1,9 @@
 """Make or check the GitHub environment `release` that the Marketplace release job runs in.
 
 The Marketplace's Trusted Publishing policy names this environment, so a job may publish only once the
-maintainer has approved its run here. Admins cannot skip that approval, and self-review stays allowed: the
-maintainer both starts a release and is its only reviewer.
+maintainer has approved its run here. The maintainer must be its only reviewer, since any one listed reviewer
+can approve. Admins cannot skip that approval, and self-review stays allowed: the maintainer both starts a
+release and is its only reviewer.
 
     uv run --locked python scripts/release_environment.py create   make or update it, then check it
     uv run --locked python scripts/release_environment.py check    exit 1, naming each setting that differs
@@ -54,20 +55,24 @@ def settings(user_id):
     }
 
 
+def reviewer_name(entry):
+    """A user's login, or `team ` and a team's slug, for one entry of a required_reviewers rule."""
+    reviewer = entry.get("reviewer") or {}
+    if entry.get("type") == "User":
+        return reviewer.get("login", "?")
+    return f"team {reviewer.get('slug') or reviewer.get('name', '?')}"
+
+
 def problems(environment, login):
     """Each way the environment GitHub returned differs from what the release needs."""
     found = []
     if environment.get("can_admins_bypass") is not False:
         found.append("admins can bypass its protection rules: turn off admin bypass")
     rules = [rule for rule in environment.get("protection_rules") or [] if rule.get("type") == "required_reviewers"]
-    logins = {
-        entry["reviewer"]["login"].lower()
-        for rule in rules
-        for entry in rule.get("reviewers") or []
-        if entry.get("type") == "User"
-    }
-    if login.lower() not in logins:
-        found.append(f"{login} is not a required reviewer")
+    listed = [reviewer_name(entry) for rule in rules for entry in rule.get("reviewers") or []]
+    # Any one listed reviewer can approve a run, so the maintainer must be the only one.
+    if [name.lower() for name in listed] != [login.lower()]:
+        found.append(f"{login} must be the only required reviewer; it lists {', '.join(listed) or 'none'}")
     if any(rule.get("prevent_self_review") for rule in rules):
         found.append("self-review is prevented, so the maintainer could not approve a release they started")
     return found
@@ -104,7 +109,7 @@ def main(argv=None, gh=gh):
         print(f"release_environment: {repo} {ENVIRONMENT}: {problem}", file=sys.stderr)
     if found:
         return 1
-    print(f"{repo}: environment {ENVIRONMENT} has {login} as required reviewer and no admin bypass")
+    print(f"{repo}: environment {ENVIRONMENT} has {login} as its only required reviewer and no admin bypass")
     return 0
 
 
