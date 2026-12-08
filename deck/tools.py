@@ -1206,11 +1206,10 @@ def app_server_answer(line, send):
 def end_app_server(child, pipes):
     """Stop the app server and what it started, close its pipes, and drop it from CHILDREN."""
     end_group(child, signal.SIGTERM)
-    try:
+    with contextlib.suppress(subprocess.TimeoutExpired):
         child.wait(5)
-    except subprocess.TimeoutExpired:
-        end_group(child, system.KILL)
-        child.wait()
+    end_group(child, system.KILL)  # anything it started is gone too, even when it already exited
+    child.wait()
     for pipe in pipes:
         with contextlib.suppress(OSError):
             pipe.close()
