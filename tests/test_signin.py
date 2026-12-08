@@ -250,6 +250,7 @@ class SignInTest(Keychain, DeckTest):
             self.assertNotIn(secret, said.getvalue())
 
 
+@patch.object(system, "WINDOWS", False)  # the macOS path, through `security`
 class KeychainTest(unittest.TestCase):
     def test_the_keychain_gets_the_secret_on_standard_input_never_on_a_command_line(self):
         def run(args, **options):

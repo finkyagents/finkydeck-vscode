@@ -1,10 +1,12 @@
 """The deck on Windows: here with Windows's own calls faked, and on Windows itself with its real links,
 junctions and locks."""
 
+import ctypes
 import errno
 import importlib
 import json
 import os
+import re
 import signal
 import stat
 import subprocess
@@ -17,7 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from deck import system, tools
+from deck import config, system, tokens, tools
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -54,6 +56,8 @@ for name in sorted(file.stem for file in pathlib.Path(root, "deck").glob("*.py")
     if name != "__main__":
         importlib.import_module(f"deck.{name}")
 from deck import config, system, tokens
+kept = []  # advapi32 is not here: note which files would be made the user's alone
+system.keep_to_user = lambda path, folder=False: kept.append(pathlib.Path(path).name.split(".")[0])
 done = {"init": config.init()[1]}
 with config.locked():
     done["held"] = system.lock_held(home / "config.lock")
@@ -67,6 +71,7 @@ try:
     done["link"] = "opened"
 except OSError:
     done["link"] = "refused"
+done["kept"] = kept
 print(json.dumps(done))
 """
 
@@ -80,7 +85,8 @@ class AsIfOnWindowsTest(unittest.TestCase):
                                   env={**os.environ, "FINKYDECK_HOME": temp, "PYTHONDONTWRITEBYTECODE": "1"})
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout), {"init": True, "held": True, "free": False,
-                                                   "lock byte": [2**31 - 1], "tokens": [[], []], "link": "refused"})
+                                                   "lock byte": [2**31 - 1], "tokens": [[], []], "link": "refused",
+                                                   "kept": ["config", "token"]})
 
 
 class WindowsOpenTest(unittest.TestCase):
@@ -254,6 +260,49 @@ class OnWindowsTest(unittest.TestCase):
             self.assertTrue(system.lock_held(lock))
         self.assertFalse(system.lock_held(lock))
 
+    def test_each_secret_is_written_read_replaced_and_deleted_in_credential_manager_and_never_in_a_file(self):
+        service, account, pem = f"finkydeck.test-{os.getpid()}", "github.com-test", "first line\nAB\nlast line\n"
+        self.addCleanup(system.keychain_delete, service, account)
+        with patch("os.open", side_effect=AssertionError("a file was opened")):
+            self.assertEqual((system.keychain_read(service, account), system.keychain_has(service, account)), (None, False))
+            system.keychain_write(service, account, "first")
+            self.assertEqual((system.keychain_read(service, account), system.keychain_has(service, account)), ("first", True))
+            system.keychain_write(service, account, pem)
+            self.assertEqual(system.keychain_read(service, account, lines=True), pem)
+            system.keychain_delete(service, account)
+            system.keychain_delete(service, account)
+            self.assertEqual((system.keychain_read(service, account), system.keychain_has(service, account)), (None, False))
+
+    def test_the_deck_home_and_token_hash_grant_no_one_else_access(self):
+        home = self.root / "home"
+        with patch.object(config, "HOME", home):
+            tokens.write([])
+        for path in (home, home / tokens.FILE):
+            with self.subTest(path=path.name):
+                found = access_list(path)
+                self.assertTrue(found.startswith("D:P"), found)  # nothing inherited from the folders above
+                self.assertEqual(re.findall(r"\((\w+);[^;]*;[^;]*;[^;]*;[^;]*;([^)]*)\)", found),
+                                 [("A", system.user_sid())])
+
+
+def access_list(path):
+    """The access list of `path` as Windows reads it back, in SDDL."""
+    advapi, kernel = ctypes.WinDLL("advapi32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True)
+    pointer, word = ctypes.c_void_p, ctypes.c_uint32
+    advapi.GetNamedSecurityInfoW.argtypes = (ctypes.c_wchar_p, ctypes.c_int, word, *[pointer] * 4, ctypes.POINTER(pointer))
+    advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = (pointer, word, word, ctypes.POINTER(pointer), pointer)
+    kernel.LocalFree.argtypes = (pointer,)
+    described, text = pointer(), pointer()
+    if advapi.GetNamedSecurityInfoW(str(path), 1, 4, None, None, None, None, ctypes.byref(described)):
+        raise OSError(f"{path}: no access list read")
+    try:
+        if not advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(described, 1, 4, ctypes.byref(text), None):
+            raise OSError(f"{path}: its access list is not SDDL")
+        return ctypes.wstring_at(text.value)
+    finally:
+        kernel.LocalFree(described)
+        kernel.LocalFree(text)
+
 
 class FakeKernel:
     """kernel32 as system calls it: jobs by name with their pids, processes with when they began, open handles."""
@@ -373,6 +422,162 @@ class WindowsGroupTest(unittest.TestCase):
             self.assertEqual([system.alive(40), system.alive(99), system.alive(0)], [True, False, False])
         self.assertEqual((system.began_at(40), system.began_at(99)), (1_765_000_000, None))
         self.assertEqual(self.kernel.open, {})
+
+
+class FakeCredentials:
+    """Credential Manager as system calls it: generic credentials by target name, and the error of a failed call."""
+
+    def __init__(self):
+        self.kept, self.lent, self.freed, self.error, self.refuse = {}, [], 0, 0, 0
+
+    def CredWriteW(self, credential, flags):
+        if self.refuse:
+            self.error = self.refuse
+            return 0
+        given = credential.contents
+        self.kept[given.TargetName] = {"type": given.Type, "persist": given.Persist, "user": given.UserName,
+                                       "blob": ctypes.string_at(given.CredentialBlob, given.CredentialBlobSize)}
+        return 1
+
+    def CredReadW(self, target, kind, flags, out):
+        self.error = self.refuse or 1168  # ERROR_NOT_FOUND
+        if self.refuse or target not in self.kept or kind != self.kept[target]["type"]:
+            return 0
+        blob = self.kept[target]["blob"]
+        buffer = ctypes.create_string_buffer(blob, len(blob) or 1)
+        found = system.Credential(Type=kind, TargetName=target, CredentialBlobSize=len(blob),
+                                  CredentialBlob=ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte)))
+        self.lent.append((buffer, found))  # kept alive until the test ends, as Windows keeps it until CredFree
+        out[0] = ctypes.pointer(found)
+        return 1
+
+    def CredDeleteW(self, target, kind, flags):
+        self.error = self.refuse or 1168
+        if self.refuse or target not in self.kept:
+            return 0
+        del self.kept[target]
+        return 1
+
+    def CredFree(self, found):
+        self.freed += 1
+
+
+@unittest.skipIf(sys.platform == "win32", "Windows's own Credential Manager is not faked there")
+class WindowsCredentialTest(unittest.TestCase):
+    """The deck's secrets on Windows, kept in Credential Manager where macOS keeps them in the login Keychain."""
+
+    def setUp(self):
+        self.store = FakeCredentials()
+        for name, value in (("WINDOWS", True), ("advapi32", lambda: self.store), ("last_error", lambda: self.store.error)):
+            self.enterContext(patch.object(system, name, value))
+        for name in ("os.open", "subprocess.run", "subprocess.Popen"):  # never a file, never `security`
+            self.enterContext(patch(name, side_effect=AssertionError(name)))
+
+    def test_each_item_is_a_generic_credential_of_its_own_written_read_replaced_and_deleted(self):
+        pem = "a key's first line\nMIIE\nits last line\n"  # lines, as a PEM key has
+        for service, account, first, then in (("finkydeck.github", "github.com-0123456789abcdef", '{"access": "a"}',
+                                               '{"access": "b"}'), ("finkydeck.github-app", "123456", pem, pem + "\n")):
+            with self.subTest(service=service):
+                target = f"{service}/{account}"
+                self.assertEqual((system.keychain_read(service, account), system.keychain_has(service, account)),
+                                 (None, False))
+                system.keychain_write(service, account, first)
+                self.assertEqual(self.store.kept[target], {"type": 1, "persist": 2, "user": account,
+                                                           "blob": first.encode()})
+                self.assertEqual((system.keychain_read(service, account, lines=True),
+                                  system.keychain_has(service, account)), (first, True))
+                system.keychain_write(service, account, then)
+                self.assertEqual(system.keychain_read(service, account), then)
+                system.keychain_delete(service, account)
+                system.keychain_delete(service, account)  # nothing kept: nothing to drop
+                self.assertIsNone(system.keychain_read(service, account))
+        self.assertEqual(self.store.kept, {})
+        self.assertEqual(self.store.freed, len(self.store.lent))
+
+    def test_a_secret_larger_than_one_credential_holds_is_refused_before_anything_is_written(self):
+        system.keychain_write("finkydeck.github-app", "1", "k" * 2560)
+        with self.assertRaisesRegex(OSError, "2560 bytes at most") as refused:
+            system.keychain_write("finkydeck.github-app", "2", "é" * 1281)
+        self.assertNotIn("é", str(refused.exception))
+        self.assertEqual(list(self.store.kept), ["finkydeck.github-app/1"])
+
+    def test_a_refusal_is_an_error_that_says_no_secret_and_a_lookup_that_fails_tells_nothing(self):
+        system.keychain_write("finkydeck.github", "github.com", "the-secret")
+        self.store.refuse = 5  # ERROR_ACCESS_DENIED
+        for call, args in ((system.keychain_read, ()), (system.keychain_write, ("the-secret",)), (system.keychain_delete, ())):
+            with self.subTest(call=call.__name__), self.assertRaisesRegex(OSError, "Windows error 5") as refused:
+                call("finkydeck.github", "github.com", *args)
+            self.assertNotIn("the-secret", str(refused.exception))
+        self.assertIsNone(system.keychain_has("finkydeck.github", "github.com"))
+
+
+SID = "S-1-5-21-1004336348-1177238915-682003330-1001"
+
+
+class FakeAccess:
+    """advapi32's access-list calls as system makes them: SDDL made a descriptor, its access list set on a path."""
+
+    def __init__(self):
+        self.made, self.set, self.freed, self.code = {}, [], [], 0
+
+    def ConvertStringSecurityDescriptorToSecurityDescriptorW(self, text, revision, out, size):
+        out[0] = 1000 + len(self.made)
+        self.made[out[0]] = text
+        return 1
+
+    def GetSecurityDescriptorDacl(self, described, present, dacl, defaulted):
+        present[0], dacl[0], defaulted[0] = 1, described.value + 5000, 0
+        return 1
+
+    def SetNamedSecurityInfoW(self, name, kind, info, owner, group, dacl, sacl):
+        if not self.code:
+            path = Path(name)
+            self.set.append((path.name, kind, info, self.made[dacl.value - 5000],
+                             path.stat().st_size if path.is_file() else None))
+        return self.code
+
+    def LocalFree(self, handle):
+        self.freed.append(handle.value)
+
+
+@unittest.skipIf(sys.platform == "win32", "Windows's own advapi32 is not faked there")
+class WindowsPrivateTest(unittest.TestCase):
+    """The deck's home and private files on Windows, where an access list of the user's alone does what 0700 and 0600 do."""
+
+    def setUp(self):
+        self.home, self.access = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "home", FakeAccess()
+        for name, value in (("WINDOWS", True), ("advapi32", lambda: self.access), ("user_sid", lambda: SID),
+                            ("last_error", lambda: 5)):
+            self.enterContext(patch.object(system, name, value))
+        self.enterContext(patch.object(config, "HOME", self.home))
+
+    def test_the_home_made_now_and_each_private_file_are_the_users_alone_before_anything_is_written(self):
+        config.init()
+        tokens.write([])
+        config.init()  # there already: neither is set again
+        tokens.write([])
+        folder, file, info = f"D:P(A;OICI;FA;;;{SID})", f"D:P(A;;FA;;;{SID})", 0x80000004  # protected, its access list
+        temp = f"{tokens.FILE}.{os.getpid()}.tmp"
+        self.assertEqual(self.access.set, [("home", 1, info, folder, None), ("config.toml", 1, info, file, 0),
+                                           (temp, 1, info, file, 0), (temp, 1, info, file, 0)])
+        self.assertEqual(sorted(self.access.freed), sorted(self.access.made))
+        self.assertEqual(tokens.load(), ([], []))
+
+    def test_a_home_windows_will_not_make_the_users_alone_is_not_kept(self):
+        self.access.code = 5
+        with self.assertRaisesRegex(OSError, "Windows error 5"):
+            tokens.write([])
+        self.assertFalse(self.home.exists())  # made again, and its access list set, on the next try
+
+    def test_a_private_file_windows_will_not_make_the_users_alone_is_never_written(self):
+        tokens.write([])
+        self.access.code = 5
+        with self.assertRaisesRegex(OSError, "Windows error 5"):
+            tokens.write([{"label": "two", "scrypt": "x", "paired": 1}])
+        with self.assertRaisesRegex(OSError, "Windows error 5"):
+            config.init()
+        self.assertEqual(sorted(path.name for path in self.home.iterdir()), [tokens.FILE])
+        self.assertEqual(tokens.load(), ([], []))
 
 
 class RemoveTreeTest(unittest.TestCase):
