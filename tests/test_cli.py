@@ -294,6 +294,53 @@ class TasksCommandTest(ProjectTest):
         self.assertEqual((task["project"], task["kind"], task["title"], task["state"]), ("demo", "dev", "Make a.txt", "queued"))
 
 
+class SkillCheckTest(ProjectTest):
+    """doctor, which Setup in the sidebar shows, finds each skill a project names under workflows where a session's
+    skill is looked for, before any task starts."""
+
+    def skill_checks(self, workflows, extra=""):
+        """doctor's checks of the demo project's skills, by id, with `workflows` set under [projects.demo.workflows]."""
+        named = "".join(f'{kind} = "{name}"\n' for kind, name in workflows.items())
+        self.write_config(f'[projects.demo]\npath = "{self.repo}"\n{extra}[projects.demo.workflows]\n{named}')
+        with patch("deck.__main__.shutil.which", lambda name: None):
+            checks = cli.doctor()["checks"]
+        return {item["id"]: item for item in checks if item["id"].startswith(("skill-", "skills-path-"))}
+
+    def test_doctor_finds_each_workflow_skill_where_a_session_would_and_names_a_misspelt_one(self):
+        skills = Path(self.temp.name).resolve() / "dev-skills"
+        self.skill(skills, "from-path")
+        self.skill(self.repo / ".claude" / "skills", "from-repo")
+        self.skill(self.claude_skills, "from-claude")
+        self.skill(self.claude_managed, "from-managed")
+        for folder, name in ((self.repo / ".claude" / "commands", "repo-command"), (self.claude_own / "commands", "own-command")):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{name}.md").write_text("Do the work.\n", encoding="utf-8")
+        found = {"research": "from-path", "dev": "from-repo", "spec": "from-claude", "tickets": "from-managed",
+                 "decision": "repo-command"}
+        checks = self.skill_checks(found, f'skills_path = "{skills}"\n')
+        self.assertEqual({key: item["ok"] for key, item in checks.items()}, {f"skill-demo-{kind}": True for kind in found})
+        self.assertTrue(self.skill_checks({"dev": "own-command"})["skill-demo-dev"]["ok"])
+        # A skills_path skill is found only while the project has that skills_path.
+        misspelt = self.skill_checks({"dev": "implment-issue", "spec": "from-path"})
+        self.assertEqual({key: item["ok"] for key, item in misspelt.items()}, {"skill-demo-dev": False, "skill-demo-spec": False})
+        failing = misspelt["skill-demo-dev"]
+        self.assertIn("workflows.dev", failing["label"])
+        self.assertIn("implment-issue", failing["label"])
+        self.assertIn(str(config.HOME / "config.toml"), failing["fix"])
+        self.assertIn(str(self.repo / ".claude" / "skills"), failing["detail"])
+
+    def test_doctor_names_a_skills_path_that_is_no_folder_and_checks_no_skill_of_another_agent(self):
+        gone = Path(self.temp.name).resolve() / "gone"
+        checks = self.skill_checks({"dev": "build-it"}, f'skills_path = "{gone}"\n')
+        self.assertEqual(set(checks), {"skills-path-demo"})
+        self.assertFalse(checks["skills-path-demo"]["ok"])
+        self.assertIn(str(gone), checks["skills-path-demo"]["label"])
+        # Copilot is given the skill's name alone, and looks for it where it looks.
+        self.assertEqual(self.skill_checks({"dev": "build-it"}, '[projects.demo.worker]\nagent = "copilot"\n'), {})
+        # With no skill named, a start never looks in skills_path, so it holds nothing.
+        self.assertEqual(self.skill_checks({}, f'skills_path = "{gone}"\n'), {})
+
+
 class CarriedCommandLineTest(DeckTest):
     """`python -m deck` from this checkout, as the extension runs it, with a fake gh and the real git on its
     PATH and neither claude nor codex."""
