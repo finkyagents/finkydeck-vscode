@@ -1288,6 +1288,41 @@ class ServeTest(ApiTest):
         self.assertEqual(web.NEEDED, ("git",))  # its GitHub calls go as the App's sign-in, so gh is never run
         self.assertEqual(sorted(web.AGENTS), ["claude", "codex"])  # what tasks need, held without; serve starts
 
+    def test_serve_logs_each_workflows_skill_claude_cannot_find_before_it_listens(self):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        gone = Path(self.temp.name).resolve() / "gone"
+        self.skill(self.claude_skills, "build-it")
+        demo = self.cfg["projects"]["demo"] | {"workflows": {"dev": "build-it", "spec": "to-spce"}}
+        self.cfg["projects"] |= {"demo": demo, "pathless": demo | {"workflows": {"dev": "build-it"}, "skills_path": str(gone)},
+                                 "plain": demo | {"workflows": {}, "skills_path": str(gone)},
+                                 "copilot": demo | {"worker": {"agent": "copilot"}, "workflows": {"dev": "nowhere"}}}
+        printed = io.StringIO()
+        # The port cannot be had, so serve stops once it has read its settings, before it binds.
+        with patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), \
+                patch("deck.web.DeckServer", side_effect=OSError("Address already in use")), \
+                contextlib.redirect_stderr(printed), self.assertRaises(OSError):
+            web.serve(self.cfg, 0)
+        self.assertEqual(printed.getvalue().splitlines(), [
+            "Project demo: workflows.spec names the skill to-spce, which Claude cannot find; "
+            "`python3 -m deck doctor` names the folders it looked in",
+            f"Project pathless: skills_path: {gone} is not a folder"])
+
+    def test_serve_logs_a_folder_of_skills_it_cannot_read_and_goes_on_to_listen(self):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": "build-it"}}
+        unreadable = str(self.claude_skills / "build-it" / "SKILL.md")
+        printed = io.StringIO()
+        with patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), \
+                patch("deck.tasks.has_skill", side_effect=PermissionError(13, "Permission denied", unreadable)), \
+                patch("deck.web.DeckServer", side_effect=OSError("Address already in use")), \
+                contextlib.redirect_stderr(printed), self.assertRaises(OSError) as ended:
+            web.serve(self.cfg, 0)
+        self.assertEqual(str(ended.exception), "Address already in use")  # it got as far as the port
+        logged, = printed.getvalue().splitlines()
+        self.assertTrue(logged.startswith("Project demo: "), logged)
+        self.assertIn(unreadable, logged)
+        self.assertIn("Permission denied", logged)
+
     @unittest.skipIf(NO_BIND, "this sandbox refuses to listen on a port of 127.0.0.1")
     def test_serve_starts_without_claude_or_codex_and_keeps_a_pid_file(self):
         config.HOME.mkdir(parents=True, exist_ok=True)

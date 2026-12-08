@@ -1259,6 +1259,25 @@ def serve(cfg, port=None):
         sys.stdout, sys.stderr = kept
 
 
+def skill_problems(cfg):
+    """What deck.log says at start of each skill a project names under workflows that Claude Code cannot find, and
+    of a skills_path that is not a folder or a folder of skills the deck may not read: what doctor's skill checks
+    fail on, without where it looked. Neither stops the start: a task meets the same problem when it starts."""
+    found = []
+    for name in cfg["projects"]:
+        try:
+            unfound = (tasks.unfound_skills(cfg, name) or ({},))[0]
+        except Hold as problem:
+            found.append(f"Project {name}: {problem}")
+            continue
+        except OSError as problem:
+            found.append(tasks.unreadable(name, problem))
+            continue
+        found += [f"{tasks.unfound(cfg, name, kind, skill)}; `python3 -m deck doctor` names the folders it looked in"
+                  for kind, skill in unfound.items()]
+    return found
+
+
 def serving(cfg, port):
     # Started from the Dock, VS Code may hand the deck a PATH without the folders these live in. The PATH
     # itself is not printed: it can be long, and say more about this Mac than the log needs.
@@ -1266,6 +1285,8 @@ def serving(cfg, port):
     if missing:
         raise Hold(f"The deck runs {', '.join(NEEDED)}, and cannot find {', '.join(missing)} on its PATH. Start it "
                    f"from a terminal where `which {missing[0]}` finds it, or put that folder on the PATH it starts with.")
+    for problem in skill_problems(cfg):
+        print(problem, file=sys.stderr, flush=True)
     board.configure(cfg)
     with DeckServer(("127.0.0.1", port if port is not None else cfg["port"]), Handler) as server:
         server.cfg = cfg

@@ -9,6 +9,7 @@ import contextlib
 import functools
 import json
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -1315,9 +1316,87 @@ def skill_of(cfg, task, agent):
         # A worktree skill that one above it shadows is delivered as a copy, so the worktree's runs.
         told = shadowed(name, *above)
         return told, (None if told == name else worktree / "skills" / name)
-    found = (any(has_skill(place, name) for place in (*above, project_skills(project, task)))
-             or any((place / "commands" / f"{name}.md").is_file() for place in (worktree, own)))
+    found = runnable(name, (*above, project_skills(project, task)), (worktree, own))
     return (name if found or task["kind"] not in ("research", "dev") else ""), None
+
+
+def runnable(name, skills, claude_folders):
+    """Whether Claude Code runs `name` from one of the folders of skills, or from a command file in one of the
+    .claude folders."""
+    return (any(has_skill(place, name) for place in skills)
+            or any((place / "commands" / f"{name}.md").is_file() for place in claude_folders))
+
+
+def unfound_skills(cfg, name):
+    """The skills project `name` names under workflows that skill_of would find nowhere, as ({kind: name}, the
+    folders of skills and the places of command files looked in): not in its skills_path, the .claude/skills or
+    commands committed on its base, which a task's worktree is made from (the checkout's .claude/skills when the
+    base has none: Claude Code then loads those), nor Claude Code's own or managed skills. A skills_path that is
+    not a folder is a Hold, as at a start, and so is a base git cannot read. None when nothing is looked for:
+    another agent is given the name alone, and a start looks in skills_path only for a skill a stage names."""
+    project = cfg["projects"][name]
+    if workers.of(cfg, name).name != "claude" or not any(project["workflows"].values()):
+        return None
+    root, own, base = skills_root(project), own_claude(), project["base"]
+    committed = base_entries(project, ".claude/skills", ".claude/commands")
+    checkout = None if any(path.startswith(".claude/skills/") for path in committed) else Path(project["path"]) / ".claude" / "skills"
+    places = (root, checkout or f"{base}:.claude/skills", managed_skills(), own / "skills")
+    folders = tuple(place for place in places if isinstance(place, Path))
+
+    def found(skill):
+        return (runnable(skill, folders, (own,)) or base_file(project, f".claude/commands/{skill}.md", committed)
+                or base_file(project, f".claude/skills/{skill}/SKILL.md", committed))
+    skills = tuple(str(place) for place in places if place)
+    return ({kind: skill for kind, skill in project["workflows"].items() if skill and not found(skill)},
+            skills, (f"{base}:.claude/commands", str(own / "commands")))
+
+
+GIT_FILE_MODES, GIT_LINK_MODE = (b"100644", b"100755"), b"120000"
+
+
+def base_entries(project, *paths, within=True):
+    """The entries committed on the project's base at `paths`, and with `within` under them, as {path: (mode,
+    object)}. git keeps a name as the bytes it was given, so one that is no UTF-8 is read as the file system's own
+    names are, by os.fsdecode."""
+    deep = ["-r"] if within else []
+    try:
+        listed = tools.run(["git", "ls-tree", *deep, "-z", project["base"], "--", *paths], project["path"], raw=True)
+    except Hold as problem:
+        raise Hold(f"base: git cannot read {project['base']}, which a task's worktree is made from: {problem}") from problem
+    entries = {}
+    for line in filter(None, listed.split(b"\0")):
+        meta, _, path = line.partition(b"\t")
+        mode, _, obj = meta.split(b" ")
+        entries[os.fsdecode(path)] = (mode, obj.decode("ascii"))
+    return entries
+
+
+def base_file(project, path, entries, hops=40):
+    """Whether a worktree made from the base reads `path`, one of base_entries, as a file, as is_file() would: a
+    file, or a link that leads to one. A link is followed through the base, or, when absolute, on this machine; one
+    that leads out of the repository by .. leads to whatever lies beside the task's worktree, so it counts as none."""
+    mode, obj = entries.get(path, (b"", ""))
+    if mode != GIT_LINK_MODE or not hops:
+        return mode in GIT_FILE_MODES
+    target = os.fsdecode(tools.run(["git", "cat-file", "blob", obj], project["path"], raw=True))
+    if posixpath.isabs(target):
+        return Path(target).is_file()
+    target = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+    if target in (".", "..") or target.startswith("../"):
+        return False
+    return base_file(project, target, base_entries(project, target, within=False), hops - 1)
+
+
+def unreadable(name, problem):
+    """What doctor and deck.log say of a folder of skills the deck may not read."""
+    return f"Project {name}: the deck cannot read {problem.filename or 'a folder of skills'} to look for its skills: {problem.strerror or problem}"
+
+
+def unfound(cfg, name, kind, skill, found=False):
+    """What doctor and deck.log say of a skill project `name` names under workflows, which unfound_skills found
+    nowhere, or with `found`, somewhere."""
+    agent = workers.label(workers.of(cfg, name).name)
+    return f"Project {name}: workflows.{kind} names the skill {skill}, which {agent} {'can run' if found else 'cannot find'}"
 
 
 def stage_skill(cfg, task):
@@ -1376,7 +1455,8 @@ def deliver(task, source):
     outside the worktree, so nothing of it is committed or shows in git status, and a session that writes in
     it changes no skill that another session runs. It is made again at every start, and removed with none."""
     added = folder(task) / ADDED_SKILLS
-    shutil.rmtree(added, ignore_errors=True)
+    with contextlib.suppress(OSError):  # a copy left behind makes copytree fail below, which says so
+        system.remove_tree(added)
     if source is None:
         return []
     # A worktree's skill is what the repository gives: a link of it that leads out of the worktree would copy
@@ -3100,8 +3180,18 @@ def finish(cfg, task, state, force=True):
         try:
             tools.git("worktree", "remove", *(["--force"] if force else []), work(task), cwd=repo)
         except Hold as error:
-            raise Hold("The worktree has uncommitted changes; commit or discard them there, "
-                       f"or use Reject to remove it anyway. {error}") from error
+            if not force:
+                raise Hold("The worktree has uncommitted changes; commit or discard them there, "
+                           f"or use Reject to remove it anyway. {error}") from error
+            # Git on Windows removes no read-only file, nor one that a command which just ended may still hold.
+            # A worktree git does not list, or one locked to keep it, is left to git.
+            if not unlocked(repo, work(task)):
+                raise
+            try:
+                system.remove_tree(work(task))
+            except OSError as gone:
+                raise Hold(f"The deck could not remove the worktree: {gone}") from gone
+            tools.git("worktree", "prune", cwd=repo)
     if state == "merged":
         with contextlib.suppress(Hold):
             tools.git("branch", "-D", task["branch"], cwd=repo)
@@ -3111,6 +3201,15 @@ def finish(cfg, task, state, force=True):
     for key in ASKING:
         task.pop(key, None)
     task["state"] = state
+
+
+def unlocked(repo, tree):
+    """Whether git lists `tree` as a worktree of `repo` that is not locked."""
+    for entry in tools.git("worktree", "list", "--porcelain", cwd=repo).split("\n\n"):
+        lines = entry.splitlines()
+        if lines and lines[0].startswith("worktree ") and Path(lines[0][9:]).resolve() == tree.resolve():
+            return not any(line.partition(" ")[0] == "locked" for line in lines)
+    return False
 
 
 def unblock(cfg, task):

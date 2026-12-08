@@ -9,19 +9,23 @@ starting a command in a sandbox and what that sandbox blocks, waiting until a pi
 how to install each command the deck runs, where Claude Code's managed settings live, the deck as a login service (a launchd LaunchAgent):
 defining and loading it, whether it runs as one, and unloading it, and a secret kept in the login Keychain.
 
-The locks, the opens and the private file have a Windows path too, so the deck imports and its tests run there."""
+The locks, the opens, the private file and the process groups (a Job Object) have a Windows path too, so the deck imports and its tests run there, and remove_tree removes a folder Windows holds on to."""
 import contextlib
 import ctypes
 import errno
+import functools
 import os
 import plistlib
 import re
 import select
+import shutil
+import signal
 import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 WINDOWS = sys.platform == "win32"
 if WINDOWS:
@@ -203,6 +207,8 @@ def lock_held(path):
 
 def alive(pid):
     """Whether a process with this pid runs, ours to signal or not."""
+    if WINDOWS:
+        return windows_alive(pid)  # not os.kill, which there ends the process, whatever the signal
     try:
         os.kill(pid, 0)
         return True
@@ -214,6 +220,8 @@ def alive(pid):
 
 def began_at(pid):
     """When a process started, from ps, to the second; None when there is no such process."""
+    if WINDOWS:
+        return windows_began_at(pid)
     try:
         shown = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
                                encoding="utf-8", timeout=5, env={**os.environ, "LC_ALL": "C"}).stdout.strip()
@@ -249,8 +257,19 @@ def environment(pid):
 
 def start_group(args, **options):
     """subprocess.Popen(args, **options), with the command leading a new session and so a process group
-    of its own, which end_group can end with whatever the command started."""
-    return subprocess.Popen(args, start_new_session=True, **options)
+    of its own, which end_group can end with whatever the command started. On Windows the command leads a
+    new console process group, which a Ctrl+Break reaches, and runs only once it is in a Job Object of its
+    own (run_in_job), which holds whatever it starts."""
+    if not WINDOWS:
+        return subprocess.Popen(args, start_new_session=True, **options)
+    child = subprocess.Popen(args, creationflags=CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED, **options)
+    try:
+        run_in_job(child.pid)
+    except OSError:
+        child.kill()
+        child.wait()
+        raise
+    return child
 
 
 # Runs a command and writes its exit status to a file when it ends: only a process's parent learns how it
@@ -285,19 +304,174 @@ def start_detached(args, status, pid, lock, **options):
 
 def end_group(pid, sig):
     """Send `sig` to the process group `pid` leads: a command started in a session of its own and whatever
-    it started. A group that is gone, or not ours, is left alone."""
+    it started. A group that is gone, or not ours, is left alone. On Windows KILL ends the command's job, and
+    any other signal is a Ctrl+Break to its group, sent only while the command still runs in that job."""
+    if WINDOWS:
+        return end_job(pid, sig)
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pid, sig)
 
 
 def group_alive(pid):
     """Whether the process group `pid` leads still has a process in it that is ours to signal. Its id is not
-    given to another process while any member runs, even once its leader has ended."""
+    given to another process while any member runs, even once its leader has ended. On Windows: whether its
+    job still holds a process, which keeps the job and its name."""
+    if WINDOWS:
+        return job_alive(pid)
     try:
         os.killpg(pid, 0)
         return True
     except (ProcessLookupError, PermissionError):
         return False
+
+
+# Windows has no process groups to signal. A command the deck starts runs in a Job Object named after its pid,
+# which whatever it starts joins too, so a deck that restarted finds it by that name. A process in a job keeps
+# the job and its name until it ends, and no job is ever ended on close.
+KILL = getattr(signal, "SIGKILL", 9)  # Windows has no SIGKILL: end_group ends the job for it
+CREATE_SUSPENDED, CREATE_NEW_PROCESS_GROUP, CTRL_BREAK_EVENT = 0x4, 0x200, 1
+PROCESS_TERMINATE, PROCESS_SET_QUOTA, PROCESS_SUSPEND_RESUME, PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZE = \
+    0x1, 0x100, 0x800, 0x1000, 0x100000
+JOB_OBJECT_QUERY, JOB_OBJECT_TERMINATE, JOB_ACCOUNTING = 0x4, 0x8, 1
+ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, WAIT_TIMEOUT = 5, 183, 0x102
+EPOCH = 11_644_473_600  # 1970 in Windows's time: seconds since 1601
+
+
+class Accounting(ctypes.Structure):  # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+    _fields_ = (("times", ctypes.c_int64 * 4), ("TotalPageFaultCount", ctypes.c_uint32),
+                ("TotalProcesses", ctypes.c_uint32), ("ActiveProcesses", ctypes.c_uint32),
+                ("TotalTerminatedProcesses", ctypes.c_uint32))
+
+
+@functools.cache
+def kernel32():
+    """The kernel32 and ntdll calls the deck makes on Windows, typed: a handle is as wide as a pointer."""
+    if sys.platform != "win32":
+        raise OSError(errno.ENOSYS, "Not Windows")
+    handle, number, flag, out = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_void_p
+    calls = {"CreateJobObjectW": (handle, (out, ctypes.c_wchar_p)), "OpenJobObjectW": (handle, (number, flag, ctypes.c_wchar_p)),
+             "AssignProcessToJobObject": (flag, (handle, handle)), "TerminateJobObject": (flag, (handle, number)),
+             "QueryInformationJobObject": (flag, (handle, flag, out, number, out)),
+             "IsProcessInJob": (flag, (handle, handle, ctypes.POINTER(flag))), "OpenProcess": (handle, (number, flag, number)),
+             "WaitForSingleObject": (number, (handle, number)), "GenerateConsoleCtrlEvent": (flag, (number, number)),
+             "GetProcessTimes": (flag, (handle, *[ctypes.POINTER(ctypes.c_uint64)] * 4)), "CloseHandle": (flag, (handle,))}
+    found = {}
+    for name, (result, arguments) in [*calls.items(), ("NtResumeProcess", (ctypes.c_int32, (handle,)))]:
+        call = getattr(ctypes.WinDLL("ntdll" if name.startswith("Nt") else "kernel32", use_last_error=True), name)
+        call.restype, call.argtypes = result, arguments
+        found[name] = call
+    return SimpleNamespace(**found)
+
+
+def last_error():  # of the last Windows call that failed in this thread
+    return ctypes.get_last_error() if sys.platform == "win32" else 0
+
+
+@contextlib.contextmanager
+def opened(handle):
+    """A Windows handle, None when the call that should give it failed, closed once the block ends."""
+    try:
+        yield handle or None
+    finally:
+        if handle:
+            kernel32().CloseHandle(handle)
+
+
+def job_name(pid):
+    return f"Local\\finkydeck-group-{pid}"
+
+
+def run_in_job(pid):
+    """Put the suspended process `pid` in a new Job Object named after it, then let it run, so that nothing it
+    starts is outside the job. A job by that name that still runs what an earlier process with the pid started
+    is never joined."""
+    windows = kernel32()
+    job = windows.CreateJobObjectW(None, job_name(pid))
+    taken = last_error() == ERROR_ALREADY_EXISTS
+    with opened(job), opened(windows.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_SUSPEND_RESUME,
+                                                 0, pid)) as process:
+        if (not job or taken or process is None or not windows.AssignProcessToJobObject(job, process)
+                or windows.NtResumeProcess(process)):
+            raise OSError(errno.EPERM, f"The command could not run in a job of its own (Windows error {last_error()})")
+
+
+def end_job(pid, sig):
+    """end_group on Windows. Never a Ctrl+Break to group 0, which is every process on the deck's console, nor to
+    a pid that is no longer the one in the job: the console may send it to every process there."""
+    if pid <= 0:
+        return
+    windows = kernel32()
+    with opened(windows.OpenJobObjectW(JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE, 0, job_name(pid))) as job:
+        if job is None:
+            return
+        if sig == KILL:
+            windows.TerminateJobObject(job, 1)
+            return
+        inside = ctypes.c_int(0)
+        with opened(windows.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)) as process:
+            if process and windows.IsProcessInJob(process, job, ctypes.pointer(inside)) and inside.value:
+                windows.GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid)
+
+
+def job_alive(pid):
+    info, windows = Accounting(), kernel32()
+    with opened(windows.OpenJobObjectW(JOB_OBJECT_QUERY, 0, job_name(pid))) as job:
+        return bool(job and windows.QueryInformationJobObject(job, JOB_ACCOUNTING, ctypes.pointer(info),
+                                                               ctypes.sizeof(info), None) and info.ActiveProcesses)
+
+
+def windows_alive(pid):
+    if not 0 < pid < 2**32:
+        return False
+    windows = kernel32()
+    with opened(windows.OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)) as process:
+        if process is None:
+            return last_error() == ERROR_ACCESS_DENIED  # one that runs, not ours to look at
+        return windows.WaitForSingleObject(process, 0) == WAIT_TIMEOUT
+
+
+def windows_began_at(pid):
+    times, windows = [ctypes.c_uint64() for _ in range(4)], kernel32()
+    with opened(windows.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) if 0 < pid < 2**32 else None) as process:
+        if process is None or not windows.GetProcessTimes(process, *map(ctypes.pointer, times)):
+            return None
+    return times[0].value // 10**7 - EPOCH
+
+
+def remove_tree(path, seconds=10):
+    """Remove the folder at `path` and all it holds; nothing when it is not there. Windows removes no read-only
+    file, and git leaves its objects read-only, so one is made writable first. Nor does it remove a file that
+    a process still has open, or a folder one runs in: that removal is tried again for `seconds`, while what
+    held it ends, and then raises PermissionError."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(path, onexc=writable_again)
+            else:
+                shutil.rmtree(path, onerror=writable_again)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
+
+
+def writable_again(function, name, error):
+    """rmtree's handler for an error: a read-only file or folder, never a link, is made writable, and its removal
+    tried once more. Any other error is raised, as is one from a call that is no removal (an open, a listing)."""
+    error = error[1] if isinstance(error, tuple) else error  # onerror, before Python 3.12, gives sys.exc_info()
+    if isinstance(error, FileNotFoundError):
+        return
+    found = os.lstat(name)
+    if (function not in (os.unlink, os.remove, os.rmdir) or not isinstance(error, PermissionError) or is_link(found)
+            or found.st_mode & stat.S_IWRITE):
+        raise error
+    # Never through a link put there since the lstat, where chmod can tell (not Windows before Python 3.13).
+    Path(name).chmod(stat.S_IMODE(found.st_mode) | stat.S_IWRITE, follow_symlinks=os.chmod not in os.supports_follow_symlinks)
+    function(name)
 
 
 def sandboxed(profile, args):
