@@ -483,12 +483,15 @@ class CredentialTest(ToolsTest):
         self.assertEqual(tools.git(*tools.credentials(url), "config", "core.askPass", cwd=repo).strip(), "")
         self.assertNotIn("GIT_ASKPASS", tools.credential_env(token, {"GIT_ASKPASS": "/bin/echo", "PATH": "/bin"}))
 
-    def test_a_config_that_sends_a_github_url_elsewhere_is_named(self):
+    def test_a_config_that_sends_a_github_url_elsewhere_or_trusts_another_authority_is_named(self):
         url = tools.github_url("o/r")
         listed = "\0".join([f"url.git@github.com:.insteadof\n{url[:19]}", "url.https://github.com/.pushinsteadof\nhttps://example.invalid/",
                              f"remote.{url}.pushurl\nssh://example.invalid/x", "url.ssh://x/.insteadof\nhttps://gitlab.com/",
-                             "remote.origin.url\nhttps://github.com/o/r.git", "user.name\nDeck"]).encode() + b"\0"
-        self.assertEqual(tools.rewrites(listed, url), ["url.git@github.com:.insteadof", f"remote.{url}.pushurl"])
+                             "remote.origin.url\nhttps://github.com/o/r.git", "user.name\nDeck", "http.sslcainfo\n/tmp/ca.pem",
+                             "http.https://github.com/.sslcapath\n/tmp/ca", "http.proxy\nhttp://proxy.invalid:8080"]).encode() + b"\0"
+        self.assertEqual(tools.diverting(listed, url), ["url.git@github.com:.insteadof", f"remote.{url}.pushurl", "http.sslcainfo",
+                                                        "http.https://github.com/.sslcapath"])
+        self.assertNotIn("GIT_SSL_NO_VERIFY", tools.credential_env("t", {"GIT_SSL_NO_VERIFY": "1", "PATH": "/bin"}))
 
 
 class AgentEnvironmentTest(ToolsTest):
