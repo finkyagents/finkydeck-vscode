@@ -184,7 +184,7 @@ class ConfigTest(DeckTest):
         self.assertEqual(config.STATUS, {"queued": "In progress", "accepted": "In review", "merged": "Done"})
         self.assertEqual(config.RESTART, ("port",))
         example = config.load(tomllib.loads(config.EXAMPLE))["projects"]["example"]
-        self.assertEqual({key: value for key, value in example.items() if key not in ("path", "repo", "push_repo")}, config.PROJECT)
+        self.assertEqual({key: value for key, value in example.items() if key not in ("path", "repo", "push_repo", "push_address")}, config.PROJECT)
         # Every setting set to something other than its default round-trips through render.
         raw = {"max_parallel": 5, "night": "", "port": 8781, "labels": {"blocked": "waits", "section": "area:"},
                "board_fields": {"status": "Stage"}, "worker": {"agent": "copilot"}, "agents": {"copilot": {"command": "/opt/bin/copilot"}},

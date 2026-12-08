@@ -50,6 +50,7 @@ class DeckTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(config.remote_repo.cache_clear)  # it caches by path, and each test's paths are new
+        self.addCleanup(config.push_address.cache_clear)
 
     def write_config(self, text):
         config.HOME.mkdir(parents=True, exist_ok=True)
@@ -96,7 +97,9 @@ class ProjectTest(DeckTest):
                      ["add", "-A"], ["commit", "-qm", "start"], ["remote", "add", "origin", origin],
                      ["push", "-q", "origin", "main"]):
             subprocess.run(["git", *args], cwd=self.repo, check=True)
-        self.cfg = config.DEFAULTS | {"projects": {"demo": config.PROJECT | {"path": self.repo, "test": "make test"}}}
+        # The remote pushes to a folder, an address not on GitHub, as the deck read it when it started.
+        self.cfg = config.DEFAULTS | {"projects": {"demo": config.PROJECT | {"path": self.repo, "test": "make test",
+                                                                             "push_address": str(origin)}}}
         self.fake = self.fake_tools()
         self.fake.github = self.github = FakeGitHub()  # the board acme/1, of the repository acme/widgets
         environment = patch.dict(os.environ)  # Claude's folder is ~/.claude unless a test moves it

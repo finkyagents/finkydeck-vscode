@@ -51,7 +51,7 @@ class TasksTest(ProjectTest):
         self.origin, self.url = root / "o" / "r.git", f"file://{root}/o/r.git"
         subprocess.run(["git", "clone", "-q", "--bare", root / "origin.git", self.origin], check=True)
         tools.git("remote", "set-url", "origin", self.url, cwd=self.repo)
-        self.cfg["projects"]["demo"] |= {"repo": "o/r", "push_repo": "o/r"}  # as the deck loaded it from the remote
+        self.cfg["projects"]["demo"] |= {"repo": "o/r", "push_repo": "o/r", "push_address": self.url}  # as the deck loaded it
         self.record_gits()
         patcher = patch("deck.tools.GITHUB_GIT", f"file://{root}")
         patcher.start()
@@ -559,6 +559,7 @@ class TasksTest(ProjectTest):
         pushes_to = Path(self.temp.name).resolve() / "pushes.git"
         subprocess.run(["git", "clone", "-q", "--bare", Path(self.temp.name) / "origin.git", pushes_to], check=True)
         tools.git("remote", "set-url", "--push", "origin", str(pushes_to), cwd=self.repo)
+        self.cfg["projects"]["demo"]["push_address"] = str(pushes_to)  # as the deck read it when it started
         self.held_workflow_change("origin")
         branches = [tools.git("ls-remote", "--heads", str(bare), cwd=self.repo)
                     for bare in (pushes_to, Path(self.temp.name) / "origin.git")]
@@ -630,7 +631,7 @@ class TasksTest(ProjectTest):
                 tools.git("remote", "set-url", "origin", remote, cwd=self.repo)
                 self.assertEqual(tasks.remote_url(project), url)
                 if "gitlab" in remote:  # the deck read o/r when it started: a push goes nowhere else
-                    with self.assertRaisesRegex(tools.Hold, "not on GitHub, not o/r"):
+                    with self.assertRaisesRegex(tools.Hold, "not on GitHub.*, not o/r"):
                         tasks.push_url(project)
                 else:
                     self.assertEqual(tasks.push_url(project), url or remote)
@@ -694,6 +695,94 @@ class TasksTest(ProjectTest):
             tasks.accept(self.cfg, task)
         self.assertEqual((task["state"], self.pushes()), ("ready", []))
         self.assertEqual([tools.git("for-each-ref", cwd=bare) for bare in bares], ["", ""])
+
+    def test_accept_pushes_to_an_address_not_on_github_only_when_the_remote_pushed_there_when_the_deck_started(self):
+        self.record_gits()
+        task = self.ready_task()
+        other = Path(self.temp.name).resolve() / "other.git"
+        subprocess.run(["git", "init", "-q", "--bare", other], check=True)
+        # The deck started with demo's remote pushing to a folder; it now pushes to another one.
+        tools.git("remote", "set-url", "--push", "origin", str(other), cwd=self.repo)
+        self.gits.clear()
+        with self.assertRaisesRegex(tools.Hold, "did not push to when the deck started"):
+            tasks.accept(self.cfg, task)
+        self.assertEqual((task["state"], self.pushes(), tools.git("for-each-ref", cwd=other)), ("ready", [], ""))
+        self.assertEqual(config.push_address(str(self.repo), "origin"), str(other))  # what a restart would read
+
+    def test_a_push_url_whose_path_holds_spaces_is_one_url(self):
+        self.record_gits()
+        task = self.ready_task()
+        spaced = Path(self.temp.name).resolve() / "a folder" / "with space.git"
+        subprocess.run(["git", "clone", "-q", "--bare", Path(self.temp.name) / "origin.git", spaced], check=True)
+        tools.git("remote", "set-url", "--push", "origin", str(spaced), cwd=self.repo)
+        self.cfg["projects"]["demo"]["push_address"] = str(spaced)  # as the deck read it when it started
+        tasks.accept(self.cfg, task)
+        self.assertEqual(task["state"], "pr_open")
+        self.assertIn(task["branch"], tools.git("ls-remote", "--heads", str(spaced), cwd=self.repo))
+
+    def test_accept_refuses_a_push_url_git_would_send_on_to_another_address(self):
+        beyond = self.rewritten_once()
+        task = self.ready_task()
+        for key in (f"url.{beyond}.pushInsteadOf", f"url.{beyond}.insteadOf", f"remote.{self.checked}.pushurl"):
+            with self.subTest(key=key):
+                tools.git("config", key, str(beyond if key.startswith("remote") else self.checked), cwd=self.repo)
+                self.gits.clear()
+                with self.assertRaisesRegex(tools.Hold, "on to another address"):
+                    tasks.accept(self.cfg, task)
+                self.assertEqual((task["state"], self.gits), ("ready", []))
+                tools.git("config", "--unset", key, cwd=self.repo)
+        self.assertEqual(tools.git("for-each-ref", "refs/heads/deck", cwd=beyond), "")
+        tasks.accept(self.cfg, task)
+        self.assertIn(task["branch"], tools.git("ls-remote", "--heads", str(self.checked), cwd=self.repo))
+
+    def test_the_owners_push_of_a_workflow_change_is_never_looked_for_beyond_the_address_checked(self):
+        beyond = self.rewritten_once()
+        tools.git("config", f"url.{beyond}.insteadOf", str(self.checked), cwd=self.repo)
+        tasks.add(self.cfg, "demo", "dev", "Add a workflow", "Create a workflow")
+        task, = self.tick()
+        workflows = tasks.work(task) / ".github" / "workflows"
+        workflows.mkdir(parents=True)
+        (workflows / "ci.yml").write_text("on: push\n", encoding="utf-8")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        self.gits.clear()
+        with self.assertRaisesRegex(tools.Hold, "on to another address"):
+            tasks.accept(self.cfg, task)
+        self.assertEqual(self.gits, [])
+
+    def rewritten_once(self):
+        """demo's remote, whose address git rewrites once to the folder self.checked, which the deck read when it
+        started; returns another folder, beyond.git, a second rewrite could send git on to."""
+        self.record_gits()
+        root = Path(self.temp.name).resolve()
+        self.checked, beyond = root / "checked.git", root / "beyond.git"
+        for bare in (self.checked, beyond):
+            subprocess.run(["git", "clone", "-q", "--bare", root / "origin.git", bare], check=True)
+        tools.git("remote", "set-url", "origin", "alias:o/r.git", cwd=self.repo)
+        tools.git("config", f"url.{self.checked}.insteadOf", "alias:o/r.git", cwd=self.repo)
+        self.cfg["projects"]["demo"]["push_address"] = str(self.checked)
+        return beyond
+
+    def test_accept_opens_the_pull_request_when_the_projects_copy_of_the_pushed_branch_cannot_move(self):
+        self.record_gits()
+        task = self.ready_task()
+        head = tasks.tree_git(self.cfg, task, "rev-parse", "HEAD").strip()
+        # A stale ref stands where the branch's copy would go.
+        stale = "refs/remotes/origin/" + task["branch"].split("/")[0]
+        tools.git("update-ref", stale, head, cwd=self.repo)
+        tasks.accept(self.cfg, task)
+        self.assertEqual((task["state"], task["pr_head"]), ("pr_open", head))
+        self.assertIn(task["branch"], tools.git("ls-remote", "--heads", "origin", cwd=self.repo))
+
+    def test_accept_moves_the_copy_the_remotes_fetch_refspec_names(self):
+        self.record_gits()
+        task = self.ready_task()
+        head = tasks.tree_git(self.cfg, task, "rev-parse", "HEAD").strip()
+        tools.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/mirror/*", cwd=self.repo)
+        tasks.accept(self.cfg, task)
+        copies = tools.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes/", cwd=self.repo)
+        self.assertIn(f"refs/remotes/mirror/{task['branch']} {head}", copies)
+        self.assertNotIn(f"refs/remotes/origin/{task['branch']}", copies)
 
     def ready_task(self):
         """A task whose branch adds a.txt, ready for Accept."""
