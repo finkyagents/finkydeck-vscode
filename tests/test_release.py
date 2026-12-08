@@ -20,7 +20,7 @@ PACKAGE = "finkydeck-1.0.0.vsix"
 DIGEST = "sha256:" + hashlib.sha256(b"package").hexdigest()
 GOOD = f"true|v1.0.0|{PACKAGE} {DIGEST}"
 # Answers what a step asks GitHub, as gh would after its --jq: the draft $DRAFT, and the tag's commit $TAG_AT,
-# or $TAG_AFTER once the draft is published. A call made with the release App's token is logged as "app: ".
+# or $TAG_AFTER once the draft is published. gh run with the App's token logs "app: ", npx run with a token "npx<it>".
 GH = """#!/bin/sh
 if [ "$GH_TOKEN" = app ]; then printf 'app: ' >> "$GH_LOG"; fi
 printf '%s\\n' "$*" >> "$GH_LOG"
@@ -30,7 +30,7 @@ case "$*" in
   *"/releases/42 --jq"*) echo "$DRAFT" ;;
 esac
 """
-NPX = '#!/bin/sh\nprintf "npx %s\\n" "$*" >> "$GH_LOG"\n'
+NPX = '#!/bin/sh\nprintf "npx${APP_TOKEN}${GH_TOKEN} %s\\n" "$*" >> "$GH_LOG"\n'
 
 
 def job_with(found, text):
