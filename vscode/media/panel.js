@@ -106,7 +106,9 @@
     },
     findings(task, page) {
       const review = task.review;
+      // The verdict names the agent that gave it; a round whose review has not come names the one it runs on.
       const reviewer = (task.agents && task.agents.reviewer) || "The reviewer";
+      const verdict = (task.agents && task.agents.reviewed_by) || "The reviewer";
       const items = (task.findings || []).map((f, index) => {
         // Only a place inside the worktree is a link; anything else the reviewer named stays text.
         const place = (page.places || [])[index];
@@ -118,8 +120,8 @@
           el("h3", {}, f.claim), el("p", {}, f.why_it_matters), f.fix ? el("p", {}, el("strong", {}, "Fix "), f.fix) : null);
       });
       return [
-        el("h2", {}, task.agents && task.agents.reviewer ? `${reviewer} findings` : "Findings"),
-        review ? el("p", {}, el("strong", {}, `${reviewer} ${review.verdict}`), `, round ${review.round}: `, review.summary) : null,
+        el("h2", {}, task.agents && task.agents.reviewed_by ? `${verdict} findings` : "Findings"),
+        review ? el("p", {}, el("strong", {}, `${verdict} ${review.verdict}`), `, round ${review.round}: `, review.summary) : null,
         items.length ? el("ol", { class: "findings" }, items) : el("p", { class: "note" }, review ? "No findings." : `${reviewer} has not reviewed this round yet.`),
         items.length ? el("p", { class: "note" }, "A file:line opens the worktree's copy read-only, as the deck reads it.") : null,
       ];
@@ -149,7 +151,7 @@
     },
     session() {
       const out = [el("div", { class: "bar" }, el("h2", {}, "Session output"), button("Reload", "log", { fresh: true }, "secondary"))];
-      if (!log || log.loading) return [...out, el("p", { class: "note" }, "Reading claude logs…")];
+      if (!log || log.loading) return [...out, el("p", { class: "note" }, "Reading the session log…")];
       if (log.error) return [...out, el("p", { class: "callout error", role: "alert" }, log.error)];
       if (log.cut) out.push(el("p", { class: "note" }, `The first ${log.cut.toLocaleString()} characters are left out.`));
       return [...out, pre(log.text, { class: "output" })];

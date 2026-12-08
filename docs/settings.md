@@ -263,7 +263,7 @@ workflow: a dev session writes the tests first, and either kind does its work in
 in background subagents, starts no reviewer of its own, runs no production build, commits on the task's
 branch without pushing, and ends its report with `## Assumptions` and `## Not checked`. A revision round
 does only what its note asks and rewrites the report for the whole change: after failed tests, it fixes
-the cause; after the reviewer's findings, the report ends with `## Codex findings`, each finding and the
+the cause; after the reviewer's findings, the report ends with `## Reviewer's findings`, each finding and the
 commit that closes it or why it was not taken.
 
 | Setting | What it sets |

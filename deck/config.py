@@ -103,13 +103,13 @@ def agent_settings(scope):
 
 SCHEMA = (
     # The deck
-    Setting("max_parallel", "deck", "int", 3, "Sessions, test runs and Codex reviews running at once; one waiting on you holds none",
+    Setting("max_parallel", "deck", "int", 3, "Sessions, test runs and reviews running at once; one waiting on you holds none",
             "Work", min=1, max=20),
     Setting("stop_at_percent", "deck", "int", 75, "No new work once a subscription window is this full", "Work", min=1, max=100),
     Setting("stage_minutes", "deck", "int", 90, "A working session is stopped after this long", "Work", min=1, max=1440),
-    Setting("review_rounds", "deck", "int", 3, "Codex rounds before the work goes to you regardless", "Work", min=1, max=10),
+    Setting("review_rounds", "deck", "int", 3, "Review rounds before the work goes to you regardless", "Work", min=1, max=10),
     Setting("revise_on", "deck", "choice", "warning",
-            "The least serious Codex finding that sends work back for a revision; the rest come to you with the work", "Work",
+            "The least serious finding that sends work back for a revision; the rest come to you with the work", "Work",
             choices=("warning", "critical")),
     Setting("port", "deck", "int", 8770, "The port the deck's API listens on, on 127.0.0.1", "Work", "restart", min=1024, max=65535),
     *role_settings("deck"),
@@ -128,7 +128,7 @@ SCHEMA = (
             "At night a window that resets before morning may be used up; empty turns this off", "Timing",
             pattern=r"(?:(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9])?"),
     Setting("test_timeout_minutes", "deck", "int", 20, "A project's test run is stopped after this long", "Timing", min=1, max=720),
-    Setting("codex_timeout_minutes", "deck", "int", 30, "A Codex review is stopped after this long", "Timing", min=1, max=720),
+    Setting("codex_timeout_minutes", "deck", "int", 30, "A review is stopped after this long", "Timing", min=1, max=720),
     Setting("unblock_give_up_minutes", "deck", "int", 60,
             "After a merge, how long the deck keeps trying to unblock the tickets it waited on", "Timing", min=1, max=10080),
     Setting("keep_finished_days", "deck", "int", 30,
@@ -210,7 +210,7 @@ SCHEMA = (
               "Models", pattern=MODEL, example="opus")
       for stage in STAGES),
     Setting("models.revise", "project", "str", "",
-            "The Claude model a revision round runs on, after a Codex review or failed tests; empty: the stage's own",
+            "The Claude model a revision round runs on, after a review or failed tests; empty: the stage's own",
             "Models", pattern=MODEL, example="sonnet"),
     *(Setting(f"efforts.{stage}", "project", "str", "",
               f"The effort a {stage} session runs at: low, medium, high, xhigh or max; empty: the worker's effort"

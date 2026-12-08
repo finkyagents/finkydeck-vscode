@@ -344,7 +344,7 @@ def status(task):
     if state == "pr_open":
         return pr_status(task)
     if state == "reviewing" and task.get("review_hold"):
-        return "warn", f"{tasks.agents_of(task)['reviewer']} review waits: {task['review_hold']}"
+        return "warn", tasks.sentence(f"{tasks.agents_of(task)['reviewer']} review waits: {task['review_hold']}")
     if state in tasks.ACTIVE:
         again = f", round {task['round']}" if task.get("round", 1) > 1 else ""
         return "active", tasks.state_label(task) + again
@@ -355,7 +355,7 @@ def status(task):
 
 def ready_status(task):
     """Where a task ready for you stands: whether its tests and its reviewer passed it."""
-    review, tests, reviewer = task.get("review"), task.get("tests"), tasks.agents_of(task)["reviewer"]
+    review, tests, reviewer = task.get("review"), task.get("tests"), tasks.agents_of(task)["reviewed_by"] or "the reviewer"
     if tests and not tests["passed"]:
         return "warn", "Yours to judge: tests failed"
     if review and review["verdict"] != "APPROVED":
@@ -845,10 +845,8 @@ def task_read(cfg, task, sub, params):
     if sub == "log":
         if not task.get("session_id"):
             raise Hold(f"Task {task['id']} has no session yet")
-        if not shutil.which("claude"):
-            raise Hold(f"`claude` is not on the deck's PATH, so the session log cannot be read. Install it with "
-                       f"`{AGENTS['claude']}`.")
-        # Claude owns the transcript, so it is left as it is; what is served is redacted.
+        # The worker reads its own log and says what it lacks to; the agent owns the transcript, so it is
+        # left as it is, and what is served is redacted.
         return {"text": redact.redact(tasks.worker(task).logs(task["session_id"], tasks.passed_env(cfg)))}
     if sub == "changes":
         return changes_view(cfg, task)

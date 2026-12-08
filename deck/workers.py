@@ -7,9 +7,10 @@ An agent says what it can do in its capabilities, and the loop leaves out what a
 - live_questions: a session can stop mid-turn on a question for the owner (`question`);
 - quota: it reads its own usage windows, so a session stopped at a usage limit is woken once they have room.
 """
+import shutil
 from typing import NamedTuple, Protocol
 
-from . import tools
+from . import system, tools
 
 # How UI text and prompts name each agent, whichever role it takes: the task loop and the web interface
 # name an agent only through these, so a role moved to another agent is named for that agent.
@@ -150,6 +151,9 @@ class Claude(Worker):
         tools.stop(session_id, pass_env)
 
     def logs(self, session_id, pass_env=()):
+        if not shutil.which("claude"):
+            raise tools.Hold("`claude` is not on the deck's PATH, so the session log cannot be read. Install it with "
+                             f"`{system.INSTALL['claude']}`.")
         return tools.logs(session_id, pass_env)
 
     def usage(self, session_uuid):

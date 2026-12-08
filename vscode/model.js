@@ -131,7 +131,7 @@ function statusBar(state, offline = "stopped", link = "", now = Date.now() / 100
     runner.queue_reason || runner.hold || "",
     ...limitRows(runner.limits, now).map((w) => !w.reported ? `${w.label}: usage not reported`
       : `${w.label}: ${w.used}% used` + (w.resets ? `, resets ${w.resets}` : "") + (w.stale ? " (stale)" : "")),
-    runner.limits && runner.limits.hold && runner.limits.hold.codex ? `${sourceLabel(runner.limits, "codex")} reviews wait: ${runner.limits.hold.codex}` : "",
+    runner.limits && runner.limits.hold && runner.limits.hold.codex ? `${reviewsWait(runner.limits)}: ${runner.limits.hold.codex}` : "",
     runner.error ? `Loop error: ${runner.error}` : "",
     link === "live" ? "Live: the deck tells VS Code what changed" : link === "polling" ? "Polling: no live connection to the deck" : "",
   ].filter(Boolean);
@@ -200,10 +200,17 @@ function resetText(stamp, now) {
   return stamp - now < 86400 ? time : `${DAYS[at.getDay()]} ${time}`;
 }
 
-// How a usage source is named: the label the deck sends for its agent, else its name capitalized.
+// How a usage source is named: the label the deck sends for its agent, or "" from a deck that sends none, where
+// a row shows the source by the deck's own key for it.
 function sourceLabel(limits, source) {
   const label = limits && limits.labels && limits.labels[source];
-  return typeof label === "string" && label ? label : source.charAt(0).toUpperCase() + source.slice(1);
+  return typeof label === "string" ? label : "";
+}
+
+// The heading over a hold on reviews, named for the reviewer's agent where the deck labels it.
+function reviewsWait(limits) {
+  const agent = sourceLabel(limits, "codex");
+  return agent ? `${agent} reviews wait` : "Reviews wait";
 }
 
 /**
@@ -225,14 +232,14 @@ function limitRows(limits, now) {
     for (const w of windows) {
       if (!w || typeof w.kind !== "string" || !Number.isFinite(w.used)) continue;
       const limit = Number.isFinite(w.limit) ? w.limit : 100;
-      const agent = sourceLabel(limits, source);
+      const agent = sourceLabel(limits, source) || source;
       rows.push({ id: `limit-${source}-${w.kind}`, source, kind: w.kind, label: `${agent} ${windowName(w.kind, w.model)}`, agent,
                   used: w.used, limit, resets: resetText(w.resets, now), stale, over: w.used >= limit, readAt, reported: true });
     }
   }
   const unreported = limits.unreported && typeof limits.unreported === "object" ? limits.unreported : {};
   for (const source of Object.keys(unreported)) {
-    const agent = typeof unreported[source] === "string" && unreported[source] ? unreported[source] : sourceLabel(limits, source);
+    const agent = typeof unreported[source] === "string" && unreported[source] ? unreported[source] : sourceLabel(limits, source) || source;
     rows.push({ id: `limit-${source}`, source, kind: "", label: agent, agent, used: null, limit: 100, resets: "", stale: false,
                 over: false, readAt: null, reported: false });
   }
@@ -467,7 +474,7 @@ function deckModel({ state, offline, error, url, now, versions, setup, link }) {
     uptime: deck && Number.isFinite(deck.started) ? uptime(now - deck.started) : "", managed: Boolean(deck && deck.managed),
     slots: runner.slots, inUse: runner.in_use, idle: runner.idle || 0, paused: Boolean(runner.paused),
     codexHold: (runner.limits && runner.limits.hold && runner.limits.hold.codex) || "",
-    codexWaits: `${sourceLabel(runner.limits, "codex")} reviews wait`,
+    codexWaits: reviewsWait(runner.limits),
     waits: runner.queue_reason || runner.hold || "", waitsLabel: runner.queue_reason ? "Queue waits" : "Quota",
     loopError: runner.error || "",
     others: (state.others || []).map((o) => ({ id: String(o.id), name: o.name || String(o.id), state: o.state || "", kind: o.kind || "",
@@ -503,6 +510,20 @@ function parseSse(buffer) {
   return { events, comments, rest };
 }
 
+// The task commands VS Code registers, each with the question it asks first. Fix checks and Resolve start a new
+// session on the worker the project names now, which need not be the one the task ran on, so they name none.
+const COMMAND_ACTIONS = {
+  accept: { label: "Accept", confirm: (t) => `Accept task #${t.id}? This pushes ${t.branch} and opens a pull request.` },
+  merge: { label: "Merge", confirm: (t) => `Merge the pull request of task #${t.id}?\n${t.pr}` },
+  reject: { label: "Reject", confirm: (t) => `Reject task #${t.id}? Its session is stopped and its worktree removed, uncommitted changes included. The branch stays.` },
+  close: { label: "Close", confirm: (t) => `Close task #${t.id}? Its worktree is removed; the deck refuses while it holds uncommitted changes.` },
+  cut: { label: "Cut tickets", confirm: (t) => `Cut tickets from task #${t.id}'s spec? The tickets skill publishes them to GitHub.` },
+  retry: { label: "Retry" },
+  revise: { label: "Send back" },
+  fix: { label: "Fix checks", confirm: (t) => `Fix the failing checks of task #${t.id}? A new agent session reads the failed jobs' logs and fixes ${t.branch} in its worktree. The project's tests check it, no reviewer checks it, and Accept pushes it to the same pull request.` },
+  resolve: { label: "Resolve", confirm: (t) => `Resolve the merge conflicts of task #${t.id}? A new agent session merges the base into ${t.branch} in its worktree. The project's tests check it, no reviewer checks it again, and Accept pushes it to the same pull request.` },
+};
+
 // The 409 from /api/shutdown, as the question before Stop anyway.
 function stopWarning(busy) {
   const reviewer = (t) => (t.agents && t.agents.reviewer ? `${t.agents.reviewer} ` : "");
@@ -512,6 +533,12 @@ function stopWarning(busy) {
   return `${named.join("; ")}. Stopping cuts ${busy.length > 1 ? "them" : "it"} short, and the deck runs ` +
          `${busy.length > 1 ? "them" : "it"} again after it starts${costs}. ` +
          "Background sessions keep running and the deck picks them up again.";
+}
+
+// The question before Force stop, which is asked when the deck may not answer, so it cannot say which agents run.
+function forceStopWarning(pid) {
+  return `Force stop the deck, pid ${pid}? Reviews and test runs in it end, and the deck runs them again after it starts. ` +
+         "Background sessions keep running.";
 }
 
 // deck.pid: one pid and nothing else.
@@ -1422,7 +1449,7 @@ function taskTabs(task) {
   if (task.waiting && task.asked) tabs.push({ key: "question", label: "Question" });
   else if (task.state === "answered" && task.last) tabs.push({ key: "question", label: "Last message" });
   if (task.report) tabs.push({ key: "report", label: "Report" });
-  if ((task.findings && task.findings.length) || task.review) tabs.push({ key: "findings", label: task.agents && task.agents.reviewer ? `${task.agents.reviewer} findings` : "Findings" });
+  if ((task.findings && task.findings.length) || task.review) tabs.push({ key: "findings", label: task.agents && task.agents.reviewed_by ? `${task.agents.reviewed_by} findings` : "Findings" });
   if (task.worktree) tabs.push({ key: "changes", label: "Changes" });
   if (task.tests) tabs.push({ key: "tests", label: "Tests" });
   if (task.session_id) tabs.push({ key: "session", label: "Session output" });
@@ -1809,7 +1836,7 @@ module.exports = {
   readsTokenHash, MACOS_ONLY, runsHere, REMOTE_WINDOW, refusal, URL_REFUSED, loopbackUrl,
   REDACTION_KINDS, redact,
   taskSections, icon, validSession, attachLine, shellKind, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
-  offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, parsePid,
+  offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, forceStopWarning, COMMAND_ACTIONS, parsePid,
   pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, setupRows, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf,
   KINDS, kindChoices, taskForm, specPrompt, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,

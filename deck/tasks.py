@@ -1250,14 +1250,23 @@ def worker(task):
 
 
 def agents_of(task):
-    """How UI text names the task's agents: the worker that runs its sessions, and the reviewer that last began
-    a review of it, or the deck's first reviewer for a task saved before tasks named theirs."""
-    return {"worker": workers.label(worker(task).name), "reviewer": workers.label(task.get("reviewer") or reviewers.FALLBACK)}
+    """How UI text names the task's agents: the worker that runs its sessions, the reviewer that last began a
+    review of it, and the one that gave its saved verdict, which a later round's review may run on another
+    agent than. A reviewer the task does not record, as one saved before tasks named theirs, is empty."""
+    reviewer, verdict = task.get("reviewer", ""), (task.get("review") or {}).get("reviewer", "")
+    return {"worker": workers.label(worker(task).name), "reviewer": reviewer and workers.label(reviewer),
+            "reviewed_by": verdict and workers.label(verdict)}
+
+
+def sentence(text):
+    """`text` as the start of a sentence: an empty agent's name leaves no space, and the first letter is a capital."""
+    text = text.strip()
+    return text[:1].upper() + text[1:]
 
 
 def state_label(task):
     """The task's state as UI text names it, with its own agents in it."""
-    return LABELS[task["state"]].format(**agents_of(task))
+    return sentence(LABELS[task["state"]].format(**agents_of(task)))
 
 
 def passed_env(cfg):
@@ -1728,9 +1737,12 @@ Task: {task['title']}
 
 SAID_MOST = 12_000  # characters of the author's narrative a revision check is given; its findings section comes whole
 ANSWERS = "## Reviewer's findings"  # the heading a revision's report ends with: each finding and what became of it
+# The heading an older deck asked a revision for, named for its first reviewer: a report written to it before an
+# upgrade is read the same, so a recheck or a retry after the upgrade keeps its answers.
+EARLIER_ANSWERS = f"## {workers.label(reviewers.FALLBACK)} findings"
 
 
-HEADING = re.compile(rf"^{re.escape(ANSWERS)}[ \t]*$", re.MULTILINE)
+HEADING = re.compile(rf"^(?:{re.escape(ANSWERS)}|{re.escape(EARLIER_ANSWERS)})[ \t]*$", re.MULTILINE)
 
 
 def answers_at(text):
@@ -1750,7 +1762,7 @@ def kept_answers(cfg, task):
     text = report(task) if task.get("reported") == task["round"] else ""
     at = answers_at(text)
     said = f"Your report this round answered them so:\n{text[at:].rstrip()}\n" if at >= 0 else ""
-    return (f" {agents_of(task)['reviewer']} then checks this revision against the findings below: end the new {REPORT} with `{ANSWERS}`: "
+    return (f" {agents_of(task)['reviewer'] or 'The reviewer'} then checks this revision against the findings below: end the new {REPORT} with `{ANSWERS}`: "
             "each finding, and either the commit that closes it or why it was not taken.\n"
             f"{json.dumps(earlier[1], indent=1)}\n{said}")
 
@@ -1796,8 +1808,8 @@ def sends_back(cfg, review):
 
 
 def findings_note(findings, task):
-    """The note of a revision round that answers a review of the task."""
-    reviewer = agents_of(task)["reviewer"]
+    """The note of a revision round that answers the task's saved review."""
+    reviewer = agents_of(task)["reviewed_by"] or "The reviewer"
     return (f"\n{reviewer} reviewed your earlier work on this branch. Close each finding "
             "below that shows a defect against the task's stated requirements, with a test that fails without "
             "the fix. A finding that is wrong, or that asks for more than the task states, is not to be built: "
@@ -2062,7 +2074,8 @@ def step_reviewing(cfg, task):
         begin_review(cfg, task)
         return
     review = tools.read_review(result)
-    task["review"] = {"verdict": review["verdict"], "summary": review["summary"], "round": task["round"]}
+    task["review"] = {"verdict": review["verdict"], "summary": review["summary"], "round": task["round"],
+                      "reviewer": task.get("reviewer", "")}
     task["reviewed"] = {"round": task["round"], "head": task["head"]}
     if not sends_back(cfg, review) or not revises(cfg, task):
         task["state"] = "ready"
