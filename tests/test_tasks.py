@@ -43,6 +43,27 @@ class TasksTest(ProjectTest):
     def edits(self):
         return self.fake.edits()
 
+    def on_github(self):
+        """demo's remote is o/r on github.com, which git reaches at the bare origin, as url.<base>.insteadOf sends it
+        there. Each push, fetch and ls-remote the deck starts is kept in self.gits, with the environment it was given."""
+        self.origin = Path(self.temp.name).resolve() / "origin.git"
+        tools.git("config", f"url.{self.origin}.insteadOf", "https://github.com/o/r.git", cwd=self.repo)
+        self.gits = []
+        run = tools.run  # the fake's, which runs git for real
+
+        def recorded(args, *more, **passed):
+            if {"push", "fetch", "ls-remote"} & set(map(str, args)):
+                self.gits.append(([str(arg) for arg in args], passed.get("env")))
+            return run(args, *more, **passed)
+
+        for name, stand_in in (("deck.config.remote_repo", lambda *_, **__: "o/r"), ("deck.tools.run", recorded)):
+            patcher = patch(name, stand_in)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def git_calls(self, verb):
+        return [(args, env) for args, env in self.gits if verb in args]
+
     def transcript(self, uuid, *rows):
         """Write a session's transcript under a fake home; returns that home, for Path.home."""
         projects = Path(self.temp.name) / "fake-home" / ".claude" / "projects" / "-x"
@@ -472,6 +493,67 @@ class TasksTest(ProjectTest):
         self.assertEqual((task["state"], task["pr"], task["pr_head"]), ("pr_open", "https://github.com/o/r/pull/9", head))
         self.assertEqual(self.fake.sent("CreatePull"), [])
         self.assertIn(task["branch"], tools.git("ls-remote", "--heads", "origin", cwd=self.repo))
+
+    def test_accept_pushes_to_github_over_https_with_a_token_git_keeps_nowhere(self):
+        self.on_github()
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        tasks.accept(self.cfg, task)
+        self.assertEqual(task["state"], "pr_open")
+        self.assertIn(task["branch"], tools.git("ls-remote", "--heads", str(self.origin), cwd=self.repo))
+        (args, env), = self.git_calls("push")
+        self.assertIn("https://github.com/o/r.git", args)
+        self.assertEqual(env[tools.CREDENTIAL_VARIABLE], "fake-token")
+        self.assertNotIn("fake-token", " ".join(args))
+        self.assertNotIn("fake-token", (self.repo / ".git" / "config").read_text(encoding="utf-8"))
+        kept = [path for path in (self.repo / ".git").rglob("*") if path.is_file() and b"fake-token" in path.read_bytes()]
+        self.assertEqual(kept, [])
+
+    def test_a_task_starts_from_its_base_as_github_has_it_fetched_with_the_token(self):
+        self.on_github()
+        (self.repo / "README.md").write_text("moved on\n", encoding="utf-8")
+        tools.git("commit", "-qam", "Moved on", cwd=self.repo)
+        tools.git("push", "-q", str(self.origin), "main", cwd=self.repo)
+        moved = tools.git("rev-parse", "HEAD", cwd=self.repo).strip()
+        self.gits.clear()
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.assertEqual(task["base"], moved)
+        self.assertEqual(tools.git("rev-parse", "origin/main", cwd=self.repo).strip(), moved)
+        (args, env), = self.git_calls("fetch")
+        self.assertIn("https://github.com/o/r.git", args)
+        self.assertEqual(env[tools.CREDENTIAL_VARIABLE], "fake-token")
+
+    def test_accept_holds_a_workflow_change_for_the_owner_to_push_and_opens_the_pull_request_after(self):
+        self.on_github()
+        tasks.add(self.cfg, "demo", "dev", "Add a workflow", "Create a workflow")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        workflows = tasks.work(task) / ".github" / "workflows"
+        workflows.mkdir(parents=True)
+        (workflows / "ci.yml").write_text("on: push\n", encoding="utf-8")
+        for _ in ("testing", "reviewing", "ready"):
+            task, = self.tick("done")
+        with self.assertRaisesRegex(tools.Hold, r"\.github/workflows/ci\.yml.*yourself"):
+            tasks.accept(self.cfg, task)
+        self.assertEqual((task["state"], task["held_from"]), ("held", "ready"))
+        self.assertIn(".github/workflows/ci.yml", task["reason"])
+        self.assertEqual(self.git_calls("push"), [])
+        self.assertNotIn(task["branch"], tools.git("ls-remote", "--heads", str(self.origin), cwd=self.repo))
+        # Retry before the owner pushed: ready again, with no session started, and Accept holds it again.
+        tasks.retry(self.cfg, task)
+        self.assertEqual((task["state"], len(self.fake.launched)), ("ready", 1))
+        with self.assertRaisesRegex(tools.Hold, "workflows"):
+            tasks.accept(self.cfg, task)
+        # The owner pushes the branch; Accept then opens the pull request.
+        head = tasks.tree_git(self.cfg, task, "rev-parse", "HEAD").strip()
+        tools.git("push", "-q", str(self.origin), f"{head}:refs/heads/{task['branch']}", cwd=self.repo)
+        tasks.retry(self.cfg, task)
+        tasks.accept(self.cfg, task)
+        self.assertEqual((task["state"], task["pr_head"], len(self.fake.launched)), ("pr_open", head, 1))
 
     def test_a_finished_task_never_asks_for_the_answer_its_session_waited_on(self):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")

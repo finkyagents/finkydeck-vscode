@@ -439,6 +439,43 @@ class CommandTest(ToolsTest):
         self.assertNotIn(fake["text"], str(failed.exception))
 
 
+class CredentialTest(ToolsTest):
+    """The credential helper a push or fetch to GitHub runs with: the token in that one git process's environment."""
+
+    def test_git_gets_the_token_for_github_alone_and_no_helper_it_was_set_up_with_keeps_it(self):
+        root = Path(self.temp.name)
+        repo = root / "repo"
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        stores = [root / "stored", root / "stored-github"]
+        for key, store in zip(("credential.helper", "credential.https://github.com.helper"), stores, strict=True):
+            tools.git("config", key, f"store --file={store}", cwd=repo)
+        url, token = tools.github_url("o/r"), "test-git-token"
+        self.assertEqual(url, "https://github.com/o/r.git")
+        env = tools.credential_env(token)
+
+        def credential(action, text):
+            return subprocess.run(["git", *tools.credentials(url), "credential", action], cwd=repo, input=text,
+                                  env=env, capture_output=True, text=True, encoding="utf-8")
+
+        filled = credential("fill", f"url={url}\n\n")
+        self.assertIn("username=x-access-token\n", filled.stdout)
+        self.assertIn(f"password={token}\n", filled.stdout)
+        # A URL the repository's config rewrites to another host is given nothing, and no one is asked instead.
+        other = credential("fill", "url=https://example.invalid/o/r.git\n\n")
+        self.assertNotEqual(other.returncode, 0)
+        self.assertNotIn(token, other.stdout)
+        # Git hands a token that worked to its helpers to store: none it was set up with is asked.
+        self.assertEqual(credential("approve", filled.stdout + "\n").returncode, 0)
+        self.assertEqual([store for store in stores if store.exists()], [])
+        self.assertNotIn(token, (repo / ".git" / "config").read_text(encoding="utf-8"))
+        self.assertNotIn(tools.CREDENTIAL_VARIABLE, os.environ)
+        # TLS is checked for that URL, whatever the repository's config says.
+        for key in ("http.sslVerify", "http.https://github.com/o.sslVerify"):
+            tools.git("config", key, "false", cwd=repo)
+        checked = tools.git(*tools.credentials(url), "config", "--type=bool", "--get-urlmatch", "http.sslVerify", url, cwd=repo)
+        self.assertEqual(checked.strip(), "true")
+
+
 class AgentEnvironmentTest(ToolsTest):
     """What a session or review is given of the deck's environment."""
 
