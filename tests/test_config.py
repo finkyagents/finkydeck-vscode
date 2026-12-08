@@ -147,6 +147,17 @@ class ConfigTest(DeckTest):
             with self.assertRaises(ValueError):
                 config.load()
 
+    def test_a_project_takes_the_decks_skills_path_unless_it_names_its_own(self):
+        self.write_config('skills_path = "~/dev-skills"\n[projects.a]\npath = "~/a"\n[projects.b]\npath = "~/b"\n'
+                          'skills_path = "/srv/skills"\n[projects.c]\npath = "~/c"\nskills_path = ""\n')
+        loaded = config.load()
+        self.assertEqual((loaded["skills_path"], *(loaded["projects"][name]["skills_path"] for name in "abc")),
+                         ("~/dev-skills", "~/dev-skills", "/srv/skills", ""))
+        self.assertEqual((config.DEFAULTS["skills_path"], config.PROJECT["skills_path"]), ("", ""))
+        self.write_config('[projects.a]\npath = "~/a"\nskills_path = 3\n')
+        with self.assertRaisesRegex(ValueError, "skills_path is a folder, or empty"):
+            config.load()
+
     def test_config_retires_issues_and_checks_board_status(self):
         self.write_config('[board_status]\nmerged = "Shipped"\n[board_status."Acme/1"]\naccepted = "Review"\n'
                           '[projects.f]\npath = "~/f"\nissues = true\n')

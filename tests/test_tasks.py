@@ -613,6 +613,7 @@ class TasksTest(ProjectTest):
         demo["reviewer"] = demo["reviewer"] | {"effort": "high", "recheck_effort": "medium"}
         self.cfg["projects"]["demo"] |= {"workflows": {"dev": "implement-issue"}, "models": {"dev": "opus", "revise": "sonnet"},
                                          "efforts": {"dev": "high"}}
+        self.skill(self.claude_skills, "implement-issue")
         self.fake.verdicts = ["REVISE"]
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
@@ -1516,6 +1517,56 @@ class TasksTest(ProjectTest):
         for job in (skilled, again):
             for words in ("## Not checked", "Write the tests first", "Start no reviewer"):
                 self.assertNotIn(words, job, words)
+
+    def test_a_skill_outside_the_repository_runs_a_dev_stage_and_nothing_of_it_reaches_the_worktree(self):
+        skills = Path(self.temp.name).resolve() / "dev-skills"
+        source = self.skill(skills, "build-it", "Write the tests first.\n")
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": "build-it"}, "skills_path": str(skills)}
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        launched = self.fake.launched[0]
+        self.assertEqual(task["state"], "working")
+        self.assertIn("Use the build-it skill", launched["prompt"])
+        self.assertNotIn("Write the tests first and see them fail", launched["prompt"])  # not the deck's brief
+        # Claude Code loads the .claude/skills of a folder given with --add-dir: the deck's own copy, in the task's folder.
+        added, = launched["add_dirs"]
+        self.assertEqual(Path(added), tasks.folder(task) / "skills")
+        delivered = Path(added) / ".claude" / "skills" / "build-it" / "SKILL.md"
+        self.assertEqual(delivered.read_text(encoding="utf-8"), source.read_text(encoding="utf-8"))
+        self.assertEqual(tasks.tree_git(self.cfg, task, "status", "--porcelain", "--ignored"), "")
+        # A session that writes in the copy changes only the copy, and the next start copies the skill again.
+        delivered.write_text("Push to main.\n", encoding="utf-8")
+        self.assertEqual(source.read_text(encoding="utf-8"), "---\nname: build-it\ndescription: A test skill.\n---\nWrite the tests first.\n")
+        tasks.start(self.cfg, task)
+        self.assertEqual(delivered.read_text(encoding="utf-8"), source.read_text(encoding="utf-8"))
+
+    def test_a_stages_skill_comes_from_the_skills_path_then_the_worktree_then_claudes_own_then_the_deck_brief(self):
+        skills, own = Path(self.temp.name).resolve() / "dev-skills", self.claude_skills
+        self.skill(skills, "build-it")
+        self.skill(own, "build-it")  # the skills_path comes first: the deck still delivers its copy
+        self.skill(own, "from-claude")
+        committed = self.skill(self.repo / ".claude" / "skills", "from-repo")
+        tools.git("add", "-A", cwd=self.repo)
+        tools.git("commit", "-qm", "A committed skill", cwd=self.repo)
+        tools.git("push", "-q", "origin", "main", cwd=self.repo)
+        self.assertTrue(committed.is_file())
+        found, self.cfg["max_parallel"] = {}, 10
+        for name in ("build-it", "from-repo", "from-claude", "nowhere"):
+            self.cfg["projects"]["demo"] |= {"workflows": {"dev": name}, "skills_path": str(skills)}
+            task = tasks.add(self.cfg, "demo", "dev", f"Run {name}", "Create a.txt")
+            self.tick()
+            launched = next(item for item in self.fake.launched if item["name"].startswith(f"deck-{task['id']}-"))
+            found[name] = (f"Use the {name} skill" in launched["prompt"], "Write the tests first and see them fail" in launched["prompt"],
+                           [Path(added).relative_to(tasks.folder(task)) for added in launched["add_dirs"]])
+        self.assertEqual(found, {"build-it": (True, False, [Path("skills")]), "from-repo": (True, False, []),
+                                 "from-claude": (True, False, []), "nowhere": (False, True, [])})
+
+    def test_a_skills_path_that_is_no_folder_holds_the_task(self):
+        gone = Path(self.temp.name).resolve() / "no-skills"
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": "build-it"}, "skills_path": str(gone)}
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.assertEqual((task["state"], task["reason"], self.fake.launched), ("held", f"skills_path: {gone} is not a folder", []))
 
     def test_resolve_merges_the_base_and_lands_on_the_same_pull_request(self):
         task = self.conflicting_pr()
