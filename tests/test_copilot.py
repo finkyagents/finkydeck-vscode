@@ -444,6 +444,42 @@ class CopilotTaskTest(ProjectTest):
         self.assertNotIn("Write the tests first and see them fail", prompt)  # not the deck's brief
         self.assertEqual(tasks.tree_git(self.cfg, task, "status", "--porcelain", "--ignored"), "")
 
+    def started_with_skill(self, name, pass_env=()):
+        """A dev task on Copilot whose stage skill `name` is in the skills_path, once it is working: its copies' folder
+        and the brief its session was given. What the test put in the repository is committed and pushed first."""
+        skills = Path(self.temp.name).resolve() / "dev-skills"
+        self.skill(skills, name)
+        for args in (["add", "-A"], ["commit", "-qm", "Skills of the project"], ["push", "-q", "origin", "main"]):
+            tools.git(*args, cwd=self.repo)
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": name}, "skills_path": str(skills), "pass_env": list(pass_env)}
+        number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")["id"]
+        task = self.pass_until(number, lambda task: task["state"] == "working")
+        prompt = next(arg for arg in FakeCopilot.args(number, task["session_id"], 1) if arg.startswith("--prompt="))
+        return tasks.folder(task) / "deck-skills" / ".claude" / "skills", prompt
+
+    def test_the_copy_for_copilot_takes_a_name_no_skill_copilot_finds_before_it_has(self):
+        # Copilot runs a project skill, or one of its own, over an added one of the same name: by its folder's
+        # name, or by the name its SKILL.md gives.
+        self.skill(self.repo / ".github" / "skills", "deck-skills-build-it")
+        own = Path(self.temp.name).resolve() / "copilot-home"
+        mine = own / "skills" / "mine" / "SKILL.md"
+        mine.parent.mkdir(parents=True)
+        mine.write_text("---\nname: 'deck-skills-build-it-2'\ndescription: Mine.\n---\nMine.\n", encoding="utf-8")
+        with patch.dict(os.environ, {"COPILOT_HOME": str(own)}):
+            copies, prompt = self.started_with_skill("build-it", ["COPILOT_HOME"])
+        self.assertEqual([path.name for path in copies.iterdir()], ["deck-skills-build-it-3"])
+        self.assertIn("name: deck-skills-build-it-3\n", (copies / "deck-skills-build-it-3" / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertIn("Use the deck-skills-build-it-3 skill", prompt)
+
+    def test_the_copy_of_a_skill_with_a_long_name_takes_one_copilot_accepts(self):
+        name = "build-" + "x" * 58  # the longest name Copilot takes for a skill: 64 characters
+        cut = f"deck-skills-build-{'x' * 46}"
+        self.skill(self.repo / ".claude" / "skills", cut)
+        copies, prompt = self.started_with_skill(name)
+        told = f"deck-skills-build-{'x' * 44}-2"
+        self.assertEqual(([path.name for path in copies.iterdir()], len(told)), ([told], 64))
+        self.assertIn(f"Use the {told} skill", prompt)
+
     def test_a_deck_home_relative_to_the_deck_s_folder_gives_copilot_the_copy_s_absolute_folder(self):
         skills = Path(self.temp.name).resolve() / "dev-skills"
         self.skill(skills, "build-it")
