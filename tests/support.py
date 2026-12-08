@@ -81,7 +81,7 @@ class DeckTest(unittest.TestCase):
 
 class ProjectTest(DeckTest):
     """A test with the project demo: a git checkout whose origin is a bare repository, with the commands
-    deck.tools starts faked and gh answering for the fake board acme/1. git runs for real."""
+    deck.tools starts faked and the GitHub client's double answering for the fake board acme/1. git runs for real."""
 
     def setUp(self):
         from deck import events, tools  # here, not at the top, as in fake_tools
@@ -194,7 +194,7 @@ class FakeTools:
         self.blocked_rows = []  # the open issues GitHub lists by the blocked label
         self.prepares = []  # the prepare command of each test run
         self.timeouts = []  # ("tests" or "review", seconds) per run started
-        self.github = None  # a fake board with answer(body), for gh api graphql --input <file>
+        self.github = None  # a fake board with answer(body), for the GraphQL calls the client sends it
         # The pull request, in the fields of GitHub's GraphQL PullRequest; statusCheckRollup is its head's checks.
         self.pr_view = {"state": "OPEN", "statusCheckRollup": [], "mergeable": "MERGEABLE", "baseRefName": "main"}
         self.merge_error = ""  # GitHub's refusal of any merge, if anything
@@ -245,13 +245,8 @@ class FakeTools:
         return self.gh_answer([str(arg) for arg in args])
 
     def gh_answer(self, args):
-        """What gh prints for `args`, or the Hold the deck's run raises when gh fails."""
-        command = tuple(args[1:3])
-        if command == ("api", "graphql") and args[3:4] == ["--input"]:
-            if self.github is None:
-                raise self.hold("`gh api graphql` failed: this test has no fake board")
-            return self.github.answer(Path(args[4]).read_text(encoding="utf-8"))
-        raise self.hold(f"`gh {' '.join(args[1:3])}` failed: this fake gh answers only the board's calls")
+        """The Hold the deck's run raises when gh fails: the deck's GitHub calls go through its client."""
+        raise self.hold(f"`gh {' '.join(args[1:3])}` failed: the deck's GitHub calls go through its client, not gh")
 
     def sent(self, operation):
         """What each pull request call of `operation` sent, in order: CreatePull and EditPull a REST body,
@@ -402,7 +397,7 @@ class FakeAPI(urllib.request.HTTPSHandler):
 
 
 class FakeGitHub:
-    """GitHub's GraphQL API as `gh api graphql --input <file>` reaches it, for one synthetic board:
+    """GitHub's GraphQL API as the deck's client reaches it, for one synthetic board:
     acme/1, holding issues, a pull request and a draft of the repository acme/widgets. Nothing here
     comes from a real project."""
     STATUS = (("s_backlog", "Backlog"), ("s_ready", "Ready"), ("s_progress", "In progress"), ("s_review", "In review"),
@@ -472,7 +467,7 @@ class FakeGitHub:
         if operation in self.fail:
             from deck import tools  # here, not at the top, as in fake_tools
 
-            raise tools.Hold(f"`gh api graphql` failed: gh: {operation} refused")
+            raise tools.Hold(f"{operation} refused")
         data = getattr(self, operation)(variables)
         return json.dumps({"data": data} if "errors" not in data else data)
 
