@@ -538,6 +538,11 @@ BROAD = f"O:{SID}D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;{SID})"  # as a fold
 FOLDER, FILE = f"O:{SID}D:P(A;OICI;FA;;;{SID})", f"O:{SID}D:P(A;;FA;;;{SID})"
 
 
+# SDDL writes a well-known account by its alias: LA is the computer's built-in Administrator, which a cloud computer
+# such as a CI runner renames to the account it signs in as, here the user.
+ALIASES = {"SY": "S-1-5-18", "BA": "S-1-5-32-544", "WD": "S-1-1-0", "CO": "S-1-3-0", "LA": SID}
+
+
 def kept(name, text, size=None):
     """What FakeAccess notes as system makes a file or folder there already the user's alone: its list, then its owner."""
     return [(name, "set", text, size), (name, "owner", SID, size)]
@@ -617,6 +622,15 @@ class FakeAccess:
         self.texts.append(ctypes.create_unicode_buffer(self.lists.get(inode, BROAD)))
         self.give(out, 2000 + len(self.texts) - 1)
         return 0
+
+    def ConvertStringSidToSidW(self, text, out):
+        if text not in ALIASES and not text.startswith("S-"):
+            return 0
+        self.texts.append(ctypes.create_unicode_buffer(ALIASES.get(text, text)))
+        return self.give(out, 2000 + len(self.texts) - 1)
+
+    def ConvertSidToStringSidW(self, sid, out):
+        return self.give(out, ctypes.addressof(self.texts[sid.value - 2000]))
 
     def ConvertSecurityDescriptorToStringSecurityDescriptorW(self, described, revision, info, out, size):
         return self.give(out, ctypes.addressof(self.texts[described.value - 2000]))
@@ -737,6 +751,21 @@ class WindowsPrivateTest(unittest.TestCase):
         with self.assertRaisesRegex(OSError, "Windows error 5"):
             tokens.write([])
         self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_the_user_is_known_by_the_alias_windows_writes_for_the_account_as_by_its_sid(self):
+        (self.home / "boards").mkdir(parents=True)
+        (self.home / tokens.FILE).write_text('{"pairs": []}\n', encoding="utf-8")
+        own = BROAD.replace(SID, "LA")  # what a user who is the built-in Administrator reads, made by plain calls
+        self.access.lists = {path.stat().st_ino: own for path in (self.home, self.home / "boards", self.home / tokens.FILE)}
+        config.make_home()
+        self.assertEqual(sorted(self.access.done), sorted(kept(tokens.FILE, FILE, 14) + kept("boards", FOLDER) +
+                                                          kept("home", FOLDER)))
+        self.access.lists = {path.stat().st_ino: text.replace(SID, "LA")
+                             for path, text in ((self.home, FOLDER), (self.home / tokens.FILE, FILE))}
+        self.assertTrue(system.user_alone(self.home, folder=True))
+        self.assertEqual(tokens.load(), ([], []))
+        self.access.lists[self.home.stat().st_ino] = FOLDER.replace(SID, "LG")  # an alias Windows names another by
+        self.assertFalse(system.user_alone(self.home, folder=True))
 
     def test_a_private_file_windows_will_not_make_the_users_alone_is_never_written(self):
         tokens.write([])
