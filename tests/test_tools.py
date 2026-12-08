@@ -679,7 +679,7 @@ class SignInTest(ToolsTest):
             tools._signed_in.clear()
         asked, spawn = self.answers()
         with patch("deck.tools.spawn", spawn):
-            self.assertTrue(tools.signed_in("copilot"))  # no status command known for it
+            self.assertTrue(tools.signed_in("aider"))  # no way known to read its sign-in
         self.assertEqual(asked, [])
 
     def test_a_sign_in_is_read_again_only_after_a_while_and_a_sign_out_every_time(self):
