@@ -14,7 +14,6 @@ import stat
 import sys
 import threading
 import time
-import urllib.parse
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -1584,7 +1583,7 @@ def collect(cfg, task):
         # The pull request's change is now what the branch adds to the base it merged, so tests, Codex
         # and the Changes tab read it from there, not from where the branch was first cut.
         task["base"] = task.pop("resolving")["sha"]
-        task["unreviewed"] = task["round"]
+        task["unreviewed"] = task["resolved"] = task["round"]
     if task.pop("fixing", None):
         task["unreviewed"] = task["round"]
     if task["head"] == task["base"]:
@@ -1616,8 +1615,18 @@ def unmerged(cfg, task):
 
 def unresolved(cfg, task, why):
     """Send a task whose resolve session failed back to its pull request, for you to resolve by hand. Its worktree goes
-    back to the pull request's head, so no half-done merge is left in the way of a later Resolve."""
-    tree_git(cfg, task, "reset", "-q", "--hard", task["pr_head"])
+    back to the pull request's head, so no half-done merge is left in the way of a later Resolve; a worktree the session
+    left on another branch, or on none, is left as it is, as resetting it would move that branch instead."""
+    try:
+        on = tree_git(cfg, task, "symbolic-ref", "-q", "HEAD").strip()
+    except Hold:  # a detached HEAD
+        on = ""
+    if on == f"refs/heads/{task['branch']}":
+        tree_git(cfg, task, "reset", "-q", "--hard", task["pr_head"])
+    else:
+        why += (f" The worktree is on {on.removeprefix('refs/heads/') or 'a detached HEAD'}, not the task's branch "
+                f"{task['branch']}, so the deck left it as it is: check out {task['branch']} there before you start "
+                "Resolve again.")
     del task["resolving"]
     back_to_pull_request(task, why)
 
@@ -2044,6 +2053,9 @@ def follow_session(cfg, task, session, now):
     past stage_minutes."""
     if now.word == "done":
         finish_turn(cfg, task)
+    elif now.word in ("failed", "stopped") and task.get("resolving"):
+        # Ended: nothing writes to the worktree any more, so it can go back to the pull request's head.
+        unresolved(cfg, task, f"The resolve session {now.word}" + (f": {now.detail}" if now.detail else "") + ".")
     elif now.word in ("failed", "stopped"):
         raise Hold(f"The background session {now.word}")
     elif time.time() - task["launched"] - task.get("waited", 0) > cfg["stage_minutes"] * 60:
@@ -2479,14 +2491,15 @@ def accept(cfg, task):
                    + (f"; and {len(found) - 20} more places" if len(found) > 20 else "")
                    + ". Nothing was pushed. Retry has a session take it out, rewriting the commits it is in.")
     url = remote_url(project, push=True)
-    if url:
-        owner_pushes(cfg, task, pushed, url)
+    there = owner_pushed(cfg, task, pushed, url)
     # The bot's token is minted, or a kept one tried on the repository, before the push, so a key or App that fails
     # leaves nothing pushed.
     bot = None if task.get("pr") or ours else github.bot_installation(project, cfg.get("github_app_id", ""))
     if bot:
         bot.reaching()
-    push(cfg, task, url, pushed)
+    if not there:
+        push(cfg, task, url, pushed)
+    task.pop("resolved", None)
     if task.get("pr"):
         # A resolved merge, pushed to the pull request the task already has. GitHub may not show the new
         # head yet; Merge matches it with --match-head-commit, and the next check reads the PR again.
@@ -2511,13 +2524,13 @@ def accept(cfg, task):
 
 def push(cfg, task, url, pushed):
     """Push exactly that commit to that branch: no tags (push.followTags) and no submodules go with it. A resolved
-    merge GitHub would not take goes back to its pull request."""
+    merge GitHub would not take goes back to its pull request; any other push that fails leaves the task ready."""
     project = cfg["projects"][task["project"]]
     sent = ("push", "--no-follow-tags", "--recurse-submodules=no", url or project["remote"], f"{pushed}:refs/heads/{task['branch']}")
     try:
         with_token(task, project, url, *sent) if url else tree_git(cfg, task, *sent, timeout=120)
     except Hold as error:
-        if not task.get("pr"):
+        if task.get("resolved") != task["round"]:
             raise
         back_to_pull_request(task, f"The resolved merge could not be pushed: {error}")
         raise Hold(f"{task['resolve_error']} {BY_HAND}") from None
@@ -2530,18 +2543,25 @@ def back_to_pull_request(task, why):
     """Put a task whose resolve failed back on its pull request, which still conflicts, saying why, for you to resolve
     by hand; a later Resolve is yours to start. The next pass reads the pull request again."""
     task.update(state="pr_open", conflicts=True, resolve_error=redact.redact(why), pr_checked=0)
+    task.pop("resolved", None)
     save(task)
 
 
 def remote_url(project, push=False):
     """The HTTPS URL of the project's GitHub repository when its remote (where it pushes, with push) is reached over
     HTTPS, which git reaches with the deck's token; "" for a remote reached over SSH, as your own config may send
-    GitHub's HTTPS URLs, or one not on GitHub: git reaches those as you set it up."""
-    repo = config.remote_repo(str(project["path"]), project["remote"], push=push)
-    if not repo:
-        return ""
+    GitHub's HTTPS URLs, or one not on GitHub: git reaches those as you set it up. The remote is read now, and must
+    reach the repository the deck loaded for the project, which it opens pull requests in: the token goes nowhere
+    else, and a push goes nowhere else over any transport."""
     used = tools.git("remote", "get-url", *(["--push"] if push else []), project["remote"], cwd=project["path"]).strip()
-    return tools.github_url(repo) if urllib.parse.urlsplit(used).scheme == urllib.parse.urlsplit(tools.GITHUB_GIT).scheme else ""
+    repo = tools.github_https_repo(used)
+    reaches = repo or (config.github_repo(used) if push else "")
+    loaded = project.get("push_repo" if push else "repo") or ""
+    if (repo or (push and loaded)) and reaches.lower() != loaded.lower():
+        raise Hold(f"The project's remote {project['remote']} now {'pushes to' if push else 'fetches from'} "
+                   f"{reaches or 'a repository not on GitHub'}, not {loaded or 'the repository the deck read when it started'}; "
+                   "nothing was sent. Restart the deck so it reads the remote again, or point the remote back.")
+    return tools.github_url(repo) if repo else ""
 
 
 def own_repository(task, project):
@@ -2593,20 +2613,24 @@ def workflow_changes(cfg, task, pushed):
     return sorted({os.fsdecode(name) for name in (each + b"\0" + whole).split(b"\0") if name})
 
 
-def owner_pushes(cfg, task, pushed, url):
-    """Hold a task whose branch changes a workflow, which neither GitHub App the deck pushes as may do, until the
-    owner has pushed `pushed` to its branch: Accept then finds it there and opens the pull request."""
+def owner_pushed(cfg, task, pushed, url):
+    """Whether the owner has pushed `pushed` to the task's branch, as one that changes a workflow needs; False when it
+    changes none. Neither GitHub App the deck pushes as may change a workflow, and over SSH the deck would push as
+    you: either way a session's workflow is yours to publish. Until you have, the task is held; Accept then finds the
+    commit there, pushes nothing, and opens the pull request. `url` is the remote's HTTPS URL, read with the token."""
     changed = workflow_changes(cfg, task, pushed)
     if not changed:
-        return
-    there = with_token(task, cfg["projects"][task["project"]], url, "ls-remote", url, f"refs/heads/{task['branch']}")
+        return False
+    project, ref = cfg["projects"][task["project"]], f"refs/heads/{task['branch']}"
+    there = (with_token(task, project, url, "ls-remote", url, ref) if url
+             else tree_git(cfg, task, "ls-remote", project["remote"], ref, timeout=120, tree=False))
     if there.split()[:1] == [pushed]:
-        return
+        return True
     task["owner_push"] = True
-    remote = cfg["projects"][task["project"]]["remote"]
-    hold_ready(task, f"The branch changes GitHub Actions workflows, which the deck's GitHub token may not push: "
+    hold_ready(task, "The branch changes GitHub Actions workflows, which only you push: "
                f"{', '.join(changed[:20])}" + (f" and {len(changed) - 20} more" if len(changed) > 20 else "")
-               + f". Push it yourself with `git push {remote} {pushed}:refs/heads/{task['branch']}`, then Retry and Accept.")
+               + f". Push it yourself with `git push {project['remote']} {pushed}:{ref}`, then Retry and Accept.")
+    return False
 
 
 def pushed_ledger(cfg, task, pushed):

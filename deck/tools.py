@@ -169,6 +169,13 @@ def github_url(repo):
     return f"{GITHUB_GIT}/{repo}.git"
 
 
+def github_https_repo(url):
+    """owner/name of a GitHub repository's HTTPS URL, which git reaches with the deck's token; "" for any other URL,
+    such as one over SSH or with a user name of its own, which git reaches as you set it up."""
+    found = re.fullmatch(re.escape(GITHUB_GIT) + r"/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?", url.strip())
+    return f"{found[1]}/{found[2]}" if found and found[2] not in (".", "..") else ""
+
+
 def credentials(url):
     """The git options that give the token in credential_env to GitHub for `url`, and to no other host."""
     scheme = GITHUB_GIT.partition(":")[0]
