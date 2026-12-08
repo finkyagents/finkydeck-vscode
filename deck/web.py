@@ -457,13 +457,12 @@ def notes(task, cfg=None):
 
 
 def pull_request_notes(task):
-    """What went wrong around the pull request: its link on the issue, or a resolved merge that was not pushed."""
+    """What went wrong around the pull request: its link on the issue, or a resolve that failed."""
     found = []
     if task.get("link_error"):
         found.append(f"The pull request's link was not commented on issue #{task.get('issue')}: {task['link_error']}")
     if task.get("resolve_error"):
-        found.append(f"The resolved merge could not be pushed: {task['resolve_error']}. Resolve the conflict by hand and "
-                     "push it to the pull request.")
+        found.append(f"{task['resolve_error']} {tasks.BY_HAND}")
     return found
 
 

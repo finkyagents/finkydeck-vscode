@@ -1565,8 +1565,10 @@ def collect_report(cfg, task):
 def collect(cfg, task):
     """A session finished: keep its report, commit what it left, send it on."""
     take_report(task)
-    if task.get("resolving"):
-        merged(cfg, task)
+    why = task.get("resolving") and unmerged(cfg, task)
+    if why:
+        unresolved(cfg, task, why)
+        return
     if task.get("fixing") and not tree_git(cfg, task, "status", "--porcelain").strip() and (
             tree_git(cfg, task, "rev-parse", "HEAD").strip() == task["fixing"]["head"]):
         # Nothing this branch can fix: the pull request stays as it was, and the report says why.
@@ -1598,17 +1600,26 @@ def collect(cfg, task):
         after_tests(cfg, task)
 
 
-def merged(cfg, task):
-    """Refuse a resolve session's work unless it merged the base and left no conflict unresolved."""
-    unmerged = tree_git(cfg, task, "diff", "--name-only", "--diff-filter=U").split()
-    if unmerged:
-        raise Hold("The session left merge conflicts unresolved in " + ", ".join(unmerged[:5])
-                   + (f" and {len(unmerged) - 5} more" if len(unmerged) > 5 else ""))
+def unmerged(cfg, task):
+    """Why a resolve session's work is refused: it left a conflict unresolved, or did not merge the base; "" when
+    it merged the base and resolved every conflict."""
+    files = tree_git(cfg, task, "diff", "--name-only", "--diff-filter=U").split()
+    if files:
+        return ("The resolve session left merge conflicts unresolved in " + ", ".join(files[:5])
+                + (f" and {len(files) - 5} more" if len(files) > 5 else "") + ".")
     try:
         tree_git(cfg, task, "merge-base", "--is-ancestor", task["resolving"]["sha"], "HEAD")
-    except Hold as error:
-        raise Hold(f"The session did not merge {task['resolving']['ref']} into the branch; "
-                   "read its report and log") from error
+    except Hold:
+        return f"The resolve session did not merge {task['resolving']['ref']} into the branch; its report says why."
+    return ""
+
+
+def unresolved(cfg, task, why):
+    """Send a task whose resolve session failed back to its pull request, for you to resolve by hand. Its worktree goes
+    back to the pull request's head, so no half-done merge is left in the way of a later Resolve."""
+    tree_git(cfg, task, "reset", "-q", "--hard", task["pr_head"])
+    del task["resolving"]
+    back_to_pull_request(task, why)
 
 
 def tests_file(task):
@@ -2508,16 +2519,18 @@ def push(cfg, task, url, pushed):
     except Hold as error:
         if not task.get("pr"):
             raise
-        back_to_pull_request(task, str(error))
+        back_to_pull_request(task, f"The resolved merge could not be pushed: {error}")
+        raise Hold(f"{task['resolve_error']} {BY_HAND}") from None
 
 
-def back_to_pull_request(task, error):
-    """Put a task whose resolved merge GitHub would not take back on its pull request, which still conflicts, for you
-    to resolve by hand; a later Resolve or Accept is yours to start."""
-    task.update(state="pr_open", conflicts=True, resolve_error=redact.redact(error))
+BY_HAND = "Resolve the conflict by hand and push it to the pull request."
+
+
+def back_to_pull_request(task, why):
+    """Put a task whose resolve failed back on its pull request, which still conflicts, saying why, for you to resolve
+    by hand; a later Resolve is yours to start. The next pass reads the pull request again."""
+    task.update(state="pr_open", conflicts=True, resolve_error=redact.redact(why), pr_checked=0)
     save(task)
-    raise Hold(f"The resolved merge could not be pushed: {task['resolve_error']}. Resolve the conflict by hand, on the "
-               "pull request or in the worktree, and push it there.")
 
 
 def remote_url(project, push=False):
