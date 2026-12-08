@@ -1702,19 +1702,29 @@ class TasksTest(ProjectTest):
         task, = self.tick()
         self.assertFalse({"conflicts", "resolve_error"} & set(task))
 
-    def test_a_resolve_that_leaves_conflicts_is_held(self):
+    def assert_back_on_its_pull_request(self, task, why):
+        """The resolve failed: the task is on its pull request again, still conflicting, with a note to resolve it by
+        hand, and its worktree is back at the pull request's head, with no merge under way."""
+        self.assertEqual((task["state"], task["conflicts"]), ("pr_open", True))
+        self.assertNotIn("resolving", task)
+        self.assertIn(why, task["resolve_error"])
+        self.assertTrue(any(why in note and "by hand" in note for note in web.notes(task, self.cfg)))
+        self.assertEqual(tasks.tree_git(self.cfg, task, "rev-parse", "HEAD").strip(), task["pr_head"])
+        self.assertEqual(tasks.tree_git(self.cfg, task, "status", "--porcelain", "--untracked-files=no"), "")
+        launched = len(self.fake.launched)
+        task, = self.tick()
+        self.assertEqual((task["state"], len(self.fake.launched)), ("pr_open", launched))  # no session tries again
+        tasks.resolve(self.cfg, task)  # yours to start again
+        self.assertEqual(task["state"], "queued")
+
+    def test_a_resolve_that_leaves_conflicts_goes_back_to_its_pull_request(self):
         task = self.conflicting_pr()
         tasks.resolve(self.cfg, task)
         task, = self.tick()
         self.git_in(task, "merge", "origin/main", check=False)
         (tasks.work(task) / tasks.REPORT).write_text("Could not decide.\n", encoding="utf-8")
         task, = self.tick("done")
-        self.assertEqual((task["state"], task["held_from"]), ("held", "working"))
-        self.assertIn("unresolved in a.txt", task["reason"])
-        tasks.retry(self.cfg, task)  # a new session tries the merge again, with the same brief
-        task, = self.tick()
-        self.assertIn(f"`git merge {task['resolving']['sha']}`", self.fake.launched[-1]["prompt"])
-        self.assertIn("earlier attempt", self.fake.launched[-1]["prompt"])
+        self.assert_back_on_its_pull_request(task, "unresolved in a.txt")
 
     def test_resolve_merges_the_base_the_pull_request_has_now(self):
         task = self.conflicting_pr()
@@ -1770,14 +1780,13 @@ class TasksTest(ProjectTest):
             task, = self.tick()
         self.assertIn("> Keep the per-key limit.", self.fake.launched[-1]["prompt"])
 
-    def test_a_resolve_that_did_not_merge_the_base_is_held(self):
+    def test_a_resolve_that_did_not_merge_the_base_goes_back_to_its_pull_request(self):
         task = self.conflicting_pr()
         tasks.resolve(self.cfg, task)
         task, = self.tick()
         self.edit(task, "rewrote it instead\n")
         task, = self.tick("done")
-        self.assertEqual(task["state"], "held")
-        self.assertIn("did not merge origin/main", task["reason"])
+        self.assert_back_on_its_pull_request(task, "did not merge origin/main")
 
     def test_a_merge_of_a_pull_request_github_finds_conflicting_offers_resolve(self):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
