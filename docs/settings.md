@@ -313,8 +313,16 @@ Claude Code loads the skills of such a folder. The copy is made again at every s
 worktree, so nothing of it is committed or shows in `git status`, and a session that writes in it changes no
 skill another session runs. A relative link in the skill is copied as the file it leads to; a link that
 leads nowhere or round a loop is left out, and so is a link of a worktree's skill that leads out of the worktree. A worktree's skill whose folder or
-`SKILL.md` is a link out of the worktree holds the task. A `skills_path` that is not a folder holds the task. Copilot takes no added
-folder, so a Copilot worker is told the skill's name alone.
+`SKILL.md` is a link out of the worktree holds the task. A `skills_path` that is not a folder holds the task.
+
+A Copilot worker gets the copy of a `skills_path` skill the same way, in the same `deck-skills` folder: its
+`.claude/skills` comes first in `COPILOT_SKILLS_DIRS`, the comma-separated list of folders Copilot loads
+added skills from, ahead of any list your `pass_env` gives it, and every later turn of the session gets it
+too. A deck home whose path has a comma holds the task, since Copilot splits the list there. Copilot loads
+the worktree's skills itself, so a skill found anywhere else is told by its name alone. Copilot runs a
+project skill, one of its own (`~/.copilot/skills`, `~/.agents/skills`) or a plugin's over an added one of
+the same name, and has no other name for the added one: give the skill in `skills_path` a name of its own
+to run it.
 
 Claude Code runs a managed skill over its own folder's, that over the project's of the same name, and each
 over one in an added folder, which then runs as `deck-skills:<name>`. The project's are the worktree's, or the

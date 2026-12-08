@@ -33,6 +33,7 @@ import signal
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 from . import config, system, tools
 from .workers import Capabilities, State, Worker
@@ -90,13 +91,19 @@ class Turns(Worker):
         """None: what a turn used is read in the agent's own unit (`used`), not in tokens per model."""
         return None
 
-    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=(), budget=None):
+    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=(), budget=None,
+              skills=()):
         args = self.command(prompt, mode, model, effort, add_dirs, settings, budget)
         how = {"mode": mode, "model": model, "effort": effort, "add_dirs": [str(path) for path in add_dirs], "settings": settings,
-               "budget": budget}
-        env = tools.agent_env(self.name, pass_env)
+               "budget": budget, "skills": [str(path) for path in skills]}
+        env = self.environment(pass_env, skills)
         start_turn(session_folder(name), args, cwd, env, self.name, how=how, **self.noted(env, cwd))
         return name
+
+    def environment(self, pass_env, skills):
+        """The environment a turn starts with: agent_env's, and what gives the agent the stage's skill the deck
+        delivered in `skills`, which the base gives none of."""
+        return tools.agent_env(self.name, pass_env)
 
     def noted(self, env, cwd):
         """What else a turn's record keeps of how it ran with `env` in `cwd`, beyond what every turn's keeps."""
@@ -163,7 +170,7 @@ class Turns(Worker):
         path = session_folder(session_id)
         args = self.resume(self.own(session_id, "resume"), "continue" if words is None else words, *first_run(path))
         told = {} if words is None else {"told": words}
-        env = tools.agent_env(self.name, pass_env)
+        env = self.environment(pass_env, delivered(path))
         start_turn(path, args, cwd, env, self.name, **told, **self.noted(env, cwd))
 
     def own(self, session_id, purpose):
@@ -277,12 +284,24 @@ def first_run(path):
     """How the session's first turn that started ran, as `resume` takes it after the prompt: mode, model,
     effort, add_dirs, settings and budget. One that could not start left no record, so that turn may not be
     number 1. Records that do not say run the next turn with the agent's own."""
-    how = next((how for number in range(1, last(path) + 1)
-                if isinstance(how := read_record(path, number).get("how"), dict)), {})
+    how = first_how(path)
     add_dirs, budget = how.get("add_dirs"), how.get("budget")
     return (*(str(how.get(key) or "") for key in ("mode", "model", "effort")),
             tuple(map(str, add_dirs)) if isinstance(add_dirs, list) else (), str(how.get("settings") or ""),
             budget if isinstance(budget, (int, float)) and not isinstance(budget, bool) else None)
+
+
+def first_how(path):
+    """How the session's first turn that started ran, as its record keeps it; {} when none says."""
+    return next((how for number in range(1, last(path) + 1)
+                 if isinstance(how := read_record(path, number).get("how"), dict)), {})
+
+
+def delivered(path):
+    """The folders the deck delivered the stage's skill in for the session's first turn that started, which a
+    later turn finds it in too."""
+    skills = first_how(path).get("skills")
+    return [Path(folder) for folder in skills if isinstance(folder, str)] if isinstance(skills, list) else []
 
 
 def last(path, pattern="*.json"):

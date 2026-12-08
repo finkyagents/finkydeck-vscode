@@ -30,6 +30,7 @@ LIMITS = re.compile(r"rate limit|quota|AI credit|session limit", re.IGNORECASE)
 MODES = {"bypassPermissions": ("--allow-all",), "auto": ("--assisted-approval",), "acceptEdits": ("--allow-tool=write",)}
 # The tokens Copilot takes from its environment before any stored sign-in, in its order; agent_env passes only the first.
 TOKENS = ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
+SKILLS_DIRS = "COPILOT_SKILLS_DIRS"  # the folders, a comma-separated list, Copilot loads added skills from
 KEYCHAIN = "copilot-cli"  # the Keychain service `copilot login` keeps each account's credential under, as host:login
 SECONDS = 20  # the most one look for Copilot's sign-in takes, its Keychain and gh calls together
 # A JSON string, kept whole, or a comment, dropped: Copilot takes comments anywhere in its JSON files.
@@ -66,6 +67,18 @@ class Copilot(turns.Turns):
 
     def reopen(self, own):
         return [self.name, "--disable-builtin-mcps", "--resume", own]
+
+    def environment(self, pass_env, skills):
+        # Copilot loads the skills of each folder COPILOT_SKILLS_DIRS lists, after the project's, its own and its
+        # plugins', and of two with one name the first it finds: the deck's copy comes before the owner's list.
+        env = super().environment(pass_env, skills)
+        folders = [str(Path(folder) / ".claude" / "skills") for folder in skills]
+        if split := next((folder for folder in folders if "," in folder), None):
+            raise tools.Hold(f"Copilot reads COPILOT_SKILLS_DIRS as a list split at each comma, so it cannot find the "
+                             f"stage's skill in {split}: give the deck a home whose path has no comma")
+        if listed := ",".join(filter(None, [*folders, env.get(SKILLS_DIRS)])):
+            env[SKILLS_DIRS] = listed
+        return env
 
     def noted(self, env, cwd):
         # The session store the turn uses, as an absolute path: Copilot reads a relative COPILOT_HOME from its cwd.

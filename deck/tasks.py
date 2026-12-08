@@ -1234,11 +1234,10 @@ def start(cfg, task, note="", labels=None):
     since = time.time()
     agent, (model, effort) = workers.of(cfg, task["project"]), profile(cfg, task)
     skill, source = skill_of(cfg, task, agent)
-    # The skill's folder first: of two added folders, Claude Code runs the first one's skill under its own name.
-    add_dirs = [*deliver(task, source), *add_dirs]
+    skills = deliver(task, source)
     try:
         session_id = agent.start(work(task), task["session"], brief(cfg, task, note, skill), project["permission_mode"], model,
-                                 effort, add_dirs, settings, env_of(cfg, task, agent), budget(cfg, task, agent))
+                                 effort, add_dirs, settings, env_of(cfg, task, agent), budget(cfg, task, agent), skills)
     except Hold as error:
         unchecked = preflight.unchecked(project) if agent.name == "claude" else ""
         if not unchecked:
@@ -1288,7 +1287,8 @@ def env_of(cfg, task, agent):
     return passed_env(cfg) if agent.name == "claude" else sorted(cfg["projects"][task["project"]]["pass_env"])
 
 
-# The folder, in a task's own folder, that a session is given with --add-dir for the skill the deck copies there.
+# The folder, in a task's own folder, that a session is given for the skill the deck copies there: Claude Code with
+# --add-dir, Copilot in COPILOT_SKILLS_DIRS.
 # Claude Code runs an added folder's skill under this name, as deck-skills:<name>, when another skill has its name.
 ADDED_SKILLS = "deck-skills"
 
@@ -1298,12 +1298,16 @@ def skill_of(cfg, task, agent):
     A skill is looked for in the skills_path, then in the worktree's committed .claude/skills, then in the
     folders Claude Code loads skills from itself: managed settings', its own and the main checkout's; a command
     file, .claude/commands/<name>.md, in the worktree or Claude's folder is one too. A research or dev stage whose skill is in none of them runs the deck's brief (""); the other stages
-    have no brief, so they keep the name. Another agent takes no added folder, so it is given the name alone."""
+    have no brief, so they keep the name. Copilot is given a copy of a skills_path skill alone: it loads the
+    worktree's skills itself, and has no other name for a copy that one of its own shadows. Another agent is
+    given the name alone."""
     name = stage_skill(cfg, task)
-    if not name or agent.name != "claude":
+    if not name or agent.name not in ("claude", "copilot"):
         return name, None
     project = cfg["projects"][task["project"]]
     root = skills_root(project)
+    if agent.name == "copilot":
+        return name, (root / name if root and has_skill(root, name) else None)
     worktree, own = work(task) / ".claude", own_claude()
     above = (managed_skills(), own / "skills")  # what Claude Code runs over any project skill
     if root and has_skill(root, name):
@@ -1369,9 +1373,9 @@ def skills_root(project):
 
 def deliver(task, source):
     """The folders that give the session the skill at `source`: one, whose .claude/skills holds a copy of it,
-    which Claude Code loads from a folder it is given with --add-dir. The copy is in the task's own folder,
-    outside the worktree, so nothing of it is committed or shows in git status, and a session that writes in
-    it changes no skill that another session runs. It is made again at every start, and removed with none."""
+    which Claude Code loads from a folder it is given with --add-dir, and Copilot from COPILOT_SKILLS_DIRS.
+    The copy is in the task's own folder, outside the worktree, so nothing of it is committed or shows in git
+    status, and a session that writes in it changes no skill that another session runs. It is made again at every start, and removed with none."""
     added = folder(task) / ADDED_SKILLS
     shutil.rmtree(added, ignore_errors=True)
     if source is None:
