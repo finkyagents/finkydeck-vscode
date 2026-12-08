@@ -7,6 +7,7 @@
 # stage_minutes = 90               # A working session is stopped after this long
 # review_rounds = 3                # Review rounds before the work goes to you regardless
 # revise_on = "warning"            # The least serious finding that sends work back for a revision; the rest come to you with the work
+# skills_path = ""                 # A folder of skills, each in <name>/SKILL.md, that a stage's skill comes from first; a session gets a copy, outside its worktree, e.g. "~/dev-skills"
 # port = 8770                      # The port the deck's API listens on, on 127.0.0.1
 
 # Roles
@@ -92,6 +93,7 @@ path = "~/projects/example"        # The project's git checkout
 # workflows.spec = ""              # The project's own skill that runs a spec task, e.g. "to-spec"
 # workflows.tickets = ""           # The project's own skill that runs a tickets task, e.g. "to-tickets"
 # workflows.decision = ""          # The project's own skill that runs a decision task
+# skills_path = ""                 # The project's own folder of skills; empty: none; unset: the deck's, e.g. "~/dev-skills/widgets"
 # models.research = ""             # The Claude model a research session runs on, an alias or a full id; empty: the worker's model, e.g. "opus"
 # models.dev = ""                  # The Claude model a dev session runs on, an alias or a full id; empty: the worker's model, e.g. "opus"
 # models.spec = ""                 # The Claude model a spec session runs on, an alias or a full id; empty: the worker's model, e.g. "opus"

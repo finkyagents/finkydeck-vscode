@@ -58,6 +58,17 @@
    ]
   },
   {
+   "key": "skills_path",
+   "scope": "deck",
+   "type": "str",
+   "help": "A folder of skills, each in <name>/SKILL.md, that a stage's skill comes from first; a session gets a copy, outside its worktree",
+   "group": "Work",
+   "apply": "live",
+   "pattern": "[^\\x00]{0,1024}",
+   "example": "~/dev-skills",
+   "default": ""
+  },
+  {
    "key": "port",
    "scope": "deck",
    "type": "int",
@@ -831,6 +842,18 @@
    "group": "Workflows",
    "apply": "live",
    "pattern": "(?:[a-z0-9][a-z0-9-]*)?",
+   "default": ""
+  },
+  {
+   "key": "skills_path",
+   "scope": "project",
+   "type": "str",
+   "help": "The project's own folder of skills; empty: none; unset: the deck's",
+   "group": "Workflows",
+   "apply": "live",
+   "pattern": "[^\\x00]{0,1024}",
+   "example": "~/dev-skills/widgets",
+   "empty": "No skills folder",
    "default": ""
   },
   {
