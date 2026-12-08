@@ -750,6 +750,23 @@ class TasksTest(ProjectTest):
             tasks.accept(self.cfg, task)
         self.assertEqual(self.gits, [])
 
+    def test_accept_refuses_a_push_url_git_would_read_as_the_name_of_a_remote_file(self):
+        self.record_gits()
+        task = self.ready_task()
+        beyond = Path(self.temp.name).resolve() / "beyond.git"
+        subprocess.run(["git", "init", "-q", "--bare", beyond], check=True)
+        # A push URL with no slash, a folder beside where git runs, which git would take as the name of a remote
+        # defined in a file under .git/remotes.
+        here = tasks.folder(task) / "checked.git"
+        subprocess.run(["git", "clone", "-q", "--bare", Path(self.temp.name) / "origin.git", here], check=True)
+        tools.git("remote", "set-url", "--push", "origin", "checked.git", cwd=self.repo)
+        self.cfg["projects"]["demo"]["push_address"] = "checked.git"
+        (self.repo / ".git" / "remotes").mkdir()
+        (self.repo / ".git" / "remotes" / "checked.git").write_text(f"URL: {beyond}\n", encoding="utf-8")
+        with self.assertRaisesRegex(tools.Hold, "on to another address"):
+            tasks.accept(self.cfg, task)
+        self.assertEqual((task["state"], self.pushes(), tools.git("for-each-ref", cwd=beyond)), ("ready", [], ""))
+
     def rewritten_once(self):
         """demo's remote, whose address git rewrites once to the folder self.checked, which the deck read when it
         started; returns another folder, beyond.git, a second rewrite could send git on to."""
@@ -783,6 +800,14 @@ class TasksTest(ProjectTest):
         copies = tools.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes/", cwd=self.repo)
         self.assertIn(f"refs/remotes/mirror/{task['branch']} {head}", copies)
         self.assertNotIn(f"refs/remotes/origin/{task['branch']}", copies)
+
+    def test_accept_moves_no_local_branch_a_fetch_refspec_names(self):
+        self.record_gits()
+        task = self.ready_task()
+        main = tools.git("rev-parse", "main", cwd=self.repo).strip()
+        tools.git("config", "remote.origin.fetch", f"+refs/heads/{task['branch']}:refs/heads/main", cwd=self.repo)
+        tasks.accept(self.cfg, task)
+        self.assertEqual((task["state"], tools.git("rev-parse", "main", cwd=self.repo).strip()), ("pr_open", main))
 
     def ready_task(self):
         """A task whose branch adds a.txt, ready for Accept."""
