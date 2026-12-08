@@ -395,6 +395,15 @@ class CopilotCommandTest(DeckTest):
         self.assertEqual(self.copied("---\nname: build-it\n---\n", 0o444),
                          ("---\nname: deck-skills-build-it\n---\nSay name: build-it as you start.\n", 0o444))
 
+    def test_every_name_a_skill_s_frontmatter_may_give_it_is_taken_from_the_copy(self):
+        place = Path(self.temp.name) / "found"
+        for folder, head in (("one", "name: first\nname: second\n"), ("two", 'name: "deck\\x2dskills"\n'),
+                             ("three", "name: 'it''s'\n")):
+            (place / folder).mkdir(parents=True)
+            (place / folder / "SKILL.md").write_text(f"---\n{head}---\nWork.\n", encoding="utf-8")
+        # YAML reads a repeated key as its last value, and a quoted value with its escapes undone.
+        self.assertLessEqual({"one", "first", "second", "two", "deck-skills", "three", "it's"}, tasks.skill_names(place))
+
     def test_the_events_copilot_prints_are_read_for_its_session_its_words_and_its_credits(self):
         events = [{"type": "session.start", "data": {"sessionId": OWN}},
                   {"type": "assistant.message", "data": {"content": "Reading."}},
