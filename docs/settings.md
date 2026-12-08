@@ -310,8 +310,8 @@ base has none. A name found in none of them, a misspelt one say, fails its check
 places it looked in under it. So does a `skills_path` that is not a folder, a `base` git cannot read and a
 folder of skills the deck may not read. The deck also reports each such problem when it starts, and starts
 anyway: to `deck.log` when VS Code or the LaunchAgent starts it, and to the terminal's standard error when
-you run `python3 -m deck serve` yourself. A project whose worker is Copilot is not checked: Copilot is given
-the name alone and looks for it where it looks.
+you run `python3 -m deck serve` yourself. A project whose worker is Copilot is not checked: Copilot looks for
+a skill itself where it looks, and is given a copy of a `skills_path` one, as below.
 
 A tickets command that **Cut tickets** queued runs the skill it types, even when `workflows.tickets` has
 changed since. A session that resolves conflicts or fixes failing checks runs the deck's own brief and
@@ -323,8 +323,19 @@ Claude Code loads the skills of such a folder. The copy is made again at every s
 worktree, so nothing of it is committed or shows in `git status`, and a session that writes in it changes no
 skill another session runs. A relative link in the skill is copied as the file it leads to; a link that
 leads nowhere or round a loop is left out, and so is a link of a worktree's skill that leads out of the worktree. A worktree's skill whose folder or
-`SKILL.md` is a link out of the worktree holds the task. A `skills_path` that is not a folder holds the task. Copilot takes no added
-folder, so a Copilot worker is told the skill's name alone.
+`SKILL.md` is a link out of the worktree holds the task. A `skills_path` that is not a folder holds the task.
+
+A Copilot worker gets the copy of a `skills_path` skill the same way, in the same `deck-skills` folder: its
+`.claude/skills` comes first in `COPILOT_SKILLS_DIRS`, the comma-separated list of folders Copilot loads
+added skills from, ahead of any list your `pass_env` gives it, and every later turn of the session gets it
+too, as does the terminal **Attach** opens on the session. A deck home whose path has a comma holds the task, since Copilot splits the list there. Copilot loads
+the worktree's skills itself, so a skill found anywhere else is told by its name alone. Copilot runs a
+project skill, one of its own (`~/.copilot/skills`, `~/.agents/skills`) or a plugin's over an added one of
+the same name, and has no other name for the added one, so the copy is named `deck-skills-<name>`, in its
+folder and in its `SKILL.md`'s `name:`, and the session is told to use that name. The name is cut to the 64
+characters Copilot takes, and when a project skill or one of Copilot's own already has it, as its folder's or
+its `SKILL.md`'s name, it ends in `-2`, `-3` and on instead. A plugin's skill runs as `<plugin>:<name>`, so the
+deck does not look among them.
 
 Claude Code runs a managed skill over its own folder's, that over the project's of the same name, and each
 over one in an added folder, which then runs as `deck-skills:<name>`. The project's are the worktree's, or the

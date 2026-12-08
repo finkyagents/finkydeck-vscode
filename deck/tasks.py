@@ -7,6 +7,7 @@ Anything unexpected parks the task as held, with the reason.
 import codecs
 import contextlib
 import functools
+import itertools
 import json
 import os
 import posixpath
@@ -21,7 +22,7 @@ from typing import Any
 
 from . import (
     config,
-    copilot,  # noqa: F401 -- adds the Copilot worker to workers.WORKERS, which the loop picks from
+    copilot,  # also adds the Copilot worker to workers.WORKERS, which the loop picks from
     events,
     github,
     preflight,
@@ -1235,11 +1236,10 @@ def start(cfg, task, note="", labels=None):
     since = time.time()
     agent, (model, effort) = workers.of(cfg, task["project"]), profile(cfg, task)
     skill, source = skill_of(cfg, task, agent)
-    # The skill's folder first: of two added folders, Claude Code runs the first one's skill under its own name.
-    add_dirs = [*deliver(task, source), *add_dirs]
+    skills = deliver(task, source, skill if agent.name == "copilot" else None)
     try:
         session_id = agent.start(work(task), task["session"], brief(cfg, task, note, skill), project["permission_mode"], model,
-                                 effort, add_dirs, settings, env_of(cfg, task, agent), budget(cfg, task, agent))
+                                 effort, add_dirs, settings, env_of(cfg, task, agent), budget(cfg, task, agent), skills)
     except Hold as error:
         unchecked = preflight.unchecked(project) if agent.name == "claude" else ""
         if not unchecked:
@@ -1289,7 +1289,8 @@ def env_of(cfg, task, agent):
     return passed_env(cfg) if agent.name == "claude" else sorted(cfg["projects"][task["project"]]["pass_env"])
 
 
-# The folder, in a task's own folder, that a session is given with --add-dir for the skill the deck copies there.
+# The folder, in a task's own folder, that a session is given for the skill the deck copies there: Claude Code with
+# --add-dir, Copilot in COPILOT_SKILLS_DIRS.
 # Claude Code runs an added folder's skill under this name, as deck-skills:<name>, when another skill has its name.
 ADDED_SKILLS = "deck-skills"
 
@@ -1299,12 +1300,19 @@ def skill_of(cfg, task, agent):
     A skill is looked for in the skills_path, then in the worktree's committed .claude/skills, then in the
     folders Claude Code loads skills from itself: managed settings', its own and the main checkout's; a command
     file, .claude/commands/<name>.md, in the worktree or Claude's folder is one too. A research or dev stage whose skill is in none of them runs the deck's brief (""); the other stages
-    have no brief, so they keep the name. Another agent takes no added folder, so it is given the name alone."""
+    have no brief, so they keep the name. Copilot is given a copy of a skills_path skill alone, as it loads the
+    worktree's skills itself; it runs any other skill of that name over an added one and has no other name
+    for it, so the copy takes a name none of those has (added_name). Another agent is given the name alone."""
     name = stage_skill(cfg, task)
-    if not name or agent.name != "claude":
+    if not name or agent.name not in ("claude", "copilot"):
         return name, None
     project = cfg["projects"][task["project"]]
     root = skills_root(project)
+    if agent.name == "copilot":
+        if not (root and has_skill(root, name)):
+            return name, None
+        env = tools.agent_env(agent.name, env_of(cfg, task, agent))
+        return added_name(name, copilot.skill_folders(env, work(task))), root / name
     worktree, own = work(task) / ".claude", own_claude()
     above = (managed_skills(), own / "skills")  # what Claude Code runs over any project skill
     if root and has_skill(root, name):
@@ -1412,6 +1420,28 @@ def has_skill(place, name):
     return (place / name / "SKILL.md").is_file()
 
 
+def added_name(name, folders):
+    """The name Copilot is told for the copy of the skill `name`: deck-skills-<name>, cut to the characters Copilot
+    takes, and then with -2, -3 and on at its end, until no skill in `folders`, which Copilot finds before an added
+    one, has it as its folder's or its SKILL.md's name."""
+    taken = {found for place in folders for found in skill_names(place)}
+    told = (f"{ADDED_SKILLS}-{name}"[:copilot.NAME_MOST - len(end)].rstrip("-") + end
+            for end in itertools.chain([""], (f"-{number}" for number in itertools.count(2))))
+    return next(alias for alias in told if alias not in taken)
+
+
+def skill_names(place):
+    """The names the skills in the folder `place` may run under: each one's folder's, and the one its SKILL.md
+    gives."""
+    names = set()
+    with contextlib.suppress(OSError):
+        for skill in place.iterdir():
+            names.add(skill.name)
+            with contextlib.suppress(OSError, ValueError):
+                names |= front_names((skill / "SKILL.md").read_text(encoding="utf-8"))
+    return names
+
+
 def shadowed(name, *above):
     """The name a skill in the added folder runs under: Claude Code runs a same-named skill of managed settings,
     of its own folder or of the project in its place, and the added folder's under the folder's name."""
@@ -1446,12 +1476,14 @@ def skills_root(project):
     return root
 
 
-def deliver(task, source):
+def deliver(task, source, name=None):
     """The folders that give the session the skill at `source`: one, whose .claude/skills holds a copy of it,
-    which Claude Code loads from a folder it is given with --add-dir. The copy is in the task's own folder,
-    outside the worktree, so nothing of it is committed or shows in git status, and a session that writes in
-    it changes no skill that another session runs. It is made again at every start, and removed with none."""
-    added = folder(task) / ADDED_SKILLS
+    which Claude Code loads from a folder it is given with --add-dir, and Copilot from COPILOT_SKILLS_DIRS.
+    The copy keeps the skill's name, or takes `name` when one is given (renamed).
+    The copy is in the task's own folder, outside the worktree, so nothing of it is committed or shows in git
+    status, and a session that writes in it changes no skill that another session runs. It is made again at every start, and removed with none.
+    The folder is absolute, as the session runs in the worktree, where one relative to the deck's own leads elsewhere."""
+    added = folder(task).absolute() / ADDED_SKILLS
     with contextlib.suppress(OSError):  # a copy left behind makes copytree fail below, which says so
         system.remove_tree(added)
     if source is None:
@@ -1461,15 +1493,78 @@ def deliver(task, source):
     within = work(task).resolve() if source.is_relative_to(work(task)) else None
     if within and not source.resolve().is_relative_to(within):
         raise Hold(f"The {source.name} skill in the worktree leads out of the worktree; the deck does not copy it")
-    copies = added / ".claude" / "skills"
+    copies, name = added / ".claude" / "skills", name or source.name
     try:
-        shutil.copytree(source, copies / source.name, ignore=lambda directory, names: left_out(Path(directory), names, within))
-    except (OSError, shutil.Error) as error:
+        shutil.copytree(source, copies / name, ignore=lambda directory, names: left_out(Path(directory), names, within),
+                        copy_function=shutil.copy2 if name == source.name else functools.partial(copied, source / "SKILL.md", name))
+    except (OSError, shutil.Error, ValueError) as error:
         raise Hold(f"The deck could not copy the {source.name} skill for the session: {error}") from error
-    if not has_skill(copies, source.name):  # its SKILL.md was a link the copy left out: the session could not run it
+    if not has_skill(copies, name):  # its SKILL.md was a link the copy left out: the session could not run it
         shutil.rmtree(added, ignore_errors=True)
         raise Hold(f"The {source.name} skill's SKILL.md leads out of the worktree; the deck does not copy it")
     return [str(added)]
+
+
+def copied(skill, name, source, copy):
+    """Copy the file `source` to `copy` as copytree does, but for the SKILL.md at `skill`, which is written with the
+    name `name` (renamed) before it takes its source's mode, so one that cannot be written is copied too."""
+    if Path(source) != skill:
+        return shutil.copy2(source, copy)
+    Path(copy).write_text(renamed(Path(source).read_text(encoding="utf-8"), name), encoding="utf-8")
+    shutil.copystat(source, copy)
+    return copy
+
+
+def renamed(text, name):
+    """The SKILL.md `text` with the name `name` in its frontmatter, where a name wins over the folder's: one entry in
+    place of every top-level name entry, whatever YAML value it had. The rest is left as it is; a skill that names
+    none takes its folder's name."""
+    head = FRONT.match(text)
+    entries = front_entries(head[1]) if head else []
+    at = next((index for index, entry in enumerate(entries) if NAME_KEY.match(entry)), None)
+    if not head or at is None:
+        return text
+    kept = [entry for entry in entries if not NAME_KEY.match(entry)]
+    named = "".join([*kept[:at], f"name: {name}\n", *kept[at:]])
+    return text[:head.start(1)] + named + text[head.end(1):]
+
+
+FRONT = re.compile(r"---\r?\n(.*?)^---", re.DOTALL | re.MULTILINE)  # a SKILL.md's frontmatter, YAML
+NAME_KEY = re.compile(r"""(?:name|"name"|'name')[ \t]*:(?=\s|$)""")  # the key of the skill's name, at a line's start
+
+
+def front_entries(head):
+    """The frontmatter `head` cut into its top-level entries: each a key's line and the indented or blank lines its
+    value goes on to, as a YAML block value does."""
+    entries = []
+    for line in head.splitlines(keepends=True):
+        if entries and (not line.strip() or line[0] in " \t"):
+            entries[-1] += line
+        else:
+            entries.append(line)
+    return entries
+
+
+def front_names(text):
+    """The names the frontmatter of the SKILL.md `text` may give its skill: the value of each top-level name entry, as
+    a YAML reader takes the last of them."""
+    head = FRONT.match(text)
+    return {name_value(entry) for entry in (front_entries(head[1]) if head else []) if NAME_KEY.match(entry)}
+
+
+def name_value(entry):
+    """The value of the frontmatter entry `entry`, read as YAML reads a plain, quoted or block value."""
+    first, _, rest = entry.partition(":")[2].partition("\n")
+    value = " ".join((rest if first.strip()[:1] in ("|", ">") else f"{first}\n{rest}").split())
+    quoted = re.fullmatch(r"""(["'])(.*?)\1(?:\s+#.*)?""", value)
+    if not quoted:
+        return value.partition(" #")[0]
+    if quoted[1] == "'":
+        return quoted[2].replace("''", "'")
+    try:
+        return codecs.decode(quoted[2], "unicode_escape")  # the escapes of a double-quoted value
+    except UnicodeError:
+        return quoted[2]
 
 
 def left_out(directory, names, within):

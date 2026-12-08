@@ -99,12 +99,19 @@ function shellProgram(program, shell) {
 // The Attach terminal's options. hideFromUser keeps the Python Environments extension from typing
 // `source .../activate` into it, which could land in Claude's input; show() still brings it up. `env` is the
 // task's attach_env: only the Copilot home the deck's turns ran with is taken, as an absolute path, so
-// `--resume` looks in the session store that holds the session.
+// `--resume` looks in the session store that holds the session, and the folders those turns loaded the
+// stage's skill from, a comma-separated list, which the terminal's cwd, the worktree, reads as the turns did.
+// Each is taken on its own, so a list the terminal cannot take still leaves it the home that reopens the session.
 function attachTerminal(id, cwd, env) {
-  const home = env && typeof env === "object" && Object.keys(env).length === 1 ? env.COPILOT_HOME : undefined;
-  const ok = typeof home === "string" && home.length <= 4096 && home.startsWith("/") &&
-    ![...home].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
-  return { name: `Deck #${id}`, cwd, hideFromUser: true, ...(ok ? { env: { COPILOT_HOME: home } } : {}) };
+  const plain = (text, most) => typeof text === "string" && text.length > 0 && text.length <= most &&
+    ![...text].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
+  const keys = env && typeof env === "object" ? Object.keys(env) : [];
+  const known = keys.every((key) => key === "COPILOT_HOME" || key === "COPILOT_SKILLS_DIRS");
+  const taken = {
+    ...(known && plain(env?.COPILOT_HOME, 4096) && env.COPILOT_HOME.startsWith("/") ? { COPILOT_HOME: env.COPILOT_HOME } : {}),
+    ...(known && plain(env?.COPILOT_SKILLS_DIRS, 32768) ? { COPILOT_SKILLS_DIRS: env.COPILOT_SKILLS_DIRS } : {}),
+  };
+  return { name: `Deck #${id}`, cwd, hideFromUser: true, ...(Object.keys(taken).length ? { env: taken } : {}) };
 }
 
 function needsCount(state) {
