@@ -14,6 +14,8 @@ from pathlib import Path
 
 from test_ci import PINNED, ROOT, WORKFLOWS, jobs, needs
 
+from deck import config
+
 RELEASE = WORKFLOWS / "release.yml"
 SHA = "c0ffee" * 6 + "abcd"
 PACKAGE = "finkydeck-1.0.0.vsix"
@@ -231,6 +233,71 @@ class ReleaseWorkflow(unittest.TestCase):
         for setting in ("a required reviewer", "Enable release immutability", "Trusted Publishing policy",
                         "Restrict creations", "RELEASE_APP_KEY", "RELEASE_APP_CLIENT_ID"):
             self.assertIn(setting, guide.replace("\n", " "))
+
+
+class ReleasedVersion(unittest.TestCase):
+    """The version a release tags is the one package.json names: the lockfile and the changelog's newest entry
+    must say it too, since the Marketplace shows that changelog beside the package."""
+
+    def setUp(self):
+        self.package = json.loads((ROOT / "vscode" / "package.json").read_text(encoding="utf-8"))
+        changelog = (ROOT / "vscode" / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.entries = re.findall(r"^## (\d+)\.(\d+)\.(\d+)( \(preview\))?$", changelog, re.MULTILINE)
+
+    def test_the_lockfile_names_the_version_of_package_json(self):
+        lock = json.loads((ROOT / "vscode" / "package-lock.json").read_text(encoding="utf-8"))
+        self.assertEqual((lock["version"], lock["packages"][""]["version"]), (self.package["version"],) * 2)
+
+    def test_the_changelog_opens_with_the_version_released(self):
+        self.assertTrue(self.entries, "the changelog has no version entry")
+        newest = ".".join(self.entries[0][:3])
+        self.assertEqual(newest, self.package["version"])
+        # A 0.x release is a preview, and the Marketplace marks it one from package.json.
+        self.assertEqual(bool(self.entries[0][3]), self.package.get("preview", False))
+        self.assertEqual(self.package.get("preview", False), newest.startswith("0."))
+
+    def test_the_changelog_lists_its_versions_newest_first(self):
+        versions = [tuple(int(part) for part in entry[:3]) for entry in self.entries]
+        self.assertEqual(versions, sorted(set(versions), reverse=True))
+
+    def test_the_first_release_names_settings_the_deck_has(self):
+        # A setting the release notes name must be one the Settings tab shows. Which agent works and which
+        # reviews is a setting a first run picks from the agents it finds, so the notes name both roles' settings,
+        # and the usage limit with its night rule.
+        keys = {item.key for item in config.SCHEMA}
+        named = set(re.findall(r"`([a-z_]+(?:\.[a-z_]+)*)(?: = [^`]*)?`", self.first()))
+        settings = {"worker.agent", "reviewer.agent", "stop_at_percent", "night"}
+        self.assertLessEqual(settings, named)
+        self.assertLessEqual(settings, keys)
+
+    def test_the_first_release_says_the_worker_reviews_when_no_other_agent_can(self):
+        # A first run picks a worker only from the agents that can work, and with no other reviewer found the
+        # worker reviews too; Codex alone, which only reviews, leaves the defaults in place.
+        self.assertEqual(config.first_roles({"codex"}), {})
+        self.assertEqual(config.first_roles({"copilot"})["reviewer"], {"agent": "copilot"})
+        sentences = [sentence for sentence in self.sentences() if "first run" in sentence]
+        self.assertEqual(len(sentences), 1)
+        self.assertIn("the worker reviews", sentences[0])
+
+    def test_the_first_release_states_the_usage_limit_with_its_night_rule(self):
+        # stop_at_percent holds only the agent whose window is that full, and at night a Claude Code window that
+        # resets before morning may be used up: the bullet that names one names the other. Only Claude Code's
+        # windows follow the night rule, so the sentence that states it names Claude Code.
+        bullets = [bullet for bullet in self.first().split("\n- ") if "`stop_at_percent`" in bullet]
+        self.assertEqual(len(bullets), 1)
+        nights = [sentence for sentence in self.sentences() if "`night`" in sentence]
+        self.assertEqual(len(nights), 1)
+        self.assertIn(nights[0], " ".join(bullets[0].split()))
+        self.assertIn("Claude Code window", nights[0])
+
+    def first(self):
+        """The changelog's entry for the first public release, its heading left out."""
+        changelog = (ROOT / "vscode" / "CHANGELOG.md").read_text(encoding="utf-8")
+        return re.split(r"^## 0\.3\.0.*$", changelog, flags=re.MULTILINE)[1].split("\n## ", 1)[0]
+
+    def sentences(self):
+        """The first release's entry as sentences, each on one line."""
+        return re.split(r"(?<=\.) ", " ".join(self.first().split()))
 
 
 if __name__ == "__main__":

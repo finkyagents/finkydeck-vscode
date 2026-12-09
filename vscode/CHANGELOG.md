@@ -2,13 +2,29 @@
 
 FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
-## 0.2.0 (preview)
+## 0.3.0 (preview)
 
-The first public release.
+The first public release, for macOS.
 
-- Queue Claude Code tasks across your repositories from the sidebar, each in a git worktree of its own.
-- Follow each task's state, attach to its session in a terminal, and read its changes and Codex's review findings
-  before you decide what ships.
-- Plan and start work from a GitHub Project board inside VS Code.
-- Change the deck's settings in a Settings tab.
-- The extension carries the deck itself, so no checkout is needed. It runs on macOS.
+- Run coding agents on the issues of a GitHub Project from VS Code. Open the board in an editor tab and run a
+  card as research, development or a decision, or queue a task from the **New task** form or a selection in the
+  editor.
+- Each task works in a git worktree of its own, so several run while you keep working on your own branch. The
+  worker, Claude Code or the Copilot CLI as `worker.agent` says, does the task. Claude Code works in a background
+  session you attach to in a terminal when it asks a question; the Copilot CLI runs one turn at a time, and its
+  session is yours to attach to between turns.
+- The reviewer, Codex, Claude Code or the Copilot CLI as `reviewer.agent` says, reads each finished change, and a
+  finding that needs it sends the work back for another round. The first run picks a worker that can work from the
+  agents it finds, and a reviewer other than the worker, or, when it finds no other, the worker reviews too; each
+  project can choose its own. An empty `reviewer.agent` turns a project's review off.
+- Read a task's report, test run, the reviewer's findings and a read-only diff on one page. **Accept** opens a
+  pull request and **Merge** merges it when you say so; **Fix failing checks** and **Resolve merge conflicts**
+  queue a session that repairs an open pull request.
+- One sidebar shows the deck, the agents' usage limits, and what is queued, working or waiting for you. New work
+  for an agent waits once one of its usage windows reaches `stop_at_percent`, while other agents' work goes on.
+  During the `night`, a Claude Code window that resets before morning may be used up.
+- **Setup** in the sidebar creates your account's own GitHub App and signs the deck in with it, keeping its keys
+  in the macOS Keychain. The deck does not need the GitHub CLI.
+- Edit the deck's settings and each project's in a Settings tab.
+- The extension carries the deck and runs it with Python 3.11 or newer, so no checkout is needed. On Windows and
+  Linux it shows one message and starts nothing.
