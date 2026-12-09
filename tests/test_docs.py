@@ -3,9 +3,11 @@ links between the documents resolve, and both READMEs state the platforms the sa
 
 import json
 import re
+import shlex
 import struct
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from deck import config, tasks, tools, vsix, web
 
@@ -231,13 +233,14 @@ class ClaimsTest(unittest.TestCase):
         self.assertRegex(read(".github/workflows/ci.yml"), r"node-version: 22\b")
 
 
-def stage_brief(stage, skill="pack-skill"):
-    """What a session that runs `stage` with the skill `skill` is sent, in a project that names it for every stage."""
+def stage_brief(stage, skill="pack-skill", project=None, **task):
+    """What a session that runs `stage` with the skill `skill` is sent, in a project that names it for every stage,
+    with `project`'s settings and the task's own `task` fields over a task queued with deck add."""
     cfg = config.DEFAULTS | {"projects": {"demo": config.PROJECT | {
-        "path": ROOT, "test": "make test", "workflows": dict.fromkeys(config.WORKFLOWS, skill)}}}
+        "path": ROOT, "test": "make test", "workflows": dict.fromkeys(config.WORKFLOWS, skill)} | (project or {})}}
     spec = "specs/section-b-phase-1.md"
     task = {"id": 1, "project": "demo", "kind": stage, "title": "A title", "prompt": "Section B, Phase 1",
-            "branch": "deck/1", "round": 1, "spec_path": spec}
+            "branch": "deck/1", "round": 1, "spec_path": spec} | task
     if stage == "tickets":  # Cut tickets queues a command that types the skill and the merged spec's path
         task |= {"kind": "command", "prompt": f"/{skill} {spec}", "stage": "tickets"}
     return tasks.brief(cfg, task, skill=skill)
@@ -285,6 +288,73 @@ class WorkflowsDocTest(unittest.TestCase):
                 self.assertIn(f"`{words}`", text)
         self.assertIn("(docs/workflows.md)", read("README.md"))
         self.assertIn("(workflows.md)", read("docs/settings.md"))
+
+
+    def test_a_brief_carries_the_issue_and_earlier_answers_only_when_the_task_has_them(self):
+        direct = stage_brief("dev")
+        backed = stage_brief("dev", issue=7, issue_text="> The issue's body", messages=[{"text": "Keep it small"}])
+        for words in ("GitHub issue", "The issue's body", "What the owner told earlier sessions"):
+            with self.subTest(words=words):
+                self.assertNotIn(words, direct)
+                self.assertIn(words, backed)
+        text = section(read("docs/workflows.md"), "What each stage receives")
+        self.assertIn("a task queued with `python3 -m deck add` has none", " ".join(text.split()))
+
+    def test_each_deck_add_the_document_shows_is_a_whole_command(self):
+        from deck import __main__ as cli  # here, not at the top: it ends a run on a system other than macOS
+
+        commands = re.findall(r"`python3 -m deck (add [^`]*)`", read("docs/workflows.md"))
+        self.assertGreaterEqual(len(commands), 2)
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(cli.parser().parse_args(shlex.split(command)).action, "add")
+
+    def test_a_public_projects_brief_keeps_the_issue_out_as_the_document_says(self):
+        for stage in ("research", "dev", "spec", "decision"):
+            with self.subTest(stage=stage):
+                brief = stage_brief(stage, project={"issues_repo": "octo/planning"}, issue=7)
+                self.assertIn("Never write an issue number", brief)
+                self.assertIn("Its first line is `# ` and the pull request's title", brief)
+        contract = " ".join(section(read("docs/workflows.md"), "The contract").split())
+        self.assertIn("never writes the issue's number, its repository's name or its text", contract)
+        self.assertIn("(public-private.md)", contract)
+
+    def test_a_skill_outside_skills_path_is_found_where_the_worker_looks(self):
+        intro = " ".join(read("docs/workflows.md").partition("\n## ")[0].split())
+        self.assertIn("A Claude Code worker then looks", intro)
+        self.assertIn("a Copilot worker where Copilot loads skills", intro)
+        self.assertIn("(settings.md#skills-from-outside-the-repository)", intro)
+
+    def test_only_a_decision_brief_and_a_command_reply_wait_for_the_owner_when_a_turn_ends(self):
+        from deck import copilot
+
+        self.assertEqual(copilot.Copilot().ended([], 0), ("done", ""))  # a Copilot turn never reads as waiting
+        for kind, changed, outcome in (("dev", False, "collected"), ("research", True, "collected"),
+                                       ("decision", False, "answered"), ("decision", True, "collected"),
+                                       ("command", False, "answered")):
+            with self.subTest(kind=kind, changed=changed):
+                task = {"kind": kind}
+                with (patch.object(tasks, "count_usage"), patch.object(tasks, "hear", return_value=([], 0)),
+                      patch.object(tasks, "changed", return_value=changed), patch.object(tasks, "collect") as collect):
+                    tasks.finish_turn({}, task)
+                self.assertEqual("collected" if collect.called else task["state"], outcome)
+        contract = " ".join(section(read("docs/workflows.md"), "The contract").split())
+        for words in ("collects a finished turn as finished work", "Copilot's turns never wait",
+                      "a question it cannot settle goes in `DECK_REPORT.md`", "a `decision` session's first turn",
+                      "a `tickets` command's reply"):
+            with self.subTest(words=words):
+                self.assertIn(words, contract)
+
+    def test_a_revision_round_starts_as_review_rounds_revise_on_and_send_back_say(self):
+        self.assertTrue(tasks.revises({"review_rounds": 2}, {"round": 1}))
+        self.assertFalse(tasks.revises({"review_rounds": 2}, {"round": 2}))
+        self.assertFalse(tasks.revises({"review_rounds": 2}, {"round": 1, "sent_back": {"round": 1}}))
+        rounds = " ".join(section(read("docs/workflows.md"), "Revision rounds").split())
+        for words in ("`review_rounds`", "`revise_on`", "**Send back**", "comes to you as Ready"):
+            with self.subTest(words=words):
+                self.assertIn(words, rounds)
+        spec = " ".join(section(read("docs/workflows.md"), "`spec`").split())
+        self.assertIn("between the task's base and the branch", spec)
 
 
 class ScreenshotsTest(unittest.TestCase):
