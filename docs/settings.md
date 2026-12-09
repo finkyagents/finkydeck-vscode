@@ -303,6 +303,9 @@ order:
 5. none of them: a research or dev task runs the deck's brief, and a spec, tickets or decision task, which
    has no brief, is still told to use the skill by name.
 
+What each stage's skill is given, and what it must do under the deck, is in [workflows.md](workflows.md);
+`python3 -m deck workflows check <folder>` checks a folder of skills against it.
+
 `python3 -m deck doctor`, and Setup in the sidebar, which runs it, look for each skill a project's
 `workflows` names in the same places before any task starts. In place of the worktree they read what is
 committed on the project's `base` as git last fetched it, and the main checkout's `.claude/skills` when the
