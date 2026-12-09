@@ -247,6 +247,49 @@ def stage_brief(stage, skill="pack-skill", project=None, **task):
     return tasks.brief(cfg, task, skill=skill)
 
 
+SENDS = "## What FinkyDeck sends where"
+HOST = re.compile(r"https?://([a-z0-9-]+(?:\.[a-z0-9-]+)+)", re.IGNORECASE)
+NAMESPACES = {"schemas.microsoft.com", "schemas.openxmlformats.org"}  # XML names in the .vsix manifest, never fetched
+
+
+def sends_where():
+    """The README's section on what the deck and the extension send over the network, and to whom."""
+    text = read("README.md")
+    start = text.index(SENDS)
+    end = text.find("\n## ", start + len(SENDS))
+    return text[start:end if end >= 0 else len(text)]
+
+
+def shipped_sources():
+    """The deck's modules and the extension's scripts, the code a user runs; tests and node_modules aside."""
+    return [*sorted((ROOT / "deck").glob("*.py")), *sorted((ROOT / "vscode").glob("*.js")),
+            *sorted((ROOT / "vscode" / "media").glob("*.js"))]
+
+
+class SendsWhereTest(unittest.TestCase):
+    """The README states what FinkyDeck sends where, and names each host the shipped code has an address for, so a
+    new one cannot be added without the statement saying so."""
+
+    def test_the_readme_has_the_statement(self):
+        self.assertIn(SENDS, read("README.md"))
+
+    def test_each_host_in_the_code_is_named(self):
+        section = sends_where()
+        for path in shipped_sources():
+            text = path.read_text(encoding="utf-8").replace("\\", "")  # a regular expression's escaped dots
+            for host in sorted({host.lower() for host in HOST.findall(text)} - NAMESPACES):
+                with self.subTest(path=path.relative_to(ROOT).as_posix(), host=host):
+                    self.assertIn(f"`{host}`", section)
+
+    def test_it_says_there_is_no_telemetry(self):
+        self.assertRegex(sends_where(), r"no telemetry")
+
+    def test_the_extension_ships_no_npm_package(self):
+        package = json.loads(read("vscode/package.json"))
+        self.assertFalse(package.get("dependencies"), "the README says the .vsix carries no npm package")
+        self.assertIn("no npm package", sends_where())
+
+
 class WorkflowsDocTest(unittest.TestCase):
     """docs/workflows.md, the contract a stage skill keeps, against the briefs the deck sends and the checker."""
 
