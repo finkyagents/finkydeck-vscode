@@ -192,6 +192,8 @@ class SignInTest(ApiTest):
             # reset in place of the 404; either way nothing of it happens, as the lines below check.
             with contextlib.suppress(BrokenPipeError, ConnectionResetError):
                 self.assertEqual(fetch(path, form)[0], 404, path)
+        # The handler logs its answer before it sends it: each form was routed and refused, not dropped unread.
+        self.assertEqual(self.logged[9:], [f'"POST {path}" 404 -' for path in (f"/task/{task['id']}/reject", "/new", "/pause")])
         self.assertEqual([(item["id"], item["state"]) for item in tasks.load_all()], [(task["id"], "queued")])
         self.assertFalse((config.HOME / "paused").exists())
         self.assertEqual(fetch("/", headers={"Host": "evil.example"})[0], 400)  # DNS rebinding

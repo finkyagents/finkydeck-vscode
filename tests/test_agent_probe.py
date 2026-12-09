@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import fake_command
+from windows_gaps import skip_gaps
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location("agent_probe", ROOT / "scripts/agent_probe.py")
@@ -23,6 +24,8 @@ SPEC.loader.exec_module(probe)
 SECRETS = {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "COPILOT_GITHUB_TOKEN"}
 GH_ASKED = "secret list --repo github.com/acme/private --env windows-agent-probe --json name --jq .[].name"
 KEY = "probe-secret-value-1234567890"  # no known secret shape: only its value in the environment gives it away
+
+load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
 # Codex as far as the probe uses it: a key sign-in that writes a file under the home folder, a JSONL turn and
 # a review written where -o says. It prints the key on every channel it has.
@@ -159,9 +162,12 @@ class SigninTest(unittest.TestCase):
     def test_a_status_command_that_gives_no_answer_is_written_down_apart_from_the_deck_letting_it_start(self):
         with tempfile.TemporaryDirectory() as tmp:
             codex = Path(tmp) / "codex"
-            fake_command(codex, "#!/bin/sh\nexit 2\n")
+            ran = Path(tmp) / "ran"
+            fake_command(codex, f"#!/bin/sh\ntouch '{ran}'\nexit 2\n")
             with mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"}):
                 facts = probe.signin("codex", dict(os.environ), Path(tmp))
+            # A status command that never started reads as unread too: this one ran and gave no answer.
+            self.assertTrue(ran.exists())
         self.assertEqual(facts["reading"], "unread")
         self.assertTrue(facts["deck_gate"])
 
@@ -246,7 +252,7 @@ class PushRepo(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.repo, self.origin = Path(tmp.name) / "repo", Path(tmp.name) / "other.git"
-        fakes = Path(tmp.name) / "bin"
+        fakes = self.fakes = Path(tmp.name) / "bin"
         fakes.mkdir()
         # gh as the push script asks it: the names of the secrets the environment of acme/private holds.
         (fakes / "gh").write_text(f'#!/bin/sh\n[ "$*" = "{GH_ASKED}" ] || exit 1\n'
@@ -288,6 +294,12 @@ class PushRepo(unittest.TestCase):
                          (self.repo / "scripts/agent-probe.yml").read_text(encoding="utf-8"))
         self.assertEqual(self.git("status", "--porcelain", "--untracked-files=all"), "")
         self.assertEqual(self.git("branch", "--list", "agent-probe"), "")
+
+    def test_the_scripts_sh_runs_here_are_written_with_the_line_ends_sh_reads(self):
+        for script in (self.repo / "scripts/agent-probe.sh", self.fakes / "gh"):
+            self.assertNotIn(b"\r", script.read_bytes(), script)
+        self.assertEqual((self.repo / "scripts/agent-probe.sh").read_bytes(),
+                         (ROOT / "scripts/agent-probe.sh").read_bytes())
 
     def test_push_needs_the_repository_to_push_to(self):
         self.assertEqual(self.push("push").returncode, 2)

@@ -11,8 +11,8 @@ TURNS = ("a turn's start renames its record while the waiter holds it open, and 
          "pass_fds: Windows allows neither")
 LOG = "deck.log is kept private with os.fchmod, which Windows lacks"
 INSTALL = "`deck install` writes a launchd job, whose PATH it joins with a colon"
-COMMANDS = ("the deck starts gh by its bare name, and Windows starts only an .exe that way, not the .cmd that a "
-            "test's fake or an npm install is")
+COMMANDS = ("the deck starts gh and an agent's status command by their bare names, and Windows starts only an .exe "
+            "that way, not the .cmd that a test's fake or an npm install is")
 STOP = "stopping the deck leaves a command it runs on Windows going until the command's timeout"
 ENVIRONMENT = "the deck reads a process's environment with macOS's sysctl"
 PRIVATE = "a review's result is kept private by its mode alone, which Windows does not read"
@@ -275,6 +275,7 @@ GAPS = {
         test_cli.InstallTest.test_install_puts_the_needed_commands_and_each_agent_found_on_the_path
     """,
     COMMANDS: """
+        test_agent_probe.SigninTest.test_a_status_command_that_gives_no_answer_is_written_down_apart_from_the_deck_letting_it_start
         test_cli.CommandLineTest.test_doctor_reads_copilot_s_sign_in_once_per_environment_and_every_environment_at_once
         test_copilot.CopilotSignInTest.test_a_credential_the_deck_cannot_look_up_is_not_called_signed_out
         test_copilot.CopilotSignInTest.test_a_record_the_deck_cannot_read_still_leaves_gh_s_sign_in_to_tell

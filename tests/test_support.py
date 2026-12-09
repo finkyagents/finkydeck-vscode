@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import support
 import windows_gaps
 from support import command_line, fake_command, inline_threads, private
 
@@ -41,6 +42,13 @@ class SupportTest(unittest.TestCase):
                 done = subprocess.run([str(found), "a b", "c"], capture_output=True, text=True, encoding="utf-8",
                                       timeout=60)
                 self.assertEqual((done.returncode, done.stdout), (3, said))
+
+    def test_a_fake_commands_lines_end_as_sh_and_cmd_read_them_on_any_system(self):
+        # sh reads a carriage return as part of the line, and cmd reads its own line ends: "\r\n" once.
+        with tempfile.TemporaryDirectory() as folder, patch.object(support, "WINDOWS", True):
+            script = fake_command(Path(folder) / "fake-tool", "#!/bin/sh\nset -eu\nexit 3\n")
+            self.assertEqual(script.read_bytes(), b"#!/bin/sh\nset -eu\nexit 3\n")
+            self.assertEqual(Path(folder, "fake-tool.cmd").read_bytes(), b'@sh "%~dp0fake-tool" %*\r\n')
 
     def test_the_command_line_imports_here_and_leaves_the_platform_as_it_was(self):
         platform = sys.platform
