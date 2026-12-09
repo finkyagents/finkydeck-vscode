@@ -299,6 +299,14 @@ class SendsWhereTest(unittest.TestCase):
         self.assertTrue(any("redirect" in to and "log" in what for _, to, what in sends_rows()))
         self.assertTrue(any("not on GitHub" in to and "push" in what for _, to, what in sends_rows()))
 
+    def test_it_says_when_the_deck_reads_a_push_address_not_on_github(self):
+        """The deck keeps the push address it first reads for a checkout and remote for the rest of its run, and reads
+        a project added while it runs when it loads it then, after it started."""
+        self.assertTrue(hasattr(config.push_address, "cache_info"), "the README says the deck keeps the first read")
+        push = " ".join(what for _, to, what in sends_rows() if "not on GitHub" in to)
+        self.assertRegex(push, r"first read[^.]*checkout and remote")
+        self.assertNotIn("when the deck started", push)
+
     def test_it_says_which_credential_each_github_call_carries(self):
         """The App's manifest code goes with no sign-in; a JWT the App's key signs mints its installation tokens."""
         github = " ".join(what for _, to, what in sends_rows() if "`api.github.com`" in to)
