@@ -17,6 +17,7 @@ import argparse
 import concurrent.futures
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -239,6 +240,86 @@ def doctor():
             "python": sys.executable, "platform": sys.platform, "install": system.INSTALL, "checks": checks}
 
 
+# What a stage skill's text may tell its session to do that the deck does itself, once the work is accepted. The
+# deck's brief replaces those steps, so a skill that has them still runs; the check only warns of each. A tickets
+# skill is sent no brief, only its command, and writes its issues itself, so it is not warned of.
+LANDING = (("git push", "pushes"), ("gh pr create", "opens a pull request"), ("gh issue", "writes to the issue"),
+           ("git checkout -b", "switches branch"), ("git switch", "switches branch"))
+
+
+# A SKILL.md's frontmatter, as a YAML reader takes it: from a first line of --- to the next line that is --- alone.
+FRONTMATTER = re.compile(r"---[ \t]*\r?\n(.*?)^---[ \t]*\r?$", re.DOTALL | re.MULTILINE)
+DESCRIPTION = re.compile(r"""(?:description|"description"|'description')[ \t]*:(?=\s|$)""")
+# The plain values YAML reads as null, which give a skill no description.
+NULL = ("null", "Null", "NULL", "~")
+
+
+def described(entry):
+    """Whether the frontmatter entry `entry` gives a value, as YAML reads it: a line that holds only a comment
+    adds nothing to a plain value, and a plain null is none. In a | or > block, # is text."""
+    key, _, value = entry.partition(":")
+    if value.strip()[:1] not in ("|", ">"):
+        value = "\n".join(line for line in value.split("\n") if not line.strip().startswith("#"))
+    found = tasks.name_value(f"{key}:{value}")
+    return bool(found) and not (value.strip()[:1] not in ('"', "'") and found in NULL)
+
+
+def stage_skills(named):
+    """{stage: skill} for deck workflows check: each workflow stage's skill is named after the stage, unless a
+    STAGE=NAME item names another; an empty NAME leaves the stage out, as an empty workflows.<stage> does."""
+    skills = dict(zip(config.WORKFLOWS, config.WORKFLOWS, strict=True))
+    for item in named:
+        stage, equals, skill = item.partition("=")
+        if not equals or stage not in skills:
+            raise ValueError(f"--skill takes STAGE=NAME, with a stage from {', '.join(config.WORKFLOWS)}: not {item}")
+        if not re.fullmatch(config.SKILL, skill):
+            raise ValueError(f"--skill {item}: a skill's name is lower case letters, digits and -")
+        skills[stage] = skill
+    return skills
+
+
+def skill_problems(folder, stage, skill):
+    """What fails the skill `skill` that runs `stage` in `folder` (each a sentence), and what it is warned of."""
+    path = folder / skill / "SKILL.md"
+    if not path.is_file():
+        return [f"no {skill}/SKILL.md in {folder}"], []
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError) as problem:
+        return [f"{skill}/SKILL.md cannot be read: {problem}"], []
+    head = FRONTMATTER.match(text)
+    if not head:
+        return [f"{skill}/SKILL.md opens with no frontmatter, between --- lines, that gives its description"], []
+    entries = tasks.front_entries(head[1])
+    problems = [] if any(DESCRIPTION.match(entry) and described(entry) for entry in entries) else [
+        f"the frontmatter of {skill}/SKILL.md has no description"]
+    names = {tasks.name_value(entry) for entry in entries if tasks.NAME_KEY.match(entry)}
+    problems += [f"the frontmatter of {skill}/SKILL.md names it {name}, not {skill}, its folder's name"
+                 for name in sorted(names - {skill})]
+    lands = [] if stage == "tickets" else [words for words in LANDING if words[0] in text]
+    return problems, [f"it says `{words}`: it {what}, which the deck does itself" for words, what in lands]
+
+
+def check_workflows(folder, skills):
+    """A row per stage of what `folder` holds for it against the stage contract in docs/workflows.md: (stage,
+    skill, problems, warnings), with skill "" for a stage left out."""
+    folder = Path(folder).expanduser()
+    if not folder.is_dir():
+        raise ValueError(f"{folder} is not a folder")
+    return [(stage, skill, *(skill_problems(folder, stage, skill) if skill else ([], []))) for stage, skill in skills.items()]
+
+
+def workflows_command(args):
+    """deck workflows check: a row per stage, as doctor prints its checks, and exit code 1 when one fails."""
+    rows = check_workflows(args.path, stage_skills(args.skill))
+    for stage, skill, problems, warned in rows:
+        mark = "-    " if not skill else "FIX  " if problems else "WARN " if warned else "ok   "
+        print(f"{mark}{stage}: " + (f"{skill}/SKILL.md" if skill else "not checked: --skill leaves it out"))
+        for line in problems + warned:
+            print(f"     {line}")
+    sys.exit(1 if any(problems for _, _, problems, _ in rows) else 0)
+
+
 def config_command(args):
     """deck config get|set|remove-project. With --json a refusal is {"ok": false, "error"} and exit code 1."""
     if args.config_action == "get":
@@ -323,6 +404,12 @@ def parser():
     create.add_argument("--replace", action="store_true", help="create one in place of the App github_app_client_id or github_app_id names")
     key = sub.add_parser("app-key", help="keep a GitHub App's private key, read as PEM on standard input, in the Keychain")
     key.add_argument("app_id", type=int, help="the App's id, which a project's bot.app_id names")
+    flows = sub.add_parser("workflows", help="the stage skills a folder of skills holds").add_subparsers(
+        dest="workflows_action", required=True)
+    flows = flows.add_parser("check", help="check a folder of skills against the stage contract in docs/workflows.md")
+    flows.add_argument("path", help="the folder, such as the one skills_path names")
+    flows.add_argument("--skill", action="append", default=[], metavar="STAGE=NAME",
+                       help="the skill a stage runs when it is not named after the stage; an empty NAME leaves the stage out")
     add = sub.add_parser("add", help="queue a task")
     add.add_argument("project")
     add.add_argument("kind", choices=tasks.KINDS)
@@ -459,6 +546,8 @@ WITHOUT_CONFIG = {"doctor": doctor_command, "init": init_command, "add-project":
 
 def main():
     args = parser().parse_args()
+    if args.action == "workflows":  # it reads a folder of skills alone, so it makes no deck home
+        return workflows_command(args)
     config.HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
     if args.action in WITHOUT_CONFIG:
         return WITHOUT_CONFIG[args.action](args)

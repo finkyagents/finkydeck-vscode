@@ -119,5 +119,6 @@ The same deck, from a checkout of this repository, with a Python 3.11 or newer:
 | `python3 -m deck signout` | Drop the GitHub sign-in from the Keychain |
 | `python3 -m deck app create [--org ORG] [--name NAME] [--replace]` | Create your account's GitHub App, or the organization's, in a browser, as `POST /api/app` does; it waits until GitHub sends the App back |
 | `python3 -m deck app-key <app id> < key.pem` | Keep a GitHub App's private key in the login Keychain, read on standard input, for a project whose `bot.app_id` names the App; creating the account's App stores its key already |
+| `python3 -m deck workflows check <folder> [--skill STAGE=NAME]` | Check a folder of skills against the stage contract in [workflows.md](workflows.md#checking-a-folder); exits 1 when a stage's skill is missing or fails a check |
 | `python3 -m deck reap` | End the reviews and test runs a killed deck left running |
 | `python3 -m deck vscode` | Build the extension as a `.vsix` and install it with `code` |
