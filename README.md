@@ -146,6 +146,7 @@ catches only what its patterns match, so read the change before you accept it. S
 | [docs/settings.md](docs/settings.md) | Every deck setting in `config.toml`, and the extension's settings |
 | [docs/board.md](docs/board.md) | The board: cards, filters, Run ready, Keep going, and how it stays in sync |
 | [docs/api.md](docs/api.md) | The deck's JSON API and command line |
+| [docs/workflows.md](docs/workflows.md) | What a project's own stage skill is given and must do, and how to check a folder of them |
 | [docs/public-private.md](docs/public-private.md) | Running private issues in public code, and the deny list |
 | [vscode/README.md](vscode/README.md) | The extension: getting started, commands, privacy |
 | [SECURITY.md](SECURITY.md) | What FinkyDeck trusts, the sandbox, secrets, and reporting |

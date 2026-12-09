@@ -30,6 +30,18 @@ class TasksTest(ProjectTest):
         super().setUp()
         self.cfg["projects"]["demo"]["repo"] = "o/r"  # where its pull requests open
 
+    def tick_to(self, task, state, most=20):
+        """Ticks in which every session is done, until the task is in `state`. A task held on the way, as one a
+        platform's gap stops, fails the test after `most` of them, saying where it stopped, rather than ticking on
+        for ever."""
+        for _ in range(most):
+            if task["state"] == state:
+                return task
+            task, = self.tick("done")
+        if task["state"] == state:  # reached on the last tick allowed
+            return task
+        self.fail(f"The task stopped in {task['state']}, not {state}: {task.get('reason', '')}")
+
     def card(self, number):
         """Issue `number` on the fake board, as Run reads its card: the fields run_issue looks at."""
         content = self.github.items[f"PVTI_{number}"]["content"]
@@ -1151,8 +1163,7 @@ class TasksTest(ProjectTest):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
         self.edit(task, "one\n")
-        while task["state"] != "reviewing":
-            task, = self.tick("done")
+        task = self.tick_to(task, "reviewing")
         task["reviewer"] = "claude"
         tasks.save(task)
         tasks.review_file(task).write_text("not json", encoding="utf-8")
@@ -1425,8 +1436,7 @@ class TasksTest(ProjectTest):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
         self.edit(task, "one\n")
-        while task["state"] != "reviewing":
-            task, = self.tick("done")
+        task = self.tick_to(task, "reviewing")
         self.assertEqual(self.fake.review_args, [("", "")])  # Codex still reviews, and pro is no Codex model
 
     def test_sessions_get_every_projects_pass_env_and_reviews_their_own(self):
@@ -3046,8 +3056,7 @@ class TasksTest(ProjectTest):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
         self.edit(task, "one\n")
-        while task["state"] != "reviewing":
-            task, = self.tick("done")
+        task = self.tick_to(task, "reviewing")
         self.assertEqual(len(self.fake.reviews), 1)
         tasks.review_file(task).write_text("", encoding="utf-8")
         task, = self.tick("done")

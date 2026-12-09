@@ -156,6 +156,7 @@ class AppTokenTest(unittest.TestCase):
                 github.store_app_key(int(APP), "not a key")
         write.assert_called_once_with(github.APP_KEYCHAIN, APP, self.pem)
 
+    @patch.object(system, "WINDOWS", False)
     def test_a_key_too_long_for_the_line_security_reads_is_refused_before_anything_is_written(self):
         _, longest = keys(4096)
         with patch("deck.system.subprocess.run") as run:
@@ -167,6 +168,7 @@ class AppTokenTest(unittest.TestCase):
             github.store_app_key(int(APP), self.pem)  # a 2048-bit key, as GitHub gives an App
             run.assert_called_once()
 
+    @patch.object(system, "WINDOWS", False)
     def test_the_keychain_hex_that_security_prints_for_a_secret_with_lines_is_read_back(self):
         printed = Mock(returncode=0, stdout=self.pem.encode().hex() + "\n")
         with patch("deck.system.security", return_value=printed):

@@ -1,6 +1,7 @@
 """The deck on Windows: here with Windows's own calls faked, and on Windows itself with its real links,
 junctions and locks."""
 
+import ctypes
 import errno
 import importlib
 import json
@@ -17,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from deck import system, tools
+from deck import config, github, system, tokens, tools
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -54,6 +55,12 @@ for name in sorted(file.stem for file in pathlib.Path(root, "deck").glob("*.py")
     if name != "__main__":
         importlib.import_module(f"deck.{name}")
 from deck import config, system, tokens
+kept = []  # advapi32 is not here: note which files would be made, then kept, the user's alone
+def keep(path, *rest, dir_fd=None):
+    kept.append(pathlib.Path(path).name.split(".")[0])
+    return os.open(path, *rest) if rest else None
+system.keep_to_user, system.create_private, system.private_folder = keep, keep, lambda path: None
+system.user_alone = lambda handle: True
 done = {"init": config.init()[1]}
 with config.locked():
     done["held"] = system.lock_held(home / "config.lock")
@@ -67,6 +74,7 @@ try:
     done["link"] = "opened"
 except OSError:
     done["link"] = "refused"
+done["kept"] = kept
 print(json.dumps(done))
 """
 
@@ -80,7 +88,8 @@ class AsIfOnWindowsTest(unittest.TestCase):
                                   env={**os.environ, "FINKYDECK_HOME": temp, "PYTHONDONTWRITEBYTECODE": "1"})
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout), {"init": True, "held": True, "free": False,
-                                                   "lock byte": [2**31 - 1], "tokens": [[], []], "link": "refused"})
+                                                   "lock byte": [2**31 - 1], "tokens": [[], []], "link": "refused",
+                                                   "kept": ["config", "token"]})
 
 
 class WindowsOpenTest(unittest.TestCase):
@@ -177,11 +186,14 @@ class WindowsOpenTest(unittest.TestCase):
             system.open_folder(self.root)
         self.assertEqual(refused.exception.errno, errno.ENOSYS)
 
-    def test_a_private_file_is_checked_without_a_user_id(self):
+    def test_a_private_file_is_checked_by_its_access_list_without_a_user_id(self):
         found = SimpleNamespace(st_mode=stat.S_IFREG | 0o666, st_uid=0)
-        with patch.object(os, "getuid", side_effect=AssertionError("getuid"), create=True):
-            self.assertTrue(system.private_file(found))
-        self.assertFalse(system.private_file(SimpleNamespace(st_mode=stat.S_IFDIR | 0o777, st_uid=0)))
+        with patch.object(os, "getuid", side_effect=AssertionError("getuid"), create=True), \
+                patch.object(system, "user_alone", side_effect=lambda handle: handle == 3):
+            self.assertTrue(system.private_file(found, 3))
+            self.assertFalse(system.private_file(found, 4))  # someone else may reach it
+            self.assertFalse(system.private_file(found))
+            self.assertFalse(system.private_file(SimpleNamespace(st_mode=stat.S_IFDIR | 0o777, st_uid=0), 3))
 
 
 class MacOSFileTest(unittest.TestCase):
@@ -253,6 +265,65 @@ class OnWindowsTest(unittest.TestCase):
         with system.locked(lock):
             self.assertTrue(system.lock_held(lock))
         self.assertFalse(system.lock_held(lock))
+
+    def test_each_deck_item_is_written_read_replaced_and_deleted_in_credential_manager_apart_from_the_other(self):
+        pair, key = '{"access": "a", "refresh": "r"}', "\n".join(["MIIEowIBAAKCAQEA" * 4] * 26) + "\n"  # a 2048-bit key's size
+        items, account = {github.KEYCHAIN: (pair, pair.replace('"a"', '"b"')), github.APP_KEYCHAIN: (key, key[::-1])}, \
+            f"finkydeck-test-{os.getpid()}"  # an account no deck home or App has
+        for service in items:
+            self.addCleanup(system.keychain_delete, service, account)
+        kept = {service: None for service in items}
+        with patch("os.open", side_effect=AssertionError("a file was opened")):
+            oauth, app = items
+            # each in turn, so the other is there unchanged; each deleted while the other is kept
+            for step, service, at in [("write", name, 0) for name in items] + [("write", name, 1) for name in items] + \
+                    [("delete", oauth, None), ("write", oauth, 0), ("delete", app, None), ("delete", oauth, None)]:
+                if step == "write":
+                    system.keychain_write(service, account, items[service][at])
+                else:
+                    system.keychain_delete(service, account)
+                kept[service] = None if at is None else items[service][at]
+                with self.subTest(step=step, service=service, at=at):
+                    self.assertEqual({name: system.keychain_read(name, account, lines=True) for name in items}, kept)
+            system.keychain_delete(github.KEYCHAIN, account)  # nothing kept: nothing to drop
+
+    def test_the_deck_home_and_token_hash_grant_no_one_else_access(self):
+        home = self.root / "home"
+        with patch.object(config, "HOME", home):
+            tokens.write([])
+        for path in (home, home / tokens.FILE):
+            with self.subTest(path=path.name):
+                self.assert_the_users_alone(path)
+
+    def test_a_home_there_already_that_others_may_reach_is_made_the_users_alone_with_what_it_holds(self):
+        home = self.root / "inner"  # made as a plain folder is, inheriting the temporary folder's list
+        self.assertFalse(system.user_alone(home, folder=True), system.access_list(home))
+        # a list of the file's own, that the folder's does not replace, letting everyone read it
+        subprocess.run(["icacls", str(self.file), "/inheritance:r", "/grant:r", "*S-1-1-0:R"], check=True,
+                       capture_output=True)
+        with patch.object(config, "HOME", home):
+            tokens.write([])
+            self.assertEqual(tokens.load(), ([], []))
+        self.assertTrue(system.user_alone(home, folder=True), system.access_list(home))
+        self.assertTrue(system.user_alone(self.file), system.access_list(self.file))
+
+    def test_a_token_hash_that_others_may_reach_is_refused(self):
+        (self.root / tokens.FILE).write_text('{"pairs": []}\n', encoding="utf-8")
+        with patch.object(config, "HOME", self.root), self.assertRaisesRegex(ValueError, "only you"):
+            tokens.load()
+
+    def test_a_private_file_made_where_others_may_reach_is_the_users_alone(self):
+        config.write_private(self.root / "inner" / "secret", "text")
+        self.assert_the_users_alone(self.root / "inner" / "secret")
+
+    def assert_the_users_alone(self, path):
+        """The user owns `path`, and its list, inheriting nothing from the folders above, has the user's entry alone;
+        each account as its SID, as Windows writes some by an alias, such as LA for a CI runner's user."""
+        owner, listed = system.owned_list(path)
+        self.assertEqual(owner, system.user_sid(), listed)
+        self.assertTrue(listed.startswith("D:P"), listed)
+        self.assertEqual([(kind, system.full_sid(who)) for kind, who in system.ENTRY.findall(listed)],
+                         [("A", system.user_sid())], listed)
 
 
 class FakeKernel:
@@ -373,6 +444,431 @@ class WindowsGroupTest(unittest.TestCase):
             self.assertEqual([system.alive(40), system.alive(99), system.alive(0)], [True, False, False])
         self.assertEqual((system.began_at(40), system.began_at(99)), (1_765_000_000, None))
         self.assertEqual(self.kernel.open, {})
+
+
+class FakeCredentials:
+    """Credential Manager as system calls it: generic credentials by target name, and the error of a failed call."""
+
+    def __init__(self):
+        self.kept, self.lent, self.freed, self.error, self.refuse, self.read = {}, [], 0, 0, 0, 0
+
+    def CredWriteW(self, credential, flags):
+        if self.refuse:
+            self.error = self.refuse
+            return 0
+        given = credential.contents
+        self.kept[given.TargetName] = {"type": given.Type, "persist": given.Persist, "user": given.UserName,
+                                       "blob": ctypes.string_at(given.CredentialBlob, given.CredentialBlobSize)}
+        return 1
+
+    def CredReadW(self, target, kind, flags, out):
+        self.read += 1
+        self.error = self.refuse or 1168  # ERROR_NOT_FOUND
+        if self.refuse or target not in self.kept or kind != self.kept[target]["type"]:
+            return 0
+        blob = self.kept[target]["blob"]
+        buffer = ctypes.create_string_buffer(blob, len(blob) or 1)
+        found = system.Credential(Type=kind, TargetName=target, CredentialBlobSize=len(blob),
+                                  CredentialBlob=ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte)))
+        self.lent.append((buffer, found))  # kept alive until the test ends, as Windows keeps it until CredFree
+        out[0] = ctypes.pointer(found)
+        return 1
+
+    def CredDeleteW(self, target, kind, flags):
+        self.error = self.refuse or 1168
+        if self.refuse or target not in self.kept:
+            return 0
+        del self.kept[target]
+        return 1
+
+    def CredFree(self, found):
+        self.freed += 1
+
+
+@unittest.skipIf(sys.platform == "win32", "Windows's own Credential Manager is not faked there")
+class WindowsCredentialTest(unittest.TestCase):
+    """The deck's secrets on Windows, kept in Credential Manager where macOS keeps them in the login Keychain."""
+
+    def setUp(self):
+        self.store = FakeCredentials()
+        for name, value in (("WINDOWS", True), ("advapi32", lambda: self.store), ("last_error", lambda: self.store.error)):
+            self.enterContext(patch.object(system, name, value))
+        for name in ("os.open", "subprocess.run", "subprocess.Popen"):  # never a file, never `security`
+            self.enterContext(patch(name, side_effect=AssertionError(name)))
+
+    def test_each_item_is_a_generic_credential_of_its_own_written_read_replaced_and_deleted(self):
+        pem = "a key's first line\nMIIE\nits last line\n"  # lines, as a PEM key has
+        for service, account, first, then in (("finkydeck.github", "github.com-0123456789abcdef", '{"access": "a"}',
+                                               '{"access": "b"}'), ("finkydeck.github-app", "123456", pem, pem + "\n")):
+            with self.subTest(service=service):
+                target = f"{service}/{account}"
+                self.assertIsNone(system.keychain_read(service, account))
+                system.keychain_write(service, account, first)
+                self.assertEqual(self.store.kept[target], {"type": 1, "persist": 2, "user": account,
+                                                           "blob": first.encode()})
+                self.assertEqual(system.keychain_read(service, account, lines=True), first)
+                system.keychain_write(service, account, then)
+                self.assertEqual(system.keychain_read(service, account), then)
+                system.keychain_delete(service, account)
+                system.keychain_delete(service, account)  # nothing kept: nothing to drop
+                self.assertIsNone(system.keychain_read(service, account))
+        self.assertEqual(self.store.kept, {})
+        self.assertEqual(self.store.freed, len(self.store.lent))
+
+    def test_a_secret_larger_than_one_credential_holds_is_refused_before_anything_is_written(self):
+        system.keychain_write("finkydeck.github-app", "1", "k" * 2560)
+        with self.assertRaisesRegex(OSError, "2560 bytes at most") as refused:
+            system.keychain_write("finkydeck.github-app", "2", "é" * 1281)
+        self.assertNotIn("é", str(refused.exception))
+        self.assertEqual(list(self.store.kept), ["finkydeck.github-app/1"])
+
+    def test_a_refusal_is_an_error_that_says_no_secret_and_a_lookup_that_fails_tells_nothing(self):
+        system.keychain_write("finkydeck.github", "github.com", "the-secret")
+        self.store.refuse = 5  # ERROR_ACCESS_DENIED
+        for call, args in ((system.keychain_read, ()), (system.keychain_write, ("the-secret",)), (system.keychain_delete, ())):
+            with self.subTest(call=call.__name__), self.assertRaisesRegex(OSError, "Windows error 5") as refused:
+                call("finkydeck.github", "github.com", *args)
+            self.assertNotIn("the-secret", str(refused.exception))
+
+    def test_whether_another_programs_item_is_kept_is_not_asked_as_windows_tells_it_only_with_the_secret(self):
+        self.store.kept["copilot-cli/https://github.com:someone"] = {"type": 1, "blob": b"their-token"}
+        self.assertIsNone(system.keychain_has("copilot-cli", "https://github.com:someone"))
+        self.assertEqual(self.store.read, 0)
+
+
+SID, OTHER = "S-1-5-21-1004336348-1177238915-682003330-1001", "S-1-5-21-1004336348-1177238915-682003330-1002"
+
+
+BROAD = f"O:{SID}D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;{SID})"  # as a folder in the user's profile inherits
+FOLDER, FILE = f"O:{SID}D:P(A;OICI;FA;;;{SID})", f"O:{SID}D:P(A;;FA;;;{SID})"
+
+
+# SDDL writes a well-known account by its alias: LA is the computer's built-in Administrator, which a cloud computer
+# such as a CI runner renames to the account it signs in as, here the user.
+ALIASES = {"SY": "S-1-5-18", "BA": "S-1-5-32-544", "WD": "S-1-1-0", "CO": "S-1-3-0", "OW": "S-1-3-4", "LA": SID}
+
+
+def kept(name, text, size=None, owner=False):
+    """What FakeAccess notes as system makes a file or folder there already the user's alone: its list, then, if the
+    user is not its `owner` yet, its owner."""
+    return [(name, "set", text, size)] + ([(name, "owner", SID, size)] if owner else [])
+
+
+def where(handle):
+    """The path of the file open as `handle`, wherever it was moved since it was opened: F_GETPATH on macOS."""
+    import fcntl
+    getpath = getattr(fcntl, "F_GETPATH", None)
+    if getpath is None:
+        return str(Path(f"/proc/self/fd/{handle}").readlink())
+    return fcntl.fcntl(handle, getpath, bytes(1024)).rstrip(b"\0").decode()
+
+
+class FakeAccess:
+    """advapi32's access-list calls and kernel32's that make a file or folder with one, as system makes them: SDDL
+    made a descriptor, given to a file or folder as it is made or set on it, by inode, and read back as SDDL."""
+
+    def __init__(self):
+        self.made, self.lists, self.done, self.given, self.freed, self.texts, self.code, self.error = \
+            {}, {}, [], [], [], [], 0, 0
+        self.refused = set()  # names whose list or owner Windows will not set
+        self.names, self.checked = {}, {}  # each open handle's name; what to do once a file's list is read, by inode
+
+    def give(self, out, value):
+        out[0] = value
+        self.given.append(value)
+        return 1
+
+    def ConvertStringSecurityDescriptorToSecurityDescriptorW(self, text, revision, out, size):
+        key = 1000 + len(self.made)
+        self.made[key] = text
+        return self.give(out, key)
+
+    def GetSecurityDescriptorDacl(self, described, present, dacl, defaulted):
+        present[0], dacl[0], defaulted[0] = 1, described.value + 5000, 0
+        return 1
+
+    def GetSecurityDescriptorOwner(self, described, owner, defaulted):
+        owner[0], defaulted[0] = described.value + 6000, 0
+        return 1
+
+    def keep(self, path, verb, text):
+        self.note(path.name, path.stat(), verb, text)
+
+    def note(self, name, found, verb, text):
+        self.done.append((name, verb, text, found.st_size if stat.S_ISREG(found.st_mode) else None))
+        self.lists[found.st_ino] = text
+
+    def SetSecurityInfo(self, handle, kind, info, owner, group, dacl, sacl):
+        name, found = self.names[handle], os.fstat(handle)
+        owned, _, listed = self.lists.get(found.st_ino, BROAD).partition("D:")
+        if self.code or kind != 1 or name in self.refused:
+            return self.code or (5 if name in self.refused else 87)
+        if info == 0x80000004:  # a file's list, protected: nothing inherited; its owner kept
+            self.note(name, found, "set", self.made[dacl.value - 5000])
+            self.lists[found.st_ino] = owned + "D:" + self.done[-1][2].partition("D:")[2]
+        elif info == 0x1:  # a file's owner; its list kept
+            self.note(name, found, "owner", self.made[owner.value - 6000].partition("D:")[0].removeprefix("O:"))
+            self.lists[found.st_ino] = f"O:{self.done[-1][2]}D:{listed}"
+        else:
+            return 87  # ERROR_INVALID_PARAMETER
+        return 0
+
+    def CreateDirectoryW(self, name, given):
+        self.error = 183 if Path(name).exists() else self.code  # ERROR_ALREADY_EXISTS
+        if self.error:
+            return 0
+        Path(name).mkdir()
+        self.keep(Path(name), "made", self.made[given.contents.lpSecurityDescriptor])
+        return 1
+
+    def CreateFileW(self, name, access, share, given, disposition, flags, template):
+        if disposition == 3:  # OPEN_EXISTING, a link itself and never what it leads to
+            self.error = self.code or (0 if os.path.lexists(name) else 2)
+            if self.error:
+                return None
+            handle = os.open(name, os.O_RDONLY | getattr(os, "O_SYMLINK", getattr(os, "O_PATH", 0) | os.O_NOFOLLOW))
+            self.names[handle] = Path(name).name
+            return handle
+        there = Path(name).exists()
+        self.error = 80 if there and disposition == 1 else self.code  # ERROR_FILE_EXISTS for CREATE_NEW
+        if self.error:
+            return None
+        handle = os.open(name, os.O_RDWR | os.O_CREAT, 0o600)
+        if not there:
+            self.keep(Path(name), "made", self.made[given.contents.lpSecurityDescriptor])
+        return handle
+
+    def GetNamedSecurityInfoW(self, name, kind, info, owner, group, dacl, sacl, out):
+        return self.read(Path(name).stat().st_ino, out)
+
+    def GetSecurityInfo(self, handle, kind, info, owner, group, dacl, sacl, out):
+        return self.read(os.fstat(handle).st_ino, out)
+
+    def read(self, inode, out):
+        self.texts.append(ctypes.create_unicode_buffer(self.lists.get(inode, BROAD)))
+        self.give(out, 2000 + len(self.texts) - 1)
+        self.checked.pop(inode, lambda: None)()
+        return 0
+
+    def GetFileInformationByHandle(self, handle, out):
+        found = os.fstat(handle)
+        out[0] = (0x400 if stat.S_ISLNK(found.st_mode) else 0) | (0x10 if stat.S_ISDIR(found.st_mode) else 0)
+        out[10] = found.st_nlink
+        return 1
+
+    def GetFinalPathNameByHandleW(self, handle, out, size, flags):
+        out.value = where(handle)
+        return len(out.value)
+
+    def CloseHandle(self, handle):
+        self.names.pop(handle)
+        os.close(handle)
+        return 1
+
+    def ConvertStringSidToSidW(self, text, out):
+        if text not in ALIASES and not text.startswith("S-"):
+            return 0
+        self.texts.append(ctypes.create_unicode_buffer(ALIASES.get(text, text)))
+        return self.give(out, 2000 + len(self.texts) - 1)
+
+    def ConvertSidToStringSidW(self, sid, out):
+        return self.give(out, ctypes.addressof(self.texts[sid.value - 2000]))
+
+    def ConvertSecurityDescriptorToStringSecurityDescriptorW(self, described, revision, info, out, size):
+        return self.give(out, ctypes.addressof(self.texts[described.value - 2000]))
+
+    def LocalFree(self, handle):
+        self.freed.append(handle.value)
+
+
+@unittest.skipIf(sys.platform == "win32", "Windows's own advapi32 is not faked there")
+class WindowsPrivateTest(unittest.TestCase):
+    """The deck's home and private files on Windows, where an access list of the user's alone does what 0700 and 0600 do."""
+
+    def setUp(self):
+        self.home, self.access = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "home", FakeAccess()
+        for name, value in (("WINDOWS", True), ("advapi32", lambda: self.access), ("user_sid", lambda: SID),
+                            ("last_error", lambda: self.access.error)):
+            self.enterContext(patch.object(system, name, value))
+        opens = SimpleNamespace(open_osfhandle=lambda handle, flags: handle, get_osfhandle=lambda handle: handle,
+                                LK_NBLCK=2, LK_UNLCK=0, locking=lambda handle, mode, size: None)  # init holds config.lock
+        self.enterContext(patch.object(system, "msvcrt", opens, create=True))
+        self.enterContext(patch.object(config, "HOME", self.home))
+
+    def test_the_home_made_now_and_each_private_file_are_the_users_alone_from_the_moment_they_are_made(self):
+        config.init()
+        tokens.write([])
+        config.init()  # there already: neither is made or set again
+        temp = f"{tokens.FILE}.{os.getpid()}.tmp"
+        (self.home / temp).write_text("left behind", encoding="utf-8")  # never reused: made anew
+        tokens.write([])
+        self.assertEqual(self.access.done, [("home", "made", FOLDER, None), ("config.toml", "made", FILE, 0),
+                                            (temp, "made", FILE, 0), (temp, "made", FILE, 0)])
+        self.assertEqual(tokens.load(), ([], []))
+        self.assertEqual(sorted(self.access.freed), sorted(self.access.given))
+
+    def test_a_private_file_made_where_others_may_reach_is_given_the_users_alone_as_it_is_made(self):
+        config.write_private(self.home.parent / "secret", "text")
+        self.assertEqual(self.access.done, [("secret", "made", FILE, 0)])
+
+    def test_a_home_there_already_that_others_may_reach_is_made_the_users_alone_before_anything_is_written(self):
+        self.home.mkdir()
+        (self.home / tokens.FILE).write_text('{"pairs": []}\n', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "only you"):
+            tokens.load()
+        config.init()  # what it holds first, the home last
+        self.assertEqual(self.access.done, kept(tokens.FILE, FILE, 14) + kept("home", FOLDER) +
+                         [("config.toml", "made", FILE, 0)])
+
+    def test_a_home_there_already_is_not_taken_as_the_users_when_another_account_may_have_written_what_it_holds(self):
+        token, others = self.home / tokens.FILE, f"(A;;FA;;;{OTHER})"
+        for path, text in ((self.home, FOLDER.replace(SID, OTHER, 1)),  # another account owns it
+                           (token, FILE.replace(SID, OTHER, 1)),
+                           (token, BROAD + others),  # another account may change it
+                           (token, BROAD + "(A;;FW;;;WD)"),  # anyone may write it
+                           (token, BROAD + f"(A;CIOI;FA;;;{OTHER})")):  # inherited by what it would hold, and its own
+            with self.subTest(path=path.name, text=text):
+                (self.home / "boards").mkdir(parents=True, exist_ok=True)
+                token.write_text('{"pairs": [{"label": "theirs"}]}\n', encoding="utf-8")
+                self.access.lists = {path.stat().st_ino: text}
+                with self.assertRaisesRegex(OSError, f"{path.name} cannot be made yours alone"):
+                    config.make_home()
+                self.assertEqual(self.access.done, [])  # nothing changed: it is never trusted
+                with self.assertRaisesRegex(ValueError, "only you"):
+                    tokens.load()
+        # one only the user, SYSTEM and the Administrators may change, that anyone may only read, is taken
+        self.access.lists = {token.stat().st_ino: BROAD + "(A;;FR;;;WD)(A;OICIIO;FA;;;CO)(D;;FA;;;" + OTHER + ")",
+                             self.home.stat().st_ino: f"O:BAD:(A;;0x1200a9;;;{OTHER})(A;;FA;;;{SID})"}
+        config.make_home()
+        self.assertEqual(sorted(self.access.done), sorted(kept(tokens.FILE, FILE, 33) + kept("boards", FOLDER) +
+                                                          kept("home", FOLDER, owner=True)))
+
+    # Windows lets no one replace a file or folder the deck holds open, which the fake cannot stop: had one been
+    # replaced after its check, what changes is still what was checked
+    def test_a_file_put_in_place_of_one_checked_is_never_made_the_users_alone(self):
+        (self.home / "boards").mkdir(parents=True)
+        token, theirs, planted = self.home / tokens.FILE, self.home.parent / "theirs", f"O:{OTHER}D:(A;;FA;;;{OTHER})"
+        token.write_text('{"pairs": []}\n', encoding="utf-8")
+        theirs.write_text('{"pairs": [{"label": "theirs", "scrypt": "x", "paired": 1}]}\n', encoding="utf-8")
+        self.access.lists[theirs.stat().st_ino] = planted
+        self.access.checked[token.stat().st_ino] = lambda: (token.rename(self.home.parent / "checked"),
+                                                            theirs.rename(token))
+        config.make_home()
+        self.assertEqual(self.access.lists[token.stat().st_ino], planted)
+        self.assertTrue(system.user_alone(self.home.parent / "checked"))
+        with self.assertRaisesRegex(ValueError, "only you"):
+            tokens.load()
+
+    def test_a_folder_put_in_place_of_the_home_checked_is_never_made_the_users_alone(self):
+        theirs, planted = self.home.parent / "theirs", f"O:{OTHER}D:(A;OICI;FA;;;{OTHER})"
+        self.home.mkdir()
+        (theirs / "boards").mkdir(parents=True)
+        self.access.lists[theirs.stat().st_ino] = planted
+        self.access.checked[self.home.stat().st_ino] = lambda: (self.home.rename(self.home.parent / "checked"),
+                                                                theirs.rename(self.home))
+        config.make_home()
+        self.assertEqual(self.access.done, kept("home", FOLDER))
+        self.assertEqual(self.access.lists[self.home.stat().st_ino], planted)
+        self.assertTrue(system.user_alone(self.home.parent / "checked", folder=True))
+
+    def test_a_home_that_is_a_link_is_refused_even_where_what_it_leads_to_is_the_users_alone(self):
+        elsewhere = self.home.parent / "elsewhere"
+        elsewhere.mkdir()
+        self.access.lists[elsewhere.stat().st_ino] = FOLDER
+        self.home.symlink_to(elsewhere, target_is_directory=True)
+        with self.assertRaisesRegex(OSError, "is a link or junction"):
+            config.make_home()
+        self.assertEqual(self.access.done, [])
+
+    def test_a_home_made_the_users_alone_part_way_is_made_so_again_with_all_it_holds(self):
+        (self.home / "boards").mkdir(parents=True)
+        for name in ("config.toml", tokens.FILE):
+            (self.home / name).write_text("x", encoding="utf-8")
+        self.access.refused = {tokens.FILE}
+        with self.assertRaisesRegex(OSError, "Windows error 5"):
+            config.make_home()
+        self.assertFalse(system.user_alone(self.home, folder=True))  # so the next start goes through it all again
+        self.access.refused = set()
+        config.make_home()
+        for path in (self.home / "config.toml", self.home / tokens.FILE, self.home / "boards"):
+            with self.subTest(path=path.name):
+                self.assertTrue(system.user_alone(path, folder=path.is_dir()), system.access_list(path))
+        self.assertTrue(system.user_alone(self.home, folder=True))
+
+    def test_a_home_that_is_a_link_or_holds_a_file_linked_elsewhere_is_refused_and_nothing_changed(self):
+        elsewhere = self.home.parent / "elsewhere"
+        (elsewhere / "theirs").mkdir(parents=True)
+        self.home.symlink_to(elsewhere, target_is_directory=True)
+        with self.assertRaisesRegex(OSError, "is a link or junction"):
+            config.make_home()
+        self.home.unlink()
+        self.home.mkdir()
+        (self.home / "config.toml").write_text("x", encoding="utf-8")
+        os.link(self.home / "config.toml", elsewhere / "shared")  # one file, reached from outside the home too
+        with self.assertRaisesRegex(OSError, "config.toml cannot be made yours alone, as it has another link"):
+            config.make_home()
+        self.assertEqual(self.access.done, [])
+
+    def test_what_a_home_there_already_holds_is_made_the_users_alone_with_it_never_through_a_link(self):
+        (self.home / "boards").mkdir(parents=True)
+        (self.home / "boards" / "cache.json").write_text("{}", encoding="utf-8")
+        (self.home / "config.toml").write_text("x = 1\n", encoding="utf-8")
+        # a list of its own, inheriting nothing, that the home's does not replace
+        self.access.lists[(self.home / "config.toml").stat().st_ino] = f"O:{SID}D:P(A;;FA;;;{SID})(A;;FR;;;WD)"
+        (self.home.parent / "elsewhere").write_text("theirs", encoding="utf-8")
+        (self.home / "link").symlink_to(self.home.parent / "elsewhere")
+        config.make_home()
+        self.assertEqual(sorted(self.access.done), sorted(kept("home", FOLDER) + kept("boards", FOLDER) +
+                                                          kept("cache.json", FILE, 2) + kept("config.toml", FILE, 6)))
+        self.assertTrue(system.user_alone(self.home / "config.toml"))
+
+    def test_a_home_windows_will_not_make_the_users_alone_is_not_used(self):
+        self.access.code = 5
+        with self.assertRaisesRegex(OSError, "Windows error 5"):
+            tokens.write([])
+        self.assertFalse(self.home.exists())
+        self.home.mkdir()  # there already, and others may reach it
+        with self.assertRaisesRegex(OSError, "Windows error 5"):
+            tokens.write([])
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_the_user_is_known_by_the_alias_windows_writes_for_the_account_as_by_its_sid(self):
+        (self.home / "boards").mkdir(parents=True)
+        (self.home / tokens.FILE).write_text('{"pairs": []}\n', encoding="utf-8")
+        own = BROAD.replace(SID, "LA")  # what a user who is the built-in Administrator reads, made by plain calls
+        self.access.lists = {path.stat().st_ino: own for path in (self.home, self.home / "boards", self.home / tokens.FILE)}
+        config.make_home()
+        self.assertEqual(sorted(self.access.done), sorted(kept(tokens.FILE, FILE, 14) + kept("boards", FOLDER) +
+                                                          kept("home", FOLDER)))
+        self.access.lists = {path.stat().st_ino: text.replace(SID, "LA")
+                             for path, text in ((self.home, FOLDER), (self.home / tokens.FILE, FILE))}
+        self.assertTrue(system.user_alone(self.home, folder=True))
+        self.assertEqual(tokens.load(), ([], []))
+        self.access.lists[self.home.stat().st_ino] = FOLDER.replace(SID, "LG")  # an alias Windows names another by
+        self.assertFalse(system.user_alone(self.home, folder=True))
+
+    def test_a_home_python_made_for_its_owner_system_and_the_administrators_is_made_the_users_alone(self):
+        # os.mkdir's mode 0o700 on Windows, since Python 3.13: entries for SYSTEM, the Administrators and OW, the
+        # owner rights account, which stands for whoever owns it, so for no one but its owner
+        made = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)"
+        (self.home / "boards").mkdir(parents=True)
+        (self.home / tokens.FILE).write_text('{"pairs": []}\n', encoding="utf-8")
+        self.access.lists = {self.home.stat().st_ino: f"O:{SID}{made}",
+                             **{path.stat().st_ino: f"O:LA{made.replace('D:P', 'D:AI').replace(';OICI;', ';OICIID;')}"
+                                for path in (self.home / "boards", self.home / tokens.FILE)}}
+        config.make_home()
+        self.assertEqual(sorted(self.access.done), sorted(kept(tokens.FILE, FILE, 14) + kept("boards", FOLDER) +
+                                                          kept("home", FOLDER)))
+
+    def test_a_private_file_windows_will_not_make_the_users_alone_is_never_written(self):
+        tokens.write([])
+        self.access.code = 5
+        with self.assertRaisesRegex(OSError, "Windows error 5"):
+            tokens.write([{"label": "two", "scrypt": "x", "paired": 1}])
+        with self.assertRaisesRegex(OSError, "Windows error 5"):
+            config.init()
+        self.assertEqual(sorted(path.name for path in self.home.iterdir()), [tokens.FILE])
+        self.assertEqual(tokens.load(), ([], []))
 
 
 class RemoveTreeTest(unittest.TestCase):

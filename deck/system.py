@@ -7,7 +7,8 @@ descriptor, whether a process runs, when it began and the environment it was sta
 starting one that outlives the deck, leaves its pid and exit status in files and holds a lock while it runs,
 starting a command in a sandbox and what that sandbox blocks, waiting until a pipe has something to read,
 how to install each command the deck runs, where Claude Code's managed settings live, the deck as a login service (a launchd LaunchAgent):
-defining and loading it, whether it runs as one, and unloading it, which Windows refuses, and a secret kept in the login Keychain.
+defining and loading it, whether it runs as one, and unloading it, which Windows refuses, and a secret kept in the login Keychain,
+or on Windows in Credential Manager, and a file or folder only the user may reach.
 
 The locks, the opens, the private file and the process groups (a Job Object) have a Windows path too, so the deck imports and its tests run there, and remove_tree removes a folder Windows holds on to."""
 import contextlib
@@ -80,16 +81,16 @@ def refuse_link(path, dir_fd):
     return found
 
 
-def open_no_reparse(path, flags, mode, dir_fd):
+def open_no_reparse(path, flags, mode, dir_fd, opener=None):
     """open_no_follow on Windows, which has no O_NOFOLLOW: its open follows a symbolic link or a junction.
     The path is checked before the open, and again after it, for no link and for the very file the
     descriptor has open; a file opened to be truncated is truncated only once both checks pass. What that
     leaves open beside O_NOFOLLOW: a link put there between the first check and the open is followed, so an
     open that creates a file has created it where the link leads before it is refused. O_BINARY: the deck
-    writes its own line endings."""
+    writes its own line endings. `opener`, os.open unless given, opens as os.open does."""
     with contextlib.suppress(FileNotFoundError):  # one the open will create
         refuse_link(path, dir_fd)
-    handle = os.open(path, flags & ~os.O_TRUNC | getattr(os, "O_BINARY", 0), mode, dir_fd=dir_fd)
+    handle = (opener or os.open)(path, flags & ~os.O_TRUNC | getattr(os, "O_BINARY", 0), mode, dir_fd=dir_fd)
     try:
         found, opened = refuse_link(path, dir_fd), os.fstat(handle)
         if (found.st_dev, found.st_ino) != (opened.st_dev, opened.st_ino):
@@ -111,13 +112,12 @@ def open_folder(path, dir_fd=None, follow=False):
     return os.open(path, os.O_RDONLY | os.O_DIRECTORY | (0 if follow else os.O_NOFOLLOW), dir_fd=dir_fd)
 
 
-def private_file(found):
-    """Whether the file os.fstat found is a plain file of this user's that no one else can write. On Windows
-    who owns a file and who may write it are in its access list, which os.stat does not read: there it is
-    only a plain file, and the deck's home is left to the user's profile folder, which only the user, SYSTEM
-    and administrators may write."""
+def private_file(found, handle=None):
+    """Whether the file os.fstat found, open as the descriptor `handle`, is a plain file of this user's that no
+    one else can write. On Windows who may reach a file is in its access list, which os.stat does not read:
+    there that list, read through `handle`, must let no one else reach it at all."""
     if WINDOWS:
-        return stat.S_ISREG(found.st_mode)
+        return stat.S_ISREG(found.st_mode) and handle is not None and user_alone(handle)
     return stat.S_ISREG(found.st_mode) and found.st_uid == os.getuid() and not found.st_mode & 0o022
 
 
@@ -556,7 +556,9 @@ def failed(done, verb, hexed=False):
 def keychain_read(service, account, lines=False):
     """The secret the login Keychain keeps as `service` and `account`, or None when it keeps none. `security` prints
     a secret with a character it does not print, such as a newline, as hex instead: with `lines`, for a secret that
-    is never hex digits alone, such as a PEM key, that hex is read back to its text."""
+    is never hex digits alone, such as a PEM key, that hex is read back to its text. Windows: Credential Manager."""
+    if WINDOWS:
+        return credential_read(service, account)
     done = security(["find-generic-password", "-s", service, "-a", account, "-w"])
     if done.returncode == KEYCHAIN_MISSING:
         return None
@@ -570,7 +572,10 @@ def keychain_read(service, account, lines=False):
 
 def keychain_has(service, account, timeout=10):
     """Whether the login Keychain keeps an item as `service` and `account`: True, False, or None when it cannot be
-    asked within `timeout` seconds. Without -w or -g `security` prints no secret, and what it prints is discarded."""
+    asked within `timeout` seconds. Without -w or -g `security` prints no secret, and what it prints is discarded.
+    Windows: None, as Credential Manager tells whether it keeps an item only by handing over its secret."""
+    if WINDOWS:
+        return None
     try:
         done = subprocess.run(["security", "find-generic-password", "-s", service, "-a", account], timeout=timeout,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
@@ -585,6 +590,8 @@ def keychain_write(service, account, secret):
     `security` reads is refused before anything is written."""
     if not (KEYCHAIN_NAME.fullmatch(service) and KEYCHAIN_NAME.fullmatch(account)):
         raise ValueError(f"Not a Keychain name the deck uses: {service} {account}")
+    if WINDOWS:
+        return credential_write(service, account, secret)
     command = f"add-generic-password -U -s {service} -a {account} -X "
     encoded = secret.encode()
     if len(command) + 2 * len(encoded) + 2 > SECURITY_LINE:
@@ -597,6 +604,378 @@ def keychain_write(service, account, secret):
 
 def keychain_delete(service, account):
     """Drop what the login Keychain keeps as `service` and `account`, if it keeps anything."""
+    if WINDOWS:
+        return credential_delete(service, account)
     done = security(["delete-generic-password", "-s", service, "-a", account])
     if done.returncode not in (0, KEYCHAIN_MISSING):
         raise failed(done, "delete-generic-password")
+
+
+# On Windows each secret is a generic credential of the user's in Credential Manager, named service/account as keytar
+# names one, kept on this computer and not roamed to others, its blob the secret's UTF-8. Windows refuses a blob
+# over 5 * 512 bytes; a longer secret is refused, not split.
+CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE, CRED_MAX_BLOB, ERROR_NOT_FOUND = 1, 2, 5 * 512, 1168
+# The user as owner, as an owner may always change who reaches a file, and a protected access list (none inherited
+# from above) with one entry: full control for the user, and with OICI inherited by everything a folder holds.
+SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, DACL_SECURITY_INFORMATION = 1, 0x1, 0x4
+PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER, SDDL_REVISION_1 = 0x80000000, 0x8, 1, 1
+GENERIC_READ_WRITE, FILE_SHARE_READ_WRITE, CREATE_NEW, FILE_ATTRIBUTE_NORMAL = 0xC0000000, 0x3, 1, 0x80
+ERROR_FILE_EXISTS, INVALID_HANDLE = 80, ctypes.c_void_p(-1).value
+ENTRY = re.compile(r"\((\w+);[^;]*;[^;]*;[^;]*;[^;]*;([^;)]*)")  # an entry of an access list in SDDL: its kind and SID
+ACE = re.compile(r"\((\w+);(\w*);([^;]*);[^;]*;[^;]*;([^;)]*)")  # the same with its flags and rights
+# SYSTEM and the Administrators, who may make any file on this computer theirs anyway, and the rights that only read
+# a file or list a folder and pass through it: as a hex mask, and as SDDL's two-letter codes.
+TRUSTED, READ_MASK, READ_CODES = ("S-1-5-18", "S-1-5-32-544"), 0x1200A9, {"FR", "FX", "GR", "GX", "RC", "CC", "SW", "WP", "LO"}
+# The owner rights account (OW), which stands for whoever owns a file, its owner, which is checked on its own. Python's
+# os.mkdir gives a folder of mode 0o700 an entry for it on Windows.
+OWNER_RIGHTS = "S-1-3-4"
+# A file or folder there already is opened to check, then change, who may reach it, never through a link: READ_CONTROL
+# reads its owner and list, WRITE_DAC and WRITE_OWNER change them, and FILE_READ_DATA (a folder's listing), shared
+# with no one for deletion, keeps anyone from removing, renaming or replacing it while it is open. Windows renames no
+# folder that holds an open file, so the folders above it stay where they are too.
+READ_CONTROL, WRITE_DAC, WRITE_OWNER, FILE_READ_DATA, OPEN_EXISTING = 0x20000, 0x40000, 0x80000, 0x1, 3
+OPEN_AS_IS = 0x02000000 | 0x00200000  # FILE_FLAG_BACKUP_SEMANTICS opens a folder, FILE_FLAG_OPEN_REPARSE_POINT a link
+
+
+class Security(ctypes.Structure):  # SECURITY_ATTRIBUTES
+    _fields_ = (("nLength", ctypes.c_uint32), ("lpSecurityDescriptor", ctypes.c_void_p), ("bInheritHandle", ctypes.c_int))
+
+
+class Credential(ctypes.Structure):  # CREDENTIALW
+    _fields_ = (("Flags", ctypes.c_uint32), ("Type", ctypes.c_uint32), ("TargetName", ctypes.c_wchar_p),
+                ("Comment", ctypes.c_wchar_p), ("LastWritten", ctypes.c_uint32 * 2),
+                ("CredentialBlobSize", ctypes.c_uint32), ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)),
+                ("Persist", ctypes.c_uint32), ("AttributeCount", ctypes.c_uint32), ("Attributes", ctypes.c_void_p),
+                ("TargetAlias", ctypes.c_wchar_p), ("UserName", ctypes.c_wchar_p))
+
+
+@functools.cache
+def advapi32():
+    """The advapi32 calls for credentials and access lists, with kernel32's that make a file or folder with one, and
+    its LocalFree and GetCurrentProcess, typed."""
+    if sys.platform != "win32":
+        raise OSError(errno.ENOSYS, "Not Windows")
+    out, flag, number, text = ctypes.c_void_p, ctypes.c_int, ctypes.c_uint32, ctypes.c_wchar_p
+    held, written = ctypes.POINTER(ctypes.POINTER(Credential)), ctypes.POINTER(Credential)
+    calls = {"CredWriteW": (flag, (written, number)), "CredReadW": (flag, (text, number, number, held)),
+             "CredDeleteW": (flag, (text, number, number)), "CredFree": (None, (out,)),
+             "OpenProcessToken": (flag, (out, number, ctypes.POINTER(out))),
+             "GetTokenInformation": (flag, (out, flag, out, number, ctypes.POINTER(number))),
+             "ConvertSidToStringSidW": (flag, (out, ctypes.POINTER(out))),
+             "ConvertStringSidToSidW": (flag, (text, ctypes.POINTER(out))),
+             "ConvertStringSecurityDescriptorToSecurityDescriptorW": (flag, (text, number, ctypes.POINTER(out), out)),
+             "GetSecurityDescriptorDacl": (flag, (out, ctypes.POINTER(flag), ctypes.POINTER(out), ctypes.POINTER(flag))),
+             "GetSecurityDescriptorOwner": (flag, (out, ctypes.POINTER(out), ctypes.POINTER(flag))),
+             "SetSecurityInfo": (number, (out, flag, number, out, out, out, out)),
+             "GetNamedSecurityInfoW": (number, (text, flag, number, out, out, out, out, ctypes.POINTER(out))),
+             "GetSecurityInfo": (number, (out, flag, number, out, out, out, out, ctypes.POINTER(out))),
+             "ConvertSecurityDescriptorToStringSecurityDescriptorW": (flag, (out, number, number, ctypes.POINTER(out), out)),
+             "LocalFree": (out, (out,)), "GetCurrentProcess": (out, ()), "CreateDirectoryW": (flag, (text, out)),
+             "CreateFileW": (out, (text, number, number, out, number, number, out)), "CloseHandle": (flag, (out,)),
+             "GetFileInformationByHandle": (flag, (out, out)), "GetFinalPathNameByHandleW": (number, (out, out, number, number))}
+    kernel = ("LocalFree", "GetCurrentProcess", "CreateDirectoryW", "CreateFileW", "CloseHandle", "GetFileInformationByHandle",
+              "GetFinalPathNameByHandleW")
+    found = {}
+    for name, (result, arguments) in calls.items():
+        library = "kernel32" if name in kernel else "advapi32"
+        call = getattr(ctypes.WinDLL(library, use_last_error=True), name)
+        call.restype, call.argtypes = result, arguments
+        found[name] = call
+    return SimpleNamespace(**found)
+
+
+def credential_failed(verb, service):
+    return OSError(f"Windows Credential Manager could not {verb} the {service} credential (Windows error {last_error()})")
+
+
+def credential_read(service, account):
+    found, windows = ctypes.POINTER(Credential)(), advapi32()
+    if not windows.CredReadW(f"{service}/{account}", CRED_TYPE_GENERIC, 0, ctypes.pointer(found)):
+        if last_error() == ERROR_NOT_FOUND:
+            return None
+        raise credential_failed("read", service)
+    try:
+        kept = found.contents
+        return ctypes.string_at(kept.CredentialBlob, kept.CredentialBlobSize).decode("utf-8", errors="replace")
+    finally:
+        windows.CredFree(found)
+
+
+def credential_write(service, account, secret):
+    """Keep `secret` as `service` and `account`, in place of what was kept; one too long is refused unwritten."""
+    encoded = secret.encode()
+    if len(encoded) > CRED_MAX_BLOB:
+        raise OSError(f"Windows Credential Manager keeps a secret of {CRED_MAX_BLOB} bytes at most; this one has "
+                      f"{len(encoded)}")
+    blob = (ctypes.c_ubyte * max(len(encoded), 1)).from_buffer_copy(encoded.ljust(1, b"\0"))
+    given = Credential(Type=CRED_TYPE_GENERIC, TargetName=f"{service}/{account}", UserName=account,
+                       Persist=CRED_PERSIST_LOCAL_MACHINE, CredentialBlobSize=len(encoded),
+                       CredentialBlob=ctypes.cast(blob, ctypes.POINTER(ctypes.c_ubyte)))
+    if not advapi32().CredWriteW(ctypes.pointer(given), 0):
+        raise credential_failed("keep", service)
+
+
+def credential_delete(service, account):
+    if not advapi32().CredDeleteW(f"{service}/{account}", CRED_TYPE_GENERIC, 0) and last_error() != ERROR_NOT_FOUND:
+        raise credential_failed("drop", service)
+
+
+@functools.cache
+def user_sid():
+    """The security identifier of the user the deck runs as, such as S-1-5-21-...-1001, from its process's token."""
+    windows, token, text = advapi32(), ctypes.c_void_p(), ctypes.c_void_p()
+    user, size = ctypes.create_string_buffer(256), ctypes.c_uint32(0)  # TOKEN_USER and a SID of 68 bytes at most
+    if not windows.OpenProcessToken(windows.GetCurrentProcess(), TOKEN_QUERY, ctypes.pointer(token)):
+        raise OSError(f"Windows gave no token of this process (Windows error {last_error()})")
+    with opened(token.value):
+        if not (windows.GetTokenInformation(token, TOKEN_USER, user, len(user), ctypes.pointer(size))
+                # TOKEN_USER opens with a pointer to the SID, which lies in the same buffer
+                and windows.ConvertSidToStringSidW(ctypes.c_void_p.from_buffer(user).value, ctypes.pointer(text))):
+            raise OSError(f"Windows did not name the user who runs the deck (Windows error {last_error()})")
+    try:
+        return ctypes.wstring_at(text)
+    finally:
+        windows.LocalFree(text)
+
+
+@contextlib.contextmanager
+def user_only(folder=False):
+    """A security descriptor whose owner is the user the deck runs as and whose access list gives that user full
+    control and no one else anything, none of it inherited from the folders above, and for a `folder` inherited by
+    all it holds; freed once the block ends."""
+    windows, described, sid = advapi32(), ctypes.c_void_p(), user_sid()
+    try:  # LocalFree of a descriptor never made frees nothing
+        if not windows.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                f"O:{sid}D:P(A;{'OICI' if folder else ''};FA;;;{sid})", SDDL_REVISION_1, ctypes.pointer(described), None):
+            raise OSError(f"Windows made no access list (Windows error {last_error()})")
+        yield described
+    finally:
+        windows.LocalFree(described)
+
+
+def keep_to_user(handle, folder=False):
+    """Let only the user the deck runs as reach the file or folder held open as `handle` on Windows: its access
+    list becomes user_only's, passed on to what a folder holds, and then, unless the user owns it already, its owner
+    too. Elsewhere the modes 0600 and 0700 the deck creates its files and folders with do this."""
+    windows, dacl, owner, present, defaulted = advapi32(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_int(), \
+        ctypes.c_int()
+    owned = owned_list(handle)[0] == user_sid()
+    with user_only(folder) as described:
+        if not (windows.GetSecurityDescriptorDacl(described, ctypes.pointer(present), ctypes.pointer(dacl),
+                                                  ctypes.pointer(defaulted))
+                and windows.GetSecurityDescriptorOwner(described, ctypes.pointer(owner), ctypes.pointer(defaulted))):
+            raise OSError(f"Windows refused the access list for {final_path(handle)} (Windows error {last_error()})")
+        code = windows.SetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION |
+                                       PROTECTED_DACL_SECURITY_INFORMATION, None, None, dacl, None) \
+            or (not owned and windows.SetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, owner, None,
+                                                      None, None))
+    if code:
+        raise OSError(f"Windows could not make {final_path(handle)} yours alone (Windows error {code})")
+
+
+class Handle(int):
+    """A Windows handle, as access_list reads one, apart from a C runtime file descriptor."""
+
+
+@contextlib.contextmanager
+def held(path):
+    """The file or folder at `path`, a link itself and never what it leads to, open as a Handle to check, then
+    change, who may reach it, and closed once the block ends; while it is open no one may replace it (see
+    OPEN_AS_IS). Changing its owner is asked for only when its list allows it: an owner without it may still make
+    their own file theirs alone."""
+    windows = advapi32()
+    for access in (READ_CONTROL | WRITE_DAC | WRITE_OWNER | FILE_READ_DATA, READ_CONTROL | WRITE_DAC | FILE_READ_DATA):
+        handle = windows.CreateFileW(str(path), access, FILE_SHARE_READ_WRITE, None, OPEN_EXISTING, OPEN_AS_IS, None)
+        code = last_error()
+        if handle not in (None, INVALID_HANDLE) or code != ERROR_ACCESS_DENIED:
+            break
+    if handle in (None, INVALID_HANDLE):
+        raise OSError(f"Windows could not open {path} (Windows error {code})")
+    try:
+        yield Handle(handle)
+    finally:
+        windows.CloseHandle(handle)
+
+
+def file_kind(handle):
+    """The attributes of the file or folder held open as `handle` and how many links it has."""
+    found = (ctypes.c_uint32 * 13)()  # BY_HANDLE_FILE_INFORMATION: its attributes first, its links the eleventh
+    if not advapi32().GetFileInformationByHandle(handle, found):
+        raise OSError(f"Windows did not describe an open file (Windows error {last_error()})")
+    return found[0], found[10]
+
+
+def final_path(handle):
+    """Where the file or folder held open as `handle` is, every link and junction above it resolved."""
+    found = ctypes.create_unicode_buffer(32_768)
+    size = advapi32().GetFinalPathNameByHandleW(handle, found, len(found), 0)
+    if not size or size >= len(found):
+        raise OSError(f"Windows did not say where an open file is (Windows error {last_error()})")
+    return found.value
+
+
+def access_list(target):
+    """The owner and access list of a file or folder, by its path, as an open descriptor or a Handle, in SDDL as Windows
+    writes them."""
+    windows, described, text, info = advapi32(), ctypes.c_void_p(), ctypes.c_void_p(), \
+        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+    try:
+        if isinstance(target, int):
+            handle = target if isinstance(target, Handle) else msvcrt.get_osfhandle(target)
+            code = windows.GetSecurityInfo(handle, SE_FILE_OBJECT, info,
+                                           None, None, None, None, ctypes.pointer(described))
+        else:
+            code = windows.GetNamedSecurityInfoW(str(target), SE_FILE_OBJECT, info,
+                                                 None, None, None, None, ctypes.pointer(described))
+        if code or not windows.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                described, SDDL_REVISION_1, info, ctypes.pointer(text), None):
+            raise OSError(f"Windows did not read who may reach {target} (Windows error {code or last_error()})")
+        return ctypes.wstring_at(text)
+    finally:
+        windows.LocalFree(described)
+        windows.LocalFree(text)
+
+
+def user_alone(target, folder=False):
+    """Whether only the user the deck runs as may reach a file or folder, by its path or as an open descriptor: that
+    user owns it, as its owner may change who reaches it, each entry of its access list allows that user or denies,
+    and a `folder`'s inherits nothing from the folders above."""
+    owner, listed = owned_list(target)
+    return owner == user_sid() and listed.startswith("D:P" if folder else "D:") and "NO_ACCESS_CONTROL" not in listed \
+        and all(kind == "D" or (kind == "A" and full_sid(who) == user_sid()) for kind, who in ENTRY.findall(listed))
+
+
+def owned_list(target):
+    """The owner of a file or folder, by its path or as an open descriptor, as its SID, and its access list in SDDL
+    from its "D:"."""
+    owner, marked, listed = access_list(target).removeprefix("O:").partition("D:")
+    return full_sid(owner), marked + listed
+
+
+@functools.cache
+def full_sid(text):
+    """A SID as SDDL writes it, in its S-1-... form. SDDL writes a well-known account by an alias: BA for the
+    Administrators, and LA for the computer's built-in Administrator, which a cloud computer such as a CI runner
+    renames to the account it signs in as. One Windows does not know stays as written, so it is no account's."""
+    if text.startswith("S-"):
+        return text
+    windows, sid, full = advapi32(), ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        if windows.ConvertStringSidToSidW(text, ctypes.pointer(sid)) and windows.ConvertSidToStringSidW(
+                sid, ctypes.pointer(full)):
+            return ctypes.wstring_at(full)
+        return text
+    finally:
+        windows.LocalFree(full)
+        windows.LocalFree(sid)
+
+
+def private_folder(path):
+    """Make the folder `path` the user's alone: mode 0700, or on Windows user_only's access list from the moment
+    it is made. On Windows a folder there already is refused when it is a link or junction, and if someone else
+    may reach it is given that list, with all it holds, or refused; elsewhere it is left as it is."""
+    if not WINDOWS:
+        with contextlib.suppress(FileExistsError):
+            path.mkdir(mode=0o700)
+        return
+    with user_only(folder=True) as described:
+        made = advapi32().CreateDirectoryW(str(path), ctypes.pointer(Security(ctypes.sizeof(Security), described, 0)))
+        code = last_error()
+    if not made and code != ERROR_ALREADY_EXISTS:
+        raise OSError(f"Windows could not make {path} (Windows error {code})")
+    if made:
+        return
+    with held(path) as home:
+        if file_kind(home)[0] & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise OSError(f"{path} is a link or junction: the deck takes no folder it leads to as its home")
+        if not user_alone(home, folder=True):
+            adopt(home)
+
+
+def adopt(home):
+    """keep_to_user for the home held open as `home` and all it holds, as a list a file has of its own outlives a
+    change to its folder's, or, changing nothing, an OSError that says why one cannot be the user's: the user would
+    trust what another account may have written in it. Each is checked and changed as the same open file, held
+    open from its check to its change, so none can be put in another's place; a link or junction in it is left as
+    it is, never followed. The home goes last, so a start that stops part way finds it still not the user's alone
+    and goes through it all again."""
+    folder = final_path(home)
+    with contextlib.ExitStack() as stack:
+        found = [*holding(folder, stack), (home, folder, True)]
+        for handle, path, is_folder in found:
+            why = untrusted(handle, is_folder)
+            if why:
+                raise OSError(f"{path} cannot be made yours alone, as {why}. Check it and remove it, then start the "
+                              "deck again; pair VS Code again if it was token.hash")
+        for handle, _, is_folder in found:
+            keep_to_user(handle, folder=is_folder)
+
+
+def holding(folder, stack):
+    """What `folder` holds, at any depth, each folder after what it holds, as a Handle held open until `stack` ends,
+    its path and whether it is a folder; links and junctions left out, by what is held open, not what was listed."""
+    with os.scandir(folder) as entries:
+        listed = [entry.path for entry in entries if not is_link(entry.stat(follow_symlinks=False))]
+    for path in listed:
+        handle = stack.enter_context(held(path))
+        attributes = file_kind(handle)[0]
+        if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            continue
+        is_folder = bool(attributes & stat.FILE_ATTRIBUTE_DIRECTORY)
+        if is_folder:
+            yield from holding(path, stack)
+        yield handle, path, is_folder
+
+
+def untrusted(handle, is_folder):
+    """Why what is held open as `handle` may not be the user's own: another account than the user, SYSTEM or the
+    Administrators owns it or may change it, or as a file it has a link elsewhere, whose list would change with it;
+    "" when none. An entry only passed on to what a folder holds (IO) gives nothing on the folder itself."""
+    owner, listed = owned_list(handle)
+    trusted = (user_sid(), *TRUSTED)
+    if owner not in trusted:
+        return "another account owns it"
+    if "NO_ACCESS_CONTROL" in listed or any(
+            kind != "D" and full_sid(who) not in (*trusted, OWNER_RIGHTS) and "IO" not in codes(flags) and not read_only(rights)
+            for kind, flags, rights, who in ACE.findall(listed)):
+        return "another account may change it"
+    return "it has another link elsewhere" if not is_folder and file_kind(handle)[1] > 1 else ""
+
+
+def codes(text):
+    """SDDL's two-letter codes, as a flags or rights field runs them together."""
+    return [text[at:at + 2] for at in range(0, len(text), 2)]
+
+
+def read_only(rights):
+    """Whether an entry's rights, SDDL's codes or a hex mask, only read, list or pass through."""
+    if rights.lower().startswith("0x"):
+        return not int(rights, 16) & ~READ_MASK
+    return all(code in READ_CODES for code in codes(rights))
+
+
+def open_private(path, flags):
+    """open_no_follow of a file to make, with O_EXCL, for the user alone: mode 0600, or on Windows user_only's owner
+    and access list from the moment it is made, so no one else has it open first."""
+    if not WINDOWS:
+        return open_no_follow(path, flags)
+    return open_no_reparse(path, flags, 0o600, None, opener=create_private)
+
+
+def create_private(path, flags, mode, dir_fd=None):
+    """os.open, for open_private on Windows, of a file to write that Windows makes with user_only's owner and
+    access list as it makes it. One there already is refused, as Windows would keep its list."""
+    with user_only() as described:
+        handle = advapi32().CreateFileW(str(path), GENERIC_READ_WRITE, FILE_SHARE_READ_WRITE,
+                                        ctypes.pointer(Security(ctypes.sizeof(Security), described, 0)),
+                                        CREATE_NEW, FILE_ATTRIBUTE_NORMAL, None)
+        code = last_error()
+    if handle in (None, INVALID_HANDLE):
+        if code == ERROR_FILE_EXISTS:
+            raise FileExistsError(errno.EEXIST, "There already", str(path))
+        raise OSError(f"Windows could not make {path} (Windows error {code})")
+    try:
+        return msvcrt.open_osfhandle(handle, 0)
+    except BaseException:
+        kernel32().CloseHandle(handle)
+        raise

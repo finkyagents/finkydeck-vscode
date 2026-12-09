@@ -706,26 +706,45 @@ def clean(value):
     return value
 
 
+def make_home():
+    """Make the deck's home yours alone, as system.private_folder makes a folder: on Windows one there already is
+    made yours alone too, or refused."""
+    HOME.parent.mkdir(parents=True, exist_ok=True)
+    system.private_folder(HOME)
+
+
 @contextlib.contextmanager
 def locked():
     """config.lock, held from a read of config.toml to its replace, so two writers both keep theirs."""
-    HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    make_home()
     with system.locked(HOME / "config.lock"):
         yield
 
 
 def write_private(path, text, replace=False):
-    """Write a file only you can read, in one step. Without replace, refuse one that exists."""
-    if not replace:
-        with os.fdopen(system.open_no_follow(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "w", encoding="utf-8") as file:
-            file.write(text)
-        return
-    temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    with os.fdopen(system.open_no_follow(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC), "w", encoding="utf-8") as file:
+    """Write a file only you can read, in one step: mode 0600, or on Windows made yours alone as it is made.
+    Without replace, refuse one that exists. With it, the text goes to a temporary file made now, never one left
+    there, which whoever has it open would read, that then takes the file's place. A file not fully written is
+    removed."""
+    made = path.with_name(f"{path.name}.{os.getpid()}.tmp") if replace else path
+    if replace:
+        made.unlink(missing_ok=True)
+    with os.fdopen(system.open_private(made, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "w", encoding="utf-8") as file:
+        written(file, made, text)
+    if replace:
+        made.replace(path)
+
+
+def written(file, path, text):
+    """Write `text` to the file just made at `path`; remove it if that fails."""
+    try:
         file.write(text)
         file.flush()
         os.fsync(file.fileno())
-    temp.replace(path)
+    except BaseException:
+        file.close()
+        path.unlink(missing_ok=True)
+        raise
 
 
 # The reviewers a first run picks from, first come first: an agent other than the worker, so Claude and Codex keep

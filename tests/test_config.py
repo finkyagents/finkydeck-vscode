@@ -3,7 +3,9 @@
 import contextlib
 import io
 import json
+import os
 import subprocess
+import sys
 import threading
 import time
 import tomllib
@@ -13,7 +15,7 @@ from unittest.mock import patch
 
 from support import REDACT_CASES, DeckTest, git_checkout
 
-from deck import config
+from deck import config, system
 
 
 class ConfigTest(DeckTest):
@@ -511,3 +513,16 @@ class ConfigTest(DeckTest):
         config.write_private(link, "x = 1\n", replace=True)  # replaces the link itself, in one step
         self.assertEqual((target.read_text(encoding="utf-8"), link.is_symlink()), ("keep me", False))
         self.assertEqual(link.stat().st_mode & 0o777, 0o600)
+
+    def test_a_replacement_is_written_to_a_file_made_now_never_to_a_temporary_one_there_before(self):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        path = config.HOME / "token.hash"
+        stale = config.HOME / f"token.hash.{os.getpid()}.tmp"
+        stale.write_text("old", encoding="utf-8")
+        stale.chmod(0o644)
+        os.link(stale, config.HOME / "held")  # as one who has it open would go on reading it
+        config.write_private(path, "secret", replace=True)
+        self.assertEqual((config.HOME / "held").read_text(encoding="utf-8"), "old")
+        self.assertEqual(path.read_text(encoding="utf-8"), "secret")
+        # Windows reports no mode of a file's own: its access list says who may reach it
+        self.assertTrue(system.user_alone(path) if sys.platform == "win32" else path.stat().st_mode & 0o777 == 0o600)
