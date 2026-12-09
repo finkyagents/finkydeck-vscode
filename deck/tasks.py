@@ -426,9 +426,11 @@ def pair_of(task):
 
 def passed(task):
     """Whether the task merged a change its own worker made and its own reviewer gave the last verdict on. A worker
-    that took over after that verdict, in a round no one reviewed, did not pass with that reviewer."""
+    that took over after that verdict, or changed the branch again in a round no one reviewed, did not pass with that
+    reviewer; the deck's own Resolve and Fix checks rounds, which it never reviews, keep the pass."""
     review = task.get("review") or {}
-    return task["state"] == "merged" and (review.get("worker"), review.get("reviewer")) == pair_of(task)
+    return (task["state"] == "merged" and (review.get("worker"), review.get("reviewer")) == pair_of(task)
+            and bool(review.get("head")) and review.get("head") == task.get("work_head"))
 
 
 def pair_cells(ran):
@@ -1964,6 +1966,10 @@ def collect(cfg, task):
         task["unreviewed"] = task["resolved"] = task["round"]
     if task.pop("fixing", None):
         task["unreviewed"] = task["round"]
+    if task.get("unreviewed") != task["round"]:
+        # The worker's own change, as against the deck's merge or check fix: `deck pairs` passes a pair only on a
+        # verdict on this commit.
+        task["work_head"] = task["head"]
     if task["head"] == task["base"]:
         raise Hold("The session finished without changing any file; read its report and log")
     if task["kind"] == "spec" and task["spec_path"] not in tree_git(
@@ -2486,7 +2492,7 @@ def step_reviewing(cfg, task):
         return
     review = tools.read_review(result)
     task["review"] = {"verdict": review["verdict"], "summary": review["summary"], "round": task["round"],
-                      "reviewer": task.get("reviewer", ""), "worker": task.get("worker", "")}
+                      "reviewer": task.get("reviewer", ""), "worker": task.get("worker", ""), "head": task["head"]}
     task["reviewed"] = {"round": task["round"], "head": task["head"]}
     if not sends_back(cfg, review) or not revises(cfg, task):
         task["state"] = "ready"
