@@ -643,8 +643,8 @@ class TasksTest(ProjectTest):
             with self.subTest(remote=remote):
                 tools.git("remote", "set-url", "origin", remote, cwd=self.repo)
                 self.assertEqual(tasks.remote_url(project), url)
-                if "gitlab" in remote:  # the deck read o/r when it started: a push goes nowhere else
-                    with self.assertRaisesRegex(tools.Hold, "not on GitHub.*, not o/r"):
+                if "gitlab" in remote:  # the deck first read o/r for this remote: a push goes nowhere else
+                    with self.assertRaisesRegex(tools.Hold, "not on GitHub.*pull request in o/r"):
                         tasks.push_url(project)
                 else:
                     self.assertEqual(tasks.push_url(project), url or remote)
@@ -688,7 +688,7 @@ class TasksTest(ProjectTest):
         task = self.ready_task()
         other = Path(self.temp.name).resolve() / "o" / "other.git"
         subprocess.run(["git", "init", "-q", "--bare", other], check=True)
-        # The remote already pushed to another repository when the deck started.
+        # The remote already pushed to another repository when the deck first read it.
         tools.git("remote", "set-url", "--push", "origin", f"file://{other}", cwd=self.repo)
         self.cfg["projects"]["demo"]["push_repo"] = "o/other"
         with self.assertRaisesRegex(tools.Hold, "o/other"):
@@ -709,18 +709,19 @@ class TasksTest(ProjectTest):
         self.assertEqual((task["state"], self.pushes()), ("ready", []))
         self.assertEqual([tools.git("for-each-ref", cwd=bare) for bare in bares], ["", ""])
 
-    def test_accept_pushes_to_an_address_not_on_github_only_when_the_remote_pushed_there_when_the_deck_started(self):
+    def test_accept_pushes_to_an_address_not_on_github_only_when_the_deck_first_read_it_for_that_remote(self):
         self.record_gits()
         task = self.ready_task()
         other = Path(self.temp.name).resolve() / "other.git"
         subprocess.run(["git", "init", "-q", "--bare", other], check=True)
-        # The deck started with demo's remote pushing to a folder; it now pushes to another one.
+        # The deck first read demo's remote pushing to a folder; it now pushes to another one.
         tools.git("remote", "set-url", "--push", "origin", str(other), cwd=self.repo)
         self.gits.clear()
-        with self.assertRaisesRegex(tools.Hold, "did not push to when the deck started"):
+        with self.assertRaisesRegex(tools.Hold, "not the one the deck first read for this checkout and remote") as held:
             tasks.accept(self.cfg, task)
         self.assertEqual((task["state"], self.pushes(), tools.git("for-each-ref", cwd=other)), ("ready", [], ""))
         self.assertEqual(config.push_address(str(self.repo), "origin"), str(other))  # what a restart would read
+        self.assertNotIn("when the deck started", str(held.exception))
 
     def test_a_push_url_whose_path_holds_spaces_is_one_url(self):
         self.record_gits()
