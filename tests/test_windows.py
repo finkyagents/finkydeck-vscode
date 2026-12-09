@@ -548,9 +548,19 @@ FOLDER, FILE = f"O:{SID}D:P(A;OICI;FA;;;{SID})", f"O:{SID}D:P(A;;FA;;;{SID})"
 ALIASES = {"SY": "S-1-5-18", "BA": "S-1-5-32-544", "WD": "S-1-1-0", "CO": "S-1-3-0", "OW": "S-1-3-4", "LA": SID}
 
 
-def kept(name, text, size=None):
-    """What FakeAccess notes as system makes a file or folder there already the user's alone: its list, then its owner."""
-    return [(name, "set", text, size), (name, "owner", SID, size)]
+def kept(name, text, size=None, owner=False):
+    """What FakeAccess notes as system makes a file or folder there already the user's alone: its list, then, if the
+    user is not its `owner` yet, its owner."""
+    return [(name, "set", text, size)] + ([(name, "owner", SID, size)] if owner else [])
+
+
+def where(handle):
+    """The path of the file open as `handle`, wherever it was moved since it was opened: F_GETPATH on macOS."""
+    import fcntl
+    getpath = getattr(fcntl, "F_GETPATH", None)
+    if getpath is None:
+        return str(Path(f"/proc/self/fd/{handle}").readlink())
+    return fcntl.fcntl(handle, getpath, bytes(1024)).rstrip(b"\0").decode()
 
 
 class FakeAccess:
@@ -561,6 +571,7 @@ class FakeAccess:
         self.made, self.lists, self.done, self.given, self.freed, self.texts, self.code, self.error = \
             {}, {}, [], [], [], [], 0, 0
         self.refused = set()  # names whose list or owner Windows will not set
+        self.names, self.checked = {}, {}  # each open handle's name; what to do once a file's list is read, by inode
 
     def give(self, out, value):
         out[0] = value
@@ -581,20 +592,23 @@ class FakeAccess:
         return 1
 
     def keep(self, path, verb, text):
-        self.done.append((path.name, verb, text, path.stat().st_size if path.is_file() else None))
-        self.lists[path.stat().st_ino] = text
+        self.note(path.name, path.stat(), verb, text)
 
-    def SetNamedSecurityInfoW(self, name, kind, info, owner, group, dacl, sacl):
-        path = Path(name)
-        owned, _, listed = self.lists.get(path.stat().st_ino, BROAD).partition("D:")
-        if self.code or kind != 1 or path.name in self.refused:
-            return self.code or (5 if path.name in self.refused else 87)
+    def note(self, name, found, verb, text):
+        self.done.append((name, verb, text, found.st_size if stat.S_ISREG(found.st_mode) else None))
+        self.lists[found.st_ino] = text
+
+    def SetSecurityInfo(self, handle, kind, info, owner, group, dacl, sacl):
+        name, found = self.names[handle], os.fstat(handle)
+        owned, _, listed = self.lists.get(found.st_ino, BROAD).partition("D:")
+        if self.code or kind != 1 or name in self.refused:
+            return self.code or (5 if name in self.refused else 87)
         if info == 0x80000004:  # a file's list, protected: nothing inherited; its owner kept
-            self.keep(path, "set", self.made[dacl.value - 5000])
-            self.lists[path.stat().st_ino] = owned + "D:" + self.done[-1][2].partition("D:")[2]
+            self.note(name, found, "set", self.made[dacl.value - 5000])
+            self.lists[found.st_ino] = owned + "D:" + self.done[-1][2].partition("D:")[2]
         elif info == 0x1:  # a file's owner; its list kept
-            self.keep(path, "owner", self.made[owner.value - 6000].partition("D:")[0].removeprefix("O:"))
-            self.lists[path.stat().st_ino] = f"O:{self.done[-1][2]}D:{listed}"
+            self.note(name, found, "owner", self.made[owner.value - 6000].partition("D:")[0].removeprefix("O:"))
+            self.lists[found.st_ino] = f"O:{self.done[-1][2]}D:{listed}"
         else:
             return 87  # ERROR_INVALID_PARAMETER
         return 0
@@ -608,6 +622,13 @@ class FakeAccess:
         return 1
 
     def CreateFileW(self, name, access, share, given, disposition, flags, template):
+        if disposition == 3:  # OPEN_EXISTING, a link itself and never what it leads to
+            self.error = self.code or (0 if os.path.lexists(name) else 2)
+            if self.error:
+                return None
+            handle = os.open(name, os.O_RDONLY | getattr(os, "O_SYMLINK", getattr(os, "O_PATH", 0) | os.O_NOFOLLOW))
+            self.names[handle] = Path(name).name
+            return handle
         there = Path(name).exists()
         self.error = 80 if there and disposition == 1 else self.code  # ERROR_FILE_EXISTS for CREATE_NEW
         if self.error:
@@ -626,7 +647,23 @@ class FakeAccess:
     def read(self, inode, out):
         self.texts.append(ctypes.create_unicode_buffer(self.lists.get(inode, BROAD)))
         self.give(out, 2000 + len(self.texts) - 1)
+        self.checked.pop(inode, lambda: None)()
         return 0
+
+    def GetFileInformationByHandle(self, handle, out):
+        found = os.fstat(handle)
+        out[0] = (0x400 if stat.S_ISLNK(found.st_mode) else 0) | (0x10 if stat.S_ISDIR(found.st_mode) else 0)
+        out[10] = found.st_nlink
+        return 1
+
+    def GetFinalPathNameByHandleW(self, handle, out, size, flags):
+        out.value = where(handle)
+        return len(out.value)
+
+    def CloseHandle(self, handle):
+        self.names.pop(handle)
+        os.close(handle)
+        return 1
 
     def ConvertStringSidToSidW(self, text, out):
         if text not in ALIASES and not text.startswith("S-"):
@@ -703,7 +740,44 @@ class WindowsPrivateTest(unittest.TestCase):
                              self.home.stat().st_ino: f"O:BAD:(A;;0x1200a9;;;{OTHER})(A;;FA;;;{SID})"}
         config.make_home()
         self.assertEqual(sorted(self.access.done), sorted(kept(tokens.FILE, FILE, 33) + kept("boards", FOLDER) +
-                                                          kept("home", FOLDER)))
+                                                          kept("home", FOLDER, owner=True)))
+
+    # Windows lets no one replace a file or folder the deck holds open, which the fake cannot stop: had one been
+    # replaced after its check, what changes is still what was checked
+    def test_a_file_put_in_place_of_one_checked_is_never_made_the_users_alone(self):
+        (self.home / "boards").mkdir(parents=True)
+        token, theirs, planted = self.home / tokens.FILE, self.home.parent / "theirs", f"O:{OTHER}D:(A;;FA;;;{OTHER})"
+        token.write_text('{"pairs": []}\n', encoding="utf-8")
+        theirs.write_text('{"pairs": [{"label": "theirs", "scrypt": "x", "paired": 1}]}\n', encoding="utf-8")
+        self.access.lists[theirs.stat().st_ino] = planted
+        self.access.checked[token.stat().st_ino] = lambda: (token.rename(self.home.parent / "checked"),
+                                                            theirs.rename(token))
+        config.make_home()
+        self.assertEqual(self.access.lists[token.stat().st_ino], planted)
+        self.assertTrue(system.user_alone(self.home.parent / "checked"))
+        with self.assertRaisesRegex(ValueError, "only you"):
+            tokens.load()
+
+    def test_a_folder_put_in_place_of_the_home_checked_is_never_made_the_users_alone(self):
+        theirs, planted = self.home.parent / "theirs", f"O:{OTHER}D:(A;OICI;FA;;;{OTHER})"
+        self.home.mkdir()
+        (theirs / "boards").mkdir(parents=True)
+        self.access.lists[theirs.stat().st_ino] = planted
+        self.access.checked[self.home.stat().st_ino] = lambda: (self.home.rename(self.home.parent / "checked"),
+                                                                theirs.rename(self.home))
+        config.make_home()
+        self.assertEqual(self.access.done, kept("home", FOLDER))
+        self.assertEqual(self.access.lists[self.home.stat().st_ino], planted)
+        self.assertTrue(system.user_alone(self.home.parent / "checked", folder=True))
+
+    def test_a_home_that_is_a_link_is_refused_even_where_what_it_leads_to_is_the_users_alone(self):
+        elsewhere = self.home.parent / "elsewhere"
+        elsewhere.mkdir()
+        self.access.lists[elsewhere.stat().st_ino] = FOLDER
+        self.home.symlink_to(elsewhere, target_is_directory=True)
+        with self.assertRaisesRegex(OSError, "is a link or junction"):
+            config.make_home()
+        self.assertEqual(self.access.done, [])
 
     def test_a_home_made_the_users_alone_part_way_is_made_so_again_with_all_it_holds(self):
         (self.home / "boards").mkdir(parents=True)
