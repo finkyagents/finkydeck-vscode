@@ -464,6 +464,8 @@ def main():
     config.HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
     if args.action in WITHOUT_CONFIG:
         return WITHOUT_CONFIG[args.action](args)
+    if args.action == "install":
+        system.check_service()  # Windows has no login service: say so before a missing config.toml is the reason given
     cfg = config.load()
     if args.action == "serve":
         web.serve(cfg, args.port)
