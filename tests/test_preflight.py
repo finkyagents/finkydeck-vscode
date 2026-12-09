@@ -198,15 +198,15 @@ class PreflightTest(ProjectTest):
                 patch("deck.system.keychain_read", return_value=None):
             unread, = self.failing()  # the Keychain keeps no sign-in
         self.assertEqual((unread["label"], unread["fix"], unread["detail"]),
-                         (preflight.unread("acme/widgets"), "python3 -m deck signin",
-                          "FinkyDeck is not signed in to GitHub; sign in with: python3 -m deck signin"))
+                         (preflight.unread("acme/widgets"), system.deck_line("signin"),
+                          f"FinkyDeck is not signed in to GitHub; sign in with: {system.deck_line('signin')}"))
         tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
         with patch.object(self.fake, "api_answer", return_value=(401, {"message": "Bad credentials"})):
             unread, = self.failing()
             task = self.tick()[0]
-        self.assertEqual(unread["fix"], "python3 -m deck signin")
+        self.assertEqual(unread["fix"], system.deck_line("signin"))
         self.assertEqual(unread["detail"], "GitHub refused GET /repos/acme/widgets/labels (401): Bad credentials")
-        self.assertEqual(task["reason"], f"{preflight.unread('acme/widgets')} Fix it with `python3 -m deck signin`, then Retry.")
+        self.assertEqual(task["reason"], f"{preflight.unread('acme/widgets')} Fix it with `{system.deck_line('signin')}`, then Retry.")
 
     def test_the_loop_reads_labels_for_the_pass_and_a_start_under_the_lock_reads_none(self):
         tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")

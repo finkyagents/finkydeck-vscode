@@ -2972,7 +2972,7 @@ class TasksTest(ProjectTest):
         with self.assertRaises(tools.Hold) as held:
             tasks.run_issue(self.cfg, self.card(5), "research", me="me")
         self.assertEqual(str(held.exception), "acme/widgets lacks the label kind:research that the deck sets on issues. Fix it "
-                         "with Create labels under Setup in the sidebar (or `python3 -m deck labels widgets`), then Run it again.")
+                         f"with Create labels under Setup in the sidebar (or `{system.deck_line('labels widgets')}`), then Run it again.")
         self.assertEqual((self.edits(), tasks.load_all(), tasks.STARTING), ([], [], set()))
 
     def test_run_relabels_with_the_kind_labels_config_names(self):
