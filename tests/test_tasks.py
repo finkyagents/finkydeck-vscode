@@ -251,7 +251,8 @@ class TasksTest(ProjectTest):
         self.assertEqual(tasks.tree_git(self.cfg, task, "status", "--porcelain"), "")
         task, = self.tick("done")
         self.assertEqual((task["state"], task["review"]["verdict"]), ("ready", "APPROVED"))
-        self.assertEqual(task["review"]["reviewer"], "codex")  # the verdict keeps the agent that gave it
+        # the verdict keeps the agent that gave it, and the worker whose change it judged
+        self.assertEqual((task["review"]["reviewer"], task["review"]["worker"]), ("codex", "claude"))
         with self.assertRaises(tools.Hold):
             tasks.merge(self.cfg, task)
         tasks.accept(self.cfg, task)
