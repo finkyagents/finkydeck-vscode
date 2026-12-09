@@ -39,7 +39,8 @@ def anchors(text):
 
 class DocumentsTest(unittest.TestCase):
     def test_each_document_is_there(self):
-        for path in (*DOCS[:4], "docs/settings.md", "docs/board.md", "docs/api.md", "docs/public-private.md"):
+        for path in (*DOCS[:4], "docs/settings.md", "docs/board.md", "docs/api.md", "docs/public-private.md",
+                     "docs/workflows.md"):
             with self.subTest(path=path):
                 self.assertTrue((ROOT / path).is_file())
 
@@ -111,6 +112,18 @@ class ApiDocTest(unittest.TestCase):
         self.assertTrue(documented(text, "GET /api/board"))
         self.assertFalse(documented(text, "POST /api/task"))
         self.assertFalse(documented(text, "GET /api/task/<id>"))
+
+
+class CommandsDocTest(unittest.TestCase):
+    def test_each_command_is_listed(self):
+        from deck import __main__ as cli  # here, not at the top: it ends a run on a system other than macOS
+
+        text = read("docs/api.md")
+        actions = next(action for action in cli.parser()._actions if action.dest == "action").choices
+        self.assertIn("workflows", actions)
+        for name in actions:
+            with self.subTest(name=name):
+                self.assertIn(f"`python3 -m deck {name}", text)
 
 
 def section(text, heading):
@@ -216,6 +229,62 @@ class ClaimsTest(unittest.TestCase):
     def test_contributing_names_the_node_the_lockfile_needs(self):
         self.assertIn(f"Node.js {node_floor()} or newer", read("CONTRIBUTING.md"))
         self.assertRegex(read(".github/workflows/ci.yml"), r"node-version: 22\b")
+
+
+def stage_brief(stage, skill="pack-skill"):
+    """What a session that runs `stage` with the skill `skill` is sent, in a project that names it for every stage."""
+    cfg = config.DEFAULTS | {"projects": {"demo": config.PROJECT | {
+        "path": ROOT, "test": "make test", "workflows": dict.fromkeys(config.WORKFLOWS, skill)}}}
+    spec = "specs/section-b-phase-1.md"
+    task = {"id": 1, "project": "demo", "kind": stage, "title": "A title", "prompt": "Section B, Phase 1",
+            "branch": "deck/1", "round": 1, "spec_path": spec}
+    if stage == "tickets":  # Cut tickets queues a command that types the skill and the merged spec's path
+        task |= {"kind": "command", "prompt": f"/{skill} {spec}", "stage": "tickets"}
+    return tasks.brief(cfg, task, skill=skill)
+
+
+class WorkflowsDocTest(unittest.TestCase):
+    """docs/workflows.md, the contract a stage skill keeps, against the briefs the deck sends and the checker."""
+
+    def test_each_stage_has_its_section(self):
+        text = section(read("docs/workflows.md"), "What each stage receives")
+        self.assertEqual(re.findall(r"^### `(\w+)`$", read("docs/workflows.md"), re.MULTILINE), list(config.WORKFLOWS))
+        self.assertTrue(text.strip())
+
+    def test_a_stage_falls_back_to_the_deck_brief_where_its_setting_says_so(self):
+        for stage in config.WORKFLOWS:
+            with self.subTest(stage=stage):
+                said = "the deck's brief" in config.SETTINGS[("project", f"workflows.{stage}")].help
+                self.assertEqual("deck's own brief" in section(read("docs/workflows.md"), f"`{stage}`"), said)
+
+    def test_each_brief_carries_the_contract_the_document_states(self):
+        contract = section(read("docs/workflows.md"), "The contract")
+        for promise in (tasks.REPORT, "Do not push", "AskUserQuestion", "--no-ask-user"):
+            self.assertIn(promise, contract)
+        for stage in ("research", "dev", "spec", "decision"):
+            with self.subTest(stage=stage):
+                brief = stage_brief(stage)
+                self.assertIn("Commit your work on this branch. Do not push, open a pull request or switch branches.", brief)
+                self.assertIn(f"write {tasks.REPORT} at the top of the worktree and leave it uncommitted", brief)
+        for stage in ("spec", "decision"):
+            self.assertIn("AskUserQuestion", stage_brief(stage))
+
+    def test_a_spec_skill_is_typed_and_a_tickets_skill_gets_the_spec_path_alone(self):
+        self.assertTrue(stage_brief("spec").startswith("/pack-skill Section B, Phase 1\n"))
+        self.assertIn("`/<skill> <task>`", section(read("docs/workflows.md"), "`spec`"))
+        self.assertEqual(stage_brief("tickets"), "/pack-skill specs/section-b-phase-1.md")
+        self.assertIn("`/<skill> <spec path>`", section(read("docs/workflows.md"), "`tickets`"))
+
+    def test_the_document_names_each_check_the_checker_makes(self):
+        from deck import __main__ as cli  # here, not at the top: it ends a run on a system other than macOS
+
+        text = section(read("docs/workflows.md"), "Checking a folder")
+        self.assertIn("python3 -m deck workflows check", text)
+        for words, _ in cli.LANDING:
+            with self.subTest(words=words):
+                self.assertIn(f"`{words}`", text)
+        self.assertIn("(docs/workflows.md)", read("README.md"))
+        self.assertIn("(workflows.md)", read("docs/settings.md"))
 
 
 class ScreenshotsTest(unittest.TestCase):
