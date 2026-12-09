@@ -8,10 +8,14 @@ import unittest
 from unittest.mock import patch
 
 import test_tasks
-from support import FakeAPI, ProjectTest
+from support import FakeAPI, ProjectTest, command_line
+from windows_gaps import skip_gaps
 
-from deck import __main__ as cli
 from deck import config, github, preflight, tasks, tools
+
+load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
+
+cli = command_line()
 
 
 class PreflightTest(ProjectTest):

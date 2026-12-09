@@ -76,6 +76,8 @@ def step(body, text):
 
 def run(script, **env):
     """Runs a step's script as Actions would, with gh and npx stubbed; returns (exit code, calls, outputs)."""
+    if sys.platform == "win32":
+        raise unittest.SkipTest("the release runs its steps on macOS and Linux runners")
     with tempfile.TemporaryDirectory() as temp:
         bin_dir, out = Path(temp, "bin"), Path(temp, "output")
         bin_dir.mkdir()

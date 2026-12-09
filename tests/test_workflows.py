@@ -6,10 +6,11 @@ import io
 from pathlib import Path
 from unittest.mock import patch
 
-from support import DeckTest
+from support import DeckTest, command_line
 
-from deck import __main__ as cli
 from deck import config
+
+cli = command_line()
 
 SKILL = "---\nname: {name}\ndescription: Runs the {name} stage.\n---\n\nDo the work and commit it.\n"
 

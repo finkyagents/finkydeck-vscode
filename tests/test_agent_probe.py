@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from support import fake_command
+
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location("agent_probe", ROOT / "scripts/agent_probe.py")
 assert SPEC and SPEC.loader
@@ -157,8 +159,7 @@ class SigninTest(unittest.TestCase):
     def test_a_status_command_that_gives_no_answer_is_written_down_apart_from_the_deck_letting_it_start(self):
         with tempfile.TemporaryDirectory() as tmp:
             codex = Path(tmp) / "codex"
-            codex.write_text("#!/bin/sh\nexit 2\n", encoding="utf-8")
-            codex.chmod(0o755)
+            fake_command(codex, "#!/bin/sh\nexit 2\n")
             with mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"}):
                 facts = probe.signin("codex", dict(os.environ), Path(tmp))
         self.assertEqual(facts["reading"], "unread")
@@ -184,8 +185,7 @@ class WorkerTest(unittest.TestCase):
     def test_a_failed_turn_keeps_no_part_of_a_key_its_error_is_cut_through(self):
         with tempfile.TemporaryDirectory() as tmp:
             codex = Path(tmp) / "codex"
-            codex.write_text(f"#!/bin/sh\necho \"x{KEY}$(printf '%0290d' 0)\" >&2\nexit 1\n", encoding="utf-8")
-            codex.chmod(0o755)
+            fake_command(codex, f"#!/bin/sh\necho \"x{KEY}$(printf '%0290d' 0)\" >&2\nexit 1\n")
             with mock.patch.dict(os.environ, {"PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"}):
                 facts = probe.worker("codex", {**os.environ, "OPENAI_API_KEY": KEY}, Path(tmp))
         self.assertEqual(facts["exit"], 1)
@@ -200,10 +200,12 @@ class RunTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "bin").mkdir()
-            (tmp / "bin/codex").write_text(FAKE_CODEX, encoding="utf-8")
-            (tmp / "bin/codex").chmod(0o755)
+            fake_command(tmp / "bin/codex", FAKE_CODEX)
             (tmp / "home").mkdir()
-            env = {"PATH": f"{tmp / 'bin'}{os.pathsep}{os.environ['PATH']}", "HOME": str(tmp / "home"),
+            # Windows' Python finds the home folder in USERPROFILE, and much of Windows needs SYSTEMROOT.
+            windows = {name: os.environ[name] for name in ("SYSTEMROOT",) if name in os.environ}
+            env = {**windows, "PATH": f"{tmp / 'bin'}{os.pathsep}{os.environ['PATH']}", "HOME": str(tmp / "home"),
+                   "USERPROFILE": str(tmp / "home"),
                    "OPENAI_API_KEY": KEY, "FINKYDECK_HOME": str(tmp / "deck"), "PROBE_INSTALL": install,
                    "TMPDIR": os.environ.get("TMPDIR", tempfile.gettempdir())}
             done = subprocess.run([sys.executable, str(ROOT / "scripts/agent_probe.py"), "codex", str(tmp / "out")],
@@ -214,6 +216,7 @@ class RunTest(unittest.TestCase):
             self.assertNotIn(KEY, text)
         return json.loads(written)["steps"], done.stdout
 
+    @unittest.skipIf(sys.platform == "win32", "on Windows the stop step waits minutes for a command the fake never runs")
     def test_codex_steps_are_written_down_without_its_key(self):
         steps, row = self.probe("success")
         self.assertEqual(steps["install"], {"outcome": "success"})

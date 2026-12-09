@@ -20,9 +20,12 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from support import ProjectTest
+from support import WINDOWS, ProjectTest, private, unreadable
+from windows_gaps import skip_gaps
 
 from deck import config, github, reviewers, system, tasks, tools, web
+
+load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
 
 class TasksTest(ProjectTest):
@@ -2757,7 +2760,7 @@ class TasksTest(ProjectTest):
         self.assertEqual(tasks.retired_issues(), {("acme/widgets", 31)})
         kept = config.HOME / "tasks" / tasks.RETIRED_ISSUES
         self.assertEqual(json.loads(kept.read_text(encoding="utf-8")), {"issues": [["acme/widgets", 31]]})
-        self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(private(kept))
 
         # A task with no issue adds nothing; a later retire keeps what an earlier one recorded, once each.
         alone = tasks.add(self.cfg, "demo", "research", "Alone", "Look")
@@ -2796,13 +2799,10 @@ class TasksTest(ProjectTest):
                 self.assertEqual([each["id"] for each in tasks.load_all()], [task["id"]])
                 self.assertEqual(kept.read_text(encoding="utf-8"), text)
         kept.write_text('{"issues": [["acme/widgets", 7]]}', encoding="utf-8")
-        kept.chmod(0)
-        try:
+        with unreadable(kept):
             self.assertRaises(PermissionError, tasks.retired_issues)
             with tasks.LOCK:
                 self.assertRaises(PermissionError, tasks.retire, self.cfg, later)
-        finally:
-            kept.chmod(0o600)
         self.assertEqual([each["id"] for each in tasks.load_all()], [task["id"]])
         # Readable again, retire adds to what it held.
         with tasks.LOCK:
@@ -3431,6 +3431,7 @@ class TasksTest(ProjectTest):
         self.assertEqual(third["state"], "working")  # started in the same pass
 
 
+@unittest.skipIf(WINDOWS, "Windows opens no folder as a descriptor")
 class SystemTest(unittest.TestCase):
     """The calls deck.tasks makes through deck.system: opening a name inside a folder without following a
     link, and running a command inside a folder given as an open descriptor."""

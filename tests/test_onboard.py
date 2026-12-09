@@ -16,15 +16,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from support import ROOT, DeckTest
+from support import ROOT, DeckTest, command_line
 from test_github import BASE, Double
 from test_rs256 import keys
 from test_signin import BASE as LOGIN
 from test_signin import SIGNED, Keychain, waiting
 from test_web import ApiTest
 
-from deck import __main__ as cli
 from deck import config, events, github, onboard, web
+
+cli = command_line()
 
 PORT = 50123
 CODE = "c0de" * 5

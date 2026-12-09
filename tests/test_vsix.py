@@ -17,9 +17,11 @@ from argparse import Namespace
 from pathlib import Path
 from unittest.mock import patch
 
-from support import REDACT_CASES, ROOT, DeckTest
+from support import REDACT_CASES, ROOT, DeckTest, command_line
 
-from deck import __main__, vsix
+from deck import vsix
+
+cli = command_line()
 
 DECK = Path(vsix.__file__).resolve().parent
 
@@ -174,7 +176,7 @@ class VsixTest(DeckTest):
         self.assertEqual(list(self.out.iterdir()), [])
         # `deck vscode --package-only` stops on it too, and the command line prints the reason.
         with patch("deck.config.HOME", self.out), self.assertRaisesRegex(ValueError, "screenshot placeholder"):
-            __main__.vscode_command(Namespace(package_only=True, checkout=False))
+            cli.vscode_command(Namespace(package_only=True, checkout=False))
 
     def test_package_readme_links_absolute(self):
         (self.source / "README.md").write_text(

@@ -2,23 +2,31 @@
 redaction cases that the extension's tests read too, fakes for the commands deck.tools starts and for the
 issue, label, pull request and Actions log calls of GitHub's API, and a fake of GitHub's GraphQL API for one board."""
 
+import contextlib
 import http.client
+import importlib
 import io
 import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 import urllib.parse
 import urllib.request
 import urllib.response
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from deck import config
+from deck import config, system
 
 ROOT = Path(__file__).resolve().parent.parent
+WINDOWS = sys.platform == "win32"
+# Why a test is skipped on Windows: the deck ends at once there, before it runs any command, in this release.
+GUARDED = "the deck stops at its platform guard on Windows"
 TOKEN = "test-token-" + "0" * 32  # a fake sign-in token, of the shape the extension makes: 43 characters
 NOW = "2026-11-22T12:00:00Z"  # when the fake board's items were last updated
 
@@ -32,6 +40,64 @@ def redact_cases():
 
 
 REDACT_CASES = redact_cases()
+
+
+def command_line():
+    """deck.__main__, which ends the deck on any system but macOS as it is imported. Its tests run on Windows too:
+    it is imported as if on macOS, once the deck's other modules have been, which read the system they run on."""
+    if "deck.__main__" not in sys.modules:
+        for module in sorted((ROOT / "deck").glob("*.py")):
+            if module.stem != "__main__":
+                importlib.import_module(f"deck.{module.stem}")
+        real, sys.platform = sys.platform, "darwin"
+        try:
+            importlib.import_module("deck.__main__")
+        finally:
+            sys.platform = real
+    return sys.modules["deck.__main__"]
+
+
+def inline_threads():
+    """Run the work deck.tools hands a thread at once, in the test's own thread. Only deck.tools's own name for the
+    threading module is replaced: subprocess on Windows reads a command's output on threads of its own."""
+    fake = SimpleNamespace(**vars(threading))
+    fake.Thread = lambda target, **_: SimpleNamespace(start=target)
+    return patch("deck.tools.threading", fake)
+
+
+def fake_command(path, text):
+    """Write the fake command `path`, a script run by the interpreter its first line (#!) names. Windows reads no such
+    line and starts a script on PATH by its extension: there a .cmd file beside it runs it with that interpreter."""
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o755)
+    if WINDOWS:
+        interpreter = text.split("\n", 1)[0].removeprefix("#!")
+        interpreter = "sh" if interpreter == "/bin/sh" else interpreter
+        path.with_name(f"{path.name}.cmd").write_text(f'@{interpreter} "%~dp0{path.name}" %*\r\n', encoding="utf-8")
+    return path
+
+
+def private(path):
+    """Whether only this user may reach the file at `path`: its mode is 0600, or on Windows, where who may reach a
+    file is in its access list, that list lets no one else reach it."""
+    return system.user_alone(path) if WINDOWS else path.stat().st_mode & 0o777 == 0o600
+
+
+@contextlib.contextmanager
+def unreadable(path):
+    """The file at `path` made unreadable while the block runs: mode 0, or on Windows, where a mode keeps only
+    whether a file is read-only, an entry in its access list that denies everyone reading it."""
+    if WINDOWS:
+        subprocess.run(["icacls", str(path), "/deny", "*S-1-1-0:(R)"], check=True, capture_output=True)
+    else:
+        path.chmod(0)
+    try:
+        yield path
+    finally:
+        if WINDOWS:
+            subprocess.run(["icacls", str(path), "/remove:d", "*S-1-1-0"], check=True, capture_output=True)
+        else:
+            path.chmod(0o600)
 
 
 def git_checkout(path):
