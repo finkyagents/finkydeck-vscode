@@ -1,9 +1,10 @@
 """The API's sign-in, with no secret on disk.
 
 The VS Code extension makes the token (32 random bytes, base64url) and keeps it in VS Code's SecretStorage,
-which the OS keychain protects. The deck keeps only a salted scrypt of it, in <home>/token.hash (0600), one
-entry per client, by label: one per VS Code profile, at most MOST. Each entry keeps its salt and scrypt
-settings beside the hash, so the cost can be raised later, and a copy of token.hash lets no one in.
+which the OS keychain protects. The deck keeps only a salted scrypt of it, in <home>/token.hash (0600, or on
+Windows an access list of the user's alone), one entry per client, by label: one per VS Code profile, at most
+MOST. Each entry keeps its salt and scrypt settings beside the hash, so the cost can be raised later, and a copy
+of token.hash lets no one in.
 `deck pair --label <name>` adds a client, reading its token on standard input, never from the command line
 or the environment. A running deck reads token.hash again whenever it changes, so pairing needs no restart
 and no API route.
@@ -111,7 +112,7 @@ def load():
         raise ValueError(f"{path()} could not be read: {error}") from None
     with os.fdopen(handle, "rb") as file:
         found = os.fstat(handle)
-        if not system.private_file(found):
+        if not system.private_file(found, handle):
             raise ValueError(f"{path()} must be a file of your own that only you can write")
         try:
             saved = json.loads(file.read(64_000))
@@ -126,7 +127,7 @@ def load():
 
 
 def write(entries, revoked=()):
-    config.HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    config.make_home()
     kept = {"pairs": entries} | ({"revoked": list(revoked)[-REVOKED_MOST:]} if revoked else {})
     config.write_private(path(), json.dumps(kept, indent=1) + "\n", replace=True)
 

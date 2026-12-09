@@ -427,7 +427,7 @@ def fresh(pair):
 
 
 def locked():
-    config.HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    config.make_home()
     return system.locked(config.HOME / LOCK)
 
 

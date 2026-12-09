@@ -55,7 +55,7 @@ def load():
 
 def save(epics):
     """Written as the board's own copy is: 0600, never through a link, replaced in one step."""
-    config.HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    config.make_home()
     config.write_private(path(), json.dumps({"epics": epics}, indent=1, sort_keys=True), replace=True)
 
 

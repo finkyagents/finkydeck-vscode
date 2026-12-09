@@ -313,6 +313,7 @@ class CopilotSignInTest(DeckTest):
         self.assertEqual((sum(given), self.ran_gh()), (copilot.SECONDS, []))  # nothing left for gh: not run
 
 
+@patch.object(system, "WINDOWS", False)  # the macOS path, through `security`
 class KeychainLookupTest(DeckTest):
     def test_a_keychain_lookup_asks_only_whether_the_item_is_there_and_reads_none_of_it(self):
         for code, found in ((0, True), (44, False), (51, None)):
