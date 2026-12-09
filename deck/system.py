@@ -620,6 +620,12 @@ TRUSTED, READ_MASK, READ_CODES = ("S-1-5-18", "S-1-5-32-544"), 0x1200A9, {"FR", 
 # The owner rights account (OW), which stands for whoever owns a file, its owner, which is checked on its own. Python's
 # os.mkdir gives a folder of mode 0o700 an entry for it on Windows.
 OWNER_RIGHTS = "S-1-3-4"
+# A file or folder there already is opened to check, then change, who may reach it, never through a link: READ_CONTROL
+# reads its owner and list, WRITE_DAC and WRITE_OWNER change them, and FILE_READ_DATA (a folder's listing), shared
+# with no one for deletion, keeps anyone from removing, renaming or replacing it while it is open. Windows renames no
+# folder that holds an open file, so the folders above it stay where they are too.
+READ_CONTROL, WRITE_DAC, WRITE_OWNER, FILE_READ_DATA, OPEN_EXISTING = 0x20000, 0x40000, 0x80000, 0x1, 3
+OPEN_AS_IS = 0x02000000 | 0x00200000  # FILE_FLAG_BACKUP_SEMANTICS opens a folder, FILE_FLAG_OPEN_REPARSE_POINT a link
 
 
 class Security(ctypes.Structure):  # SECURITY_ATTRIBUTES
@@ -651,15 +657,18 @@ def advapi32():
              "ConvertStringSecurityDescriptorToSecurityDescriptorW": (flag, (text, number, ctypes.POINTER(out), out)),
              "GetSecurityDescriptorDacl": (flag, (out, ctypes.POINTER(flag), ctypes.POINTER(out), ctypes.POINTER(flag))),
              "GetSecurityDescriptorOwner": (flag, (out, ctypes.POINTER(out), ctypes.POINTER(flag))),
-             "SetNamedSecurityInfoW": (number, (text, flag, number, out, out, out, out)),
+             "SetSecurityInfo": (number, (out, flag, number, out, out, out, out)),
              "GetNamedSecurityInfoW": (number, (text, flag, number, out, out, out, out, ctypes.POINTER(out))),
              "GetSecurityInfo": (number, (out, flag, number, out, out, out, out, ctypes.POINTER(out))),
              "ConvertSecurityDescriptorToStringSecurityDescriptorW": (flag, (out, number, number, ctypes.POINTER(out), out)),
              "LocalFree": (out, (out,)), "GetCurrentProcess": (out, ()), "CreateDirectoryW": (flag, (text, out)),
-             "CreateFileW": (out, (text, number, number, out, number, number, out))}
+             "CreateFileW": (out, (text, number, number, out, number, number, out)), "CloseHandle": (flag, (out,)),
+             "GetFileInformationByHandle": (flag, (out, out)), "GetFinalPathNameByHandleW": (number, (out, out, number, number))}
+    kernel = ("LocalFree", "GetCurrentProcess", "CreateDirectoryW", "CreateFileW", "CloseHandle", "GetFileInformationByHandle",
+              "GetFinalPathNameByHandleW")
     found = {}
     for name, (result, arguments) in calls.items():
-        library = "kernel32" if name in ("LocalFree", "GetCurrentProcess", "CreateDirectoryW", "CreateFileW") else "advapi32"
+        library = "kernel32" if name in kernel else "advapi32"
         call = getattr(ctypes.WinDLL(library, use_last_error=True), name)
         call.restype, call.argtypes = result, arguments
         found[name] = call
@@ -735,37 +744,76 @@ def user_only(folder=False):
         windows.LocalFree(described)
 
 
-def keep_to_user(path, folder=False):
-    """Let only the user the deck runs as reach `path` on Windows: its access list, then its owner, become
-    user_only's, and a folder's list is passed on to what it holds. The list goes first, as an owner may always
-    change it, and it lets the user take a file another account owns. Elsewhere the modes 0600 and 0700 the deck
-    creates its files and folders with do this, and nothing is changed."""
-    if not WINDOWS:
-        return
+def keep_to_user(handle, folder=False):
+    """Let only the user the deck runs as reach the file or folder held open as `handle` on Windows: its access
+    list becomes user_only's, passed on to what a folder holds, and then, unless the user owns it already, its owner
+    too. Elsewhere the modes 0600 and 0700 the deck creates its files and folders with do this."""
     windows, dacl, owner, present, defaulted = advapi32(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_int(), \
         ctypes.c_int()
+    owned = owned_list(handle)[0] == user_sid()
     with user_only(folder) as described:
         if not (windows.GetSecurityDescriptorDacl(described, ctypes.pointer(present), ctypes.pointer(dacl),
                                                   ctypes.pointer(defaulted))
                 and windows.GetSecurityDescriptorOwner(described, ctypes.pointer(owner), ctypes.pointer(defaulted))):
-            raise OSError(f"Windows refused the access list for {path} (Windows error {last_error()})")
-        code = windows.SetNamedSecurityInfoW(str(path), SE_FILE_OBJECT,
-                                             DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                                             None, None, dacl, None) \
-            or windows.SetNamedSecurityInfoW(str(path), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, owner, None, None,
-                                             None)
+            raise OSError(f"Windows refused the access list for {final_path(handle)} (Windows error {last_error()})")
+        code = windows.SetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION |
+                                       PROTECTED_DACL_SECURITY_INFORMATION, None, None, dacl, None) \
+            or (not owned and windows.SetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, owner, None,
+                                                      None, None))
     if code:
-        raise OSError(f"Windows could not make {path} yours alone (Windows error {code})")
+        raise OSError(f"Windows could not make {final_path(handle)} yours alone (Windows error {code})")
+
+
+class Handle(int):
+    """A Windows handle, as access_list reads one, apart from a C runtime file descriptor."""
+
+
+@contextlib.contextmanager
+def held(path):
+    """The file or folder at `path`, a link itself and never what it leads to, open as a Handle to check, then
+    change, who may reach it, and closed once the block ends; while it is open no one may replace it (see
+    OPEN_AS_IS). Changing its owner is asked for only when its list allows it: an owner without it may still make
+    their own file theirs alone."""
+    windows = advapi32()
+    for access in (READ_CONTROL | WRITE_DAC | WRITE_OWNER | FILE_READ_DATA, READ_CONTROL | WRITE_DAC | FILE_READ_DATA):
+        handle = windows.CreateFileW(str(path), access, FILE_SHARE_READ_WRITE, None, OPEN_EXISTING, OPEN_AS_IS, None)
+        code = last_error()
+        if handle not in (None, INVALID_HANDLE) or code != ERROR_ACCESS_DENIED:
+            break
+    if handle in (None, INVALID_HANDLE):
+        raise OSError(f"Windows could not open {path} (Windows error {code})")
+    try:
+        yield Handle(handle)
+    finally:
+        windows.CloseHandle(handle)
+
+
+def file_kind(handle):
+    """The attributes of the file or folder held open as `handle` and how many links it has."""
+    found = (ctypes.c_uint32 * 13)()  # BY_HANDLE_FILE_INFORMATION: its attributes first, its links the eleventh
+    if not advapi32().GetFileInformationByHandle(handle, found):
+        raise OSError(f"Windows did not describe an open file (Windows error {last_error()})")
+    return found[0], found[10]
+
+
+def final_path(handle):
+    """Where the file or folder held open as `handle` is, every link and junction above it resolved."""
+    found = ctypes.create_unicode_buffer(32_768)
+    size = advapi32().GetFinalPathNameByHandleW(handle, found, len(found), 0)
+    if not size or size >= len(found):
+        raise OSError(f"Windows did not say where an open file is (Windows error {last_error()})")
+    return found.value
 
 
 def access_list(target):
-    """The owner and access list of a file or folder, by its path or as an open descriptor, in SDDL as Windows
+    """The owner and access list of a file or folder, by its path, as an open descriptor or a Handle, in SDDL as Windows
     writes them."""
     windows, described, text, info = advapi32(), ctypes.c_void_p(), ctypes.c_void_p(), \
         OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
     try:
         if isinstance(target, int):
-            code = windows.GetSecurityInfo(msvcrt.get_osfhandle(target), SE_FILE_OBJECT, info,
+            handle = target if isinstance(target, Handle) else msvcrt.get_osfhandle(target)
+            code = windows.GetSecurityInfo(handle, SE_FILE_OBJECT, info,
                                            None, None, None, None, ctypes.pointer(described))
         else:
             code = windows.GetNamedSecurityInfoW(str(target), SE_FILE_OBJECT, info,
@@ -815,8 +863,8 @@ def full_sid(text):
 
 def private_folder(path):
     """Make the folder `path` the user's alone: mode 0700, or on Windows user_only's access list from the moment
-    it is made. On Windows a folder there already that someone else may reach is given that list, with all it
-    holds, or refused; elsewhere it is left as it is."""
+    it is made. On Windows a folder there already is refused when it is a link or junction, and if someone else
+    may reach it is given that list, with all it holds, or refused; elsewhere it is left as it is."""
     if not WINDOWS:
         with contextlib.suppress(FileExistsError):
             path.mkdir(mode=0o700)
@@ -826,45 +874,55 @@ def private_folder(path):
         code = last_error()
     if not made and code != ERROR_ALREADY_EXISTS:
         raise OSError(f"Windows could not make {path} (Windows error {code})")
-    if not made and not user_alone(path, folder=True):
-        adopt(path)
+    if made:
+        return
+    with held(path) as home:
+        if file_kind(home)[0] & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise OSError(f"{path} is a link or junction: the deck takes no folder it leads to as its home")
+        if not user_alone(home, folder=True):
+            adopt(home)
 
 
-def adopt(folder):
-    """keep_to_user for the folder there already and all it holds, as a list a file has of its own outlives a change
-    to its folder's, or, changing nothing, an OSError that says why one cannot be the user's: the user would trust
-    what another account may have written in it. A link or junction in it is left as it is, never followed. The
-    folder goes last, so a start that stops part way finds it still not the user's alone and goes through it all
-    again."""
-    if is_link(os.lstat(folder)):
-        raise OSError(f"{folder} is a link or junction: the deck makes no folder it leads to yours alone")
-    held = [*holding(folder), (folder, True)]
-    for path, is_folder in held:
-        why = untrusted(path, is_folder)
-        if why:
-            raise OSError(f"{path} cannot be made yours alone, as {why}. Check it and remove it, then start the deck "
-                          "again; pair VS Code again if it was token.hash")
-    for path, is_folder in held:
-        keep_to_user(path, folder=is_folder)
+def adopt(home):
+    """keep_to_user for the home held open as `home` and all it holds, as a list a file has of its own outlives a
+    change to its folder's, or, changing nothing, an OSError that says why one cannot be the user's: the user would
+    trust what another account may have written in it. Each is checked and changed as the same open file, held
+    open from its check to its change, so none can be put in another's place; a link or junction in it is left as
+    it is, never followed. The home goes last, so a start that stops part way finds it still not the user's alone
+    and goes through it all again."""
+    folder = final_path(home)
+    with contextlib.ExitStack() as stack:
+        found = [*holding(folder, stack), (home, folder, True)]
+        for handle, path, is_folder in found:
+            why = untrusted(handle, is_folder)
+            if why:
+                raise OSError(f"{path} cannot be made yours alone, as {why}. Check it and remove it, then start the "
+                              "deck again; pair VS Code again if it was token.hash")
+        for handle, _, is_folder in found:
+            keep_to_user(handle, folder=is_folder)
 
 
-def holding(folder):
-    """What `folder` holds, at any depth, each folder after what it holds, as its path and whether it is a folder;
-    links and junctions left out."""
+def holding(folder, stack):
+    """What `folder` holds, at any depth, each folder after what it holds, as a Handle held open until `stack` ends,
+    its path and whether it is a folder; links and junctions left out, by what is held open, not what was listed."""
     with os.scandir(folder) as entries:
-        found = [(entry.path, entry.is_dir(follow_symlinks=False)) for entry in entries
-                 if not is_link(entry.stat(follow_symlinks=False))]
-    for path, is_folder in found:
+        listed = [entry.path for entry in entries if not is_link(entry.stat(follow_symlinks=False))]
+    for path in listed:
+        handle = stack.enter_context(held(path))
+        attributes = file_kind(handle)[0]
+        if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            continue
+        is_folder = bool(attributes & stat.FILE_ATTRIBUTE_DIRECTORY)
         if is_folder:
-            yield from holding(path)
-        yield path, is_folder
+            yield from holding(path, stack)
+        yield handle, path, is_folder
 
 
-def untrusted(path, is_folder):
-    """Why what `path` holds may not be the user's own: another account than the user, SYSTEM or the Administrators
-    owns it or may change it, or as a file it has a link elsewhere, whose list would change with it; "" when none.
-    An entry only passed on to what a folder holds (IO) gives nothing on the folder itself."""
-    owner, listed = owned_list(path)
+def untrusted(handle, is_folder):
+    """Why what is held open as `handle` may not be the user's own: another account than the user, SYSTEM or the
+    Administrators owns it or may change it, or as a file it has a link elsewhere, whose list would change with it;
+    "" when none. An entry only passed on to what a folder holds (IO) gives nothing on the folder itself."""
+    owner, listed = owned_list(handle)
     trusted = (user_sid(), *TRUSTED)
     if owner not in trusted:
         return "another account owns it"
@@ -872,7 +930,7 @@ def untrusted(path, is_folder):
             kind != "D" and full_sid(who) not in (*trusted, OWNER_RIGHTS) and "IO" not in codes(flags) and not read_only(rights)
             for kind, flags, rights, who in ACE.findall(listed)):
         return "another account may change it"
-    return "it has another link elsewhere" if not is_folder and os.lstat(path).st_nlink > 1 else ""
+    return "it has another link elsewhere" if not is_folder and file_kind(handle)[1] > 1 else ""
 
 
 def codes(text):

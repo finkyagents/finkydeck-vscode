@@ -112,9 +112,11 @@ files keeps its original content.
   mode 0600, Windows makes you each one's owner and gives it an access list of one entry, your full control,
   with none inherited from the folders above, in the call that makes it, so no one else can open it first; a
   file Windows refuses it is removed. A file is replaced by one made anew, never by a temporary file left
-  there. A home there already that anyone else may reach is given that owner and list, each file and folder
-  in it first, links and junctions aside, and the home last, so a start that stops part way does it all again.
-  First, though, the deck stops and changes nothing when the home is itself a link or junction, a file in it
+  there. A home that is a link or junction is refused, whatever it leads to. A home there already that anyone
+  else may reach is given that owner and list, each file and folder in it first, links and junctions aside, and
+  the home last, so a start that stops part way does it all again. Each is opened once, never through a link,
+  and checked and changed as that open file, which no one can replace while the deck holds it open.
+  First, though, the deck stops and changes nothing when a file in the home
   has another link elsewhere, or any of them is owned by, or may be changed by, an account other than yours,
   SYSTEM and the Administrators: remove it, and pair VS Code again if it was `token.hash`. A `token.hash` that
   another account owns or whose list lets anyone else reach it is refused. Credential
