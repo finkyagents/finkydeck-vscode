@@ -67,13 +67,15 @@ def inline_threads():
 
 def fake_command(path, text):
     """Write the fake command `path`, a script run by the interpreter its first line (#!) names. Windows reads no such
-    line and starts a script on PATH by its extension: there a .cmd file beside it runs it with that interpreter."""
-    path.write_text(text, encoding="utf-8")
+    line and starts a script on PATH by its extension: there a .cmd file beside it runs it with that interpreter.
+    Line ends are written as given, LF, on every system: sh reads a carriage return as part of the line."""
+    path.write_text(text, encoding="utf-8", newline="\n")
     path.chmod(0o755)
     if WINDOWS:
         interpreter = text.split("\n", 1)[0].removeprefix("#!")
         interpreter = "sh" if interpreter == "/bin/sh" else interpreter
-        path.with_name(f"{path.name}.cmd").write_text(f'@{interpreter} "%~dp0{path.name}" %*\r\n', encoding="utf-8")
+        path.with_name(f"{path.name}.cmd").write_text(f'@{interpreter} "%~dp0{path.name}" %*\n', encoding="utf-8",
+                                                       newline="\r\n")
     return path
 
 

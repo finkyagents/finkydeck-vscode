@@ -266,7 +266,7 @@ class CommitMessageHookTest(LintRepo):
 
     def install_hook(self):
         hook = self.repo / ".git" / "hooks" / "commit-msg"
-        hook.write_text('#!/bin/sh\nexec sh scripts/lint-commits.sh --message "$1"\n', encoding="utf-8")
+        hook.write_text('#!/bin/sh\nexec sh scripts/lint-commits.sh --message "$1"\n', encoding="utf-8", newline="\n")
         hook.chmod(0o755)
         return hook
 

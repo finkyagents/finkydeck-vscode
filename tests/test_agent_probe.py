@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -255,9 +256,8 @@ class PushRepo(unittest.TestCase):
         fakes = self.fakes = Path(tmp.name) / "bin"
         fakes.mkdir()
         # gh as the push script asks it: the names of the secrets the environment of acme/private holds.
-        (fakes / "gh").write_text(f'#!/bin/sh\n[ "$*" = "{GH_ASKED}" ] || exit 1\n'
-                                'for name in $FAKE_SECRETS; do echo "$name"; done\n', encoding="utf-8")
-        (fakes / "gh").chmod(0o755)
+        fake_command(fakes / "gh", f'#!/bin/sh\n[ "$*" = "{GH_ASKED}" ] || exit 1\n'
+                                   'for name in $FAKE_SECRETS; do echo "$name"; done\n')
         # the repository on GitHub is the bare one here
         self.env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
                     "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{self.origin}.insteadOf",
@@ -267,7 +267,7 @@ class PushRepo(unittest.TestCase):
                     "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com"}
         for name in ("scripts/agent-probe.sh", "scripts/agent-probe.yml", "scripts/agent_probe.py"):
             (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
-            (self.repo / name).write_text((ROOT / name).read_text(encoding="utf-8"), encoding="utf-8")
+            shutil.copyfile(ROOT / name, self.repo / name)  # byte for byte: sh reads no CRLF line end
         (self.repo / ".github/workflows").mkdir(parents=True)
         (self.repo / ".github/workflows/ci.yml").write_text("on: push\n", encoding="utf-8")
         self.git("init", "-q", "-b", "main")
