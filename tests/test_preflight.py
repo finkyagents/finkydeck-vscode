@@ -5,13 +5,14 @@ import contextlib
 import io
 import json
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_tasks
 from support import FakeAPI, ProjectTest, command_line
 from windows_gaps import skip_gaps
 
-from deck import config, github, preflight, tasks, tools
+from deck import config, github, preflight, system, tasks, tools
 
 load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
@@ -56,6 +57,40 @@ class PreflightTest(ProjectTest):
         self.assertEqual(self.tick()[0]["reason"],
                          f"{labels['label']} Fix it with Create labels under Setup in the sidebar "
                          "(or `python3 -m deck labels widgets`), then Retry.")
+
+    def test_on_windows_a_project_with_a_test_or_prepare_command_fails_a_check_and_its_task_holds_before_it_starts(self):
+        # Windows has no test sandbox, and the deck runs no project command without one.
+        del self.cfg["projects"]["demo"]
+        self.trust(self.repo)
+        self.assertEqual(self.failing(), [])
+        with patch("deck.preflight.system", SimpleNamespace(WINDOWS=True)):
+            sandbox, = self.failing()
+            self.assertEqual((sandbox["id"], sandbox["label"], sandbox["fix"]), (
+                "sandbox-widgets", "Project widgets: Windows has no test sandbox, so the deck cannot run its test or "
+                "prepare command.", f"remove test and prepare under [projects.widgets] in {config.HOME / 'config.toml'}"))
+            self.assertIn(sandbox, self.doctor()["checks"])
+            tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
+            task, = self.tick()
+            self.assertEqual((task["state"], task["reason"]), ("held", f"{sandbox['label']} Fix it with `{sandbox['fix']}`, then Retry."))
+            self.assertEqual(self.fake.launched, [])
+            for test, prepare in (("", "npm ci"), ("", "")):
+                self.cfg["projects"]["widgets"] |= {"test": test, "prepare": prepare}
+                self.assertEqual([item["id"] for item in self.failing()], ["sandbox-widgets"] if prepare else [])
+
+    def test_on_windows_a_test_command_set_after_its_task_started_holds_the_task_rather_than_running_it(self):
+        self.trust(self.repo)
+        tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
+        task, = self.tick()
+        (tasks.work(task) / "a.txt").write_text("a\n", encoding="utf-8")
+        with patch("deck.preflight.system", SimpleNamespace(WINDOWS=True)):
+            task, = self.tick("done")
+        self.assertEqual((task["state"], task["held_from"]), ("held", "working"))
+        self.assertTrue(task["reason"].startswith("Project widgets: Windows has no test sandbox"), task["reason"])
+        self.assertEqual(self.fake.prepares, [])  # the tests never started
+
+    def test_windows_runs_no_command_under_a_sandbox_it_does_not_have(self):
+        with patch.object(system, "WINDOWS", True), self.assertRaisesRegex(OSError, "Windows has no test sandbox"):
+            system.sandboxed("profile.sb", ["make", "test"])
 
     def test_create_labels_creates_only_the_missing_ones(self):
         for name in ("parked", "kind:spike"):

@@ -108,8 +108,16 @@ class CommandLineTest(DeckTest):
         self.assertEqual(set(failing), {"tool-git", "config"})  # gh is not among the commands the deck runs
         self.assertIn("looks like a secret", failing["config"]["detail"])
         # Missing tools are named, never the PATH they were looked for on.
-        self.assertEqual((failing["tool-git"]["detail"], failing["tool-git"]["fix"]), ("no git on the deck's PATH", "xcode-select --install"))
+        self.assertEqual((failing["tool-git"]["detail"], failing["tool-git"]["fix"]), ("no git on the deck's PATH", system.INSTALL["git"]))
         self.assertEqual((report["ok"], report["platform"], report["install"]), (False, sys.platform, system.INSTALL))
+
+    def test_each_fix_installs_with_this_system_s_own_tools(self):
+        # macOS's fixes are Homebrew's and Apple's; Windows has neither, and its fixes are winget's, or npm's.
+        self.assertIs(system.INSTALL, system.WINDOWS_INSTALL if WINDOWS else system.MACOS_INSTALL)
+        self.assertEqual(set(system.WINDOWS_INSTALL), set(system.MACOS_INSTALL))
+        self.assertEqual([line.split()[0] for line in system.WINDOWS_INSTALL.values()], ["winget", "winget", "npm", "winget", "winget"])
+        # A task held for a missing agent names the same fix as doctor does.
+        self.assertEqual(web.AGENTS, {"claude": system.INSTALL["claude"], "codex": system.INSTALL["codex"]})
 
     def test_doctor_checks_copilot_for_a_project_on_it_and_never_shows_a_token(self):
         root = Path(self.temp.name)
