@@ -132,7 +132,7 @@ GAPS = {
         test_tasks.TasksTest.test_accept_pushes_nothing_once_the_app_kept_a_token_for_has_lost_the_repository
         test_tasks.TasksTest.test_accept_pushes_nothing_to_a_remote_with_more_than_one_push_url
         test_tasks.TasksTest.test_accept_pushes_nowhere_but_the_repository_it_opens_the_pull_request_in
-        test_tasks.TasksTest.test_accept_pushes_to_an_address_not_on_github_only_when_the_remote_pushed_there_when_the_deck_started
+        test_tasks.TasksTest.test_accept_pushes_to_an_address_not_on_github_only_when_the_deck_first_read_it_for_that_remote
         test_tasks.TasksTest.test_accept_pushes_to_github_over_https_with_a_token_git_keeps_nowhere
         test_tasks.TasksTest.test_accept_pushes_with_every_remotes_fetch_refspecs_refusing_each_ref
         test_tasks.TasksTest.test_accept_refuses_a_push_url_git_would_read_as_the_name_of_a_remote_file
