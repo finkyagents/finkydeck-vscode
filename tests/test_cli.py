@@ -270,6 +270,9 @@ class CommandLineTest(DeckTest):
         self.assertEqual(cli.working_directory(ROOT), ROOT)
 
 
+NO_SERVICE = "Windows has no login service: there `deck install` is refused before it looks for any command"
+
+
 class InstallTest(DeckTest):
     def install(self, found):
         """`deck install` with `found` as what is on PATH; returns what it asked deck.system to install."""
@@ -280,10 +283,12 @@ class InstallTest(DeckTest):
             cli.install()
         return asked
 
+    @unittest.skipIf(system.WINDOWS, NO_SERVICE)
     def test_install_names_the_needed_command_it_cannot_find(self):
         with self.assertRaisesRegex(ValueError, "puts the folders of git on the deck's PATH, and cannot find git on this one"):
             self.install({"gh": "/opt/homebrew/bin/gh", "claude": "/opt/claude/bin/claude"})
 
+    @unittest.skipIf(system.WINDOWS, NO_SERVICE)
     def test_install_puts_the_needed_commands_and_each_agent_found_on_the_path(self):
         (label, args, cwd, environment, log), = self.install({
             "gh": "/opt/gh/bin/gh", "git": "/usr/bin/git", "claude": "/opt/claude/bin/claude"})  # no codex; gh is not asked for
@@ -292,6 +297,7 @@ class InstallTest(DeckTest):
         self.assertEqual(environment, {"PATH": "/usr/bin:/opt/claude/bin:/bin:/usr/sbin:/sbin",
                                        "FINKYDECK_HOME": str(config.HOME)})
 
+    @unittest.skipIf(system.WINDOWS, NO_SERVICE)
     def test_install_puts_a_command_found_through_a_relative_folder_on_the_path_as_an_absolute_one(self):
         # launchd starts the deck in another folder, where a relative one names nothing.
         (_, _, _, environment, _), = self.install({"git": "tools/git", "claude": "/opt/claude/bin/claude"})

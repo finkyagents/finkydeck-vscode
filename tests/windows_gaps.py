@@ -10,7 +10,6 @@ FOLDERS = ("Windows opens no folder as a descriptor, and the deck reaches a task
 TURNS = ("a turn's start renames its record while the waiter holds it open, and passes the waiter its lock with "
          "pass_fds: Windows allows neither")
 LOG = "deck.log is kept private with os.fchmod, which Windows lacks"
-INSTALL = "`deck install` writes a launchd job, whose PATH it joins with a colon"
 COMMANDS = ("the deck starts gh and an agent's status command by their bare names, and Windows starts only an .exe "
             "that way, not the .cmd that a test's fake or an npm install is")
 STOP = "stopping the deck leaves a command it runs on Windows going until the command's timeout"
@@ -269,10 +268,6 @@ GAPS = {
         test_redact.RedactTest.test_deck_log_is_private_redacted_and_rotates
         test_redact.RedactTest.test_nothing_after_a_begin_is_written_until_its_end
         test_redact.RedactTest.test_serve_writes_deck_log_itself_only_when_its_standard_error_is_that_file
-    """,
-    INSTALL: """
-        test_cli.InstallTest.test_install_puts_a_command_found_through_a_relative_folder_on_the_path_as_an_absolute_one
-        test_cli.InstallTest.test_install_puts_the_needed_commands_and_each_agent_found_on_the_path
     """,
     COMMANDS: """
         test_agent_probe.SigninTest.test_a_status_command_that_gives_no_answer_is_written_down_apart_from_the_deck_letting_it_start
