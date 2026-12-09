@@ -200,7 +200,7 @@ test("Force stop tells a process from a later one with its pid by start and comm
 
 test("on Windows Force stop knows the deck by the command line Windows keeps, quoted or not", () => {
   for (const deck of ['"C:\\Program Files\\Python312\\python.exe" -m deck serve', "C:\\Python312\\python.exe -m deck serve --port 8781",
-                      "C:/Users/me/AppData/Local/Programs/Python/Python313/Python.EXE -I -m deck serve", "python -m deck serve"]) {
+                      "D:/Tools/Python313/Python.EXE -I -m deck serve", "python -m deck serve"]) {
     assert.ok(model.isDeckServe(deck, "win32"), deck);
   }
   for (const other of ['"C:\\Program Files\\Python312\\python.exe -m deck serve"', '"C:\\x\\python.exe" -m deck serve & del x',
