@@ -38,6 +38,8 @@ class TasksTest(ProjectTest):
             if task["state"] == state:
                 return task
             task, = self.tick("done")
+        if task["state"] == state:  # reached on the last tick allowed
+            return task
         self.fail(f"The task stopped in {task['state']}, not {state}: {task.get('reason', '')}")
 
     def card(self, number):
