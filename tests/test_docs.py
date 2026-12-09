@@ -6,6 +6,7 @@ import re
 import shlex
 import struct
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -73,6 +74,15 @@ class SettingsDocTest(unittest.TestCase):
         for item in config.SCHEMA:
             with self.subTest(key=item.key):
                 self.assertIn(f"`{item.key}`", text)
+
+    def test_a_windows_path_written_by_hand_is_shown_in_a_form_toml_reads(self):
+        text = " ".join(section(read("docs/settings.md"), "Changing `config.toml`").split())
+        self.assertIn("single quotes", text)
+        self.assertIn("forward slashes", text)
+        shown = re.findall(r"`(path = [^`]+)`", text)
+        self.assertEqual([tomllib.loads(line)["path"] for line in shown], ["C:\\Users\\me\\demo", "C:/Users/me/demo"])
+        with self.assertRaises(tomllib.TOMLDecodeError):  # the form that does not load, as the text says
+            tomllib.loads('path = "C:\\Users\\me\\demo"')
 
     def test_each_vscode_setting_is_described(self):
         package = json.loads(read("vscode/package.json"))
