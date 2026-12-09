@@ -272,7 +272,12 @@ GAPS = {
     """,
     COMMANDS: """
         test_agent_probe.SigninTest.test_a_status_command_that_gives_no_answer_is_written_down_apart_from_the_deck_letting_it_start
+        test_cli.CarriedCommandLineTest.test_add_project_or_config_set_before_init_writes_the_roles_of_the_agents_it_finds
+        test_cli.CarriedCommandLineTest.test_doctor_init_and_add_project_as_the_extension_runs_them
+        test_cli.CarriedCommandLineTest.test_init_writes_the_roles_of_the_agents_it_finds_installed_and_not_signed_out
+        test_cli.CommandLineTest.test_doctor_checks_copilot_for_a_project_on_it_and_never_shows_a_token
         test_cli.CommandLineTest.test_doctor_reads_copilot_s_sign_in_once_per_environment_and_every_environment_at_once
+        test_cli.CommandLineTest.test_doctor_reports_each_agent_by_its_exit_codes_and_never_shows_a_token
         test_copilot.CopilotSignInTest.test_a_credential_the_deck_cannot_look_up_is_not_called_signed_out
         test_copilot.CopilotSignInTest.test_a_record_the_deck_cannot_read_still_leaves_gh_s_sign_in_to_tell
         test_copilot.CopilotSignInTest.test_a_stored_account_whose_credential_is_gone_is_not_a_sign_in_and_gh_s_still_counts

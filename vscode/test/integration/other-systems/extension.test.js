@@ -1,4 +1,4 @@
-// npm run test:vscode, its second run: the extension in a VS Code that tells it it is not on macOS
+// npm run test:vscode, its second run: the extension in a VS Code that tells it it is on Linux
 // (FINKYDECK_TEST_PLATFORM in .vscode-test.mjs). It must show its warning once on activation and once for
 // each Start, start nothing, call no deck and register only the command that says it again.
 "use strict";
@@ -9,13 +9,13 @@ const vscode = require("vscode");
 const warnings = require("./warnings.js");
 
 const ID = "finkyagents.finkydeck";
-const MESSAGE = "FinkyDeck runs on macOS in this release. Windows support is next.";
+const MESSAGE = "FinkyDeck runs on macOS and Windows in this release. Linux and WSL are not supported.";
 // The profile's pollSeconds is 5: two polls' time, and some, with nothing asked of the deck.
 const QUIET_MS = 12000;
 
 const shown = () => warnings.shown.map((warning) => warning.args);
 
-describe("FinkyDeck extension off macOS", () => {
+describe("FinkyDeck extension on Linux", () => {
   it("shows the warning once on activation", async () => {
     assert.equal(warnings.activeBefore, false, "the warnings were recorded from before FinkyDeck activated");
     const extension = vscode.extensions.getExtension(ID);

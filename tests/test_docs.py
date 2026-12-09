@@ -18,7 +18,7 @@ from deck import config, tasks, tools, vsix, web
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ["README.md", "vscode/README.md", "SECURITY.md", "CONTRIBUTING.md",
         *sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "docs").glob("*.md"))]
-PLATFORM = "macOS only (public preview); Windows next"
+PLATFORM = "macOS and Windows (public preview)"
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
 PNG = b"\x89PNG\r\n\x1a\n"

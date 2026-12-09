@@ -25,8 +25,6 @@ from deck import config, system
 
 ROOT = Path(__file__).resolve().parent.parent
 WINDOWS = sys.platform == "win32"
-# Why a test is skipped on Windows: the deck ends at once there, before it runs any command, in this release.
-GUARDED = "the deck stops at its platform guard on Windows"
 TOKEN = "test-token-" + "0" * 32  # a fake sign-in token, of the shape the extension makes: 43 characters
 NOW = "2026-11-22T12:00:00Z"  # when the fake board's items were last updated
 

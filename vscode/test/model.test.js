@@ -1452,22 +1452,25 @@ test("the attach terminal's shell is read from its path, and defaults to the pla
   assert.equal(model.shellKind("/bin/bash", "darwin"), "posix");
 });
 
-test("only macOS runs the deck, and elsewhere the extension says what the deck itself says", () => {
-  assert.equal(model.runsHere("darwin"), true);
-  for (const platform of ["win32", "linux", "freebsd", "", undefined]) assert.equal(model.runsHere(platform), false, String(platform));
-  assert.equal(model.MACOS_ONLY, "FinkyDeck runs on macOS in this release. Windows support is next.");
+test("macOS and Windows run the deck, and elsewhere the extension says what the deck itself says", () => {
+  for (const platform of ["darwin", "win32"]) assert.equal(model.runsHere(platform), true, platform);
+  for (const platform of ["linux", "freebsd", "cygwin", "", undefined]) assert.equal(model.runsHere(platform), false, String(platform));
+  assert.equal(model.UNSUPPORTED, "FinkyDeck runs on macOS and Windows in this release. Linux and WSL are not supported.");
   const main = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "..", "deck", "__main__.py"), "utf8");
-  assert.ok(main.includes(`sys.exit("${model.MACOS_ONLY}")`));
+  assert.ok(main.includes(`sys.exit("${model.UNSUPPORTED}")`));
 });
 
-test("the extension starts nothing off macOS or in a remote window, and says which", () => {
-  assert.equal(model.refusal({ platform: "darwin", remote: undefined }), null);
-  assert.equal(model.refusal({ platform: "darwin", remote: "" }), null);
-  for (const remote of ["ssh-remote", "wsl", "dev-container", "codespaces"]) {
-    assert.equal(model.refusal({ platform: "darwin", remote }), model.REMOTE_WINDOW, remote);
+test("the extension starts nothing off macOS and Windows or in a remote window, and says which", () => {
+  for (const platform of ["darwin", "win32"]) {
+    assert.equal(model.refusal({ platform, remote: undefined }), null, platform);
+    assert.equal(model.refusal({ platform, remote: "" }), null, platform);
+    // A Windows window on a WSL folder is a remote window: its folders are on Linux.
+    for (const remote of ["ssh-remote", "wsl", "dev-container", "codespaces"]) {
+      assert.equal(model.refusal({ platform, remote }), model.REMOTE_WINDOW, `${platform} ${remote}`);
+    }
   }
-  assert.equal(model.refusal({ platform: "win32", remote: undefined }), model.MACOS_ONLY);
-  assert.equal(model.refusal({ platform: "linux", remote: "ssh-remote" }), model.MACOS_ONLY);
+  assert.equal(model.refusal({ platform: "linux", remote: undefined }), model.UNSUPPORTED);
+  assert.equal(model.refusal({ platform: "linux", remote: "ssh-remote" }), model.UNSUPPORTED);
   assert.match(model.REMOTE_WINDOW, /local window/);
 });
 
