@@ -17,16 +17,33 @@ const FLOORS = {
   glob: "14.0.6", // GHSA-qxr8-q827-836c, GHSA-c6wh-w8c3-cv3g
 };
 
-function parts(version) {
-  return version.split(/[-+]/)[0].split(".").map(Number);
+// A version as its major, minor and patch numbers and its prerelease identifiers. Build metadata,
+// after "+", plays no part in which version comes first.
+function parse(version) {
+  const [core, ...pre] = version.split("+")[0].split("-");
+  return { numbers: core.split(".").map(Number), pre: pre.length ? pre.join("-").split(".") : [] };
+}
+
+// Orders two prerelease lists as Semantic Versioning does: a release (no list) after any prerelease,
+// numeric identifiers by value and before alphanumeric ones, a shorter list before a longer one it begins.
+function comparePre(a, b) {
+  if (a.length === 0 || b.length === 0) return b.length - a.length;
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    if (a[i] === b[i]) continue;
+    const [na, nb] = [/^\d+$/.test(a[i]), /^\d+$/.test(b[i])];
+    if (na && nb) return Number(a[i]) - Number(b[i]);
+    if (na !== nb) return na ? -1 : 1;
+    return a[i] < b[i] ? -1 : 1;
+  }
+  return a.length - b.length;
 }
 
 function atLeast(version, floor) {
-  const [a, b] = [parts(version), parts(floor)];
+  const [a, b] = [parse(version), parse(floor)];
   for (let i = 0; i < 3; i++) {
-    if (a[i] !== b[i]) return a[i] > b[i];
+    if (a.numbers[i] !== b.numbers[i]) return a.numbers[i] > b.numbers[i];
   }
-  return true;
+  return comparePre(a.pre, b.pre) >= 0;
 }
 
 // Every copy the lockfile installs, nested ones included, as [where, version].
