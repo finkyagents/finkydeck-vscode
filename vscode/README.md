@@ -66,7 +66,7 @@ The deck keeps running when VS Code is closed.
 
 | Command | What it does |
 |---|---|
-| **Start the deck**, **Stop the deck**, **Restart the deck** | Run the deck in the background. Stop asks first if it would cut a test run or review short |
+| **Start the deck**, **Stop the deck**, **Restart the deck** | Run the deck in the background. Stop asks first if it would cut a test run or review short. On Windows, while VS Code is open, a deck that ends without a Stop is started again, at most three times in ten minutes |
 | **Force stop the deck (by its pid)** | End a deck that no longer answers |
 | **Pause new work**, **Resume queue** | Stop or restart taking queued work; running work goes on |
 | **New task**, **New deck task from selection** | Queue research, development, a decision, a spec or a command |

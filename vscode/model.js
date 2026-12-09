@@ -556,9 +556,55 @@ function parsePid(text) {
 }
 
 // The command line of a deck: a Python, given only its own flags, running `-m deck serve` with at most a
-// port, so Force stop never ends another program that has the pid since.
-function isDeckServe(command) {
-  return /^(\S*\/)?[Pp]ython[0-9.]*(\s+-[A-Za-z]+)*\s+-m\s+deck\s+serve(\s+--port\s+[0-9]+)?$/.test(String(command || "").trim());
+// port, so Force stop never ends another program that has the pid since. Windows keeps the line the deck was
+// started with: python.exe by a path of either slash, quoted when it holds a space.
+const DECK_SERVE = String.raw`(\s+-[A-Za-z]+)*\s+-m\s+deck\s+serve(\s+--port\s+[0-9]+)?$`;
+const POSIX_PYTHON = String.raw`^(\S*\/)?[Pp]ython[0-9.]*`;
+const WINDOWS_PYTHON = String.raw`^("([^"]*[\\/])?[Pp]ython[0-9.]*(\.[Ee][Xx][Ee])?"|([^\s"]*[\\/])?[Pp]ython[0-9.]*(\.[Ee][Xx][Ee])?)`;
+function isDeckServe(command, platform = "darwin") {
+  return new RegExp((platform === "win32" ? WINDOWS_PYTHON : POSIX_PYTHON) + DECK_SERVE).test(String(command || "").trim());
+}
+
+// Windows has no ps: Windows PowerShell reads the process from Win32_Process, as one line of JSON with its
+// start, to the tenth of a microsecond, and its command line, in UTF-8. Nothing when there is no such process.
+function windowsProcessQuery(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error(`Not a pid: ${pid}`);
+  return ["-NoProfile", "-NonInteractive", "-Command",
+          "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " +
+          `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; ` +
+          "if ($p) { @{ started = $p.CreationDate.ToUniversalTime().ToString('o'); command = $p.CommandLine } | ConvertTo-Json -Compress }"];
+}
+
+// What windowsProcessQuery printed, as parseProcess gives it; null for no process, or one whose command line
+// Windows does not show.
+function parseWindowsProcess(text) {
+  let found;
+  try {
+    found = JSON.parse(String(text || "").trim());
+  } catch {
+    return null;
+  }
+  const ok = found && typeof found.started === "string" && /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$/.test(found.started)
+             && typeof found.command === "string" && found.command.trim();
+  return ok ? { started: found.started, command: found.command.trim() } : null;
+}
+
+// Windows has no launchd to start again a deck that ended without a Stop, so a VS Code window that saw it
+// running does, at most RESTARTS times in RESTART_MINUTES. `seen`: the pid of the deck this window last saw
+// running and was not asked to stop; `pidFile`: deck.pid's text now, null when there is none. A deck that
+// stopped as asked removed its deck.pid, as Force stop does for it on Windows; one that names another pid is a
+// deck started since, and a window that starts it again first takes deck.pid away, so only one window does.
+// "restart", "limit" once it was started again too often, "wait" while its process is still there, "forget".
+const RESTARTS = 3;
+const RESTART_MINUTES = 10;
+function restartDecision({ platform, seen, pidFile, alive, restarts, now }) {
+  if (platform !== "win32" || !seen || parsePid(pidFile) !== seen) return "forget";
+  if (alive) return "wait";
+  return recentRestarts(restarts, now).length >= RESTARTS ? "limit" : "restart";
+}
+
+function recentRestarts(restarts, now) {
+  return restarts.filter((at) => now - at < RESTART_MINUTES * 60000);
 }
 
 // `LC_ALL=C ps -o lstart=,command= -p <pid>`: when the process started, to the second, and its command
@@ -1875,7 +1921,8 @@ module.exports = {
   taskSections, icon, validSession, attachLine, shellKind, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
   offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, forceStopWarning, COMMAND_ACTIONS, parsePid,
   pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, setupRows, labelsCommand, plistWorkingDirectory,
-  isDeckServe, parseProcess, sameProcess, launchdPid, portOf,
+  isDeckServe, parseProcess, sameProcess, launchdPid, portOf, windowsProcessQuery, parseWindowsProcess, restartDecision, recentRestarts,
+  RESTARTS, RESTART_MINUTES,
   KINDS, kindChoices, taskForm, specPrompt, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
   taskCard, boardChoices, boardProblems, heardReads, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, githubModel, githubRequestKey, githubRequested,
   RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, boardFilter, boardView, epicOf, epicOptions, boardBadges, createRepos, boardCreate,

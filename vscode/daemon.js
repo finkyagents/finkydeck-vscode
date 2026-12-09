@@ -1,6 +1,7 @@
 // The deck process from VS Code: Start, Stop, Restart, Force stop, Show log, Reinstall, Check setup
 // and Add workspace folder as project, and what the sidebar shows of it (versions and Setup). The deck stays a daemon of its own; started
-// from here it outlives VS Code. It runs either from the copy of the deck this extension carries (see
+// from here it outlives VS Code. On Windows, which has no launchd, a window that saw it running starts it again
+// when it ends without a Stop. It runs either from the copy of the deck this extension carries (see
 // runtime.js), or, when finkydeck.deckDirectory is set or this is a development host, from a checkout.
 "use strict";
 
@@ -18,6 +19,8 @@ const run = promisify(execFile);
 const LABEL = "local.finkydeck"; // the LaunchAgent `python3 -m deck install` writes
 const MANAGED = "finkydeck.managed"; // + home and url: whether that deck, last seen, was started by launchd
 const PYTHON = "finkydeck.pythonFound"; // + the finkydeck.python setting: the Python 3.11+ found for it
+const WINDOWS = process.platform === "win32";
+const REVIVE_WAIT = 5000; // ms a window waits before it starts a deck again: a Force stop elsewhere removes deck.pid by then
 
 // finkydeck.startTimeoutSeconds: how long Start and Stop wait for the deck to answer, or to let go of its port.
 function startSeconds() {
@@ -36,6 +39,10 @@ function create(context, { call, readState, settings, changed, signIn }) {
   let setup = null; // the latest Setup check: { report } from `deck doctor --json`, { missing } or { error }
   let checking = null; // the Setup check running now
   let checkedStopped = false; // the Setup check runs by itself once, the first time the deck is seen stopped
+  let watched = null; // the pid of the deck this window last saw running and was not asked to stop
+  let restarts = []; // when this window started a deck again (model.restartDecision)
+  let reviving = false;
+  let refreshView = () => {};
 
   // Which deck Start runs. A set finkydeck.deckDirectory is a checkout (`python3 -m deck vscode --checkout`
   // writes this one into the package it installs). Otherwise the deck this extension carries, copied to
@@ -155,6 +162,8 @@ function create(context, { call, readState, settings, changed, signIn }) {
   // Called with each read of /api/state: the state, or why there is none.
   function update(state, offline) {
     if (state && state.deck) context.globalState.update(managedKey(), Boolean(state.deck.managed));
+    if (state && state.deck && Number.isSafeInteger(state.deck.pid) && !working) watched = state.deck.pid;
+    if (offline === "stopped" && watched && WINDOWS && !working && !reviving) revive();
     last = { state, offline };
     vscode.commands.executeCommand("setContext", "finkydeck.deck", state ? "running" : offline);
     if (offline === "stopped" && !checkedStopped) {
@@ -312,8 +321,71 @@ function create(context, { call, readState, settings, changed, signIn }) {
     return false;
   }
 
+  function readText(file) {
+    try {
+      return fs.readFileSync(file, "utf8");
+    } catch {
+      return null;
+    }
+  }
+
+  // Start again the deck this window saw running, when it went down without a Stop (model.restartDecision).
+  async function revive() {
+    reviving = true;
+    try {
+      await new Promise((resolve) => setTimeout(resolve, REVIVE_WAIT));
+      if (working || (await probe()).offline !== "stopped") return;
+      const file = path.join(where().home, "deck.pid");
+      const pidFile = readText(file), pid = model.parsePid(pidFile), now = Date.now();
+      const decision = model.restartDecision({ platform: process.platform, seen: watched, pidFile, alive: Boolean(pid && alive(pid)),
+                                               restarts, now });
+      if (decision === "wait") return;
+      const gone = watched;
+      watched = null;
+      if (decision === "limit") {
+        const choice = await vscode.window.showErrorMessage(`The deck stopped ${model.RESTARTS} times in ${model.RESTART_MINUTES} ` +
+          "minutes without a Stop, so it was not started again. Its log may say why; Start starts it.", "Show log");
+        if (choice === "Show log") showLog();
+      }
+      if (decision !== "restart" || !claim(file, gone)) return;
+      restarts = [...model.recentRestarts(restarts, now), now];
+      working = true;
+      try {
+        await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+                                           title: "The deck stopped without a Stop; starting it again…" }, start);
+      } finally {
+        working = false;
+        await refreshView();
+      }
+    } catch (error) {
+      vscode.window.showErrorMessage(`Deck: ${model.redact(error.message)}`);
+    } finally {
+      reviving = false;
+    }
+  }
+
+  // Take away deck.pid while it still names `pid`, so that of the windows that saw that deck go down, only the
+  // one that took it starts it again. One a new deck wrote since is put back.
+  function claim(file, pid) {
+    const taken = `${file}.${process.pid}.restart`;
+    try {
+      fs.renameSync(file, taken);
+    } catch {
+      return false; // another window took it
+    }
+    const mine = model.parsePid(readText(taken)) === pid;
+    try {
+      if (!mine) fs.copyFileSync(taken, file, fs.constants.COPYFILE_EXCL);
+    } catch {
+      // the deck that wrote it has written another since
+    }
+    fs.rmSync(taken, { force: true });
+    return mine;
+  }
+
   // Asks the deck to stop. Returns whether it is stopped.
   async function stop() {
+    watched = null;
     let answer;
     try {
       answer = await call("POST", "/api/shutdown", {});
@@ -343,6 +415,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
   // is signalled only while ps shows the very process that was asked about: the same start and command.
   async function forceStop() {
     const { home } = where();
+    watched = null;
     let pid = null;
     try {
       pid = model.parsePid(fs.readFileSync(path.join(home, "deck.pid"), "utf8"));
@@ -358,7 +431,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
       vscode.window.showInformationMessage(`The deck's pid ${pid} is not running.`);
       return true;
     }
-    if (!model.isDeckServe(seen.command)) {
+    if (!model.isDeckServe(seen.command, process.platform)) {
       vscode.window.showErrorMessage(`pid ${pid} from deck.pid is not the deck now (it runs ${seen.command.slice(0, 120)}); nothing was stopped.`);
       return false;
     }
@@ -372,7 +445,8 @@ function create(context, { call, readState, settings, changed, signIn }) {
     if (!(await still())) return false;
     try {
       // Under launchd, KeepAlive would start a killed deck again: unload its agent, but only when it is this deck's.
-      if ((await launchdPid()) === pid) {
+      // Windows ends the process at once, whatever the signal, so the deck removes no deck.pid there (clearPid).
+      if (!WINDOWS && (await launchdPid()) === pid) {
         await run("launchctl", ["bootout", `gui/${os.userInfo().uid}/${LABEL}`], { timeout: 30000 });
         context.globalState.update(managedKey(), true);
       } else {
@@ -388,8 +462,16 @@ function create(context, { call, readState, settings, changed, signIn }) {
       process.kill(pid, "SIGKILL");
       if (!(await waitFor(() => !alive(pid), 5))) return false;
     }
+    clearPid(home, pid);
     await reap();
     return true;
+  }
+
+  // Remove deck.pid while it names the deck Force stop ended, which could not remove it itself: so no window
+  // takes that deck for one that went down without a Stop, and starts it again.
+  function clearPid(home, pid) {
+    const file = path.join(home, "deck.pid");
+    if (model.parsePid(readText(file)) === pid) fs.rmSync(file, { force: true });
   }
 
   // A deck killed, or stopped by launchd after its grace, leaves its reviews and test runs running in
@@ -405,6 +487,13 @@ function create(context, { call, readState, settings, changed, signIn }) {
 
   /** @returns {Promise<{ started: string, command: string } | null>} */
   async function processOf(pid) {
+    if (WINDOWS) {
+      try {
+        return model.parseWindowsProcess((await run("powershell.exe", model.windowsProcessQuery(pid), { timeout: 20000, windowsHide: true })).stdout);
+      } catch {
+        return null;
+      }
+    }
     try {
       const shown = await run("ps", ["-o", "lstart=,command=", "-p", String(pid)], { timeout: 5000, env: { ...process.env, LC_ALL: "C" } });
       return model.parseProcess(shown.stdout);
@@ -597,6 +686,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
   }
 
   function register(refresh) {
+    refreshView = refresh;
     const add = (name, fn) => context.subscriptions.push(vscode.commands.registerCommand(name, fn));
     add("finkydeck.start", guarded("Starting the deck…", start, refresh));
     add("finkydeck.stop", guarded("Stopping the deck…", stop, refresh));

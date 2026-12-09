@@ -42,7 +42,9 @@ def working_directory(root=None):
 def install():
     """Keep the deck and its loop running whenever you are logged in. Its PATH holds the folders of the
     commands it needs and of each agent command line found, so a task that needs an agent finds it. Each
-    folder is made absolute: launchd starts the deck in another folder, where a relative one names nothing."""
+    folder is made absolute: launchd starts the deck in another folder, where a relative one names nothing.
+    Windows has none to install, which is said before anything is looked for."""
+    system.check_service()
     found = {name: shutil.which(name) for name in (*web.NEEDED, *web.AGENTS)}
     missing = [name for name in web.NEEDED if not found[name]]
     if missing:
