@@ -368,6 +368,50 @@ class ConfigTest(DeckTest):
         old = config.load({"codex_model": ".local-model", "codex_effort": "_fast", "codex_recheck_effort": "9"})["reviewer"]
         self.assertEqual((old["model"], old["effort"], old["recheck_effort"]), (".local-model", "_fast", "9"))
 
+    def test_the_first_run_picks_the_roles_from_the_agents_found(self):
+        def picked(*found):
+            chosen = config.first_roles(found)
+            return chosen and (chosen["worker"]["agent"], chosen["reviewer"]["agent"])
+        # Two agents: one works, the other reviews; Claude and Codex keep the pairing the deck has always had.
+        self.assertEqual(picked("claude", "codex"), ("claude", "codex"))
+        self.assertEqual(picked("claude", "copilot"), ("claude", "copilot"))
+        self.assertEqual(picked("codex", "copilot"), ("copilot", "codex"))
+        # Three: the same pairing as Claude and Codex.
+        self.assertEqual(picked("copilot", "codex", "claude"), ("claude", "codex"))
+        # One agent that can work takes both roles; Codex alone cannot work, so nothing is chosen, nor with none.
+        self.assertEqual(picked("claude"), ("claude", "claude"))
+        self.assertEqual(picked("copilot"), ("copilot", "copilot"))
+        self.assertEqual((picked("codex"), picked()), ({}, {}))
+
+    def test_init_writes_the_roles_it_is_given_and_one_agent_reviews_on_the_workers_model(self):
+        path, written = config.init(roles=config.first_roles(["copilot"]))
+        self.assertTrue(written)
+        parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((parsed["worker"], parsed["reviewer"]), ({"agent": "copilot"}, {"agent": "copilot"}))
+        loaded = config.load()
+        # The reviewer runs the model and effort the worker runs, so it is at least as capable.
+        self.assertEqual(({key: loaded["reviewer"][key] for key in ("agent", "model", "effort")}, loaded["worker"]["model"]),
+                         (loaded["worker"], ""))
+        # A file that is there already is left as it is.
+        self.assertEqual(config.init(roles=config.first_roles(["claude", "codex"])), (path, False))
+        self.assertEqual(config.load()["worker"]["agent"], "copilot")
+
+    def test_init_waits_for_a_first_config_set_rather_than_report_a_file_the_set_replaces(self):
+        # An init that starts while the first config set holds config.lock, about to write config.toml, waits
+        # for it: it then finds the file there, rather than write one the set replaces with its own.
+        racing = []
+
+        def change(raw):
+            racing.append(threading.Thread(target=lambda: racing.append(config.init(port=9123))))
+            racing[0].start()
+            racing[0].join(0.5)
+            raw["max_parallel"] = 2
+        config.rewrite(change)
+        racing[0].join(10)
+        path, written = racing[1]
+        saved = tomllib.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((written, saved.get("max_parallel"), saved.get("port")), (False, 2, None))
+
     def test_config_set_keeps_unknown_tables_and_the_file_it_replaces(self):
         original = ('# my notes\nmax_parallel = 4\nshiny = { a = 1 }\n\n[projects.demo]\npath = "~/demo"\nissues = true\n'
                     'workflows = { research = "research-section" }\n\n[tool.mine]\n# keep this comment\nx = [1, 2]\n'

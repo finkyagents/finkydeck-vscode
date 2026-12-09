@@ -71,6 +71,27 @@ the agent changed: a model named for one agent means nothing to another. The dec
 on its `PATH`, whatever `agents` names. A role on an agent the deck cannot run in that role, such as
 `codex` as the worker, gets Claude or Codex in its place, on its own defaults.
 
+`deck init`, which the extension runs on its first start, picks the roles from the agents it finds on its
+`PATH` and not signed out, and writes them into the new `config.toml`: Claude works when it is found, else
+Copilot; the reviewer is Codex, else Copilot, else Claude, never the worker while another is found. Claude
+and Codex together keep the pairing above. An agent found alone takes both roles, with no model set for
+either. Codex alone cannot work, so init then writes no role. Copilot's sign-in is not read there, so it
+counts once installed. `deck add-project` and `deck config set` pick the roles the same way when they are
+the first to write `config.toml`; one that refuses its request writes no `config.toml`.
+
+A reviewer on the worker's own agent with no model of its own reviews on the model the worker ran outside
+a revision round: the one the deck gave the session, else the one its transcript shows it ended its turn
+on, whatever chose it, while that round ran on the reviewer's agent. Otherwise, as after a revision moved
+the worker to another agent, it is the stage's or the worker role's model, else, for Claude, the
+`model` its user `settings.json` saves, which a review would otherwise skip; `ANTHROPIC_MODEL` reaches
+both, so with it set the deck then names no model.
+
+`deck doctor` reports each agent on a row of its own: installed or not, signed in or out by its status
+command's exit code alone (`claude auth status`, `codex login status`), whose output is never read, and
+the roles it can take. An agent that a role of the deck or of a project runs warns while it is missing or
+signed out, naming the command that installs it or signs it in; it does not fail, since the deck runs
+without it. Copilot's row says whether it is installed; its sign-in is on a row for each project that runs it.
+
 A reviewer on `claude` runs one `claude -p` for each review, on the role's model and effort, in a new
 session that keeps no transcript: it sees the diff, the task and the repository's own instructions, never
 the worker's session. For a task from an issue, the prompt carries the issue's body and the comments of

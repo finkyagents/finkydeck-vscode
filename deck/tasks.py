@@ -1709,6 +1709,20 @@ def profile(cfg, task):
     return model, effort
 
 
+def worker_model(cfg, task, reviewer, settings):
+    """The reviewer role's `settings`, with the model the task's worker ran when the reviewer is on the worker's own
+    agent and names no model of its own, so the review is as capable as the work: the one it ran outside a revision
+    round (finish_turn), which a reload of the config since cannot change, while that round's worker was on the
+    reviewer's agent; else the stage's or worker role's model as on the first round (profile), else the one Claude
+    Code's user settings save, which a Claude review's --restricted would skip."""
+    if settings.get("model") or reviewer != worker(task).name:
+        return settings
+    ran = task.get("worker_ran") or {}
+    model = ((ran.get("agent") == reviewer and ran.get("model")) or profile(cfg, task | {"round": 1})[0]
+             or (tools.claude_model(passed_env(cfg)) if reviewer == "claude" else ""))
+    return settings | {"model": model} if model else settings
+
+
 def count_usage(task):
     """Note the tokens, per model, of the task's current session and of every earlier one not yet
     counted. A transcript already counted is read again only while it is the current session's, so a
@@ -1849,6 +1863,10 @@ def finish_turn(cfg, task):
     """The session's turn is over: a command's reply or a decision brief waits for the owner; any
     other work is collected."""
     count_usage(task)
+    # The model a same-agent review then runs on (worker_model): the one the deck gave the session, which its
+    # transcript, written where the session may reach, cannot override; else the one the transcript shows.
+    if not revising(task) and (ran := task.get("model") or worker(task).model(task.get("session_uuid"))):
+        task["worker_ran"] = {"agent": worker(task).name, "model": ran}
     words, _ = hear(task)
     if task["kind"] == "command" or (task["kind"] == "decision" and not changed(cfg, task)):
         # A command's turn, or a decision brief still waiting for the owner's answer.
@@ -1992,6 +2010,7 @@ def begin_review(cfg, task):
                         "- the tests cover the behaviour the task asks for.")
     project = cfg["projects"][task["project"]]
     reviewer, settings = reviewers.chosen(project)
+    settings = worker_model(cfg, task, reviewer.name, settings)
     task["reviewer"] = reviewer.name
     if why := signed_out(cfg, task, "reviewer", reviewer.name):
         # Held as a review that has not started, whichever stage began it: Retry begins it again.

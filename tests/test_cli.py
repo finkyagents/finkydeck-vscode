@@ -100,7 +100,10 @@ class CommandLineTest(DeckTest):
         self.write_config(demo + '[projects.demo.worker]\nagent = "copilot"\n')
         environment = {"PATH": f"{bin_}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(root)}
         checks = doctor()
-        self.assertEqual((checks["tool-copilot"]["ok"], checks["tool-copilot"]["detail"]), (True, str(bin_ / "copilot")))
+        # Copilot's install is on its agent row alone; its sign-in on a row for each project that runs it.
+        self.assertNotIn("tool-copilot", checks)
+        self.assertEqual(checks["agent-copilot"]["label"],
+                         "Agent copilot: installed, sign-in read for each project that runs it; can work and review")
         signin = checks["copilot-signin-demo"]
         self.assertEqual((signin["ok"], signin["fix"], signin["label"]), (False, "copilot login", "Project demo: Copilot CLI signed in"))
         self.assertIn("gh is not signed in", signin["detail"])
@@ -111,11 +114,52 @@ class CommandLineTest(DeckTest):
             (bin_ / "copilot").unlink()
             self.write_config(demo + '[projects.demo.reviewer]\nagent = "copilot"\n')
             checks = {item["id"]: item for item in cli.doctor()["checks"]}
-            self.assertEqual((checks["tool-copilot"]["ok"], checks["tool-copilot"]["fix"]), (False, system.INSTALL["copilot"]))
+            copilot = checks["agent-copilot"]
+            self.assertEqual((copilot["ok"], copilot.get("warn"), copilot["fix"]), (True, True, system.INSTALL["copilot"]))
+            self.assertNotIn("tool-copilot", checks)
             self.assertNotIn("copilot-signin-demo", checks)
             # A deck with no project on Copilot is not asked about it.
             self.write_config(demo)
             self.assertFalse({"tool-copilot", "copilot-signin-demo"} & {item["id"] for item in cli.doctor()["checks"]})
+
+    def test_doctor_reports_each_agent_by_its_exit_codes_and_never_shows_a_token(self):
+        root = Path(self.temp.name)
+        bin_, token = root / "bin", "sk-ant-oat01-" + "Q" * 40
+        bin_.mkdir()
+
+        def program(name, code):  # prints a token, as a status command may, and exits with `code`
+            (bin_ / name).write_text(f"#!/bin/sh\necho {token}\necho {token} >&2\nexit {code}\n", encoding="utf-8")
+            (bin_ / name).chmod(0o755)
+
+        def doctor(*args):
+            done = subprocess.run([sys.executable, "-m", "deck", "doctor", *args], cwd=ROOT, capture_output=True,
+                                  text=True, encoding="utf-8", timeout=60,
+                                  env={"PATH": f"{bin_}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(root),
+                                       "FINKYDECK_HOME": str(config.HOME), "PYTHONDONTWRITEBYTECODE": "1"})
+            self.assertNotIn(token, done.stdout + done.stderr)
+            return done.stdout
+
+        program("claude", 1)  # signed out, by its exit code alone: nothing it prints says so
+        program("codex", 0)
+        self.write_config(f'[projects.demo]\npath = "{root / "demo"}"\n')
+        report = json.loads(doctor("--json"))
+        rows = {item["id"]: item for item in report["checks"] if item["id"].startswith("agent-")}
+        self.assertEqual(set(rows), {"agent-claude", "agent-codex", "agent-copilot"})
+        claude, codex, copilot = rows["agent-claude"], rows["agent-codex"], rows["agent-copilot"]
+        # The worker the deck runs is signed out: a warning with its fix, which leaves doctor passing as it was.
+        self.assertEqual((claude["ok"], claude.get("warn"), claude["fix"]), (True, True, "claude auth login"))
+        self.assertEqual(claude["label"], "Agent claude: installed, signed out; can work and review")
+        self.assertIn("worker", claude["detail"])
+        self.assertEqual((codex["ok"], codex.get("warn"), codex["fix"]), (True, None, ""))
+        self.assertEqual(codex["label"], "Agent codex: installed, signed in; can review")
+        # An agent no role runs is reported, with nothing to fix.
+        self.assertEqual((copilot["ok"], copilot.get("warn"), copilot["fix"]), (True, None, ""))
+        self.assertEqual(copilot["label"], "Agent copilot: not installed; can work and review")
+        self.assertIn("WARN Agent claude: installed, signed out; can work and review - claude auth login", doctor())
+        # A reviewer that is not installed warns with its install command.
+        (bin_ / "codex").unlink()
+        codex = {item["id"]: item for item in json.loads(doctor("--json"))["checks"]}["agent-codex"]
+        self.assertEqual((codex["ok"], codex.get("warn"), codex["fix"]), (True, True, system.INSTALL["codex"]))
 
     def test_doctor_reads_each_copilot_project_s_sign_in_with_that_project_s_own_pass_env(self):
         root = Path(self.temp.name)
@@ -480,6 +524,63 @@ class CarriedCommandLineTest(DeckTest):
         subprocess.run(["git", "remote", "remove", "origin"], cwd=repo, check=True)
         problem = self.failing()["project-repo"]
         self.assertEqual(problem["fix"], f"git -C {repo} remote add origin https://github.com/OWNER/NAME.git")
+
+    def test_init_writes_the_roles_of_the_agents_it_finds_installed_and_not_signed_out(self):
+        bin_ = Path(self.env["PATH"])
+
+        def agents(**codes):
+            for name in ("claude", "codex", "copilot"):
+                (bin_ / name).unlink(missing_ok=True)
+            for name, code in codes.items():
+                (bin_ / name).write_text(f"#!/bin/sh\nexit {code}\n", encoding="utf-8")
+                (bin_ / name).chmod(0o755)
+            (config.HOME / "config.toml").unlink(missing_ok=True)
+            code, out, _ = self.run_deck("init")
+            parsed = tomllib.loads((config.HOME / "config.toml").read_text(encoding="utf-8"))
+            return code, out, parsed.get("worker", {}).get("agent"), parsed.get("reviewer", {}).get("agent")
+
+        home = config.HOME / "config.toml"
+        self.assertEqual(agents(claude=0, codex=0), (0, f"Wrote {home}\nThe worker is claude and the reviewer codex, "
+                                                         "from the agents found on PATH\n", "claude", "codex"))
+        self.assertEqual(agents(claude=0, codex=0, copilot=0)[2:], ("claude", "codex"))
+        self.assertEqual(agents(claude=0)[2:], ("claude", "claude"))
+        # A signed-out agent is not chosen; Copilot's sign-in is not read here, so it counts once installed.
+        self.assertEqual(agents(claude=1, copilot=0)[2:], ("copilot", "copilot"))
+        # With no agent that can work, init writes no role and says nothing of them.
+        self.assertEqual(agents(codex=0), (0, f"Wrote {home}\n", None, None))
+
+    def test_add_project_or_config_set_before_init_writes_the_roles_of_the_agents_it_finds(self):
+        bin_ = Path(self.env["PATH"])
+        (bin_ / "copilot").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (bin_ / "copilot").chmod(0o755)
+
+        def added(name):
+            repo = git_checkout(Path(self.temp.name).resolve() / name)
+            self.assertEqual(self.run_deck("add-project", str(repo), "--json")[0], 0)
+            return tomllib.loads((config.HOME / "config.toml").read_text(encoding="utf-8"))
+
+        # The extension's Add workspace folder as project may run before any start: the config it writes has the
+        # roles init would have written, so a Copilot-only deck does not run agents it lacks.
+        parsed = added("repo")
+        self.assertEqual((parsed["worker"], parsed["reviewer"]), ({"agent": "copilot"}, {"agent": "copilot"}))
+        self.assertEqual(set(parsed["projects"]), {"repo"})
+        # A config.toml already there keeps its roles: another project adds only its own block.
+        (bin_ / "claude").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (bin_ / "claude").chmod(0o755)
+        parsed = added("other")
+        self.assertEqual((parsed["worker"], parsed["reviewer"]), ({"agent": "copilot"}, {"agent": "copilot"}))
+        self.assertEqual(set(parsed["projects"]), {"repo", "other"})
+        # A refused first request writes no config.toml, so the next good one still reads the agents found then.
+        (config.HOME / "config.toml").unlink()
+        self.assertNotEqual(self.run_deck("add-project", self.temp.name, "--json")[0], 0)  # not a git checkout
+        for change in ("not json", '{"scope": "deck", "key": "max_parallel", "value": "two"}'):
+            self.assertNotEqual(self.run_deck("config", "set", "--json", change)[0], 0)
+        self.assertFalse((config.HOME / "config.toml").exists())
+        # The Settings tab's first change may write the first config.toml too.
+        self.assertEqual(self.run_deck("config", "set", "--json", '{"scope": "deck", "key": "max_parallel", "value": 2}')[0], 0)
+        parsed = tomllib.loads((config.HOME / "config.toml").read_text(encoding="utf-8"))
+        self.assertEqual((parsed["worker"], parsed["reviewer"], parsed["max_parallel"]),
+                         ({"agent": "claude"}, {"agent": "copilot"}, 2))
 
 
 if __name__ == "__main__":
