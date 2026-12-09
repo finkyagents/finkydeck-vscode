@@ -107,6 +107,21 @@ class WorkflowsCheckTest(DeckTest):
         self.assertIn("no frontmatter", rows["tickets"])
         self.assertTrue(rows["decision"].startswith("ok   "), rows["decision"])  # a folded value is a description
 
+    def test_a_comment_alone_or_a_plain_null_is_no_description(self):
+        self.skill("research", "---\nname: research\ndescription: # TODO\n---\nResearch it.\n")
+        self.skill("dev", "---\nname: dev\ndescription: null\n---\nBuild it.\n")
+        self.skill("spec", "---\nname: spec\ndescription: ~ # unset\n---\nWrite it.\n")
+        self.skill("tickets", "---\nname: tickets\ndescription: \"null\"\n---\nCut them.\n")
+        self.skill("decision", "---\nname: decision\ndescription: |\n  # Brings the owner a brief\n---\nAsk.\n")
+        printed, code = self.check(str(self.pack))
+        self.assertEqual(code, 1)
+        rows = self.lines(printed)
+        for stage in ("research", "dev", "spec"):
+            with self.subTest(stage=stage):
+                self.assertIn("no description", rows[stage])
+        self.assertTrue(rows["tickets"].startswith("ok   "), rows["tickets"])  # quoted, it is the word null
+        self.assertTrue(rows["decision"].startswith("ok   "), rows["decision"])  # in a block, # is text
+
     def test_a_skill_that_lands_its_own_work_is_warned_of_and_passes(self):
         self.skill("dev", SKILL.format(name="dev") + "When done, run `git push -u origin HEAD` and `gh pr create`.\n")
         self.skill("tickets", SKILL.format(name="tickets") + "Create each ticket with `gh issue create`.\n")

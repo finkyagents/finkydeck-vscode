@@ -5,6 +5,7 @@ import json
 import re
 import shlex
 import struct
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -297,8 +298,11 @@ class WorkflowsDocTest(unittest.TestCase):
             with self.subTest(words=words):
                 self.assertNotIn(words, direct)
                 self.assertIn(words, backed)
-        text = section(read("docs/workflows.md"), "What each stage receives")
-        self.assertIn("a task queued with `python3 -m deck add` has none", " ".join(text.split()))
+        text = " ".join(section(read("docs/workflows.md"), "What each stage receives").split())
+        self.assertIn("a task queued with `python3 -m deck add` has none", text)
+        # The brief quotes only the comments of the authors the deck trusts, as the document names them.
+        self.assertEqual(tools.TRUSTED, ("OWNER", "MEMBER", "COLLABORATOR"))
+        self.assertIn("its body and the comments of its repository's owner, members and collaborators", text)
 
     def test_each_deck_add_the_document_shows_is_a_whole_command(self):
         from deck import __main__ as cli  # here, not at the top: it ends a run on a system other than macOS
@@ -315,9 +319,16 @@ class WorkflowsDocTest(unittest.TestCase):
                 brief = stage_brief(stage, project={"issues_repo": "octo/planning"}, issue=7)
                 self.assertIn("Never write an issue number", brief)
                 self.assertIn("Its first line is `# ` and the pull request's title", brief)
+                for words in ("that repository's name or paths", "text from the issue or its spec"):
+                    self.assertIn(words, " ".join(brief.split()))
         contract = " ".join(section(read("docs/workflows.md"), "The contract").split())
-        self.assertIn("never writes the issue's number, its repository's name or its text", contract)
-        self.assertIn("(public-private.md)", contract)
+        self.assertIn("never writes the issue's number, its repository's name or paths, a research or spec ID, "
+                      "or text from the issue or its spec", contract)
+        # The scan holds only what a pattern on the project's deny list matches.
+        self.assertIn("(public-private.md#the-deny-list)", contract)
+        self.assertIn("only what a pattern names", contract)
+        self.assertNotIn("holds the task when one names something private", contract)
+        self.assertIn("## The deny list", read("docs/public-private.md"))
 
     def test_a_skill_outside_skills_path_is_found_where_the_worker_looks(self):
         intro = " ".join(read("docs/workflows.md").partition("\n## ")[0].split())
@@ -339,18 +350,40 @@ class WorkflowsDocTest(unittest.TestCase):
                     tasks.finish_turn({}, task)
                 self.assertEqual("collected" if collect.called else task["state"], outcome)
         contract = " ".join(section(read("docs/workflows.md"), "The contract").split())
-        for words in ("collects a finished turn as finished work", "Copilot's turns never wait",
+        for words in ("collects a finished turn as finished work", "has no live question tool",
                       "a question it cannot settle goes in `DECK_REPORT.md`", "a `decision` session's first turn",
                       "a `tickets` command's reply"):
             with self.subTest(words=words):
                 self.assertIn(words, contract)
+        self.assertNotIn("Copilot's turns never wait", contract)  # its decision and tickets turns do
+        # The two turns that wait come before the report is named as the place for a question, so a decision
+        # skill on Copilot does not write a file before its brief.
+        self.assertLess(contract.index("a `tickets` command's reply"),
+                        contract.index("a question it cannot settle goes in `DECK_REPORT.md`"))
 
     def test_a_revision_round_starts_as_review_rounds_revise_on_and_send_back_say(self):
         self.assertTrue(tasks.revises({"review_rounds": 2}, {"round": 1}))
         self.assertFalse(tasks.revises({"review_rounds": 2}, {"round": 2}))
         self.assertFalse(tasks.revises({"review_rounds": 2}, {"round": 1, "sent_back": {"round": 1}}))
         rounds = " ".join(section(read("docs/workflows.md"), "Revision rounds").split())
-        for words in ("`review_rounds`", "`revise_on`", "**Send back**", "comes to you as Ready"):
+        self.assertNotIn("is tested, when the project has a `test` command, then reviewed", rounds)
+        for agent, reviewed in (("codex", True), ("", False)):
+            with self.subTest(agent=agent), patch.object(tasks, "begin_review") as review:
+                task = {"project": "demo", "round": 1}
+                tasks.after_tests({"projects": {"demo": {"reviewer": {"agent": agent}}}}, task)
+                self.assertEqual(review.called, reviewed)
+                self.assertEqual(task.get("state"), None if reviewed else "ready")
+        with tempfile.TemporaryDirectory() as temp:  # a failed run goes to Ready or a revision, never to review
+            run = Path(temp) / "tests-2.json"
+            run.write_text(json.dumps({"passed": False, "seconds": 1}), encoding="utf-8")
+            task = {"project": "demo", "round": 2}
+            with (patch.object(tasks, "tests_file", return_value=run), patch.object(tasks.tools, "running", return_value=False),
+                  patch.object(tasks, "begin_review") as review):
+                tasks.step_testing({"review_rounds": 2, "projects": {"demo": {"reviewer": {"agent": "codex"}}}}, task)
+            self.assertFalse(review.called)
+            self.assertEqual(task["state"], "ready")
+        for words in ("`review_rounds`", "`revise_on`", "**Send back**", "comes to you as Ready",
+                      "when the project has a reviewer, `reviewer.agent`", "A failed run is not reviewed"):
             with self.subTest(words=words):
                 self.assertIn(words, rounds)
         spec = " ".join(section(read("docs/workflows.md"), "`spec`").split())
