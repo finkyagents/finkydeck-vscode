@@ -369,13 +369,14 @@ class TasksCommandTest(ProjectTest):
         self.assertEqual(lines[10], "11  Queued           Two lines")
 
     def test_pairs_prints_a_pass_list_row_per_worker_and_reviewer(self):
-        """Each pair passes on a dev task of its own that merged after its reviewer's verdict on its worker's change;
+        """Each pair passes on a dev task of its own that merged after its reviewer's verdict on its worker's last change;
         otherwise its latest task says how far it got and why it waits, even one held before either agent started."""
         demo = self.cfg["projects"]["demo"]
         queued_with = {reviewer: self.cfg | {"projects": {"demo": demo | {"reviewer": demo["reviewer"] | {"agent": reviewer}}}}
                        for reviewer in ("", "codex", "copilot")}
         ran = {1: ("claude", "codex", "merged", {"worker": "claude", "reviewer": "codex"}),
-               2: ("claude", "codex", "rejected", {}), 3: ("claude", "claude", "held", {}),
+               # merged after Claude changed the branch again in a round no one reviewed: task 1 stays the pass
+               2: ("claude", "codex", "merged", {"worker": "claude", "reviewer": "codex", "head": "c0"}), 3: ("claude", "claude", "held", {}),
                4: ("copilot", "claude", "rejected", {}), 5: ("copilot", "claude", "merged", {"worker": "copilot", "reviewer": "claude"}),
                6: ("copilot", "copilot", "reviewing", {}),
                # sent back to another worker after Codex reviewed Claude's change, and merged unreviewed
@@ -387,7 +388,8 @@ class TasksCommandTest(ProjectTest):
             task = tasks.add(cfg, "demo", "research" if number == 10 else "dev", f"Task {number}", "Create a.txt")
             task |= {"state": state, "pr": f"https://github.com/o/r/pull/{number}"}
             task |= {role: agent for role, agent in (("worker", worker), ("reviewer", reviewer)) if agent}
-            task |= {"review": review | {"verdict": "APPROVED"}} if review else {}
+            task |= {"review": {"verdict": "APPROVED", "head": "c1"} | review} if review else {}
+            task |= {"work_head": "c1"} if state == "merged" else {}
             task |= {"reason": "Copilot is signed out | sign in"} if number == 3 else {}
             task |= {"reason": "Claude is signed out"} if number == 8 else {}
             task |= {"review_hold": "Copilot is at 95% of its\nweekly limit"} if number == 6 else {}
