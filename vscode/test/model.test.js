@@ -219,6 +219,10 @@ test("on Windows Force stop reads a process's start and command line from PowerS
   assert.deepEqual(seen, { started: "2026-12-09T08:01:02.1234567Z", command: "C:\\Python312\\python.exe -m deck serve" });
   assert.ok(model.sameProcess(seen, model.parseWindowsProcess(JSON.stringify(seen))));
   for (const nothing of ["", " \r\n"]) assert.equal(model.parseWindowsProcess(nothing), null); // no such process
+  // A query that failed is no proof either: it stops at its first error, and anything on stderr is one.
+  assert.match(script, /Get-CimInstance Win32_Process -Filter "ProcessId=4242" -ErrorAction Stop;/);
+  assert.throws(() => model.parseWindowsProcess("", "Get-CimInstance : Access denied\r\n"), /Access denied/);
+  assert.equal(model.parseWindowsProcess("", " \r\n"), null);
   // A record it cannot read is no proof that the process is gone.
   for (const unread of ["null", "{}", '{"started":"2026-12-09T08:01:02Z","command":null}', '{"started":5,"command":"x"}', "not json"]) {
     assert.throws(() => model.parseWindowsProcess(unread), /could not read/, unread);
