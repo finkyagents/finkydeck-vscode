@@ -214,6 +214,11 @@ LANDING = (("git push", "pushes"), ("gh pr create", "opens a pull request"), ("g
            ("git checkout -b", "switches branch"), ("git switch", "switches branch"))
 
 
+# A SKILL.md's frontmatter, as a YAML reader takes it: from a first line of --- to the next line that is --- alone.
+FRONTMATTER = re.compile(r"---[ \t]*\r?\n(.*?)^---[ \t]*\r?$", re.DOTALL | re.MULTILINE)
+DESCRIPTION = re.compile(r"""(?:description|"description"|'description')[ \t]*:(?=\s|$)""")
+
+
 def stage_skills(named):
     """{stage: skill} for deck workflows check: each workflow stage's skill is named after the stage, unless a
     STAGE=NAME item names another; an empty NAME leaves the stage out, as an empty workflows.<stage> does."""
@@ -237,13 +242,15 @@ def skill_problems(folder, stage, skill):
         text = path.read_text(encoding="utf-8")
     except (OSError, ValueError) as problem:
         return [f"{skill}/SKILL.md cannot be read: {problem}"], []
-    head = tasks.FRONT.match(text)
+    head = FRONTMATTER.match(text)
     if not head:
         return [f"{skill}/SKILL.md opens with no frontmatter, between --- lines, that gives its description"], []
-    problems = [] if any(re.match(r"description[ \t]*:", entry) for entry in tasks.front_entries(head[1])) else [
+    entries = tasks.front_entries(head[1])
+    problems = [] if any(DESCRIPTION.match(entry) and tasks.name_value(entry) for entry in entries) else [
         f"the frontmatter of {skill}/SKILL.md has no description"]
+    names = {tasks.name_value(entry) for entry in entries if tasks.NAME_KEY.match(entry)}
     problems += [f"the frontmatter of {skill}/SKILL.md names it {name}, not {skill}, its folder's name"
-                 for name in sorted(tasks.front_names(text) - {skill})]
+                 for name in sorted(names - {skill})]
     lands = [] if stage == "tickets" else [words for words in LANDING if words[0] in text]
     return problems, [f"it says `{words}`: it {what}, which the deck does itself" for words, what in lands]
 
@@ -472,11 +479,13 @@ def reap_command(_args):
 WITHOUT_CONFIG = {"doctor": doctor_command, "init": init_command, "add-project": add_project_command,
                   "config": config_command, "pair": tokens.command, "list": list_command, "vscode": vscode_command,
                   "reap": reap_command, "signin": signin_command, "signout": signout_command,
-                  "app-key": app_key_command, "workflows": workflows_command}
+                  "app-key": app_key_command}
 
 
 def main():
     args = parser().parse_args()
+    if args.action == "workflows":  # it reads a folder of skills alone, so it makes no deck home
+        return workflows_command(args)
     config.HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
     if args.action in WITHOUT_CONFIG:
         return WITHOUT_CONFIG[args.action](args)

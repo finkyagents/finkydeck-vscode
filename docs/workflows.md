@@ -104,7 +104,8 @@ prints a row per stage, as `doctor` does, and exits 1 when one fails. A stage fa
 
 - no `SKILL.md` in the folder: the stage is missing;
 - a `SKILL.md` that cannot be read as UTF-8;
-- no frontmatter between `---` lines, or one with no `description`, which Copilot needs to load the skill;
+- no frontmatter between two `---` lines, each a line of its own, or one whose `description` is missing or
+  empty, which Copilot needs to load the skill;
 - a frontmatter `name` other than its folder's, the name `workflows.<stage>` gives and the session is told
   to use.
 
@@ -112,5 +113,5 @@ A skill whose text has a step the deck does itself is warned of, and passes: the
 step under the deck. The check looks for `git push`, `gh pr create`, `gh issue`, `git checkout -b` and
 `git switch`. A `tickets` skill is not warned of, as it is sent no rules and writes its issues itself.
 
-The check reads the skills' files only. What a skill tells its session to do beyond these words, and whether
+The check reads the skills' files only, and makes no deck home to run. What a skill tells its session to do beyond these words, and whether
 it asks with the question tool, is for you to read.
