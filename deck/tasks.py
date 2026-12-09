@@ -405,6 +405,29 @@ def summary():
     return [f"{id_:>{number}}  {label:<{state}}  {title}" for id_, label, title in rows]
 
 
+def pairs():
+    """A Markdown table with a row for each worker and reviewer pair, from the dev tasks the deck ran with it: the
+    pair passes once one of them merged; otherwise its latest task says how far it got, and why it is held."""
+    ran = {}
+    for task in load_all():
+        if task["kind"] == "dev" and task.get("worker") and task.get("reviewer"):
+            ran.setdefault((task["worker"], task["reviewer"]), []).append(task)
+    rows = [(worker, reviewer) for worker in config.WORKERS for reviewer in reviewers.REVIEWERS]
+    return ["| Worker | Reviewer | Result | Task | Pull request |", "| --- | --- | --- | --- | --- |"] + [
+        f"| {workers.label(worker)} | {workers.label(reviewer)} | {pair_cells(ran.get((worker, reviewer), []))} |"
+        for worker, reviewer in rows]
+
+
+def pair_cells(ran):
+    """The Result, Task and Pull request cells of a pair that ran the tasks `ran`, oldest first."""
+    if not ran:
+        return "Not run |  | "
+    merged = [task for task in ran if task["state"] == "merged"]
+    task = (merged or ran)[-1]
+    result = "Pass" if merged else state_label(task) + (f": {' '.join(task['reason'].split())}" if task.get("reason") else "")
+    return f"{result.replace('|', chr(92) + '|')} | {task['id']} | {task.get('pr') or ''}"
+
+
 def get(number):
     path = config.HOME / "tasks" / str(int(number)) / "task.json"
     if not path.is_file():

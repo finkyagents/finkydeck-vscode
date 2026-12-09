@@ -114,6 +114,7 @@ The same deck, from a checkout of this repository, with a Python 3.11 or newer:
 | `python3 -m deck config get\|set\|remove-project` | Read or change `config.toml`, as the Settings tab does |
 | `python3 -m deck add <project> <kind> "<title>" "<prompt>"` | Queue a task; `-` as the prompt reads it from standard input |
 | `python3 -m deck list` | Print every task's id, state and title |
+| `python3 -m deck pairs` | Print a Markdown table with a row for each worker and reviewer pair: `Pass` once a dev task it ran merged, otherwise its latest task's state and why it is held, or `Not run` |
 | `python3 -m deck pair` | Pair, list or revoke a client's sign-in |
 | `python3 -m deck signin` | Sign in to GitHub: enter the code it shows at the address it names; `--status` says whether you are signed in and until when |
 | `python3 -m deck signout` | Drop the GitHub sign-in from the Keychain |
