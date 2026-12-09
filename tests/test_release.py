@@ -233,5 +233,31 @@ class ReleaseWorkflow(unittest.TestCase):
             self.assertIn(setting, guide.replace("\n", " "))
 
 
+class ReleasedVersion(unittest.TestCase):
+    """The version a release tags is the one package.json names: the lockfile and the changelog's newest entry
+    must say it too, since the Marketplace shows that changelog beside the package."""
+
+    def setUp(self):
+        self.package = json.loads((ROOT / "vscode" / "package.json").read_text(encoding="utf-8"))
+        changelog = (ROOT / "vscode" / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.entries = re.findall(r"^## (\d+)\.(\d+)\.(\d+)( \(preview\))?$", changelog, re.MULTILINE)
+
+    def test_the_lockfile_names_the_version_of_package_json(self):
+        lock = json.loads((ROOT / "vscode" / "package-lock.json").read_text(encoding="utf-8"))
+        self.assertEqual((lock["version"], lock["packages"][""]["version"]), (self.package["version"],) * 2)
+
+    def test_the_changelog_opens_with_the_version_released(self):
+        self.assertTrue(self.entries, "the changelog has no version entry")
+        newest = ".".join(self.entries[0][:3])
+        self.assertEqual(newest, self.package["version"])
+        # A 0.x release is a preview, and the Marketplace marks it one from package.json.
+        self.assertEqual(bool(self.entries[0][3]), self.package.get("preview", False))
+        self.assertEqual(self.package.get("preview", False), newest.startswith("0."))
+
+    def test_the_changelog_lists_its_versions_newest_first(self):
+        versions = [tuple(int(part) for part in entry[:3]) for entry in self.entries]
+        self.assertEqual(versions, sorted(set(versions), reverse=True))
+
+
 if __name__ == "__main__":
     unittest.main()
