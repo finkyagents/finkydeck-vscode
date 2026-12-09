@@ -217,6 +217,18 @@ LANDING = (("git push", "pushes"), ("gh pr create", "opens a pull request"), ("g
 # A SKILL.md's frontmatter, as a YAML reader takes it: from a first line of --- to the next line that is --- alone.
 FRONTMATTER = re.compile(r"---[ \t]*\r?\n(.*?)^---[ \t]*\r?$", re.DOTALL | re.MULTILINE)
 DESCRIPTION = re.compile(r"""(?:description|"description"|'description')[ \t]*:(?=\s|$)""")
+# The plain values YAML reads as null, which give a skill no description.
+NULL = ("null", "Null", "NULL", "~")
+
+
+def described(entry):
+    """Whether the frontmatter entry `entry` gives a value, as YAML reads it: a line that holds only a comment
+    adds nothing to a plain value, and a plain null is none. In a | or > block, # is text."""
+    key, _, value = entry.partition(":")
+    if value.strip()[:1] not in ("|", ">"):
+        value = "\n".join(line for line in value.split("\n") if not line.strip().startswith("#"))
+    found = tasks.name_value(f"{key}:{value}")
+    return bool(found) and not (value.strip()[:1] not in ('"', "'") and found in NULL)
 
 
 def stage_skills(named):
@@ -246,7 +258,7 @@ def skill_problems(folder, stage, skill):
     if not head:
         return [f"{skill}/SKILL.md opens with no frontmatter, between --- lines, that gives its description"], []
     entries = tasks.front_entries(head[1])
-    problems = [] if any(DESCRIPTION.match(entry) and tasks.name_value(entry) for entry in entries) else [
+    problems = [] if any(DESCRIPTION.match(entry) and described(entry) for entry in entries) else [
         f"the frontmatter of {skill}/SKILL.md has no description"]
     names = {tasks.name_value(entry) for entry in entries if tasks.NAME_KEY.match(entry)}
     problems += [f"the frontmatter of {skill}/SKILL.md names it {name}, not {skill}, its folder's name"
