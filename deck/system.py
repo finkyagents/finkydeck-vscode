@@ -617,6 +617,9 @@ ACE = re.compile(r"\((\w+);(\w*);([^;]*);[^;]*;[^;]*;([^;)]*)")  # the same with
 # SYSTEM and the Administrators, who may make any file on this computer theirs anyway, and the rights that only read
 # a file or list a folder and pass through it: as a hex mask, and as SDDL's two-letter codes.
 TRUSTED, READ_MASK, READ_CODES = ("S-1-5-18", "S-1-5-32-544"), 0x1200A9, {"FR", "FX", "GR", "GX", "RC", "CC", "SW", "WP", "LO"}
+# The owner rights account (OW), which stands for whoever owns a file, its owner, which is checked on its own. Python's
+# os.mkdir gives a folder of mode 0o700 an entry for it on Windows.
+OWNER_RIGHTS = "S-1-3-4"
 
 
 class Security(ctypes.Structure):  # SECURITY_ATTRIBUTES
@@ -866,7 +869,7 @@ def untrusted(path, is_folder):
     if owner not in trusted:
         return "another account owns it"
     if "NO_ACCESS_CONTROL" in listed or any(
-            kind != "D" and full_sid(who) not in trusted and "IO" not in codes(flags) and not read_only(rights)
+            kind != "D" and full_sid(who) not in (*trusted, OWNER_RIGHTS) and "IO" not in codes(flags) and not read_only(rights)
             for kind, flags, rights, who in ACE.findall(listed)):
         return "another account may change it"
     return "it has another link elsewhere" if not is_folder and os.lstat(path).st_nlink > 1 else ""
