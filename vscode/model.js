@@ -567,18 +567,22 @@ function isDeckServe(command, platform = "darwin") {
 
 // Windows has no ps: Windows PowerShell reads the process from Win32_Process, as one line of JSON with its
 // start, to the tenth of a microsecond, and its command line, in UTF-8. Nothing when there is no such process.
+// A query that fails stops there, rather than going on to print nothing as if there were none.
 function windowsProcessQuery(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error(`Not a pid: ${pid}`);
   return ["-NoProfile", "-NonInteractive", "-Command",
           "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " +
-          `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; ` +
+          `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction Stop; ` +
           "if ($p) { @{ started = $p.CreationDate.ToUniversalTime().ToString('o'); command = $p.CommandLine } | ConvertTo-Json -Compress }"];
 }
 
-// What windowsProcessQuery printed, as parseProcess gives it; null when it printed nothing: there is no such
-// process. Anything else it cannot read, such as a process whose command line Windows does not show, throws:
-// it is no proof that the process is gone, so Force stop neither signals it nor says it is not running.
-function parseWindowsProcess(text) {
+// What windowsProcessQuery printed, as parseProcess gives it; null when it printed nothing and reported no
+// error: there is no such process. An error on `errors`, its stderr, or anything else it cannot read, such as a
+// process whose command line Windows does not show, throws: it is no proof that the process is gone, so Force
+// stop neither signals it nor says it is not running.
+function parseWindowsProcess(text, errors = "") {
+  const failed = String(errors || "").trim();
+  if (failed) throw new Error(`PowerShell reported: ${failed.split(/\r?\n/)[0]}`);
   const shown = String(text || "").trim();
   if (!shown) return null;
   let found;

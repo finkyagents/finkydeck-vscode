@@ -41,6 +41,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
   let checkedStopped = false; // the Setup check runs by itself once, the first time the deck is seen stopped
   let watched = null; // the pid of the deck this window last saw running and was not asked to stop
   let reviving = false;
+  let unattended = false; // Start runs for revive: its error notices are shown, not waited on
   let refreshView = () => {};
 
   // Which deck Start runs. A set finkydeck.deckDirectory is a checkout (`python3 -m deck vscode --checkout`
@@ -208,8 +209,10 @@ function create(context, { call, readState, settings, changed, signIn }) {
   async function failed(message, log) {
     const line = lastLogLine(log);
     message = model.redact(message);
-    const choice = await vscode.window.showErrorMessage(line ? `${message} The log ends: ${line}` : message, "Show log");
-    if (choice === "Show log") showLog();
+    const shown = vscode.window.showErrorMessage(line ? `${message} The log ends: ${line}` : message, "Show log")
+      .then((choice) => { if (choice === "Show log") showLog(); });
+    // A Start that revive ran returns at once, so the window goes on watching the deck while the notice waits.
+    if (!unattended) await shown;
   }
 
   async function start() {
@@ -341,7 +344,12 @@ function create(context, { call, readState, settings, changed, signIn }) {
       if (decision === "wait") return;
       const gone = watched;
       watched = null;
-      const taken = decision === "restart" ? take(file, gone, "restart") : null;
+      let taken = null;
+      try {
+        taken = decision === "restart" ? take(file, gone, "restart") : null;
+      } catch {
+        // held open elsewhere: this window did not take it, so it starts nothing
+      }
       if (!taken) return;
       fs.rmSync(taken, { force: true });
       // Only the window that took deck.pid gets here, so the restarts every window counts change one window at a time.
@@ -355,11 +363,13 @@ function create(context, { call, readState, settings, changed, signIn }) {
       }
       writeText(history, JSON.stringify([...restarts, now]));
       working = true;
+      unattended = true;
       try {
         await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
                                            title: "The deck stopped without a Stop; starting it again…" }, start);
       } finally {
         working = false;
+        unattended = false;
         // Watch the deck it started from its deck.pid, not from the view's next read: one that goes down before
         // that read, or as Start waits for it, is started again too, as often as the count allows.
         watched = model.parsePid(readText(file));
@@ -381,13 +391,15 @@ function create(context, { call, readState, settings, changed, signIn }) {
 
   // Take deck.pid away while it still names `pid`: of the windows that would start that deck again, and the one
   // that force stops it, only the one that took it goes on. One a new deck wrote since is put back. Returns the
-  // file it is kept in meanwhile, `why` in its name, or null when another window or the deck has it.
+  // file it is kept in meanwhile, `why` in its name, or null when another window or the deck has it. Throws when
+  // it is there and could not be moved, as while another program holds it open on Windows.
   function take(file, pid, why) {
     const taken = `${file}.${process.pid}.${why}`;
     try {
       fs.renameSync(file, taken);
-    } catch {
-      return null;
+    } catch (error) {
+      if (error.code === "ENOENT") return null;
+      throw error;
     }
     if (model.parsePid(readText(taken)) === pid) return taken;
     putBack(taken, file);
@@ -470,8 +482,17 @@ function create(context, { call, readState, settings, changed, signIn }) {
     // itself: no window takes that deck for one that went down without a Stop and starts it again. It is put
     // back if the deck outlives Force stop. When it is gone already, the deck is ending, or went down and
     // another window took it to start a new one, which Force stop leaves alone: it signals only this process.
+    // One that is there and could not be taken would be left naming a deck Force stop ended, which a window
+    // that saw that deck running would start again: Force stop signals nothing then.
     const file = path.join(home, "deck.pid");
-    const taken = take(file, pid, "stop");
+    let taken;
+    try {
+      taken = take(file, pid, "stop");
+    } catch (error) {
+      vscode.window.showErrorMessage(`Could not take ${file} before stopping the deck (${model.redact(String(error.message)).slice(0, 200)}); ` +
+                                     "nothing was stopped. Try Force stop again.");
+      return false;
+    }
     let stopped = false;
     try {
       stopped = await end(pid, still);
@@ -535,7 +556,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
   async function processOf(pid) {
     if (WINDOWS) {
       const shown = await run("powershell.exe", model.windowsProcessQuery(pid), { timeout: 20000, windowsHide: true });
-      return model.parseWindowsProcess(shown.stdout);
+      return model.parseWindowsProcess(shown.stdout, shown.stderr);
     }
     try {
       const shown = await run("ps", ["-o", "lstart=,command=", "-p", String(pid)], { timeout: 5000, env: { ...process.env, LC_ALL: "C" } });
