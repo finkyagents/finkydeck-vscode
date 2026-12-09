@@ -3,8 +3,9 @@
 A project can run its own skill for each stage of work in place of the deck's brief: `workflows.research`,
 `workflows.dev`, `workflows.spec`, `workflows.tickets` and `workflows.decision` each name one (see
 [Workflows, models and effort](settings.md#workflows-models-and-effort)). The deck finds the skill in the
-project's `skills_path` first, then in the places Claude Code loads skills from (see
-[Skills from outside the repository](settings.md#skills-from-outside-the-repository)).
+project's `skills_path` first. A Claude Code worker then looks in the places Claude Code loads skills from,
+and a Copilot worker where Copilot loads skills from itself: both orders are in
+[Skills from outside the repository](settings.md#skills-from-outside-the-repository).
 
 This page is the contract between the deck and such a skill: what a session that runs it is given, and what
 the skill must do so the deck can collect, test, review and land its work. `python3 -m deck workflows check`
@@ -18,19 +19,26 @@ skill, then rules that replace the skill's own steps for claiming or assigning t
 GitHub, running a reviewer and landing the work. A stage skill keeps to them:
 
 - **It commits on the deck's branch.** The brief says "Commit your work on this branch. Do not push, open a
-  pull request or switch branches." The deck commits whatever the session leaves uncommitted, and holds a
-  round that changed no file.
+  pull request or switch branches." The deck commits whatever the session leaves uncommitted, and holds the
+  task when, at the end of a round, the branch has no change from the task's base, the commit it was cut from.
 - **It never pushes**, opens a pull request, switches branch, or writes to the issue: no comment, label or
   assignee. The deck does those itself: it labels and assigns a card's issue when you run it, and pushes the
   branch and opens the pull request only for work you accepted.
 - **It writes `DECK_REPORT.md`** at the top of the worktree and leaves it uncommitted: what it did, how it
   checked it, and any question only the owner can answer. The report becomes the pull request's body. In a
   project whose code is public and whose issues are private, its first line is `# ` and the pull request's
-  title.
+  title, and the session never writes the issue's number, its repository's name or its text, or a research or
+  spec ID, into code, comments, tests, commit messages or the report, though the brief quotes the issue:
+  Accept scans what it pushes and holds the task when one names something private. See
+  [Public code, private issues](public-private.md).
 - **It asks the owner through the agent's question tool.** On Claude Code that is `AskUserQuestion`: the
-  deck shows the question in VS Code, the owner answers in the session, and the session goes on. It never
-  ends a turn on a question in plain text, because the deck reads a finished turn as finished work. Copilot
-  runs with `--no-ask-user` and has no question tool, so a question for the owner is its turn's last words.
+  session waits, the deck shows the question in VS Code, the owner answers in the session, and the same turn
+  goes on. It never ends a turn on a question in plain text: the deck collects a finished turn as finished
+  work, commits it and sends it to tests and review, or holds the task when the branch has no change. Copilot
+  runs with `--no-ask-user` and has no question tool, and Copilot's turns never wait: a question it cannot
+  settle goes in `DECK_REPORT.md`, which comes to the owner with the finished work. On either agent, only two
+  turns end on words for the owner and wait for the answer: a `decision` session's first turn, while it has
+  changed no file, and a `tickets` command's reply.
 - **It does the work in the session.** A subagent may search or read for it, but a turn that ends while a
   background subagent still works is collected as finished. It starts no reviewer of its own: the project's
   reviewer reads the branch once the session finishes.
@@ -38,18 +46,29 @@ GitHub, running a reviewer and landing the work. A stage skill keeps to them:
 A skill that also runs outside the deck can keep its own steps for those: under the deck the brief's rules
 come first, and the skill's other steps, its conventions for code, tests and notes, still hold.
 
-After the reviewer's findings or failing tests, the task runs a revision round: a new session told that the
-work is already committed on the branch, to keep to the skill's conventions, to run none of its steps again
-and to do only what the note at the end of the brief asks.
+## Revision rounds
+
+A round's work is tested, when the project has a `test` command, then reviewed. When the test run fails, or
+the reviewer's findings include one at least as serious as `revise_on`, the deck starts a revision round by
+itself while the task has run fewer rounds than `review_rounds`. Past that, and after a round you sent back,
+the work comes to you as Ready, with the failed run or the findings. **Send back** on Ready work starts one
+more round with your note (see [Work](settings.md#work)).
+
+A revision round is a new session told that the work is already committed on the branch, to keep to the
+skill's conventions, to run none of its steps again and to do only what the note at the end of the brief
+asks.
 
 ## What each stage receives
 
-Each brief has the task's title, the issue it came from and where to read it, the task's text and the
-issue's as the deck read it, what the owner told earlier sessions of the task, and the rules above.
+Each brief has the task's title, its text and the rules above. A task run from an issue's card also has
+the issue, where to read it, and its body and comments as the deck read them when the task was queued; a
+task queued with `python3 -m deck add` has none. What the owner told earlier sessions of the task is quoted
+only once the owner has said something.
 
 ### `research`
 
-Started with **Run** on a board card, as research, or `python3 -m deck add <project> research`. The brief says to use the
+Started with **Run** on a board card, as research, or
+`python3 -m deck add <project> research "<title>" "<the question>"`. The brief says to use the
 skill and, in `DECK_REPORT.md`, to list the questions it answered and those left for the owner, with the path
 of its note. With `workflows.research` empty, the task runs the deck's own brief: a note under `notes_dir`
 that cites a primary source for every claim and ends with the tickets it supports.
@@ -57,7 +76,8 @@ that cites a primary source for every claim and ends with the tickets it support
 ### `dev`
 
 Started with **Run** on a board card, as development, **Run ready** on an epic, or
-`python3 -m deck add <project> dev`. The brief says to use
+`python3 -m deck add <project> dev "<title>" "<what to change>"`; a `-` in place of the last reads it from
+standard input. The brief says to use
 the skill; when the project has a `test` command, it adds that the deck runs it on the commits once the
 session finishes, and that a failure comes back to the session. With `workflows.dev` empty, the task runs
 the deck's own brief: tests first, then the change, and a report that ends with `## Assumptions` and
@@ -70,7 +90,8 @@ Started with **Write spec** on a research epic whose sub-issues are all closed, 
 section, or as a new spec task that names the section and the phase.
 The brief opens with the skill as a typed command, `/<skill> <task>`, where the task names the section
 and the phase, so the rest of the brief is the command's arguments. It names the file the spec is written
-to; a round that does not change that file is held. `DECK_REPORT.md` carries what the pull request
+to. At the end of every round that file must differ between the task's base and the branch, or the task is
+held, so a revision round may fix another file once the spec is on the branch. `DECK_REPORT.md` carries what the pull request
 would: the cut, what was scoped out and why, and each decision the spec makes that no research backs. A spec
 task needs a skill: with `workflows.spec` empty, **Write spec** is refused.
 
