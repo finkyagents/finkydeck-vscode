@@ -368,6 +368,30 @@ class TasksCommandTest(ProjectTest):
         self.assertEqual(lines[3], " 4  Queued           Task 3")
         self.assertEqual(lines[10], "11  Queued           Two lines")
 
+    def test_pairs_prints_a_pass_list_row_per_worker_and_reviewer(self):
+        """Each pair passes on a dev task of its own that merged; otherwise its latest task says how far it got."""
+        ran = {1: ("claude", "codex", "merged"), 2: ("claude", "codex", "rejected"), 3: ("claude", "claude", "held"),
+               4: ("copilot", "claude", "rejected"), 5: ("copilot", "claude", "merged"), 6: ("copilot", "copilot", "ready"),
+               7: ("claude", "", "merged"), 8: ("copilot", "codex", "merged")}
+        for number, (worker, reviewer, state) in ran.items():
+            task = tasks.add(self.cfg, "demo", "research" if number == 8 else "dev", f"Task {number}", "Create a.txt")
+            task |= {"worker": worker, "state": state, "pr": f"https://github.com/o/r/pull/{number}"}
+            task |= {"reviewer": reviewer} if reviewer else {}  # a task whose review never began records no reviewer
+            task |= {"reason": "Copilot is signed out | sign in"} if state == "held" else {}
+            tasks.save(task)
+        self.assertEqual(self.deck("pairs").splitlines(), [
+            "| Worker | Reviewer | Result | Task | Pull request |",
+            "| --- | --- | --- | --- | --- |",
+            "| Claude | Claude | Held: Copilot is signed out \\| sign in | 3 | https://github.com/o/r/pull/3 |",
+            "| Claude | Codex | Pass | 1 | https://github.com/o/r/pull/1 |",
+            "| Claude | Copilot | Not run |  |  |",
+            "| Copilot | Claude | Pass | 5 | https://github.com/o/r/pull/5 |",
+            "| Copilot | Codex | Not run |  |  |",
+            "| Copilot | Copilot | Ready for you | 6 | https://github.com/o/r/pull/6 |"])
+
+    def test_pairs_needs_no_config(self):
+        self.assertEqual(self.deck("pairs").splitlines()[2], "| Claude | Claude | Not run |  |  |")
+
     def test_add_queues_a_task_with_its_prompt_from_standard_input(self):
         self.write_config(f'[projects.demo]\npath = {config.toml_value(str(self.repo))}\n')
         self.assertEqual(self.deck("add", "demo", "dev", "Make a.txt", "-", stdin="Create a.txt\n"), "Queued task #1\n")
