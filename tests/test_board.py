@@ -22,9 +22,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from support import NOW, FakeGitHub, ProjectTest
+from support import NOW, FakeGitHub, ProjectTest, private
+from windows_gaps import skip_gaps
 
 from deck import board, config, events, tasks, tools, web
+
+load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
 
 class BoardTest(ProjectTest):
@@ -380,7 +383,7 @@ class BoardTest(ProjectTest):
         self.assertEqual(rows["PVTI_2"]["actions"], ["move", "priority"])  # an epic: its sub-issues are the work
         self.assertFalse(shown["stale"])
         saved = config.HOME / "boards" / "acme-1.json"
-        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(private(saved))
         self.assertEqual(len(json.loads(saved.read_text(encoding="utf-8"))["items"]), 4)
         self.assertEqual(events.revisions().get("board:acme/1"), 1)
         self.assertIn("acme/1", board.watched())

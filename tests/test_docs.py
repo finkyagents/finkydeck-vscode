@@ -6,9 +6,12 @@ import re
 import shlex
 import struct
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+from support import command_line
 
 from deck import config, tasks, tools, vsix, web
 
@@ -74,6 +77,15 @@ class SettingsDocTest(unittest.TestCase):
             with self.subTest(key=item.key):
                 self.assertIn(f"`{item.key}`", text)
 
+    def test_a_windows_path_written_by_hand_is_shown_in_a_form_toml_reads(self):
+        text = " ".join(section(read("docs/settings.md"), "Changing `config.toml`").split())
+        self.assertIn("single quotes", text)
+        self.assertIn("forward slashes", text)
+        shown = re.findall(r"`(path = [^`]+)`", text)
+        self.assertEqual([tomllib.loads(line)["path"] for line in shown], ["D:\\work\\demo", "D:/work/demo"])
+        with self.assertRaises(tomllib.TOMLDecodeError):  # the form that does not load, as the text says
+            tomllib.loads('path = "D:\\work\\demo"')
+
     def test_each_vscode_setting_is_described(self):
         package = json.loads(read("vscode/package.json"))
         text = read("docs/settings.md")
@@ -119,7 +131,7 @@ class ApiDocTest(unittest.TestCase):
 
 class CommandsDocTest(unittest.TestCase):
     def test_each_command_is_listed(self):
-        from deck import __main__ as cli  # here, not at the top: it ends a run on a system other than macOS
+        cli = command_line()
 
         text = read("docs/api.md")
         actions = next(action for action in cli.parser()._actions if action.dest == "action").choices
@@ -280,7 +292,7 @@ class WorkflowsDocTest(unittest.TestCase):
         self.assertIn("`/<skill> <spec path>`", section(read("docs/workflows.md"), "`tickets`"))
 
     def test_the_document_names_each_check_the_checker_makes(self):
-        from deck import __main__ as cli  # here, not at the top: it ends a run on a system other than macOS
+        cli = command_line()
 
         text = section(read("docs/workflows.md"), "Checking a folder")
         self.assertIn("python3 -m deck workflows check", text)
@@ -305,7 +317,7 @@ class WorkflowsDocTest(unittest.TestCase):
         self.assertIn("its body and the comments of its repository's owner, members and collaborators", text)
 
     def test_each_deck_add_the_document_shows_is_a_whole_command(self):
-        from deck import __main__ as cli  # here, not at the top: it ends a run on a system other than macOS
+        cli = command_line()
 
         commands = re.findall(r"`python3 -m deck (add [^`]*)`", read("docs/workflows.md"))
         self.assertGreaterEqual(len(commands), 2)

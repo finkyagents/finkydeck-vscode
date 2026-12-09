@@ -38,7 +38,12 @@ function page(/** @type {string} */ view, search = "", /** @type {Record<string,
   return { toView, harness: context.harness, send: (/** @type {any} */ message) => api.postMessage(message) };
 }
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+// Waits until `done` holds, or five seconds pass. The harness answers through a chain of timers and
+// promises, and a fixed short wait loses that race when the machine is busy.
+async function until(/** @type {() => any} */ done) {
+  const end = Date.now() + 5000;
+  while (!done() && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 5));
+}
 
 test("the harness draws a saved board that has no Status field", async () => {
   const row = { item: "PVTI_9", type: "ISSUE", issue_id: "I_9", number: 9, repo: "acme/app", project: "app", title: "A card",
@@ -50,7 +55,7 @@ test("the harness draws a saved board that has no Status field", async () => {
                    project: { key: "acme/7", title: "Launch plan" }, viewer: "you" };
   const { toView, send } = page("board", "?data=zz-board.json", { "zz-board.json": answer });
   send({ command: "ready", filter: {} });
-  await settle();
+  await until(() => toView.some((m) => m.command === "board"));
   const board = toView.find((m) => m.command === "board");
   assert.ok(board, "the board is drawn");
   assert.equal(board.fields.status.length, 0, "the board has no Status columns to offer");
@@ -59,7 +64,7 @@ test("the harness draws a saved board that has no Status field", async () => {
 test("the harness moves a card to No status and acknowledges the move", async () => {
   const { toView, harness, send } = page("board");
   send({ command: "move", item: "PVTI_1", status_id: null });
-  await settle();
+  await until(() => harness.notices.length && toView.some((m) => m.command === "moved"));
   assert.ok(toView.some((m) => m.command === "moved" && m.item === "PVTI_1" && !m.error), "the move is acknowledged");
   assert.equal(harness.notices.at(-1).text, "Moved #3 to No status");
 });
@@ -70,18 +75,18 @@ test("the harness's sidebar checks each message the way the extension does", asy
   send({ command: "act", id: 41, action: "merge" });
   send({ command: "pickBoard", key: "someone/1" });
   send({ command: "unknown" });
-  await settle();
+  await until(() => harness.refused === 4);
   assert.deepEqual(Array.from(harness.notices, (/** @type {any} */ n) => n.text), [], "a message the extension refuses runs nothing");
   assert.equal(harness.refused, 4);
   send({ command: "openTask", id: 41 });
-  await settle();
+  await until(() => harness.notices.length);
   assert.equal(harness.notices.at(-1).text, "Runs openTask for task #41");
 });
 
 test("the harness's board has a card whose long repository name sits beside a deck task badge", async () => {
   const { toView, send } = page("board");
   send({ command: "ready", filter: {} });
-  await settle();
+  await until(() => toView.some((m) => m.command === "board"));
   const board = toView.find((m) => m.command === "board");
   assert.ok(board, "the board is drawn");
   assert.ok(board.project.repos.length > 1, "the board shows each card's repository");

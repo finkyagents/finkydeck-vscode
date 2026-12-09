@@ -4,9 +4,12 @@ import io
 import types
 from unittest.mock import patch
 
-from support import REDACT_CASES, ROOT, TOKEN, DeckTest
+from support import REDACT_CASES, ROOT, TOKEN, DeckTest, private
+from windows_gaps import skip_gaps
 
 from deck import config, redact, tokens
+
+load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
 FAKE = REDACT_CASES["cases"][2]  # a fake GitHub token, in a line
 BODY = ["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7", "FAKEFAKEFAKEbodyline2xyzFAKEFAKEFAKE"]  # lines of a fake key's body
@@ -68,7 +71,7 @@ class RedactTest(DeckTest):
         path.write_text("from before\n", encoding="utf-8")
         path.chmod(0o644)
         log, _ = self.log(max_bytes=200)
-        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(private(path))
         for number in range(12):
             log.write(f"line {number:02} {FAKE['text']}\n")
         names = sorted(item.name for item in config.HOME.iterdir())
@@ -77,7 +80,7 @@ class RedactTest(DeckTest):
             text = (config.HOME / name).read_text(encoding="utf-8")
             self.assertLessEqual(len(text.encode()), 200)
             self.assertNotIn("ghp_FAKE", text)
-            self.assertEqual((config.HOME / name).stat().st_mode & 0o777, 0o600)
+            self.assertTrue(private(config.HOME / name))
         self.assertIn("line 11", path.read_text(encoding="utf-8"))
         self.assertNotIn("from before", "".join((config.HOME / name).read_text(encoding="utf-8") for name in names))  # rotated out
 

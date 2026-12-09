@@ -17,13 +17,14 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from support import ROOT, DeckTest
+from support import ROOT, DeckTest, command_line
 from test_github import BASE as API
 from test_github import Double
 from test_web import ApiTest
 
-from deck import __main__ as cli
 from deck import config, events, github, system, tools, web
+
+cli = command_line()
 
 BASE = "https://login.example.test"
 CLIENT = "Iv23testclient"

@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-from support import ProjectTest
+from support import ProjectTest, private, unreadable
 
 from deck import board, config, keep, tasks, tools
 
@@ -57,7 +57,7 @@ class KeepTest(ProjectTest):
         keep.tick(self.cfg, self.stop)
         self.assertEqual(tasks.load_all(), [])  # nothing is switched on
         self.assertEqual(list(keep.switch(self.cfg, "PVTI_30", True)), ["PVTI_30"])
-        self.assertEqual(keep.path().stat().st_mode & 0o777, 0o600)
+        self.assertTrue(private(keep.path()))
 
         (config.HOME / "paused").touch()
         keep.tick(self.cfg, self.stop)
@@ -205,11 +205,8 @@ class KeepTest(ProjectTest):
         self.assertEqual(self.issues(), [])
         self.assertIn("Keep going could not read this epic", keep.load()["PVTI_30"]["log"][-1]["text"])
         kept.write_text('{"issues": []}', encoding="utf-8")
-        kept.chmod(0)
-        try:
+        with unreadable(kept):
             keep.tick(self.cfg, self.stop)
-        finally:
-            kept.chmod(0o600)
         self.assertEqual(self.issues(), [])
         # Read again, it lets the ticket start.
         keep.tick(self.cfg, self.stop)

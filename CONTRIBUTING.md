@@ -24,7 +24,8 @@ It runs, in order:
   `npm ci` in `vscode/` once first.
 
 `sh scripts/check.sh lint`, `test` or `vscode` runs one part. CI runs the lint and type check on Linux,
-the tests on macOS, every pre-commit hook, and `scripts/lint-commits.sh` on the pull request's commits.
+the tests on macOS and Windows, the extension's checks on Linux and Windows, every pre-commit hook, and
+`scripts/lint-commits.sh` on the pull request's commits.
 It runs on every pull request, one from a fork too, and needs no secret. It also builds the extension's
 `.vsix` on macOS and keeps it on the run as the `finkydeck-vsix` artifact, for a reviewer to install. A
 pull request merges once the `ci` check passes and CodeQL has scanned it without finding a new error or
@@ -33,11 +34,12 @@ a new security alert of high severity or above.
 The tests use a temporary git repository and fake the worker, the reviewer and GitHub. The extension's
 tests run under plain `node --test`, without VS Code.
 
-CI does not run on Windows, and the deck stops at once there. To see what fails on Windows, run
-`sh scripts/windows-probe.sh` from a clean checkout with push access. It pushes the branch `windows-probe`,
-which is never merged: both platform guards admit Windows there, and `scripts/windows-probe.yml` runs the
-tests and the deck's own commands on `windows-latest` and uploads each log. Delete the branch with
-`sh scripts/windows-probe.sh delete` once the logs are saved.
+The deck still stops at once on Windows, so the tests import its command line as if on macOS, and skip
+there the few that start it as `python -m deck`. The tests that fail on Windows because the deck does not
+yet do there what they check are listed in `tests/windows_gaps.py`, under the gap behind them, and skipped
+there with it as the reason. A change that closes a gap deletes its list. A test that fakes a command writes
+it with `fake_command` in `tests/support.py`, which gives it a `.cmd` file on Windows, and writes a path
+into `config.toml` with `config.toml_value`.
 
 To see how Claude Code, Codex and Copilot themselves run headless on Windows, run
 `sh scripts/agent-probe.sh push OWNER/NAME`, where OWNER/NAME is a private repository on GitHub, never this

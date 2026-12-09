@@ -64,6 +64,23 @@ class CiWorkflow(unittest.TestCase):
                 with self.subTest(line.strip()):
                     self.assertRegex(line, PINNED)
 
+    def test_the_tests_run_on_macos_and_windows_and_the_extension_on_linux_and_windows(self):
+        # Windows keeps working only while every pull request runs the tests there.
+        for name, systems, command in (("test", "macos-15, windows-latest", "sh scripts/check.sh test"),
+                                       ("extension", "ubuntu-24.04, windows-latest", "sh scripts/check.sh vscode")):
+            with self.subTest(name):
+                body = self.jobs[name]
+                self.assertIn("    runs-on: ${{ matrix.os }}\n", body)
+                self.assertIn(f"\n        os: [{systems}]\n", body)
+                self.assertIn("fail-fast: false", body)  # one system's failure still lets the other finish
+                self.assertIn("\n        shell: bash\n", body)  # check.sh is a POSIX script; on Windows Git's bash runs it
+                self.assertIn(f"run: {command}\n", body + "\n")
+
+    def test_the_tests_run_in_utf8_mode(self):
+        # Python 3.11 on Windows reads and writes text in the console's code page, which has no emoji.
+        script = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
+        self.assertRegex(script, r'\n  "\$\(uv python find [^\n]*\)" -X utf8 -m unittest discover -s tests')
+
     def test_a_job_builds_the_vsix_and_attaches_it(self):
         built = [name for name, body in self.jobs.items() if "python -m deck vscode --package-only" in body]
         self.assertEqual(len(built), 1, "one job builds the .vsix")
