@@ -14,6 +14,8 @@ from pathlib import Path
 
 from test_ci import PINNED, ROOT, WORKFLOWS, jobs, needs
 
+from deck import config
+
 RELEASE = WORKFLOWS / "release.yml"
 SHA = "c0ffee" * 6 + "abcd"
 PACKAGE = "finkydeck-1.0.0.vsix"
@@ -257,6 +259,26 @@ class ReleasedVersion(unittest.TestCase):
     def test_the_changelog_lists_its_versions_newest_first(self):
         versions = [tuple(int(part) for part in entry[:3]) for entry in self.entries]
         self.assertEqual(versions, sorted(set(versions), reverse=True))
+
+    def test_the_newest_entry_names_settings_the_deck_has(self):
+        # A setting the release notes name must be one the Settings tab shows. Which agent works and which
+        # reviews is a setting a first run picks from the agents it finds, so the notes name both roles' settings.
+        keys = {item.key for item in config.SCHEMA}
+        named = set(re.findall(r"`([a-z_]+(?:\.[a-z_]+)*)(?: = [^`]*)?`", self.newest()))
+        self.assertLessEqual({"worker.agent", "reviewer.agent"}, named)
+        self.assertLessEqual(named, keys)
+
+    def test_the_newest_entry_states_the_usage_limit_with_its_night_rule(self):
+        # stop_at_percent holds only the agent whose window is that full, and at night a window that resets
+        # before morning may be used up: the bullet that names one names the other.
+        bullets = [bullet for bullet in self.newest().split("\n- ") if "`stop_at_percent`" in bullet]
+        self.assertEqual(len(bullets), 1)
+        self.assertIn("`night`", bullets[0])
+
+    def newest(self):
+        """The changelog's newest entry, its heading left out."""
+        changelog = (ROOT / "vscode" / "CHANGELOG.md").read_text(encoding="utf-8")
+        return re.split(r"^## \d+\.\d+\.\d+.*$", changelog, flags=re.MULTILINE)[1]
 
 
 if __name__ == "__main__":
