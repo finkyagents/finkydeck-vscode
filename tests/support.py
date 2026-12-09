@@ -41,18 +41,9 @@ REDACT_CASES = redact_cases()
 
 
 def command_line():
-    """deck.__main__, which ends the deck on any system but macOS as it is imported. Its tests run on Windows too:
-    it is imported as if on macOS, once the deck's other modules have been, which read the system they run on."""
-    if "deck.__main__" not in sys.modules:
-        for module in sorted((ROOT / "deck").glob("*.py")):
-            if module.stem != "__main__":
-                importlib.import_module(f"deck.{module.stem}")
-        real, sys.platform = sys.platform, "darwin"
-        try:
-            importlib.import_module("deck.__main__")
-        finally:
-            sys.platform = real
-    return sys.modules["deck.__main__"]
+    """deck.__main__, the deck's command line, which ends the deck as it is imported on any system but macOS and
+    Windows."""
+    return importlib.import_module("deck.__main__")
 
 
 def inline_threads():

@@ -34,12 +34,11 @@ a new security alert of high severity or above.
 The tests use a temporary git repository and fake the worker, the reviewer and GitHub. The extension's
 tests run under plain `node --test`, without VS Code.
 
-The deck still stops at once on Windows, so the tests import its command line as if on macOS, and skip
-there the few that start it as `python -m deck`. The tests that fail on Windows because the deck does not
-yet do there what they check are listed in `tests/windows_gaps.py`, under the gap behind them, and skipped
-there with it as the reason. A change that closes a gap deletes its list. A test that fakes a command writes
-it with `fake_command` in `tests/support.py`, which gives it a `.cmd` file on Windows, and writes a path
-into `config.toml` with `config.toml_value`.
+The tests that fail on Windows because the deck does not yet do there what they check are listed in
+`tests/windows_gaps.py`, under the gap behind them, and skipped there with it as the reason. A change that
+closes a gap deletes its list. A test that fakes a command writes it with `fake_command` in
+`tests/support.py`, which gives it a `.cmd` file on Windows, and writes a path into `config.toml` with
+`config.toml_value`.
 
 To see how Claude Code, Codex and Copilot themselves run headless on Windows, run
 `sh scripts/agent-probe.sh push OWNER/NAME`, where OWNER/NAME is a private repository on GitHub, never this

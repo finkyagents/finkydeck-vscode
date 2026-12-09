@@ -12,8 +12,8 @@ the advisory is published once a fixed version is available.
 
 ## Supported versions
 
-Only the latest release gets security fixes during the public preview. FinkyDeck runs on macOS only;
-reports about other systems are out of scope until they are supported.
+Only the latest release gets security fixes during the public preview. FinkyDeck runs on macOS and
+Windows; reports about other systems are out of scope until they are supported.
 
 ## What FinkyDeck trusts
 
@@ -163,7 +163,7 @@ Redaction matches shapes, so a secret in another form passes through. These are 
 ## The test sandbox
 
 A project's `test` command runs under macOS `sandbox-exec`, with a minimal environment and a time limit
-(`test_timeout_minutes`):
+(`test_timeout_minutes`). Windows has no such sandbox in this release. On macOS:
 
 - it writes, and opens Unix sockets, only in the worktree and a fresh temporary folder;
 - its network reaches only this machine;

@@ -4,8 +4,8 @@ Run coding agents on the issues of a GitHub Project, from VS Code. FinkyDeck giv
 worktree, so several run while you keep working on your own branch. When one finishes, its report, test
 run, the reviewer's findings and diff are on one page, and you decide whether it becomes a pull request.
 
-**Status:** macOS only (public preview); Windows next. Linux and WSL are not supported. On Windows
-and Linux the extension shows one message and starts nothing.
+**Status:** macOS and Windows (public preview). Linux and WSL are not supported. On Linux the extension
+shows one message and starts nothing.
 
 ![The FinkyDeck sidebar, with the deck running, its usage limits and two tasks that need you, beside a board grouped by epic](../docs/images/overview.png)
 
@@ -38,9 +38,9 @@ installs it.
 
 ## Requirements
 
-- macOS, with desktop VS Code 1.90 or later.
-- Python 3.11 or later (`brew install python@3.12`; macOS's own `python3` is too old). The extension
-  carries the deck and runs it with the first Python 3.11 or newer it finds.
+- macOS or Windows, with desktop VS Code 1.90 or later.
+- Python 3.11 or later: `brew install python@3.12` on macOS, whose own `python3` is too old, or
+  `winget install Python.Python.3.12` on Windows. The extension carries the deck and runs it with the first Python 3.11 or newer it finds.
 - Git, and your account's own GitHub App, installed on each project's repository: **Setup** in the sidebar
   creates it and signs the deck in with it. The deck does not need the GitHub CLI.
 - A local git checkout of the project you want to work on, with its remote on GitHub.
@@ -138,7 +138,7 @@ terminal, `python3 -m deck doctor` checks the deck's needs and prints the fix fo
   services with their own sign-ins.
 - Secrets in logs, reports and test output are redacted before they are written or shown.
 - Tests run in a macOS sandbox that reaches only this machine's network (loopback) and cannot read your
-  credential folders. A project's `prepare` command runs before them with the network open
+  credential folders. Windows has no test sandbox in this release. A project's `prepare` command runs before them with the network open
   ([Projects](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/settings.md#projects)).
 
 Read [SECURITY.md](https://github.com/finkyagents/finkydeck-vscode/blob/main/SECURITY.md) before you

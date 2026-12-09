@@ -85,8 +85,9 @@ class OtherSystemsTest(unittest.TestCase):
     def test_windows_passes_the_guard_into_the_deck_s_windows_calls(self):
         done = as_if_on("win32")
         self.assertNotIn(ELSEWHERE, done.stderr)
-        # Past the guard, deck.system imports what it calls on Windows, which this system lacks.
-        self.assertIn("No module named 'msvcrt'", done.stderr)
+        # Past the guard, deck.system is imported, and what it imports for Windows this system lacks.
+        self.assertIn(str(ROOT / "deck" / "system.py"), done.stderr)
+        self.assertIn("ModuleNotFoundError", done.stderr)
 
 
 class CommandLineTest(DeckTest):

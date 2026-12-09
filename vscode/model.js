@@ -287,13 +287,14 @@ function readsTokenHash(version) {
   return Boolean(found) && (Number(found[1]) > 0 || Number(found[2]) >= 12);
 }
 
-// The deck runs only on macOS in this release: its process, sandbox and login calls are macOS's. Elsewhere
-// the extension says so and starts nothing. The words are the deck's own refusal in deck/__main__.py.
-const MACOS_ONLY = "FinkyDeck runs on macOS in this release. Windows support is next.";
+// The deck runs on macOS and Windows in this release: its process, login and credential calls are theirs.
+// Elsewhere, Linux and WSL among them, the extension says so and starts nothing. The words are the deck's own
+// refusal in deck/__main__.py.
+const UNSUPPORTED = "FinkyDeck runs on macOS and Windows in this release. Linux and WSL are not supported.";
 
 /** @param {unknown} platform process.platform */
 function runsHere(platform) {
-  return platform === "darwin";
+  return platform === "darwin" || platform === "win32";
 }
 
 // In a remote window the workspace's folders are on another machine than the deck and its worktrees, so
@@ -304,7 +305,7 @@ const REMOTE_WINDOW = "FinkyDeck works only in a local window: this window's fol
 // Why the extension starts nothing in this window, or null when it runs: the system first, then the window.
 /** @param {{ platform: unknown, remote: unknown }} where remote: vscode.env.remoteName */
 function refusal({ platform, remote }) {
-  if (!runsHere(platform)) return MACOS_ONLY;
+  if (!runsHere(platform)) return UNSUPPORTED;
   return remote ? REMOTE_WINDOW : null;
 }
 
@@ -1940,7 +1941,7 @@ function redact(text, known = []) {
 }
 
 module.exports = {
-  readsTokenHash, MACOS_ONLY, runsHere, REMOTE_WINDOW, refusal, URL_REFUSED, loopbackUrl,
+  readsTokenHash, UNSUPPORTED, runsHere, REMOTE_WINDOW, refusal, URL_REFUSED, loopbackUrl,
   REDACTION_KINDS, redact,
   taskSections, icon, validSession, attachLine, shellKind, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
   offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, forceStopWarning, COMMAND_ACTIONS, parsePid,

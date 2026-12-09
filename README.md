@@ -5,13 +5,13 @@ own git worktree and branch, so several run while you keep working on yours. A w
 task, the project's tests check it, an optional reviewer agent reads it, and the result waits for you:
 you decide whether it becomes a pull request, and when it merges.
 
-**Status:** macOS only (public preview); Windows next. Linux and WSL are not supported.
+**Status:** macOS and Windows (public preview). Linux and WSL are not supported.
 
 <!-- SCREENSHOT overview: the sidebar beside the board grouped by epic, dark theme, made-up data -->
 
 ## What is in this repository
 
-- **The deck** (`deck/`): a small Python process on your Mac, standard library only. It keeps a queue of
+- **The deck** (`deck/`): a small Python process on your machine, standard library only. It keeps a queue of
   tasks, runs the agents, runs each project's tests in a sandbox, and serves a JSON API on `127.0.0.1`.
   It keeps running when VS Code is closed.
 - **The VS Code extension** (`vscode/`): the sidebar, the board, the task pages, the New task form and
@@ -68,7 +68,8 @@ you**, and **Attach** opens a terminal on that session.
 
 ## Requirements
 
-- macOS, with Python 3.11 or later (`brew install python@3.12`; macOS's own `python3` is older).
+- macOS or Windows, with Python 3.11 or later: `brew install python@3.12` on macOS, whose own `python3` is
+  older, or `winget install Python.Python.3.12` on Windows.
 - Git, and your account's own GitHub App, installed on each project's repository, that the deck signs in
   with: **Setup** in the sidebar creates it and signs in, as do `python3 -m deck app create` and
   `python3 -m deck signin`. The deck does not need the GitHub CLI.
@@ -151,7 +152,7 @@ The extension's `.vsix` carries no npm package, and the deck runs on Python's st
 - The deck listens on `127.0.0.1` only, and every API call needs a token. The extension keeps its token
   in VS Code's SecretStorage; the deck keeps only its hash.
 - Tests run in a macOS sandbox: writes only in the worktree, network only to this machine, and your
-  credential folders unreadable.
+  credential folders unreadable. Windows has no test sandbox in this release.
 - Known secret shapes are redacted from the deck's log, task records, reports and test output. Board
   content and the files a diff shows keep their original text.
 - The worker runs as you. Run only issues you have read.

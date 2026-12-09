@@ -1,10 +1,10 @@
 """FinkyDeck: queue work for Claude background sessions and review it in one place."""
 import sys
 
-# Before any of the deck's own imports: deck.system, which every module reaches, holds macOS's calls, and
-# elsewhere importing it would end the deck with a traceback.
-if sys.platform != "darwin":
-    sys.exit("FinkyDeck runs on macOS in this release. Windows support is next.")
+# Before any of the deck's own imports: deck.system, which every module reaches, holds macOS's and Windows's
+# calls, and elsewhere importing it would end the deck with a traceback. WSL is Linux to Python.
+if sys.platform not in ("darwin", "win32"):
+    sys.exit("FinkyDeck runs on macOS and Windows in this release. Linux and WSL are not supported.")
 
 from . import system  # it imports on an older Python too, so the check below can name the install
 
