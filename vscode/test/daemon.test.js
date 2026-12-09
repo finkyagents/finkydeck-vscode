@@ -1,5 +1,6 @@
-// daemon.js as on Windows, against a stand-in for the vscode module: which window starts again a deck that went
-// down without a Stop. No process starts: Start itself is left out, and only its notice is seen.
+// daemon.js as on Windows, against stand-ins for the vscode module, PowerShell and the process table: which window
+// starts again a deck that went down without a Stop, and how Force stop ends one. No process starts: Start itself
+// is left out, and only its notice is seen, with what a deck it started would write.
 "use strict";
 
 const test = require("node:test");
@@ -13,42 +14,92 @@ const Module = require("node:module");
 Object.defineProperty(process, "platform", { value: "win32" });
 
 const GONE = 999999999; // a pid no process has
+const NEXT = 999999998; // the deck started in its place, which goes down too
+const HUNG = 999999997; // a deck that runs, and no longer answers
 const DOWN = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+const REVIVING = "The deck stopped without a Stop; starting it again…";
+const DECK = { started: "2026-12-09T08:01:02.1234567Z", command: "C:\\Python312\\python.exe -m deck serve" };
 
-/** @param {import("node:test").TestContext} t @param {number} count */
-function windows(t, count) {
+/**
+ * Windows of one deck home, each its own daemon.js, as VS Code windows are.
+ * @param {import("node:test").TestContext} t @param {number} count
+ * @param {{ starts?: (home: string) => void, powershell?: (pid: number) => Promise<string> }} [given]
+ *   starts: what a deck started again leaves behind; powershell: what the lookup of a pid prints
+ */
+function windows(t, count, given = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-daemon-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   /** @type {string[]} */
   const notices = [];
+  /** @type {Set<number>} */
+  const live = new Set();
+  /** @type {[number, string][]} */
+  const signals = [];
+  /** @type {Record<string, Function>[]} */
+  const commands = [];
   const vscode = {
     ProgressLocation: { Notification: 15 },
     workspace: { getConfiguration: () => ({ get: () => "" }) },
-    commands: { executeCommand: async () => {} },
+    commands: { executeCommand: async () => {}, registerCommand: (/** @type {string} */ name, /** @type {Function} */ fn) => {
+      commands[commands.length - 1][name] = fn;
+      return { dispose() {} };
+    } },
     window: {
-      withProgress: async (/** @type {{ title: string }} */ { title }) => { notices.push(title); },
+      withProgress: async (/** @type {{ title: string }} */ { title }, /** @type {Function} */ task) => {
+        notices.push(title);
+        return title === REVIVING ? given.starts && given.starts(home) : task();
+      },
       showErrorMessage: async (/** @type {string} */ message) => { notices.push(message); },
+      showInformationMessage: async (/** @type {string} */ message) => { notices.push(message); },
+      // A modal's own button is pressed, as by someone who means it.
+      showWarningMessage: async (/** @type {string} */ message, /** @type {any[]} */ ...rest) => {
+        notices.push(message);
+        return rest.find((item) => typeof item === "string");
+      },
     },
   };
+  const powershell = given.powershell || (async (/** @type {number} */ pid) => (live.has(pid) ? JSON.stringify(DECK) : ""));
+  const real = require("child_process");
+  const childProcess = { ...real, execFile: (/** @type {string} */ command, /** @type {string[]} */ args, /** @type {any} */ _options,
+                                            /** @type {(error: Error | null, out?: object) => void} */ done) => {
+    if (command !== "powershell.exe") return done(Object.assign(new Error(`${command} is not here`), { code: "ENOENT" }));
+    powershell(Number(/ProcessId=([0-9]+)/.exec(args[3])[1])).then((stdout) => done(null, { stdout, stderr: "" }), done);
+  } };
   const load = /** @type {any} */ (Module)._load;
   /** @type {any} */ (Module)._load = function (/** @type {string} */ request, /** @type {any[]} */ ...rest) {
-    return request === "vscode" ? vscode : load.call(this, request, ...rest);
+    if (request === "vscode") return vscode;
+    return request === "child_process" ? childProcess : load.call(this, request, ...rest);
   };
   t.after(() => { /** @type {any} */ (Module)._load = load; });
-  delete require.cache[require.resolve("../daemon")]; // loaded again, so it takes this stand-in
+  t.mock.method(process, "kill", (/** @type {number} */ pid, /** @type {string | number} */ signal) => {
+    if (!live.has(pid)) throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+    if (signal !== 0) signals.push([pid, String(signal)]);
+    return true;
+  });
+  delete require.cache[require.resolve("../daemon")]; // loaded again, so it takes these stand-ins
   const { create } = require("../daemon");
-  const context = { extensionPath: home, globalState: { get: () => undefined, update: async () => {} } };
   const wiring = { call: async () => ({}), readState: async () => { throw DOWN; }, changed: () => {}, signIn: () => ({}),
                    settings: () => ({ home, url: "http://127.0.0.1:8770" }) };
-  return { home, notices, decks: Array.from({ length: count }, () => create(/** @type {any} */ (context), wiring)) };
+  const decks = Array.from({ length: count }, () => {
+    commands.push({});
+    const context = { extensionPath: home, subscriptions: [], globalState: { get: () => undefined, update: async () => {} } };
+    const deck = create(/** @type {any} */ (context), wiring);
+    deck.register(async () => {});
+    return { ...deck, commands: commands[commands.length - 1] };
+  });
+  return { home, notices, live, signals, decks };
+}
+
+async function settle() {
+  for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve));
 }
 
 /** @param {import("node:test").TestContext} t @param {any[]} decks */
-async function goesDown(t, decks) {
-  for (const deck of decks) deck.update({ deck: { pid: GONE } }, null);
+async function goesDown(t, decks, pid = GONE) {
+  for (const deck of decks) deck.update({ deck: { pid } }, null);
   for (const deck of decks) deck.update(null, "stopped");
   t.mock.timers.tick(5000);
-  for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve));
+  await settle();
 }
 
 test("of the windows that saw the deck go down without a Stop, one starts it again", async (t) => {
@@ -56,8 +107,8 @@ test("of the windows that saw the deck go down without a Stop, one starts it aga
   const { home, notices, decks } = windows(t, 2);
   fs.writeFileSync(path.join(home, "deck.pid"), `${GONE}\n`);
   await goesDown(t, decks);
-  assert.deepEqual(notices, ["The deck stopped without a Stop; starting it again…"]);
-  assert.deepEqual(fs.readdirSync(home), []); // deck.pid was taken, and nothing left beside it
+  assert.deepEqual(notices, [REVIVING]);
+  assert.deepEqual(fs.readdirSync(home), ["restarts.json"]); // deck.pid was taken, and nothing left beside it
 });
 
 test("a deck that stopped as asked, or that another deck replaced, is not started again", async (t) => {
@@ -79,4 +130,95 @@ test("a deck that keeps going down is started again three times in ten minutes, 
   }
   assert.equal(notices.length, 4);
   assert.match(notices[3], /^The deck stopped 3 times in 10 minutes without a Stop, so it was not started again/);
+});
+
+test("the three restarts in ten minutes are counted across every window of the deck", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { home, notices, decks } = windows(t, 2);
+  for (let time = 0; time < 4; time++) {
+    fs.writeFileSync(path.join(home, "deck.pid"), `${GONE}\n`);
+    await goesDown(t, decks);
+  }
+  assert.deepEqual(notices.slice(0, 3), [REVIVING, REVIVING, REVIVING]);
+  assert.equal(notices.length, 4, notices.join("\n"));
+  assert.match(notices[3], /^The deck stopped 3 times in 10 minutes without a Stop, so it was not started again/);
+});
+
+test("a deck started again that goes down before the view reads it is started again too", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // It answered as Start waited for it, wrote its deck.pid, and went down before the view read the deck again.
+  const { home, notices, decks: [deck] } = windows(t, 1, { starts: (home) => fs.writeFileSync(path.join(home, "deck.pid"), `${NEXT}\n`) });
+  fs.writeFileSync(path.join(home, "deck.pid"), `${GONE}\n`);
+  await goesDown(t, [deck]);
+  deck.update(null, "stopped");
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.deepEqual(notices, [REVIVING, REVIVING]);
+});
+
+test("Force stop takes deck.pid before it ends the deck, so no other window starts that deck again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { home, notices, live, signals, decks: [stopping, other] } = windows(t, 2);
+  live.add(HUNG);
+  fs.writeFileSync(path.join(home, "deck.pid"), `${HUNG}\n`);
+  for (const deck of [stopping, other]) deck.update({ deck: { pid: HUNG } }, null);
+  other.update(null, "stopped"); // the deck no longer takes connections: the other window looks again in five seconds
+  t.mock.timers.tick(4800);
+  const done = stopping.commands["finkydeck.forceStop"]();
+  await settle(); // signalled, and waiting for it to go
+  assert.deepEqual(signals, [[HUNG, "SIGTERM"]]);
+  live.delete(HUNG);
+  t.mock.timers.tick(200); // the other window looks while Force stop has yet to see it gone
+  await settle();
+  t.mock.timers.tick(500);
+  await settle();
+  await done;
+  assert.ok(!notices.includes(REVIVING), notices.join("\n"));
+  assert.ok(!fs.existsSync(path.join(home, "deck.pid")));
+  assert.deepEqual(fs.readdirSync(home), []);
+});
+
+test("Force stop that cannot end the deck leaves deck.pid as it was", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] }); // it waits ten seconds, then five more after Kill
+  const { home, notices, live, decks: [deck] } = windows(t, 1);
+  live.add(HUNG);
+  fs.writeFileSync(path.join(home, "deck.pid"), `${HUNG}\n`);
+  const done = deck.commands["finkydeck.forceStop"]();
+  await settle();
+  for (let wait = 0; wait < 40; wait++) {
+    t.mock.timers.tick(500);
+    await settle();
+  }
+  await done;
+  assert.ok(notices.some((notice) => notice.startsWith(`The deck, pid ${HUNG}, did not stop`)), notices.join("\n"));
+  assert.equal(fs.readFileSync(path.join(home, "deck.pid"), "utf8"), `${HUNG}\n`);
+  assert.deepEqual(fs.readdirSync(home), ["deck.pid"]);
+});
+
+test("Force stop signals nothing when PowerShell cannot say what runs as the pid", async (t) => {
+  /** @type {[string, () => Promise<string>][]} */
+  const lookups = [
+    ["the lookup fails", async () => { throw Object.assign(new Error("Command failed: powershell.exe"), { killed: true, signal: "SIGTERM" }); }],
+    ["the record has no command line", async () => JSON.stringify({ ...DECK, command: null })],
+  ];
+  for (const [why, powershell] of lookups) {
+    await t.test(why, async (t) => {
+      const { home, notices, live, signals, decks: [deck] } = windows(t, 1, { powershell });
+      live.add(HUNG);
+      fs.writeFileSync(path.join(home, "deck.pid"), `${HUNG}\n`);
+      await deck.commands["finkydeck.forceStop"]();
+      assert.deepEqual(signals, []);
+      assert.ok(!notices.some((notice) => /is not running/.test(notice)), notices.join("\n"));
+      assert.ok(notices.some((notice) => notice.startsWith(`Could not tell whether pid ${HUNG} is the deck`)), notices.join("\n"));
+      assert.equal(fs.readFileSync(path.join(home, "deck.pid"), "utf8"), `${HUNG}\n`);
+    });
+  }
+});
+
+test("Force stop says a pid PowerShell finds no process for is not running", async (t) => {
+  const { home, notices, signals, decks: [deck] } = windows(t, 1);
+  fs.writeFileSync(path.join(home, "deck.pid"), `${HUNG}\n`); // no such process
+  await deck.commands["finkydeck.forceStop"]();
+  assert.deepEqual(signals, []);
+  assert.ok(notices.includes(`The deck's pid ${HUNG} is not running.`), notices.join("\n"));
 });

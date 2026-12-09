@@ -218,24 +218,29 @@ test("on Windows Force stop reads a process's start and command line from PowerS
   const seen = model.parseWindowsProcess('{"started":"2026-12-09T08:01:02.1234567Z","command":"C:\\\\Python312\\\\python.exe -m deck serve"}\r\n');
   assert.deepEqual(seen, { started: "2026-12-09T08:01:02.1234567Z", command: "C:\\Python312\\python.exe -m deck serve" });
   assert.ok(model.sameProcess(seen, model.parseWindowsProcess(JSON.stringify(seen))));
-  for (const nothing of ["", "null", "{}", '{"started":"2026-12-09T08:01:02Z","command":null}', '{"started":5,"command":"x"}', "not json"]) {
-    assert.equal(model.parseWindowsProcess(nothing), null, nothing);
+  for (const nothing of ["", " \r\n"]) assert.equal(model.parseWindowsProcess(nothing), null); // no such process
+  // A record it cannot read is no proof that the process is gone.
+  for (const unread of ["null", "{}", '{"started":"2026-12-09T08:01:02Z","command":null}', '{"started":5,"command":"x"}', "not json"]) {
+    assert.throws(() => model.parseWindowsProcess(unread), /could not read/, unread);
   }
 });
 
 test("on Windows a deck that went down without a Stop is started again, a few times at most", () => {
   const minute = 60000, now = 100 * minute;
-  const decide = (given) => model.restartDecision({ platform: "win32", seen: 4242, pidFile: "4242\n", alive: false,
-                                                    restarts: [], now, ...given });
+  const decide = (given) => model.restartDecision({ platform: "win32", seen: 4242, pidFile: "4242\n", alive: false, ...given });
   assert.equal(decide({}), "restart");
-  assert.equal(decide({ restarts: [now - 30 * minute, now - 9 * minute, now - minute] }), "restart");
-  assert.equal(decide({ restarts: [now - 9 * minute, now - 5 * minute, now - minute] }), "limit");
   assert.equal(decide({ platform: "darwin" }), "forget"); // launchd keeps the deck running there, when asked to
   assert.equal(decide({ seen: null }), "forget"); // this window never saw it running, or was asked to stop it
   assert.equal(decide({ pidFile: null }), "forget"); // the deck stopped as asked, and removed its deck.pid
   assert.equal(decide({ pidFile: "5151\n" }), "forget"); // another deck, started since
   assert.equal(decide({ alive: true }), "wait"); // its process is still there: it may yet answer
+  assert.ok(model.restartAllowed([], now));
+  assert.ok(model.restartAllowed([now - 30 * minute, now - 9 * minute, now - minute], now));
+  assert.ok(!model.restartAllowed([now - 9 * minute, now - 5 * minute, now - minute], now));
   assert.deepEqual(model.recentRestarts([now - 11 * minute, now - minute], now), [now - minute]);
+  // The restarts every window shares, as restarts.json keeps them: anything else in it counts as none.
+  assert.deepEqual(model.parseRestarts(JSON.stringify([now - minute, now])), [now - minute, now]);
+  for (const nothing of [null, "", "not json", "{}", '["x", null]']) assert.deepEqual(model.parseRestarts(nothing), [], String(nothing));
 });
 
 test("uptime and port read plainly", () => {

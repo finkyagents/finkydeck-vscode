@@ -289,6 +289,13 @@ class InstallTest(DeckTest):
              self.assertRaisesRegex(OSError, "no login service for the deck on Windows.*VS Code"):
             self.install({})  # nothing on PATH, so any other check would fail first
 
+    def test_deck_install_on_windows_is_refused_before_config_toml_is_read(self):
+        # A new Windows home has no config.toml: the refusal still says why, not that the config is missing.
+        with patch.object(system, "WINDOWS", True), patch("sys.argv", ["deck", "install"]), \
+             self.assertRaisesRegex(OSError, "no login service for the deck on Windows.*VS Code"):
+            cli.main()
+        self.assertFalse((config.HOME / "config.toml").exists())
+
     def test_the_login_service_is_never_defined_on_windows(self):
         home = Path(self.temp.name)
         with patch("pathlib.Path.home", lambda: home), patch.object(system, "WINDOWS", True), \
