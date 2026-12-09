@@ -2027,6 +2027,9 @@ def tests_file(task):
 
 def begin_tests(cfg, task):
     project = cfg["projects"][task["project"]]
+    refused = preflight.sandbox_check(task["project"], project)  # set since the task started
+    if refused:
+        raise Hold(preflight.held(refused))
     tools.start_tests(work(task), project["test"], tests_file(task), [project["path"], *project["sandbox_read"]],
                       timeout=cfg["test_timeout_minutes"] * 60, prepare=project["prepare"])
     task["state"] = "testing"

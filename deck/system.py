@@ -43,10 +43,14 @@ BLOCKED_PROGRAMS = ["/bin/launchctl", "/usr/bin/open", "/usr/bin/osascript", "/u
 BLOCKED_SERVICES = ["com.apple.coreservices.launchservicesd", "com.apple.coreservices.appleevents",
                     "com.apple.SecurityServer", "com.apple.securityd"]
 
-# How to get each command the deck runs, for doctor's Setup list.
-INSTALL = {"python": "brew install python@3.12", "claude": "brew install --cask claude-code",
-           "codex": "brew install --cask codex", "copilot": "brew install copilot-cli",
-           "git": "xcode-select --install"}
+# How to get each command the deck runs, for doctor's Setup list: Homebrew's and Apple's on macOS, and on Windows
+# winget's, or npm's for Codex, which winget does not carry.
+MACOS_INSTALL = {"python": "brew install python@3.12", "claude": "brew install --cask claude-code",
+                 "codex": "brew install --cask codex", "copilot": "brew install copilot-cli", "git": "xcode-select --install"}
+WINDOWS_INSTALL = {"python": "winget install Python.Python.3.12", "claude": "winget install Anthropic.ClaudeCode",
+                   "codex": "npm install -g @openai/codex", "copilot": "winget install GitHub.Copilot",
+                   "git": "winget install Git.Git"}
+INSTALL = WINDOWS_INSTALL if WINDOWS else MACOS_INSTALL
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")  # the folders a login service's PATH ends with
 
 
@@ -475,7 +479,10 @@ def writable_again(function, name, error):
 
 
 def sandboxed(profile, args):
-    """The command line that runs `args` under the sandbox profile in the file `profile`."""
+    """The command line that runs `args` under the sandbox profile in the file `profile`. Windows has no such
+    sandbox, and the deck runs no project command without one: there it is refused."""
+    if WINDOWS:
+        raise OSError(errno.ENOSYS, "Windows has no test sandbox")
     return ["sandbox-exec", "-f", str(profile), *args]
 
 
@@ -952,6 +959,22 @@ def read_only(rights):
     if rights.lower().startswith("0x"):
         return not int(rights, 16) & ~READ_MASK
     return all(code in READ_CODES for code in codes(rights))
+
+
+def keep_private(handle, path):
+    """Let only the user reach the file at `path`, open as the descriptor `handle`, which another program may have
+    made before the deck opened it: mode 0600, or on Windows, which has no fchmod, user_only's access list. A
+    descriptor opened to write has no right to change that list there, so the file is held again by its path for
+    the change, and then checked through `handle`: a file put in its place meanwhile leaves this one refused."""
+    if not WINDOWS:
+        os.fchmod(handle, 0o600)
+        return
+    if user_alone(handle):
+        return
+    with held(path) as again:
+        keep_to_user(again)
+    if not user_alone(handle):
+        raise OSError(f"{path} was replaced while the deck made it yours alone")
 
 
 def open_private(path, flags):

@@ -9,7 +9,6 @@ FOLDERS = ("Windows opens no folder as a descriptor, and the deck reaches a task
            "boards through one")
 TURNS = ("a turn's start renames its record while the waiter holds it open, and passes the waiter its lock with "
          "pass_fds: Windows allows neither")
-LOG = "deck.log is kept private with os.fchmod, which Windows lacks"
 COMMANDS = ("the deck starts gh and an agent's status command by their bare names, and Windows starts only an .exe "
             "that way, not the .cmd that a test's fake or an npm install is")
 STOP = "stopping the deck leaves a command it runs on Windows going until the command's timeout"
@@ -260,15 +259,6 @@ GAPS = {
         test_turns.TurnTest.test_stop_ends_what_the_turn_started_that_ignores_being_asked_and_holds_no_lock
         test_turns.TurnTest.test_stop_forces_a_turn_that_ignores_being_asked_and_leaves_an_ended_turn_alone
         test_turns.TurnTest.test_what_a_session_used_adds_up_its_turns
-    """,
-    LOG: """
-        test_redact.RedactTest.test_a_begin_with_no_end_hides_at_most_key_most_of_the_log
-        test_redact.RedactTest.test_a_key_shaped_line_cut_at_line_most_leaves_nothing_of_itself
-        test_redact.RedactTest.test_a_key_whose_end_never_comes_leaves_nothing_of_itself
-        test_redact.RedactTest.test_a_secret_split_across_writes_is_redacted_whole
-        test_redact.RedactTest.test_deck_log_is_private_redacted_and_rotates
-        test_redact.RedactTest.test_nothing_after_a_begin_is_written_until_its_end
-        test_redact.RedactTest.test_serve_writes_deck_log_itself_only_when_its_standard_error_is_that_file
     """,
     COMMANDS: """
         test_agent_probe.SigninTest.test_a_status_command_that_gives_no_answer_is_written_down_apart_from_the_deck_letting_it_start

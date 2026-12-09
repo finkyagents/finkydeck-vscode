@@ -84,7 +84,7 @@ command that fixes each missing item.
 
 ## Try the deck
 
-From a checkout of this repository:
+From a checkout of this repository (on Windows, write `py` for `python3`):
 
 ```sh
 python3 -m deck init                          # writes ~/.finkydeck/config.toml, with roles for the agents found
@@ -152,7 +152,7 @@ The extension's `.vsix` carries no npm package, and the deck runs on Python's st
 - The deck listens on `127.0.0.1` only, and every API call needs a token. The extension keeps its token
   in VS Code's SecretStorage; the deck keeps only its hash.
 - Tests run in a macOS sandbox: writes only in the worktree, network only to this machine, and your
-  credential folders unreadable. Windows has no test sandbox in this release.
+  credential folders unreadable. Windows has no test sandbox in this release, so there the deck runs no `test` or `prepare` command: a task of a project that sets one is held before it starts, and `doctor` names the project.
 - Known secret shapes are redacted from the deck's log, task records, reports and test output. Board
   content and the files a diff shows keep their original text.
 - The worker runs as you. Run only issues you have read.
