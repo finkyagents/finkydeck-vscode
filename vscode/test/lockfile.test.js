@@ -43,6 +43,16 @@ test("the comparison reads major, minor and patch as numbers", () => {
   assert.ok(!atLeast("7.1.3-beta.1", "7.1.4"));
 });
 
+test("a prerelease sorts below its release, and build metadata does not count", () => {
+  assert.ok(!atLeast("7.1.3-beta.1", "7.1.3"));
+  assert.ok(!atLeast("7.1.3-beta.1", "7.1.3-beta.2"));
+  assert.ok(!atLeast("7.1.3-2", "7.1.3-10"));
+  assert.ok(!atLeast("7.1.3-alpha", "7.1.3-alpha.1"));
+  assert.ok(atLeast("7.1.3-rc.1", "7.1.3-beta.9"));
+  assert.ok(atLeast("7.1.4-beta.1", "7.1.3"));
+  assert.ok(atLeast("7.1.3+build.5", "7.1.3"));
+});
+
 for (const [name, floor] of Object.entries(FLOORS)) {
   test(`every ${name} the lockfile installs is ${floor} or later`, () => {
     const copies = installed(name);
