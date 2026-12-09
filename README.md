@@ -72,15 +72,16 @@ you**, and **Attach** opens a terminal on that session.
   older, or `winget install Python.Python.3.12` on Windows.
 - Git, and your account's own GitHub App, installed on each project's repository, that the deck signs in
   with: **Setup** in the sidebar creates it and signs in, as do `python3 -m deck app create` and
-  `python3 -m deck signin`. The deck does not need the GitHub CLI.
+  `python3 -m deck signin` (on Windows, `py -m deck app create` and `py -m deck signin`). The deck does not
+  need the GitHub CLI.
 - The agents a project's roles name, installed and signed in: Claude Code works and Codex reviews unless
   you choose others. The deck starts without them; a task whose next step needs one that is missing or
   signed out is held, naming the command that fixes it, and **Retry** runs it once that is done.
 - For the extension: desktop VS Code 1.90 or later.
 - A git checkout of each project you want to work on, with its remote on GitHub.
 
-The deck needs no Python packages. `python3 -m deck doctor` checks all of the above and prints the
-command that fixes each missing item.
+The deck needs no Python packages. `python3 -m deck doctor` (`py -m deck doctor` on Windows) checks all of
+the above and prints the command that fixes each missing item.
 
 ## Try the deck
 
@@ -143,6 +144,7 @@ names: the host GitHub redirects an Actions log to, and a project's git remote w
 | git, as you set it up | A project's SSH remote, or one not on GitHub | git's fetches and the branch Accept pushes, with your own git credentials. A push address not on GitHub must be the one the deck first read for that checkout and remote in this run: at its start, or when you add the project. |
 | Your browser | `github.com` | **Create the App**: a deck page at `127.0.0.1` has your browser send the App's manifest to GitHub. |
 | The worker and reviewer | Their own services | Claude Code, Codex and Copilot CLI run as you, with their own sign-ins: the brief, the issue and what they read in the worktree go to Anthropic, OpenAI or GitHub under each agent's own settings. That includes the end of each failed job's log, which **Fix checks** puts in its brief, and for Claude Code the files it reads in a project's `add_dirs` folders. |
+| You, running doctor's fix for a missing Codex on Windows | `chatgpt.com` | The download of Codex's own installer. The deck only names that command; it never runs it. |
 | A project's `prepare` command | What it reaches | It runs with the network open. The tests reach only this machine. |
 
 The extension's `.vsix` carries no npm package, and the deck runs on Python's standard library alone.

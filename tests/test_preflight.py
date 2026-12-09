@@ -19,6 +19,11 @@ load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 cli = command_line()
 
 
+def as_if_on(windows):
+    """preflight as it runs on Windows, or elsewhere, whatever this system is."""
+    return patch("deck.preflight.system", SimpleNamespace(WINDOWS=windows, deck_line=system.deck_line))
+
+
 class PreflightTest(ProjectTest):
     def setUp(self):
         super().setUp()
@@ -67,9 +72,9 @@ class PreflightTest(ProjectTest):
         del self.cfg["projects"]["demo"]
         self.trust(self.repo)
         self.cfg["projects"]["widgets"]["test"] = "make test"
-        with patch("deck.preflight.system", SimpleNamespace(WINDOWS=False)):
+        with as_if_on(windows=False):
             self.assertEqual(self.failing(), [])  # macOS runs it in its sandbox
-        with patch("deck.preflight.system", SimpleNamespace(WINDOWS=True)):
+        with as_if_on(windows=True):
             sandbox, = self.failing()
             self.assertEqual((sandbox["id"], sandbox["label"], sandbox["fix"]), (
                 "sandbox-widgets", "Project widgets: Windows has no test sandbox, so the deck cannot run its test or "
@@ -86,7 +91,7 @@ class PreflightTest(ProjectTest):
     def test_on_windows_the_tests_of_a_project_whose_test_command_was_set_since_its_task_started_never_start(self):
         # Refused before the task's worktree is reached, which Windows cannot open yet.
         self.cfg["projects"]["widgets"]["test"] = "make test"
-        with patch("deck.preflight.system", SimpleNamespace(WINDOWS=True)), \
+        with as_if_on(windows=True), \
                 self.assertRaisesRegex(tools.Hold, "^Project widgets: Windows has no test sandbox"):
             tasks.begin_tests(self.cfg, {"project": "widgets"})
         self.assertEqual(self.fake.prepares, [])
@@ -98,7 +103,7 @@ class PreflightTest(ProjectTest):
         self.assertEqual(task["state"], "working")
         (tasks.work(task) / "a.txt").write_text("a\n", encoding="utf-8")
         self.cfg["projects"]["widgets"]["test"] = "make test"
-        with patch("deck.preflight.system", SimpleNamespace(WINDOWS=True)):
+        with as_if_on(windows=True):
             task, = self.tick("done")
         self.assertEqual((task["state"], task["held_from"]), ("held", "working"))
         self.assertTrue(task["reason"].startswith("Project widgets: Windows has no test sandbox"), task["reason"])

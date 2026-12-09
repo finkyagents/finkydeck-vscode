@@ -170,7 +170,8 @@ class RedactTest(DeckTest):
 
     def as_if_on_windows(self, alone):
         """Windows's private-file calls, faked: user_alone answers `alone` in turn, held opens the path it is given,
-        and keep_to_user notes what it was given; os has no fchmod. What keep_to_user was given."""
+        keep_to_user notes what it was given, and the log opens as os.open opens it; os has no fchmod. What
+        keep_to_user was given."""
         kept, answers = [], iter(alone)
 
         @contextlib.contextmanager
@@ -179,7 +180,7 @@ class RedactTest(DeckTest):
 
         stack = contextlib.ExitStack()
         for name, value in (("WINDOWS", True), ("user_alone", lambda _target: next(answers)), ("held", held),
-                            ("keep_to_user", kept.append)):
+                            ("keep_to_user", kept.append), ("open_movable", lambda path, flags, mode, dir_fd=None: os.open(path, flags, mode))):
             stack.enter_context(patch.object(system, name, value))
         stack.enter_context(patch.object(os, "fchmod", side_effect=AttributeError("Windows has no os.fchmod"), create=True))
         self.addCleanup(stack.close)

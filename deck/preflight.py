@@ -100,9 +100,9 @@ def label_check(cfg, name, repo):
     try:
         missing = missing_labels(cfg, repo)
     except (Hold, ValueError, KeyError, TypeError) as error:
-        return check(f"labels-{name}", unread(repo), False, "python3 -m deck signin", str(error))
+        return check(f"labels-{name}", unread(repo), False, system.deck_line("signin"), str(error))
     return check(f"labels-{name}", unlabelled(repo, missing) if missing else label, not missing,
-                 f"python3 -m deck labels {name}", action={"kind": "labels", "project": name, "repo": repo, "labels": missing})
+                 system.deck_line(f"labels {name}"), action={"kind": "labels", "project": name, "repo": repo, "labels": missing})
 
 
 def reading(cfg, name):

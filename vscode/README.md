@@ -125,7 +125,8 @@ Every setting is described in [docs/settings.md](https://github.com/finkyagents/
 | The sidebar stays on *FinkyDeck is not running* | Press **Start the deck**. If you run the deck from a terminal, check that `finkydeck.url` names its `port` |
 
 **FinkyDeck: Show the deck's log** opens `deck.log` from the deck's home (`~/.finkydeck`), redacted. From a
-terminal, `python3 -m deck doctor` checks the deck's needs and prints the fix for each.
+terminal, `python3 -m deck doctor` (`py -m deck doctor` on Windows) checks the deck's needs and prints the fix
+for each.
 
 ## Privacy and security
 
