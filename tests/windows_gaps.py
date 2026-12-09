@@ -75,6 +75,7 @@ GAPS = {
         test_tasks.TasksTest.test_a_managed_skill_shadows_a_worktree_skill_so_the_deck_delivers_a_copy
         test_tasks.TasksTest.test_a_merge_of_a_pull_request_github_finds_conflicting_offers_resolve
         test_tasks.TasksTest.test_a_new_round_stops_the_old_session_and_still_hears_what_you_told_it
+        test_tasks.TasksTest.test_a_pair_passes_only_on_the_commit_its_reviewer_judged
         test_tasks.TasksTest.test_a_project_a_task_still_needs_stays_and_a_vanished_one_never_stops_the_pass
         test_tasks.TasksTest.test_a_project_with_no_reviewer_agent_skips_the_review
         test_tasks.TasksTest.test_a_public_accept_checks_what_it_knows_and_what_it_pushes

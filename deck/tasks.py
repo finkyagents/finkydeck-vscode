@@ -405,6 +405,56 @@ def summary():
     return [f"{id_:>{number}}  {label:<{state}}  {title}" for id_, label, title in rows]
 
 
+def pairs():
+    """A Markdown table with a row for each worker and reviewer pair, from the dev tasks the deck ran with it: the
+    pair passes once one of them merged; otherwise its latest task says how far it got, and why it waits or is held."""
+    ran = {}
+    for task in load_all():
+        if task["kind"] == "dev" and all(pair := pair_of(task)):
+            ran.setdefault(pair, []).append(task)
+    rows = [(worker, reviewer) for worker in config.WORKERS for reviewer in reviewers.REVIEWERS]
+    return ["| Worker | Reviewer | Result | Task | Pull request |", "| --- | --- | --- | --- | --- |"] + [
+        f"| {workers.label(worker)} | {workers.label(reviewer)} | {pair_cells(ran.get((worker, reviewer), []))} |"
+        for worker, reviewer in rows]
+
+
+def pair_of(task):
+    """The worker and reviewer a task ran with; for a role that has not started yet, the agent it was queued for."""
+    queued = task.get("queued_pair") or {}
+    return tuple(task.get(role) or queued.get(role, "") for role in config.ROLES)
+
+
+def passed(task):
+    """Whether the task merged a change its own worker made and its own reviewer gave the last verdict on. A worker
+    that took over after that verdict, or changed the branch again in a round no one reviewed, did not pass with that
+    reviewer; the deck's own Resolve and Fix checks rounds, which it never reviews, keep the pass."""
+    review = task.get("review") or {}
+    return (task["state"] == "merged" and (review.get("worker"), review.get("reviewer")) == pair_of(task)
+            and bool(review.get("head")) and review.get("head") == task.get("work_head"))
+
+
+def pair_cells(ran):
+    """The Result, Task and Pull request cells of a pair that ran the tasks `ran`, oldest first."""
+    if not ran:
+        return "Not run |  | "
+    merged = [task for task in ran if passed(task)]
+    task = (merged or ran)[-1]
+    result = "Pass" if merged else outcome(task)
+    return f"{result.replace('|', chr(92) + '|')} | {task['id']} | {task.get('pr') or ''}"
+
+
+def outcome(task):
+    """How far a task that did not pass got, and why it waits or is held."""
+    agents = {role: workers.label(agent) for role, agent in zip(config.ROLES, pair_of(task), strict=True)}
+    if task["state"] == "merged":
+        return f"Merged without a verdict from {agents['reviewer']} on {agents['worker']}'s change"
+    if task["state"] == "reviewing" and task.get("review_hold"):
+        label, why = f"{agents['reviewer']} review waits", task["review_hold"]
+    else:
+        label, why = state_label(task), task.get("reason")
+    return label + (f": {' '.join(why.split())}" if why else "")
+
+
 def get(number):
     path = config.HOME / "tasks" / str(int(number)) / "task.json"
     if not path.is_file():
@@ -438,6 +488,11 @@ def add(cfg, project, kind, title, prompt, issue=None, **extra):
         # Kept with the task: a later edit of issues_repo must not point its comment and close at another
         # repository's issue of the same number, nor drop the public rules from work already under way.
         task |= {"issues_repo": config.issues_of(cfg["projects"][project]), "public": config.public(cfg["projects"][project])}
+    if kind == "dev":
+        # Who the project names for each role as the task queues, so `deck pairs` can show a task held before either
+        # agent started. The roles' own fields, set as each starts, take precedence over it.
+        reviewing = cfg["projects"][project]["reviewer"]["agent"] and reviewers.chosen(cfg["projects"][project])[0].name
+        task["queued_pair"] = {"worker": workers.of(cfg, project).name, "reviewer": reviewing or ""}
     if kind == "command":
         task["stage"] = stage(cfg, task)
     want_board(cfg, task, "queued")
@@ -1911,6 +1966,10 @@ def collect(cfg, task):
         task["unreviewed"] = task["resolved"] = task["round"]
     if task.pop("fixing", None):
         task["unreviewed"] = task["round"]
+    if task.get("unreviewed") != task["round"]:
+        # The worker's own change, as against the deck's merge or check fix: `deck pairs` passes a pair only on a
+        # verdict on this commit.
+        task["work_head"] = task["head"]
     if task["head"] == task["base"]:
         raise Hold("The session finished without changing any file; read its report and log")
     if task["kind"] == "spec" and task["spec_path"] not in tree_git(
@@ -2433,7 +2492,7 @@ def step_reviewing(cfg, task):
         return
     review = tools.read_review(result)
     task["review"] = {"verdict": review["verdict"], "summary": review["summary"], "round": task["round"],
-                      "reviewer": task.get("reviewer", "")}
+                      "reviewer": task.get("reviewer", ""), "worker": task.get("worker", ""), "head": task["head"]}
     task["reviewed"] = {"round": task["round"], "head": task["head"]}
     if not sends_back(cfg, review) or not revises(cfg, task):
         task["state"] = "ready"

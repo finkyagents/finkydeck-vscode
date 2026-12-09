@@ -251,7 +251,8 @@ class TasksTest(ProjectTest):
         self.assertEqual(tasks.tree_git(self.cfg, task, "status", "--porcelain"), "")
         task, = self.tick("done")
         self.assertEqual((task["state"], task["review"]["verdict"]), ("ready", "APPROVED"))
-        self.assertEqual(task["review"]["reviewer"], "codex")  # the verdict keeps the agent that gave it
+        # the verdict keeps the agent that gave it, and the worker whose change it judged
+        self.assertEqual((task["review"]["reviewer"], task["review"]["worker"]), ("codex", "claude"))
         with self.assertRaises(tools.Hold):
             tasks.merge(self.cfg, task)
         tasks.accept(self.cfg, task)
@@ -1242,6 +1243,21 @@ class TasksTest(ProjectTest):
         self.assertNotIn("The owner read the work", task["revision"])
         self.assertNotIn("Take the finding", " ".join(web.notes(task, self.cfg)))
 
+    def test_a_pair_passes_only_on_the_commit_its_reviewer_judged(self):
+        """A change the same worker makes after the verdict, in a round no one reviews, leaves the pair without a pass."""
+        task = self.at_the_limit()
+        self.assertEqual(task["review"]["head"], task["head"])
+        self.assertTrue(tasks.passed(task | {"state": "merged"}))
+        self.cfg["projects"]["demo"]["reviewer"] = self.cfg["projects"]["demo"]["reviewer"] | {"agent": ""}
+        tasks.revise(self.cfg, task, "Change a.txt again.")
+        task, = self.tick()
+        self.edit(task, "two\n")
+        for _ in range(2):
+            task, = self.tick("done")
+        self.assertEqual((task["state"], task["round"], task["review"]["round"]), ("ready", 2, 1))
+        self.assertEqual((task["review"]["worker"], task["review"]["reviewer"]), ("claude", "codex"))
+        self.assertFalse(tasks.passed(task | {"state": "merged"}))
+
     def test_send_back_returns_after_one_round_even_with_automatic_rounds_left(self):
         task = self.at_the_limit()
         self.cfg["review_rounds"] = 5
@@ -2179,6 +2195,7 @@ class TasksTest(ProjectTest):
         reviews = len(self.fake.reviews)
         task, = self.tick("done")  # the tests passed: Claude's merge is not sent to Codex
         self.assertEqual((task["state"], len(self.fake.reviews)), ("ready", reviews))
+        self.assertTrue(tasks.passed(task | {"state": "merged"}))  # the deck's merge round keeps the pair's pass
         tasks.accept(self.cfg, task)  # GitHub need not list the new head yet: the task's own PR is kept
         self.assertEqual((task["state"], task["pr"], task["pr_head"]), ("pr_open", "https://github.com/o/r/pull/7", task["head"]))
         self.assertEqual(tools.git("rev-parse", f"origin/{task['branch']}", cwd=self.repo).strip(), task["head"])

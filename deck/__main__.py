@@ -363,6 +363,7 @@ def parser():
     sub.add_parser("serve", help="run the API the VS Code extension reads, and the task loop").add_argument("--port", type=int)
     sub.add_parser("install", help="start the deck at login (macOS LaunchAgent)")
     sub.add_parser("list", help="print every task's id, state and title")
+    sub.add_parser("pairs", help="print, as a Markdown table, whether each worker and reviewer pair took a dev task to a merge")
     code = sub.add_parser("vscode", help="build the VS Code extension and install it with `code`")
     code.add_argument("--checkout", action="store_true",
                       help="make Start run this checkout, with this Python, instead of the deck the extension carries")
@@ -471,6 +472,11 @@ def list_command(_args):
         print(line)
 
 
+def pairs_command(_args):
+    for line in tasks.pairs():
+        print(line)
+
+
 def vscode_command(args):
     if not (vsix.SOURCE / "package.json").is_file():
         raise ValueError("`deck vscode` packages the extension from a FinkyDeck checkout, and this is not one")
@@ -541,7 +547,7 @@ def reap_command(_args):
 
 # The actions that do not read config.toml, so they run before there is one, or while it is wrong.
 WITHOUT_CONFIG = {"doctor": doctor_command, "init": init_command, "add-project": add_project_command,
-                  "config": config_command, "pair": tokens.command, "list": list_command, "vscode": vscode_command,
+                  "config": config_command, "pair": tokens.command, "list": list_command, "pairs": pairs_command, "vscode": vscode_command,
                   "reap": reap_command, "signin": signin_command, "signout": signout_command,
                   "app-key": app_key_command}
 
