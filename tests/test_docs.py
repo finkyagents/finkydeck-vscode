@@ -260,6 +260,12 @@ def sends_where():
     return text[start:end if end >= 0 else len(text)]
 
 
+def sends_rows():
+    """The section's table, as (from, to, what) for each row below its heading."""
+    rows = [line.strip("|").split("|") for line in sends_where().splitlines() if line.startswith("| ")]
+    return [tuple(cell.strip() for cell in row) for row in rows[1:] if len(row) == 3]
+
+
 def shipped_sources():
     """The deck's modules and the extension's scripts, the code a user runs; tests and node_modules aside."""
     return [*sorted((ROOT / "deck").glob("*.py")), *sorted((ROOT / "vscode").glob("*.js")),
@@ -283,6 +289,27 @@ class SendsWhereTest(unittest.TestCase):
 
     def test_it_says_there_is_no_telemetry(self):
         self.assertRegex(sends_where(), r"no telemetry")
+
+    def test_it_names_the_destinations_not_on_github(self):
+        """A log GitHub redirects to another host, and a push to a remote not on GitHub, leave the machine for a
+        host neither GitHub's API nor an agent's service: the opening says so, and each has its own row."""
+        opening = sends_where().split("\n|", 1)[0]
+        self.assertRegex(opening, r"redirect")
+        self.assertRegex(opening, r"not on GitHub")
+        self.assertTrue(any("redirect" in to and "log" in what for _, to, what in sends_rows()))
+        self.assertTrue(any("not on GitHub" in to and "push" in what for _, to, what in sends_rows()))
+
+    def test_it_says_which_credential_each_github_call_carries(self):
+        """The App's manifest code goes with no sign-in; a JWT the App's key signs mints its installation tokens."""
+        github = " ".join(what for _, to, what in sends_rows() if "`api.github.com`" in to)
+        self.assertRegex(github, r"one-time code[^.]*no sign-in")
+        self.assertRegex(github, r"JWT[^.]*private key[^.]*installation token")
+
+    def test_it_names_what_reaches_an_agent(self):
+        """A failed check's log goes into a Fix checks brief, and Claude Code reads a project's add_dirs folders."""
+        agents = " ".join(what for source, _, what in sends_rows() if "worker" in source)
+        self.assertRegex(agents, r"log[^.]*\*\*Fix checks\*\*")
+        self.assertRegex(agents, r"Claude Code[^.]*`add_dirs`")
 
     def test_the_extension_ships_no_npm_package(self):
         package = json.loads(read("vscode/package.json"))
