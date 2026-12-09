@@ -27,18 +27,19 @@ GitHub, running a reviewer and landing the work. A stage skill keeps to them:
 - **It writes `DECK_REPORT.md`** at the top of the worktree and leaves it uncommitted: what it did, how it
   checked it, and any question only the owner can answer. The report becomes the pull request's body. In a
   project whose code is public and whose issues are private, its first line is `# ` and the pull request's
-  title, and the session never writes the issue's number, its repository's name or its text, or a research or
-  spec ID, into code, comments, tests, commit messages or the report, though the brief quotes the issue:
-  Accept scans what it pushes and holds the task when one names something private. See
-  [Public code, private issues](public-private.md).
+  title, and the session never writes the issue's number, its repository's name or paths, a research or spec ID,
+  or text from the issue or its spec into code, comments, tests, commit messages or the report, though the
+  brief quotes the issue. Accept scans what it pushes against the project's
+  [deny list](public-private.md#the-deny-list) and holds the task when a pattern matches: it catches only what
+  a pattern names.
 - **It asks the owner through the agent's question tool.** On Claude Code that is `AskUserQuestion`: the
   session waits, the deck shows the question in VS Code, the owner answers in the session, and the same turn
   goes on. It never ends a turn on a question in plain text: the deck collects a finished turn as finished
-  work, commits it and sends it to tests and review, or holds the task when the branch has no change. Copilot
-  runs with `--no-ask-user` and has no question tool, and Copilot's turns never wait: a question it cannot
-  settle goes in `DECK_REPORT.md`, which comes to the owner with the finished work. On either agent, only two
-  turns end on words for the owner and wait for the answer: a `decision` session's first turn, while it has
-  changed no file, and a `tickets` command's reply.
+  work, commits it and sends it to tests and review, or holds the task when the branch has no change. On
+  either agent, only two turns end on words for the owner and wait for the answer: a `decision` session's
+  first turn, while it has changed no file, and a `tickets` command's reply. Copilot runs with
+  `--no-ask-user` and has no live question tool: in any other turn, a question it cannot settle goes in
+  `DECK_REPORT.md`, which comes to the owner with the finished work.
 - **It does the work in the session.** A subagent may search or read for it, but a turn that ends while a
   background subagent still works is collected as finished. It starts no reviewer of its own: the project's
   reviewer reads the branch once the session finishes.
@@ -48,7 +49,9 @@ come first, and the skill's other steps, its conventions for code, tests and not
 
 ## Revision rounds
 
-A round's work is tested, when the project has a `test` command, then reviewed. When the test run fails, or
+A round's work is tested when the project has a `test` command. It is then reviewed when the project has a
+reviewer, `reviewer.agent` (see [Roles](settings.md#roles)), and the tests passed or there were none to run.
+A failed run is not reviewed: it starts a revision round or comes to you as Ready. When the test run fails, or
 the reviewer's findings include one at least as serious as `revise_on`, the deck starts a revision round by
 itself while the task has run fewer rounds than `review_rounds`. Past that, and after a round you sent back,
 the work comes to you as Ready, with the failed run or the findings. **Send back** on Ready work starts one
@@ -61,9 +64,9 @@ asks.
 ## What each stage receives
 
 Each brief has the task's title, its text and the rules above. A task run from an issue's card also has
-the issue, where to read it, and its body and comments as the deck read them when the task was queued; a
-task queued with `python3 -m deck add` has none. What the owner told earlier sessions of the task is quoted
-only once the owner has said something.
+the issue, where to read it, and its body and the comments of its repository's owner, members and
+collaborators, as the deck read them when the task was queued; a task queued with `python3 -m deck add` has
+none. What the owner told earlier sessions of the task is quoted only once the owner has said something.
 
 ### `research`
 
@@ -125,8 +128,8 @@ prints a row per stage, as `doctor` does, and exits 1 when one fails. A stage fa
 
 - no `SKILL.md` in the folder: the stage is missing;
 - a `SKILL.md` that cannot be read as UTF-8;
-- no frontmatter between two `---` lines, each a line of its own, or one whose `description` is missing or
-  empty, which Copilot needs to load the skill;
+- no frontmatter between two `---` lines, each a line of its own, or one whose `description` is missing,
+  empty, a comment alone or a plain `null`, which Copilot needs to load the skill;
 - a frontmatter `name` other than its folder's, the name `workflows.<stage>` gives and the session is told
   to use.
 
