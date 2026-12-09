@@ -40,8 +40,10 @@ class CiWorkflow(unittest.TestCase):
         # would run a fork's code with the base repository's token.
         for path in sorted(WORKFLOWS.glob("*.yml")):
             text = path.read_text(encoding="utf-8")
+            # A workflow that only a person can start never runs for a fork; the release reads its App's key.
+            by_hand = re.search(r"\non:\n  workflow_dispatch:\n(    .*\n)*\n", text)
             with self.subTest(path.name):
-                self.assertNotIn("secrets.", text)
+                self.assertTrue(by_hand or "secrets." not in text)
                 self.assertNotIn("pull_request_target", text)
                 self.assertNotIn("workflow_run", text)
 
