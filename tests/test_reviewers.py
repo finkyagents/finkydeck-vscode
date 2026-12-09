@@ -125,12 +125,23 @@ class ReviewersTest(ProjectTest):
         # The deck named no model, so a trusted settings file chose Opus; a subagent ran on Haiku.
         task, model = self.same_agent_review({}, "claude-sonnet-5-5", "claude-opus-5-5", ("claude-haiku-5-5", True),
                                              "<synthetic>")
-        self.assertEqual((task["worker_ran"], model), ("claude-opus-5-5", "claude-opus-5-5"))
+        self.assertEqual((task["worker_ran"], model), ({"agent": "claude", "model": "claude-opus-5-5"}, "claude-opus-5-5"))
+
+    def test_a_revision_on_another_agent_does_not_pass_its_reviewer_the_first_worker_s_model(self):
+        task, _ = self.same_agent_review({}, "claude-opus-5-5")
+        # Both roles move to Copilot before a revision: its reviewer is on the revision's worker's agent, but the
+        # model the first round ran is Claude's, which would mean nothing to Copilot.
+        project = self.cfg["projects"]["demo"]
+        project.update(worker={"agent": "copilot"}, reviewer={"agent": "copilot"})
+        revised = task | {"round": 2, "worker": "copilot"}
+        self.assertIsNone(tasks.worker_model(self.cfg, revised, "copilot", project["reviewer"]).get("model"))
+        project["worker"] = {"agent": "copilot", "model": "gpt-5.4"}
+        self.assertEqual(tasks.worker_model(self.cfg, revised, "copilot", project["reviewer"]).get("model"), "gpt-5.4")
 
     def test_a_same_agent_reviewer_takes_the_model_the_deck_gave_the_worker_over_its_transcript(self):
         # The session's own transcript, which the work under review could reach, cannot lower its reviewer.
         task, model = self.same_agent_review({"model": "opus"}, "claude-haiku-5-5")
-        self.assertEqual((task["worker_ran"], model), ("opus", "opus"))
+        self.assertEqual((task["worker_ran"], model), ({"agent": "claude", "model": "opus"}, "opus"))
         # A transcript's model is passed only when it reads as a model name.
         with patch.object(tools, "transcript_rows", lambda uuid: [
                 {"type": "assistant", "message": {"model": "--dangerously-skip-permissions"}}]):
