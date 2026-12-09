@@ -8,7 +8,9 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import windows_gaps
 from support import command_line, fake_command, inline_threads, private
 
 from deck import config, tools
@@ -51,6 +53,30 @@ class SupportTest(unittest.TestCase):
             config.write_private(mine, "x")
             shared.write_text("x", encoding="utf-8")
             self.assertEqual((private(mine), private(shared)), (True, False))
+
+
+class WindowsGapsTest(unittest.TestCase):
+    def test_each_test_listed_is_there_once_and_its_module_skips_it_on_windows(self):
+        names = [name for names in windows_gaps.GAPS.values() for name in names.split()]
+        self.assertEqual(len(names), len(set(names)))
+        for name in names:
+            module, kind, method = name.split(".")
+            with self.subTest(name):
+                loaded = __import__(module)
+                self.assertIs(loaded.load_tests, windows_gaps.skip_gaps)
+                self.assertTrue(callable(getattr(getattr(loaded, kind), method)))
+
+    def test_a_listed_test_is_skipped_on_windows_alone_with_its_gap_as_the_reason(self):
+        first = next(iter(windows_gaps.SKIPPED))
+        module = __import__(first.split(".")[0])
+        listed = {name for name in windows_gaps.SKIPPED if name.startswith(f"{module.__name__}.")}
+        for platform, skipped in (("darwin", set()), ("win32", listed)):
+            with self.subTest(platform), patch("sys.platform", platform):
+                tests = {test.id(): getattr(test, test._testMethodName)
+                         for test in windows_gaps.each(unittest.defaultTestLoader.loadTestsFromModule(module))}
+                marked = {name for name, method in tests.items() if getattr(method, "__unittest_skip__", False)}
+                self.assertEqual(marked & windows_gaps.SKIPPED.keys(), skipped)
+        self.assertEqual(tests[first].__unittest_skip_why__, f"not yet on Windows: {windows_gaps.SKIPPED[first]}")
 
 
 if __name__ == "__main__":
