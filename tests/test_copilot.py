@@ -16,7 +16,8 @@ from support import DeckTest, ProjectTest
 from deck import config, copilot, system, tasks, tools, turns, web, workers
 
 OWN = "3c688d3c-5087-4907-abb4-5954d325c53e"
-# The fake copilot: names its arguments, the DECK_PASS_ variables it was given and the home it keeps its sessions in, starts a session (or resumes the one --session-id names), calls a
+# The fake copilot: names its arguments, the DECK_PASS_ variables it was given, the home it keeps its sessions in and the
+# folders it looks for added skills in (COPILOT_SKILLS_DIRS, a comma-separated list), starts a session (or resumes the one --session-id names), calls a
 # tool, waits for its gate file, then ends as the gate's text says: "" done, "limit" at a rate limit, "fail"
 # on a model that is not there. Its AI credits so far are counted across the session's turns, as Copilot's are.
 FAKE = textwrap.dedent("""\
@@ -29,7 +30,8 @@ FAKE = textwrap.dedent("""\
     def say(kind, **event):
         print(json.dumps({"type": kind, **event}), flush=True)
     say("fake.args", args=args, env=sorted(key for key in os.environ if key.startswith("DECK_PASS_")),
-        home=os.environ.get("COPILOT_HOME") or os.path.join(os.environ["HOME"], ".copilot"))
+        home=os.environ.get("COPILOT_HOME") or os.path.join(os.environ["HOME"], ".copilot"),
+        skills=[part for part in os.environ.get("COPILOT_SKILLS_DIRS", "").split(",") if part])
     say("session.resume" if resumed else "session.start", data={} if resumed else {"sessionId": own})
     say("assistant.message", data={"content": "", "toolRequests": [{"name": "view"}]})
     deadline = time.monotonic() + 60
@@ -65,7 +67,8 @@ class FakeCopilot:
     @staticmethod
     def args(task_id, session_id, number, key="args"):
         """The arguments the fake copilot was given for a turn, once it has said them; key="env" for the
-        DECK_PASS_ variables it was started with, key="home" for the home it keeps its sessions in."""
+        DECK_PASS_ variables it was started with, key="home" for the home it keeps its sessions in, key="skills" for
+        the folders it looks for added skills in."""
         path = turns.session_folder(session_id)
         assert path.parent.parent.name == str(task_id)
         deadline = time.monotonic() + 10
@@ -126,6 +129,26 @@ class CopilotTurnTest(DeckTest):
         # Copilot counts a session's credits across its turns: the second turn's total holds the first's.
         self.assertAlmostEqual(self.worker.spent(session_id), 0.370572)
         self.assertEqual([item["text"] for item in self.worker.heard(session_id)[0]], ["Use blue"])
+
+    def test_every_turn_finds_the_skills_the_deck_delivered_ahead_of_the_owners_own_added_folders(self):
+        delivered = Path(self.temp.name) / "deck-skills"
+        with patch.dict(os.environ, {"COPILOT_SKILLS_DIRS": "~/mine"}):
+            session_id = self.worker.start(self.work, "deck-7-1700000000", "Add a file", "auto",
+                                           pass_env=["COPILOT_SKILLS_DIRS"], skills=[delivered])
+            self.fake.gate.write_text("", encoding="utf-8")
+            settle(self.worker, session_id, "done")
+            self.fake.gate.unlink()
+            self.worker.answer(self.work, session_id, session_id, "Use blue", pass_env=["COPILOT_SKILLS_DIRS"])
+            self.fake.gate.write_text("", encoding="utf-8")
+            settle(self.worker, session_id, "done")
+        # Of two added skills with one name, Copilot runs the one in the folder it finds first.
+        self.assertEqual([self.fake.args(7, session_id, number, "skills") for number in (1, 2)],
+                         [[str(delivered / ".claude" / "skills"), "~/mine"]] * 2)
+        self.fake.gate.unlink()
+        session_id = self.worker.start(self.work, "deck-8-1700000000", "Add a file", "auto")
+        self.fake.gate.write_text("", encoding="utf-8")
+        settle(self.worker, session_id, "done")
+        self.assertEqual(self.fake.args(8, session_id, 1, "skills"), [])
 
     def test_a_turn_fails_with_copilot_s_error_or_stops_at_a_rate_limit(self):
         for task, said, reading in (("7", "fail", ("failed", 'Execution failed: Model "gpt-0" is not available.')),
@@ -329,6 +352,59 @@ class CopilotCommandTest(DeckTest):
         with self.assertRaisesRegex(tools.Hold, "add_dirs"):
             copilot.Copilot().command("Go", "auto", "", "", ("/srv/docs",), "/srv/deck/settings.json")
 
+    def test_a_skills_folder_whose_path_has_a_comma_holds_since_copilot_splits_its_list_there(self):
+        with self.assertRaisesRegex(tools.Hold, "comma"):
+            workers.named("copilot").environment((), [Path("/deck,home/tasks/7/deck-skills")])
+
+    def test_a_copy_for_copilot_takes_its_new_name_in_its_folder_and_its_frontmatter_alone(self):
+        found = {}
+        for head in ("---\nname: build-it\ndescription: A test skill.\n---\n", "---\ndescription: No name.\n---\n", ""):
+            source = Path(self.temp.name) / "skills" / "build-it"
+            source.mkdir(parents=True, exist_ok=True)
+            (source / "SKILL.md").write_text(f"{head}Say name: build-it as you start.\n", encoding="utf-8")
+            added, = tasks.deliver({"id": "7"}, source, "deck-skills-build-it")
+            copy = Path(added) / ".claude" / "skills" / "deck-skills-build-it" / "SKILL.md"
+            found[head] = copy.read_text(encoding="utf-8")
+        # A skill named nowhere takes its folder's name.
+        self.assertEqual(list(found.values()), [
+            "---\nname: deck-skills-build-it\ndescription: A test skill.\n---\nSay name: build-it as you start.\n",
+            "---\ndescription: No name.\n---\nSay name: build-it as you start.\n", "Say name: build-it as you start.\n"])
+
+    def copied(self, head, mode=0o644):
+        """The SKILL.md that tasks.deliver copies for Copilot as deck-skills-build-it, of a skill build-it whose
+        frontmatter is `head`, and the copy's mode."""
+        source = Path(self.temp.name) / "skills" / "build-it"
+        source.mkdir(parents=True, exist_ok=True)
+        (source / "SKILL.md").unlink(missing_ok=True)
+        (source / "SKILL.md").write_text(f"{head}Say name: build-it as you start.\n", encoding="utf-8")
+        (source / "SKILL.md").chmod(mode)
+        added, = tasks.deliver({"id": "7"}, source, "deck-skills-build-it")
+        copy = Path(added) / ".claude" / "skills" / "deck-skills-build-it" / "SKILL.md"
+        return copy.read_text(encoding="utf-8"), copy.stat().st_mode & 0o777
+
+    def test_a_copy_for_copilot_takes_its_new_name_however_its_yaml_frontmatter_writes_the_old_one(self):
+        body = "Say name: build-it as you start.\n"
+        for head, renamed in (
+                ('---\n"name": build-it\ndescription: A quoted key.\n---\n', "---\nname: deck-skills-build-it\ndescription: A quoted key.\n---\n"),
+                ("---\ndescription: A block value.\nname: >-\n  build-it\n\nlicense: MIT\n---\n",
+                 "---\ndescription: A block value.\nname: deck-skills-build-it\nlicense: MIT\n---\n"),
+                ("---\n'name':\n  build-it\nname: build-it\nmetadata:\n  name: kept\n---\n",
+                 "---\nname: deck-skills-build-it\nmetadata:\n  name: kept\n---\n")):
+            self.assertEqual(self.copied(head), (renamed + body, 0o644), head)
+
+    def test_a_read_only_skill_is_copied_for_copilot_under_its_new_name_and_stays_read_only(self):
+        self.assertEqual(self.copied("---\nname: build-it\n---\n", 0o444),
+                         ("---\nname: deck-skills-build-it\n---\nSay name: build-it as you start.\n", 0o444))
+
+    def test_every_name_a_skill_s_frontmatter_may_give_it_is_taken_from_the_copy(self):
+        place = Path(self.temp.name) / "found"
+        for folder, head in (("one", "name: first\nname: second\n"), ("two", 'name: "deck\\x2dskills"\n'),
+                             ("three", "name: 'it''s'\n")):
+            (place / folder).mkdir(parents=True)
+            (place / folder / "SKILL.md").write_text(f"---\n{head}---\nWork.\n", encoding="utf-8")
+        # YAML reads a repeated key as its last value, and a quoted value with its escapes undone.
+        self.assertLessEqual({"one", "first", "second", "two", "deck-skills", "three", "it's"}, tasks.skill_names(place))
+
     def test_the_events_copilot_prints_are_read_for_its_session_its_words_and_its_credits(self):
         events = [{"type": "session.start", "data": {"sessionId": OWN}},
                   {"type": "assistant.message", "data": {"content": "Reading."}},
@@ -380,6 +456,78 @@ class CopilotTaskTest(ProjectTest):
         task = self.pass_until(number, lambda task: task["state"] not in ("working", "testing", "reviewing"))
         self.assertEqual((task["state"], len(self.fake.reviews), self.fake.launched), ("ready", 1, []))
         self.assertEqual(json.loads(tasks.review_file(task).read_text(encoding="utf-8"))["verdict"], "APPROVED")
+
+    def test_a_dev_stage_on_copilot_runs_the_skill_from_the_skills_path_as_a_copy_outside_the_worktree(self):
+        skills = Path(self.temp.name).resolve() / "dev-skills"
+        source = self.skill(skills, "build-it", "Write the tests first.\n")
+        # Copilot runs the worktree's skill over an added one of its name, and has no other name for the added one.
+        self.skill(self.repo / ".claude" / "skills", "build-it", "From the repository.\n")
+        for args in (["add", "-A"], ["commit", "-qm", "A committed skill"], ["push", "-q", "origin", "main"]):
+            tools.git(*args, cwd=self.repo)
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": "build-it"}, "skills_path": str(skills)}
+        number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")["id"]
+        task = self.pass_until(number, lambda task: task["state"] == "working")
+        copies = tasks.folder(task) / "deck-skills" / ".claude" / "skills"
+        self.assertEqual(FakeCopilot.args(number, task["session_id"], 1, "skills"), [str(copies)])
+        # The copy is named, in its folder and its SKILL.md, as no skill of the project, Copilot or a plugin is.
+        self.assertEqual([path.name for path in copies.iterdir()], ["deck-skills-build-it"])
+        self.assertEqual((copies / "deck-skills-build-it" / "SKILL.md").read_text(encoding="utf-8"),
+                         source.read_text(encoding="utf-8").replace("name: build-it", "name: deck-skills-build-it"))
+        prompt = next(arg for arg in FakeCopilot.args(number, task["session_id"], 1) if arg.startswith("--prompt="))
+        self.assertIn("Use the deck-skills-build-it skill", prompt)
+        # Attach reopens the session in a terminal of its own, which finds the copy as its turns did.
+        self.assertEqual(workers.named("copilot").attach_env(task["session_id"])[copilot.SKILLS_DIRS], str(copies))
+        self.assertNotIn("Write the tests first and see them fail", prompt)  # not the deck's brief
+        self.assertEqual(tasks.tree_git(self.cfg, task, "status", "--porcelain", "--ignored"), "")
+
+    def started_with_skill(self, name, pass_env=()):
+        """A dev task on Copilot whose stage skill `name` is in the skills_path, once it is working: its copies' folder
+        and the brief its session was given. What the test put in the repository is committed and pushed first."""
+        skills = Path(self.temp.name).resolve() / "dev-skills"
+        self.skill(skills, name)
+        for args in (["add", "-A"], ["commit", "-qm", "Skills of the project"], ["push", "-q", "origin", "main"]):
+            tools.git(*args, cwd=self.repo)
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": name}, "skills_path": str(skills), "pass_env": list(pass_env)}
+        number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")["id"]
+        task = self.pass_until(number, lambda task: task["state"] == "working")
+        prompt = next(arg for arg in FakeCopilot.args(number, task["session_id"], 1) if arg.startswith("--prompt="))
+        return tasks.folder(task) / "deck-skills" / ".claude" / "skills", prompt
+
+    def test_the_copy_for_copilot_takes_a_name_no_skill_copilot_finds_before_it_has(self):
+        # Copilot runs a project skill, or one of its own, over an added one of the same name: by its folder's
+        # name, or by the name its SKILL.md gives.
+        self.skill(self.repo / ".github" / "skills", "deck-skills-build-it")
+        own = Path(self.temp.name).resolve() / "copilot-home"
+        mine = own / "skills" / "mine" / "SKILL.md"
+        mine.parent.mkdir(parents=True)
+        mine.write_text("---\nname: 'deck-skills-build-it-2'\ndescription: Mine.\n---\nMine.\n", encoding="utf-8")
+        with patch.dict(os.environ, {"COPILOT_HOME": str(own)}):
+            copies, prompt = self.started_with_skill("build-it", ["COPILOT_HOME"])
+        self.assertEqual([path.name for path in copies.iterdir()], ["deck-skills-build-it-3"])
+        self.assertIn("name: deck-skills-build-it-3\n", (copies / "deck-skills-build-it-3" / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertIn("Use the deck-skills-build-it-3 skill", prompt)
+
+    def test_the_copy_of_a_skill_with_a_long_name_takes_one_copilot_accepts(self):
+        name = "build-" + "x" * 58  # the longest name Copilot takes for a skill: 64 characters
+        cut = f"deck-skills-build-{'x' * 46}"
+        self.skill(self.repo / ".claude" / "skills", cut)
+        copies, prompt = self.started_with_skill(name)
+        told = f"deck-skills-build-{'x' * 44}-2"
+        self.assertEqual(([path.name for path in copies.iterdir()], len(told)), ([told], 64))
+        self.assertIn(f"Use the {told} skill", prompt)
+
+    def test_a_deck_home_relative_to_the_deck_s_folder_gives_copilot_the_copy_s_absolute_folder(self):
+        skills = Path(self.temp.name).resolve() / "dev-skills"
+        self.skill(skills, "build-it")
+        self.cfg["projects"]["demo"] |= {"workflows": {"dev": "build-it"}, "skills_path": str(skills)}
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(config.HOME.parent)
+        with patch("deck.config.HOME", Path(config.HOME.name)):
+            number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")["id"]
+            task = self.pass_until(number, lambda task: task["state"] == "working")
+            folders = FakeCopilot.args(number, task["session_id"], 1, "skills")
+            # Copilot runs in the worktree, so a folder relative to the deck's own would lead elsewhere.
+            self.assertEqual(folders, [str(tasks.folder(task).absolute() / "deck-skills" / ".claude" / "skills")])
 
     def test_a_later_session_is_given_what_earlier_sessions_left_of_the_cap(self):
         task = {"id": "7", "project": "demo", "earlier": ["deck-7-1"], "session_uuid": "deck-7-2"}

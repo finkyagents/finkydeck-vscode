@@ -32,10 +32,9 @@ class PreflightTest(ProjectTest):
         self.cfg["projects"]["widgets"] |= {"add_dirs": [str(self.shared)], "settings": str(settings)}
 
     def doctor(self):
-        """doctor's report, with the deck's commands on PATH and gh signed in."""
+        """doctor's report, with the deck's commands on PATH."""
         self.write_config("")
-        with patch("deck.config.load", return_value=self.cfg), patch("deck.__main__.shutil.which", lambda name: f"/bin/{name}"), \
-                patch("deck.__main__.github_scopes", return_value=cli.check("gh-auth", "gh signed in", True)):
+        with patch("deck.config.load", return_value=self.cfg), patch("deck.__main__.shutil.which", lambda name: f"/bin/{name}"):
             return cli.doctor()
 
     def test_an_untrusted_add_dirs_folder_and_a_missing_label_each_give_one_failed_check_naming_its_fix(self):
@@ -140,18 +139,19 @@ class PreflightTest(ProjectTest):
         self.assertEqual(self.tick()[0]["reason"], f"add_dirs: {gone} is not a folder")
 
     def test_labels_that_cannot_be_read_fail_the_check_and_hold_the_start_with_its_fix(self):
-        with patch("deck.github.client", lambda: github.Client(github.GhToken(), handlers=(FakeAPI(self.fake),))), \
-                patch.object(self.fake, "gh_answer", side_effect=FileNotFoundError(2, "No such file or directory", "gh")):
-            unread, = self.failing()  # gh, which gives the deck its token, is not installed
+        with patch("deck.github.client", lambda: github.Client(github.DeviceToken(""), handlers=(FakeAPI(self.fake),))), \
+                patch("deck.system.keychain_read", return_value=None):
+            unread, = self.failing()  # the Keychain keeps no sign-in
         self.assertEqual((unread["label"], unread["fix"], unread["detail"]),
-                         (preflight.unread("acme/widgets"), "gh auth status", "gh did not run: [Errno 2] No such file or directory: 'gh'"))
+                         (preflight.unread("acme/widgets"), "python3 -m deck signin",
+                          "FinkyDeck is not signed in to GitHub; sign in with: python3 -m deck signin"))
         tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
         with patch.object(self.fake, "api_answer", return_value=(401, {"message": "Bad credentials"})):
             unread, = self.failing()
             task = self.tick()[0]
-        self.assertEqual(unread["fix"], "gh auth status")
+        self.assertEqual(unread["fix"], "python3 -m deck signin")
         self.assertEqual(unread["detail"], "GitHub refused GET /repos/acme/widgets/labels (401): Bad credentials")
-        self.assertEqual(task["reason"], f"{preflight.unread('acme/widgets')} Fix it with `gh auth status`, then Retry.")
+        self.assertEqual(task["reason"], f"{preflight.unread('acme/widgets')} Fix it with `python3 -m deck signin`, then Retry.")
 
     def test_the_loop_reads_labels_for_the_pass_and_a_start_under_the_lock_reads_none(self):
         tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")

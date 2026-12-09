@@ -12,7 +12,7 @@ tokens with JWTs that AppKey signs with the App's private key, read from the log
 account's App's installation on a project's repository is asked of GitHub with such a JWT, and kept.
 
 The deck's other issue, label and pull request calls, its Projects board's reads and writes, and its reads of checks
-and their logs, go as the account gh is signed in with (client)."""
+and their logs, go as the user the device flow signed in (client), so the deck never runs gh."""
 import contextlib
 import datetime
 import functools
@@ -65,27 +65,6 @@ class AuthProvider(Protocol):
     def refused(self, token: str) -> None:
         """GitHub refused `token` with 401 before the provider expected it to lapse."""
         ...
-
-
-class GhToken:
-    """The token gh is signed in with, as `gh auth token` prints it. gh does not say when it lapses."""
-    cached = True
-
-    def __init__(self, host="github.com", cwd=None):
-        self.host, self.cwd = host, cwd
-
-    def token(self):
-        try:
-            value = tools.run(["gh", "auth", "token", f"--hostname={self.host}"], cwd=self.cwd, timeout=30,
-                              shown="gh auth token").strip()
-        except OSError as error:  # gh is not installed, or cannot be started
-            raise tools.Hold(redact(f"gh did not run: {error}")) from None
-        if not value:
-            raise tools.Hold(f"`gh auth token` printed no token: sign in with gh auth login --hostname {self.host}")
-        return Token(value, None)
-
-    def refused(self, token):
-        """Nothing to do: gh gives back the token it holds, and only gh auth login replaces it."""
 
 
 class Rate(NamedTuple):
@@ -485,7 +464,8 @@ class DeviceToken:
     refresh token replaces both, under LOCK: GitHub takes a refresh token once, so of two processes or threads that
     find the token lapsing, one replaces the pair and the other reads the new one. A refresh that fails drops both,
     as GitHub may have spent the refresh token on a call whose answer did not arrive. A Client asks for the token
-    before every call, so a sign-out or a new sign-in reaches calls at once."""
+    before every call, so a sign-out or a new sign-in reaches calls at once. With no `client_id`, a refresh goes to
+    the App config.toml names at the time, so a deck that runs on sees the App onboarding set."""
     cached = False
 
     def __init__(self, client_id, flow=None):
@@ -514,8 +494,9 @@ class DeviceToken:
         if not pair.refresh or (pair.refresh_expires is not None and pair.refresh_expires <= time.time()):
             keychain(system.keychain_delete)
             raise Lapsed(f"The GitHub sign-in lapsed; {SIGN_IN}")
+        flow = self.flow or DeviceFlow(self.client_id or named_app())  # no App named keeps the pair for when one is
         try:
-            new = (self.flow or DeviceFlow(self.client_id)).refresh(pair.refresh)
+            new = flow.refresh(pair.refresh)
         except tools.Hold as failed:
             keychain(system.keychain_delete)
             raise Lapsed(f"{failed}. The GitHub sign-in was dropped; {SIGN_IN}") from None
@@ -798,16 +779,10 @@ def store_app_key(app_id, pem):
 
 LABEL_COLOR = "ededed"  # six hexadecimal digits, without the #
 
-class ActiveGhToken(GhToken):
-    """gh's token, read again for each call as each gh command reads it: after gh auth switch, the next call
-    goes as the account gh is signed in with now, though the previous account's token still works."""
-    cached = False
-
-
 @functools.cache
 def client():
-    """The client of the deck's issue, label, board and pull request calls, with the token gh is signed in with."""
-    return Client(ActiveGhToken())
+    """The client of the deck's issue, label, board and pull request calls, as the user the deck signed in."""
+    return Client(DeviceToken(""))
 
 
 def repo_path(repo):

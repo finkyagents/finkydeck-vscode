@@ -69,7 +69,9 @@ you**, and **Attach** opens a terminal on that session.
 ## Requirements
 
 - macOS, with Python 3.11 or later (`brew install python@3.12`; macOS's own `python3` is older).
-- Git, and the GitHub CLI signed in with the `project` scope: `gh auth login -s project`.
+- Git, and your account's own GitHub App, installed on each project's repository, that the deck signs in
+  with: **Setup** in the sidebar creates it and signs in, as do `python3 -m deck app create` and
+  `python3 -m deck signin`. The deck does not need the GitHub CLI.
 - The agents a project's roles name, installed and signed in: Claude Code works and Codex reviews unless
   you choose others. The deck starts without them; a task whose next step needs one that is missing or
   signed out is held, naming the command that fixes it, and **Retry** runs it once that is done.
@@ -84,7 +86,7 @@ command that fixes each missing item.
 From a checkout of this repository:
 
 ```sh
-python3 -m deck init                          # writes ~/.finkydeck/config.toml
+python3 -m deck init                          # writes ~/.finkydeck/config.toml, with roles for the agents found
 python3 -m deck add-project ~/projects/widget # a git checkout with a GitHub remote
 python3 -m deck app create                    # create your account's GitHub App (--org ORG for an organization's)
 python3 -m deck signin                        # sign in to GitHub with it, once Enable Device Flow is ticked
@@ -111,7 +113,9 @@ Open a GitHub Project as an editor tab: columns are its Status options, and each
 priority, kind, size, assignees, pull request and the deck task on it. Run a card as research,
 development or a decision, move cards, set priorities and add issues without leaving VS Code. **Run
 ready** queues an epic's unblocked tickets, up to 50 at a press, and **Keep going** keeps starting them
-as merges unblock more. See [docs/board.md](docs/board.md).
+as merges unblock more. A GitHub App cannot reach a Projects board that a personal account owns, so the deck
+shows no board for a repository of a personal account, and says so once; its issues still run as tasks. See
+[docs/board.md](docs/board.md).
 
 ## Public code, private issues
 
@@ -140,6 +144,7 @@ catches only what its patterns match, so read the change before you accept it. S
 | [docs/settings.md](docs/settings.md) | Every deck setting in `config.toml`, and the extension's settings |
 | [docs/board.md](docs/board.md) | The board: cards, filters, Run ready, Keep going, and how it stays in sync |
 | [docs/api.md](docs/api.md) | The deck's JSON API and command line |
+| [docs/workflows.md](docs/workflows.md) | What a project's own stage skill is given and must do, and how to check a folder of them |
 | [docs/public-private.md](docs/public-private.md) | Running private issues in public code, and the deny list |
 | [vscode/README.md](vscode/README.md) | The extension: getting started, commands, privacy |
 | [SECURITY.md](SECURITY.md) | What FinkyDeck trusts, the sandbox, secrets, and reporting |

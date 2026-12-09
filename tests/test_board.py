@@ -20,11 +20,11 @@ import time
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from support import NOW, FakeGitHub, ProjectTest
 
-from deck import board, config, events, tasks, tools
+from deck import board, config, events, tasks, tools, web
 
 
 class BoardTest(ProjectTest):
@@ -200,6 +200,69 @@ class BoardTest(ProjectTest):
         self.assertEqual(sorted(path.name for path in elsewhere.iterdir()), ["a.json", "other-1.json"])
         self.assertIn("is a link", said.getvalue())
 
+    def test_a_personal_account_owner_lists_no_board_and_one_problem_naming_the_fix(self):
+        self.widgets()
+        self.cfg["projects"]["notes"] = self.cfg["projects"]["demo"] | {"repo": "solo/notes"}
+        self.github.personal.add("solo")
+        board.watch("acme/2")  # a board that left acme's list is forgotten though solo lists none
+        listed = board.boards(self.cfg)
+        self.assertEqual(board.watched(), [])
+        self.assertEqual([entry["key"] for entry in listed["boards"]], ["acme/1"])
+        self.assertEqual(listed["problems"], [])  # its own field, so Setup's row for the account can stand in for it
+        self.assertEqual(listed["personal"], [{"owner": "solo", "problem": (
+            "solo is a personal account: a GitHub App cannot reach a Projects board that a personal account owns, so "
+            "the deck shows none of its boards. Fix: keep the board in an organization that owns the issues "
+            "repository of one of the deck's projects, and install the GitHub App there with write access to its "
+            "Projects; until then tasks still run from the issues of solo/notes.")}])
+        self.assertEqual(self.github.ops(), ["Boards", "Boards"])  # one call per owner, answered without an error
+        self.assertEqual(board.boards(self.cfg), listed)  # kept, personal account and all
+
+    def test_a_sign_in_or_out_reads_the_board_list_again(self):
+        self.widgets()
+        self.github.fail.add("Boards")  # as GitHub answers a deck not yet signed in
+        self.assertEqual(board.boards(self.cfg)["boards"], [])
+        self.github.fail.clear()
+        self.assertEqual(board.boards(self.cfg)["boards"], [])  # kept for board_list_minutes
+        device, flow = object(), Mock(client_id="Iv1.app")
+        flow.poll.return_value = "pair"
+        with patch.object(web, "SIGNIN", web.SignIn()), patch("deck.github.sign_in"), patch("deck.events.bump"):
+            web.SIGNIN.device = device
+            web.finish_signin(flow, device)
+        self.assertEqual([entry["key"] for entry in board.boards(self.cfg)["boards"]], ["acme/1"])
+        self.github.fail.add("Boards")
+        with patch("deck.github.sign_out"), patch("deck.web.signin_view"), patch("deck.events.bump"):
+            web.signout(self.cfg, {})
+        self.assertEqual(board.boards(self.cfg)["boards"], [])
+
+    def test_a_list_read_across_a_sign_in_is_not_kept(self):
+        self.widgets()
+        self.github.fail.add("Boards")
+        reading = board.graphql
+
+        def signed_in_meanwhile(*args, **variables):
+            try:
+                return reading(*args, **variables)
+            finally:
+                board.relist()
+        with patch("deck.board.graphql", signed_in_meanwhile):
+            self.assertEqual(board.boards(self.cfg)["boards"], [])
+        self.github.fail.clear()
+        self.assertEqual([entry["key"] for entry in board.boards(self.cfg)["boards"]], ["acme/1"])
+
+    def test_a_list_read_across_a_sign_in_forgets_no_board(self):
+        self.widgets()
+        board.watch("acme/2")  # a board the new sign-in may list, which the earlier one's list lacks
+        reading = board.graphql
+
+        def signed_in_meanwhile(*args, **variables):
+            try:
+                return reading(*args, **variables)
+            finally:
+                board.relist()
+        with patch("deck.board.graphql", signed_in_meanwhile):
+            board.boards(self.cfg)
+        self.assertEqual(board.watched(), ["acme/2"])
+
     @unittest.skipIf(sys.platform == "win32", "Windows opens no folder as a descriptor")
     def test_a_boards_folder_that_cannot_be_read_still_lists_the_boards(self):
         self.widgets()
@@ -281,7 +344,7 @@ class BoardTest(ProjectTest):
         self.assertEqual(board.boards(self.cfg), {"boards": [{
             "key": "acme/1", "id": "PVT_acme1", "owner": "acme", "number": 1, "title": "Widgets",
             "url": "https://github.com/orgs/acme/projects/1", "closed": False, "updated": NOW, "repos": ["acme/widgets"]}],
-            "problems": []})
+            "problems": [], "personal": []})
         board.boards(self.cfg)  # read at most every 10 minutes
         self.assertEqual(github.ops(), ["Boards"])
 

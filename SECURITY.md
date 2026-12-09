@@ -122,7 +122,7 @@ files keeps its original content.
   another account owns or whose list lets anyone else reach it is refused. Credential
   Manager tells whether it keeps an item only by handing over its secret, so on Windows the deck does not ask
   whether Copilot's sign-in is kept: it asks `gh`, or says it cannot tell.
-- **The deck holds no other credential.** The `gh`, worker and reviewer sign-ins stay in their own
+- **The deck holds no other credential.** The worker and reviewer sign-ins stay in their own
   keychain entries, and the deck never reads them.
 - **Worker and reviewer sessions get an allow-listed environment.** Of what is exported where the deck
   starts (your shell for `deck serve`, VS Code for **Start the deck**, launchd for `deck install`), the
@@ -130,7 +130,7 @@ files keeps its original content.
   `TERM`, `TMPDIR` and `SHELL`, that agent's own variables (`CLAUDE_*` and `ANTHROPIC_*` for the worker,
   `CODEX_*` and `OPENAI_*` for the reviewer), and the names in the project's `pass_env`; a Copilot worker
   or reviewer gets no variables of its own beyond those. Every `GH_*` and
-  `GITHUB_*` variable is left out, even one `pass_env` names, so a `GH_TOKEN` the deck's own `gh` uses is
+  `GITHUB_*` variable is left out, even one `pass_env` names, so a `GH_TOKEN` in the deck's environment is
   not handed to an agent. A background session takes its environment from Claude Code's supervisor, one
   process shared by every terminal, so every `claude` command the deck runs gets the names of every
   project's `pass_env` (a Copilot turn, started by the deck itself, gets only its own project's), and

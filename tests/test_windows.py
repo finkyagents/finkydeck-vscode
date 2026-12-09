@@ -690,7 +690,8 @@ class WindowsPrivateTest(unittest.TestCase):
         for name, value in (("WINDOWS", True), ("advapi32", lambda: self.access), ("user_sid", lambda: SID),
                             ("last_error", lambda: self.access.error)):
             self.enterContext(patch.object(system, name, value))
-        opens = SimpleNamespace(open_osfhandle=lambda handle, flags: handle, get_osfhandle=lambda handle: handle)
+        opens = SimpleNamespace(open_osfhandle=lambda handle, flags: handle, get_osfhandle=lambda handle: handle,
+                                LK_NBLCK=2, LK_UNLCK=0, locking=lambda handle, mode, size: None)  # init holds config.lock
         self.enterContext(patch.object(system, "msvcrt", opens, create=True))
         self.enterContext(patch.object(config, "HOME", self.home))
 

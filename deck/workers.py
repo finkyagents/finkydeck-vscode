@@ -51,10 +51,12 @@ class Worker(Protocol):
     def label(self):
         return label(self.name)
 
-    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=(), budget=None):
+    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=(), budget=None,
+              skills=()):
         """Start a session on `prompt` in `cwd` and return its id; an empty model or effort is the agent's own.
         `budget` is what is left of the task's cap for the agent (agents.<name>.cap), None with no cap: an agent
-        that can keep to a limit of its own is given it."""
+        that can keep to a limit of its own is given it. `skills` are the folders the deck delivered the stage's
+        skill in, each with it in .claude/skills, for the agent to load as it loads skills from outside the worktree."""
 
     def sessions(self, pass_env=()):
         """Every session of the agent, finished ones too: dicts with `id`, `sessionId` and `startedAt` (ms)."""
@@ -91,6 +93,10 @@ class Worker(Protocol):
     def usage(self, session_uuid):
         """The tokens it used, {model: {input, cache_write, cache_read, output}}; None when unknown."""
 
+    def model(self, session_uuid):
+        """The model the session ran on when its turn ended; "" when unknown."""
+        return ""
+
     def has_room(self, since):
         """Whether the agent's usage windows have room again for a session limited at `since`."""
         return False
@@ -112,8 +118,11 @@ class Claude(Worker):
     name = "claude"
     capabilities = Capabilities(detached=True, live_questions=True, quota=True)
 
-    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=(), budget=None):
-        return tools.launch(cwd, name, prompt, mode, model, effort, add_dirs, settings, pass_env)
+    def start(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=(), budget=None,
+              skills=()):
+        # Claude Code loads the .claude/skills of a folder it is given with --add-dir. The skill's folder comes
+        # first: of two added folders, Claude Code runs the first one's skill under its own name.
+        return tools.launch(cwd, name, prompt, mode, model, effort, [*skills, *add_dirs], settings, pass_env)
 
     def sessions(self, pass_env=()):
         return tools.sessions(pass_env)
@@ -158,6 +167,9 @@ class Claude(Worker):
 
     def usage(self, session_uuid):
         return tools.usage(session_uuid)
+
+    def model(self, session_uuid):
+        return tools.session_model(session_uuid)
 
     def has_room(self, since):
         return tools.has_room(tools._admission, since)

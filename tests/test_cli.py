@@ -38,9 +38,6 @@ finally:
     print(json.dumps(sorted(name for name in sys.modules if name.startswith("deck."))))
 """
 
-FAKE_GH = ("#!/bin/sh\n[ \"$2\" = token ] && exit\nprintf 'github.com\\n  Logged in to github.com account someone (keyring)\\n"
-           "  - Token: gho_************************************\\n  - Token scopes: %s\\n' \"$SCOPES\"\n")
-
 
 class OtherSystemsTest(unittest.TestCase):
     def test_other_systems_get_one_line_and_exit_1_before_any_deck_import(self):
@@ -74,11 +71,10 @@ class CommandLineTest(DeckTest):
         with patch("deck.__main__.shutil.which", lambda name: None):
             report = cli.doctor()
         failing = {item["id"]: item for item in report["checks"] if not item["ok"]}
-        self.assertEqual(set(failing), {"tool-gh", "tool-git", "config"})
+        self.assertEqual(set(failing), {"tool-git", "config"})  # gh is not among the commands the deck runs
         self.assertIn("looks like a secret", failing["config"]["detail"])
         # Missing tools are named, never the PATH they were looked for on.
         self.assertEqual((failing["tool-git"]["detail"], failing["tool-git"]["fix"]), ("no git on the deck's PATH", "xcode-select --install"))
-        self.assertEqual(failing["tool-gh"]["fix"], "brew install gh")
         self.assertEqual((report["ok"], report["platform"], report["install"]), (False, sys.platform, system.INSTALL))
 
     def test_doctor_checks_copilot_for_a_project_on_it_and_never_shows_a_token(self):
@@ -104,7 +100,10 @@ class CommandLineTest(DeckTest):
         self.write_config(demo + '[projects.demo.worker]\nagent = "copilot"\n')
         environment = {"PATH": f"{bin_}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(root)}
         checks = doctor()
-        self.assertEqual((checks["tool-copilot"]["ok"], checks["tool-copilot"]["detail"]), (True, str(bin_ / "copilot")))
+        # Copilot's install is on its agent row alone; its sign-in on a row for each project that runs it.
+        self.assertNotIn("tool-copilot", checks)
+        self.assertEqual(checks["agent-copilot"]["label"],
+                         "Agent copilot: installed, sign-in read for each project that runs it; can work and review")
         signin = checks["copilot-signin-demo"]
         self.assertEqual((signin["ok"], signin["fix"], signin["label"]), (False, "copilot login", "Project demo: Copilot CLI signed in"))
         self.assertIn("gh is not signed in", signin["detail"])
@@ -115,11 +114,52 @@ class CommandLineTest(DeckTest):
             (bin_ / "copilot").unlink()
             self.write_config(demo + '[projects.demo.reviewer]\nagent = "copilot"\n')
             checks = {item["id"]: item for item in cli.doctor()["checks"]}
-            self.assertEqual((checks["tool-copilot"]["ok"], checks["tool-copilot"]["fix"]), (False, system.INSTALL["copilot"]))
+            copilot = checks["agent-copilot"]
+            self.assertEqual((copilot["ok"], copilot.get("warn"), copilot["fix"]), (True, True, system.INSTALL["copilot"]))
+            self.assertNotIn("tool-copilot", checks)
             self.assertNotIn("copilot-signin-demo", checks)
             # A deck with no project on Copilot is not asked about it.
             self.write_config(demo)
             self.assertFalse({"tool-copilot", "copilot-signin-demo"} & {item["id"] for item in cli.doctor()["checks"]})
+
+    def test_doctor_reports_each_agent_by_its_exit_codes_and_never_shows_a_token(self):
+        root = Path(self.temp.name)
+        bin_, token = root / "bin", "sk-ant-oat01-" + "Q" * 40
+        bin_.mkdir()
+
+        def program(name, code):  # prints a token, as a status command may, and exits with `code`
+            (bin_ / name).write_text(f"#!/bin/sh\necho {token}\necho {token} >&2\nexit {code}\n", encoding="utf-8")
+            (bin_ / name).chmod(0o755)
+
+        def doctor(*args):
+            done = subprocess.run([sys.executable, "-m", "deck", "doctor", *args], cwd=ROOT, capture_output=True,
+                                  text=True, encoding="utf-8", timeout=60,
+                                  env={"PATH": f"{bin_}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(root),
+                                       "FINKYDECK_HOME": str(config.HOME), "PYTHONDONTWRITEBYTECODE": "1"})
+            self.assertNotIn(token, done.stdout + done.stderr)
+            return done.stdout
+
+        program("claude", 1)  # signed out, by its exit code alone: nothing it prints says so
+        program("codex", 0)
+        self.write_config(f'[projects.demo]\npath = "{root / "demo"}"\n')
+        report = json.loads(doctor("--json"))
+        rows = {item["id"]: item for item in report["checks"] if item["id"].startswith("agent-")}
+        self.assertEqual(set(rows), {"agent-claude", "agent-codex", "agent-copilot"})
+        claude, codex, copilot = rows["agent-claude"], rows["agent-codex"], rows["agent-copilot"]
+        # The worker the deck runs is signed out: a warning with its fix, which leaves doctor passing as it was.
+        self.assertEqual((claude["ok"], claude.get("warn"), claude["fix"]), (True, True, "claude auth login"))
+        self.assertEqual(claude["label"], "Agent claude: installed, signed out; can work and review")
+        self.assertIn("worker", claude["detail"])
+        self.assertEqual((codex["ok"], codex.get("warn"), codex["fix"]), (True, None, ""))
+        self.assertEqual(codex["label"], "Agent codex: installed, signed in; can review")
+        # An agent no role runs is reported, with nothing to fix.
+        self.assertEqual((copilot["ok"], copilot.get("warn"), copilot["fix"]), (True, None, ""))
+        self.assertEqual(copilot["label"], "Agent copilot: not installed; can work and review")
+        self.assertIn("WARN Agent claude: installed, signed out; can work and review - claude auth login", doctor())
+        # A reviewer that is not installed warns with its install command.
+        (bin_ / "codex").unlink()
+        codex = {item["id"]: item for item in json.loads(doctor("--json"))["checks"]}["agent-codex"]
+        self.assertEqual((codex["ok"], codex.get("warn"), codex["fix"]), (True, True, system.INSTALL["codex"]))
 
     def test_doctor_reads_each_copilot_project_s_sign_in_with_that_project_s_own_pass_env(self):
         root = Path(self.temp.name)
@@ -227,21 +267,21 @@ class InstallTest(DeckTest):
         return asked
 
     def test_install_names_the_needed_command_it_cannot_find(self):
-        with self.assertRaisesRegex(ValueError, "cannot find gh on this one"):
-            self.install({"git": "/usr/bin/git", "claude": "/opt/claude/bin/claude"})
+        with self.assertRaisesRegex(ValueError, "puts the folders of git on the deck's PATH, and cannot find git on this one"):
+            self.install({"gh": "/opt/homebrew/bin/gh", "claude": "/opt/claude/bin/claude"})
 
     def test_install_puts_the_needed_commands_and_each_agent_found_on_the_path(self):
         (label, args, cwd, environment, log), = self.install({
-            "gh": "/opt/homebrew/bin/gh", "git": "/usr/bin/git", "claude": "/opt/claude/bin/claude"})  # no codex
+            "gh": "/opt/gh/bin/gh", "git": "/usr/bin/git", "claude": "/opt/claude/bin/claude"})  # no codex; gh is not asked for
         self.assertEqual((label, args, cwd, log), (web.LABEL, [sys.executable, "-m", "deck", "serve"], cli.working_directory(),
                                                    config.HOME / "deck.log"))
-        self.assertEqual(environment, {"PATH": "/opt/homebrew/bin:/usr/bin:/opt/claude/bin:/bin:/usr/sbin:/sbin",
+        self.assertEqual(environment, {"PATH": "/usr/bin:/opt/claude/bin:/bin:/usr/sbin:/sbin",
                                        "FINKYDECK_HOME": str(config.HOME)})
 
     def test_install_puts_a_command_found_through_a_relative_folder_on_the_path_as_an_absolute_one(self):
         # launchd starts the deck in another folder, where a relative one names nothing.
-        (_, _, _, environment, _), = self.install({"gh": "tools/gh", "git": "/usr/bin/git"})
-        self.assertEqual(environment["PATH"], f"{Path.cwd() / 'tools'}:/usr/bin:/bin:/usr/sbin:/sbin")
+        (_, _, _, environment, _), = self.install({"git": "tools/git", "claude": "/opt/claude/bin/claude"})
+        self.assertEqual(environment["PATH"], f"{Path.cwd() / 'tools'}:/opt/claude/bin:/usr/bin:/bin:/usr/sbin:/sbin")
 
     @unittest.skipUnless(sys.platform == "darwin", "the login service is a launchd job")
     def test_the_login_service_runs_the_deck_at_login_and_keeps_it_running(self):
@@ -294,30 +334,158 @@ class TasksCommandTest(ProjectTest):
         self.assertEqual((task["project"], task["kind"], task["title"], task["state"]), ("demo", "dev", "Make a.txt", "queued"))
 
 
+class SkillCheckTest(ProjectTest):
+    """doctor, which Setup in the sidebar shows, finds each skill a project names under workflows where a session's
+    skill is looked for, before any task starts."""
+
+    def skill_checks(self, workflows, extra=""):
+        """doctor's checks of the demo project's skills, by id, with `workflows` set under [projects.demo.workflows]."""
+        named = "".join(f'{kind} = "{name}"\n' for kind, name in workflows.items())
+        self.write_config(f'[projects.demo]\npath = "{self.repo}"\n{extra}[projects.demo.workflows]\n{named}')
+        with patch("deck.__main__.shutil.which", lambda name: None):
+            checks = cli.doctor()["checks"]
+        return {item["id"]: item for item in checks if item["id"].startswith(("skill-", "skills-"))}
+
+    def test_doctor_finds_each_workflow_skill_where_a_session_would_and_names_a_misspelt_one(self):
+        skills = Path(self.temp.name).resolve() / "dev-skills"
+        self.skill(skills, "from-path")
+        self.skill(self.repo / ".claude" / "skills", "from-repo")
+        self.skill(self.claude_skills, "from-claude")
+        self.skill(self.claude_managed, "from-managed")
+        self.command(self.claude_own / "commands", "own-command")
+        self.command(self.repo / ".claude" / "commands", "repo-command")
+        self.commit("Add a command", ".claude/commands", push=True)
+        found = {"research": "from-path", "dev": "from-repo", "spec": "from-claude", "tickets": "from-managed",
+                 "decision": "repo-command"}
+        checks = self.skill_checks(found, f'skills_path = "{skills}"\n')
+        self.assertEqual({key: item["ok"] for key, item in checks.items()}, {f"skill-demo-{kind}": True for kind in found})
+        self.assertTrue(self.skill_checks({"dev": "own-command"})["skill-demo-dev"]["ok"])
+        # A skills_path skill is found only while the project has that skills_path.
+        misspelt = self.skill_checks({"dev": "implment-issue", "spec": "from-path"})
+        self.assertEqual({key: item["ok"] for key, item in misspelt.items()}, {"skill-demo-dev": False, "skill-demo-spec": False})
+        failing = misspelt["skill-demo-dev"]
+        self.assertIn("workflows.dev", failing["label"])
+        self.assertIn("implment-issue", failing["label"])
+        self.assertIn(str(config.HOME / "config.toml"), failing["fix"])
+        self.assertIn(str(self.repo / ".claude" / "skills"), failing["detail"])
+
+    def command(self, folder, name):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{name}.md").write_text("Do the work.\n", encoding="utf-8")
+
+    def commit(self, message, where=".", push=False):
+        """Commit what the checkout holds at `where` on main, and with `push` send it to origin/main, the base a task
+        starts from."""
+        for args in (["add", "-A", "--", where], ["commit", "-qm", message], *([["push", "-q", "origin", "main"]] if push else [])):
+            subprocess.run(["git", *args], cwd=self.repo, check=True)
+
+    def test_doctor_finds_a_repository_skill_or_command_only_where_a_task_worktree_has_it_its_base(self):
+        commands = self.repo / ".claude" / "commands"
+        self.command(commands, "pushed-command")
+        self.skill(self.repo / ".claude" / "skills", "pushed-skill")
+        self.commit("Add a skill and a command", push=True)
+        self.command(commands, "local-command")
+        self.commit("Add a command origin has not")
+        self.command(commands, "loose-command")
+        # The base has .claude/skills, so the worktree has its own and Claude Code reads no other project skill.
+        self.skill(self.repo / ".claude" / "skills", "loose-skill")
+        named = {"research": "pushed-command", "dev": "pushed-skill", "spec": "local-command", "tickets": "loose-command",
+                 "decision": "loose-skill"}
+        checks = self.skill_checks(named)
+        self.assertEqual({key: item["ok"] for key, item in checks.items()},
+                         {"skill-demo-research": True, "skill-demo-dev": True, "skill-demo-spec": False,
+                          "skill-demo-tickets": False, "skill-demo-decision": False})
+        self.assertIn("origin/main:.claude/commands", checks["skill-demo-spec"]["detail"])
+        self.assertIn("origin/main:.claude/skills", checks["skill-demo-decision"]["detail"])
+        gone = self.skill_checks({"dev": "pushed-skill"}, 'base = "origin/gone"\n')
+        self.assertEqual(set(gone), {"skills-path-demo"})
+        self.assertIn("origin/gone", gone["skills-path-demo"]["label"])
+
+    def test_doctor_counts_a_committed_link_only_when_it_leads_to_a_file_on_the_base(self):
+        skills, commands = self.repo / ".claude" / "skills", self.repo / ".claude" / "commands"
+        self.command(self.repo / "docs", "shared")
+        commands.mkdir(parents=True)
+        (commands / "linked.md").symlink_to("../../docs/shared.md")
+        (commands / "twice.md").symlink_to("linked.md")
+        (commands / "dangling.md").symlink_to("../../docs/missing.md")
+        (commands / "outside.md").symlink_to("../../../outside.md")
+        (skills / "dangling-skill").mkdir(parents=True)
+        (skills / "dangling-skill" / "SKILL.md").symlink_to("missing.md")
+        self.commit("Add linked commands and a skill", push=True)
+        named = {"research": "linked", "dev": "twice", "spec": "dangling", "tickets": "dangling-skill", "decision": "outside"}
+        self.assertEqual({key: item["ok"] for key, item in self.skill_checks(named).items()},
+                         {"skill-demo-research": True, "skill-demo-dev": True, "skill-demo-spec": False,
+                          "skill-demo-tickets": False, "skill-demo-decision": False})
+
+    def test_doctor_reads_a_base_that_holds_a_file_name_that_is_no_utf8(self):
+        self.skill(self.repo / ".claude" / "skills", "build-it")
+        self.commit("Add a skill")
+        blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], input=b"x\n", cwd=self.repo, capture_output=True,
+                              check=True).stdout.strip()
+        # A file system that takes only UTF-8 names cannot hold this one: git's index can.
+        subprocess.run([b"git", b"update-index", b"--add", b"--cacheinfo", b"100644," + blob + b",.claude/skills/caf\xe9.md"],
+                       cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "Add a file whose name is no UTF-8"], cwd=self.repo, check=True)
+        subprocess.run(["git", "push", "-q", "origin", "main"], cwd=self.repo, check=True)
+        checks = self.skill_checks({"dev": "build-it", "spec": "implment-issue"})
+        self.assertEqual({key: item["ok"] for key, item in checks.items()}, {"skill-demo-dev": True, "skill-demo-spec": False})
+
+    def test_doctor_reports_a_folder_of_skills_it_cannot_read_and_goes_on(self):
+        unreadable = str(self.claude_skills / "build-it" / "SKILL.md")
+        with patch("deck.tasks.has_skill", side_effect=PermissionError(13, "Permission denied", unreadable)):
+            checks = self.skill_checks({"dev": "build-it"})
+        self.assertEqual(set(checks), {"skills-read-demo"})
+        self.assertFalse(checks["skills-read-demo"]["ok"])
+        self.assertIn(unreadable, checks["skills-read-demo"]["label"])
+        self.assertIn("Permission denied", checks["skills-read-demo"]["label"])
+
+    def test_plain_doctor_prints_the_folders_it_looked_in_for_a_skill_it_cannot_find(self):
+        self.write_config(f'[projects.demo]\npath = "{self.repo}"\n[projects.demo.workflows]\ndev = "implment-issue"\n')
+        out = io.StringIO()
+        with patch("deck.__main__.shutil.which", lambda name: None), contextlib.redirect_stdout(out), \
+                self.assertRaises(SystemExit) as ended:
+            cli.doctor_command(cli.parser().parse_args(["doctor"]))
+        self.assertEqual(ended.exception.code, 1)
+        printed = out.getvalue()
+        self.assertIn("FIX  Project demo: workflows.dev names the skill implment-issue, which Claude cannot find", printed)
+        self.assertIn(f"Looked for implment-issue/SKILL.md in {self.repo / '.claude' / 'skills'}", printed)
+
+    def test_doctor_names_a_skills_path_that_is_no_folder_and_checks_no_skill_of_another_agent(self):
+        gone = Path(self.temp.name).resolve() / "gone"
+        checks = self.skill_checks({"dev": "build-it"}, f'skills_path = "{gone}"\n')
+        self.assertEqual(set(checks), {"skills-path-demo"})
+        self.assertFalse(checks["skills-path-demo"]["ok"])
+        self.assertIn(str(gone), checks["skills-path-demo"]["label"])
+        # Copilot is given the skill's name alone, and looks for it where it looks.
+        self.assertEqual(self.skill_checks({"dev": "build-it"}, '[projects.demo.worker]\nagent = "copilot"\n'), {})
+        # With no skill named, a start never looks in skills_path, so it holds nothing.
+        self.assertEqual(self.skill_checks({}, f'skills_path = "{gone}"\n'), {})
+
+
 class CarriedCommandLineTest(DeckTest):
-    """`python -m deck` from this checkout, as the extension runs it, with a fake gh and the real git on its
-    PATH and neither claude nor codex."""
+    """`python -m deck` from this checkout, as the extension runs it, with the real git on its PATH, a `security`
+    whose Keychain keeps no sign-in, and neither gh, claude nor codex."""
 
     def setUp(self):
         super().setUp()
         bin_ = Path(self.temp.name) / "bin"
         bin_.mkdir()
-        (bin_ / "gh").write_text(FAKE_GH, encoding="utf-8")
-        (bin_ / "gh").chmod(0o755)
+        (bin_ / "security").write_text(f"#!/bin/sh\nexit {system.KEYCHAIN_MISSING}\n", encoding="utf-8")
+        (bin_ / "security").chmod(0o755)
         (bin_ / "git").symlink_to(shutil.which("git"))
         # Claude Code trusts the test's folder.
         (Path(self.temp.name) / ".claude.json").write_text(json.dumps(
             {"projects": {str(Path(self.temp.name).resolve()): {"hasTrustDialogAccepted": True}}}), encoding="utf-8")
         self.env = {"PATH": str(bin_), "HOME": os.environ["HOME"], "FINKYDECK_HOME": str(config.HOME),
-                    "PYTHONDONTWRITEBYTECODE": "1", "SCOPES": "'gist', 'read:org', 'repo'", "CLAUDE_CONFIG_DIR": self.temp.name}
+                    "PYTHONDONTWRITEBYTECODE": "1", "CLAUDE_CONFIG_DIR": self.temp.name}
 
-    def run_deck(self, *args, scopes=None):
+    def run_deck(self, *args):
         done = subprocess.run([sys.executable, "-m", "deck", *args], cwd=ROOT, capture_output=True, text=True,
-                              encoding="utf-8", timeout=60, env=self.env | ({"SCOPES": scopes} if scopes else {}))
+                              encoding="utf-8", timeout=60, env=self.env)
         return done.returncode, done.stdout, done.stderr
 
-    def failing(self, scopes=None):
-        code, out, _ = self.run_deck("doctor", "--json", scopes=scopes)
+    def failing(self):
+        code, out, _ = self.run_deck("doctor", "--json")
         self.assertEqual(code, 0)
         return {item["id"]: item for item in json.loads(out)["checks"] if not item["ok"]}
 
@@ -326,16 +494,15 @@ class CarriedCommandLineTest(DeckTest):
         code, out, _ = self.run_deck("doctor", "--json")
         report = json.loads(out)
         self.assertEqual((code, report["ok"], report["version"], report["home"]), (0, False, web.VERSION, str(home)))
-        self.assertEqual({key: item["fix"] for key, item in self.failing().items()},
-                         {"gh-auth": "gh auth refresh -s project", "config": "python3 -m deck init"})
-        self.assertNotIn("gho_", out)  # gh's masked token is never passed on
+        self.assertEqual({key: item["fix"] for key, item in self.failing().items()}, {"config": "python3 -m deck init"})
+        self.assertFalse([item for item in report["checks"] if "gh" in item["id"].split("-")])  # gh is not asked for
         self.assertEqual(self.run_deck("doctor")[0], 1)  # in words, a failing check is exit code 1
         # init writes a commented config, only you can read it, and never replaces one.
         self.assertEqual(self.run_deck("init", "--port", "8781")[:2], (0, f"Wrote {home / 'config.toml'}\n"))
         self.assertEqual((home / "config.toml").stat().st_mode & 0o777, 0o600)
         written = (home / "config.toml").read_text(encoding="utf-8")
         self.assertRegex(written, r"\nport = 8781 +# The port")
-        self.assertEqual({key: item["fix"] for key, item in self.failing("'project', 'repo'").items()},
+        self.assertEqual({key: item["fix"] for key, item in self.failing().items()},
                          {"projects": "FinkyDeck: Add workspace folder as project, or python3 -m deck add-project <path>"})
         # add-project checks the folder, names the project after it, and reads its GitHub repository from origin.
         repo = git_checkout(Path(self.temp.name).resolve() / "repo")
@@ -344,19 +511,76 @@ class CarriedCommandLineTest(DeckTest):
         self.assertEqual((code, json.loads(out)), (0, {"name": "repo", "path": str(repo), "repo": "someone/demo-repo"}))
         code, _, said = self.run_deck("add-project", str(repo), "--name", "other")
         self.assertEqual((code, said.strip()), (1, f"{repo} is already the project repo"))
-        # The labels are read from GitHub with gh's token, which this gh does not give: nothing is sent.
-        unread = self.failing("'project'")["labels-repo"]
+        # The labels are read from GitHub as the deck's own sign-in, which the Keychain does not keep: nothing is sent.
+        unread = self.failing()["labels-repo"]
         self.assertEqual((unread["fix"], unread["detail"]),
-                         ("gh auth status", "`gh auth token` printed no token: sign in with gh auth login --hostname github.com"))
+                         ("python3 -m deck signin", "FinkyDeck is not signed in to GitHub; sign in with: python3 -m deck signin"))
         # A project whose origin is not on GitHub is listed with its fix.
         subprocess.run(["git", "remote", "set-url", "origin", "https://gitlab.com/someone/demo-repo.git"], cwd=repo, check=True)
-        problem = self.failing("'project'")["project-repo"]
+        problem = self.failing()["project-repo"]
         self.assertEqual(problem["detail"], "its origin remote is not on github.com")
         self.assertEqual(problem["fix"], f"git -C {repo} remote set-url origin https://github.com/OWNER/NAME.git")
         # With no origin at all, the fix adds one.
         subprocess.run(["git", "remote", "remove", "origin"], cwd=repo, check=True)
-        problem = self.failing("'project'")["project-repo"]
+        problem = self.failing()["project-repo"]
         self.assertEqual(problem["fix"], f"git -C {repo} remote add origin https://github.com/OWNER/NAME.git")
+
+    def test_init_writes_the_roles_of_the_agents_it_finds_installed_and_not_signed_out(self):
+        bin_ = Path(self.env["PATH"])
+
+        def agents(**codes):
+            for name in ("claude", "codex", "copilot"):
+                (bin_ / name).unlink(missing_ok=True)
+            for name, code in codes.items():
+                (bin_ / name).write_text(f"#!/bin/sh\nexit {code}\n", encoding="utf-8")
+                (bin_ / name).chmod(0o755)
+            (config.HOME / "config.toml").unlink(missing_ok=True)
+            code, out, _ = self.run_deck("init")
+            parsed = tomllib.loads((config.HOME / "config.toml").read_text(encoding="utf-8"))
+            return code, out, parsed.get("worker", {}).get("agent"), parsed.get("reviewer", {}).get("agent")
+
+        home = config.HOME / "config.toml"
+        self.assertEqual(agents(claude=0, codex=0), (0, f"Wrote {home}\nThe worker is claude and the reviewer codex, "
+                                                         "from the agents found on PATH\n", "claude", "codex"))
+        self.assertEqual(agents(claude=0, codex=0, copilot=0)[2:], ("claude", "codex"))
+        self.assertEqual(agents(claude=0)[2:], ("claude", "claude"))
+        # A signed-out agent is not chosen; Copilot's sign-in is not read here, so it counts once installed.
+        self.assertEqual(agents(claude=1, copilot=0)[2:], ("copilot", "copilot"))
+        # With no agent that can work, init writes no role and says nothing of them.
+        self.assertEqual(agents(codex=0), (0, f"Wrote {home}\n", None, None))
+
+    def test_add_project_or_config_set_before_init_writes_the_roles_of_the_agents_it_finds(self):
+        bin_ = Path(self.env["PATH"])
+        (bin_ / "copilot").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (bin_ / "copilot").chmod(0o755)
+
+        def added(name):
+            repo = git_checkout(Path(self.temp.name).resolve() / name)
+            self.assertEqual(self.run_deck("add-project", str(repo), "--json")[0], 0)
+            return tomllib.loads((config.HOME / "config.toml").read_text(encoding="utf-8"))
+
+        # The extension's Add workspace folder as project may run before any start: the config it writes has the
+        # roles init would have written, so a Copilot-only deck does not run agents it lacks.
+        parsed = added("repo")
+        self.assertEqual((parsed["worker"], parsed["reviewer"]), ({"agent": "copilot"}, {"agent": "copilot"}))
+        self.assertEqual(set(parsed["projects"]), {"repo"})
+        # A config.toml already there keeps its roles: another project adds only its own block.
+        (bin_ / "claude").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (bin_ / "claude").chmod(0o755)
+        parsed = added("other")
+        self.assertEqual((parsed["worker"], parsed["reviewer"]), ({"agent": "copilot"}, {"agent": "copilot"}))
+        self.assertEqual(set(parsed["projects"]), {"repo", "other"})
+        # A refused first request writes no config.toml, so the next good one still reads the agents found then.
+        (config.HOME / "config.toml").unlink()
+        self.assertNotEqual(self.run_deck("add-project", self.temp.name, "--json")[0], 0)  # not a git checkout
+        for change in ("not json", '{"scope": "deck", "key": "max_parallel", "value": "two"}'):
+            self.assertNotEqual(self.run_deck("config", "set", "--json", change)[0], 0)
+        self.assertFalse((config.HOME / "config.toml").exists())
+        # The Settings tab's first change may write the first config.toml too.
+        self.assertEqual(self.run_deck("config", "set", "--json", '{"scope": "deck", "key": "max_parallel", "value": 2}')[0], 0)
+        parsed = tomllib.loads((config.HOME / "config.toml").read_text(encoding="utf-8"))
+        self.assertEqual((parsed["worker"], parsed["reviewer"], parsed["max_parallel"]),
+                         ({"agent": "claude"}, {"agent": "copilot"}, 2))
 
 
 if __name__ == "__main__":

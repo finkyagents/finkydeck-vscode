@@ -190,33 +190,17 @@ class GitHubTest(unittest.TestCase):
             made.rest("GET", "/user")
         made.auth.refused.assert_called_once_with(PLAIN)
 
-    def test_the_issue_client_asks_gh_for_its_token_on_every_call(self):
-        # gh auth switch while the previous account's token still works: the next call goes as the new account.
-        github.client.cache_clear()
-        self.addCleanup(github.client.cache_clear)
-        with patch("deck.tools.run", side_effect=["first-token\n", "second-token\n"]):
-            self.assertEqual([github.client().token() for _ in range(2)], ["first-token", "second-token"])
-
-    def test_no_command_line_of_the_deck_runs_gh_but_to_ask_for_its_sign_in(self):
-        """The deck's GitHub calls go through the client; gh is run only for the token it is signed in with, by
-        doctor for that sign-in's scopes, and by the Copilot worker to tell whether gh, Copilot's fallback, is signed in."""
+    def test_no_command_line_of_the_deck_runs_gh_but_to_tell_whether_copilot_has_a_sign_in(self):
+        """The deck's GitHub calls go through the client, as the App's sign-in. gh is run only by the Copilot worker,
+        to tell whether gh, Copilot's own fallback, is signed in."""
         found = []
         for path in sorted((Path(__file__).resolve().parent.parent / "deck").glob("*.py")):
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                 words = [item.value if isinstance(item, ast.Constant) else None for item in getattr(node, "elts", [])[:2]]
                 if isinstance(node, ast.List) and words[:1] == ["gh"]:
                     found.append((path.name, words[1]))
-        self.assertEqual(sorted(found), [("__main__.py", "auth"), ("copilot.py", "auth"), ("github.py", "auth")])
-
-    def test_the_gh_provider_reads_gh_auth_token_and_cannot_tell_its_expiry(self):
-        with patch("deck.tools.run", side_effect=[f"{SHAPED}\n", "", FileNotFoundError(2, "No such file")]) as run:
-            self.assertEqual(github.GhToken(cwd="/work").token(), github.Token(SHAPED, None))
-            for provider, text in ((github.GhToken(host="ghe.example"), "gh auth login"), (github.GhToken(), "gh did not")):
-                with self.assertRaises(tools.Hold) as caught:
-                    provider.token()
-                self.assertIn(text, str(caught.exception))
-        run.assert_any_call(["gh", "auth", "token", "--hostname=github.com"], cwd="/work", timeout=30, shown="gh auth token")
-        run.assert_any_call(["gh", "auth", "token", "--hostname=ghe.example"], cwd=None, timeout=30, shown="gh auth token")
+        self.assertEqual(sorted(found), [("copilot.py", "auth")])
+        self.assertFalse(hasattr(github, "GhToken"))
 
     def test_a_pull_request_reads_as_gh_pr_view_gave_it_with_its_head_commits_checks(self):
         check = {"__typename": "CheckRun", "name": "unit", "status": "COMPLETED", "conclusion": "FAILURE",

@@ -687,6 +687,30 @@ test("the sidebar's snapshot keeps the picked board only while the deck lists it
   assert.deepEqual([stopped.sections, stopped.board, stopped.boardProblems], [[], "", ["down"]]);
 });
 
+test("a personal account's board is told once: by Setup's row when it has one, else by the Board section", () => {
+  const state = { runner: { slots: 2, in_use: 0, windows: [], paused: false }, tasks: [], deck: { pid: 1, started: 0, version: "0.9.0" },
+                  others: [], projects: [{ name: "notes" }] };
+  const boards = { boards: [], problems: ["acme: no access"], personal: [{ owner: "Solo", problem: "Solo is a personal account: fix it" }] };
+  const signin = { signed_in: true, app: true, expires: null, refresh_expires: null };
+  const access = { signed_in: true, expired: false, error: "", install: "", projects: [
+    { project: "notes", repo: "solo/notes", owner: "solo", account: "User", problem: "user_board", url: "" }] };
+  const shown = (github) => model.sidebarModel({ state, offline: null, url: "u", now: 0, versions: {}, boards, boardsError: "slow", github });
+  const both = shown(model.githubModel(signin, access, {}, 0));
+  const setup = /** @type {any[]} */ (both.deck.setup);
+  assert.deepEqual(setup.filter((r) => r.problem === "user_board").map((r) => r.owner), ["solo"]);
+  assert.deepEqual(both.boardProblems, ["acme: no access", "slow"]);
+  const unchecked = shown(model.githubModel(signin, { ...access, projects: [] }, {}, 0));
+  assert.deepEqual(unchecked.boardProblems, ["acme: no access", "Solo is a personal account: fix it", "slow"]);
+  assert.deepEqual(model.boardProblems({ problems: ["x"] }), ["x"]);
+});
+
+test("a sign-in or sign-out reads the board list again, with the GitHub rows", () => {
+  assert.deepEqual(model.heardReads(["signin"]), { github: true, boards: true, state: true, board: [] });
+  assert.deepEqual(model.heardReads(["*"]), { github: true, boards: true, state: true, board: ["*"] });
+  assert.deepEqual(model.heardReads(["board:acme/1", "board:acme/2"]), { github: false, boards: false, state: false, board: ["acme/1", "acme/2"] });
+  assert.deepEqual(model.heardReads(["status"]), { github: false, boards: false, state: true, board: [] });
+});
+
 const detail = (extra = {}) => task(14, "working", {
   prompt: "Fix it", report: "", findings: [], answers: [], tickets: [], worktree: "/src/fund/.claude/worktrees/t14", ...extra });
 
@@ -1289,6 +1313,25 @@ test("the Attach terminal is given the Copilot home the deck's turns ran with, a
                      { COPILOT_HOME: "/x\nid" }, { COPILOT_GITHUB_TOKEN: "gho_x" }, { COPILOT_HOME: "/x", PATH: "/tmp" }]) {
     assert.deepEqual(model.attachTerminal(7, "/w", env), { name: "Deck #7", cwd: "/w", hideFromUser: true }, JSON.stringify(env));
   }
+});
+
+test("the Attach terminal is given the skill folders the deck's turns ran with, beside their Copilot home", () => {
+  const skills = "/srv/deck/tasks/7/deck-skills/.claude/skills,~/mine";
+  assert.deepEqual(model.attachTerminal(7, "/w", { COPILOT_HOME: "/srv/work/.copilot", COPILOT_SKILLS_DIRS: skills }),
+                   { name: "Deck #7", cwd: "/w", hideFromUser: true,
+                     env: { COPILOT_HOME: "/srv/work/.copilot", COPILOT_SKILLS_DIRS: skills } });
+  assert.deepEqual(model.attachTerminal(7, "/w", { COPILOT_HOME: "/x", COPILOT_SKILLS_DIRS: "/y", PATH: "/tmp" }),
+                   { name: "Deck #7", cwd: "/w", hideFromUser: true }, "a key the deck never sends");
+});
+
+test("a skill folder list the Attach terminal cannot take leaves it the Copilot home that reopens the session", () => {
+  for (const skills of ["/x\nid", 5, "", "/" + "a".repeat(32768)]) {
+    assert.deepEqual(model.attachTerminal(7, "/w", { COPILOT_HOME: "/srv/work/.copilot", COPILOT_SKILLS_DIRS: skills }),
+                     { name: "Deck #7", cwd: "/w", hideFromUser: true, env: { COPILOT_HOME: "/srv/work/.copilot" } },
+                     JSON.stringify(skills));
+  }
+  assert.deepEqual(model.attachTerminal(7, "/w", { COPILOT_HOME: "relative", COPILOT_SKILLS_DIRS: "/y" }),
+                   { name: "Deck #7", cwd: "/w", hideFromUser: true, env: { COPILOT_SKILLS_DIRS: "/y" } });
 });
 
 test("Attach types only the deck's attach command, every word of it checked like a session id", () => {

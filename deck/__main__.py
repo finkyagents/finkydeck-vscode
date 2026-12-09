@@ -24,7 +24,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-from . import config, copilot, github, onboard, preflight, redact, reviewers, tasks, tokens, tools, vsix, web, workers
+from . import config, copilot, github, onboard, preflight, reviewers, tasks, tokens, tools, vsix, web, workers
 
 LABEL = web.LABEL
 
@@ -69,23 +69,6 @@ def command(args, timeout=20):
     return done.returncode, done.stdout + done.stderr
 
 
-def github_scopes():
-    """Whether gh is signed in to github.com with the project scope, as (check). Only the scopes line of
-    `gh auth status` is read; the token it masks is never asked for."""
-    code, said = command(["gh", "auth", "status", "--hostname", "github.com"])
-    label = "GitHub CLI signed in, with the project scope"
-    if code is None:
-        return check("gh-auth", label, False, "gh auth login -s project", redact.redact(f"gh did not run: {said}"))
-    if "Logged in to github.com" not in said:
-        return check("gh-auth", label, False, "gh auth login -s project", "gh is not signed in to github.com")
-    scopes = re.search(r"Token scopes:\s*(.*)", said)
-    if not scopes:  # a fine-grained token or an app: scopes are not listed, and project access may be granted
-        return check("gh-auth", label, True, detail="gh lists no token scopes; project access is not checked")
-    listed = set(re.findall(r"'([^']+)'", scopes[1]))
-    return check("gh-auth", label, "project" in listed, "gh auth refresh -s project",
-                 f"scopes: {', '.join(sorted(listed)) or 'none'}")
-
-
 def github_remote(name, project):
     """Whether a project's remote is on GitHub, as (check). The fix points a remote that exists elsewhere
     at GitHub with set-url, since git refuses to add a remote by a name it already has."""
@@ -106,9 +89,33 @@ def warnings(name, project):
 
 
 
+def skill_checks(cfg, name):
+    """A check per skill the project names under workflows: found where a Claude session's skill is looked for, so a
+    misspelt name shows before a task starts, not inside its session."""
+    project, where = cfg["projects"][name], config.HOME / "config.toml"
+    try:
+        found = tasks.unfound_skills(cfg, name)
+    except tools.Hold as problem:
+        return [check(f"skills-path-{name}", f"Project {name}: {problem}", False,
+                      f"correct skills_path or base under [projects.{name}], or the deck's, in {where}")]
+    except OSError as problem:
+        return [check(f"skills-read-{name}", tasks.unreadable(name, problem), False,
+                      "let the user the deck runs as read that folder, then run doctor again")]
+    if found is None:
+        return []
+    unfound, skills, commands = found
+
+    def looked(skill):
+        return f"Looked for {skill}/SKILL.md in {', '.join(skills)}, and for {skill}.md in {' and '.join(commands)}"
+    return [check(f"skill-{name}-{kind}", tasks.unfound(cfg, name, kind, skill, kind not in unfound), kind not in unfound,
+                  f"correct workflows.{kind} under [projects.{name}] in {where}, or add the skill", looked(skill) if kind in unfound else "")
+            for kind, skill in project["workflows"].items() if skill]
+
+
 def github_signin(cfg):
-    """The GitHub App's client id and the sign-in, as checks that warn while missing: the deck's GitHub calls still
-    go through gh, so neither stops a start yet. Reads whether the Keychain holds a sign-in, never a token."""
+    """The GitHub App's client id and the sign-in, as checks that warn while missing: Setup in the sidebar offers each
+    as a step of its own, with the App's access to each project, so a failing check would show it twice. Reads
+    whether the Keychain holds a sign-in, never a token."""
     def warn(name, label, fix, detail=""):
         return {"id": name, "label": label, "ok": True, "warn": True, "fix": fix, "detail": detail}
     app, signin = "GitHub App client id (github_app_client_id)", "Signed in to GitHub with the App"
@@ -125,15 +132,11 @@ def github_signin(cfg):
 
 
 def copilot_checks(cfg):
-    """Copilot on the deck's PATH, and signed in for each project whose worker or reviewer is Copilot."""
+    """Whether Copilot is signed in for each project whose worker or reviewer is Copilot, once it is on the deck's
+    PATH. Its agent row (agent_checks) says whether it is installed."""
     on_it = [(name, project) for name, project in cfg["projects"].items()
              if workers.of(cfg, name).name == "copilot" or reviewers.chosen(project)[0].name == "copilot"]
-    if not on_it:
-        return []
-    found = shutil.which("copilot")
-    if not found:
-        return [check("tool-copilot", "copilot on PATH", False, system.INSTALL["copilot"], "no copilot on the deck's PATH")]
-    return [check("tool-copilot", "copilot on PATH", True, detail=found), *copilot_signins(on_it)]
+    return copilot_signins(on_it) if on_it and shutil.which("copilot") else []
 
 
 def copilot_signins(on_it):
@@ -159,20 +162,54 @@ def copilot_signin(name, signed):
                  why.get(signed, ""))
 
 
+def agent_checks(cfg):
+    """A row per agent command line: whether it is installed, whether its status command's exit code says it is
+    signed in, and the roles it can take. One that a role of the deck or of a project runs warns while it is missing
+    or signed out, with its fix, and passes: the deck runs with no agent and holds only the tasks that need one.
+    Copilot has no status command; its sign-in is read for each project that runs it (copilot_checks)."""
+    found = tools.agents(tuple(config.AGENTS), tasks.passed_env(cfg) if cfg else ())
+    uses = role_uses(cfg)
+    return [agent_check(name, found[name], uses.get(name, [])) for name in config.AGENTS]
+
+
+def role_uses(cfg):
+    """Which roles run each agent, as {agent: ["the deck's worker", "project demo's reviewer", ...]}."""
+    uses = {}
+    if cfg is None:
+        return uses
+    owners = [("the deck's", cfg), *((f"project {name}'s", project) for name, project in cfg["projects"].items())]
+    for owner, table in owners:
+        for role in config.ROLES:
+            agent = (table.get(role) or {}).get("agent")
+            if agent:
+                uses.setdefault(agent, []).append(f"{owner} {role}")
+    return uses
+
+
+def agent_check(name, found, uses):
+    """The row of agent `name`, from what deck.tools.agents found of it and the roles that run it (role_uses)."""
+    signed = {True: "signed in", False: "signed out", None: "sign-in read for each project that runs it"
+              if name not in tools.AGENT_LOGIN else "sign-in unknown"}[found["signed_in"]]
+    state = f"installed, {signed}" if found["path"] else "not installed"
+    can = "can work and review" if name in config.WORKERS else "can review"
+    fix = (system.INSTALL[name] if not found["path"]
+           else tools.AGENT_LOGIN[name][1] if found["signed_in"] is False else "")
+    row = check(f"agent-{name}", f"Agent {name}: {state}; {can}", True, detail=", ".join(uses))
+    return row | {"warn": True, "fix": fix} if fix and uses else row
+
+
 def doctor():
     """What the deck needs and whether it has it, each with how to fix it: Python, the commands it runs,
-    gh's project scope, config.toml, the GitHub App's client id and sign-in, and each project's checkout, GitHub
-    remote and setup: Claude Code trusts its folders and its issues repository has the deck's labels
-    (preflight). A setting whose value risks something, such as bypassPermissions, is a warning that passes.
-    Shows no secret."""
+    config.toml, each agent command line (agent_checks), the GitHub App's client id and sign-in, and each
+    project's checkout, GitHub remote and setup: Claude Code trusts its folders, its issues repository has the deck's labels (preflight)
+    and Claude Code can find each skill it names under workflows. A setting whose value risks something, such
+    as bypassPermissions, is a warning that passes. Shows no secret."""
     version = ".".join(map(str, sys.version_info[:3]))
     checks = [check("python", f"Python {version} ({sys.executable})", sys.version_info >= (3, 11),
                     system.INSTALL["python"])]
     for name in web.NEEDED:
         found = shutil.which(name)
         checks.append(check(f"tool-{name}", f"{name} on PATH", found, system.INSTALL[name], found or f"no {name} on the deck's PATH"))
-    if shutil.which("gh"):
-        checks.append(github_scopes())
     path, cfg = config.HOME / "config.toml", None
     if not path.is_file():
         checks.append(check("config", f"Settings in {path}", False, "python3 -m deck init", "there is no config.toml"))
@@ -182,6 +219,7 @@ def doctor():
             checks.append(check("config", f"Settings in {path}", True))
         except (OSError, ValueError) as error:
             checks.append(check("config", f"Settings in {path}", False, f"fix {path}", str(error)))
+    checks += agent_checks(cfg)
     if cfg is not None:
         checks += github_signin(cfg) + copilot_checks(cfg)
     if cfg is not None and not cfg["projects"]:
@@ -195,11 +233,91 @@ def doctor():
                                 f"clone it to {folder}, or remove [projects.{name}] from {path}", said.strip()[:200]))
         else:
             checks.append(github_remote(name, project))
-            checks += preflight.checks(cfg, name)
+            checks += preflight.checks(cfg, name) + skill_checks(cfg, name)
         # A risky setting stays risky while the checkout is missing, so its warning shows either way.
         checks += warnings(name, project)
     return {"ok": all(item["ok"] for item in checks), "version": web.VERSION, "home": str(config.HOME),
             "python": sys.executable, "platform": sys.platform, "install": system.INSTALL, "checks": checks}
+
+
+# What a stage skill's text may tell its session to do that the deck does itself, once the work is accepted. The
+# deck's brief replaces those steps, so a skill that has them still runs; the check only warns of each. A tickets
+# skill is sent no brief, only its command, and writes its issues itself, so it is not warned of.
+LANDING = (("git push", "pushes"), ("gh pr create", "opens a pull request"), ("gh issue", "writes to the issue"),
+           ("git checkout -b", "switches branch"), ("git switch", "switches branch"))
+
+
+# A SKILL.md's frontmatter, as a YAML reader takes it: from a first line of --- to the next line that is --- alone.
+FRONTMATTER = re.compile(r"---[ \t]*\r?\n(.*?)^---[ \t]*\r?$", re.DOTALL | re.MULTILINE)
+DESCRIPTION = re.compile(r"""(?:description|"description"|'description')[ \t]*:(?=\s|$)""")
+# The plain values YAML reads as null, which give a skill no description.
+NULL = ("null", "Null", "NULL", "~")
+
+
+def described(entry):
+    """Whether the frontmatter entry `entry` gives a value, as YAML reads it: a line that holds only a comment
+    adds nothing to a plain value, and a plain null is none. In a | or > block, # is text."""
+    key, _, value = entry.partition(":")
+    if value.strip()[:1] not in ("|", ">"):
+        value = "\n".join(line for line in value.split("\n") if not line.strip().startswith("#"))
+    found = tasks.name_value(f"{key}:{value}")
+    return bool(found) and not (value.strip()[:1] not in ('"', "'") and found in NULL)
+
+
+def stage_skills(named):
+    """{stage: skill} for deck workflows check: each workflow stage's skill is named after the stage, unless a
+    STAGE=NAME item names another; an empty NAME leaves the stage out, as an empty workflows.<stage> does."""
+    skills = dict(zip(config.WORKFLOWS, config.WORKFLOWS, strict=True))
+    for item in named:
+        stage, equals, skill = item.partition("=")
+        if not equals or stage not in skills:
+            raise ValueError(f"--skill takes STAGE=NAME, with a stage from {', '.join(config.WORKFLOWS)}: not {item}")
+        if not re.fullmatch(config.SKILL, skill):
+            raise ValueError(f"--skill {item}: a skill's name is lower case letters, digits and -")
+        skills[stage] = skill
+    return skills
+
+
+def skill_problems(folder, stage, skill):
+    """What fails the skill `skill` that runs `stage` in `folder` (each a sentence), and what it is warned of."""
+    path = folder / skill / "SKILL.md"
+    if not path.is_file():
+        return [f"no {skill}/SKILL.md in {folder}"], []
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError) as problem:
+        return [f"{skill}/SKILL.md cannot be read: {problem}"], []
+    head = FRONTMATTER.match(text)
+    if not head:
+        return [f"{skill}/SKILL.md opens with no frontmatter, between --- lines, that gives its description"], []
+    entries = tasks.front_entries(head[1])
+    problems = [] if any(DESCRIPTION.match(entry) and described(entry) for entry in entries) else [
+        f"the frontmatter of {skill}/SKILL.md has no description"]
+    names = {tasks.name_value(entry) for entry in entries if tasks.NAME_KEY.match(entry)}
+    problems += [f"the frontmatter of {skill}/SKILL.md names it {name}, not {skill}, its folder's name"
+                 for name in sorted(names - {skill})]
+    lands = [] if stage == "tickets" else [words for words in LANDING if words[0] in text]
+    return problems, [f"it says `{words}`: it {what}, which the deck does itself" for words, what in lands]
+
+
+def check_workflows(folder, skills):
+    """A row per stage of what `folder` holds for it against the stage contract in docs/workflows.md: (stage,
+    skill, problems, warnings), with skill "" for a stage left out."""
+    folder = Path(folder).expanduser()
+    if not folder.is_dir():
+        raise ValueError(f"{folder} is not a folder")
+    return [(stage, skill, *(skill_problems(folder, stage, skill) if skill else ([], []))) for stage, skill in skills.items()]
+
+
+def workflows_command(args):
+    """deck workflows check: a row per stage, as doctor prints its checks, and exit code 1 when one fails."""
+    rows = check_workflows(args.path, stage_skills(args.skill))
+    for stage, skill, problems, warned in rows:
+        mark = "-    " if not skill else "FIX  " if problems else "WARN " if warned else "ok   "
+        print(f"{mark}{stage}: " + (f"{skill}/SKILL.md" if skill else "not checked: --skill leaves it out"))
+        for line in problems + warned:
+            print(f"     {line}")
+    sys.exit(1 if any(problems for _, _, problems, _ in rows) else 0)
 
 
 def config_command(args):
@@ -222,7 +340,8 @@ def config_command(args):
             if not isinstance(change, dict) or not {"scope", "key", "value"} <= set(change) or set(change) - {
                     "scope", "project", "board", "key", "value"}:
                 raise ValueError('Send {"scope", "key", "value"} and, for a project or a board, "project" or "board"')
-            item = config.set_value(change["scope"], change["key"], change["value"], change.get("project"), change.get("board"))
+            item = config.set_value(change["scope"], change["key"], change["value"], change.get("project"),
+                                    change.get("board"), first_run_roles)
             answer = {"ok": True, "scope": item.scope, "key": item.key, "apply": item.apply}
         else:
             config.remove_project(args.name)
@@ -247,7 +366,7 @@ def parser():
                       help="make Start run this checkout, with this Python, instead of the deck the extension carries")
     code.add_argument("--package-only", action="store_true", help="only write the .vsix, to share it")
     sub.add_parser("reap", help="end the reviews and test runs a deck that was killed left running")
-    sub.add_parser("doctor", help="check what the deck needs: Python, commands, gh scopes, config and projects"
+    sub.add_parser("doctor", help="check what the deck needs: Python, commands, config, the GitHub sign-in and projects"
                    ).add_argument("--json", action="store_true")
     labels = sub.add_parser("labels", help="create the labels the deck sets that a project's issues repository lacks")
     labels.add_argument("project")
@@ -285,6 +404,12 @@ def parser():
     create.add_argument("--replace", action="store_true", help="create one in place of the App github_app_client_id or github_app_id names")
     key = sub.add_parser("app-key", help="keep a GitHub App's private key, read as PEM on standard input, in the Keychain")
     key.add_argument("app_id", type=int, help="the App's id, which a project's bot.app_id names")
+    flows = sub.add_parser("workflows", help="the stage skills a folder of skills holds").add_subparsers(
+        dest="workflows_action", required=True)
+    flows = flows.add_parser("check", help="check a folder of skills against the stage contract in docs/workflows.md")
+    flows.add_argument("path", help="the folder, such as the one skills_path names")
+    flows.add_argument("--skill", action="append", default=[], metavar="STAGE=NAME",
+                       help="the skill a stage runs when it is not named after the stage; an empty NAME leaves the stage out")
     add = sub.add_parser("add", help="queue a task")
     add.add_argument("project")
     add.add_argument("kind", choices=tasks.KINDS)
@@ -301,6 +426,8 @@ def doctor_command(args):
     for item in report["checks"]:
         mark = "FIX  " if not item["ok"] else "WARN " if item.get("warn") else "ok   "
         print(mark + item["label"] + (f" - {item['fix']}" if item["fix"] else ""))
+        if not item["ok"] and item["detail"]:
+            print(f"     {item['detail']}")
     sys.exit(0 if report["ok"] else 1)
 
 
@@ -310,13 +437,29 @@ def labels_command(cfg, args):
           f"Created in {repo}: {', '.join(created)}" if created else f"{repo} has every label the deck sets")
 
 
+def first_run_roles():
+    """The roles a new config.toml gets: those of the agents found installed and not signed out (first_roles), or
+    {} once there is a config.toml. Copilot's sign-in is not read here, so it counts once installed. Each command
+    that may write the first config.toml asks, init, add-project and config set, where it writes the file, after
+    its request is found good, so whichever runs first writes them and a refused one writes nothing."""
+    if (config.HOME / "config.toml").exists():
+        return {}
+    found = tools.agents(tuple(config.AGENTS))
+    return config.first_roles({name for name, item in found.items() if item["path"] and item["signed_in"] is not False})
+
+
 def init_command(args):
-    path, written = config.init(args.port)
+    """deck init: a new config.toml, with the roles first_run_roles picks."""
+    roles = first_run_roles()
+    path, written = config.init(args.port, roles)
     print(f"Wrote {path}" if written else f"{path} already exists; it was left as it is")
+    if written and roles:
+        print(f"The worker is {roles['worker']['agent']} and the reviewer {roles['reviewer']['agent']}, "
+              "from the agents found on PATH")
 
 
 def add_project_command(args):
-    added = config.add_project(args.path, args.name)
+    added = config.add_project(args.path, args.name, first_run_roles)
     print(json.dumps(added) if args.json else
           f"Added the project {added['name']} ({added['path']}). Restart the deck to load it.")
 
@@ -403,6 +546,8 @@ WITHOUT_CONFIG = {"doctor": doctor_command, "init": init_command, "add-project":
 
 def main():
     args = parser().parse_args()
+    if args.action == "workflows":  # it reads a folder of skills alone, so it makes no deck home
+        return workflows_command(args)
     config.make_home()
     if args.action in WITHOUT_CONFIG:
         return WITHOUT_CONFIG[args.action](args)

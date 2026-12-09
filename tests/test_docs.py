@@ -3,16 +3,22 @@ links between the documents resolve, and both READMEs state the platforms the sa
 
 import json
 import re
+import shlex
+import struct
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from deck import config, tasks, tools, web
+from deck import config, tasks, tools, vsix, web
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ["README.md", "vscode/README.md", "SECURITY.md", "CONTRIBUTING.md",
         *sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "docs").glob("*.md"))]
 PLATFORM = "macOS only (public preview); Windows next"
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
+PNG = b"\x89PNG\r\n\x1a\n"
 
 
 def read(path):
@@ -36,7 +42,8 @@ def anchors(text):
 
 class DocumentsTest(unittest.TestCase):
     def test_each_document_is_there(self):
-        for path in (*DOCS[:4], "docs/settings.md", "docs/board.md", "docs/api.md", "docs/public-private.md"):
+        for path in (*DOCS[:4], "docs/settings.md", "docs/board.md", "docs/api.md", "docs/public-private.md",
+                     "docs/workflows.md"):
             with self.subTest(path=path):
                 self.assertTrue((ROOT / path).is_file())
 
@@ -108,6 +115,18 @@ class ApiDocTest(unittest.TestCase):
         self.assertTrue(documented(text, "GET /api/board"))
         self.assertFalse(documented(text, "POST /api/task"))
         self.assertFalse(documented(text, "GET /api/task/<id>"))
+
+
+class CommandsDocTest(unittest.TestCase):
+    def test_each_command_is_listed(self):
+        from deck import __main__ as cli  # here, not at the top: it ends a run on a system other than macOS
+
+        text = read("docs/api.md")
+        actions = next(action for action in cli.parser()._actions if action.dest == "action").choices
+        self.assertIn("workflows", actions)
+        for name in actions:
+            with self.subTest(name=name):
+                self.assertIn(f"`python3 -m deck {name}", text)
 
 
 def section(text, heading):
@@ -213,6 +232,224 @@ class ClaimsTest(unittest.TestCase):
     def test_contributing_names_the_node_the_lockfile_needs(self):
         self.assertIn(f"Node.js {node_floor()} or newer", read("CONTRIBUTING.md"))
         self.assertRegex(read(".github/workflows/ci.yml"), r"node-version: 22\b")
+
+
+def stage_brief(stage, skill="pack-skill", project=None, **task):
+    """What a session that runs `stage` with the skill `skill` is sent, in a project that names it for every stage,
+    with `project`'s settings and the task's own `task` fields over a task queued with deck add."""
+    cfg = config.DEFAULTS | {"projects": {"demo": config.PROJECT | {
+        "path": ROOT, "test": "make test", "workflows": dict.fromkeys(config.WORKFLOWS, skill)} | (project or {})}}
+    spec = "specs/section-b-phase-1.md"
+    task = {"id": 1, "project": "demo", "kind": stage, "title": "A title", "prompt": "Section B, Phase 1",
+            "branch": "deck/1", "round": 1, "spec_path": spec} | task
+    if stage == "tickets":  # Cut tickets queues a command that types the skill and the merged spec's path
+        task |= {"kind": "command", "prompt": f"/{skill} {spec}", "stage": "tickets"}
+    return tasks.brief(cfg, task, skill=skill)
+
+
+class WorkflowsDocTest(unittest.TestCase):
+    """docs/workflows.md, the contract a stage skill keeps, against the briefs the deck sends and the checker."""
+
+    def test_each_stage_has_its_section(self):
+        text = section(read("docs/workflows.md"), "What each stage receives")
+        self.assertEqual(re.findall(r"^### `(\w+)`$", read("docs/workflows.md"), re.MULTILINE), list(config.WORKFLOWS))
+        self.assertTrue(text.strip())
+
+    def test_a_stage_falls_back_to_the_deck_brief_where_its_setting_says_so(self):
+        for stage in config.WORKFLOWS:
+            with self.subTest(stage=stage):
+                said = "the deck's brief" in config.SETTINGS[("project", f"workflows.{stage}")].help
+                self.assertEqual("deck's own brief" in section(read("docs/workflows.md"), f"`{stage}`"), said)
+
+    def test_each_brief_carries_the_contract_the_document_states(self):
+        contract = section(read("docs/workflows.md"), "The contract")
+        for promise in (tasks.REPORT, "Do not push", "AskUserQuestion", "--no-ask-user"):
+            self.assertIn(promise, contract)
+        for stage in ("research", "dev", "spec", "decision"):
+            with self.subTest(stage=stage):
+                brief = stage_brief(stage)
+                self.assertIn("Commit your work on this branch. Do not push, open a pull request or switch branches.", brief)
+                self.assertIn(f"write {tasks.REPORT} at the top of the worktree and leave it uncommitted", brief)
+        for stage in ("spec", "decision"):
+            self.assertIn("AskUserQuestion", stage_brief(stage))
+
+    def test_a_spec_skill_is_typed_and_a_tickets_skill_gets_the_spec_path_alone(self):
+        self.assertTrue(stage_brief("spec").startswith("/pack-skill Section B, Phase 1\n"))
+        self.assertIn("`/<skill> <task>`", section(read("docs/workflows.md"), "`spec`"))
+        self.assertEqual(stage_brief("tickets"), "/pack-skill specs/section-b-phase-1.md")
+        self.assertIn("`/<skill> <spec path>`", section(read("docs/workflows.md"), "`tickets`"))
+
+    def test_the_document_names_each_check_the_checker_makes(self):
+        from deck import __main__ as cli  # here, not at the top: it ends a run on a system other than macOS
+
+        text = section(read("docs/workflows.md"), "Checking a folder")
+        self.assertIn("python3 -m deck workflows check", text)
+        for words, _ in cli.LANDING:
+            with self.subTest(words=words):
+                self.assertIn(f"`{words}`", text)
+        self.assertIn("(docs/workflows.md)", read("README.md"))
+        self.assertIn("(workflows.md)", read("docs/settings.md"))
+
+
+    def test_a_brief_carries_the_issue_and_earlier_answers_only_when_the_task_has_them(self):
+        direct = stage_brief("dev")
+        backed = stage_brief("dev", issue=7, issue_text="> The issue's body", messages=[{"text": "Keep it small"}])
+        for words in ("GitHub issue", "The issue's body", "What the owner told earlier sessions"):
+            with self.subTest(words=words):
+                self.assertNotIn(words, direct)
+                self.assertIn(words, backed)
+        text = " ".join(section(read("docs/workflows.md"), "What each stage receives").split())
+        self.assertIn("a task queued with `python3 -m deck add` has none", text)
+        # The brief quotes only the comments of the authors the deck trusts, as the document names them.
+        self.assertEqual(tools.TRUSTED, ("OWNER", "MEMBER", "COLLABORATOR"))
+        self.assertIn("its body and the comments of its repository's owner, members and collaborators", text)
+
+    def test_each_deck_add_the_document_shows_is_a_whole_command(self):
+        from deck import __main__ as cli  # here, not at the top: it ends a run on a system other than macOS
+
+        commands = re.findall(r"`python3 -m deck (add [^`]*)`", read("docs/workflows.md"))
+        self.assertGreaterEqual(len(commands), 2)
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(cli.parser().parse_args(shlex.split(command)).action, "add")
+
+    def test_a_public_projects_brief_keeps_the_issue_out_as_the_document_says(self):
+        for stage in ("research", "dev", "spec", "decision"):
+            with self.subTest(stage=stage):
+                brief = stage_brief(stage, project={"issues_repo": "octo/planning"}, issue=7)
+                self.assertIn("Never write an issue number", brief)
+                self.assertIn("Its first line is `# ` and the pull request's title", brief)
+                for words in ("that repository's name or paths", "text from the issue or its spec"):
+                    self.assertIn(words, " ".join(brief.split()))
+        contract = " ".join(section(read("docs/workflows.md"), "The contract").split())
+        self.assertIn("never writes the issue's number, its repository's name or paths, a research or spec ID, "
+                      "or text from the issue or its spec", contract)
+        # The scan holds only what a pattern on the project's deny list matches.
+        self.assertIn("(public-private.md#the-deny-list)", contract)
+        self.assertIn("only what a pattern names", contract)
+        self.assertNotIn("holds the task when one names something private", contract)
+        self.assertIn("## The deny list", read("docs/public-private.md"))
+
+    def test_a_skill_outside_skills_path_is_found_where_the_worker_looks(self):
+        intro = " ".join(read("docs/workflows.md").partition("\n## ")[0].split())
+        self.assertIn("A Claude Code worker then looks", intro)
+        self.assertIn("a Copilot worker where Copilot loads skills", intro)
+        self.assertIn("(settings.md#skills-from-outside-the-repository)", intro)
+
+    def test_only_a_decision_brief_and_a_command_reply_wait_for_the_owner_when_a_turn_ends(self):
+        from deck import copilot
+
+        self.assertEqual(copilot.Copilot().ended([], 0), ("done", ""))  # a Copilot turn never reads as waiting
+        for kind, changed, outcome in (("dev", False, "collected"), ("research", True, "collected"),
+                                       ("decision", False, "answered"), ("decision", True, "collected"),
+                                       ("command", False, "answered")):
+            with self.subTest(kind=kind, changed=changed):
+                task = {"kind": kind}
+                with (patch.object(tasks, "count_usage"), patch.object(tasks, "hear", return_value=([], 0)),
+                      patch.object(tasks, "changed", return_value=changed), patch.object(tasks, "collect") as collect):
+                    tasks.finish_turn({}, task)
+                self.assertEqual("collected" if collect.called else task["state"], outcome)
+        contract = " ".join(section(read("docs/workflows.md"), "The contract").split())
+        for words in ("collects a finished turn as finished work", "has no live question tool",
+                      "a question it cannot settle goes in `DECK_REPORT.md`", "a `decision` session's first turn",
+                      "a `tickets` command's reply"):
+            with self.subTest(words=words):
+                self.assertIn(words, contract)
+        self.assertNotIn("Copilot's turns never wait", contract)  # its decision and tickets turns do
+        # The two turns that wait come before the report is named as the place for a question, so a decision
+        # skill on Copilot does not write a file before its brief.
+        self.assertLess(contract.index("a `tickets` command's reply"),
+                        contract.index("a question it cannot settle goes in `DECK_REPORT.md`"))
+
+    def test_a_revision_round_starts_as_review_rounds_revise_on_and_send_back_say(self):
+        self.assertTrue(tasks.revises({"review_rounds": 2}, {"round": 1}))
+        self.assertFalse(tasks.revises({"review_rounds": 2}, {"round": 2}))
+        self.assertFalse(tasks.revises({"review_rounds": 2}, {"round": 1, "sent_back": {"round": 1}}))
+        rounds = " ".join(section(read("docs/workflows.md"), "Revision rounds").split())
+        self.assertNotIn("is tested, when the project has a `test` command, then reviewed", rounds)
+        for agent, reviewed in (("codex", True), ("", False)):
+            with self.subTest(agent=agent), patch.object(tasks, "begin_review") as review:
+                task = {"project": "demo", "round": 1}
+                tasks.after_tests({"projects": {"demo": {"reviewer": {"agent": agent}}}}, task)
+                self.assertEqual(review.called, reviewed)
+                self.assertEqual(task.get("state"), None if reviewed else "ready")
+        with tempfile.TemporaryDirectory() as temp:  # a failed run goes to Ready or a revision, never to review
+            run = Path(temp) / "tests-2.json"
+            run.write_text(json.dumps({"passed": False, "seconds": 1}), encoding="utf-8")
+            task = {"project": "demo", "round": 2}
+            with (patch.object(tasks, "tests_file", return_value=run), patch.object(tasks.tools, "running", return_value=False),
+                  patch.object(tasks, "begin_review") as review):
+                tasks.step_testing({"review_rounds": 2, "projects": {"demo": {"reviewer": {"agent": "codex"}}}}, task)
+            self.assertFalse(review.called)
+            self.assertEqual(task["state"], "ready")
+        for words in ("`review_rounds`", "`revise_on`", "**Send back**", "comes to you as Ready",
+                      "when the project has a reviewer, `reviewer.agent`", "A failed run is not reviewed"):
+            with self.subTest(words=words):
+                self.assertIn(words, rounds)
+        spec = " ".join(section(read("docs/workflows.md"), "`spec`").split())
+        self.assertIn("between the task's base and the branch", spec)
+
+
+class ScreenshotsTest(unittest.TestCase):
+    """The pictures of the UI: real PNGs in docs/images, none left as a placeholder, and in the extension's
+    README one of each view, at addresses the Marketplace can load from the version's tag."""
+
+    def images(self, path):
+        return [(alt, target) for alt, target in IMAGE.findall(prose(read(path))) if not re.match(r"[a-z]+:", target)]
+
+    def test_the_extension_readme_keeps_no_screenshot_placeholder(self):
+        self.assertFalse(vsix.PLACEHOLDER in read("vscode/README.md"), "the .vsix is not built while one is left")
+
+    def test_each_screenshot_is_a_described_png_under_half_a_megabyte(self):
+        for path in DOCS:
+            for alt, target in self.images(path):
+                with self.subTest(path=path, target=target):
+                    file = ((ROOT / path).parent / target).resolve()
+                    self.assertEqual(file.parent, ROOT / "docs" / "images")
+                    self.assertEqual(file.suffix, ".png")
+                    self.assertTrue(file.read_bytes().startswith(PNG))
+                    self.assertLess(file.stat().st_size, 500_000)
+                    self.assertGreater(len(alt.split()), 3, "the alt text says what the picture shows")
+
+    def test_each_picture_in_docs_images_is_shown_or_named(self):
+        named = "\n".join(read(path) for path in DOCS)
+        for file in sorted((ROOT / "docs" / "images").glob("*.png")):
+            with self.subTest(file=file.name):
+                self.assertIn(f"docs/images/{file.name}", named)
+
+    def test_the_task_page_screenshot_shows_a_review_the_deck_takes(self):
+        # The task page's picture is taken from this data in the browser harness, so what the listing shows is a
+        # verdict and findings the deck would accept from a reviewer, with the status it gives them.
+        detail = json.loads(read("docs/images/task-page.json"))
+        review = {key: detail["review"][key] for key in ("verdict", "summary")} | {"findings": detail["findings"]}
+        self.assertEqual(tools.review_problem(review), "")
+        task = {"worker": detail["agents"]["worker"].lower(), "review": detail["review"], "tests": detail["tests"]}
+        self.assertEqual(web.ready_status(task), (detail["tone"], detail["status"]))
+        self.assertEqual(detail["agents"]["reviewed_by"], detail["findings_by"])
+
+    def test_the_extension_readme_shows_each_view(self):
+        shown = {Path(target).name for _, target in self.images("vscode/README.md")}
+        self.assertLessEqual({"overview.png", "board-grouped.png", "task-page.png", "settings.png"}, shown)
+
+    def test_the_listing_loads_each_image_from_the_version_tag(self):
+        package = json.loads(read("vscode/package.json"))
+        tag = f"{vsix.links(package)['github']}/raw/v{package['version']}/"
+        listing = vsix.readme(read("vscode/README.md"), package)
+        urls = [target for _, target in IMAGE.findall(listing)]
+        self.assertTrue(urls)
+        for url in urls:
+            with self.subTest(url=url):
+                self.assertTrue(url.startswith(tag), url)
+                self.assertTrue((ROOT / url.removeprefix(tag)).is_file())
+
+    def test_contributing_names_the_social_preview(self):
+        text = read("CONTRIBUTING.md")
+        self.assertTrue("docs/images/social-preview.png" in text and "Social preview" in text,
+                        "CONTRIBUTING.md says where the social preview is and where to upload it")
+        data = (ROOT / "docs" / "images" / "social-preview.png").read_bytes()
+        self.assertTrue(data.startswith(PNG))
+        self.assertEqual(struct.unpack(">II", data[16:24]), (1280, 640))
+        self.assertLess(len(data), 1_000_000)
 
 
 if __name__ == "__main__":

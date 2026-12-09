@@ -202,6 +202,20 @@ class SignInTest(Keychain, DeckTest):
         self.assertEqual(github.stored().access, NEW)
         self.assertEqual(github.DeviceToken(CLIENT).token().value, NEW)
 
+    def test_the_deck_client_goes_as_the_sign_in_and_refreshes_it_with_the_app_config_names_then(self):
+        github.client.cache_clear()
+        self.addCleanup(github.client.cache_clear)
+        with self.assertRaisesRegex(tools.Hold, "not signed in to GitHub; sign in with: python3 -m deck signin"):
+            github.client().token()
+        github.sign_in(github.Pair(ACCESS, None, None, None))
+        self.assertEqual(github.client().token(), ACCESS)
+        self.lapsing()
+        self.write_config(f'github_app_client_id = "{CLIENT}"\n')  # set after the client was made
+        renewing, double = self.flow(RENEWED)
+        with patch("deck.github.DeviceFlow", lambda client_id: client_id == CLIENT and renewing):
+            self.assertEqual(github.client().token(), NEW)
+        self.assertEqual(double.seen[0]["body"], {"client_id": CLIENT, "grant_type": "refresh_token", "refresh_token": REFRESH})
+
     def test_two_refreshes_at_once_rotate_the_pair_once(self):
         self.lapsing()
 

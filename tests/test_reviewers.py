@@ -71,6 +71,82 @@ class ReviewersTest(ProjectTest):
         self.assertEqual(task["state"], state, f"still {task['state']} after {ticks} ticks: {said}")
         return task
 
+    def test_a_reviewer_on_the_worker_s_agent_with_no_model_reviews_on_the_worker_s(self):
+        home = Path(self.temp.name) / "claude-home"
+        home.mkdir()
+        (home / "settings.json").write_text(json.dumps({"model": "fable"}), encoding="utf-8")
+        self.double.name = "claude"
+        project = self.cfg["projects"]["demo"]
+        project.update(worker={"agent": "claude"}, reviewer={"agent": "claude"})
+        with patch.dict(reviewers.REVIEWERS, {"claude": self.double}), \
+                patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
+            os.environ.pop("ANTHROPIC_MODEL", None)  # whoever runs the tests may have set it; a case below sets it
+            task = self.to_review()
+            # The worker runs the model Claude Code's user settings save; a Claude review skips those settings, so
+            # the deck names that model for it.
+            self.assertEqual(self.double.started[0]["settings"], {"agent": "claude", "model": "fable"})
+
+            def model(worker, reviewer, environ=()):
+                project.update(worker={"agent": "claude"} | worker, reviewer={"agent": "claude"} | reviewer)
+                with patch.dict(os.environ, dict(environ)):
+                    return tasks.worker_model(self.cfg, task, "claude", project["reviewer"]).get("model")
+
+            # The worker role's model, and a reviewer's own model, come before it.
+            self.assertEqual(model({"model": "opus"}, {}), "opus")
+            self.assertEqual(model({"model": "opus"}, {"model": "sonnet"}), "sonnet")
+            # ANTHROPIC_MODEL comes before the settings and reaches the reviewer too, so nothing is named.
+            self.assertIsNone(model({}, {}, {"ANTHROPIC_MODEL": "haiku"}))
+            # A reviewer on another agent keeps its own defaults: the worker's model would mean nothing to it.
+            self.assertIsNone(tasks.worker_model(self.cfg, task, "codex", {"agent": "codex"}).get("model"))
+
+    def same_agent_review(self, worker, *models):
+        """A dev task's review on Claude, after a Claude worker whose role is `worker` wrote replies on `models`
+        (a model, or (model, True) for a subagent's) and the config was reloaded with Haiku for the worker."""
+        home = Path(self.temp.name) / "claude-home"
+        (home / "projects" / "-x").mkdir(parents=True)
+        (home / "settings.json").write_text(json.dumps({"model": "haiku"}), encoding="utf-8")
+        rows = [json.dumps({"type": "assistant", "isSidechain": sidechain, "message": {"model": model, "usage": {}}})
+                for model, sidechain in ((item, False) if isinstance(item, str) else item for item in models)]
+        (home / "projects" / "-x" / "uuid-0.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
+        self.double.name = "claude"
+        project = self.cfg["projects"]["demo"]
+        project.update(worker={"agent": "claude"} | worker, reviewer={"agent": "claude"})
+        with patch.dict(reviewers.REVIEWERS, {"claude": self.double}), \
+                patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
+            os.environ.pop("ANTHROPIC_MODEL", None)
+            tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+            task, = self.tick()
+            self.edit(task, "one\n")
+            project["worker"] = {"agent": "claude", "model": "haiku"}
+            task = self.tick_until(task, "reviewing")
+        return task, self.double.started[0]["settings"].get("model")
+
+    def test_a_same_agent_reviewer_runs_on_the_model_the_worker_s_session_ran(self):
+        # The deck named no model, so a trusted settings file chose Opus; a subagent ran on Haiku.
+        task, model = self.same_agent_review({}, "claude-sonnet-5-5", "claude-opus-5-5", ("claude-haiku-5-5", True),
+                                             "<synthetic>")
+        self.assertEqual((task["worker_ran"], model), ({"agent": "claude", "model": "claude-opus-5-5"}, "claude-opus-5-5"))
+
+    def test_a_revision_on_another_agent_does_not_pass_its_reviewer_the_first_worker_s_model(self):
+        task, _ = self.same_agent_review({}, "claude-opus-5-5")
+        # Both roles move to Copilot before a revision: its reviewer is on the revision's worker's agent, but the
+        # model the first round ran is Claude's, which would mean nothing to Copilot.
+        project = self.cfg["projects"]["demo"]
+        project.update(worker={"agent": "copilot"}, reviewer={"agent": "copilot"})
+        revised = task | {"round": 2, "worker": "copilot"}
+        self.assertIsNone(tasks.worker_model(self.cfg, revised, "copilot", project["reviewer"]).get("model"))
+        project["worker"] = {"agent": "copilot", "model": "gpt-5.4"}
+        self.assertEqual(tasks.worker_model(self.cfg, revised, "copilot", project["reviewer"]).get("model"), "gpt-5.4")
+
+    def test_a_same_agent_reviewer_takes_the_model_the_deck_gave_the_worker_over_its_transcript(self):
+        # The session's own transcript, which the work under review could reach, cannot lower its reviewer.
+        task, model = self.same_agent_review({"model": "opus"}, "claude-haiku-5-5")
+        self.assertEqual((task["worker_ran"], model), ({"agent": "claude", "model": "opus"}, "opus"))
+        # A transcript's model is passed only when it reads as a model name.
+        with patch.object(tools, "transcript_rows", lambda uuid: [
+                {"type": "assistant", "message": {"model": "--dangerously-skip-permissions"}}]):
+            self.assertEqual(tools.session_model("uuid-0"), "")
+
     def test_a_role_picks_its_reviewer_and_codex_reviews_for_an_agent_with_none_yet(self):
         project = config.PROJECT | {"reviewer": {"agent": "codex", "model": "gpt-6.2-sol"}}
         self.assertEqual(reviewers.chosen(project), (reviewers.REVIEWERS["codex"], project["reviewer"]))

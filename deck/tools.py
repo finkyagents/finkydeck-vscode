@@ -1,9 +1,11 @@
 """Thin wrappers around the git, gh, claude and codex command lines."""
+import concurrent.futures
 import contextlib
 import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -259,6 +261,33 @@ def status_says(agent, env):
     return True if done.returncode == 0 else None
 
 
+def exit_says(agent, env, timeout=20):
+    """Whether `agent` is signed in, by its status command's exit code alone: 0 signed in, 1 signed out, None for
+    any other end and for an agent with no status command. Its output goes to /dev/null unread, so nothing it
+    prints, a token among it, can reach what the deck shows."""
+    if agent not in AGENT_LOGIN:
+        return None
+    try:
+        done = subprocess.run(AGENT_LOGIN[agent][0], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return {0: True, 1: False}.get(done.returncode)
+
+
+def agents(names, pass_env=()):
+    """Each agent command line of `names`, as {name: {"path", "signed_in"}}: where it is on PATH, None when it is
+    not, and what its status command's exit code says (exit_says), None for one not installed. The status commands
+    run at once, so this waits as long as the slowest."""
+    paths = {name: shutil.which(name) for name in names}
+
+    def read(name):
+        return exit_says(name, agent_env(name, pass_env)) if paths[name] else None
+    with concurrent.futures.ThreadPoolExecutor(max(len(paths), 1)) as pool:
+        said = dict(zip(paths, pool.map(read, paths), strict=True))
+    return {name: {"path": paths[name], "signed_in": said[name]} for name in paths}
+
+
 def sign_in_fix(agent):
     """The hold of a task whose agent is signed out, naming the command that signs it in."""
     return f"`{agent}` is not signed in. Sign in with `{(SIGN_IN.get(agent) or AGENT_LOGIN[agent])[1]}`, then Retry."
@@ -408,6 +437,19 @@ def claude_home():
     return Path(configured).expanduser() if configured else Path.home() / ".claude"
 
 
+def claude_model(pass_env=()):
+    """The model Claude Code's user settings save (settings.json's "model"), which a session given no --model runs
+    on; "" when they save none or cannot be read, and when ANTHROPIC_MODEL, which comes before them, is in the
+    environment Claude is started with."""
+    if agent_env("claude", pass_env).get("ANTHROPIC_MODEL"):
+        return ""
+    try:
+        saved = json.loads((claude_home() / "settings.json").read_text(encoding="utf-8")).get("model")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return saved if isinstance(saved, str) else ""
+
+
 def copilot_home():
     """The Copilot CLI's own folder, which holds its sign-in, settings and trusted folders: COPILOT_HOME
     when set, else ~/.copilot."""
@@ -500,6 +542,23 @@ def transcript_rows(session_uuid):
         if isinstance(row, dict):
             rows.append(row)
     return rows
+
+
+# A model's name as Claude Code takes it for --model: an alias, an id, or one with a [1m] context suffix.
+MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}(?:\[[A-Za-z0-9]{1,16}\])?")
+
+
+def session_model(session_uuid):
+    """The model of the last reply in a session's own transcript, a subagent's left out: the one it ran on when its
+    turn ended, whichever of --model, ANTHROPIC_MODEL or a settings file chose it; "" when that is unknown or does
+    not read as a model's name, since the deck may pass it on as an argument."""
+    found = ""
+    for row in (transcript_rows(session_uuid) or []) if session_uuid else []:
+        message = row.get("message") if row.get("type") == "assistant" and not row.get("isSidechain") else None
+        model = message.get("model") if isinstance(message, dict) else None
+        if isinstance(model, str) and model and model != "<synthetic>":
+            found = model
+    return found if MODEL_NAME.fullmatch(found) else ""
 
 
 def transcript(session_uuid):

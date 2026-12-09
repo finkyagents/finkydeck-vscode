@@ -57,7 +57,8 @@ WAKE = threading.Event()  # set to run the loop's next pass now
 CACHE = {}  # "owner/n" -> the board as last read
 WATCHED = {}  # "owner/n" -> watched until
 GONE = {}  # "owner/n" -> when forget_gone or forget dropped it: a read that began before then keeps nothing
-LISTED: dict[str, Any] = {"at": 0, "boards": None, "problems": []}
+# The board list as last read; `signed` counts the sign-ins and sign-outs since the deck started (relist).
+LISTED: dict[str, Any] = {"at": 0, "boards": None, "problems": [], "personal": [], "signed": 0}
 VIEWER: dict[str, str | None] = {"login": None}
 
 # The Status option each transition sets, unless config's [board_status] names another.
@@ -69,8 +70,9 @@ SAVED = re.compile(rf"{LOGIN.pattern}-[1-9][0-9]{{0,8}}\.json")  # a name disk()
 
 PROJECT = "id number title url closed updatedAt repositories(first: 20) { nodes { nameWithOwner } }"
 OWNER = "owner { ... on Organization { login } ... on User { login } }"
+# A personal account's Projects are not asked for: GitHub refuses them to an App's token, so its owner is told apart.
 BOARDS_QUERY = f"""query Boards($login: String!) {{
-  repositoryOwner(login: $login) {{ login ... on ProjectV2Owner {{
+  repositoryOwner(login: $login) {{ __typename login ... on Organization {{
     projectsV2(first: 20, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ nodes {{ {PROJECT} }} }} }} }}
 }}"""
 SCHEMA_QUERY = f"""query BoardSchema($login: String!, $number: Int!) {{
@@ -212,31 +214,59 @@ def project_of(node, login):
             "repos": [repo["nameWithOwner"] for repo in ((node.get("repositories") or {}).get("nodes") or []) if repo]}
 
 
+def personal(cfg, login):
+    """The problem of a personal account's owner, whose Projects boards an App's token cannot reach: one sentence
+    that names the fix and the repositories whose issues still run as tasks. The deck lists the boards of the owners
+    of its projects' issues repositories alone, so a board moved to an organization shows only once that
+    organization owns one of them."""
+    owned = ", ".join(sorted(repo for repo in repos(cfg) if repo.split("/")[0] == login.lower()))
+    return (f"{login} is a personal account: a GitHub App cannot reach a Projects board that a personal account owns, "
+            f"so the deck shows none of its boards. Fix: keep the board in an organization that owns the issues "
+            f"repository of one of the deck's projects, and install the GitHub App there with write access to its "
+            f"Projects; until then tasks still run from the issues of {owned}.")
+
+
+def owner_boards(cfg, login):
+    """One owner's (boards, problems, personal, unread): a personal account's problem is in personal, as {owner,
+    problem}, and unread says GitHub gave no list."""
+    try:
+        owner = graphql(BOARDS_QUERY, login=login).get("repositoryOwner")
+    except Hold as problem:
+        return [], [f"{login}: {problem}"], [], True
+    if not owner:
+        return [], [f"{login}: no such GitHub owner"], [], True
+    if owner.get("__typename") == "User":
+        return [], [], [{"owner": owner["login"], "problem": personal(cfg, owner["login"])}], False
+    return [project_of(node, owner["login"]) for node in ((owner.get("projectsV2") or {}).get("nodes") or []) if node], [], [], False
+
+
 def boards(cfg, max_age=None):
-    """The boards of the configured projects' owners, newest first: {boards, problems}. Read at most
-    every BOARDS_AGE seconds."""
+    """The boards of the configured projects' owners, newest first: {boards, problems, personal}. A personal account
+    lists no board, and its problem is in personal, so Setup's row for it can stand in for it. Read at most every
+    BOARDS_AGE seconds, and again after a sign-in or sign-out (relist)."""
     with BOARD_LOCK:
         if LISTED["boards"] is not None and time.time() - LISTED["at"] < (BOARDS_AGE if max_age is None else max_age):
-            return {"boards": list(LISTED["boards"]), "problems": list(LISTED["problems"])}
-    began, found, problems = time.time(), [], []
+            return {"boards": list(LISTED["boards"]), "problems": list(LISTED["problems"]), "personal": list(LISTED["personal"])}
+        signed = LISTED["signed"]
+    began, found, problems, alone, unread = time.time(), [], [], [], False
     for login in owners(cfg):
-        try:
-            owner = graphql(BOARDS_QUERY, login=login).get("repositoryOwner")
-        except Hold as problem:
-            problems.append(f"{login}: {problem}")
-            continue
-        if not owner:
-            problems.append(f"{login}: no such GitHub owner")
-            continue
-        found.extend(project_of(node, owner["login"]) for node in ((owner.get("projectsV2") or {}).get("nodes") or []) if node)
+        listed, failed, own, missed = owner_boards(cfg, login)
+        found, problems, alone, unread = found + listed, problems + failed, alone + own, unread or missed
     with BOARD_LOCK:
-        LISTED.update(at=time.time(), boards=found, problems=problems)
-    if not problems:
-        forget_gone({board["key"] for board in found}, began)
-    return {"boards": list(found), "problems": problems}
+        if LISTED["signed"] == signed:  # a list read under a sign-in that has changed since is not kept
+            LISTED.update(at=time.time(), boards=found, problems=problems, personal=alone)
+    if not unread:  # a personal account has no boards to lose, so the others' gone boards are still forgotten
+        forget_gone({board["key"] for board in found}, began, signed)
+    return {"boards": list(found), "problems": problems, "personal": alone}
 
 
-def forget_gone(keys, began):
+def relist():
+    """Read the board list again when it is next asked for: the sign-in it was read with has changed."""
+    with BOARD_LOCK:
+        LISTED.update(at=0, boards=None, problems=[], personal=[], signed=LISTED["signed"] + 1)
+
+
+def forget_gone(keys, began, signed=None):
     """Forget the boards that left the list (deleted, or of an owner no project names any more): their
     saved copies, their rows in memory and their watch, so the loop reads them no more. A board's items
     stay on disk only while the deck may still read it. A read of one already under way when it left
@@ -244,9 +274,12 @@ def forget_gone(keys, began):
     answer keeps its copies.
 
     The list began at `began`. A board dropped after that is still forgotten, even when the list names
-    it: the list read the owners as they were before, so it does not clear that board's mark in GONE."""
+    it: the list read the owners as they were before, so it does not clear that board's mark in GONE. A list read
+    under the sign-in count `signed` forgets nothing once a sign-in or sign-out has changed it (relist)."""
     kept = {disk(key).name for key in keys}
     with BOARD_LOCK:
+        if signed is not None and LISTED["signed"] != signed:
+            return
         drop([key for key in {*CACHE, *WATCHED} if key not in keys])
         for key in [key for key, at in GONE.items() if key in keys and at < began]:
             del GONE[key]  # on the list again

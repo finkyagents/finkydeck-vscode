@@ -99,12 +99,19 @@ function shellProgram(program, shell) {
 // The Attach terminal's options. hideFromUser keeps the Python Environments extension from typing
 // `source .../activate` into it, which could land in Claude's input; show() still brings it up. `env` is the
 // task's attach_env: only the Copilot home the deck's turns ran with is taken, as an absolute path, so
-// `--resume` looks in the session store that holds the session.
+// `--resume` looks in the session store that holds the session, and the folders those turns loaded the
+// stage's skill from, a comma-separated list, which the terminal's cwd, the worktree, reads as the turns did.
+// Each is taken on its own, so a list the terminal cannot take still leaves it the home that reopens the session.
 function attachTerminal(id, cwd, env) {
-  const home = env && typeof env === "object" && Object.keys(env).length === 1 ? env.COPILOT_HOME : undefined;
-  const ok = typeof home === "string" && home.length <= 4096 && home.startsWith("/") &&
-    ![...home].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
-  return { name: `Deck #${id}`, cwd, hideFromUser: true, ...(ok ? { env: { COPILOT_HOME: home } } : {}) };
+  const plain = (text, most) => typeof text === "string" && text.length > 0 && text.length <= most &&
+    ![...text].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
+  const keys = env && typeof env === "object" ? Object.keys(env) : [];
+  const known = keys.every((key) => key === "COPILOT_HOME" || key === "COPILOT_SKILLS_DIRS");
+  const taken = {
+    ...(known && plain(env?.COPILOT_HOME, 4096) && env.COPILOT_HOME.startsWith("/") ? { COPILOT_HOME: env.COPILOT_HOME } : {}),
+    ...(known && plain(env?.COPILOT_SKILLS_DIRS, 32768) ? { COPILOT_SKILLS_DIRS: env.COPILOT_SKILLS_DIRS } : {}),
+  };
+  return { name: `Deck #${id}`, cwd, hideFromUser: true, ...(Object.keys(taken).length ? { env: taken } : {}) };
 }
 
 function needsCount(state) {
@@ -758,7 +765,9 @@ const GITHUB_PROBLEMS = {
     detail: `The installation on ${r.owner} lacks write access to Projects. Fix: accept the App's requested permissions there, or ask an owner of ${r.owner} to.` }),
   user_board: (r) => ({
     label: `${r.project}: ${r.owner} is a personal account`, fix: "",
-    detail: `A GitHub App cannot reach a Projects board that a personal account owns, so its board stays empty. Fix: keep the board in an organization; tasks still run from the issues of ${r.repo}.` }),
+    detail: "A GitHub App cannot reach a Projects board that a personal account owns, so its board stays empty. Fix: keep the board " +
+            "in an organization that owns the issues repository of one of the deck's projects, and install the GitHub App there with " +
+            `write access to its Projects; until then tasks still run from the issues of ${r.repo}.` }),
 };
 
 function signInRow(signin, access, now) {
@@ -848,6 +857,33 @@ function githubRequested(requested, access) {
   return kept;
 }
 
+/**
+ * What the Board section says is wrong: the problems of GET /api/boards, then its personal accounts' problems, but for
+ * an owner Setup already has a user_board row for, so each personal account is told once, then why it could not list.
+ * @param {any} boards GET /api/boards @param {string} [error] @param {{ problem?: string, owner?: string }[]} [setup]
+ * @returns {string[]}
+ */
+function boardProblems(boards, error, setup) {
+  const told = new Set((setup || []).filter((r) => r.problem === "user_board").map((r) => String(r.owner).toLowerCase()));
+  const listed = boards && typeof boards === "object" ? boards : {};
+  const personal = Array.isArray(listed.personal) ? listed.personal : [];
+  return [...(Array.isArray(listed.problems) ? listed.problems.map(String) : []),
+          ...personal.filter((p) => p && !told.has(String(p.owner).toLowerCase())).map((p) => String(p.problem)),
+          ...(error ? [error] : [])];
+}
+
+/**
+ * What a change the deck announced has the extension read again: a sign-in that changed changes what the GitHub rows
+ * and the board list say, so both are read again; a board topic reads that board; any other topic, the state.
+ * @param {string[]} topics @returns {{ github: boolean, boards: boolean, state: boolean, board: string[] }}
+ */
+function heardReads(topics) {
+  const all = topics.includes("*");
+  const signin = all || topics.includes("signin");
+  return { github: signin, boards: signin, state: all || topics.some((topic) => !topic.startsWith("board:")),
+           board: all ? ["*"] : topics.filter((topic) => topic.startsWith("board:")).map((topic) => topic.slice("board:".length)) };
+}
+
 // The boards a picker offers: the open ones from GET /api/boards.
 function boardChoices(answer) {
   const listed = answer && Array.isArray(answer.boards) ? answer.boards : [];
@@ -872,7 +908,7 @@ function sidebarModel(input) {
     needs: state ? needsCount(state) : 0,
     boards: choices,
     board: choices.some((b) => b.key === board) ? board : choices.length ? choices[0].key : "",
-    boardProblems: [...(boards && Array.isArray(boards.problems) ? boards.problems.map(String) : []), ...(boardsError ? [boardsError] : [])],
+    boardProblems: boardProblems(boards, boardsError, signedIn.rows),
     projects: state && Array.isArray(state.projects) ? state.projects.length : 0,
   };
 }
@@ -1841,7 +1877,7 @@ module.exports = {
   pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, setupRows, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf,
   KINDS, kindChoices, taskForm, specPrompt, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
-  taskCard, boardChoices, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, githubModel, githubRequestKey, githubRequested,
+  taskCard, boardChoices, boardProblems, heardReads, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, githubModel, githubRequestKey, githubRequested,
   RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, boardFilter, boardView, epicOf, epicOptions, boardBadges, createRepos, boardCreate,
   READINESS, readinessOf, BOARD_COMMANDS, boardMessage, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, laneTickets, takeoverConfirm,
   TASK_ACTIONS, validTaskId, taskTabs, taskPage, worktreePath, findingPlace, FILE_SCHEME, filePath, parseFilePath, fileRoute,
