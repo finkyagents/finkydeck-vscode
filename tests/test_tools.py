@@ -5,6 +5,7 @@ Codex or GitHub: their command lines are faked, and the test sandbox runs for re
 import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -17,12 +18,17 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from support import REDACT_CASES, ROOT, DeckTest
+from support import REDACT_CASES, ROOT, DeckTest, fake_command, inline_threads, private
+from windows_gaps import skip_gaps
 
 from deck import config, github, system, tools
 
-# macOS will not start a sandbox inside another; that is the case when the deck runs this suite.
-NESTED = subprocess.run(["sandbox-exec", "-p", "(version 1)(allow default)", "true"], capture_output=True).returncode != 0
+load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
+
+# macOS will not start a sandbox inside another; that is the case when the deck runs this suite. Windows has no
+# sandbox-exec at all.
+NESTED = not shutil.which("sandbox-exec") or subprocess.run(["sandbox-exec", "-p", "(version 1)(allow default)", "true"],
+                                                            capture_output=True).returncode != 0
 
 
 def ps_runs():
@@ -36,13 +42,15 @@ def ps_runs():
 
 NO_PS = not ps_runs()
 LATIN1 = "en_US.ISO8859-1"  # a locale whose text is not UTF-8, so a decode that follows the locale shows
-NO_LATIN1 = subprocess.run(["locale"], env={**os.environ, "LC_ALL": LATIN1}, capture_output=True,
-                           text=True).stderr.strip() != ""
+# Python on Windows reads no LC_ALL: its text follows the console's code page.
+NO_LATIN1 = sys.platform == "win32" or not shutil.which("locale") or subprocess.run(["locale"], env={**os.environ, "LC_ALL": LATIN1},
+                                                          capture_output=True, text=True).stderr.strip() != ""
 
 
-def inline_threads():
-    """Run the work deck.tools hands a thread at once, in the test's own thread."""
-    return patch("deck.tools.threading.Thread", lambda target, **_: type("T", (), {"start": staticmethod(target)})())
+def subpath(path):
+    """A sandbox profile's rule for the folder `path`, a string in which a backslash, as Windows' paths have, is
+    escaped."""
+    return '(subpath "' + str(path).replace("\\", "\\\\") + '")'
 
 
 def finished(result, tries=200):
@@ -218,7 +226,7 @@ class TranscriptTest(ToolsTest):
             self.assertIsNone(tools.usage("uuid-1"))  # ~/.claude is no longer where Claude Code writes
             self.assertEqual(tools.job_state("s9"), {"state": "blocked"})
             denied = next(line for line in tools.sandbox_profile([self.repo]).splitlines() if line.startswith("(deny file-read* "))
-            self.assertIn(f'(subpath "{moved.resolve()}")', denied)
+            self.assertIn(subpath(moved.resolve()), denied)
 
     def test_answers_to_its_questions_count_as_your_words(self):
         home = self.transcript("uuid-9",
@@ -387,6 +395,7 @@ class CommandTest(ToolsTest):
             tools.start_tests(self.repo, "true", result)
         self.assertFalse(result.exists())
 
+    @unittest.skipIf(sys.platform == "win32", "a POSIX session and SIGKILL; test_windows checks Windows' Job Objects")
     def test_a_timeout_holds_even_when_the_command_leaves_its_process_group(self):
         escaped = Path(self.temp.name) / "escaped"
         script = ("import subprocess, time; "
@@ -505,9 +514,8 @@ class AgentEnvironmentTest(ToolsTest):
         bin_dir = Path(self.temp.name) / "bin"
         bin_dir.mkdir(exist_ok=True)
         fake = bin_dir / "claude"
-        fake.write_text("#!/bin/sh\n[ \"$1\" = daemon ] && echo 'not running' && exit\n"
-                        "env > env.txt\necho 'backgrounded · ab12 · deck-1'\n", encoding="utf-8")
-        fake.chmod(0o755)
+        fake_command(fake, "#!/bin/sh\n[ \"$1\" = daemon ] && echo 'not running' && exit\n"
+                           "env > env.txt\necho 'backgrounded · ab12 · deck-1'\n")
         return {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(Path.home()), "LANG": "en_US.UTF-8",
                 "GH_TOKEN": "gho_" + "F" * 36, "GITHUB_TOKEN": "ghp_" + "F" * 36, "GH_HOST": "example.invalid",
                 "AWS_SECRET_ACCESS_KEY": "aws-fake", "CLAUDE_CONFIG_DIR": "/claude-home",
@@ -820,7 +828,7 @@ class ReviewTest(ToolsTest):
         with inline_threads(), patch("deck.tools.run", codex):
             tools.start_review(self.repo, result, "Review", "")
         self.assertNotIn(secret, result.read_text(encoding="utf-8"))
-        self.assertEqual(result.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(private(result))
         self.assertEqual(tools.read_review(result)["findings"][0]["claim"], f"Hardcodes {shown}")
         self.assertFalse(seen[0].exists())
         # Findings that do not match the schema are not kept either: an .error says why, with no quote.
@@ -846,7 +854,7 @@ class ReviewTest(ToolsTest):
 
 
 class SandboxTest(ToolsTest):
-    @unittest.skipIf(NESTED, "already inside a sandbox")
+    @unittest.skipIf(NESTED, "no sandbox-exec here, or already inside a sandbox")
     def test_test_runner_records_exit_code_and_output(self):
         folder = Path(self.temp.name)
         for name, command, passed in (("ok", "python3 -c \"print('fine')\"", True),
@@ -858,7 +866,7 @@ class SandboxTest(ToolsTest):
         self.assertEqual(json.loads((folder / "ok.json").read_text(encoding="utf-8"))["output"], "fine\n")
         self.assertEqual(json.loads((folder / "bad.json").read_text(encoding="utf-8"))["code"], 3)
 
-    @unittest.skipIf(NESTED, "already inside a sandbox")
+    @unittest.skipIf(NESTED, "no sandbox-exec here, or already inside a sandbox")
     def test_sandbox_reads_only_allowed_folders_under_home(self):
         home = Path(tempfile.mkdtemp(dir=self.temp.name))  # short path, so unix sockets fit
         for path, text in (("notes/private.txt", "private"), (".gitconfig", "[user]"), ("extra/data.txt", "data"),
@@ -900,7 +908,7 @@ class SandboxTest(ToolsTest):
         (home / "notes.txt").write_text("notes", encoding="utf-8")
         return home, moved
 
-    @unittest.skipIf(NESTED, "already inside a sandbox")
+    @unittest.skipIf(NESTED, "no sandbox-exec here, or already inside a sandbox")
     def test_test_code_cannot_read_copilots_config_or_credentials(self):
         # Even with the whole home folder and Copilot's moved folder opened to it, the test command reads
         # neither Copilot folder: they hold its sign-in and the folders it trusts.
@@ -929,13 +937,13 @@ class SandboxTest(ToolsTest):
             return denied[1:]
         with patch.object(Path, "home", lambda: home):
             for line in hidden():
-                self.assertIn(f'(subpath "{home / ".copilot"}")', line)
+                self.assertIn(subpath(home / ".copilot"), line)
             with patch.dict(os.environ, {"COPILOT_HOME": str(moved)}):
                 for line in hidden():
-                    self.assertIn(f'(subpath "{moved}")', line)
-                    self.assertIn(f'(subpath "{home / ".copilot"}")', line)  # an older login may still be there
+                    self.assertIn(subpath(moved), line)
+                    self.assertIn(subpath(home / ".copilot"), line)  # an older login may still be there
 
-    @unittest.skipIf(NESTED, "already inside a sandbox")
+    @unittest.skipIf(NESTED, "no sandbox-exec here, or already inside a sandbox")
     def test_test_runner_is_sandboxed(self):
         tree = Path(self.temp.name) / "tree"
         tree.mkdir()
@@ -959,7 +967,7 @@ class SandboxTest(ToolsTest):
         self.assertEqual((tree / "inside.txt").read_text(encoding="utf-8"), "ok")
         self.assertFalse(outside.exists())
 
-    @unittest.skipIf(NESTED, "already inside a sandbox")
+    @unittest.skipIf(NESTED, "no sandbox-exec here, or already inside a sandbox")
     def test_test_output_is_redacted_before_it_is_kept(self):
         tree = Path(self.temp.name) / "tree"
         tree.mkdir()
@@ -968,7 +976,7 @@ class SandboxTest(ToolsTest):
         tools.start_tests(tree, f"echo '{fake['text']}'", result)
         self.assertEqual(finished(result)["output"].strip(), fake["redacted"])
 
-    @unittest.skipIf(NESTED, "already inside a sandbox")
+    @unittest.skipIf(NESTED, "no sandbox-exec here, or already inside a sandbox")
     def test_prepare_step_runs_in_the_sandbox_first(self):
         tree = Path(self.temp.name) / "tree"
         tree.mkdir()
@@ -1083,18 +1091,19 @@ class ClaudeQuotaTest(ToolsTest):
              "resets": None},
             {"source": "claude", "kind": "seven_day_opus", "model": "Opus", "name": "7d Opus", "used": 30, "limit": 75,
              "resets": datetime(2026, 11, 27, tzinfo=UTC).timestamp()}])
-        # Read through /usage: a fresh report, then one Claude marks last-known, which keeps the windows, stale.
+        # Read through /usage: a fresh report, then one Claude marks last-known, which keeps the windows, stale. A max_age
+        # of -1 reads again each time: Windows' clock can give two calls the same time, which 0 would take as fresh.
         future = {"rate_limits": {"extra_usage": {"is_enabled": False}, "limits": [
             {"kind": kind, "percent": 20, "resets_at": "2099-01-01T00:00:00+00:00"} for kind in ("session", "weekly_all")]}}
         said = [json.dumps({"type": "system"}), json.dumps({"usage_report": future}),
                 json.dumps({"type": "result", "is_error": False})]
         with patch("deck.tools.run", lambda args, *rest, **kw: "\n".join(said)):
-            reading = tools.admission(75, 0)
+            reading = tools.admission(75, -1)
             self.assertEqual(([row["kind"] for row in reading["limits"]], reading["stale"], reading["hold"]),
                              (["five_hour", "seven_day"], False, None))
             read_at = reading["read_at"]
             said[1] = json.dumps({"usage_report": future, "note": "last-known usage"})
-            reading = tools.admission(75, 0)
+            reading = tools.admission(75, -1)
             self.assertEqual((len(reading["limits"]), reading["stale"], reading["read_at"], reading["hold"]),
                              (2, True, read_at, "Fresh Claude usage unavailable"))
 
@@ -1106,7 +1115,7 @@ class ClaudeQuotaTest(ToolsTest):
         self.assertEqual([row["kind"] for row in tools.claude_limits(report, 75, night)], ["seven_day"])
         said = "\n".join([json.dumps({"usage_report": report}), json.dumps({"type": "result", "is_error": False})])
         with patch("deck.tools.run", lambda args, *rest, **kw: said):
-            reading = tools.admission(75, 0)  # no exception, at any hour
+            reading = tools.admission(75, -1)  # no exception, at any hour
         self.assertEqual(([row["kind"] for row in reading["limits"]], reading["hold"]), (["seven_day"], "Claude usage report unavailable"))
 
     def test_a_changed_quota_policy_applies_to_a_reading_still_fresh(self):
@@ -1127,6 +1136,7 @@ class ClaudeQuotaTest(ToolsTest):
         self.assertIn("session window at 60% used; new work waits at 50%", reading["hold"])
         self.assertEqual([row["limit"] for row in reading["limits"]], [50, 50])
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX process groups; test_windows checks Windows' Job Objects")
     def test_commands_start_in_a_process_group_of_their_own_through_deck_system(self):
         child = system.start_group(["sleep", "5"])
         self.addCleanup(lambda: (system.end_group(child.pid, signal.SIGKILL), child.wait()))
@@ -1181,7 +1191,7 @@ class CodexQuotaTest(ToolsTest):
 
     def test_codex_limits_read_rollouts_in_both_forms_and_ask_the_app_server_when_stale(self):
         home, now = Path(self.temp.name) / "codex", time.time()
-        resets = int(now) + 3600
+        resets = int(now) + 3600  # each read below has a max_age of -1, which reads again whatever the clock says
         # Today's Codex: resets_at. Padding past the tail read, a later bucket of another limit, a cut-off last line.
         newer = self.rollout(home, now - 60, {"type": "session_meta", "payload": {"pad": "x" * (tools.ROLLOUT_TAIL + 10)}},
                              self.token_count(now - 70, {"used_percent": 82.0, "window_minutes": 300, "resets_at": resets},
@@ -1203,7 +1213,7 @@ class CodexQuotaTest(ToolsTest):
         def probe():
             asked.append(True)
             raise tools.Hold("`codex app-server` sent no rate limits in 15 seconds")
-        reading = tools.codex_limits(0, home, probe)
+        reading = tools.codex_limits(-1, home, probe)
         self.assertEqual(([(row["kind"], row["used"], row["resets"]) for row in reading["windows"]], reading["via"],
                           reading["stale"], asked),
                          ([("five_hour", 82.0, resets), ("seven_day", 21.0, resets + 86400 * 5)], "rollout", False, []))
@@ -1216,22 +1226,22 @@ class CodexQuotaTest(ToolsTest):
         older.write_text(json.dumps(self.token_count(now - 7200, {"used_percent": 40, "window_minutes": 300,
                                                                    "resets_in_seconds": 100}, None)) + "\n", encoding="utf-8")
         with patch.dict(tools._codex, at=0, read_at=None, windows=[]):
-            reading = tools.codex_limits(0, home, probe)
+            reading = tools.codex_limits(-1, home, probe)
             self.assertEqual((reading["via"], reading["stale"], reading["windows"][0]["used"], reading["error"], len(asked)),
                              ("rollout", True, 40, "`codex app-server` sent no rate limits in 15 seconds", 1))
             answer = {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 9, "windowDurationMins": 300, "resetsAt": resets},
                                      "secondary": {"usedPercent": 30, "windowDurationMins": 10080, "resetsAt": resets + 9}},
                       "rateLimitsByLimitId": None}
-            reading = tools.codex_limits(0, home, lambda: answer)
+            reading = tools.codex_limits(-1, home, lambda: answer)
             self.assertEqual(([(row["kind"], row["used"]) for row in reading["windows"]], reading["via"], reading["stale"],
                               reading["error"]),
                              ([("five_hour", 9), ("seven_day", 30)], "app-server", False, ""))
             # The app server's reading is newer than any rollout, so the next pass keeps it.
-            reading = tools.codex_limits(0, home, probe)
+            reading = tools.codex_limits(-1, home, probe)
             self.assertEqual((reading["via"], reading["windows"][0]["used"], reading["stale"]), ("app-server", 9, False))
         # Nothing at all: no windows, stale, and no hold.
         with patch.dict(tools._codex, at=0, read_at=None, windows=[]):
-            reading = tools.codex_limits(0, Path(self.temp.name) / "none", probe)
+            reading = tools.codex_limits(-1, Path(self.temp.name) / "none", probe)
             self.assertEqual((reading["windows"], reading["stale"], tools.codex_hold(75)), ([], True, None))
 
     def test_reviews_wait_for_the_first_codex_reading(self):
@@ -1250,7 +1260,7 @@ class CodexQuotaTest(ToolsTest):
         bin_dir.mkdir()
         log = Path(self.temp.name) / "said.jsonl"
         fake = bin_dir / "codex"
-        fake.write_text(f"""#!{sys.executable}
+        fake_command(fake, f"""#!{sys.executable}
 import json, sys, time
 if sys.argv[1:] != ["app-server"]:
     sys.exit(2)
@@ -1265,8 +1275,7 @@ for line in sys.stdin:
         print(json.dumps({{"id": message["id"], "result": {{"userAgent": "fake", "codexHome": "/x", "platformFamily": "unix", "platformOs": "macos"}}}}), flush=True)
     elif message.get("method") == "account/rateLimits/read":
         print(json.dumps({{"id": message["id"], "result": {{"rateLimits": {{"primary": {{"usedPercent": 7, "windowDurationMins": 300, "resetsAt": 1}}}}}}}}), flush=True)
-""", encoding="utf-8")
-        fake.chmod(0o755)
+""")
         Path(f"{log}.mode").write_text("answer", encoding="utf-8")
         with patch.dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}"):
             result = tools.app_server_limits(timeout=10)

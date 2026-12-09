@@ -18,7 +18,9 @@ help. It is generated from the deck's own schema, so it never drifts from the co
 - **From a terminal:** `python3 -m deck config get` prints the file's path and its problems;
   `python3 -m deck config set '{"scope": "deck", "key": "max_parallel", "value": 4}'` changes one value
   (`"value": null` goes back to the default); `python3 -m deck config remove-project <name>` drops a project.
-- **By hand:** edit the file.
+- **By hand:** edit the file. On Windows, write a path in single quotes, `path = 'D:\work\demo'`,
+  or with forward slashes, `path = "D:/work/demo"`. Between double quotes TOML reads a backslash as
+  the start of an escape, so `"D:\work\demo"` stops the file from loading.
 
 The tab and `deck config` check each value against the schema before they write it. After it saves, the
 Settings tab asks a running deck to read the file again (`POST /api/config/reload`). `deck config` and an

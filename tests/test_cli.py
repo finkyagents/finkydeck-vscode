@@ -20,10 +20,25 @@ import tomllib
 from pathlib import Path
 from unittest.mock import patch
 
-from support import REDACT_CASES, ROOT, DeckTest, ProjectTest, git_checkout
+from support import (
+    GUARDED,
+    REDACT_CASES,
+    ROOT,
+    WINDOWS,
+    DeckTest,
+    ProjectTest,
+    command_line,
+    fake_command,
+    git_checkout,
+    private,
+)
+from windows_gaps import skip_gaps
 
-from deck import __main__ as cli
 from deck import config, system, tasks, tools, web
+
+load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
+
+cli = command_line()
 
 ELSEWHERE = "FinkyDeck runs on macOS in this release. Windows support is next."
 
@@ -48,6 +63,7 @@ class OtherSystemsTest(unittest.TestCase):
                 self.assertEqual((done.returncode, done.stderr), (1, ELSEWHERE + "\n"))
                 self.assertEqual(json.loads(done.stdout), [])  # not deck.config, nor deck.system and its fcntl
 
+    @unittest.skipIf(WINDOWS, "a deck that takes this for macOS imports macOS's own modules, which Windows lacks")
     def test_macos_runs_the_command_line(self):
         done = subprocess.run([sys.executable, "-I", "-c", AS_IF_ON, str(ROOT), "darwin"], capture_output=True, text=True,
                               encoding="utf-8", timeout=60, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
@@ -67,7 +83,7 @@ class CommandLineTest(DeckTest):
     def test_doctor_names_each_missing_command_and_a_config_it_cannot_load(self):
         fake = REDACT_CASES["cases"][19]["text"]  # GITHUB_TOKEN=…
         repo = git_checkout(Path(self.temp.name) / "repo")
-        self.write_config(f'[projects.demo]\npath = "{repo}"\ntest = "{fake}"\n')
+        self.write_config(f'[projects.demo]\npath = {config.toml_value(str(repo))}\ntest = "{fake}"\n')
         with patch("deck.__main__.shutil.which", lambda name: None):
             report = cli.doctor()
         failing = {item["id"]: item for item in report["checks"] if not item["ok"]}
@@ -77,14 +93,14 @@ class CommandLineTest(DeckTest):
         self.assertEqual((failing["tool-git"]["detail"], failing["tool-git"]["fix"]), ("no git on the deck's PATH", "xcode-select --install"))
         self.assertEqual((report["ok"], report["platform"], report["install"]), (False, sys.platform, system.INSTALL))
 
+    @unittest.skipIf(WINDOWS, GUARDED)
     def test_doctor_checks_copilot_for_a_project_on_it_and_never_shows_a_token(self):
         root = Path(self.temp.name)
         bin_, token = root / "bin", "gho_" + "Q" * 36
         bin_.mkdir()
 
         def program(name, code):  # prints a token, as `gh auth token` does, and exits with `code`
-            (bin_ / name).write_text(f"#!/bin/sh\necho {token}\nexit {code}\n", encoding="utf-8")
-            (bin_ / name).chmod(0o755)
+            fake_command(bin_ / name, f"#!/bin/sh\necho {token}\nexit {code}\n")
 
         def doctor():
             """doctor run as its own process, so what gh prints to the streams it inherits is seen too."""
@@ -96,7 +112,7 @@ class CommandLineTest(DeckTest):
 
         program("copilot", 0)
         program("gh", 1)
-        demo = f'[projects.demo]\npath = "{root / "demo"}"\n'
+        demo = f'[projects.demo]\npath = {config.toml_value(str(root / "demo"))}\n'
         self.write_config(demo + '[projects.demo.worker]\nagent = "copilot"\n')
         environment = {"PATH": f"{bin_}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(root)}
         checks = doctor()
@@ -122,14 +138,14 @@ class CommandLineTest(DeckTest):
             self.write_config(demo)
             self.assertFalse({"tool-copilot", "copilot-signin-demo"} & {item["id"] for item in cli.doctor()["checks"]})
 
+    @unittest.skipIf(WINDOWS, GUARDED)
     def test_doctor_reports_each_agent_by_its_exit_codes_and_never_shows_a_token(self):
         root = Path(self.temp.name)
         bin_, token = root / "bin", "sk-ant-oat01-" + "Q" * 40
         bin_.mkdir()
 
         def program(name, code):  # prints a token, as a status command may, and exits with `code`
-            (bin_ / name).write_text(f"#!/bin/sh\necho {token}\necho {token} >&2\nexit {code}\n", encoding="utf-8")
-            (bin_ / name).chmod(0o755)
+            fake_command(bin_ / name, f"#!/bin/sh\necho {token}\necho {token} >&2\nexit {code}\n")
 
         def doctor(*args):
             done = subprocess.run([sys.executable, "-m", "deck", "doctor", *args], cwd=ROOT, capture_output=True,
@@ -141,7 +157,7 @@ class CommandLineTest(DeckTest):
 
         program("claude", 1)  # signed out, by its exit code alone: nothing it prints says so
         program("codex", 0)
-        self.write_config(f'[projects.demo]\npath = "{root / "demo"}"\n')
+        self.write_config(f'[projects.demo]\npath = {config.toml_value(str(root / "demo"))}\n')
         report = json.loads(doctor("--json"))
         rows = {item["id"]: item for item in report["checks"] if item["id"].startswith("agent-")}
         self.assertEqual(set(rows), {"agent-claude", "agent-codex", "agent-copilot"})
@@ -166,10 +182,9 @@ class CommandLineTest(DeckTest):
         bin_ = root / "bin"
         bin_.mkdir()
         for name, code in (("copilot", 0), ("gh", 1)):
-            (bin_ / name).write_text(f"#!/bin/sh\nexit {code}\n", encoding="utf-8")
-            (bin_ / name).chmod(0o755)
-        self.write_config(f'[projects.demo]\npath = "{root / "demo"}"\n[projects.demo.worker]\nagent = "copilot"\n'
-                          f'[projects.other]\npath = "{root / "other"}"\npass_env = ["COPILOT_GITHUB_TOKEN"]\n'
+            fake_command(bin_ / name, f"#!/bin/sh\nexit {code}\n")
+        self.write_config(f'[projects.demo]\npath = {config.toml_value(str(root / "demo"))}\n[projects.demo.worker]\nagent = "copilot"\n'
+                          f'[projects.other]\npath = {config.toml_value(str(root / "other"))}\npass_env = ["COPILOT_GITHUB_TOKEN"]\n'
                           '[projects.other.reviewer]\nagent = "copilot"\n')
         environment = {"PATH": f"{bin_}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(root),
                        "COPILOT_GITHUB_TOKEN": "gho_" + "Q" * 36}
@@ -183,14 +198,14 @@ class CommandLineTest(DeckTest):
         bin_, ran = root / "bin", root / "ran"
         bin_.mkdir()
         ran.mkdir()
-        (bin_ / "copilot").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        # gh signs Copilot in only once the other environment's gh is running too: one at a time, each gives up.
-        (bin_ / "gh").write_text(f"#!/bin/sh\n[ \"$*\" = \"auth token\" ] || exit 1\ntouch {ran}/$$\ni=0\nwhile [ $(ls {ran} | wc -l) -lt 2 ] && [ $i -lt 50 ]; "
-                                 "do sleep 0.1; i=$((i+1)); done\n"
-                                 f"[ $(ls {ran} | wc -l) -ge 2 ]\n", encoding="utf-8")
-        for name in ("copilot", "gh"):
-            (bin_ / name).chmod(0o755)
-        self.write_config("".join(f'[projects.{name}]\npath = "{root / name}"\npass_env = ["{passed}"]\n'
+        fake_command(bin_ / "copilot", "#!/bin/sh\nexit 0\n")
+        # gh signs Copilot in only once the other environment's gh is running too: one at a time, each gives up. The
+        # folder is written with forward slashes, which sh on Windows takes too: it reads a backslash as an escape.
+        ran_ = ran.as_posix()
+        fake_command(bin_ / "gh", f"#!/bin/sh\n[ \"$*\" = \"auth token\" ] || exit 1\ntouch {ran_}/$$\ni=0\n"
+                                  f"while [ $(ls {ran_} | wc -l) -lt 2 ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done\n"
+                                  f"[ $(ls {ran_} | wc -l) -ge 2 ]\n")
+        self.write_config("".join(f'[projects.{name}]\npath = {config.toml_value(str(root / name))}\npass_env = ["{passed}"]\n'
                                   f'[projects.{name}.worker]\nagent = "copilot"\n'
                                   for name, passed in (("one", "DECK_ONE"), ("two", "DECK_TWO"), ("three", "DECK_ONE"))))
         environment = {"PATH": f"{bin_}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(root), "DECK_ONE": "1", "DECK_TWO": "2"}
@@ -205,9 +220,8 @@ class CommandLineTest(DeckTest):
         (root / ".copilot").mkdir()
         (root / ".copilot" / "config.json").write_text("{not json", encoding="utf-8")
         bin_.mkdir()
-        (bin_ / "copilot").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        (bin_ / "copilot").chmod(0o755)
-        self.write_config(f'[projects.demo]\npath = "{root / "demo"}"\n[projects.demo.worker]\nagent = "copilot"\n')
+        fake_command(bin_ / "copilot", "#!/bin/sh\nexit 0\n")
+        self.write_config(f'[projects.demo]\npath = {config.toml_value(str(root / "demo"))}\n[projects.demo.worker]\nagent = "copilot"\n')
         environment = {"PATH": f"{bin_}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(root)}
         with patch.dict(os.environ, environment, clear=True), patch.dict(tools._signed_in, clear=True):
             signin = {item["id"]: item for item in cli.doctor()["checks"]}["copilot-signin-demo"]
@@ -256,6 +270,9 @@ class CommandLineTest(DeckTest):
         self.assertEqual(cli.working_directory(ROOT), ROOT)
 
 
+NO_SERVICE = "Windows has no login service: there `deck install` is refused before it looks for any command"
+
+
 class InstallTest(DeckTest):
     def install(self, found):
         """`deck install` with `found` as what is on PATH; returns what it asked deck.system to install."""
@@ -266,10 +283,12 @@ class InstallTest(DeckTest):
             cli.install()
         return asked
 
+    @unittest.skipIf(system.WINDOWS, NO_SERVICE)
     def test_install_names_the_needed_command_it_cannot_find(self):
         with self.assertRaisesRegex(ValueError, "puts the folders of git on the deck's PATH, and cannot find git on this one"):
             self.install({"gh": "/opt/homebrew/bin/gh", "claude": "/opt/claude/bin/claude"})
 
+    @unittest.skipIf(system.WINDOWS, NO_SERVICE)
     def test_install_puts_the_needed_commands_and_each_agent_found_on_the_path(self):
         (label, args, cwd, environment, log), = self.install({
             "gh": "/opt/gh/bin/gh", "git": "/usr/bin/git", "claude": "/opt/claude/bin/claude"})  # no codex; gh is not asked for
@@ -278,6 +297,7 @@ class InstallTest(DeckTest):
         self.assertEqual(environment, {"PATH": "/usr/bin:/opt/claude/bin:/bin:/usr/sbin:/sbin",
                                        "FINKYDECK_HOME": str(config.HOME)})
 
+    @unittest.skipIf(system.WINDOWS, NO_SERVICE)
     def test_install_puts_a_command_found_through_a_relative_folder_on_the_path_as_an_absolute_one(self):
         # launchd starts the deck in another folder, where a relative one names nothing.
         (_, _, _, environment, _), = self.install({"git": "tools/git", "claude": "/opt/claude/bin/claude"})
@@ -349,7 +369,7 @@ class TasksCommandTest(ProjectTest):
         self.assertEqual(lines[10], "11  Queued           Two lines")
 
     def test_add_queues_a_task_with_its_prompt_from_standard_input(self):
-        self.write_config(f'[projects.demo]\npath = "{self.repo}"\n')
+        self.write_config(f'[projects.demo]\npath = {config.toml_value(str(self.repo))}\n')
         self.assertEqual(self.deck("add", "demo", "dev", "Make a.txt", "-", stdin="Create a.txt\n"), "Queued task #1\n")
         task = tasks.get(1)
         self.assertEqual((task["project"], task["kind"], task["title"], task["state"]), ("demo", "dev", "Make a.txt", "queued"))
@@ -362,7 +382,7 @@ class SkillCheckTest(ProjectTest):
     def skill_checks(self, workflows, extra=""):
         """doctor's checks of the demo project's skills, by id, with `workflows` set under [projects.demo.workflows]."""
         named = "".join(f'{kind} = "{name}"\n' for kind, name in workflows.items())
-        self.write_config(f'[projects.demo]\npath = "{self.repo}"\n{extra}[projects.demo.workflows]\n{named}')
+        self.write_config(f'[projects.demo]\npath = {config.toml_value(str(self.repo))}\n{extra}[projects.demo.workflows]\n{named}')
         with patch("deck.__main__.shutil.which", lambda name: None):
             checks = cli.doctor()["checks"]
         return {item["id"]: item for item in checks if item["id"].startswith(("skill-", "skills-"))}
@@ -378,7 +398,7 @@ class SkillCheckTest(ProjectTest):
         self.commit("Add a command", ".claude/commands", push=True)
         found = {"research": "from-path", "dev": "from-repo", "spec": "from-claude", "tickets": "from-managed",
                  "decision": "repo-command"}
-        checks = self.skill_checks(found, f'skills_path = "{skills}"\n')
+        checks = self.skill_checks(found, f'skills_path = {config.toml_value(str(skills))}\n')
         self.assertEqual({key: item["ok"] for key, item in checks.items()}, {f"skill-demo-{kind}": True for kind in found})
         self.assertTrue(self.skill_checks({"dev": "own-command"})["skill-demo-dev"]["ok"])
         # A skills_path skill is found only while the project has that skills_path.
@@ -438,6 +458,7 @@ class SkillCheckTest(ProjectTest):
                          {"skill-demo-research": True, "skill-demo-dev": True, "skill-demo-spec": False,
                           "skill-demo-tickets": False, "skill-demo-decision": False})
 
+    @unittest.skipIf(WINDOWS, "Windows names files in Unicode: no name there is bytes that are not UTF-8")
     def test_doctor_reads_a_base_that_holds_a_file_name_that_is_no_utf8(self):
         self.skill(self.repo / ".claude" / "skills", "build-it")
         self.commit("Add a skill")
@@ -461,7 +482,7 @@ class SkillCheckTest(ProjectTest):
         self.assertIn("Permission denied", checks["skills-read-demo"]["label"])
 
     def test_plain_doctor_prints_the_folders_it_looked_in_for_a_skill_it_cannot_find(self):
-        self.write_config(f'[projects.demo]\npath = "{self.repo}"\n[projects.demo.workflows]\ndev = "implment-issue"\n')
+        self.write_config(f'[projects.demo]\npath = {config.toml_value(str(self.repo))}\n[projects.demo.workflows]\ndev = "implment-issue"\n')
         out = io.StringIO()
         with patch("deck.__main__.shutil.which", lambda name: None), contextlib.redirect_stdout(out), \
                 self.assertRaises(SystemExit) as ended:
@@ -473,16 +494,17 @@ class SkillCheckTest(ProjectTest):
 
     def test_doctor_names_a_skills_path_that_is_no_folder_and_checks_no_skill_of_another_agent(self):
         gone = Path(self.temp.name).resolve() / "gone"
-        checks = self.skill_checks({"dev": "build-it"}, f'skills_path = "{gone}"\n')
+        checks = self.skill_checks({"dev": "build-it"}, f'skills_path = {config.toml_value(str(gone))}\n')
         self.assertEqual(set(checks), {"skills-path-demo"})
         self.assertFalse(checks["skills-path-demo"]["ok"])
         self.assertIn(str(gone), checks["skills-path-demo"]["label"])
         # Copilot is given the skill's name alone, and looks for it where it looks.
         self.assertEqual(self.skill_checks({"dev": "build-it"}, '[projects.demo.worker]\nagent = "copilot"\n'), {})
         # With no skill named, a start never looks in skills_path, so it holds nothing.
-        self.assertEqual(self.skill_checks({}, f'skills_path = "{gone}"\n'), {})
+        self.assertEqual(self.skill_checks({}, f'skills_path = {config.toml_value(str(gone))}\n'), {})
 
 
+@unittest.skipIf(WINDOWS, GUARDED)
 class CarriedCommandLineTest(DeckTest):
     """`python -m deck` from this checkout, as the extension runs it, with the real git on its PATH, a `security`
     whose Keychain keeps no sign-in, and neither gh, claude nor codex."""
@@ -520,7 +542,7 @@ class CarriedCommandLineTest(DeckTest):
         self.assertEqual(self.run_deck("doctor")[0], 1)  # in words, a failing check is exit code 1
         # init writes a commented config, only you can read it, and never replaces one.
         self.assertEqual(self.run_deck("init", "--port", "8781")[:2], (0, f"Wrote {home / 'config.toml'}\n"))
-        self.assertEqual((home / "config.toml").stat().st_mode & 0o777, 0o600)
+        self.assertTrue(private(home / "config.toml"))
         written = (home / "config.toml").read_text(encoding="utf-8")
         self.assertRegex(written, r"\nport = 8781 +# The port")
         self.assertEqual({key: item["fix"] for key, item in self.failing().items()},
@@ -572,8 +594,7 @@ class CarriedCommandLineTest(DeckTest):
 
     def test_add_project_or_config_set_before_init_writes_the_roles_of_the_agents_it_finds(self):
         bin_ = Path(self.env["PATH"])
-        (bin_ / "copilot").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        (bin_ / "copilot").chmod(0o755)
+        fake_command(bin_ / "copilot", "#!/bin/sh\nexit 0\n")
 
         def added(name):
             repo = git_checkout(Path(self.temp.name).resolve() / name)

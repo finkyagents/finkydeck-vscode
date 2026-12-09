@@ -11,9 +11,12 @@ import time
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from support import DeckTest, ProjectTest
+from support import WINDOWS, DeckTest, ProjectTest, fake_command
+from windows_gaps import skip_gaps
 
 from deck import config, copilot, system, tasks, tools, turns, web, workers
+
+load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
 OWN = "3c688d3c-5087-4907-abb4-5954d325c53e"
 # The fake copilot: names its arguments, the DECK_PASS_ variables it was given, the home it keeps its sessions in and the
@@ -51,6 +54,11 @@ FAKE = textwrap.dedent("""\
     """)
 
 
+def as_kept(mode):
+    """The mode os.stat gives a file that chmod gave `mode`: on Windows only whether it is read-only."""
+    return (0o666 if mode & 0o200 else 0o444) if WINDOWS else mode
+
+
 class FakeCopilot:
     """A test's fake `copilot`, first on PATH, and the gate its turns wait for."""
 
@@ -58,8 +66,7 @@ class FakeCopilot:
         bin_dir, self.gate = home / "bin", home / "gate"
         bin_dir.mkdir(parents=True, exist_ok=True)
         program = bin_dir / "copilot"
-        program.write_text(f"#!{sys.executable} -I\nGATE, OWN = {str(self.gate)!r}, {OWN!r}\n{FAKE}", encoding="utf-8")
-        program.chmod(0o755)
+        fake_command(program, f"#!{sys.executable} -I\nGATE, OWN = {str(self.gate)!r}, {OWN!r}\n{FAKE}")
         environment = patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"})
         environment.start()
         test.addCleanup(environment.stop)
@@ -200,9 +207,8 @@ class CopilotSignInTest(DeckTest):
     def gh(self, code):
         """A fake gh whose `auth token` prints a token and exits with `code`, noting each run."""
         program = self.bin / "gh"
-        program.write_text(f"#!/bin/sh\necho \"$*\" >> {self.bin / 'gh.log'}\necho {self.TOKEN}\nexit {code}\n",
-                           encoding="utf-8")
-        program.chmod(0o755)
+        # The log's path in forward slashes, which sh on Windows takes too: it reads a backslash as an escape.
+        fake_command(program, f"#!/bin/sh\necho \"$*\" >> {(self.bin / 'gh.log').as_posix()}\necho {self.TOKEN}\nexit {code}\n")
 
     def ran_gh(self):
         log = self.bin / "gh.log"
@@ -390,11 +396,11 @@ class CopilotCommandTest(DeckTest):
                  "---\ndescription: A block value.\nname: deck-skills-build-it\nlicense: MIT\n---\n"),
                 ("---\n'name':\n  build-it\nname: build-it\nmetadata:\n  name: kept\n---\n",
                  "---\nname: deck-skills-build-it\nmetadata:\n  name: kept\n---\n")):
-            self.assertEqual(self.copied(head), (renamed + body, 0o644), head)
+            self.assertEqual(self.copied(head), (renamed + body, as_kept(0o644)), head)
 
     def test_a_read_only_skill_is_copied_for_copilot_under_its_new_name_and_stays_read_only(self):
         self.assertEqual(self.copied("---\nname: build-it\n---\n", 0o444),
-                         ("---\nname: deck-skills-build-it\n---\nSay name: build-it as you start.\n", 0o444))
+                         ("---\nname: deck-skills-build-it\n---\nSay name: build-it as you start.\n", as_kept(0o444)))
 
     def test_every_name_a_skill_s_frontmatter_may_give_it_is_taken_from_the_copy(self):
         place = Path(self.temp.name) / "found"

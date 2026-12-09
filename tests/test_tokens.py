@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-from support import TOKEN, DeckTest
+from support import TOKEN, WINDOWS, DeckTest, private
 
 from deck import config, tokens
 
@@ -24,7 +24,7 @@ class TokensTest(DeckTest):
         config.HOME.mkdir(parents=True, exist_ok=True)
         self.assertEqual(tokens.pair(TOKEN, "vscode-default"), {"label": "vscode-default", "pairs": 1})
         saved = config.HOME / "token.hash"
-        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(private(saved))
         self.assertNotIn(TOKEN, saved.read_text(encoding="utf-8"))
         [entry] = json.loads(saved.read_text(encoding="utf-8"))["pairs"]
         self.assertEqual((set(entry), entry["label"]), ({"label", "scrypt", "paired"}, "vscode-default"))
@@ -53,6 +53,8 @@ class TokensTest(DeckTest):
         for label, token in (("-x", TOKEN), ("a b", TOKEN), ("ok", "short"), ("ok", TOKEN + " "), ("ok", None)):
             with self.assertRaises(ValueError):
                 tokens.pair(token, label)
+        if WINDOWS:
+            return  # there its access list says who may write it: test_windows refuses one others may reach
         # A token.hash anyone else could write lets no one in.
         saved.chmod(0o666)
         with contextlib.redirect_stderr(io.StringIO()) as said:

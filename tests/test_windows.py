@@ -18,7 +18,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from windows_gaps import skip_gaps
+
 from deck import config, github, system, tokens, tools
+
+load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
 ROOT = Path(__file__).resolve().parent.parent
 

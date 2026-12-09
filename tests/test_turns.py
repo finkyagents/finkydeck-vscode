@@ -11,8 +11,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from support import ROOT, DeckTest, ProjectTest
+from windows_gaps import skip_gaps
 
 from deck import config, system, tasks, tools, turns, web, workers
+
+load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
 # The fake agent: prints a first event naming its own session, the one --resume names or a new one, the
 # arguments after its prompt and one unit of usage, waits until its gate file appears, then prints a result naming the prompt and

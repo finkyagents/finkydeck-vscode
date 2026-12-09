@@ -15,9 +15,12 @@ import time
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from support import REDACT_CASES, ProjectTest
+from support import REDACT_CASES, ProjectTest, inline_threads
+from windows_gaps import skip_gaps
 
 from deck import config, reviewers, tasks, tools
+
+load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
 
 class Double:
@@ -217,11 +220,6 @@ def stream(reply):
               {"type": "assistant.message", "data": {"content": reply, "toolRequests": []}},
               {"type": "result", "exitCode": 0}]
     return "".join(json.dumps(event) + "\n" for event in events)
-
-
-def inline_threads():
-    """Run the work deck.tools hands a thread at once, in the test's own thread."""
-    return patch("deck.tools.threading.Thread", lambda target, **_: type("T", (), {"start": staticmethod(target)})())
 
 
 class CopilotTest(ProjectTest):

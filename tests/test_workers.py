@@ -4,8 +4,11 @@ import unittest
 from unittest.mock import patch
 
 from support import ProjectTest
+from windows_gaps import skip_gaps
 
 from deck import tasks, tools, web, workers
+
+load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
 
 class Double(workers.Worker):

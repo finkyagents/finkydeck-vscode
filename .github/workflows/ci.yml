@@ -41,11 +41,20 @@ jobs:
       # The commit-time gitleaks hook scans staged changes, and a checkout stages none: scan its commits.
       - run: uvx pre-commit@4.7.0 run --all-files --hook-stage manual
 
+  # Windows keeps working only while every pull request runs the tests there too.
   test:
-    name: tests
-    runs-on: macos-15
+    name: tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    # check.sh is a POSIX script; on Windows, Git's bash runs it.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,10 +84,17 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
 
   extension:
-    name: extension
-    runs-on: ubuntu-24.04
+    name: extension (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

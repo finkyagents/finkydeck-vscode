@@ -5,7 +5,6 @@ import io
 import json
 import os
 import subprocess
-import sys
 import threading
 import time
 import tomllib
@@ -13,9 +12,9 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
-from support import REDACT_CASES, DeckTest, git_checkout
+from support import REDACT_CASES, DeckTest, git_checkout, private
 
-from deck import config, system
+from deck import config
 
 
 class ConfigTest(DeckTest):
@@ -70,7 +69,7 @@ class ConfigTest(DeckTest):
     def test_settings_turn_the_bot_on_and_off_one_id_at_a_time_and_the_deck_loads_every_step(self):
         # The Settings tab saves one setting at a time, so each step in between is a config.toml the deck must load.
         config.HOME.mkdir(parents=True, exist_ok=True)
-        self.write_config(f'[projects.demo]\npath = "{self.repo}"\n')
+        self.write_config(f'[projects.demo]\npath = {config.toml_value(str(self.repo))}\n')
         steps = (("bot.app_id", "123456", {"app_id": "123456"}),
                  ("bot.installation_id", "7654321", {"app_id": "123456", "installation_id": "7654321"}),
                  ("bot.app_id", None, {"installation_id": "7654321"}), ("bot.installation_id", None, {}))
@@ -114,7 +113,7 @@ class ConfigTest(DeckTest):
         self.assertEqual(problems, [])
         saved = tomllib.loads((config.HOME / "config.toml").read_text(encoding="utf-8"))
         self.assertEqual(sorted(saved["projects"]), ["repo", "second", "team"])
-        self.assertEqual((config.HOME / "config.toml").stat().st_mode & 0o777, 0o600)
+        self.assertTrue(private(config.HOME / "config.toml"))
 
     def test_a_projects_github_repository_comes_from_its_origin_remote(self):
         for url, repo in (("https://github.com/acme/widgets.git", "acme/widgets"),
@@ -422,8 +421,8 @@ class ConfigTest(DeckTest):
         config.set_value("deck", "stage_minutes", 45)
         written = (config.HOME / "config.toml").read_text(encoding="utf-8")
         self.assertEqual((config.HOME / "config.toml.bak").read_text(encoding="utf-8"), original)
-        self.assertEqual((config.HOME / "config.toml").stat().st_mode & 0o777, 0o600)
-        self.assertEqual((config.HOME / "config.toml.bak").stat().st_mode & 0o777, 0o600)
+        self.assertTrue(private(config.HOME / "config.toml"))
+        self.assertTrue(private(config.HOME / "config.toml.bak"))
         self.assertIn("[tool.mine]\n# keep this comment\nx = [1, 2]\nwhen = 2026-11-23", written)  # its own table: as written
         self.assertIn("[[servers]]", written)
         self.assertNotIn("# my notes", written)  # free comments are not kept
@@ -500,7 +499,7 @@ class ConfigTest(DeckTest):
             order.append("second")
         thread.join(10)
         self.assertEqual(order, ["first", "second"])
-        self.assertEqual((config.HOME / "config.lock").stat().st_mode & 0o777, 0o600)
+        self.assertTrue(private(config.HOME / "config.lock"))
 
     def test_a_private_file_is_never_written_through_a_link(self):
         config.HOME.mkdir(parents=True, exist_ok=True)
@@ -512,7 +511,7 @@ class ConfigTest(DeckTest):
             config.write_private(link, "x = 1\n")
         config.write_private(link, "x = 1\n", replace=True)  # replaces the link itself, in one step
         self.assertEqual((target.read_text(encoding="utf-8"), link.is_symlink()), ("keep me", False))
-        self.assertEqual(link.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(private(link))
 
     def test_a_replacement_is_written_to_a_file_made_now_never_to_a_temporary_one_there_before(self):
         config.HOME.mkdir(parents=True, exist_ok=True)
@@ -524,5 +523,4 @@ class ConfigTest(DeckTest):
         config.write_private(path, "secret", replace=True)
         self.assertEqual((config.HOME / "held").read_text(encoding="utf-8"), "old")
         self.assertEqual(path.read_text(encoding="utf-8"), "secret")
-        # Windows reports no mode of a file's own: its access list says who may reach it
-        self.assertTrue(system.user_alone(path) if sys.platform == "win32" else path.stat().st_mode & 0o777 == 0o600)
+        self.assertTrue(private(path))

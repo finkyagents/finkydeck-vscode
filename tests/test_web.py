@@ -24,9 +24,12 @@ import urllib.parse
 from pathlib import Path
 from unittest.mock import patch
 
-from support import REDACT_CASES, ROOT, TOKEN, FakeGitHub, ProjectTest
+from support import REDACT_CASES, ROOT, TOKEN, FakeGitHub, ProjectTest, private
+from windows_gaps import skip_gaps
 
 from deck import board, config, events, reviewers, system, tasks, tokens, tools, web, workers
+
+load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
 
 def loop_sleep(done, seen=lambda seconds: None):
@@ -185,7 +188,12 @@ class SignInTest(ApiTest):
         self.assertNotIn(TOKEN, " ".join(self.logged))
         for path in (f"/task/{task['id']}/reject", "/new", "/pause"):
             form = f"token={TOKEN}&project=demo&kind=dev&title=T&prompt=P".encode()
-            self.assertEqual(fetch(path, form)[0], 404, path)
+            # The server may close before it reads a form it refuses, and the client then sees the connection
+            # reset in place of the 404; either way nothing of it happens, as the lines below check.
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                self.assertEqual(fetch(path, form)[0], 404, path)
+        # The handler logs its answer before it sends it: each form was routed and refused, not dropped unread.
+        self.assertEqual(self.logged[9:], [f'"POST {path}" 404 -' for path in (f"/task/{task['id']}/reject", "/new", "/pause")])
         self.assertEqual([(item["id"], item["state"]) for item in tasks.load_all()], [(task["id"], "queued")])
         self.assertFalse((config.HOME / "paused").exists())
         self.assertEqual(fetch("/", headers={"Host": "evil.example"})[0], 400)  # DNS rebinding
@@ -1352,7 +1360,7 @@ class ServeTest(ApiTest):
             # The deck answers once it serves, and it serves only after the pid file, the reaping and the
             # children file, so its first answer is the sign that all three are done.
             self.assertEqual(self.request(port, "GET", "/api/state"), 200)
-            self.assertEqual((pid.read_text(encoding="utf-8"), pid.stat().st_mode & 0o777), (f"{os.getpid()}\n", 0o600))
+            self.assertEqual((pid.read_text(encoding="utf-8"), private(pid)), (f"{os.getpid()}\n", True))
             # What the last deck left running is ended before this one starts work of its own.
             self.assertEqual((reaped, tools.CHILDREN_FILE), ([config.HOME / "children.json"], config.HOME / "children.json"))
             self.assertEqual(self.request(port, "POST", "/api/shutdown"), 200)
