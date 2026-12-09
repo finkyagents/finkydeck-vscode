@@ -259,6 +259,84 @@ def stage_brief(stage, skill="pack-skill", project=None, **task):
     return tasks.brief(cfg, task, skill=skill)
 
 
+SENDS = "## What FinkyDeck sends where"
+HOST = re.compile(r"https?://([a-z0-9-]+(?:\.[a-z0-9-]+)+)", re.IGNORECASE)
+NAMESPACES = {"schemas.microsoft.com", "schemas.openxmlformats.org"}  # XML names in the .vsix manifest, never fetched
+
+
+def sends_where():
+    """The README's section on what the deck and the extension send over the network, and to whom."""
+    text = read("README.md")
+    start = text.index(SENDS)
+    end = text.find("\n## ", start + len(SENDS))
+    return text[start:end if end >= 0 else len(text)]
+
+
+def sends_rows():
+    """The section's table, as (from, to, what) for each row below its heading."""
+    rows = [line.strip("|").split("|") for line in sends_where().splitlines() if line.startswith("| ")]
+    return [tuple(cell.strip() for cell in row) for row in rows[1:] if len(row) == 3]
+
+
+def shipped_sources():
+    """The deck's modules and the extension's scripts, the code a user runs; tests and node_modules aside."""
+    return [*sorted((ROOT / "deck").glob("*.py")), *sorted((ROOT / "vscode").glob("*.js")),
+            *sorted((ROOT / "vscode" / "media").glob("*.js"))]
+
+
+class SendsWhereTest(unittest.TestCase):
+    """The README states what FinkyDeck sends where, and names each host the shipped code has an address for, so a
+    new one cannot be added without the statement saying so."""
+
+    def test_the_readme_has_the_statement(self):
+        self.assertIn(SENDS, read("README.md"))
+
+    def test_each_host_in_the_code_is_named(self):
+        section = sends_where()
+        for path in shipped_sources():
+            text = path.read_text(encoding="utf-8").replace("\\", "")  # a regular expression's escaped dots
+            for host in sorted({host.lower() for host in HOST.findall(text)} - NAMESPACES):
+                with self.subTest(path=path.relative_to(ROOT).as_posix(), host=host):
+                    self.assertIn(f"`{host}`", section)
+
+    def test_it_says_there_is_no_telemetry(self):
+        self.assertRegex(sends_where(), r"no telemetry")
+
+    def test_it_names_the_destinations_not_on_github(self):
+        """A log GitHub redirects to another host, and a push to a remote not on GitHub, leave the machine for a
+        host neither GitHub's API nor an agent's service: the opening says so, and each has its own row."""
+        opening = sends_where().split("\n|", 1)[0]
+        self.assertRegex(opening, r"redirect")
+        self.assertRegex(opening, r"not on GitHub")
+        self.assertTrue(any("redirect" in to and "log" in what for _, to, what in sends_rows()))
+        self.assertTrue(any("not on GitHub" in to and "push" in what for _, to, what in sends_rows()))
+
+    def test_it_says_when_the_deck_reads_a_push_address_not_on_github(self):
+        """The deck keeps the push address it first reads for a checkout and remote for the rest of its run, and reads
+        a project added while it runs when it loads it then, after it started."""
+        self.assertTrue(hasattr(config.push_address, "cache_info"), "the README says the deck keeps the first read")
+        push = " ".join(what for _, to, what in sends_rows() if "not on GitHub" in to)
+        self.assertRegex(push, r"first read[^.]*checkout and remote")
+        self.assertNotIn("when the deck started", push)
+
+    def test_it_says_which_credential_each_github_call_carries(self):
+        """The App's manifest code goes with no sign-in; a JWT the App's key signs mints its installation tokens."""
+        github = " ".join(what for _, to, what in sends_rows() if "`api.github.com`" in to)
+        self.assertRegex(github, r"one-time code[^.]*no sign-in")
+        self.assertRegex(github, r"JWT[^.]*private key[^.]*installation token")
+
+    def test_it_names_what_reaches_an_agent(self):
+        """A failed check's log goes into a Fix checks brief, and Claude Code reads a project's add_dirs folders."""
+        agents = " ".join(what for source, _, what in sends_rows() if "worker" in source)
+        self.assertRegex(agents, r"log[^.]*\*\*Fix checks\*\*")
+        self.assertRegex(agents, r"Claude Code[^.]*`add_dirs`")
+
+    def test_the_extension_ships_no_npm_package(self):
+        package = json.loads(read("vscode/package.json"))
+        self.assertFalse(package.get("dependencies"), "the README says the .vsix carries no npm package")
+        self.assertIn("no npm package", sends_where())
+
+
 class WorkflowsDocTest(unittest.TestCase):
     """docs/workflows.md, the contract a stage skill keeps, against the briefs the deck sends and the checker."""
 

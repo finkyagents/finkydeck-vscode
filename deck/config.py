@@ -497,8 +497,9 @@ def remote_repo(path, remote="origin", push=False):
 @functools.cache
 def push_address(path, remote="origin"):
     """The one URL a project's remote pushes to, as git gives it with no network call; "" when it has none or more.
-    Accept pushes to an address that is not a GitHub repository's only when the remote pushed to it when the deck
-    started, as it cannot tell which repository such an address, an SSH host alias say, reaches."""
+    Cached per checkout and remote, so the first read in a run is kept: at the deck's start, or when a project is
+    added. Accept pushes to an address that is not a GitHub repository's only when it is that first read, as it cannot
+    tell which repository such an address, an SSH host alias say, reaches."""
     try:
         done = subprocess.run(["git", "-C", str(path), "remote", "get-url", "--push", "--all", remote], capture_output=True,
                               text=True, timeout=10, stdin=subprocess.DEVNULL)

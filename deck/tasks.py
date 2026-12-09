@@ -2928,8 +2928,9 @@ def push_url(project):
     remote now: the HTTPS URL of a GitHub repository, which git reaches with the deck's token, or any other, which it
     reaches as you set it up. A GitHub address must be the repository the deck opens the pull request in, so a push
     goes nowhere else over any transport; any other address, such as an SSH host alias only your git setup knows, must
-    be the one the remote pushed to when the deck started. A remote with more than one push URL is refused, as git
-    pushes to each. git prints one URL a line, and a path may hold spaces."""
+    be the one the deck first read for this checkout and remote in this run (config.push_address): at its start, or
+    when the project was added. A remote with more than one push URL is refused, as git pushes to each. git prints
+    one URL a line, and a path may hold spaces."""
     remote, opens = project["remote"], project.get("repo") or ""
     urls = tools.git("remote", "get-url", "--push", "--all", remote, cwd=project["path"]).splitlines()
     if len(urls) != 1:
@@ -2938,9 +2939,10 @@ def push_url(project):
     https = tools.github_https_repo(urls[0])
     reaches = https or config.github_repo(urls[0])
     if reaches.lower() != opens.lower() if reaches else urls[0] != project.get("push_address"):
-        raise Hold(f"The project's remote {remote} pushes to {reaches or 'an address not on GitHub that it did not push to when the deck started'}, not "
-                   f"{opens or 'the repository the deck read when it started'}, where the deck opens the pull request; "
-                   "nothing was sent. Point its push URL there, and restart the deck if you changed where it pushes to.")
+        first = "the deck first read for this checkout and remote"
+        raise Hold(f"The project's remote {remote} pushes to {reaches or f'an address not on GitHub, not the one {first}'};"
+                   f" the deck opens the pull request in {opens or f'the repository {first}'}. Nothing was sent. Point "
+                   "its push URL there, and restart the deck if you changed where it pushes to.")
     return tools.github_url(https) if https else urls[0]
 
 
