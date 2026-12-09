@@ -44,6 +44,7 @@ GAPS = {
         test_copilot.CopilotTaskTest.test_the_deck_s_loop_runs_a_copilot_task_with_no_claude_neither_trusting_its_folder_nor_reading_its_usage
         test_preflight.PreflightTest.test_an_unreadable_trust_record_passes_the_check_and_a_refused_start_names_the_folder
         test_preflight.PreflightTest.test_an_untrusted_add_dirs_folder_and_a_missing_label_each_give_one_failed_check_naming_its_fix
+        test_preflight.PreflightTest.test_on_windows_a_test_command_set_after_its_task_started_holds_the_task_rather_than_running_it
         test_preflight.PreflightTest.test_the_loop_reads_labels_for_the_pass_and_a_start_under_the_lock_reads_none
         test_preflight.PreflightTest.test_with_an_untrusted_add_dirs_folder_and_a_missing_label_fixed_doctor_passes_and_the_task_starts
         test_reviewers.ClaudeTest.test_a_diff_too_long_for_the_prompt_holds_the_task

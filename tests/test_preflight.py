@@ -23,6 +23,10 @@ class PreflightTest(ProjectTest):
     def setUp(self):
         super().setUp()
         self.widgets()
+        # No test command: Windows has no test sandbox and fails a check for one (sandbox_check), which only the
+        # tests of that check want.
+        for project in self.cfg["projects"].values():
+            project["test"] = ""
         self.shared = self.repo.parent / "shared"
         self.shared.mkdir()
 
@@ -62,7 +66,9 @@ class PreflightTest(ProjectTest):
         # Windows has no test sandbox, and the deck runs no project command without one.
         del self.cfg["projects"]["demo"]
         self.trust(self.repo)
-        self.assertEqual(self.failing(), [])
+        self.cfg["projects"]["widgets"]["test"] = "make test"
+        with patch("deck.preflight.system", SimpleNamespace(WINDOWS=False)):
+            self.assertEqual(self.failing(), [])  # macOS runs it in its sandbox
         with patch("deck.preflight.system", SimpleNamespace(WINDOWS=True)):
             sandbox, = self.failing()
             self.assertEqual((sandbox["id"], sandbox["label"], sandbox["fix"]), (
@@ -77,11 +83,21 @@ class PreflightTest(ProjectTest):
                 self.cfg["projects"]["widgets"] |= {"test": test, "prepare": prepare}
                 self.assertEqual([item["id"] for item in self.failing()], ["sandbox-widgets"] if prepare else [])
 
+    def test_on_windows_the_tests_of_a_project_whose_test_command_was_set_since_its_task_started_never_start(self):
+        # Refused before the task's worktree is reached, which Windows cannot open yet.
+        self.cfg["projects"]["widgets"]["test"] = "make test"
+        with patch("deck.preflight.system", SimpleNamespace(WINDOWS=True)), \
+                self.assertRaisesRegex(tools.Hold, "^Project widgets: Windows has no test sandbox"):
+            tasks.begin_tests(self.cfg, {"project": "widgets"})
+        self.assertEqual(self.fake.prepares, [])
+
     def test_on_windows_a_test_command_set_after_its_task_started_holds_the_task_rather_than_running_it(self):
         self.trust(self.repo)
         tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
         task, = self.tick()
+        self.assertEqual(task["state"], "working")
         (tasks.work(task) / "a.txt").write_text("a\n", encoding="utf-8")
+        self.cfg["projects"]["widgets"]["test"] = "make test"
         with patch("deck.preflight.system", SimpleNamespace(WINDOWS=True)):
             task, = self.tick("done")
         self.assertEqual((task["state"], task["held_from"]), ("held", "working"))
