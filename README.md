@@ -101,7 +101,9 @@ python3 -m deck add widget dev "Add a test for parse_date" "Add a unit test for 
 python3 -m deck list
 ```
 
-`python3 -m deck install` starts the deck at login instead, as a LaunchAgent.
+`python3 -m deck install` starts the deck at login instead, as a LaunchAgent. Windows has no launchd, and
+there `deck install` is refused: the extension starts the deck, and while VS Code is open it starts the deck
+again when it ends without a Stop, at most three times in ten minutes.
 [docs/api.md](docs/api.md) lists every command and API call, and shows how to call the API with a token
 of your own.
 

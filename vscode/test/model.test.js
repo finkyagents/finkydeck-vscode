@@ -198,6 +198,55 @@ test("Force stop tells a process from a later one with its pid by start and comm
   assert.equal(model.launchdPid("gui/501/local.finkydeck = {\n\tstate = not running\n}"), null);
 });
 
+test("on Windows Force stop knows the deck by the command line Windows keeps, quoted or not", () => {
+  for (const deck of ['"C:\\Program Files\\Python312\\python.exe" -m deck serve', "C:\\Python312\\python.exe -m deck serve --port 8781",
+                      "D:/Tools/Python313/Python.EXE -I -m deck serve", "python -m deck serve"]) {
+    assert.ok(model.isDeckServe(deck, "win32"), deck);
+  }
+  for (const other of ['"C:\\Program Files\\Python312\\python.exe -m deck serve"', '"C:\\x\\python.exe" -m deck serve & del x',
+                       "C:\\x\\cmd.exe /c python -m deck serve", '"C:\\x\\python.exe" -m deck list', "C:\\x\\pythonw.exe -m deck serve", ""]) {
+    assert.ok(!model.isDeckServe(other, "win32"), other);
+  }
+  assert.ok(!model.isDeckServe('"C:\\Python312\\python.exe" -m deck serve'), "a quoted path is Windows's alone");
+});
+
+test("on Windows Force stop reads a process's start and command line from PowerShell", () => {
+  const [, , , script] = model.windowsProcessQuery(4242);
+  assert.deepEqual(model.windowsProcessQuery(4242).slice(0, 3), ["-NoProfile", "-NonInteractive", "-Command"]);
+  assert.match(script, /Win32_Process -Filter "ProcessId=4242"/);
+  assert.throws(() => model.windowsProcessQuery("1; Remove-Item x"));
+  const seen = model.parseWindowsProcess('{"started":"2026-12-09T08:01:02.1234567Z","command":"C:\\\\Python312\\\\python.exe -m deck serve"}\r\n');
+  assert.deepEqual(seen, { started: "2026-12-09T08:01:02.1234567Z", command: "C:\\Python312\\python.exe -m deck serve" });
+  assert.ok(model.sameProcess(seen, model.parseWindowsProcess(JSON.stringify(seen))));
+  for (const nothing of ["", " \r\n"]) assert.equal(model.parseWindowsProcess(nothing), null); // no such process
+  // A query that failed is no proof either: it stops at its first error, and anything on stderr is one.
+  assert.match(script, /Get-CimInstance Win32_Process -Filter "ProcessId=4242" -ErrorAction Stop;/);
+  assert.throws(() => model.parseWindowsProcess("", "Get-CimInstance : Access denied\r\n"), /Access denied/);
+  assert.equal(model.parseWindowsProcess("", " \r\n"), null);
+  // A record it cannot read is no proof that the process is gone.
+  for (const unread of ["null", "{}", '{"started":"2026-12-09T08:01:02Z","command":null}', '{"started":5,"command":"x"}', "not json"]) {
+    assert.throws(() => model.parseWindowsProcess(unread), /could not read/, unread);
+  }
+});
+
+test("on Windows a deck that went down without a Stop is started again, a few times at most", () => {
+  const minute = 60000, now = 100 * minute;
+  const decide = (given) => model.restartDecision({ platform: "win32", seen: 4242, pidFile: "4242\n", alive: false, ...given });
+  assert.equal(decide({}), "restart");
+  assert.equal(decide({ platform: "darwin" }), "forget"); // launchd keeps the deck running there, when asked to
+  assert.equal(decide({ seen: null }), "forget"); // this window never saw it running, or was asked to stop it
+  assert.equal(decide({ pidFile: null }), "forget"); // the deck stopped as asked, and removed its deck.pid
+  assert.equal(decide({ pidFile: "5151\n" }), "forget"); // another deck, started since
+  assert.equal(decide({ alive: true }), "wait"); // its process is still there: it may yet answer
+  assert.ok(model.restartAllowed([], now));
+  assert.ok(model.restartAllowed([now - 30 * minute, now - 9 * minute, now - minute], now));
+  assert.ok(!model.restartAllowed([now - 9 * minute, now - 5 * minute, now - minute], now));
+  assert.deepEqual(model.recentRestarts([now - 11 * minute, now - minute], now), [now - minute]);
+  // The restarts every window shares, as restarts.json keeps them: anything else in it counts as none.
+  assert.deepEqual(model.parseRestarts(JSON.stringify([now - minute, now])), [now - minute, now]);
+  for (const nothing of [null, "", "not json", "{}", '["x", null]']) assert.deepEqual(model.parseRestarts(nothing), [], String(nothing));
+});
+
 test("uptime and port read plainly", () => {
   assert.deepEqual([5, 125, 7500, 200000].map(model.uptime), ["5s", "2m", "2h 5m", "2d 7h"]);
   assert.deepEqual(["http://127.0.0.1:8781", "http://127.0.0.1", "not a url"].map(model.portOf), [8781, null, null]);

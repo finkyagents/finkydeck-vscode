@@ -106,7 +106,7 @@ The same deck, from a checkout of this repository, with a Python 3.11 or newer:
 | Command | What it does |
 |---|---|
 | `python3 -m deck serve` | Run the API and the task loop in this terminal |
-| `python3 -m deck install` | Start the deck at login, as a macOS LaunchAgent |
+| `python3 -m deck install` | Start the deck at login, as a macOS LaunchAgent; refused on Windows, where the extension keeps the deck running while VS Code is open |
 | `python3 -m deck init` | Write a commented `config.toml` if there is none, with the roles of the agents it finds installed and not signed out |
 | `python3 -m deck doctor` | Check what the deck needs: Python, `git`, `config.toml`, the GitHub App's client id and sign-in (warnings for now), each agent: installed, signed in and the roles it can take (a warning while a role runs one missing or signed out), and each project: its checkout, its GitHub remote, whether Claude Code trusts its folders, and whether its issues repository has the deck's labels |
 | `python3 -m deck labels <project>` | Create the labels the deck sets that the project's issues repository lacks, and only those; `--repo` and `--label` hold it to the repository and labels a confirm showed |

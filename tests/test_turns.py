@@ -112,6 +112,13 @@ class TurnTest(DeckTest):
             time.sleep(0.02)
         return int(noted.read_text(encoding="utf-8"))
 
+    def await_agent(self, session_id="deck-7-1700000000"):
+        """Wait for the agent's first event. The waiter notes its pid before it starts the agent, so until then
+        a signal to the waiter's group can reach the waiter alone, or miss an agent it is starting."""
+        said, deadline = config.HOME / "tasks/7/turns" / session_id / "1.jsonl", time.monotonic() + 10
+        while not said.read_bytes() and time.monotonic() < deadline:
+            time.sleep(0.02)
+
     def start(self, name="deck-7-1700000000"):
         return Fake(self.script, self.gate).start(self.work, name, "Add a file", "dontAsk")
 
@@ -156,6 +163,7 @@ class TurnTest(DeckTest):
         session_id = self.start()
         worker = Fake(self.script, self.gate)
         self.settle(worker, "running")
+        self.await_agent()
         system.end_group(self.pid(), signal.SIGKILL)  # the waiter and the agent, before either can write a status
         _, now = self.settle(worker, "failed")
         self.assertTrue(now.ended)
@@ -166,11 +174,7 @@ class TurnTest(DeckTest):
         worker = Fake(self.script, self.gate)
         self.settle(worker, "running")
         waiter = self.pid()
-        # The waiter notes its pid before it starts the agent: wait for the agent's first event, so the waiter
-        # does not end before the agent runs.
-        said, deadline = config.HOME / "tasks/7/turns" / session_id / "1.jsonl", time.monotonic() + 10
-        while not said.read_bytes() and time.monotonic() < deadline:
-            time.sleep(0.02)
+        self.await_agent(session_id)  # so the waiter does not end before the agent runs
         os.kill(waiter, signal.SIGKILL)
         deadline = time.monotonic() + 10
         while system.alive(waiter) and time.monotonic() < deadline:

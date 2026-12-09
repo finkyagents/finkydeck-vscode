@@ -7,8 +7,8 @@ descriptor, whether a process runs, when it began and the environment it was sta
 starting one that outlives the deck, leaves its pid and exit status in files and holds a lock while it runs,
 starting a command in a sandbox and what that sandbox blocks, waiting until a pipe has something to read,
 how to install each command the deck runs, where Claude Code's managed settings live, the deck as a login service (a launchd LaunchAgent):
-defining and loading it, whether it runs as one, and unloading it, and a secret kept in the login Keychain, or on
-Windows in Credential Manager, and a file or folder only the user may reach.
+defining and loading it, whether it runs as one, and unloading it, which Windows refuses, and a secret kept in the login Keychain,
+or on Windows in Credential Manager, and a file or folder only the user may reach.
 
 The locks, the opens, the private file and the process groups (a Job Object) have a Windows path too, so the deck imports and its tests run there, and remove_tree removes a folder Windows holds on to."""
 import contextlib
@@ -502,10 +502,19 @@ def stop_service(label, timeout=30):
         return False
 
 
+def check_service():
+    """Raise OSError where the deck has no login service to define: Windows, which has no launchd. There the
+    extension starts the deck, and starts it again if it ends without a Stop while VS Code is open."""
+    if WINDOWS:
+        raise OSError("There is no login service for the deck on Windows: Start it in VS Code, which starts it "
+                      "again if it ends without a Stop while VS Code is open")
+
+
 def install_service(label, args, cwd, environment, log):
     """Define the login service `label` and load it: `args` runs in the folder `cwd` with `environment`
     whenever you are logged in, and again whenever it ends, writing both streams to `log`. Returns the file
-    that defines it; raises OSError when launchctl refuses it."""
+    that defines it; raises OSError when launchctl refuses it, or on Windows (check_service)."""
+    check_service()
     path = Path.home() / "Library/LaunchAgents" / f"{label}.plist"
     path.parent.mkdir(parents=True, exist_ok=True)  # a new account has no LaunchAgents folder yet
     path.write_bytes(plistlib.dumps({
