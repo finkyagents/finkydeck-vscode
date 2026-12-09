@@ -747,14 +747,15 @@ def first_roles(found):
 
 def init(port=None, roles=None):
     """Write a commented config.toml, mode 0600, unless the deck's home already has one, with `roles` set
-    (first_roles). Returns its path and whether it was written now."""
-    HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (first_roles). Returns its path and whether it was written now. It holds config.lock, as rewrite does when it
+    writes the first config.toml, so neither replaces the other's."""
     path = HOME / "config.toml"
     port = int(port) if port else None
-    try:
-        write_private(path, render(({"port": port} if port and port != DEFAULTS["port"] else {}) | (roles or {})))
-    except FileExistsError:
-        return path, False
+    with locked():
+        try:
+            write_private(path, render(({"port": port} if port and port != DEFAULTS["port"] else {}) | (roles or {})))
+        except FileExistsError:
+            return path, False
     return path, True
 
 

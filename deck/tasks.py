@@ -1712,12 +1712,13 @@ def profile(cfg, task):
 def worker_model(cfg, task, reviewer, settings):
     """The reviewer role's `settings`, with the model the task's worker ran when the reviewer is on the worker's own
     agent and names no model of its own, so the review is as capable as the work: the one it ran outside a revision
-    round (finish_turn), which a reload of the config since cannot change; else the stage's or worker role's model as
-    on the first round (profile), else the one Claude Code's user settings save, which a Claude review's
-    --restricted would skip."""
+    round (finish_turn), which a reload of the config since cannot change, while that round's worker was on the
+    reviewer's agent; else the stage's or worker role's model as on the first round (profile), else the one Claude
+    Code's user settings save, which a Claude review's --restricted would skip."""
     if settings.get("model") or reviewer != worker(task).name:
         return settings
-    model = (task.get("worker_ran") or profile(cfg, task | {"round": 1})[0]
+    ran = task.get("worker_ran") or {}
+    model = ((ran.get("agent") == reviewer and ran.get("model")) or profile(cfg, task | {"round": 1})[0]
              or (tools.claude_model(passed_env(cfg)) if reviewer == "claude" else ""))
     return settings | {"model": model} if model else settings
 
@@ -1865,7 +1866,7 @@ def finish_turn(cfg, task):
     # The model a same-agent review then runs on (worker_model): the one the deck gave the session, which its
     # transcript, written where the session may reach, cannot override; else the one the transcript shows.
     if not revising(task) and (ran := task.get("model") or worker(task).model(task.get("session_uuid"))):
-        task["worker_ran"] = ran
+        task["worker_ran"] = {"agent": worker(task).name, "model": ran}
     words, _ = hear(task)
     if task["kind"] == "command" or (task["kind"] == "decision" and not changed(cfg, task)):
         # A command's turn, or a decision brief still waiting for the owner's answer.
