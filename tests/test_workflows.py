@@ -52,6 +52,7 @@ class WorkflowsCheckTest(DeckTest):
         for stage in config.WORKFLOWS:
             self.assertTrue(rows[stage].startswith("ok   "), rows[stage])
             self.assertIn(f"{stage}/SKILL.md", rows[stage])
+        self.assertFalse(config.HOME.exists())  # it reads the folder alone: no deck home is made for it
 
     def test_a_folder_with_a_missing_stage_fails_and_names_it(self):
         (self.pack / "spec" / "SKILL.md").unlink()
@@ -90,6 +91,21 @@ class WorkflowsCheckTest(DeckTest):
         self.assertIn("no description", rows["dev"])
         self.assertIn("names it write-spec", rows["spec"])
         self.assertTrue(rows["decision"].startswith("ok   "), rows["decision"])
+
+    def test_a_description_needs_a_value_and_the_frontmatter_a_closing_line_of_its_own(self):
+        self.skill("research", "---\nname: research\ndescription:\n---\nResearch it.\n")
+        self.skill("dev", "---\nname: dev\ndescription: ''\n---\nBuild it.\n")
+        self.skill("spec", "---\nname: spec\ndescription: Writes a spec.\n----\nWrite it.\n")
+        self.skill("tickets", "---\nname: tickets\ndescription: Cuts tickets.\n---more\nCut them.\n")
+        self.skill("decision", "---\nname: decision\ndescription: >\n  Brings the owner a brief.\n---\r\nAsk.\n")
+        printed, code = self.check(str(self.pack))
+        self.assertEqual(code, 1)
+        rows = self.lines(printed)
+        self.assertIn("no description", rows["research"])
+        self.assertIn("no description", rows["dev"])
+        self.assertIn("no frontmatter", rows["spec"])
+        self.assertIn("no frontmatter", rows["tickets"])
+        self.assertTrue(rows["decision"].startswith("ok   "), rows["decision"])  # a folded value is a description
 
     def test_a_skill_that_lands_its_own_work_is_warned_of_and_passes(self):
         self.skill("dev", SKILL.format(name="dev") + "When done, run `git push -u origin HEAD` and `gh pr create`.\n")
