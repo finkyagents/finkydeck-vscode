@@ -286,7 +286,7 @@ const MACOS_ONLY = "FinkyDeck runs on macOS in this release. Windows support is 
 
 /** @param {unknown} platform process.platform */
 function runsHere(platform) {
-  return platform === "darwin";
+  return platform === "darwin" || platform === "win32";
 }
 
 // In a remote window the workspace's folders are on another machine than the deck and its worktrees, so

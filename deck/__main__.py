@@ -3,7 +3,7 @@ import sys
 
 # Before any of the deck's own imports: deck.system, which every module reaches, holds macOS's calls, and
 # elsewhere importing it would end the deck with a traceback.
-if sys.platform != "darwin":
+if sys.platform not in ("darwin", "win32"):
     sys.exit("FinkyDeck runs on macOS in this release. Windows support is next.")
 
 from . import system  # it imports on an older Python too, so the check below can name the install
