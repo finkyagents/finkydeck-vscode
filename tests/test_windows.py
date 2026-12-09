@@ -293,9 +293,7 @@ class OnWindowsTest(unittest.TestCase):
             tokens.write([])
         for path in (home, home / tokens.FILE):
             with self.subTest(path=path.name):
-                found = system.access_list(path)  # the user's own, inheriting nothing from the folders above
-                self.assertTrue(found.startswith(f"O:{system.user_sid()}D:P"), found)
-                self.assertEqual(system.ENTRY.findall(found), [("A", system.user_sid())])
+                self.assert_the_users_alone(path)
 
     def test_a_home_there_already_that_others_may_reach_is_made_the_users_alone_with_what_it_holds(self):
         home = self.root / "inner"  # made as a plain folder is, inheriting the temporary folder's list
@@ -316,9 +314,16 @@ class OnWindowsTest(unittest.TestCase):
 
     def test_a_private_file_made_where_others_may_reach_is_the_users_alone(self):
         config.write_private(self.root / "inner" / "secret", "text")
-        found = system.access_list(self.root / "inner" / "secret")
-        self.assertTrue(found.startswith(f"O:{system.user_sid()}D:P"), found)
-        self.assertEqual(system.ENTRY.findall(found), [("A", system.user_sid())])
+        self.assert_the_users_alone(self.root / "inner" / "secret")
+
+    def assert_the_users_alone(self, path):
+        """The user owns `path`, and its list, inheriting nothing from the folders above, has the user's entry alone;
+        each account as its SID, as Windows writes some by an alias, such as LA for a CI runner's user."""
+        owner, listed = system.owned_list(path)
+        self.assertEqual(owner, system.user_sid(), listed)
+        self.assertTrue(listed.startswith("D:P"), listed)
+        self.assertEqual([(kind, system.full_sid(who)) for kind, who in system.ENTRY.findall(listed)],
+                         [("A", system.user_sid())], listed)
 
 
 class FakeKernel:
@@ -540,7 +545,7 @@ FOLDER, FILE = f"O:{SID}D:P(A;OICI;FA;;;{SID})", f"O:{SID}D:P(A;;FA;;;{SID})"
 
 # SDDL writes a well-known account by its alias: LA is the computer's built-in Administrator, which a cloud computer
 # such as a CI runner renames to the account it signs in as, here the user.
-ALIASES = {"SY": "S-1-5-18", "BA": "S-1-5-32-544", "WD": "S-1-1-0", "CO": "S-1-3-0", "LA": SID}
+ALIASES = {"SY": "S-1-5-18", "BA": "S-1-5-32-544", "WD": "S-1-1-0", "CO": "S-1-3-0", "OW": "S-1-3-4", "LA": SID}
 
 
 def kept(name, text, size=None):
@@ -766,6 +771,19 @@ class WindowsPrivateTest(unittest.TestCase):
         self.assertEqual(tokens.load(), ([], []))
         self.access.lists[self.home.stat().st_ino] = FOLDER.replace(SID, "LG")  # an alias Windows names another by
         self.assertFalse(system.user_alone(self.home, folder=True))
+
+    def test_a_home_python_made_for_its_owner_system_and_the_administrators_is_made_the_users_alone(self):
+        # os.mkdir's mode 0o700 on Windows, since Python 3.13: entries for SYSTEM, the Administrators and OW, the
+        # owner rights account, which stands for whoever owns it, so for no one but its owner
+        made = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)"
+        (self.home / "boards").mkdir(parents=True)
+        (self.home / tokens.FILE).write_text('{"pairs": []}\n', encoding="utf-8")
+        self.access.lists = {self.home.stat().st_ino: f"O:{SID}{made}",
+                             **{path.stat().st_ino: f"O:LA{made.replace('D:P', 'D:AI').replace(';OICI;', ';OICIID;')}"
+                                for path in (self.home / "boards", self.home / tokens.FILE)}}
+        config.make_home()
+        self.assertEqual(sorted(self.access.done), sorted(kept(tokens.FILE, FILE, 14) + kept("boards", FOLDER) +
+                                                          kept("home", FOLDER)))
 
     def test_a_private_file_windows_will_not_make_the_users_alone_is_never_written(self):
         tokens.write([])
