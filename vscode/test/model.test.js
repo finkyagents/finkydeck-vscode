@@ -359,6 +359,15 @@ test("the board lays cards out by Status in board order, sorted by Priority, wit
   assert.deepEqual([view.shown, view.total], [4, 4]);
 });
 
+test("a saved Priority filter is ignored while the board has no Priority to choose from, and applies again once it has", () => {
+  const rows = [card(1, { priority: "High", priority_id: "p-high" }), card(2), card(3, { priority: "Low", priority_id: "p-low" })];
+  const numbers = (view) => view.columns.flatMap((c) => c.rows.map((r) => r.number)).sort();
+  const off = model.boardView(rows, { priority: "High" }, { fields: { status: fields.status, priority: null } });
+  assert.deepEqual(numbers(off), [1, 2, 3]);
+  assert.equal(off.filter.priority, "", "no filter the board cannot show stays active");
+  assert.deepEqual(numbers(model.boardView(rows, { priority: "High" }, { fields })), [1]);
+});
+
 test("Done shows its twenty newest unless asked for all", () => {
   const rows = Array.from({ length: 25 }, (_, i) => card(i + 1, { status_id: "s-done", status: "Done", updated: `2026-11-01T00:00:${String(i).padStart(2, "0")}Z` }));
   const done = model.boardView(rows, {}, { fields }).columns[3];

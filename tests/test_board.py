@@ -905,6 +905,8 @@ class BoardTest(ProjectTest):
         self.assertEqual(self.github.ops()[:2], ["BoardSchema", "BoardSchema"])
         self.assertEqual((shown["fields"]["status"]["id"], shown["fields"]["priority"]), ("PVTSSF_status", None))
         self.assertEqual(sorted(row["number"] for row in shown["items"]), [5])
+        # The issue has a Priority, which the item query still answers; with Priority off its card shows none.
+        self.assertEqual([(row["priority"], row["priority_id"]) for row in shown["items"]], [(None, None)])
         for said in ("Issue fields", "https://github.com/organizations/acme/settings/installations", "the App's settings"):
             self.assertIn(said, shown["notice"])
         self.assertNotIn("Resource not accessible", json.dumps(shown))
@@ -912,6 +914,10 @@ class BoardTest(ProjectTest):
         with self.assertRaisesRegex(tools.Hold, "Issue fields permission"):
             board.set_priority(self.cfg, "PVTI_5", "IFSSO_low")
         self.assertNotIn("BoardPriority", self.github.ops())
+        # A card read again on its own still shows no Priority while the board reads without it.
+        entry = board.CACHE["acme/1"]
+        card = board.decorate(self.cfg, board.refresh("acme/1", "PVTI_5"), entry)
+        self.assertEqual((card["priority"], card["priority_id"]), (None, None))
         # Once the installation has it, the next full read shows Priority again, and it can be set.
         self.github.issue_fields = True
         board.sync("acme/1", full=True)

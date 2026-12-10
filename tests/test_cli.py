@@ -150,11 +150,12 @@ class CommandLineTest(DeckTest):
             checks = {item["id"]: item for item in cli.github_signin(cfg)}
         fields = checks["github-no_issue_fields-acme"]
         self.assertEqual((fields["ok"], fields["warn"]), (True, True))
-        self.assertIn("Issue fields permission (read)", fields["label"])
+        self.assertIn("lacks the organization's Issue fields permission (read)", fields["label"])
+        self.assertNotIn(" has ", fields["label"])
         self.assertIn("a, b", fields["label"])
         self.assertIn(page, fields["fix"])
         self.assertIn("the App's settings", fields["fix"])
-        self.assertIn("Projects", checks["github-no_projects-acme"]["label"])
+        self.assertIn("lacks write access to the organization's Projects", checks["github-no_projects-acme"]["label"])
         self.assertEqual(sorted(checks), ["github-app", "github-no_issue_fields-acme", "github-no_projects-acme", "github-signin"])
         # A check that did not finish says so as a warning, and doctor still passes.
         with patch("deck.github.status", return_value={"signed_in": True}), \
