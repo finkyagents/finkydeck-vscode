@@ -247,4 +247,3 @@ class StartTest(DeckTest):
         response = connection.getresponse()
         self.assertEqual((response.status, response.read()), (200, b"FinkyDeck API. Use the VS Code extension.\n"))
         self.assertTrue(private(log))
-
