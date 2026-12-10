@@ -124,7 +124,8 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       epics: model.epicOptions(data.items),
       view: model.boardView(rows, page.filter, { fields: data.fields, viewer: data.viewer, doneShown: boardSettings().doneShown, laneDoneShown: boardSettings().laneDoneShown, doneStatus: data.done_status }), badges,
       keepGoing: data.keep_going && typeof data.keep_going === "object" ? data.keep_going : {},
-      synced: data.synced, stale: Boolean(data.stale), error: data.error || "", problem: page.problem, ...extra,
+      synced: data.synced, stale: Boolean(data.stale), error: data.error || "", problem: page.problem,
+      notice: typeof data.notice === "string" ? data.notice : "", ...extra,
     });
   }
 

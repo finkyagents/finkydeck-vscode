@@ -208,11 +208,14 @@
   const statusOption = (id) => statusOptions().find((o) => o.id === id);
   // ?data=zz-<name>.json beside this page: a GET /api/board answer saved from a deck, shown instead of the
   // made-up board. It is a real board's content: .gitignore keeps zz-*.json out of git.
+  /** @type {unknown} what the saved answer says of a board read in part */
+  let boardNotice = "";
   const saved = view === "board" && /^zz-[\w.-]+\.json$/.test(params.get("data") || "") ? fetch(params.get("data")).then((r) => r.json()).then((answer) => {
     rows = answer.items;
     Object.assign(fields, answer.fields);
     Object.assign(project, answer.project);
     harness.viewer = answer.viewer;
+    boardNotice = answer.notice;
   }) : Promise.resolve();
 
   function postBoard() {
@@ -227,7 +230,7 @@
       viewer: harness.viewer || "you", fields: { status: statusOptions(), priority: fields.priority ? fields.priority.options : [] },
       epics: model.epicOptions(rows),
       view: model.boardView(shown, filter, { fields, viewer: harness.viewer || "you" }), badges: model.boardBadges(rows, state.tasks),
-      keepGoing, synced: NOW - 40, stale: false, error: "", problem: "",
+      keepGoing, synced: NOW - 40, stale: false, error: "", problem: "", notice: typeof boardNotice === "string" ? boardNotice : "",
     });
   }
   // Keep going, as the deck's keep_going answers it: epic item -> { since, log }.

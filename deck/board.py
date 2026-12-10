@@ -75,17 +75,22 @@ BOARDS_QUERY = f"""query Boards($login: String!) {{
   repositoryOwner(login: $login) {{ __typename login ... on Organization {{
     projectsV2(first: 20, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ nodes {{ {PROJECT} }} }} }} }}
 }}"""
-SCHEMA_QUERY = f"""query BoardSchema($login: String!, $number: Int!) {{
+SCHEMA = """query BoardSchema($login: String!, $number: Int!) {{
   repositoryOwner(login: $login) {{ login ... on ProjectV2Owner {{ projectV2(number: $number) {{
-    {PROJECT}
+    {project}
     workflows(first: 30) {{ nodes {{ name number enabled }} }}
     fields(first: 50) {{ nodes {{ __typename
       ... on ProjectV2FieldCommon {{ id name dataType }}
-      ... on ProjectV2SingleSelectField {{ isIssueField options {{ id name }}
-        issueField {{ ... on IssueFieldSingleSelect {{ id name options {{ id name }} }} }} }}
+      ... on ProjectV2SingleSelectField {{ isIssueField options {{ id name }}{issue_field} }}
       ... on ProjectV2IterationField {{ configuration {{ iterations {{ id title startDate duration }} }} }} }} }}
   }} }} }}
 }}"""
+ISSUE_FIELD = "\n        issueField { ... on IssueFieldSingleSelect { id name options { id name } } }"
+SCHEMA_QUERY = SCHEMA.format(project=PROJECT, issue_field=ISSUE_FIELD)
+# GitHub refuses an issue field's definition to an App without the organization's Issue fields permission, and with
+# it the whole query: the board is then read without it, and shows no Priority.
+SCHEMA_QUERY_BARE = SCHEMA.format(project=PROJECT, issue_field="")
+NOT_ACCESSIBLE = "Resource not accessible by integration"
 ITEM_FIELDS = """fragment Item on ProjectV2Item {
   id type updatedAt isArchived project { id }
   fieldValues(first: 20) { nodes { __typename
@@ -443,13 +448,28 @@ def pages(project_id, query=None):
 
 
 def read_schema(key):
-    """The project and its fields, from GitHub."""
+    """The project and its fields, from GitHub. When GitHub refuses the App the board's issue field, and the board
+    reads without it, its fields have no Priority and their notice says which permission the App lacks."""
     owner, number = split(key)
-    found = graphql(SCHEMA_QUERY, login=owner, number=number).get("repositoryOwner") or {}
+    notice = ""
+    try:
+        found = graphql(SCHEMA_QUERY, login=owner, number=number).get("repositoryOwner") or {}
+    except github.Refused as refused:
+        if NOT_ACCESSIBLE not in str(refused):
+            raise
+        found = graphql(SCHEMA_QUERY_BARE, login=owner, number=number).get("repositoryOwner") or {}
+        notice = issue_fields_notice(found.get("login") or owner)
     project = found.get("projectV2")
     if not project:
         raise Hold(f"No board {key} that you can read")
-    return project_of(project, found.get("login") or owner), schema_of(project)
+    return project_of(project, found.get("login") or owner), schema_of(project) | {"notice": notice}
+
+
+def issue_fields_notice(owner):
+    """What a board read without its issue field says: the permission the App lacks, and where it is granted."""
+    page = f"https://github.com/organizations/{owner}/settings/installations"
+    return (f"Priority is off: the GitHub App's installation on {owner} lacks the organization's Issue fields permission "
+            f"(read), which reading Priority needs. Fix: {github.issue_fields_fix(owner, page)}.")
 
 
 def stamp_of(project_id):
@@ -613,7 +633,8 @@ def view(cfg, key):
     return {"project": entry["project"], "fields": entry["fields"], "kind_labels": tasks.kind_labels(cfg),
             "done_status": status_name(cfg, key, "merged"),
             "items": [decorate(cfg, row, entry, all_tasks, states) for row in entry["items"].values()],
-            "synced": entry["synced"], "stale": stale(entry), "error": entry["error"]}
+            "synced": entry["synced"], "stale": stale(entry), "error": entry["error"],
+            "notice": (entry["fields"] or {}).get("notice") or ""}
 
 
 def stale(entry):
@@ -798,11 +819,12 @@ def set_priority(cfg, item, option_id):
     key, entry, row = locate(item)
     allowed_key(cfg, key)
     row = refresh(key, item)
-    priority = current_fields(key, entry).get("priority")
+    fields = current_fields(key, entry)
+    priority = fields.get("priority")
     if row["type"] != "ISSUE" or not row.get("issue_id"):
         raise Hold("Only an issue has a Priority")
     if not priority:
-        raise Hold("This board has no Priority field")
+        raise Hold(fields.get("notice") or "This board has no Priority field")
     if option_id is None:
         value, name = {"fieldId": priority["id"], "delete": True}, None
     else:

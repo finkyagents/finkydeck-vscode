@@ -105,7 +105,7 @@ test("a board card's header shortens a long repository name and keeps the task b
 
 test("the deck's notice about a board passes from the extension to the board, which shows it as a note, not an error", () => {
   assert.match(read(path.join(root, "board.js")), /notice: typeof data\.notice === "string" \? data\.notice : ""/);
-  assert.match(read(path.join(harness, "harness.js")), /notice: typeof notice === "string" \? notice : ""/);
+  assert.match(read(path.join(harness, "harness.js")), /notice: typeof boardNotice === "string" \? boardNotice : ""/);
   assert.match(read(path.join(root, "media", "board.js")),
                /shown\.notice \? el\("div", \{ class: "callout notice", "data-tone": "ask", role: "status" \}, icon\("info"\), el\("p", \{ text: shown\.notice \}\)\) : null/);
 });

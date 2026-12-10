@@ -834,6 +834,11 @@ const GITHUB_PROBLEMS = {
   no_projects: (r) => ({
     label: `${r.project}: the GitHub App cannot change ${r.owner}'s boards`, fix: "Review permissions", url: r.url,
     detail: `The installation on ${r.owner} lacks write access to Projects. Fix: accept the App's requested permissions there, or ask an owner of ${r.owner} to.` }),
+  no_issue_fields: (r) => ({
+    label: `${r.project}: the GitHub App cannot read ${r.owner}'s issue fields`, fix: "Review permissions", url: r.url,
+    detail: `The installation on ${r.owner} lacks the organization's Issue fields permission (read), so its board shows no Priority. ` +
+            `Fix: accept the App's requested permissions there, or ask an owner of ${r.owner} to. An App made before the deck asked ` +
+            "for it needs Issue fields: Read-only in the App's settings, under Permissions, first; GitHub then asks the installation to accept it." }),
   user_board: (r) => ({
     label: `${r.project}: ${r.owner} is a personal account`, fix: "",
     detail: "A GitHub App cannot reach a Projects board that a personal account owns, so its board stays empty. Fix: keep the board " +

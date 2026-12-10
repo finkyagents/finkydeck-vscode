@@ -114,12 +114,23 @@ def skill_checks(cfg, name):
             for kind, skill in project["workflows"].items() if skill]
 
 
+def warn(name, label, fix, detail=""):
+    """A check that warns and passes: one Setup in the sidebar shows from its own GitHub rows instead."""
+    return {"id": name, "label": label, "ok": True, "warn": True, "fix": fix, "detail": detail}
+
+
+# What an installation lacks that keeps a board from the App, from github.access: what it has once fixed, and the fix.
+GRANTS = {"no_projects": ("write access to the organization's Projects",
+                          lambda owner, url: f"accept the App's requested permissions at {url}, or ask an owner of {owner} to"),
+          "no_issue_fields": ("the organization's Issue fields permission (read), which a board's Priority needs",
+                              github.issue_fields_fix)}
+
+
 def github_signin(cfg):
     """The GitHub App's client id and the sign-in, as checks that warn while missing: Setup in the sidebar offers each
     as a step of its own, with the App's access to each project, so a failing check would show it twice. Reads
-    whether the Keychain holds a sign-in, never a token."""
-    def warn(name, label, fix, detail=""):
-        return {"id": name, "label": label, "ok": True, "warn": True, "fix": fix, "detail": detail}
+    whether the Keychain holds a sign-in, never a token. Signed in, each installation that lacks a permission the
+    App asks for warns too, with the page it is granted on."""
     app, signin = "GitHub App client id (github_app_client_id)", "Signed in to GitHub with the App"
     if not cfg["github_app_client_id"]:
         return [warn("github-app", "No GitHub App yet: create your account's GitHub App, which names its client id "
@@ -129,8 +140,22 @@ def github_signin(cfg):
         signed = github.status()["signed_in"]
     except tools.Hold as problem:
         return [check("github-app", app, True), warn("github-signin", signin, system.deck_line("signin"), str(problem))]
-    return [check("github-app", app, True),
-            check("github-signin", signin, True) if signed else warn("github-signin", signin, system.deck_line("signin"))]
+    if not signed:
+        return [check("github-app", app, True), warn("github-signin", signin, system.deck_line("signin"))]
+    return [check("github-app", app, True), check("github-signin", signin, True), *grant_checks(cfg)]
+
+
+def grant_checks(cfg):
+    """A warning for each installation that lacks a permission of GRANTS, as the App's access check finds it, or one
+    saying the check did not finish."""
+    answer = web.access_view(cfg)
+    if answer["error"]:
+        return [warn("github-access", "The GitHub App's access to each project was checked", "run doctor again once GitHub answers",
+                     answer["error"])]
+    return [warn(f"github-{row['problem']}-{row['owner']}",
+                 f"Project {row['project']}: the GitHub App's installation on {row['owner']} has {GRANTS[row['problem']][0]}",
+                 GRANTS[row["problem"]][1](row["owner"], row["url"]))
+            for row in answer["projects"] if row["problem"] in GRANTS]
 
 
 def copilot_checks(cfg):
@@ -429,7 +454,7 @@ def doctor_command(args):
     for item in report["checks"]:
         mark = "FIX  " if not item["ok"] else "WARN " if item.get("warn") else "ok   "
         print(mark + item["label"] + (f" - {item['fix']}" if item["fix"] else ""))
-        if not item["ok"] and item["detail"]:
+        if (not item["ok"] or item.get("warn")) and item["detail"]:
             print(f"     {item['detail']}")
     sys.exit(0 if report["ok"] else 1)
 

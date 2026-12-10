@@ -246,7 +246,9 @@ class SignInTest(Keychain, DeckTest):
         self.write_config(f'github_app_client_id = "{CLIENT}"\n')
         self.assertEqual(steps(), {"github-app": (True, False, ""), "github-signin": (True, True, system.deck_line("signin"))})
         self.lapsing()
-        self.assertEqual(steps()["github-signin"], (True, False, ""))
+        checked = {"signed_in": True, "expired": False, "error": "", "install": "", "projects": []}
+        with patch("deck.web.access_view", return_value=checked):  # signed in, doctor checks the App's access too
+            self.assertEqual(steps()["github-signin"], (True, False, ""))
 
     def test_deck_signin_shows_the_code_keeps_the_tokens_and_signout_drops_them(self):
         flow, _ = self.flow(STARTED, SIGNED)
