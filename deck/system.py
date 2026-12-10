@@ -510,19 +510,30 @@ def stop_service(label, timeout=30):
     it is not among the commands the deck ends as it stops. Returns whether launchctl did it in `timeout`
     seconds."""
     try:
-        unload = start_group(["launchctl", "bootout", f"gui/{os.getuid()}/{label}"], stdin=subprocess.DEVNULL,
+        unload = start_group(["launchctl", "bootout", f"{login_domain()}/{label}"], stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return unload.wait(timeout) == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
 
+NO_SERVICE = ("There is no login service for the deck on Windows: Start it in VS Code, which starts it again if it "
+              "ends without a Stop while VS Code is open")
+
+
 def check_service():
     """Raise OSError where the deck has no login service to define: Windows, which has no launchd. There the
     extension starts the deck, and starts it again if it ends without a Stop while VS Code is open."""
     if WINDOWS:
-        raise OSError("There is no login service for the deck on Windows: Start it in VS Code, which starts it "
-                      "again if it ends without a Stop while VS Code is open")
+        raise OSError(NO_SERVICE)
+
+
+def login_domain():
+    """launchd's domain of the user's login session, as launchctl names it; OSError on Windows. It tests
+    sys.platform itself, not WINDOWS, so the type checker reads os.getuid as unreached there."""
+    if sys.platform == "win32":
+        raise OSError(NO_SERVICE)
+    return f"gui/{os.getuid()}"
 
 
 def install_service(label, args, cwd, environment, log):
@@ -537,7 +548,7 @@ def install_service(label, args, cwd, environment, log):
         "RunAtLoad": True, "KeepAlive": True, "EnvironmentVariables": environment,
         "StandardOutPath": str(log), "StandardErrorPath": str(log)}))
     try:
-        done = subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)], capture_output=True, text=True,
+        done = subprocess.run(["launchctl", "bootstrap", login_domain(), str(path)], capture_output=True, text=True,
                               encoding="utf-8", timeout=60, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired as error:
         raise OSError("`launchctl bootstrap` gave no answer in 60 seconds") from error

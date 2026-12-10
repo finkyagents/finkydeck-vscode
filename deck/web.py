@@ -153,7 +153,7 @@ def unavailable(cfg):
     of them, and a held task needs none."""
     why = {}
     for name in sorted({agent_for(cfg, task) for task in tasks.load_all()} - {None}):
-        if not shutil.which(name):
+        if not shutil.which(str(name)):
             install = f" with `{AGENTS[name]}`" if name in AGENTS else ""
             why[name] = f"`{name}` is not on the deck's PATH. Install it{install}, then Retry."
         elif not tools.signed_in(name, tasks.passed_env(cfg)):

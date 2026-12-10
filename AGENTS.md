@@ -7,8 +7,8 @@ contributors; this file adds what an agent needs to run the gate and shape a cha
 
 Run `sh scripts/check.sh` before every commit; it must exit 0. It runs:
 
-- `ruff check` and `ty check --error-on-warning`, pinned in `pyproject.toml` and `uv.lock`
-  (`uv sync --locked` installs them);
+- `ruff check`, and `ty check --error-on-warning` once each for Linux, macOS and Windows, pinned in
+  `pyproject.toml` and `uv.lock` (`uv sync --locked` installs them);
 - the Python tests: `unittest` on Python 3.11 or newer;
 - `scripts/lint-public.sh`: no private names, home paths or plan references in the repository;
 - `scripts/lint-platform.sh`: the platform rule below;
@@ -66,5 +66,5 @@ change, and they do not name the tools, reviews or tickets behind it.
   a file does not change meaning with the user's locale.
 - Calls that tie the deck to one operating system live in `deck/system.py` only: `fcntl`,
   `msvcrt`, `os.killpg`, `os.setsid`, `launchctl`, `sandbox-exec`, `os.fchdir`, `O_NOFOLLOW`,
-  `O_DIRECTORY` and `os.getuid`. Other modules
+  `O_DIRECTORY`, `os.getuid` and `os.fchmod`. Other modules
   call `deck.system`, so a port to another platform has one module to change.

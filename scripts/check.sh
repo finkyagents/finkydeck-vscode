@@ -14,7 +14,11 @@ cd "$(dirname "$0")/.."
 
 lint() {
   uv run --locked ruff check
-  uv run --locked ty check --error-on-warning
+  # ty reads the deck as the system it runs on unless told which: check it as each system runs it, so every
+  # machine gives the same answer and the Linux CI job finds what fails on Windows.
+  uv run --locked ty check --error-on-warning --python-platform linux
+  uv run --locked ty check --error-on-warning --python-platform darwin
+  uv run --locked ty check --error-on-warning --python-platform win32
   sh scripts/lint-public.sh
   sh scripts/lint-platform.sh
 }

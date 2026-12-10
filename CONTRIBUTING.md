@@ -12,7 +12,8 @@ Run the gate before every commit. It must exit 0:
 
 It runs, in order:
 
-- `ruff check` and `ty check --error-on-warning`, at the versions pinned in `pyproject.toml` and
+- `ruff check`, and `ty check --error-on-warning` once each for Linux, macOS and Windows
+  (`--python-platform`), at the versions pinned in `pyproject.toml` and
   `uv.lock` (`uv sync --locked` installs them);
 - the Python tests, with `unittest` on a Python 3.11 or newer that [uv](https://docs.astral.sh/uv/)
   finds;
