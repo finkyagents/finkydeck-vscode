@@ -40,7 +40,7 @@ NEEDED = ("git",)  # the command lines serve cannot start without
 # The agent command lines a task's stages run, each with the command that installs it. The deck starts
 # without them; a task whose next stage needs one that is missing or signed out is held, naming the fix
 # (unavailable, hold_missing).
-AGENTS = {"claude": "brew install --cask claude-code", "codex": "brew install --cask codex"}
+AGENTS = {name: system.INSTALL[name] for name in ("claude", "codex")}
 BODY_LIMIT = 1_000_000  # the largest JSON body the API reads
 
 

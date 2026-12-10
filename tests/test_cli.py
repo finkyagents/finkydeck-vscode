@@ -1,4 +1,4 @@
-"""The deck's command line: the one line it gives on a system other than macOS, doctor, init, add-project,
+"""The deck's command line: the one line it gives on a system other than macOS and Windows, doctor, init, add-project,
 config, list, add, and install with the login service it defines. gh and the agents are faked where a test
 needs them; git runs for real."""
 
@@ -21,7 +21,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from support import (
-    GUARDED,
     REDACT_CASES,
     ROOT,
     WINDOWS,
@@ -34,13 +33,13 @@ from support import (
 )
 from windows_gaps import skip_gaps
 
-from deck import config, system, tasks, tools, web
+from deck import config, github, system, tasks, tools, web
 
 load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
 cli = command_line()
 
-ELSEWHERE = "FinkyDeck runs on macOS in this release. Windows support is next."
+ELSEWHERE = "FinkyDeck runs on macOS and Windows in this release. Linux and WSL are not supported."
 
 # Runs the deck as `python -m deck` does, on the system named by argv[2], and prints the deck modules it
 # imported, however it ended.
@@ -54,22 +53,41 @@ finally:
 """
 
 
+def as_if_on(platform):
+    return subprocess.run([sys.executable, "-I", "-c", AS_IF_ON, str(ROOT), platform], capture_output=True, text=True,
+                          encoding="utf-8", timeout=60, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+
+
 class OtherSystemsTest(unittest.TestCase):
     def test_other_systems_get_one_line_and_exit_1_before_any_deck_import(self):
-        for platform in ("win32", "linux"):
+        # WSL is Linux to Python.
+        for platform in ("linux", "freebsd", "cygwin"):
             with self.subTest(platform):
-                done = subprocess.run([sys.executable, "-I", "-c", AS_IF_ON, str(ROOT), platform], capture_output=True,
-                                      text=True, encoding="utf-8", timeout=60, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                done = as_if_on(platform)
                 self.assertEqual((done.returncode, done.stderr), (1, ELSEWHERE + "\n"))
                 self.assertEqual(json.loads(done.stdout), [])  # not deck.config, nor deck.system and its fcntl
 
     @unittest.skipIf(WINDOWS, "a deck that takes this for macOS imports macOS's own modules, which Windows lacks")
     def test_macos_runs_the_command_line(self):
-        done = subprocess.run([sys.executable, "-I", "-c", AS_IF_ON, str(ROOT), "darwin"], capture_output=True, text=True,
-                              encoding="utf-8", timeout=60, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        done = as_if_on("darwin")
         self.assertEqual(done.returncode, 2)  # argparse: no action given
         self.assertIn("deck.config", json.loads(done.stdout))
         self.assertNotIn(ELSEWHERE, done.stderr)
+
+    @unittest.skipUnless(WINDOWS, "a deck that takes this for Windows imports Windows's own modules, which this system lacks")
+    def test_windows_runs_the_command_line(self):
+        done = as_if_on("win32")
+        self.assertEqual(done.returncode, 2)  # argparse: no action given
+        self.assertIn("deck.config", json.loads(done.stdout))
+        self.assertNotIn(ELSEWHERE, done.stderr)
+
+    @unittest.skipIf(WINDOWS, "test_windows_runs_the_command_line runs the whole command line there")
+    def test_windows_passes_the_guard_into_the_deck_s_windows_calls(self):
+        done = as_if_on("win32")
+        self.assertNotIn(ELSEWHERE, done.stderr)
+        # Past the guard, deck.system is imported, and what it imports for Windows this system lacks.
+        self.assertIn(str(ROOT / "deck" / "system.py"), done.stderr)
+        self.assertIn("ModuleNotFoundError", done.stderr)
 
 
 class CommandLineTest(DeckTest):
@@ -90,10 +108,36 @@ class CommandLineTest(DeckTest):
         self.assertEqual(set(failing), {"tool-git", "config"})  # gh is not among the commands the deck runs
         self.assertIn("looks like a secret", failing["config"]["detail"])
         # Missing tools are named, never the PATH they were looked for on.
-        self.assertEqual((failing["tool-git"]["detail"], failing["tool-git"]["fix"]), ("no git on the deck's PATH", "xcode-select --install"))
+        self.assertEqual((failing["tool-git"]["detail"], failing["tool-git"]["fix"]), ("no git on the deck's PATH", system.INSTALL["git"]))
         self.assertEqual((report["ok"], report["platform"], report["install"]), (False, sys.platform, system.INSTALL))
 
-    @unittest.skipIf(WINDOWS, GUARDED)
+    def test_each_fix_installs_with_this_system_s_own_tools(self):
+        # macOS's fixes are Homebrew's and Apple's; Windows has neither, and its fixes are winget's, or for Codex, which
+        # winget does not carry, Codex's own installer: npm's would put a codex.cmd on PATH, which the deck cannot
+        # start by its bare name.
+        self.assertIs(system.INSTALL, system.WINDOWS_INSTALL if WINDOWS else system.MACOS_INSTALL)
+        self.assertEqual(set(system.WINDOWS_INSTALL), set(system.MACOS_INSTALL))
+        self.assertEqual([line.split()[0] for line in system.WINDOWS_INSTALL.values()],
+                         ["winget", "winget", "powershell", "winget", "winget"])
+        self.assertNotIn("npm", system.WINDOWS_INSTALL["codex"])
+        # A task held for a missing agent names the same fix as doctor does.
+        self.assertEqual(web.AGENTS, {"claude": system.INSTALL["claude"], "codex": system.INSTALL["codex"]})
+
+    def test_doctor_s_fixes_run_the_deck_with_the_python_this_system_installs(self):
+        # Windows's Python installs the py launcher, and no python3.
+        self.assertEqual(system.deck_line("signin"), f"{'py' if WINDOWS else 'python3'} -m deck signin")
+        self.assertEqual(github.SIGN_IN, f"sign in with: {system.deck_line('signin')}")
+        for windows, launcher in ((False, "python3"), (True, "py")):
+            with self.subTest(windows=windows), patch.object(system, "WINDOWS", windows):
+                fixes = {item["id"]: item["fix"] for item in cli.github_signin({"github_app_client_id": ""})}
+                self.assertEqual(fixes["github-app"], f"{launcher} -m deck app create [--org ORG]")
+                with patch("deck.github.status", return_value={"signed_in": False}):
+                    fixes = {item["id"]: item["fix"] for item in cli.github_signin({"github_app_client_id": "Iv1.abc"})}
+                self.assertEqual(fixes["github-signin"], f"{launcher} -m deck signin")
+                with patch("deck.__main__.shutil.which", lambda name: None):
+                    fixes = {item["id"]: item["fix"] for item in cli.doctor()["checks"]}
+                self.assertEqual(fixes["config"], f"{launcher} -m deck init")
+
     def test_doctor_checks_copilot_for_a_project_on_it_and_never_shows_a_token(self):
         root = Path(self.temp.name)
         bin_, token = root / "bin", "gho_" + "Q" * 36
@@ -138,7 +182,6 @@ class CommandLineTest(DeckTest):
             self.write_config(demo)
             self.assertFalse({"tool-copilot", "copilot-signin-demo"} & {item["id"] for item in cli.doctor()["checks"]})
 
-    @unittest.skipIf(WINDOWS, GUARDED)
     def test_doctor_reports_each_agent_by_its_exit_codes_and_never_shows_a_token(self):
         root = Path(self.temp.name)
         bin_, token = root / "bin", "sk-ant-oat01-" + "Q" * 40
@@ -543,7 +586,6 @@ class SkillCheckTest(ProjectTest):
         self.assertEqual(self.skill_checks({}, f'skills_path = {config.toml_value(str(gone))}\n'), {})
 
 
-@unittest.skipIf(WINDOWS, GUARDED)
 class CarriedCommandLineTest(DeckTest):
     """`python -m deck` from this checkout, as the extension runs it, with the real git on its PATH, a `security`
     whose Keychain keeps no sign-in, and neither gh, claude nor codex."""
@@ -576,7 +618,7 @@ class CarriedCommandLineTest(DeckTest):
         code, out, _ = self.run_deck("doctor", "--json")
         report = json.loads(out)
         self.assertEqual((code, report["ok"], report["version"], report["home"]), (0, False, web.VERSION, str(home)))
-        self.assertEqual({key: item["fix"] for key, item in self.failing().items()}, {"config": "python3 -m deck init"})
+        self.assertEqual({key: item["fix"] for key, item in self.failing().items()}, {"config": system.deck_line("init")})
         self.assertFalse([item for item in report["checks"] if "gh" in item["id"].split("-")])  # gh is not asked for
         self.assertEqual(self.run_deck("doctor")[0], 1)  # in words, a failing check is exit code 1
         # init writes a commented config, only you can read it, and never replaces one.
@@ -585,7 +627,7 @@ class CarriedCommandLineTest(DeckTest):
         written = (home / "config.toml").read_text(encoding="utf-8")
         self.assertRegex(written, r"\nport = 8781 +# The port")
         self.assertEqual({key: item["fix"] for key, item in self.failing().items()},
-                         {"projects": "FinkyDeck: Add workspace folder as project, or python3 -m deck add-project <path>"})
+                         {"projects": f"FinkyDeck: Add workspace folder as project, or {system.deck_line('add-project <path>')}"})
         # add-project checks the folder, names the project after it, and reads its GitHub repository from origin.
         repo = git_checkout(Path(self.temp.name).resolve() / "repo")
         subprocess.run(["git", "remote", "add", "origin", "git@github.com:someone/demo-repo.git"], cwd=repo, check=True)
@@ -596,7 +638,7 @@ class CarriedCommandLineTest(DeckTest):
         # The labels are read from GitHub as the deck's own sign-in, which the Keychain does not keep: nothing is sent.
         unread = self.failing()["labels-repo"]
         self.assertEqual((unread["fix"], unread["detail"]),
-                         ("python3 -m deck signin", "FinkyDeck is not signed in to GitHub; sign in with: python3 -m deck signin"))
+                         (system.deck_line("signin"), f"FinkyDeck is not signed in to GitHub; {github.SIGN_IN}"))
         # A project whose origin is not on GitHub is listed with its fix.
         subprocess.run(["git", "remote", "set-url", "origin", "https://gitlab.com/someone/demo-repo.git"], cwd=repo, check=True)
         problem = self.failing()["project-repo"]

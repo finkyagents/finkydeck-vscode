@@ -490,7 +490,8 @@ describe("FinkyDeck extension", () => {
     assert.equal(report.version, vscode.extensions.getExtension(ID).packageJSON.version);
     const byId = Object.fromEntries(report.checks.map((c) => [c.id, c]));
     assert.equal(byId.python.ok, true);
-    assert.deepEqual([byId.config.ok, byId.config.fix], [false, "python3 -m deck init"]);
+    // Windows's Python installs the py launcher, and no python3.
+    assert.deepEqual([byId.config.ok, byId.config.fix], [false, `${process.platform === "win32" ? "py" : "python3"} -m deck init`]);
     assert.ok(!fs.existsSync(path.join(process.env.FINKYDECK_HOME, "config.toml")), "doctor writes nothing");
   });
 

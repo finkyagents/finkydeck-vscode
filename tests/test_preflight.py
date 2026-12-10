@@ -5,23 +5,33 @@ import contextlib
 import io
 import json
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_tasks
 from support import FakeAPI, ProjectTest, command_line
 from windows_gaps import skip_gaps
 
-from deck import config, github, preflight, tasks, tools
+from deck import config, github, preflight, system, tasks, tools
 
 load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
 cli = command_line()
 
 
+def as_if_on(windows):
+    """preflight as it runs on Windows, or elsewhere, whatever this system is."""
+    return patch("deck.preflight.system", SimpleNamespace(WINDOWS=windows, deck_line=system.deck_line))
+
+
 class PreflightTest(ProjectTest):
     def setUp(self):
         super().setUp()
         self.widgets()
+        # No test command: Windows has no test sandbox and fails a check for one (sandbox_check), which only the
+        # tests of that check want.
+        for project in self.cfg["projects"].values():
+            project["test"] = ""
         self.shared = self.repo.parent / "shared"
         self.shared.mkdir()
 
@@ -56,6 +66,52 @@ class PreflightTest(ProjectTest):
         self.assertEqual(self.tick()[0]["reason"],
                          f"{labels['label']} Fix it with Create labels under Setup in the sidebar "
                          "(or `python3 -m deck labels widgets`), then Retry.")
+
+    def test_on_windows_a_project_with_a_test_or_prepare_command_fails_a_check_and_its_task_holds_before_it_starts(self):
+        # Windows has no test sandbox, and the deck runs no project command without one.
+        del self.cfg["projects"]["demo"]
+        self.trust(self.repo)
+        self.cfg["projects"]["widgets"]["test"] = "make test"
+        with as_if_on(windows=False):
+            self.assertEqual(self.failing(), [])  # macOS runs it in its sandbox
+        with as_if_on(windows=True):
+            sandbox, = self.failing()
+            self.assertEqual((sandbox["id"], sandbox["label"], sandbox["fix"]), (
+                "sandbox-widgets", "Project widgets: Windows has no test sandbox, so the deck cannot run its test or "
+                "prepare command.", f"remove test and prepare under [projects.widgets] in {config.HOME / 'config.toml'}"))
+            self.assertIn(sandbox, self.doctor()["checks"])
+            tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
+            task, = self.tick()
+            self.assertEqual((task["state"], task["reason"]), ("held", f"{sandbox['label']} Fix it with `{sandbox['fix']}`, then Retry."))
+            self.assertEqual(self.fake.launched, [])
+            for test, prepare in (("", "npm ci"), ("", "")):
+                self.cfg["projects"]["widgets"] |= {"test": test, "prepare": prepare}
+                self.assertEqual([item["id"] for item in self.failing()], ["sandbox-widgets"] if prepare else [])
+
+    def test_on_windows_the_tests_of_a_project_whose_test_command_was_set_since_its_task_started_never_start(self):
+        # Refused before the task's worktree is reached, which Windows cannot open yet.
+        self.cfg["projects"]["widgets"]["test"] = "make test"
+        with as_if_on(windows=True), \
+                self.assertRaisesRegex(tools.Hold, "^Project widgets: Windows has no test sandbox"):
+            tasks.begin_tests(self.cfg, {"project": "widgets"})
+        self.assertEqual(self.fake.prepares, [])
+
+    def test_on_windows_a_test_command_set_after_its_task_started_holds_the_task_rather_than_running_it(self):
+        self.trust(self.repo)
+        tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
+        task, = self.tick()
+        self.assertEqual(task["state"], "working")
+        (tasks.work(task) / "a.txt").write_text("a\n", encoding="utf-8")
+        self.cfg["projects"]["widgets"]["test"] = "make test"
+        with as_if_on(windows=True):
+            task, = self.tick("done")
+        self.assertEqual((task["state"], task["held_from"]), ("held", "working"))
+        self.assertTrue(task["reason"].startswith("Project widgets: Windows has no test sandbox"), task["reason"])
+        self.assertEqual(self.fake.prepares, [])  # the tests never started
+
+    def test_windows_runs_no_command_under_a_sandbox_it_does_not_have(self):
+        with patch.object(system, "WINDOWS", True), self.assertRaisesRegex(OSError, "Windows has no test sandbox"):
+            system.sandboxed("profile.sb", ["make", "test"])
 
     def test_create_labels_creates_only_the_missing_ones(self):
         for name in ("parked", "kind:spike"):
@@ -147,15 +203,15 @@ class PreflightTest(ProjectTest):
                 patch("deck.system.keychain_read", return_value=None):
             unread, = self.failing()  # the Keychain keeps no sign-in
         self.assertEqual((unread["label"], unread["fix"], unread["detail"]),
-                         (preflight.unread("acme/widgets"), "python3 -m deck signin",
-                          "FinkyDeck is not signed in to GitHub; sign in with: python3 -m deck signin"))
+                         (preflight.unread("acme/widgets"), system.deck_line("signin"),
+                          f"FinkyDeck is not signed in to GitHub; sign in with: {system.deck_line('signin')}"))
         tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
         with patch.object(self.fake, "api_answer", return_value=(401, {"message": "Bad credentials"})):
             unread, = self.failing()
             task = self.tick()[0]
-        self.assertEqual(unread["fix"], "python3 -m deck signin")
+        self.assertEqual(unread["fix"], system.deck_line("signin"))
         self.assertEqual(unread["detail"], "GitHub refused GET /repos/acme/widgets/labels (401): Bad credentials")
-        self.assertEqual(task["reason"], f"{preflight.unread('acme/widgets')} Fix it with `python3 -m deck signin`, then Retry.")
+        self.assertEqual(task["reason"], f"{preflight.unread('acme/widgets')} Fix it with `{system.deck_line('signin')}`, then Retry.")
 
     def test_the_loop_reads_labels_for_the_pass_and_a_start_under_the_lock_reads_none(self):
         tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")

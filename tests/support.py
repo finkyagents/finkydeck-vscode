@@ -25,8 +25,6 @@ from deck import config, system
 
 ROOT = Path(__file__).resolve().parent.parent
 WINDOWS = sys.platform == "win32"
-# Why a test is skipped on Windows: the deck ends at once there, before it runs any command, in this release.
-GUARDED = "the deck stops at its platform guard on Windows"
 TOKEN = "test-token-" + "0" * 32  # a fake sign-in token, of the shape the extension makes: 43 characters
 NOW = "2026-11-22T12:00:00Z"  # when the fake board's items were last updated
 
@@ -43,18 +41,9 @@ REDACT_CASES = redact_cases()
 
 
 def command_line():
-    """deck.__main__, which ends the deck on any system but macOS as it is imported. Its tests run on Windows too:
-    it is imported as if on macOS, once the deck's other modules have been, which read the system they run on."""
-    if "deck.__main__" not in sys.modules:
-        for module in sorted((ROOT / "deck").glob("*.py")):
-            if module.stem != "__main__":
-                importlib.import_module(f"deck.{module.stem}")
-        real, sys.platform = sys.platform, "darwin"
-        try:
-            importlib.import_module("deck.__main__")
-        finally:
-            sys.platform = real
-    return sys.modules["deck.__main__"]
+    """deck.__main__, the deck's command line, which ends the deck as it is imported on any system but macOS and
+    Windows."""
+    return importlib.import_module("deck.__main__")
 
 
 def inline_threads():

@@ -43,11 +43,23 @@ BLOCKED_PROGRAMS = ["/bin/launchctl", "/usr/bin/open", "/usr/bin/osascript", "/u
 BLOCKED_SERVICES = ["com.apple.coreservices.launchservicesd", "com.apple.coreservices.appleevents",
                     "com.apple.SecurityServer", "com.apple.securityd"]
 
-# How to get each command the deck runs, for doctor's Setup list.
-INSTALL = {"python": "brew install python@3.12", "claude": "brew install --cask claude-code",
-           "codex": "brew install --cask codex", "copilot": "brew install copilot-cli",
-           "git": "xcode-select --install"}
+# How to get each command the deck runs, for doctor's Setup list: Homebrew's and Apple's on macOS, and on Windows
+# winget's, or for Codex, which winget does not carry, Codex's own installer. npm's would put a codex.cmd on PATH,
+# which Windows does not start by the bare name the deck runs.
+MACOS_INSTALL = {"python": "brew install python@3.12", "claude": "brew install --cask claude-code",
+                 "codex": "brew install --cask codex", "copilot": "brew install copilot-cli", "git": "xcode-select --install"}
+WINDOWS_INSTALL = {"python": "winget install Python.Python.3.12", "claude": "winget install Anthropic.ClaudeCode",
+                   "codex": 'powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"',
+                   "copilot": "winget install GitHub.Copilot",
+                   "git": "winget install Git.Git"}
+INSTALL = WINDOWS_INSTALL if WINDOWS else MACOS_INSTALL
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")  # the folders a login service's PATH ends with
+
+
+def deck_line(args):
+    """How a person runs the deck's command `args` from a terminal: Windows's Python installs the py launcher, and
+    no python3."""
+    return f"{'py' if WINDOWS else 'python3'} -m deck {args}"
 
 
 def claude_managed():
@@ -475,7 +487,10 @@ def writable_again(function, name, error):
 
 
 def sandboxed(profile, args):
-    """The command line that runs `args` under the sandbox profile in the file `profile`."""
+    """The command line that runs `args` under the sandbox profile in the file `profile`. Windows has no such
+    sandbox, and the deck runs no project command without one: there it is refused."""
+    if WINDOWS:
+        raise OSError(errno.ENOSYS, "Windows has no test sandbox")
     return ["sandbox-exec", "-f", str(profile), *args]
 
 
@@ -621,6 +636,7 @@ SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, DACL_SECURITY_INFORMATION = 1, 0x1, 
 PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER, SDDL_REVISION_1 = 0x80000000, 0x8, 1, 1
 GENERIC_READ_WRITE, FILE_SHARE_READ_WRITE, CREATE_NEW, FILE_ATTRIBUTE_NORMAL = 0xC0000000, 0x3, 1, 0x80
 ERROR_FILE_EXISTS, INVALID_HANDLE = 80, ctypes.c_void_p(-1).value
+GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, OPEN_ALWAYS = 0x40000000, 0x80, 0x7, 4  # 0x7: read, write, delete
 ENTRY = re.compile(r"\((\w+);[^;]*;[^;]*;[^;]*;[^;]*;([^;)]*)")  # an entry of an access list in SDDL: its kind and SID
 ACE = re.compile(r"\((\w+);(\w*);([^;]*);[^;]*;[^;]*;([^;)]*)")  # the same with its flags and rights
 # SYSTEM and the Administrators, who may make any file on this computer theirs anyway, and the rights that only read
@@ -952,6 +968,47 @@ def read_only(rights):
     if rights.lower().startswith("0x"):
         return not int(rights, 16) & ~READ_MASK
     return all(code in READ_CODES for code in codes(rights))
+
+
+def keep_private(handle, path):
+    """Let only the user reach the file at `path`, open as the descriptor `handle`, which another program may have
+    made before the deck opened it: mode 0600, or on Windows, which has no fchmod, user_only's access list. A
+    descriptor opened to write has no right to change that list there, so the file is held again by its path for
+    the change, and then checked through `handle`: a file put in its place meanwhile leaves this one refused."""
+    if not WINDOWS:
+        os.fchmod(handle, 0o600)
+        return
+    if user_alone(handle):
+        return
+    with held(path) as again:
+        keep_to_user(again)
+    if not user_alone(handle):
+        raise OSError(f"{path} was replaced while the deck made it yours alone")
+
+
+def open_log(path):
+    """open_no_follow of a log to append to, made if it is not there. On Windows its handle shares the file's
+    deletion: Windows renames no file that some handle holds without that, and a log moves aside while the
+    deck's standard output and error, put on it, still hold it."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    if not WINDOWS:
+        return open_no_follow(path, flags)
+    return open_no_reparse(path, flags, 0o600, None, opener=open_movable)
+
+
+def open_movable(path, flags, mode, dir_fd=None):
+    """os.open, for open_log on Windows, of a file to append to that others may read, write, rename or delete
+    while it is open."""
+    handle = advapi32().CreateFileW(str(path), GENERIC_WRITE | FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, None, OPEN_ALWAYS,
+                                    FILE_ATTRIBUTE_NORMAL, None)
+    code = last_error()
+    if handle in (None, INVALID_HANDLE):
+        raise OSError(f"Windows could not open {path} (Windows error {code})")
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_APPEND)
+    except BaseException:
+        kernel32().CloseHandle(handle)
+        raise
 
 
 def open_private(path, flags):

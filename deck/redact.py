@@ -189,8 +189,12 @@ class Log:
         self.open()
 
     def open(self):
-        fd = system.open_no_follow(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
-        os.fchmod(fd, 0o600)  # launchd, or an older Start, created it with the umask's mode
+        fd = system.open_log(self.path)
+        try:
+            system.keep_private(fd, self.path)  # launchd, or an older Start, created it with the umask's mode
+        except BaseException:
+            os.close(fd)
+            raise
         self.size = os.fstat(fd).st_size
         self.fd = fd
         return fd

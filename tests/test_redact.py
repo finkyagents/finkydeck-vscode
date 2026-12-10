@@ -1,13 +1,24 @@
 """Redaction: the patterns against the cases the extension shares, the deck's own token, and deck.log."""
 
+import contextlib
+import http.client
 import io
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
 import types
+import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from support import REDACT_CASES, ROOT, TOKEN, DeckTest, private
 from windows_gaps import skip_gaps
 
-from deck import config, redact, tokens
+from deck import config, redact, system, tokens
 
 load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
@@ -156,3 +167,83 @@ class RedactTest(DeckTest):
             self.assertIsInstance(err, redact.Log)
         _out, err = redact.install(config.HOME, stdout=io.StringIO(), stderr=io.StringIO())
         self.assertIsInstance(err, redact.Redacting)
+
+    def as_if_on_windows(self, alone):
+        """Windows's private-file calls, faked: user_alone answers `alone` in turn, held opens the path it is given,
+        keep_to_user notes what it was given, and the log opens as os.open opens it; os has no fchmod. What
+        keep_to_user was given."""
+        kept, answers = [], iter(alone)
+
+        @contextlib.contextmanager
+        def held(path):
+            yield f"held {Path(path).name}"
+
+        stack = contextlib.ExitStack()
+        for name, value in (("WINDOWS", True), ("user_alone", lambda _target: next(answers)), ("held", held),
+                            ("keep_to_user", kept.append), ("open_movable", lambda path, flags, mode, dir_fd=None: os.open(path, flags, mode))):
+            stack.enter_context(patch.object(system, name, value))
+        stack.enter_context(patch.object(os, "fchmod", side_effect=AttributeError("Windows has no os.fchmod"), create=True))
+        self.addCleanup(stack.close)
+        return kept, stack
+
+    def test_on_windows_deck_log_is_made_the_users_alone_through_its_access_list(self):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        (config.HOME / "deck.log").write_text("from before\n", encoding="utf-8")
+        kept, stack = self.as_if_on_windows([False, True])
+        log, path = self.log()
+        self.assertEqual(kept, ["held deck.log"])
+        log.write(f"now {FAKE['text']}\n")
+        log.close()
+        stack.close()
+        self.assertEqual(path.read_text(encoding="utf-8"), f"from before\nnow {FAKE['redacted']}\n")
+        # One already the user's alone is left as it is.
+        kept, _ = self.as_if_on_windows([True])
+        self.log()
+        self.assertEqual(kept, [])
+
+    def test_on_windows_a_deck_log_replaced_while_it_was_made_private_is_refused(self):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        kept, _ = self.as_if_on_windows([False, False])
+        with self.assertRaisesRegex(OSError, "was replaced while the deck made it yours alone"):
+            redact.Log(config.HOME / "deck.log", fds=())
+        self.assertEqual(kept, ["held deck.log"])
+
+
+def loopback_refused():
+    """Whether this machine refuses a port on 127.0.0.1, as a sandbox may that runs the tests."""
+    try:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+    except PermissionError:
+        return True
+    return False
+
+
+class StartTest(DeckTest):
+    @unittest.skipIf(loopback_refused(), "this machine refuses a port on 127.0.0.1, which the deck serves on")
+    def test_the_deck_started_as_the_extension_starts_it_answers_and_writes_its_own_private_log(self):
+        # The extension's Start sends the deck's output to deck.log, so serve writes that file itself. git alone is
+        # on the deck's PATH, with the Python it runs on: no agent's command line is found, and none is run.
+        home = config.HOME
+        folders = {str(Path(shutil.which("git")).parent), str(Path(sys.executable).parent)}
+        env = {**os.environ, "FINKYDECK_HOME": str(home), "PATH": os.pathsep.join(sorted(folders)),
+               "CLAUDE_CONFIG_DIR": self.temp.name, "PYTHONDONTWRITEBYTECODE": "1"}
+        subprocess.run([sys.executable, "-m", "deck", "init"], cwd=ROOT, env=env, check=True, capture_output=True, timeout=60)
+        log = home / "deck.log"
+        with log.open("ab") as output:
+            deck = subprocess.Popen([sys.executable, "-m", "deck", "serve", "--port", "0"], cwd=ROOT, env=env,
+                                    stdin=subprocess.DEVNULL, stdout=output, stderr=output)
+        self.addCleanup(deck.wait, 30)
+        self.addCleanup(deck.terminate)
+        port, waited = None, time.monotonic()
+        while port is None and time.monotonic() - waited < 60:
+            self.assertIsNone(deck.poll(), log.read_text(encoding="utf-8", errors="replace"))
+            found = re.search(r"FinkyDeck API at http://127\.0\.0\.1:(\d+)/api/", log.read_text(encoding="utf-8", errors="replace"))
+            port = int(found[1]) if found else time.sleep(0.1)
+        self.assertIsNotNone(port, log.read_text(encoding="utf-8", errors="replace"))
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        self.addCleanup(connection.close)
+        connection.request("GET", "/")
+        response = connection.getresponse()
+        self.assertEqual((response.status, response.read()), (200, b"FinkyDeck API. Use the VS Code extension.\n"))
+        self.assertTrue(private(log))

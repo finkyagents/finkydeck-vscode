@@ -58,7 +58,7 @@ def binds():
 
 
 NO_BIND = not binds()
-INSTALL_CLAUDE = "`claude` is not on the deck's PATH. Install it with `brew install --cask claude-code`, then Retry."
+INSTALL_CLAUDE = f"`claude` is not on the deck's PATH. Install it with `{system.INSTALL['claude']}`, then Retry."
 SIGN_IN_CLAUDE = "`claude` is not signed in. Sign in with `claude auth login`, then Retry."
 SIGN_IN_CODEX = "`codex` is not signed in. Sign in with `codex login`, then Retry."
 
@@ -947,8 +947,7 @@ class AgentTest(ApiTest):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.pass_("claude", "codex")
         self.assertEqual((task["state"], task["held_from"]), ("held", "queued"))
-        self.assertEqual(task["reason"], "`claude` is not on the deck's PATH. Install it with "
-                                         "`brew install --cask claude-code`, then Retry.")
+        self.assertEqual(task["reason"], INSTALL_CLAUDE)
         self.assertEqual(web.status(task), ("warn", f"Held: {task['reason']}"))
         self.assertEqual(self.fake.launched, [])
         tasks.retry(self.cfg, task)
@@ -995,10 +994,10 @@ class AgentTest(ApiTest):
         result.with_suffix(".error").write_text("[Errno 2] No such file or directory: 'codex'", encoding="utf-8")
         with self.which("codex"):
             self.assertEqual(web.agent_for(self.cfg, task), "codex")
-            self.assertEqual(web.missing_agents(), {"codex": "brew install --cask codex"})
+            self.assertEqual(web.missing_agents(), {"codex": system.INSTALL["codex"]})
         task, = self.pass_("codex")
         self.assertEqual((task["state"], task["held_from"]), ("held", "reviewing"))
-        self.assertEqual(task["reason"], "`codex` is not on the deck's PATH. Install it with `brew install --cask codex`, then Retry.")
+        self.assertEqual(task["reason"], f"`codex` is not on the deck's PATH. Install it with `{system.INSTALL['codex']}`, then Retry.")
         self.assertFalse(result.with_suffix(".error").exists())  # its hold says it; Retry never reads it again
         tasks.retry(self.cfg, task)
         task, = self.tick("done")
@@ -1179,7 +1178,7 @@ class AgentTest(ApiTest):
         with self.which("claude"), patch("deck.tools.logs", absent("claude")):
             self.assertEqual(call(f"/api/task/{task['id']}/log"),
                              (409, {"error": "`claude` is not on the deck's PATH, so the session log cannot be read. "
-                                             "Install it with `brew install --cask claude-code`."}))
+                                             f"Install it with `{system.INSTALL['claude']}`."}))
 
     def test_a_session_log_of_a_worker_that_needs_no_claude_is_read_without_it(self):
         call = self.api()

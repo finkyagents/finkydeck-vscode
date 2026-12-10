@@ -20,7 +20,7 @@ from unittest.mock import patch
 
 from windows_gaps import skip_gaps
 
-from deck import config, github, system, tokens, tools
+from deck import config, github, redact, system, tokens, tools
 
 load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
@@ -290,6 +290,21 @@ class OnWindowsTest(unittest.TestCase):
                 with self.subTest(step=step, service=service, at=at):
                     self.assertEqual({name: system.keychain_read(name, account, lines=True) for name in items}, kept)
             system.keychain_delete(github.KEYCHAIN, account)  # nothing kept: nothing to drop
+
+    def test_deck_log_moves_aside_twice_while_the_deck_s_output_and_error_are_on_it(self):
+        # The second move is the one a handle opened without sharing deletion would refuse: the deck's output and
+        # error were put on the deck.log the first one opened.
+        path, output = self.root / "deck.log", [os.open(os.devnull, os.O_WRONLY) for _ in range(2)]
+        for handle in output:
+            self.addCleanup(os.close, handle)
+        log = redact.Log(path, max_bytes=20, fds=tuple(output))
+        for number in range(4):
+            log.write(f"line {number} of the log\n")
+            os.write(output[number % 2], f"output {number}\n".encode())
+        log.close()
+        self.assertEqual([(self.root / name).read_text(encoding="utf-8") for name in ("deck.log", "deck.log.1", "deck.log.2")],
+                         ["line 3 of the log\noutput 3\n", "line 2 of the log\noutput 2\n", "line 1 of the log\noutput 1\n"])
+        self.assertTrue(system.user_alone(path), system.access_list(path))
 
     def test_the_deck_home_and_token_hash_grant_no_one_else_access(self):
         home = self.root / "home"
@@ -774,6 +789,28 @@ class WindowsPrivateTest(unittest.TestCase):
         self.assertEqual(self.access.done, kept("home", FOLDER))
         self.assertEqual(self.access.lists[self.home.stat().st_ino], planted)
         self.assertTrue(system.user_alone(self.home.parent / "checked", folder=True))
+
+    def test_deck_log_is_opened_to_append_so_that_it_can_move_aside_while_the_deck_s_output_still_holds_it(self):
+        # Windows renames no file that some handle holds without sharing its deletion, and once deck.log moves aside
+        # the deck's standard output and error hold the new one, which moves aside next.
+        opened, modes = [], []
+
+        def create(name, access, share, given, disposition, flags, template):
+            opened.append((Path(name).name, access, share, disposition))
+            return os.open(name, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        self.enterContext(patch.object(self.access, "CreateFileW", create, create=True))
+        self.enterContext(patch.object(system.msvcrt, "open_osfhandle", lambda handle, flags: modes.append(flags) or handle))
+        self.enterContext(patch.object(system, "user_alone", lambda handle: True))
+        self.home.mkdir()
+        log = redact.Log(self.home / "deck.log", max_bytes=20, fds=())
+        for number in range(3):
+            log.write(f"line {number} of the log\n")  # each past max_bytes: deck.log moves aside before the next
+        log.close()
+        # write, and read its attributes; read, write and delete shared; opened always, made if not there
+        self.assertEqual(opened, [("deck.log", 0x40000080, 7, 4)] * 3)
+        self.assertEqual(modes, [os.O_APPEND] * 3)
+        self.assertEqual([(self.home / name).read_text(encoding="utf-8") for name in ("deck.log", "deck.log.1", "deck.log.2")],
+                         [f"line {number} of the log\n" for number in (2, 1, 0)])
 
     def test_a_home_that_is_a_link_is_refused_even_where_what_it_leads_to_is_the_users_alone(self):
         elsewhere = self.home.parent / "elsewhere"

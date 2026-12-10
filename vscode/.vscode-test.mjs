@@ -65,7 +65,7 @@ export default defineConfig([
     files: "test/integration/other-systems/*.test.js",
     extensionDevelopmentPath: [".", "test/integration/other-systems/first"],
     launchArgs: other.launchArgs,
-    env: { FINKYDECK_HOME: other.home, FINKYDECK_TEST_TOKEN: token, FINKYDECK_TEST_PLATFORM: "win32",
+    env: { FINKYDECK_HOME: other.home, FINKYDECK_TEST_TOKEN: token, FINKYDECK_TEST_PLATFORM: "linux",
            FINKYDECK_TEST_RECORDER: recording, FINKYDECK_TEST_CALLS: calls },
     mocha: { ui: "bdd", timeout: 20000 },
   },

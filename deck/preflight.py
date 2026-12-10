@@ -7,7 +7,7 @@ import os
 import shlex
 from pathlib import Path
 
-from . import config, github, workers
+from . import config, github, system, workers
 from .tools import Hold
 
 
@@ -100,9 +100,9 @@ def label_check(cfg, name, repo):
     try:
         missing = missing_labels(cfg, repo)
     except (Hold, ValueError, KeyError, TypeError) as error:
-        return check(f"labels-{name}", unread(repo), False, "python3 -m deck signin", str(error))
+        return check(f"labels-{name}", unread(repo), False, system.deck_line("signin"), str(error))
     return check(f"labels-{name}", unlabelled(repo, missing) if missing else label, not missing,
-                 f"python3 -m deck labels {name}", action={"kind": "labels", "project": name, "repo": repo, "labels": missing})
+                 system.deck_line(f"labels {name}"), action={"kind": "labels", "project": name, "repo": repo, "labels": missing})
 
 
 def reading(cfg, name):
@@ -122,11 +122,22 @@ def surveyed(cfg, name, labels):
     return labels is None or not config.issues_of(cfg["projects"][name]) or reading(cfg, name) in labels
 
 
+def sandbox_check(name, project):
+    """On Windows, which has no test sandbox, a failing check for a project that sets a test or prepare command: the
+    deck runs neither without one, and says so before a task starts rather than after its first round. None
+    elsewhere, and for a project that sets neither."""
+    if not system.WINDOWS or not (project["test"] or project["prepare"]):
+        return None
+    return check(f"sandbox-{name}", f"Project {name}: Windows has no test sandbox, so the deck cannot run its test or "
+                 "prepare command.", False, f"remove test and prepare under [projects.{name}] in {config.HOME / 'config.toml'}")
+
+
 def checks(cfg, name, labels=None):
     """Each of a project's setup checks, as doctor lists them; the label check from `labels` (survey) if given.
     Claude Code's trust is checked only for a project whose worker is Claude: no other agent reads its record."""
     project = cfg["projects"][name]
-    found = trust_checks(name, project, accepted()) if workers.of(cfg, name).name == "claude" else []
+    found = [item for item in (sandbox_check(name, project),) if item]
+    found += trust_checks(name, project, accepted()) if workers.of(cfg, name).name == "claude" else []
     repo = config.issues_of(project)
     if not repo:
         return found

@@ -206,7 +206,7 @@ class SignInTest(Keychain, DeckTest):
     def test_the_deck_client_goes_as_the_sign_in_and_refreshes_it_with_the_app_config_names_then(self):
         github.client.cache_clear()
         self.addCleanup(github.client.cache_clear)
-        with self.assertRaisesRegex(tools.Hold, "not signed in to GitHub; sign in with: python3 -m deck signin"):
+        with self.assertRaisesRegex(tools.Hold, f"not signed in to GitHub; sign in with: {system.deck_line('signin')}"):
             github.client().token()
         github.sign_in(github.Pair(ACCESS, None, None, None))
         self.assertEqual(github.client().token(), ACCESS)
@@ -239,12 +239,12 @@ class SignInTest(Keychain, DeckTest):
                         for item in cli.doctor()["checks"] if item["id"].startswith("github-")}
         self.write_config("")
         # With no App, the client id row says there is none yet, and the sign-in waits for it.
-        self.assertEqual(steps(), {"github-app": (True, True, "python3 -m deck app create [--org ORG]"),
+        self.assertEqual(steps(), {"github-app": (True, True, system.deck_line("app create [--org ORG]")),
                                    "github-signin": (True, True, "create the GitHub App first")})
         self.assertTrue(next(item for item in cli.doctor()["checks"] if item["id"] == "github-app")["label"]
                         .startswith("No GitHub App yet: "))
         self.write_config(f'github_app_client_id = "{CLIENT}"\n')
-        self.assertEqual(steps(), {"github-app": (True, False, ""), "github-signin": (True, True, "python3 -m deck signin")})
+        self.assertEqual(steps(), {"github-app": (True, False, ""), "github-signin": (True, True, system.deck_line("signin"))})
         self.lapsing()
         self.assertEqual(steps()["github-signin"], (True, False, ""))
 
@@ -443,7 +443,7 @@ class AccessTest(unittest.TestCase):
 
     def test_a_token_github_refuses_is_a_lapsed_sign_in(self):
         double = Double((401, {"message": "Bad credentials"}, {}))
-        with self.assertRaisesRegex(github.Lapsed, "sign in with: python3 -m deck signin"):
+        with self.assertRaisesRegex(github.Lapsed, f"sign in with: {system.deck_line('signin')}"):
             github.access(reach(double), {"acme/widgets": "widgets"})
 
 

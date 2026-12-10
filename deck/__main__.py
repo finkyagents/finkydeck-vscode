@@ -1,10 +1,10 @@
 """FinkyDeck: queue work for Claude background sessions and review it in one place."""
 import sys
 
-# Before any of the deck's own imports: deck.system, which every module reaches, holds macOS's calls, and
-# elsewhere importing it would end the deck with a traceback.
-if sys.platform != "darwin":
-    sys.exit("FinkyDeck runs on macOS in this release. Windows support is next.")
+# Before any of the deck's own imports: deck.system, which every module reaches, holds macOS's and Windows's
+# calls, and elsewhere importing it would end the deck with a traceback. WSL is Linux to Python.
+if sys.platform not in ("darwin", "win32"):
+    sys.exit("FinkyDeck runs on macOS and Windows in this release. Linux and WSL are not supported.")
 
 from . import system  # it imports on an older Python too, so the check below can name the install
 
@@ -123,14 +123,14 @@ def github_signin(cfg):
     app, signin = "GitHub App client id (github_app_client_id)", "Signed in to GitHub with the App"
     if not cfg["github_app_client_id"]:
         return [warn("github-app", "No GitHub App yet: create your account's GitHub App, which names its client id "
-                     "(github_app_client_id)", "python3 -m deck app create [--org ORG]", "deck signin needs it"),
+                     "(github_app_client_id)", system.deck_line("app create [--org ORG]"), "deck signin needs it"),
                 warn("github-signin", signin, "create the GitHub App first", "it waits for the GitHub App")]
     try:
         signed = github.status()["signed_in"]
     except tools.Hold as problem:
-        return [check("github-app", app, True), warn("github-signin", signin, "python3 -m deck signin", str(problem))]
+        return [check("github-app", app, True), warn("github-signin", signin, system.deck_line("signin"), str(problem))]
     return [check("github-app", app, True),
-            check("github-signin", signin, True) if signed else warn("github-signin", signin, "python3 -m deck signin")]
+            check("github-signin", signin, True) if signed else warn("github-signin", signin, system.deck_line("signin"))]
 
 
 def copilot_checks(cfg):
@@ -214,7 +214,7 @@ def doctor():
         checks.append(check(f"tool-{name}", f"{name} on PATH", found, system.INSTALL[name], found or f"no {name} on the deck's PATH"))
     path, cfg = config.HOME / "config.toml", None
     if not path.is_file():
-        checks.append(check("config", f"Settings in {path}", False, "python3 -m deck init", "there is no config.toml"))
+        checks.append(check("config", f"Settings in {path}", False, system.deck_line("init"), "there is no config.toml"))
     else:
         try:
             cfg = config.load()
@@ -226,7 +226,7 @@ def doctor():
         checks += github_signin(cfg) + copilot_checks(cfg)
     if cfg is not None and not cfg["projects"]:
         checks.append(check("projects", "At least one project", False,
-                            "FinkyDeck: Add workspace folder as project, or python3 -m deck add-project <path>"))
+                            f"FinkyDeck: Add workspace folder as project, or {system.deck_line('add-project <path>')}"))
     for name, project in (cfg or {}).get("projects", {}).items():
         folder = project["path"]
         code, said = command(["git", "-C", str(folder), "rev-parse", "--is-inside-work-tree"], 10)

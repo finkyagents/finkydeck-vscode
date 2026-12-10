@@ -5,13 +5,13 @@ own git worktree and branch, so several run while you keep working on yours. A w
 task, the project's tests check it, an optional reviewer agent reads it, and the result waits for you:
 you decide whether it becomes a pull request, and when it merges.
 
-**Status:** macOS only (public preview); Windows next. Linux and WSL are not supported.
+**Status:** macOS and Windows (public preview). Linux and WSL are not supported.
 
 <!-- SCREENSHOT overview: the sidebar beside the board grouped by epic, dark theme, made-up data -->
 
 ## What is in this repository
 
-- **The deck** (`deck/`): a small Python process on your Mac, standard library only. It keeps a queue of
+- **The deck** (`deck/`): a small Python process on your machine, standard library only. It keeps a queue of
   tasks, runs the agents, runs each project's tests in a sandbox, and serves a JSON API on `127.0.0.1`.
   It keeps running when VS Code is closed.
 - **The VS Code extension** (`vscode/`): the sidebar, the board, the task pages, the New task form and
@@ -68,22 +68,24 @@ you**, and **Attach** opens a terminal on that session.
 
 ## Requirements
 
-- macOS, with Python 3.11 or later (`brew install python@3.12`; macOS's own `python3` is older).
+- macOS or Windows, with Python 3.11 or later: `brew install python@3.12` on macOS, whose own `python3` is
+  older, or `winget install Python.Python.3.12` on Windows.
 - Git, and your account's own GitHub App, installed on each project's repository, that the deck signs in
   with: **Setup** in the sidebar creates it and signs in, as do `python3 -m deck app create` and
-  `python3 -m deck signin`. The deck does not need the GitHub CLI.
+  `python3 -m deck signin` (on Windows, `py -m deck app create` and `py -m deck signin`). The deck does not
+  need the GitHub CLI.
 - The agents a project's roles name, installed and signed in: Claude Code works and Codex reviews unless
   you choose others. The deck starts without them; a task whose next step needs one that is missing or
   signed out is held, naming the command that fixes it, and **Retry** runs it once that is done.
 - For the extension: desktop VS Code 1.90 or later.
 - A git checkout of each project you want to work on, with its remote on GitHub.
 
-The deck needs no Python packages. `python3 -m deck doctor` checks all of the above and prints the
-command that fixes each missing item.
+The deck needs no Python packages. `python3 -m deck doctor` (`py -m deck doctor` on Windows) checks all of
+the above and prints the command that fixes each missing item.
 
 ## Try the deck
 
-From a checkout of this repository:
+From a checkout of this repository (on Windows, write `py` for `python3`):
 
 ```sh
 python3 -m deck init                          # writes ~/.finkydeck/config.toml, with roles for the agents found
@@ -142,6 +144,7 @@ names: the host GitHub redirects an Actions log to, and a project's git remote w
 | git, as you set it up | A project's SSH remote, or one not on GitHub | git's fetches and the branch Accept pushes, with your own git credentials. A push address not on GitHub must be the one the deck first read for that checkout and remote in this run: at its start, or when you add the project. |
 | Your browser | `github.com` | **Create the App**: a deck page at `127.0.0.1` has your browser send the App's manifest to GitHub. |
 | The worker and reviewer | Their own services | Claude Code, Codex and Copilot CLI run as you, with their own sign-ins: the brief, the issue and what they read in the worktree go to Anthropic, OpenAI or GitHub under each agent's own settings. That includes the end of each failed job's log, which **Fix checks** puts in its brief, and for Claude Code the files it reads in a project's `add_dirs` folders. |
+| You, running doctor's fix for a missing Codex on Windows | `chatgpt.com` | The download of Codex's own installer. The deck only names that command; it never runs it. |
 | A project's `prepare` command | What it reaches | It runs with the network open. The tests reach only this machine. |
 
 The extension's `.vsix` carries no npm package, and the deck runs on Python's standard library alone.
@@ -151,7 +154,7 @@ The extension's `.vsix` carries no npm package, and the deck runs on Python's st
 - The deck listens on `127.0.0.1` only, and every API call needs a token. The extension keeps its token
   in VS Code's SecretStorage; the deck keeps only its hash.
 - Tests run in a macOS sandbox: writes only in the worktree, network only to this machine, and your
-  credential folders unreadable.
+  credential folders unreadable. Windows has no test sandbox in this release, so there the deck runs no `test` or `prepare` command: a task of a project that sets one is held before it starts, and `doctor` names the project.
 - Known secret shapes are redacted from the deck's log, task records, reports and test output. Board
   content and the files a diff shows keep their original text.
 - The worker runs as you. Run only issues you have read.

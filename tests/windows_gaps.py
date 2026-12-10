@@ -9,7 +9,6 @@ FOLDERS = ("Windows opens no folder as a descriptor, and the deck reaches a task
            "boards through one")
 TURNS = ("a turn's start renames its record while the waiter holds it open, and passes the waiter its lock with "
          "pass_fds: Windows allows neither")
-LOG = "deck.log is kept private with os.fchmod, which Windows lacks"
 COMMANDS = ("the deck starts gh and an agent's status command by their bare names, and Windows starts only an .exe "
             "that way, not the .cmd that a test's fake or an npm install is")
 STOP = "stopping the deck leaves a command it runs on Windows going until the command's timeout"
@@ -45,6 +44,7 @@ GAPS = {
         test_copilot.CopilotTaskTest.test_the_deck_s_loop_runs_a_copilot_task_with_no_claude_neither_trusting_its_folder_nor_reading_its_usage
         test_preflight.PreflightTest.test_an_unreadable_trust_record_passes_the_check_and_a_refused_start_names_the_folder
         test_preflight.PreflightTest.test_an_untrusted_add_dirs_folder_and_a_missing_label_each_give_one_failed_check_naming_its_fix
+        test_preflight.PreflightTest.test_on_windows_a_test_command_set_after_its_task_started_holds_the_task_rather_than_running_it
         test_preflight.PreflightTest.test_the_loop_reads_labels_for_the_pass_and_a_start_under_the_lock_reads_none
         test_preflight.PreflightTest.test_with_an_untrusted_add_dirs_folder_and_a_missing_label_fixed_doctor_passes_and_the_task_starts
         test_reviewers.ClaudeTest.test_a_diff_too_long_for_the_prompt_holds_the_task
@@ -261,18 +261,14 @@ GAPS = {
         test_turns.TurnTest.test_stop_forces_a_turn_that_ignores_being_asked_and_leaves_an_ended_turn_alone
         test_turns.TurnTest.test_what_a_session_used_adds_up_its_turns
     """,
-    LOG: """
-        test_redact.RedactTest.test_a_begin_with_no_end_hides_at_most_key_most_of_the_log
-        test_redact.RedactTest.test_a_key_shaped_line_cut_at_line_most_leaves_nothing_of_itself
-        test_redact.RedactTest.test_a_key_whose_end_never_comes_leaves_nothing_of_itself
-        test_redact.RedactTest.test_a_secret_split_across_writes_is_redacted_whole
-        test_redact.RedactTest.test_deck_log_is_private_redacted_and_rotates
-        test_redact.RedactTest.test_nothing_after_a_begin_is_written_until_its_end
-        test_redact.RedactTest.test_serve_writes_deck_log_itself_only_when_its_standard_error_is_that_file
-    """,
     COMMANDS: """
         test_agent_probe.SigninTest.test_a_status_command_that_gives_no_answer_is_written_down_apart_from_the_deck_letting_it_start
+        test_cli.CarriedCommandLineTest.test_add_project_or_config_set_before_init_writes_the_roles_of_the_agents_it_finds
+        test_cli.CarriedCommandLineTest.test_doctor_init_and_add_project_as_the_extension_runs_them
+        test_cli.CarriedCommandLineTest.test_init_writes_the_roles_of_the_agents_it_finds_installed_and_not_signed_out
+        test_cli.CommandLineTest.test_doctor_checks_copilot_for_a_project_on_it_and_never_shows_a_token
         test_cli.CommandLineTest.test_doctor_reads_copilot_s_sign_in_once_per_environment_and_every_environment_at_once
+        test_cli.CommandLineTest.test_doctor_reports_each_agent_by_its_exit_codes_and_never_shows_a_token
         test_copilot.CopilotSignInTest.test_a_credential_the_deck_cannot_look_up_is_not_called_signed_out
         test_copilot.CopilotSignInTest.test_a_record_the_deck_cannot_read_still_leaves_gh_s_sign_in_to_tell
         test_copilot.CopilotSignInTest.test_a_stored_account_whose_credential_is_gone_is_not_a_sign_in_and_gh_s_still_counts
