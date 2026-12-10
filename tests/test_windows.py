@@ -246,6 +246,42 @@ class LauncherTest(unittest.TestCase):
                     os.environ.pop("PATHEXT", None)
                     self.assertEqual(system.program("code"), str(listed / "code.cmd"))
 
+    def test_a_percent_in_the_launcher_s_path_reaches_cmd_exe_as_one_that_names_no_variable(self):
+        """cmd.exe puts a variable's value in place of %NAME%, inside quotes too: %cd:~,% names none of a folder's own,
+        and cmd.exe gives it as nothing, so each % of the path comes through as it is."""
+        with patch.object(system, "WINDOWS", True), patch.dict(os.environ, {"COMSPEC": self.COMSPEC}):
+            line = system.startable([r"C:\Users\%USERNAME%\bin\code.cmd", "--force"])
+        self.assertEqual(line, f'{self.START} ""C:\\Users\\%%cd:~,%USERNAME%%cd:~,%\\bin\\code.cmd" ^^^"--force^^^""')
+
+    def test_on_windows_a_quoted_folder_on_path_is_one_folder_even_with_a_semicolon_in_it(self):
+        """Windows reads a quoted entry of PATH as one folder, without its quotes, and one with a semicolon needs them."""
+        with tempfile.TemporaryDirectory() as root:
+            semicolon, spaced = Path(root) / "VS;Code", Path(root) / "VS Code"
+            for folder in (semicolon, spaced):
+                folder.mkdir()
+                (folder / "code.cmd").write_text("@echo off\n", encoding="utf-8")
+            with patch.object(system, "WINDOWS", True), patch.dict(os.environ, {"PATHEXT": ".exe;.cmd"}):
+                with patch.dict(os.environ, {"PATH": f'{Path(root) / "elsewhere"};"{semicolon}";{spaced}'}):
+                    self.assertEqual(system.program("code"), str(semicolon / "code.cmd"))
+                with patch.dict(os.environ, {"PATH": f'"{spaced}"'}):
+                    self.assertEqual(system.program("code"), str(spaced / "code.cmd"))
+
+    def test_a_folder_on_path_that_cannot_be_looked_into_is_passed_over(self):
+        with tempfile.TemporaryDirectory() as root:
+            blocked, listed = Path(root) / "blocked", Path(root) / "VS Code"
+            listed.mkdir()
+            (listed / "code.cmd").write_text("@echo off\n", encoding="utf-8")
+            real = os.stat
+
+            def stat_(path, *args, **kwargs):
+                if str(path).startswith(str(blocked)):
+                    raise PermissionError(errno.EACCES, "Access is denied", str(path))
+                return real(path, *args, **kwargs)
+
+            with patch.object(system, "WINDOWS", True), patch("os.stat", stat_), \
+                    patch.dict(os.environ, {"PATH": f"{blocked};{listed}", "PATHEXT": ".exe;.cmd"}):
+                self.assertEqual(system.program("code"), str(listed / "code.cmd"))
+
     def test_a_line_break_cmd_exe_would_end_the_line_at_is_refused(self):
         with patch.object(system, "WINDOWS", True), self.assertRaisesRegex(ValueError, "line break"):
             system.startable([self.CODE, "--profile", "two\nlines"])

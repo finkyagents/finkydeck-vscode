@@ -152,7 +152,7 @@ class VsixTest(DeckTest):
         """On Windows `code` is the launcher code.cmd, which fake_command writes there too: cmd.exe reads its line, and
         the launcher's own, for syntax of its own, which a folder or a profile name may hold."""
         root = Path(self.temp.name)
-        said, folder = root / "said.jsonl", root / "Tools=Dev" / "VS Code" / "bin"
+        said, folder = root / "said.jsonl", root / "Tools=Dev" / "%USERNAME%" / "VS Code" / "bin"
         folder.mkdir(parents=True)
         fake_command(folder / "code", f"#!{sys.executable}\nimport json, sys\n"
                                       f"with open({str(said)!r}, 'a', encoding='utf-8') as file:\n"
