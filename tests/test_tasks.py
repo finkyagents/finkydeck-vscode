@@ -1615,6 +1615,7 @@ class TasksTest(ProjectTest):
         self.assertIn(task["branch"], tools.git("branch", "--list", task["branch"], cwd=self.repo))
 
     def test_reject_removes_a_worktree_that_git_could_not_and_git_forgets_it(self):
+        self.cfg["projects"]["demo"]["test"] = ""  # Windows, with no test sandbox, holds a task with one at its start
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
         tree, real = tasks.work(task), tools.git
@@ -1630,6 +1631,7 @@ class TasksTest(ProjectTest):
         self.assertNotIn(str(tree.resolve()), tools.git("worktree", "list", "--porcelain", cwd=self.repo))
 
     def test_reject_leaves_a_locked_worktree_as_it_is(self):
+        self.cfg["projects"]["demo"]["test"] = ""  # Windows, with no test sandbox, holds a task with one at its start
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
         tree = tasks.work(task)
