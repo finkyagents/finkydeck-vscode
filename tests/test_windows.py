@@ -200,6 +200,42 @@ class WindowsOpenTest(unittest.TestCase):
             self.assertFalse(system.private_file(SimpleNamespace(st_mode=stat.S_IFDIR | 0o777, st_uid=0), 3))
 
 
+class LauncherTest(unittest.TestCase):
+    """How the deck starts a program it found on PATH: on Windows a .cmd launcher runs through cmd.exe, which reads
+    its line for syntax of its own, twice, since the launcher hands its arguments on with %*."""
+
+    COMSPEC = r"C:\Windows\system32\cmd.exe"
+    CODE = r"C:\Program Files\Microsoft VS Code\bin\code.cmd"
+
+    def test_a_program_that_is_no_launcher_starts_as_it_is(self):
+        for windows, found in ((False, "/usr/local/bin/code"), (False, "/opt/x/code.cmd"), (True, r"C:\VS\Code.exe"),
+                               (True, "git")):
+            with patch.object(system, "WINDOWS", windows):
+                self.assertEqual(system.startable([found, "--force", 'a "b" & c']), [found, "--force", 'a "b" & c'])
+
+    def test_a_cmd_launcher_runs_through_cmd_exe_with_every_argument_quoted_and_escaped_twice(self):
+        with patch.object(system, "WINDOWS", True), patch.dict(os.environ, {"COMSPEC": self.COMSPEC}):
+            line = system.startable([self.CODE, "--force", 'a "b" & 100%', "end\\"])
+            self.assertEqual(system.startable([self.CODE.replace(".cmd", ".BAT")]),
+                             f'"{self.COMSPEC}" /d /s /c "C:\\Program^ Files\\Microsoft^ VS^ Code\\bin\\code.BAT"')
+        self.assertEqual(line, f'"{self.COMSPEC}" /d /s /c "C:\\Program^ Files\\Microsoft^ VS^ Code\\bin\\code.cmd '
+                               '^^^"--force^^^" '
+                               '^^^"a^^^ \\^^^"b\\^^^"^^^ ^^^&^^^ 100^^^%^^^" '
+                               '^^^"end\\\\^^^""')
+
+    def test_a_line_break_cmd_exe_would_end_the_line_at_is_refused(self):
+        with patch.object(system, "WINDOWS", True), self.assertRaisesRegex(ValueError, "line break"):
+            system.startable([self.CODE, "--profile", "two\nlines"])
+
+    def test_vs_code_keeps_its_profiles_in_each_system_s_own_folder(self):
+        with patch.object(system, "WINDOWS", True), patch.dict(os.environ, {"APPDATA": r"C:\Users\a\AppData\Roaming"}):
+            self.assertEqual(system.vscode_storage(),
+                             Path(r"C:\Users\a\AppData\Roaming") / "Code" / "User" / "globalStorage" / "storage.json")
+        with patch.object(system, "WINDOWS", False), patch.object(sys, "platform", "darwin"):
+            self.assertEqual(system.vscode_storage(),
+                             Path.home() / "Library" / "Application Support" / "Code" / "User" / "globalStorage" / "storage.json")
+
+
 class MacOSFileTest(unittest.TestCase):
     def test_a_private_file_is_a_plain_file_of_this_user_that_no_one_else_can_write(self):
         mine = os.getuid() if hasattr(os, "getuid") else 0

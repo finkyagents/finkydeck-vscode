@@ -8,6 +8,7 @@ if importlib.util.find_spec("deck.vsix") is None:
     raise unittest.SkipTest("deck/vsix.py is not here yet")
 
 import json
+import os
 import re
 import shutil
 import struct
@@ -17,7 +18,7 @@ from argparse import Namespace
 from pathlib import Path
 from unittest.mock import patch
 
-from support import REDACT_CASES, ROOT, DeckTest, command_line
+from support import REDACT_CASES, ROOT, DeckTest, command_line, fake_command
 
 from deck import vsix
 
@@ -131,11 +132,42 @@ class VsixTest(DeckTest):
                                                             {"location": "builtin/agents", "name": "Agents"},
                                                             {"location": "x"}]}, ensure_ascii=False), encoding="utf-8")
         calls = []
-        with patch("deck.tools.run", lambda args, cwd=None, timeout=60: calls.append(args)):
+        with patch("deck.tools.run", lambda args, cwd=None, timeout=60: calls.append(args)), \
+                patch("shutil.which", {"code": "/opt/vs/bin/code"}.get):
             built, into = vsix.install(self.out, storage)
         self.assertEqual(into, ["Default", "Praca ąę"])
-        self.assertEqual(calls, [["code", "--install-extension", str(built), "--force"],
-                                 ["code", "--install-extension", str(built), "--force", "--profile", "Praca ąę"]])
+        self.assertEqual(calls, [["/opt/vs/bin/code", "--install-extension", str(built), "--force"],
+                                 ["/opt/vs/bin/code", "--install-extension", str(built), "--force", "--profile", "Praca ąę"]])
+
+    def test_without_code_on_path_it_names_the_package_written_and_how_to_install_it_in_vs_code(self):
+        with patch("shutil.which", lambda name: None), patch("deck.tools.run", side_effect=AssertionError("ran")), \
+                patch("deck.config.HOME", self.out), self.assertRaises(ValueError) as said:
+            cli.vscode_command(Namespace(package_only=False, checkout=False))
+        [built] = self.out.glob("*.vsix")
+        self.assertIn(str(built), str(said.exception))
+        self.assertIn("`code` is not on PATH", str(said.exception))
+        self.assertIn("Extensions: Install from VSIX", str(said.exception))
+
+    def test_the_code_found_on_path_gets_each_argument_unchanged_even_through_a_cmd_launcher(self):
+        """On Windows `code` is the launcher code.cmd, which fake_command writes there too: cmd.exe reads its line, and
+        the launcher's own, for syntax of its own, which a folder or a profile name may hold."""
+        root = Path(self.temp.name)
+        said, folder = root / "said.jsonl", root / "bin"
+        folder.mkdir()
+        fake_command(folder / "code", f"#!{sys.executable}\nimport json, sys\n"
+                                      f"with open({str(said)!r}, 'a', encoding='utf-8') as file:\n"
+                                      "    file.write(json.dumps(sys.argv[1:]) + '\\n')\n")
+        out = root / "out & 100% ^x! (y), z;"
+        out.mkdir()
+        name = 'Praca "ąę" & | < > ^ %PATH% %% !x! (a), b; c\\'
+        storage = root / "storage.json"
+        storage.write_text(json.dumps({"userDataProfiles": [{"location": "1", "name": name}]}), encoding="utf-8")
+        with patch.dict(os.environ, {"PATH": f"{folder}{os.pathsep}{os.environ.get('PATH', '')}"}):
+            built, into = vsix.install(out, storage)
+        self.assertEqual(into, ["Default", name])
+        rows = [json.loads(line) for line in said.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(rows, [["--install-extension", str(built), "--force"],
+                                ["--install-extension", str(built), "--force", "--profile", name]])
 
     def test_a_missing_or_unreadable_profile_list_names_no_profile(self):
         storage = Path(self.temp.name) / "storage.json"
