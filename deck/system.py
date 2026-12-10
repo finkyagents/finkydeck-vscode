@@ -69,6 +69,65 @@ def claude_managed():
     return Path("/Library/Application Support/ClaudeCode" if sys.platform == "darwin" else "/etc/claude-code")
 
 
+def vscode_storage():
+    """The file in which VS Code lists your profiles."""
+    if WINDOWS:
+        folder = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    elif sys.platform == "darwin":
+        folder = Path.home() / "Library" / "Application Support"
+    else:
+        folder = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return folder / "Code" / "User" / "globalStorage" / "storage.json"
+
+
+# What cmd.exe reads as syntax of its own, and the space, which ends an argument
+CMD_SYNTAX = re.compile(r'([()\][%!^"`<>&|;, *?])')
+LAUNCHERS = (".cmd", ".bat")
+
+
+def cmd_argument(arg):
+    """`arg` quoted as the program a .cmd launcher starts reads it, then escaped twice for cmd.exe: once for the line
+    that starts the launcher, and once for the launcher's own line, into which %* puts it as it was given."""
+    if "\n" in arg or "\r" in arg:
+        raise ValueError(f"cmd.exe cannot pass on an argument with a line break: {arg!r}")
+    # Backslashes count only before a quote: double those, and escape the quote, as the program's parser reads them
+    quoted = '"' + re.sub(r'(\\*)\Z', r"\1\1", re.sub(r'(\\*)"', r'\1\1\\"', arg)) + '"'
+    return CMD_SYNTAX.sub(r"^\1", CMD_SYNTAX.sub(r"^\1", quoted))
+
+
+def startable(args):
+    """What subprocess starts to run `args`, whose first is a program found on PATH. Windows runs a .cmd or .bat
+    launcher, such as VS Code's code.cmd, only through cmd.exe, which reads the line for syntax of its own and would
+    let an argument end the command and start another: so the deck writes that line itself."""
+    if not (WINDOWS and args[0].lower().endswith(LAUNCHERS)):
+        return list(args)
+    # A Windows path holds no quote, and inside quotes a space or an = does not end the launcher's name. A % there
+    # would still start a variable's name: %cd:~,% names none a folder holds and comes out as nothing, so each % of
+    # the path stays. The launcher and the escapes rely on command extensions on and delayed expansion off, which
+    # cmd.exe's own settings may change.
+    launcher = args[0].replace("%", "%%cd:~,%")
+    line = " ".join([f'"{launcher}"', *map(cmd_argument, args[1:])])
+    return f'"{os.environ.get("COMSPEC") or "cmd.exe"}" /d /e:on /v:off /s /c "{line}"'
+
+
+def program(name):
+    """The file that starts the command `name` from a folder PATH lists, or None. On Windows only an ending of PATHEXT
+    the deck can start counts, so VS Code's shell script `code` beside its code.cmd does not, which Python 3.12.0's
+    shutil.which takes; nor does a file in the working folder, which shutil.which looks in first."""
+    if not WINDOWS:
+        return shutil.which(name)
+    endings = [ending for ending in (os.environ.get("PATHEXT") or ".com;.exe;.bat;.cmd").split(";")
+               if ending.lower() in (".com", ".exe", *LAUNCHERS)]
+    # Windows reads a quoted entry of PATH as one folder, a semicolon in it too, and drops the quotes
+    folders = (entry.replace('"', "") for entry in re.findall(r'(?:[^;"]|"[^"]*"?)+', os.environ.get("PATH", "")))
+    for folder in filter(None, folders):
+        for ending in endings:
+            found = str(Path(folder) / f"{name}{ending}")
+            if os.path.isfile(found):  # noqa: PTH113 -- Path.is_file before 3.14 raises on a folder it may not look into
+                return found
+    return None
+
+
 def open_no_follow(path, flags, mode=0o600, dir_fd=None):
     """os.open that refuses a symbolic link at `path`: a file the deck writes or trusts is never one that
     someone pointed elsewhere. A file it creates gets `mode`, 0600 unless asked otherwise. With `dir_fd`,
