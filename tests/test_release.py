@@ -23,16 +23,25 @@ DIGEST = "sha256:" + hashlib.sha256(b"package").hexdigest()
 GOOD = f"true|v1.0.0|{PACKAGE} {DIGEST}"
 # Answers what a step asks GitHub, as gh would after its --jq: the draft $DRAFT, and the tag's commit $TAG_AT,
 # or $TAG_AFTER once the draft is published. gh run with the App's token logs "app: ", npx run with a token "npx<it>".
+# `gh release verify` finds no attestation on its first $VERIFY_FAILS calls; sleep logs its wait instead of waiting.
 GH = """#!/bin/sh
 if [ "$GH_TOKEN" = app ]; then printf 'app: ' >> "$GH_LOG"; fi
 printf '%s\\n' "$*" >> "$GH_LOG"
 case "$*" in
+  "release verify "*) [ "$(grep -c '^release verify ' "$GH_LOG")" -gt "$VERIFY_FAILS" ] || exit 1 ;;
   *matching-refs*) if grep -q draft=false "$GH_LOG"; then echo "$TAG_AFTER"; else echo "$TAG_AT"; fi ;;
   *"/releases -f "*) echo 42 ;;
   *"/releases/42 --jq"*) echo "$DRAFT" ;;
 esac
 """
 NPX = '#!/bin/sh\nprintf "npx${APP_TOKEN}${GH_TOKEN} %s\\n" "$*" >> "$GH_LOG"\n'
+SLEEP = '#!/bin/sh\nprintf "sleep %s\\n" "$*" >> "$GH_LOG"\n'
+
+
+def after_publishing(calls):
+    """The indexes of the tag lookups made after the draft was published."""
+    published = next(index for index, call in enumerate(calls) if "draft=false" in call)
+    return [index for index, call in enumerate(calls) if index > published and "matching-refs" in call]
 
 
 def job_with(found, text):
@@ -83,7 +92,7 @@ def run(script, **env):
     with tempfile.TemporaryDirectory() as temp:
         bin_dir, out = Path(temp, "bin"), Path(temp, "output")
         bin_dir.mkdir()
-        for name, stub in (("gh", GH), ("npx", NPX)):
+        for name, stub in (("gh", GH), ("npx", NPX), ("sleep", SLEEP)):
             Path(bin_dir, name).write_text(stub, encoding="utf-8")
             Path(bin_dir, name).chmod(0o755)
         Path(bin_dir, "python").symlink_to(sys.executable)
@@ -93,7 +102,8 @@ def run(script, **env):
         base = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "GH_LOG": str(Path(temp, "gh.log")),
                 "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": SHA, "GITHUB_OUTPUT": str(out), "GITHUB_RUN_NUMBER": "7",
                 "RUNNER_TEMP": temp, "TAG": "v1.0.0", "PACKAGE": PACKAGE, "TAG_AT": "", "TAG_AFTER": SHA,
-                "GH_TOKEN": "actions", "APP_TOKEN": "app", "RELEASE": "42", "DRAFT": GOOD, "DRY_RUN": "false"}
+                "GH_TOKEN": "actions", "APP_TOKEN": "app", "RELEASE": "42", "DRAFT": GOOD, "DRY_RUN": "false",
+                "VERIFY_FAILS": "0"}
         cwd = ROOT if "vscode/package.json" in script else temp
         done = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", script], cwd=cwd, env=base | env,
                               capture_output=True, text=True, check=False)
@@ -192,6 +202,35 @@ class ReleaseWorkflow(unittest.TestCase):
                          f"-f target_commitish={SHA} -F prerelease=false -f make_latest=true --silent")
         self.assertNotRegex(self.script, r"--pat|VSCE_PAT|--azure-credential")
         self.assertNotEqual(run(self.script, TAG_AFTER="beef")[0], 0, "the published tag names another commit")
+
+    def test_it_waits_a_bounded_time_for_the_release_attestation(self):
+        # GitHub makes an immutable release's attestation a moment after it publishes the release, so the first
+        # verify can find none. The step's own output goes to the log, beside the calls, to read its error.
+        script = 'exec >> "$GH_LOG"\n' + self.script
+        code, calls, _ = run(script, VERIFY_FAILS="3")
+        self.assertEqual(code, 0)
+        verifies = [index for index, call in enumerate(calls) if call.startswith("release verify v1.0.0 ")]
+        self.assertEqual(len(verifies), 4)
+        self.assertEqual([call for call in calls if call.startswith("sleep")], ["sleep 5"] * 3)
+        asset = [index for index, call in enumerate(calls) if call.startswith("release verify-asset ")]
+        self.assertEqual(len(asset), 1)
+        self.assertGreater(asset[0], verifies[-1], "it checks the asset once the release verifies")
+        tag_checks = after_publishing(calls)
+        self.assertEqual(len(tag_checks), 1)
+        self.assertGreater(tag_checks[0], verifies[-1], "it checks the tag's commit once the release verifies")
+        self.assertLess(tag_checks[0], asset[0])
+        # An attestation that never comes still fails the run, after about a minute, naming the release.
+        code, calls, _ = run(script, VERIFY_FAILS="1000")
+        self.assertNotEqual(code, 0)
+        tries = [call for call in calls if call.startswith("release verify v1.0.0 ")]
+        waits = [int(call.split()[1]) for call in calls if call.startswith("sleep")]
+        self.assertGreater(len(tries), 1)
+        self.assertLessEqual(len(tries), 15)
+        self.assertEqual(len(waits), len(tries) - 1)
+        self.assertLessEqual(sum(waits), 90)
+        self.assertFalse([call for call in calls if call.startswith("release verify-asset")])
+        self.assertFalse(after_publishing(calls), "it checks no tag when the release never verifies")
+        self.assertTrue([call for call in calls if call.startswith("::error::") and "v1.0.0" in call])
 
     def test_a_dry_run_publishes_a_prerelease_and_nothing_to_the_marketplace(self):
         code, calls, _ = run(self.script, DRY_RUN="true")
