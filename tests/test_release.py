@@ -38,6 +38,12 @@ NPX = '#!/bin/sh\nprintf "npx${APP_TOKEN}${GH_TOKEN} %s\\n" "$*" >> "$GH_LOG"\n'
 SLEEP = '#!/bin/sh\nprintf "sleep %s\\n" "$*" >> "$GH_LOG"\n'
 
 
+def after_publishing(calls):
+    """The indexes of the tag lookups made after the draft was published."""
+    published = next(index for index, call in enumerate(calls) if "draft=false" in call)
+    return [index for index, call in enumerate(calls) if index > published and "matching-refs" in call]
+
+
 def job_with(found, text):
     """The one job whose body holds `text`."""
     names = [name for name, body in found.items() if text in body]
@@ -209,8 +215,10 @@ class ReleaseWorkflow(unittest.TestCase):
         asset = [index for index, call in enumerate(calls) if call.startswith("release verify-asset ")]
         self.assertEqual(len(asset), 1)
         self.assertGreater(asset[0], verifies[-1], "it checks the asset once the release verifies")
-        self.assertEqual(sum("matching-refs" in call for call in calls[next(i for i, c in enumerate(calls)
-                                                                             if "draft=false" in c):]), 1)
+        tag_checks = after_publishing(calls)
+        self.assertEqual(len(tag_checks), 1)
+        self.assertGreater(tag_checks[0], verifies[-1], "it checks the tag's commit once the release verifies")
+        self.assertLess(tag_checks[0], asset[0])
         # An attestation that never comes still fails the run, after about a minute, naming the release.
         code, calls, _ = run(script, VERIFY_FAILS="1000")
         self.assertNotEqual(code, 0)
@@ -221,6 +229,7 @@ class ReleaseWorkflow(unittest.TestCase):
         self.assertEqual(len(waits), len(tries) - 1)
         self.assertLessEqual(sum(waits), 90)
         self.assertFalse([call for call in calls if call.startswith("release verify-asset")])
+        self.assertFalse(after_publishing(calls), "it checks no tag when the release never verifies")
         self.assertTrue([call for call in calls if call.startswith("::error::") and "v1.0.0" in call])
 
     def test_a_dry_run_publishes_a_prerelease_and_nothing_to_the_marketplace(self):
