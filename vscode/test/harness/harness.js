@@ -113,6 +113,7 @@
       ? model.githubModel({ signed_in: true }, { install: "https://github.com/apps/example-app/installations/new", projects: [
         { project: "widgets", repo: "acme/widgets", owner: "acme", account: "Organization", problem: "not_selected", url: settingsPage("acme") },
         { project: "ops", repo: "beta/ops", owner: "beta", account: "Organization", problem: "no_projects", url: settingsPage("beta") },
+        { project: "ops", repo: "beta/ops", owner: "beta", account: "Organization", problem: "no_issue_fields", url: settingsPage("beta") },
         { project: "site", repo: "gamma/site", owner: "gamma", account: "Organization", problem: "not_installed", url: "" },
         { project: "api", repo: "delta/api", owner: "delta", account: "Organization", problem: "not_visible", url: "" },
         { project: "docs", repo: "omega/docs", owner: "omega", account: "Organization", problem: "not_visible", url: "" },
