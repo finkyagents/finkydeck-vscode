@@ -81,6 +81,14 @@ class CiWorkflow(unittest.TestCase):
         script = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
         self.assertRegex(script, r'\n  "\$\(uv python find [^\n]*\)" -X utf8 -m unittest discover -s tests')
 
+    def test_the_type_check_reads_the_deck_as_each_system_runs_it(self):
+        # ty checks for the system it runs on unless told otherwise, and the lint job runs on Linux alone: each
+        # system's run names it, so every machine gives the same answer and Linux finds what fails on Windows.
+        script = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
+        runs = re.findall(r"uv run --locked ty check --error-on-warning --python-platform (\w+)", script)
+        self.assertEqual(sorted(runs), ["darwin", "linux", "win32"])
+        self.assertNotIn("python-platform", (ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
     def test_a_job_builds_the_vsix_and_attaches_it(self):
         built = [name for name, body in self.jobs.items() if "python -m deck vscode --package-only" in body]
         self.assertEqual(len(built), 1, "one job builds the .vsix")
