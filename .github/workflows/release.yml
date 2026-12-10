@@ -148,7 +148,13 @@ jobs:
             -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" -F prerelease="$prerelease" -f make_latest="$latest" --silent
           found=$(tag_at)
           if [ "$found" != "$GITHUB_SHA" ]; then echo "::error::$TAG is at $found, not $GITHUB_SHA"; exit 1; fi
-          gh release verify "$TAG" --repo "$GITHUB_REPOSITORY"
+          # GitHub makes an immutable release's attestation a moment after it publishes the release.
+          tries=1
+          until gh release verify "$TAG" --repo "$GITHUB_REPOSITORY"; do
+            if [ "$tries" -ge 12 ]; then echo "::error::GitHub made no attestation for release $TAG within a minute"; exit 1; fi
+            tries=$((tries + 1))
+            sleep 5
+          done
           gh release verify-asset "$TAG" "dist/$PACKAGE" --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
