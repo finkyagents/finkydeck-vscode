@@ -501,6 +501,8 @@ class FakeGitHub:
         self.other_boards = []  # the issue's items on boards before the acme/1 one, for IssueItems
         self.personal = set()  # logins of personal accounts, whose Projects boards an App's token cannot reach
         self.query = ""  # the document of the last call
+        self.issue_field = True  # the board shows the organization's Priority, an issue field
+        self.issue_fields = True  # the App's installation has the organization's Issue fields permission
 
     def project(self):
         return {"id": "PVT_acme1", "number": 1, "title": "Widgets", "url": "https://github.com/orgs/acme/projects/1",
@@ -582,6 +584,14 @@ class FakeGitHub:
                    "issueField": {"id": "IFSS_prio", "name": "Priority", "options": [{"id": id_, "name": name} for id_, name in self.PRIORITY]}},
                   {"__typename": "ProjectV2IterationField", "id": "PVTIF_iter", "name": "Iteration", "dataType": "ITERATION",
                    "configuration": {"iterations": []}}]
+        if not self.issue_field:
+            fields = [field for field in fields if not field.get("isIssueField")]
+        if "issueField {" in self.query:
+            if self.issue_field and not self.issue_fields:  # GitHub refuses an issue field's definition to such an App
+                return {"errors": [{"type": "FORBIDDEN", "path": ["repositoryOwner", "projectV2", "fields", "nodes", 3, "issueField"],
+                                    "message": "Resource not accessible by integration"}]}
+        else:
+            fields = [{key: value for key, value in field.items() if key != "issueField"} for field in fields]
         return {"repositoryOwner": {"login": "acme", "projectV2": self.project() | {
             "workflows": {"nodes": [{"name": "Item closed", "number": 1, "enabled": True},
                                     {"name": "Pull request merged", "number": 2, "enabled": False}]},

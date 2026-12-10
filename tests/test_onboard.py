@@ -90,9 +90,11 @@ class OnboardTest(Keychain, DeckTest):
                          (False, f"http://127.0.0.1:{PORT}/callback", onboard.PERMISSIONS))
         self.assertFalse(manifest.get("hook_attributes", {}).get("active", False))
         # One App signs in and opens pull requests: what both need, and no Workflows, Administration or Members.
+        # Issue fields is read only: a board reads the organization's Priority field with it, and setting an issue's
+        # value is a write to the issue, which issues: write covers.
         self.assertEqual(manifest["default_permissions"], {
             "contents": "write", "issues": "write", "pull_requests": "write", "organization_projects": "write",
-            "actions": "read", "checks": "read", "statuses": "read", "metadata": "read"})
+            "issue_fields": "read", "actions": "read", "checks": "read", "statuses": "read", "metadata": "read"})
         self.assertLessEqual(len(manifest["name"]), 34)
         theirs, _ = self.creation(org="acme")
         self.assertIn('action="https://github.com/organizations/acme/settings/apps/new?state=', theirs.answer("/")[1])

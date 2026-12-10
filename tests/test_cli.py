@@ -138,6 +138,34 @@ class CommandLineTest(DeckTest):
                     fixes = {item["id"]: item["fix"] for item in cli.doctor()["checks"]}
                 self.assertEqual(fixes["config"], f"{launcher} -m deck init")
 
+    def test_doctor_warns_of_an_installation_that_lacks_a_permission_and_links_to_where_it_is_granted(self):
+        """Setup shows these from the App's access check itself, so in doctor they warn and pass, as the sign-in does."""
+        page = "https://github.com/organizations/acme/settings/installations/7"
+        rows = [{"project": "a, b", "repo": "acme/a, acme/b", "owner": "acme", "account": "Organization", "problem": problem, "url": page}
+                for problem in ("no_projects", "no_issue_fields")]
+        rows.append({"project": "c", "repo": "beta/c", "owner": "beta", "account": "Organization", "problem": "", "url": ""})
+        answer = {"signed_in": True, "expired": False, "error": "", "install": "", "projects": rows}
+        cfg = {"github_app_client_id": "Iv1.abc"}
+        with patch("deck.github.status", return_value={"signed_in": True}), patch("deck.web.access_view", return_value=answer):
+            checks = {item["id"]: item for item in cli.github_signin(cfg)}
+        fields = checks["github-no_issue_fields-acme"]
+        self.assertEqual((fields["ok"], fields["warn"]), (True, True))
+        self.assertIn("Issue fields permission (read)", fields["label"])
+        self.assertIn("a, b", fields["label"])
+        self.assertIn(page, fields["fix"])
+        self.assertIn("the App's settings", fields["fix"])
+        self.assertIn("Projects", checks["github-no_projects-acme"]["label"])
+        self.assertEqual(sorted(checks), ["github-app", "github-no_issue_fields-acme", "github-no_projects-acme", "github-signin"])
+        # A check that did not finish says so as a warning, and doctor still passes.
+        with patch("deck.github.status", return_value={"signed_in": True}), \
+                patch("deck.web.access_view", return_value=answer | {"error": "Could not reach GitHub", "projects": []}):
+            checks = {item["id"]: item for item in cli.github_signin(cfg)}
+        self.assertEqual((checks["github-access"]["ok"], checks["github-access"]["warn"]), (True, True))
+        self.assertIn("Could not reach GitHub", checks["github-access"]["detail"])
+        with patch("deck.github.status", return_value={"signed_in": False}), patch("deck.web.access_view") as access:
+            cli.github_signin(cfg)
+        access.assert_not_called()
+
     def test_doctor_checks_copilot_for_a_project_on_it_and_never_shows_a_token(self):
         root = Path(self.temp.name)
         bin_, token = root / "bin", "gho_" + "Q" * 36
