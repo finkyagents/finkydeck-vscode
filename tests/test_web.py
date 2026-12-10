@@ -1480,6 +1480,12 @@ class ServeTest(ApiTest):
 
 
 class ServiceTest(unittest.TestCase):
+    def test_on_windows_no_login_service_is_unloaded(self):
+        # Windows has no launchd: nothing starts, and the stop says it unloaded nothing.
+        with patch.object(sys, "platform", "win32"), \
+                patch("deck.system.start_group", lambda *args, **options: self.fail("nothing starts")):
+            self.assertFalse(system.stop_service("local.finkydeck"))
+
     @unittest.skipUnless(sys.platform == "darwin", "the login service is a launchd job")
     def test_the_login_service_is_named_by_launchd_and_unloaded_by_launchctl(self):
         with patch.dict(os.environ, {"XPC_SERVICE_NAME": "local.finkydeck"}):

@@ -175,7 +175,7 @@ class PlatformLintTest(LintRepo):
 
     def test_each_platform_word_is_caught(self):
         for word in ("fcntl", "os.killpg", "os.setsid", "launchctl", "sandbox-exec", "os.fchdir", "os.O_NOFOLLOW",
-                     "os.O_DIRECTORY", "os.getuid", "msvcrt"):
+                     "os.O_DIRECTORY", "os.getuid", "msvcrt", "os.fchmod"):
             with self.subTest(word=word):
                 self.write("deck/run.py", f"x = {word!r}\n")
                 self.assertEqual(self.run_script("lint-platform.sh").returncode, 1)

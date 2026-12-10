@@ -279,7 +279,7 @@ def agents(names, pass_env=()):
     """Each agent command line of `names`, as {name: {"path", "signed_in"}}: where it is on PATH, None when it is
     not, and what its status command's exit code says (exit_says), None for one not installed. The status commands
     run at once, so this waits as long as the slowest."""
-    paths = {name: shutil.which(name) for name in names}
+    paths = {name: shutil.which(str(name)) for name in names}
 
     def read(name):
         return exit_says(name, agent_env(name, pass_env)) if paths[name] else None
