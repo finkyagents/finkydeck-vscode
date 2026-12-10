@@ -133,14 +133,14 @@ class VsixTest(DeckTest):
                                                             {"location": "x"}]}, ensure_ascii=False), encoding="utf-8")
         calls = []
         with patch("deck.tools.run", lambda args, cwd=None, timeout=60: calls.append(args)), \
-                patch("shutil.which", {"code": "/opt/vs/bin/code"}.get):
+                patch("deck.system.program", {"code": "/opt/vs/bin/code"}.get):
             built, into = vsix.install(self.out, storage)
         self.assertEqual(into, ["Default", "Praca ąę"])
         self.assertEqual(calls, [["/opt/vs/bin/code", "--install-extension", str(built), "--force"],
                                  ["/opt/vs/bin/code", "--install-extension", str(built), "--force", "--profile", "Praca ąę"]])
 
     def test_without_code_on_path_it_names_the_package_written_and_how_to_install_it_in_vs_code(self):
-        with patch("shutil.which", lambda name: None), patch("deck.tools.run", side_effect=AssertionError("ran")), \
+        with patch("deck.system.program", lambda name: None), patch("deck.tools.run", side_effect=AssertionError("ran")), \
                 patch("deck.config.HOME", self.out), self.assertRaises(ValueError) as said:
             cli.vscode_command(Namespace(package_only=False, checkout=False))
         [built] = self.out.glob("*.vsix")
@@ -152,8 +152,8 @@ class VsixTest(DeckTest):
         """On Windows `code` is the launcher code.cmd, which fake_command writes there too: cmd.exe reads its line, and
         the launcher's own, for syntax of its own, which a folder or a profile name may hold."""
         root = Path(self.temp.name)
-        said, folder = root / "said.jsonl", root / "bin"
-        folder.mkdir()
+        said, folder = root / "said.jsonl", root / "Tools=Dev" / "VS Code" / "bin"
+        folder.mkdir(parents=True)
         fake_command(folder / "code", f"#!{sys.executable}\nimport json, sys\n"
                                       f"with open({str(said)!r}, 'a', encoding='utf-8') as file:\n"
                                       "    file.write(json.dumps(sys.argv[1:]) + '\\n')\n")

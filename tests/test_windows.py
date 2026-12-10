@@ -1,6 +1,7 @@
 """The deck on Windows: here with Windows's own calls faked, and on Windows itself with its real links,
 junctions and locks."""
 
+import contextlib
 import ctypes
 import errno
 import importlib
@@ -205,7 +206,8 @@ class LauncherTest(unittest.TestCase):
     its line for syntax of its own, twice, since the launcher hands its arguments on with %*."""
 
     COMSPEC = r"C:\Windows\system32\cmd.exe"
-    CODE = r"C:\Program Files\Microsoft VS Code\bin\code.cmd"
+    CODE = r"C:\Tools=Dev\VS Code\bin\code.cmd"
+    START = f'"{COMSPEC}" /d /e:on /v:off /s /c'
 
     def test_a_program_that_is_no_launcher_starts_as_it_is(self):
         for windows, found in ((False, "/usr/local/bin/code"), (False, "/opt/x/code.cmd"), (True, r"C:\VS\Code.exe"),
@@ -213,15 +215,36 @@ class LauncherTest(unittest.TestCase):
             with patch.object(system, "WINDOWS", windows):
                 self.assertEqual(system.startable([found, "--force", 'a "b" & c']), [found, "--force", 'a "b" & c'])
 
-    def test_a_cmd_launcher_runs_through_cmd_exe_with_every_argument_quoted_and_escaped_twice(self):
+    def test_a_cmd_launcher_runs_through_cmd_exe_quoted_whole_and_with_every_argument_escaped_twice(self):
+        """cmd.exe ends a command's name at a space or an =, outside quotes, and its own defaults may turn command
+        extensions off, which the launcher's %~dp0 needs, or delayed expansion on, which reads ! and ^ once more."""
         with patch.object(system, "WINDOWS", True), patch.dict(os.environ, {"COMSPEC": self.COMSPEC}):
             line = system.startable([self.CODE, "--force", 'a "b" & 100%', "end\\"])
             self.assertEqual(system.startable([self.CODE.replace(".cmd", ".BAT")]),
-                             f'"{self.COMSPEC}" /d /s /c "C:\\Program^ Files\\Microsoft^ VS^ Code\\bin\\code.BAT"')
-        self.assertEqual(line, f'"{self.COMSPEC}" /d /s /c "C:\\Program^ Files\\Microsoft^ VS^ Code\\bin\\code.cmd '
+                             f'{self.START} ""C:\\Tools=Dev\\VS Code\\bin\\code.BAT""')
+        self.assertEqual(line, f'{self.START} ""C:\\Tools=Dev\\VS Code\\bin\\code.cmd" '
                                '^^^"--force^^^" '
                                '^^^"a^^^ \\^^^"b\\^^^"^^^ ^^^&^^^ 100^^^%^^^" '
                                '^^^"end\\\\^^^""')
+
+    def test_on_windows_a_command_is_the_launcher_in_a_folder_path_lists_never_the_script_beside_it_or_the_working_folder(self):
+        """VS Code keeps a shell script, code, beside its launcher code.cmd, and Windows would start a code.cmd from the
+        working folder before one on PATH."""
+        with tempfile.TemporaryDirectory() as root:
+            listed, here, elsewhere = (Path(root) / name for name in ("VS Code", "here", "elsewhere"))
+            for folder in (listed, here, elsewhere):
+                folder.mkdir()
+            for script in (listed / "code", listed / "code.cmd", here / "code.cmd"):
+                script.write_text("@echo off\n", encoding="utf-8")
+                script.chmod(0o755)
+            with patch.object(system, "WINDOWS", True), contextlib.chdir(here):
+                with patch.dict(os.environ, {"PATH": f"{elsewhere};;{listed}", "PATHEXT": ".com;.exe;.bat;.cmd;.ps1"}):
+                    self.assertEqual(system.program("code"), str(listed / "code.cmd"))
+                with patch.dict(os.environ, {"PATH": str(elsewhere), "PATHEXT": ".com;.exe;.bat;.cmd"}):
+                    self.assertIsNone(system.program("code"))
+                with patch.dict(os.environ, {"PATH": str(listed)}):
+                    os.environ.pop("PATHEXT", None)
+                    self.assertEqual(system.program("code"), str(listed / "code.cmd"))
 
     def test_a_line_break_cmd_exe_would_end_the_line_at_is_refused(self):
         with patch.object(system, "WINDOWS", True), self.assertRaisesRegex(ValueError, "line break"):
