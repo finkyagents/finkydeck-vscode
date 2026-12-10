@@ -101,8 +101,25 @@ def startable(args):
     let an argument end the command and start another: so the deck writes that line itself."""
     if not (WINDOWS and args[0].lower().endswith(LAUNCHERS)):
         return list(args)
-    line = " ".join([CMD_SYNTAX.sub(r"^\1", args[0]), *map(cmd_argument, args[1:])])
-    return f'"{os.environ.get("COMSPEC") or "cmd.exe"}" /d /s /c "{line}"'
+    # A Windows path holds no quote, and inside quotes a space or an = does not end the launcher's name. The launcher
+    # and the escapes rely on command extensions on and delayed expansion off, which cmd.exe's own settings may change.
+    line = " ".join([f'"{args[0]}"', *map(cmd_argument, args[1:])])
+    return f'"{os.environ.get("COMSPEC") or "cmd.exe"}" /d /e:on /v:off /s /c "{line}"'
+
+
+def program(name):
+    """The file that starts the command `name` from a folder PATH lists, or None. On Windows only an ending of PATHEXT
+    the deck can start counts, so VS Code's shell script `code` beside its code.cmd does not, which Python 3.12.0's
+    shutil.which takes; nor does a file in the working folder, which shutil.which looks in first."""
+    if not WINDOWS:
+        return shutil.which(name)
+    endings = [ending for ending in (os.environ.get("PATHEXT") or ".com;.exe;.bat;.cmd").split(";")
+               if ending.lower() in (".com", ".exe", *LAUNCHERS)]
+    for folder in filter(None, os.environ.get("PATH", "").split(";")):
+        for ending in endings:
+            if (found := Path(folder) / f"{name}{ending}").is_file():
+                return str(found)
+    return None
 
 
 def open_no_follow(path, flags, mode=0o600, dir_fd=None):

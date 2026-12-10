@@ -6,7 +6,6 @@ so the extension can start the deck with no checkout: VS Code copies it to <deck
 and runs it from there."""
 import json
 import re
-import shutil
 import sys
 import zipfile
 from html import escape
@@ -235,9 +234,9 @@ def profiles(storage=None):
 def install(target_dir, storage=None, checkout=False):
     """Build the extension and install it into the Default profile and each of your own profiles;
     reload VS Code windows to load it. Returns the package and the profiles it went into. `code` is
-    looked for on PATH as Windows looks for a command, so its launcher code.cmd is found there too."""
+    looked for in the folders PATH lists, and on Windows found as its launcher code.cmd."""
     target = build(target_dir, checkout)
-    code = shutil.which("code")
+    code = system.program("code")
     if not code:
         raise ValueError(f"Wrote {target}, but did not install it: VS Code's `code` is not on PATH. In VS Code, run "
                          "Extensions: Install from VSIX... and pick that file, or put `code` on PATH and run this again.")
