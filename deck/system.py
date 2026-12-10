@@ -101,9 +101,12 @@ def startable(args):
     let an argument end the command and start another: so the deck writes that line itself."""
     if not (WINDOWS and args[0].lower().endswith(LAUNCHERS)):
         return list(args)
-    # A Windows path holds no quote, and inside quotes a space or an = does not end the launcher's name. The launcher
-    # and the escapes rely on command extensions on and delayed expansion off, which cmd.exe's own settings may change.
-    line = " ".join([f'"{args[0]}"', *map(cmd_argument, args[1:])])
+    # A Windows path holds no quote, and inside quotes a space or an = does not end the launcher's name. A % there
+    # would still start a variable's name: %cd:~,% names none a folder holds and comes out as nothing, so each % of
+    # the path stays. The launcher and the escapes rely on command extensions on and delayed expansion off, which
+    # cmd.exe's own settings may change.
+    launcher = args[0].replace("%", "%%cd:~,%")
+    line = " ".join([f'"{launcher}"', *map(cmd_argument, args[1:])])
     return f'"{os.environ.get("COMSPEC") or "cmd.exe"}" /d /e:on /v:off /s /c "{line}"'
 
 
@@ -115,10 +118,13 @@ def program(name):
         return shutil.which(name)
     endings = [ending for ending in (os.environ.get("PATHEXT") or ".com;.exe;.bat;.cmd").split(";")
                if ending.lower() in (".com", ".exe", *LAUNCHERS)]
-    for folder in filter(None, os.environ.get("PATH", "").split(";")):
+    # Windows reads a quoted entry of PATH as one folder, a semicolon in it too, and drops the quotes
+    folders = (entry.replace('"', "") for entry in re.findall(r'(?:[^;"]|"[^"]*"?)+', os.environ.get("PATH", "")))
+    for folder in filter(None, folders):
         for ending in endings:
-            if (found := Path(folder) / f"{name}{ending}").is_file():
-                return str(found)
+            found = str(Path(folder) / f"{name}{ending}")
+            if os.path.isfile(found):  # noqa: PTH113 -- Path.is_file before 3.14 raises on a folder it may not look into
+                return found
     return None
 
 
