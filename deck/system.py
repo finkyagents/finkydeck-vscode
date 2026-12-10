@@ -69,6 +69,42 @@ def claude_managed():
     return Path("/Library/Application Support/ClaudeCode" if sys.platform == "darwin" else "/etc/claude-code")
 
 
+def vscode_storage():
+    """The file in which VS Code lists your profiles."""
+    if WINDOWS:
+        folder = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    elif sys.platform == "darwin":
+        folder = Path.home() / "Library" / "Application Support"
+    else:
+        folder = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return folder / "Code" / "User" / "globalStorage" / "storage.json"
+
+
+# What cmd.exe reads as syntax of its own, and the space, which ends an argument
+CMD_SYNTAX = re.compile(r'([()\][%!^"`<>&|;, *?])')
+LAUNCHERS = (".cmd", ".bat")
+
+
+def cmd_argument(arg):
+    """`arg` quoted as the program a .cmd launcher starts reads it, then escaped twice for cmd.exe: once for the line
+    that starts the launcher, and once for the launcher's own line, into which %* puts it as it was given."""
+    if "\n" in arg or "\r" in arg:
+        raise ValueError(f"cmd.exe cannot pass on an argument with a line break: {arg!r}")
+    # Backslashes count only before a quote: double those, and escape the quote, as the program's parser reads them
+    quoted = '"' + re.sub(r'(\\*)\Z', r"\1\1", re.sub(r'(\\*)"', r'\1\1\\"', arg)) + '"'
+    return CMD_SYNTAX.sub(r"^\1", CMD_SYNTAX.sub(r"^\1", quoted))
+
+
+def startable(args):
+    """What subprocess starts to run `args`, whose first is a program found on PATH. Windows runs a .cmd or .bat
+    launcher, such as VS Code's code.cmd, only through cmd.exe, which reads the line for syntax of its own and would
+    let an argument end the command and start another: so the deck writes that line itself."""
+    if not (WINDOWS and args[0].lower().endswith(LAUNCHERS)):
+        return list(args)
+    line = " ".join([CMD_SYNTAX.sub(r"^\1", args[0]), *map(cmd_argument, args[1:])])
+    return f'"{os.environ.get("COMSPEC") or "cmd.exe"}" /d /s /c "{line}"'
+
+
 def open_no_follow(path, flags, mode=0o600, dir_fd=None):
     """os.open that refuses a symbolic link at `path`: a file the deck writes or trusts is never one that
     someone pointed elsewhere. A file it creates gets `mode`, 0600 unless asked otherwise. With `dir_fd`,

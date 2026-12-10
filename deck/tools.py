@@ -138,7 +138,7 @@ def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None
     args = [str(arg) for arg in args]
     shown = redact(shown or " ".join(args[:3]))  # the command's own arguments can hold a secret
     try:
-        done = spawn(args, cwd, timeout, env, pass_fds=pass_fds, **({} if raw else {"text": True, "encoding": "utf-8"}))
+        done = spawn(system.startable(args), cwd, timeout, env, pass_fds=pass_fds, **({} if raw else {"text": True, "encoding": "utf-8"}))
     except subprocess.TimeoutExpired as error:
         raise Hold(f"`{shown}` gave no answer in {timeout} seconds") from error
     if done.returncode:

@@ -6,13 +6,14 @@ so the extension can start the deck with no checkout: VS Code copies it to <deck
 and runs it from there."""
 import json
 import re
+import shutil
 import sys
 import zipfile
 from html import escape
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
-from . import redact, tools
+from . import redact, system, tools
 
 SOURCE = Path(__file__).resolve().parents[1] / "vscode"
 RUNTIME = Path(__file__).resolve().parent  # deck/: its modules and the Codex findings schema ship
@@ -224,9 +225,8 @@ def scan(files, allowed=(), home=None):
 def profiles(storage=None):
     """Names of your own VS Code profiles. `code` installs into the Default profile only, and a window
     in another profile does not see that."""
-    storage = storage or Path.home() / "Library/Application Support/Code/User/globalStorage/storage.json"
     try:
-        listed = json.loads(Path(storage).read_text(encoding="utf-8")).get("userDataProfiles") or []
+        listed = json.loads(Path(storage or system.vscode_storage()).read_text(encoding="utf-8")).get("userDataProfiles") or []
     except (OSError, ValueError):
         return []
     return [p["name"] for p in listed if p.get("name") and not str(p.get("location", "")).startswith("builtin")]
@@ -234,10 +234,15 @@ def profiles(storage=None):
 
 def install(target_dir, storage=None, checkout=False):
     """Build the extension and install it into the Default profile and each of your own profiles;
-    reload VS Code windows to load it. Returns the package and the profiles it went into."""
+    reload VS Code windows to load it. Returns the package and the profiles it went into. `code` is
+    looked for on PATH as Windows looks for a command, so its launcher code.cmd is found there too."""
     target = build(target_dir, checkout)
+    code = shutil.which("code")
+    if not code:
+        raise ValueError(f"Wrote {target}, but did not install it: VS Code's `code` is not on PATH. In VS Code, run "
+                         "Extensions: Install from VSIX... and pick that file, or put `code` on PATH and run this again.")
     names = profiles(storage)
-    tools.run(["code", "--install-extension", str(target), "--force"], timeout=120)
+    tools.run([code, "--install-extension", str(target), "--force"], timeout=120)
     for name in names:
-        tools.run(["code", "--install-extension", str(target), "--force", "--profile", name], timeout=120)
+        tools.run([code, "--install-extension", str(target), "--force", "--profile", name], timeout=120)
     return target, ["Default", *names]

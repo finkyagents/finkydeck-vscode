@@ -70,6 +70,10 @@ From a checkout, with a Python 3.11 or newer as `python3`:
   with `code`. Then run **Developer: Reload Window**. `--checkout` makes Start run this checkout instead
   of the deck the extension carries. `--package-only` only writes the `.vsix`; that file holds no path
   from your Mac, and is the one to share.
+- On Windows, run the same commands with `py` in place of `python3`: `py -m deck vscode` finds VS Code's
+  `code.cmd` on PATH and installs the extension into every profile. When `code` is not on PATH, it says so
+  and names the `.vsix` it wrote: install that file in VS Code with **Extensions: Install from VSIX...**,
+  or put `code` on PATH (VS Code's installer offers it) and run the command again.
 - `code --extensionDevelopmentPath="$PWD/vscode"` opens a window that runs the working tree's extension.
 
 The extension's entry module, `vscode/extension.js`, is not in this repository yet. Until it is,
