@@ -834,6 +834,11 @@ const GITHUB_PROBLEMS = {
   no_projects: (r) => ({
     label: `${r.project}: the GitHub App cannot change ${r.owner}'s boards`, fix: "Review permissions", url: r.url,
     detail: `The installation on ${r.owner} lacks write access to Projects. Fix: accept the App's requested permissions there, or ask an owner of ${r.owner} to.` }),
+  no_issue_fields: (r) => ({
+    label: `${r.project}: the GitHub App cannot read ${r.owner}'s issue fields`, fix: "Review permissions", url: r.url,
+    detail: `The installation on ${r.owner} lacks the organization's Issue fields permission (read), so its board shows no Priority. ` +
+            `Fix: accept the App's requested permissions there, or ask an owner of ${r.owner} to. An App made before the deck asked ` +
+            "for it needs Issue fields: Read-only in the App's settings, under Permissions, first; GitHub then asks the installation to accept it." }),
   user_board: (r) => ({
     label: `${r.project}: ${r.owner} is a personal account`, fix: "",
     detail: "A GitHub App cannot reach a Projects board that a personal account owns, so its board stays empty. Fix: keep the board " +
@@ -1208,11 +1213,15 @@ function readinessOf(rows, isDone) {
 function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneDoneShown = LANE_DONE_SHOWN, doneStatus } = {}) {
   const cap = Number.isInteger(doneShown) && doneShown > 0 ? doneShown : DONE_SHOWN;
   const laneCap = Number.isInteger(laneDoneShown) && laneDoneShown > 0 ? laneDoneShown : LANE_DONE_SHOWN;
-  const f = boardFilter(filter);
   // Each open ticket carries `standing` for the webview, which has no model of its own.
   const all = (Array.isArray(rows) ? rows : []).map((row) => (flowOf(row) ? { ...row, standing: standing(row) } : row));
   const statuses = (fields && fields.status && fields.status.options) || [];
   const priorities = ((fields && fields.priority && fields.priority.options) || []).map((o) => o.name);
+  // A board with no Priority shows no Priority filter, so a saved one would hide cards with nothing to say why.
+  // It applies only to the cards: the filter handed back is the saved one, which the webview builds each change
+  // on, so the Priority chosen before comes back with the field.
+  const saved = boardFilter(filter);
+  const f = { ...saved, ...(priorities.length ? {} : { priority: "" }) };
   const known = new Set(statuses.map((o) => o.id));
   const shown = all.filter((row) => keepsCard(row, f, viewer));
   const rank = (row) => (priorities.includes(row.priority) ? priorities.indexOf(row.priority) : priorities.length);
@@ -1323,7 +1332,7 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
   }
   const values = (pick) => [...new Set(all.map(pick).filter(Boolean))].sort();
   return {
-    filter: f, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, subs: subIssues(all, statuses, doneStatus),
+    filter: saved, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, subs: subIssues(all, statuses, doneStatus),
     blockers: blockerCards(all), shown: shown.length, total: all.length,
     values: { kind: values(cardKind), priority: priorities, milestone: values((row) => row.milestone),
               epic: [...epics.values()].sort((a, b) => byKey(a.key, b.key)) },

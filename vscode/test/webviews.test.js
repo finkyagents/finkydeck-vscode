@@ -102,3 +102,21 @@ test("a board card's header shortens a long repository name and keeps the task b
   // The shortened name can still be read in full on hover.
   assert.match(read(path.join(root, "media", "board.js")), /el\("span", \{ class: "repo", title: row\.repo,/);
 });
+
+test("the deck's notice about a board passes from the extension to the board, which shows it as a note, not an error", () => {
+  assert.match(read(path.join(root, "board.js")), /notice: typeof data\.notice === "string" \? data\.notice : ""/);
+  assert.match(read(path.join(harness, "harness.js")), /notice: typeof boardNotice === "string" \? boardNotice : ""/);
+  assert.match(read(path.join(root, "media", "board.js")),
+               /shown\.notice \? el\("div", \{ class: "callout notice", "data-tone": "ask", role: "status" \}, icon\("info"\), el\("p", \{ text: shown\.notice \}\)\) : null/);
+});
+
+test("the new-issue form offers Priority only on a board that has Priority options", () => {
+  const board = read(path.join(root, "media", "board.js"));
+  assert.match(board, /shown\.fields\.priority\.length\s*\?\s*field\("priority", "Priority", select\(\[\["", "None"\], \.\.\.shown\.fields\.priority\.map/);
+  assert.equal(board.match(/field\("priority", "Priority"/g).length, 1, "the form has one Priority selector");
+});
+
+test("a saved Priority filter on a board with no Priority does not offer Clear filters by itself", () => {
+  assert.match(read(path.join(root, "media", "board.js")),
+               /const any = f\.q \|\| f\.assignee \|\| f\.kind \|\| \(f\.priority && shown\.fields\.priority\.length\) \|\| f\.milestone \|\| f\.epic;/);
+});

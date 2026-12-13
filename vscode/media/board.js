@@ -294,7 +294,7 @@
       repos.length > 1 ? field("repo", "Repository", select(repos.map((r) => [r, r]))) : null,
       el("div", { class: "add-row" },
         field("kind", "Kind", select([["research", "Research"], ["dev", "Implementation"], ["decision", "Decision"], ["", "No kind"]])),
-        field("priority", "Priority", select([["", "None"], ...shown.fields.priority.map((o) => [o.id, o.name])]))),
+        shown.fields.priority.length ? field("priority", "Priority", select([["", "None"], ...shown.fields.priority.map((o) => [o.id, o.name])])) : null),
       epics.length ? field("parent", "Parent epic", select([["", "None"], ...epics.map((e) => [e.item, `${e.label} ${e.title}`])])) : null,
       field("body", "Description", el("textarea", { class: "input", rows: 4 })),
       field("start", "Start now", select([["", "No, just add it"], ["research", "Run research"], ["dev", "Run implementation"]])),
@@ -401,7 +401,7 @@
       readiness.setAttribute("aria-pressed", String(Boolean(f.readiness)));
       readiness.dataset.key = "readiness";
     }
-    const any = f.q || f.assignee || f.kind || f.priority || f.milestone || f.epic;
+    const any = f.q || f.assignee || f.kind || (f.priority && shown.fields.priority.length) || f.milestone || f.epic;
     const clear = any ? button("Clear filters", () => setFilter({ q: "", assignee: "", kind: "", priority: "", milestone: "", epic: "" }), { kind: "link" }) : null;
     const synced = el("span", { title: shown.error || (shown.synced ? `Read from GitHub ${fullTime(shown.synced)}` : ""), "data-stale": shown.stale || null },
       shown.stale ? `Stale${shown.error ? `: ${shown.error}` : ""}` : shown.synced ? `Synced ${relTime(shown.synced)}` : "");
@@ -602,6 +602,8 @@
       root.replaceChildren(...[
         header(),
         problem ? el("div", { class: "callout error notice", role: "alert" }, icon("error"), el("p", { text: problem })) : null,
+        // What the deck says of a board it read in part, such as one whose Priority the App may not read.
+        shown.notice ? el("div", { class: "callout notice", "data-tone": "ask", role: "status" }, icon("info"), el("p", { text: shown.notice })) : null,
         el("p", { class: "sr-only", id: "card-keys", text: "Enter opens the card. M moves it to a column; Alt with the left or right arrow moves it a column over." }),
         // A new board with no cards still shows its columns, so the first issue can be added to one.
         el("main", { class: "board", "aria-label": shown.project.title }, v.total || v.columns.length ? body

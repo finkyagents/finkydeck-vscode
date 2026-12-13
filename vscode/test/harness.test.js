@@ -61,6 +61,18 @@ test("the harness draws a saved board that has no Status field", async () => {
   assert.equal(board.fields.status.length, 0, "the board has no Status columns to offer");
 });
 
+test("a board read without its Priority passes on the deck's notice of why", async () => {
+  const notice = "The GitHub App's installation on acme lacks the organization's Issue fields permission (read).";
+  const answer = { items: [], fields: { status: null, priority: null, size: null, iteration: null, workflows: [] },
+                   project: { key: "acme/7", title: "Launch plan" }, viewer: "you", notice };
+  const { toView, send } = page("board", "?data=zz-board.json", { "zz-board.json": answer });
+  send({ command: "ready", filter: {} });
+  await until(() => toView.some((m) => m.command === "board"));
+  const board = toView.find((m) => m.command === "board");
+  assert.equal(board.notice, notice);
+  assert.equal(board.fields.priority.length, 0, "the board offers no Priority to set");
+});
+
 test("the harness moves a card to No status and acknowledges the move", async () => {
   const { toView, harness, send } = page("board");
   send({ command: "move", item: "PVTI_1", status_id: null });

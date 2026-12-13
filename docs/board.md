@@ -92,7 +92,15 @@ The pull request Accept opens closes the task's own issue and no other: any othe
 body gets the word "issue" after it, which still links the issue without closing it.
 
 Priority is the organization's issue field, not a board field, so it is the same on every board an issue
-is on.
+is on. The GitHub App reads it with the organization's **Issue fields** permission (read); setting an
+issue's Priority is a write to the issue, which the App's Issues permission covers. An installation
+without Issue fields still reads the board, but with Priority off: no card shows a Priority, the board and
+its new-issue form offer none, a Priority filter saved earlier is set aside until Priority is back, and a
+note above the board that names the permission and the organization's installations page. Setup in the
+sidebar and `deck doctor` name it too, with the installation's settings page. An App the deck made
+before it asked for Issue fields needs it from the App's owner first: in the App's settings, under
+Permissions, set Organization permissions › Issue fields to Read-only, then accept the request on the
+installation. A board that shows no issue field reads the same with or without the permission.
 
 ## Keeping in sync
 

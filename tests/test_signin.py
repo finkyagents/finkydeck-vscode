@@ -246,7 +246,9 @@ class SignInTest(Keychain, DeckTest):
         self.write_config(f'github_app_client_id = "{CLIENT}"\n')
         self.assertEqual(steps(), {"github-app": (True, False, ""), "github-signin": (True, True, system.deck_line("signin"))})
         self.lapsing()
-        self.assertEqual(steps()["github-signin"], (True, False, ""))
+        checked = {"signed_in": True, "expired": False, "error": "", "install": "", "projects": []}
+        with patch("deck.web.access_view", return_value=checked):  # signed in, doctor checks the App's access too
+            self.assertEqual(steps()["github-signin"], (True, False, ""))
 
     def test_deck_signin_shows_the_code_keeps_the_tokens_and_signout_drops_them(self):
         flow, _ = self.flow(STARTED, SIGNED)
@@ -369,9 +371,10 @@ class SignInApiTest(Keychain, ApiTest):
         self.assertEqual(events.REVS.get("signin", 0), revision)
 
 
-def installation(owner, account, selection="all", projects="write"):
+def installation(owner, account, selection="all", projects="write", fields="read"):
     return {"id": len(owner), "account": {"login": owner, "type": account}, "repository_selection": selection,
-            "permissions": {"issues": "write", **({"organization_projects": projects} if projects else {})},
+            "permissions": {"issues": "write", **({"organization_projects": projects} if projects else {}),
+                            **({"issue_fields": fields} if fields else {})},
             "html_url": f"https://github.com/organizations/{owner}/settings/installations/{len(owner)}"}
 
 
@@ -440,6 +443,19 @@ class AccessTest(unittest.TestCase):
         self.assertEqual([(row["project"], row["repo"], row["problem"]) for row in rows],
                          [("widgets", "acme/widgets", "not_selected"), ("tools, widgets", "acme/tools, acme/widgets", "no_projects"),
                           ("x, y", "beta/x, beta/y", "no_projects"), ("app, web", "solo/app, solo/web", "user_board")])
+
+    def test_an_installation_without_issue_fields_is_a_problem_of_its_own_beside_one_without_projects(self):
+        """A board reads the organization's Priority field with the Issue fields permission, read or write; an
+        installation that has neither is told apart from one that lacks Projects, and one that lacks both has both."""
+        listed = [installation("acme", "Organization", fields=None), installation("beta", "Organization", projects=None, fields=None),
+                  installation("gamma", "Organization", fields="write"), installation("solo", "User", fields=None)]
+        double = Double((200, {"total_count": 4, "installations": listed}, {}))
+        rows = github.access(reach(double), {"acme/a": "a", "beta/b": "b", "gamma/c": "c", "solo/d": "d"})
+        self.assertEqual([(row["project"], row["problem"], row["url"]) for row in rows], [
+            ("a", "no_issue_fields", "https://github.com/organizations/acme/settings/installations/4"),
+            ("b", "no_projects", "https://github.com/organizations/beta/settings/installations/4"),
+            ("b", "no_issue_fields", "https://github.com/organizations/beta/settings/installations/4"),
+            ("c", "", "https://github.com/organizations/gamma/settings/installations/5"), ("d", "user_board", "https://github.com/organizations/solo/settings/installations/4")])
 
     def test_a_token_github_refuses_is_a_lapsed_sign_in(self):
         double = Double((401, {"message": "Bad credentials"}, {}))

@@ -572,11 +572,21 @@ def missing(client, owner, login, owns):
     return account, "not_installed" if account == "Organization" and owner.lower() in owns() else "not_visible"
 
 
-def owner_problem(one):
-    """What keeps installation `one` from its owner's board, or "" when nothing does."""
+def owner_problems(one):
+    """What keeps installation `one` from its owner's board, each one problem: none when nothing does. Without
+    Issue fields the board still reads, but shows no Priority, the organization's issue field."""
     if one["account"].get("type") == "User":
-        return "user_board"  # an App's token does not reach a personal account's Projects
-    return "" if (one.get("permissions") or {}).get("organization_projects") == "write" else "no_projects"
+        return ["user_board"]  # an App's token does not reach a personal account's Projects
+    has = one.get("permissions") or {}
+    return ([] if has.get("organization_projects") == "write" else ["no_projects"]) + \
+        ([] if has.get("issue_fields") in ("read", "write") else ["no_issue_fields"])
+
+
+def issue_fields_fix(owner, url):
+    """How an installation on `owner` that lacks Issue fields gets it, where `url` is the page it is granted on."""
+    return (f"accept the App's requested permissions at {url}, or ask an owner of {owner} to. An App made before the deck "
+            "asked for it needs Issue fields: Read-only in the App's settings, under Permissions, first; GitHub then asks "
+            "the installation to accept it")
 
 
 def row(pairs, owner, account, problem, url):
@@ -586,7 +596,7 @@ def row(pairs, owner, account, problem, url):
 
 
 def owner_rows(client, owner, one, pairs, login, owns):
-    """The answers for one owner's repositories: one for each repository the installation leaves out, one for a
+    """The answers for one owner's repositories: one for each repository the installation leaves out, one for each
     problem of the whole installation, and one for each repository that has neither."""
     if one is None:
         return [row(pairs, owner, *missing(client, owner, login, owns), "")]
@@ -594,15 +604,16 @@ def owner_rows(client, owner, one, pairs, login, owns):
     account = one["account"].get("type", "")
     reached = selected(client, one) if one.get("repository_selection") == "selected" else None
     rows = [row([pair], owner, account, OWN, url) for pair in pairs if reached is not None and pair[0].lower() not in reached]
-    wide = owner_problem(one)
+    wide = owner_problems(one)
     if wide:
-        return [*rows, row(pairs, owner, account, wide, url)]
+        return [*rows, *(row(pairs, owner, account, problem, url) for problem in wide)]
     return rows + [row([pair], owner, account, "", url) for pair in pairs if reached is None or pair[0].lower() in reached]
 
 
 def access(client, repos):
     """For the repositories deck projects work, {project, repo, owner, account, problem, url}: problem is "",
-    not_installed, not_visible, not_selected, no_projects or user_board, and url the installation's settings page.
+    not_installed, not_visible, not_selected, no_projects, no_issue_fields or user_board, and url the installation's
+    settings page. An installation that lacks both Projects and Issue fields has a row for each.
     not_selected is one answer per repository; the others are one per owner, naming all its projects and
     repositories joined by ", ". A token GitHub refuses, or a sign-in that has run out, is a Lapsed."""
     by_owner: dict[str, list[tuple[str, str]]] = {}

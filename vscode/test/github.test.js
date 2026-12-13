@@ -60,6 +60,7 @@ test("each problem the deck reports is one row that names its fix and opens the 
       fix: /Fix: install it on acme with acme\/widgets, or ask an owner of acme to install it or to add acme\/widgets to its installation/ },
     { problem: "not_selected", url: SETTINGS, id: "widgets", fix: /Fix: add acme\/widgets to the installation's repositories/ },
     { problem: "no_projects", url: SETTINGS, id: "acme", fix: /Fix: accept the App's requested permissions there, or ask an owner of acme to/ },
+    { problem: "no_issue_fields", url: SETTINGS, id: "acme", fix: /Fix: accept the App's requested permissions there, or ask an owner of acme to/ },
   ];
   for (const { problem, url, id, fix } of cases) {
     const [shown] = rows(SIGNED, checked(row(problem)));
@@ -69,6 +70,14 @@ test("each problem the deck reports is one row that names its fix and opens the 
     assert.deepEqual([shown.action, shown.url, shown.id], ["githubOpen", url, `github-${problem}-${id}`], problem);
     assert.ok(shown.fix, problem);
   }
+});
+
+test("an installation without Issue fields names the permission, and how an App made before the deck asked for it gets it", () => {
+  const [shown] = rows(SIGNED, checked(row("no_issue_fields")));
+  assert.match(shown.label, /widgets: the GitHub App cannot read acme's issue fields/);
+  assert.match(shown.detail, /lacks the organization's Issue fields permission \(read\), so its board shows no Priority/);
+  assert.match(shown.detail, /An App made before the deck asked for it needs Issue fields: Read-only in the App's settings, under Permissions, first/);
+  assert.equal(shown.fix, "Review permissions");
 });
 
 test("an organization the user said they asked for the App, which they still cannot see, waits for an owner's approval", () => {

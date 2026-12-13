@@ -359,6 +359,26 @@ test("the board lays cards out by Status in board order, sorted by Priority, wit
   assert.deepEqual([view.shown, view.total], [4, 4]);
 });
 
+test("a saved Priority filter is ignored while the board has no Priority to choose from, and applies again once it has", () => {
+  const rows = [card(1, { priority: "High", priority_id: "p-high" }), card(2), card(3, { priority: "Low", priority_id: "p-low" })];
+  const numbers = (view) => view.columns.flatMap((c) => c.rows.map((r) => r.number)).sort();
+  const off = model.boardView(rows, { priority: "High" }, { fields: { status: fields.status, priority: null } });
+  assert.deepEqual(numbers(off), [1, 2, 3]);
+  assert.deepEqual(numbers(model.boardView(rows, { priority: "High" }, { fields })), [1]);
+});
+
+test("changing another filter while the board has no Priority keeps the saved Priority filter for when it returns", () => {
+  const rows = [card(1, { priority: "High", priority_id: "p-high" }), card(2), card(3, { priority: "Low", priority_id: "p-low" })];
+  const numbers = (view) => view.columns.flatMap((c) => c.rows.map((r) => r.number)).sort();
+  const off = model.boardView(rows, { priority: "High" }, { fields: { status: fields.status, priority: null } });
+  assert.equal(off.filter.priority, "High", "the filter the webview saves and builds on still holds the Priority");
+  // The webview builds each update from the filter it was shown: here it types a search, then groups by epic.
+  const typed = model.boardView(rows, { ...off.filter, q: "Issue" }, { fields: { status: fields.status, priority: null } });
+  const grouped = model.boardView(rows, { ...typed.filter, lanes: true }, { fields: { status: fields.status, priority: null } });
+  assert.deepEqual(numbers(grouped), [1, 2, 3]);
+  assert.deepEqual(numbers(model.boardView(rows, { ...grouped.filter, lanes: false }, { fields })), [1]);
+});
+
 test("Done shows its twenty newest unless asked for all", () => {
   const rows = Array.from({ length: 25 }, (_, i) => card(i + 1, { status_id: "s-done", status: "Done", updated: `2026-11-01T00:00:${String(i).padStart(2, "0")}Z` }));
   const done = model.boardView(rows, {}, { fields }).columns[3];

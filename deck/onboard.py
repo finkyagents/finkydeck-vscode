@@ -22,9 +22,11 @@ from typing import cast
 
 from . import config, github, system, tools
 
-# What the App may do: open pull requests and work the issues and boards of a project, and read its checks.
+# What the App may do: open pull requests and work the issues and boards of a project, and read its checks. A board
+# reads the organization's Priority field with issue_fields: read; setting an issue's value of it is a write to the
+# issue, which issues: write covers, so the App does not ask to change the organization's fields themselves.
 PERMISSIONS = {"contents": "write", "issues": "write", "pull_requests": "write", "actions": "read", "checks": "read",
-               "statuses": "read", "metadata": "read", "organization_projects": "write"}
+               "statuses": "read", "metadata": "read", "organization_projects": "write", "issue_fields": "read"}
 WAIT = 600  # seconds the page waits for GitHub; the code it brings back lapses an hour after the App is made
 OWNER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 CODE = re.compile(r"[A-Za-z0-9_-]{1,128}")
