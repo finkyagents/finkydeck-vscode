@@ -21,7 +21,7 @@ cli = command_line()
 
 def as_if_on(windows):
     """preflight as it runs on Windows, or elsewhere, whatever this system is."""
-    return patch("deck.preflight.system", SimpleNamespace(WINDOWS=windows, deck_line=system.deck_line))
+    return patch("deck.preflight.system", SimpleNamespace(WINDOWS=windows, SANDBOX=not windows, deck_line=system.deck_line))
 
 
 class PreflightTest(ProjectTest):
@@ -110,8 +110,24 @@ class PreflightTest(ProjectTest):
         self.assertEqual(self.fake.prepares, [])  # the tests never started
 
     def test_windows_runs_no_command_under_a_sandbox_it_does_not_have(self):
-        with patch.object(system, "WINDOWS", True), self.assertRaisesRegex(OSError, "Windows has no test sandbox"):
+        with patch.object(system, "SANDBOX", False), self.assertRaisesRegex(OSError, "Windows has no test sandbox"):
             system.sandboxed("profile.sb", ["make", "test"])
+
+    def test_the_deck_has_a_sandbox_everywhere_but_windows(self):
+        self.assertIs(system.SANDBOX, not system.WINDOWS)
+
+    def test_the_check_and_the_refusal_read_whether_there_is_a_sandbox_not_which_system_it_is(self):
+        # One flag says where the deck runs no project command, so every command it runs keeps the same rule.
+        self.cfg["projects"]["widgets"]["test"] = "make test"
+        with patch("deck.preflight.system", SimpleNamespace(WINDOWS=False, SANDBOX=False, deck_line=system.deck_line)):
+            self.assertEqual(preflight.sandbox_check("widgets", self.cfg["projects"]["widgets"])["id"], "sandbox-widgets")
+        with patch("deck.preflight.system", SimpleNamespace(WINDOWS=True, SANDBOX=True, deck_line=system.deck_line)):
+            self.assertIsNone(preflight.sandbox_check("widgets", self.cfg["projects"]["widgets"]))
+        with patch.object(system, "WINDOWS", False), patch.object(system, "SANDBOX", False), \
+                self.assertRaisesRegex(OSError, "Windows has no test sandbox"):
+            system.sandboxed("profile.sb", ["make", "test"])
+        with patch.object(system, "WINDOWS", True), patch.object(system, "SANDBOX", True):
+            self.assertEqual(system.sandboxed("profile.sb", ["make", "test"]), ["sandbox-exec", "-f", "profile.sb", "make", "test"])
 
     def test_create_labels_creates_only_the_missing_ones(self):
         for name in ("parked", "kind:spike"):
