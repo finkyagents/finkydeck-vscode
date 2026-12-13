@@ -1218,7 +1218,10 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
   const statuses = (fields && fields.status && fields.status.options) || [];
   const priorities = ((fields && fields.priority && fields.priority.options) || []).map((o) => o.name);
   // A board with no Priority shows no Priority filter, so a saved one would hide cards with nothing to say why.
-  const f = { ...boardFilter(filter), ...(priorities.length ? {} : { priority: "" }) };
+  // It applies only to the cards: the filter handed back is the saved one, which the webview builds each change
+  // on, so the Priority chosen before comes back with the field.
+  const saved = boardFilter(filter);
+  const f = { ...saved, ...(priorities.length ? {} : { priority: "" }) };
   const known = new Set(statuses.map((o) => o.id));
   const shown = all.filter((row) => keepsCard(row, f, viewer));
   const rank = (row) => (priorities.includes(row.priority) ? priorities.indexOf(row.priority) : priorities.length);
@@ -1329,7 +1332,7 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
   }
   const values = (pick) => [...new Set(all.map(pick).filter(Boolean))].sort();
   return {
-    filter: f, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, subs: subIssues(all, statuses, doneStatus),
+    filter: saved, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, subs: subIssues(all, statuses, doneStatus),
     blockers: blockerCards(all), shown: shown.length, total: all.length,
     values: { kind: values(cardKind), priority: priorities, milestone: values((row) => row.milestone),
               epic: [...epics.values()].sort((a, b) => byKey(a.key, b.key)) },

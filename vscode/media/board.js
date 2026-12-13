@@ -401,7 +401,7 @@
       readiness.setAttribute("aria-pressed", String(Boolean(f.readiness)));
       readiness.dataset.key = "readiness";
     }
-    const any = f.q || f.assignee || f.kind || f.priority || f.milestone || f.epic;
+    const any = f.q || f.assignee || f.kind || (f.priority && shown.fields.priority.length) || f.milestone || f.epic;
     const clear = any ? button("Clear filters", () => setFilter({ q: "", assignee: "", kind: "", priority: "", milestone: "", epic: "" }), { kind: "link" }) : null;
     const synced = el("span", { title: shown.error || (shown.synced ? `Read from GitHub ${fullTime(shown.synced)}` : ""), "data-stale": shown.stale || null },
       shown.stale ? `Stale${shown.error ? `: ${shown.error}` : ""}` : shown.synced ? `Synced ${relTime(shown.synced)}` : "");
