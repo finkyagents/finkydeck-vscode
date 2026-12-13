@@ -126,7 +126,7 @@ def sandbox_check(name, project):
     """On Windows, which has no test sandbox, a failing check for a project that sets a test or prepare command: the
     deck runs neither without one, and says so before a task starts rather than after its first round. None
     elsewhere, and for a project that sets neither."""
-    if not system.WINDOWS or not (project["test"] or project["prepare"]):
+    if system.SANDBOX or not (project["test"] or project["prepare"]):
         return None
     return check(f"sandbox-{name}", f"Project {name}: Windows has no test sandbox, so the deck cannot run its test or "
                  "prepare command.", False, f"remove test and prepare under [projects.{name}] in {config.HOME / 'config.toml'}")

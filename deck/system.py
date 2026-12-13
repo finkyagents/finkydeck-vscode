@@ -29,6 +29,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 WINDOWS = sys.platform == "win32"
+# Whether the deck has a sandbox to run a project's commands in. Every project command it runs reads this one
+# flag and is refused, never run unsandboxed, where it is false: Windows today.
+SANDBOX = not WINDOWS
 if WINDOWS:
     import msvcrt
 else:
@@ -548,7 +551,7 @@ def writable_again(function, name, error):
 def sandboxed(profile, args):
     """The command line that runs `args` under the sandbox profile in the file `profile`. Windows has no such
     sandbox, and the deck runs no project command without one: there it is refused."""
-    if WINDOWS:
+    if not SANDBOX:
         raise OSError(errno.ENOSYS, "Windows has no test sandbox")
     return ["sandbox-exec", "-f", str(profile), *args]
 
