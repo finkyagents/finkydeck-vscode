@@ -115,3 +115,8 @@ test("the new-issue form offers Priority only on a board that has Priority optio
   assert.match(board, /shown\.fields\.priority\.length\s*\?\s*field\("priority", "Priority", select\(\[\["", "None"\], \.\.\.shown\.fields\.priority\.map/);
   assert.equal(board.match(/field\("priority", "Priority"/g).length, 1, "the form has one Priority selector");
 });
+
+test("a saved Priority filter on a board with no Priority does not offer Clear filters by itself", () => {
+  assert.match(read(path.join(root, "media", "board.js")),
+               /const any = f\.q \|\| f\.assignee \|\| f\.kind \|\| \(f\.priority && shown\.fields\.priority\.length\) \|\| f\.milestone \|\| f\.epic;/);
+});
