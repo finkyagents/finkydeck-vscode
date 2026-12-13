@@ -294,7 +294,7 @@
       repos.length > 1 ? field("repo", "Repository", select(repos.map((r) => [r, r]))) : null,
       el("div", { class: "add-row" },
         field("kind", "Kind", select([["research", "Research"], ["dev", "Implementation"], ["decision", "Decision"], ["", "No kind"]])),
-        field("priority", "Priority", select([["", "None"], ...shown.fields.priority.map((o) => [o.id, o.name])]))),
+        shown.fields.priority.length ? field("priority", "Priority", select([["", "None"], ...shown.fields.priority.map((o) => [o.id, o.name])])) : null),
       epics.length ? field("parent", "Parent epic", select([["", "None"], ...epics.map((e) => [e.item, `${e.label} ${e.title}`])])) : null,
       field("body", "Description", el("textarea", { class: "input", rows: 4 })),
       field("start", "Start now", select([["", "No, just add it"], ["research", "Run research"], ["dev", "Run implementation"]])),

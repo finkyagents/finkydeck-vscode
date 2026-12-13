@@ -1213,11 +1213,12 @@ function readinessOf(rows, isDone) {
 function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneDoneShown = LANE_DONE_SHOWN, doneStatus } = {}) {
   const cap = Number.isInteger(doneShown) && doneShown > 0 ? doneShown : DONE_SHOWN;
   const laneCap = Number.isInteger(laneDoneShown) && laneDoneShown > 0 ? laneDoneShown : LANE_DONE_SHOWN;
-  const f = boardFilter(filter);
   // Each open ticket carries `standing` for the webview, which has no model of its own.
   const all = (Array.isArray(rows) ? rows : []).map((row) => (flowOf(row) ? { ...row, standing: standing(row) } : row));
   const statuses = (fields && fields.status && fields.status.options) || [];
   const priorities = ((fields && fields.priority && fields.priority.options) || []).map((o) => o.name);
+  // A board with no Priority shows no Priority filter, so a saved one would hide cards with nothing to say why.
+  const f = { ...boardFilter(filter), ...(priorities.length ? {} : { priority: "" }) };
   const known = new Set(statuses.map((o) => o.id));
   const shown = all.filter((row) => keepsCard(row, f, viewer));
   const rank = (row) => (priorities.includes(row.priority) ? priorities.indexOf(row.priority) : priorities.length);

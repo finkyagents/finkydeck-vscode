@@ -715,6 +715,10 @@ def decorate(cfg, row, entry, all_tasks=None, states=None):
     task = next((working[name, row["number"]] for name in dict.fromkeys(tasks.runs_in(cfg, row.get("repo"), kind) for kind in tasks.RUN_KINDS)
                  if name and (name, row["number"]) in working), None) if project else None
     # kind: which of the [labels] kinds the card carries (research, implementation, spike or decision).
+    if (entry["fields"] or {}).get("notice"):
+        # Read without its issue field, the board has no Priority, so no card shows one: the item query still
+        # answers each issue's value, which the board could neither explain nor change.
+        row = row | {"priority": None, "priority_id": None}
     row = row | {"project": project, "board": entry["project"]["key"], "kind": tasks.kind_name(cfg, row.get("labels"))}
     return row | {"task": {"id": task["id"], "state": task["state"], "state_label": tasks.state_label(task),
                            "waiting": bool(tasks.waiting(task))} if task else None,

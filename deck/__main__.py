@@ -119,7 +119,7 @@ def warn(name, label, fix, detail=""):
     return {"id": name, "label": label, "ok": True, "warn": True, "fix": fix, "detail": detail}
 
 
-# What an installation lacks that keeps a board from the App, from github.access: what it has once fixed, and the fix.
+# What an installation lacks that keeps a board from the App, from github.access: what it lacks, and the fix.
 GRANTS = {"no_projects": ("write access to the organization's Projects",
                           lambda owner, url: f"accept the App's requested permissions at {url}, or ask an owner of {owner} to"),
           "no_issue_fields": ("the organization's Issue fields permission (read), which a board's Priority needs",
@@ -153,7 +153,7 @@ def grant_checks(cfg):
         return [warn("github-access", "The GitHub App's access to each project was checked", "run doctor again once GitHub answers",
                      answer["error"])]
     return [warn(f"github-{row['problem']}-{row['owner']}",
-                 f"Project {row['project']}: the GitHub App's installation on {row['owner']} has {GRANTS[row['problem']][0]}",
+                 f"Project {row['project']}: the GitHub App's installation on {row['owner']} lacks {GRANTS[row['problem']][0]}",
                  GRANTS[row["problem"]][1](row["owner"], row["url"]))
             for row in answer["projects"] if row["problem"] in GRANTS]
 
