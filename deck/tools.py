@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -761,13 +762,21 @@ def logs(session_id, pass_env=()):
 # Codex review
 
 def scrubbed(value):
-    """A JSON value with every string in it redacted."""
+    """A JSON value with every string in it redacted, the keys of its objects too. Keys that redaction makes the
+    same are numbered, so no value is lost."""
     if isinstance(value, str):
         return redact(value)
     if isinstance(value, list):
         return [scrubbed(item) for item in value]
     if isinstance(value, dict):
-        return {key: scrubbed(item) for key, item in value.items()}
+        found, times = {}, Counter()
+        for key, item in value.items():
+            name = plain = redact(key)
+            while name in found:
+                times[plain] += 1
+                name = f"{plain} ({times[plain] + 1})"
+            found[name] = scrubbed(item)
+        return found
     return value
 
 
