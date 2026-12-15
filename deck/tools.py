@@ -819,7 +819,11 @@ def review_in_thread(result, work):
 # macOS sandbox: no network beyond this machine, writes only to the worktree and a fresh temporary
 # folder, and no reading of file contents under your home folder except the project, the toolchains
 # below and PATH entries. Credentials and the deck's own state stay unreadable even inside those.
-TEST_ENV = {key: os.environ[key] for key in ("PATH", "HOME", "USER", "LANG") if key in os.environ}
+TEST_BASE = ("PATH", "HOME", "USER", "LANG")
+TEST_ENV = {key: os.environ[key] for key in TEST_BASE if key in os.environ}
+TEST_OWN = (*TEST_BASE, "TMPDIR", "XDG_CACHE_HOME", "DECK_OUT")  # the names only the deck sets for such a run
+# What the deck reads of the files a command leaves in its output folder, and how many of the others it names
+OUT_FILES, OUT_BYTES, OUT_NAMED = 20, 5_000_000, 100
 TOOLCHAINS = [".gitconfig", ".gitignore_global", ".config/git", ".pyenv", ".local", ".cache", "Library/Caches",
               ".nvm", ".npm", ".volta", ".bun", ".deno", "Library/pnpm", ".pnpm-store", ".cargo", ".rustup", "go",
               ".gradle", ".m2", ".sdkman", ".asdf"]
@@ -868,41 +872,90 @@ def sandbox_profile(writable, readable=(), network=False):
     ])
 
 
-def start_tests(cwd, command, result, readable=(), timeout=1200, prepare=""):
-    """Run the project's test command in a thread. It leaves `result` as JSON.
+def refuse_own(env):
+    """A Hold when `env`, extra variables for a run, names one the deck sets itself. Windows reads a name in any case."""
+    for name in env:
+        if name.upper() in TEST_OWN:
+            raise Hold(f"The deck sets {name} itself for a command it runs in the test sandbox: give it another name")
+
+
+def gathered(folder, gather):
+    """What `gather` makes of the plain files a command left in `folder`, and what was left out, for the run's
+    result; or the `problem` that kept them from being read.
+
+    `gather` gets a copy of those files in a folder the sandbox does not let the command write to, so something
+    the command left running cannot put a link in a file's place before it is read. What it returns can quote
+    the code under test, so it is redacted, as are the names."""
+    try:
+        files, left = system.plain_files(folder, OUT_FILES, OUT_BYTES)
+        with tempfile.TemporaryDirectory(prefix="deck-out-") as copy:
+            for name, held in files.items():
+                (Path(copy) / name).write_bytes(held)
+            found = json.loads(json.dumps(gather(Path(copy))))  # as the result will hold it: scrubbed reads no tuple
+        return {"gathered": scrubbed(found),
+                "left_out": {"count": len(left), "names": [redact(name) for name in left[:OUT_NAMED]]}}
+    except Exception as error:  # noqa: BLE001 -- the command's files can fail it in any way, and a run with no result starts again
+        return {"problem": f"Could not read what the command wrote to its output folder: {error!r}"}
+
+
+def run_sandboxed(line, cwd, scratch, env, rules, timeout, began):
+    """The exit code and output of one command line of a run that `began` then and has `timeout` seconds in all, under the
+    sandbox profile `rules`. The code is None for one that could not start, or was stopped."""
+    profile = Path(scratch) / "sandbox.sb"
+    profile.write_text(rules, encoding="utf-8")
+    left = max(1, timeout - (time.monotonic() - began))
+    try:
+        done = spawn(system.sandboxed(profile, shlex.split(line)), cwd, left, env,
+                     text=True, encoding="utf-8", errors="replace")
+        return done.returncode, done.stdout + done.stderr
+    except subprocess.TimeoutExpired as error:
+        return None, f"{error.stdout or ''}{error.stderr or ''}\nStopped after {timeout} seconds."
+    except (OSError, ValueError) as error:
+        return None, f"Could not run `{line}`: {error}"
+    except Stopping as error:
+        return None, str(error)
+
+
+def start_tests(cwd, command, result, readable=(), timeout=1200, prepare="", env=None, gather=None, what="the tests"):
+    """Run the project's test command, or another that the result calls `what`, in a thread. It leaves `result` as JSON.
 
     `prepare` runs first, in the same sandbox with the network open, so it can fetch locked
     packages. Both share one fresh cache folder (XDG_CACHE_HOME), so nothing it fetches is
-    written outside the worktree and that folder, and the tests can then run offline."""
+    written outside the worktree and that folder, and the tests can then run offline.
+
+    `env` holds extra variables for both; a Hold refuses one the deck sets itself. With `gather`, DECK_OUT
+    names an empty folder, and once the command ends `gather` is called with a folder that holds the plain
+    files it left there (see gathered); what it returns, which JSON must be able to hold, is the result's
+    `gathered`."""
+    extra = dict(env or {})
+    refuse_own(extra)
+
     def work():
         began = time.monotonic()
         scratch = tempfile.TemporaryDirectory(prefix="deck-tests-")
-        env = TEST_ENV | {"TMPDIR": scratch.name + "/"}
+        variables = TEST_ENV | extra | {"TMPDIR": scratch.name + "/"}
         if prepare:
-            env["XDG_CACHE_HOME"] = str(Path(scratch.name) / "cache")
+            variables["XDG_CACHE_HOME"] = str(Path(scratch.name) / "cache")
+        out, handed = Path(scratch.name) / "out", {}
+        if gather:
+            out.mkdir()
+            variables["DECK_OUT"] = str(out)
 
         def sandboxed(line, network=False):
-            profile = Path(scratch.name) / "sandbox.sb"
-            profile.write_text(sandbox_profile([cwd, scratch.name], readable, network), encoding="utf-8")
-            left = max(1, timeout - (time.monotonic() - began))
-            try:
-                done = spawn(system.sandboxed(profile, shlex.split(line)), cwd, left, env,
-                             text=True, encoding="utf-8", errors="replace")
-                return done.returncode, done.stdout + done.stderr
-            except subprocess.TimeoutExpired as error:
-                return None, f"{error.stdout or ''}{error.stderr or ''}\nStopped after {timeout} seconds."
-            except (OSError, ValueError) as error:
-                return None, f"Could not run `{line}`: {error}"
-            except Stopping as error:
-                return None, str(error)
+            return run_sandboxed(line, cwd, scratch.name, variables, sandbox_profile([cwd, scratch.name], readable, network),
+                                 timeout, began)
 
         try:
             code, output = sandboxed(prepare, network=True) if prepare else (0, "")
             if code == 0:
                 code, ran = sandboxed(command)
                 output += ran
+                if gather and not STOPPING.is_set():
+                    handed = gathered(out, gather)
+                    if "problem" in handed:
+                        code, output = None, f"{output}\n{handed.pop('problem')}"
             else:
-                output = f"`{prepare}` failed before the tests ran (exit code {code}).\n{output}"
+                output = f"`{prepare}` failed before {what} ran (exit code {code}).\n{output}"
         finally:
             with contextlib.suppress(OSError):  # on Windows a file the command's child has not let go yet is waited for
                 system.remove_tree(scratch.name)
@@ -912,7 +965,7 @@ def start_tests(cwd, command, result, readable=(), timeout=1200, prepare=""):
         temp = result.with_suffix(".tmp")
         # The output is the project's own, and can print what the code under test read: redacted.
         temp.write_text(json.dumps({"command": command, "passed": code == 0, "code": code,
-                                    "seconds": round(time.monotonic() - began), "output": redact(output)[-50_000:]}),
+                                    "seconds": round(time.monotonic() - began), "output": redact(output)[-50_000:]} | handed),
                         encoding="utf-8")
         temp.replace(result)
 

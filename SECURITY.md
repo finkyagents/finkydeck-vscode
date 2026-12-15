@@ -178,6 +178,21 @@ A project's `prepare` command runs first, in the same sandbox but with the netwo
 be fetched. Give it a command that runs no code from the worktree: anything it runs could send what the
 sandbox lets it read over the open network.
 
+The deck can also give such a command a few variables of its own, never one that replaces one the deck sets
+itself, such as `PATH`, `HOME` or `TMPDIR`, and an output folder: an empty `out` in the run's temporary
+folder, whose path is in `DECK_OUT`. The command writes there what it wants to hand back, and the deck,
+outside the sandbox, reads it once the command ends, before it removes the temporary folder. As code under
+review wrote those files:
+
+- the deck reads only plain files directly in the folder. It follows no link, not even one put in place of the
+  folder, and leaves out folders, pipes and files with a second name (a hard link);
+- it reads at most 20 files and 5 MB in all, in the order of their names. A file that does not fit is left out
+  whole;
+- it copies what it read to a folder the command cannot write to, and the part of the deck that makes sense of
+  the files gets only that copy, so a process the command left running cannot swap a file for a link;
+- the run's result counts what was left out and names the first 100. Those names, and what the deck made of the
+  files, are redacted before they are kept.
+
 Code written to escape can still start a process outside the sandbox. Running tests in a container is
 stronger.
 
