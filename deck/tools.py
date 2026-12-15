@@ -879,16 +879,26 @@ def refuse_own(env):
             raise Hold(f"The deck sets {name} itself for a command it runs in the test sandbox: give it another name")
 
 
-def gathered(folder, gather):
+def out_of_reach(folder, cwd):
+    """The real path of `folder`, where the deck keeps what a command that writes to `cwd` must not change; a Hold
+    when it is in there. Folders are compared as the system knows them, not by how their paths are spelled."""
+    kept = Path(folder).resolve()
+    if any(parent.samefile(cwd) for parent in (kept, *kept.parents)):
+        raise Hold(f"The deck keeps no copy of a command's output files in {kept}, which the command could write to")
+    return kept
+
+
+def gathered(folder, gather, kept):
     """What `gather` makes of the plain files a command left in `folder`, and what was left out, for the run's
     result; or the `problem` that kept them from being read.
 
-    `gather` gets a copy of those files in a folder the sandbox does not let the command write to, so something
-    the command left running cannot put a link in a file's place before it is read. What it returns can quote
-    the code under test, so it is redacted, as are the names."""
+    `gather` gets a copy of those files in a new folder in `kept`, where the sandbox does not let the command write
+    (see out_of_reach; the temporary folder could be set to one in the worktree), so something the command left
+    running cannot put a link in a file's place before it is read. What it returns can quote the code under test,
+    so it is redacted, as are the names."""
     try:
         files, left = system.plain_files(folder, OUT_FILES, OUT_BYTES)
-        with tempfile.TemporaryDirectory(prefix="deck-out-") as copy:
+        with tempfile.TemporaryDirectory(prefix="deck-out-", dir=kept) as copy:
             for name, held in files.items():
                 (Path(copy) / name).write_bytes(held)
             found = json.loads(json.dumps(gather(Path(copy))))  # as the result will hold it: scrubbed reads no tuple
@@ -926,9 +936,10 @@ def start_tests(cwd, command, result, readable=(), timeout=1200, prepare="", env
     `env` holds extra variables for both; a Hold refuses one the deck sets itself. With `gather`, DECK_OUT
     names an empty folder, and once the command ends `gather` is called with a folder that holds the plain
     files it left there (see gathered); what it returns, which JSON must be able to hold, is the result's
-    `gathered`."""
+    `gathered`. That folder is made beside `result`, and a Hold refuses a `result` in the worktree."""
     extra = dict(env or {})
     refuse_own(extra)
+    kept = out_of_reach(result.parent, cwd) if gather else None
 
     def work():
         began = time.monotonic()
@@ -951,7 +962,7 @@ def start_tests(cwd, command, result, readable=(), timeout=1200, prepare="", env
                 code, ran = sandboxed(command)
                 output += ran
                 if gather and not STOPPING.is_set():
-                    handed = gathered(out, gather)
+                    handed = gathered(out, gather, kept)
                     if "problem" in handed:
                         code, output = None, f"{output}\n{handed.pop('problem')}"
             else:

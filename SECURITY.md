@@ -188,8 +188,9 @@ review wrote those files:
   folder, and leaves out folders, pipes and files with a second name (a hard link);
 - it reads at most 20 files and 5 MB in all, in the order of their names. A file that does not fit is left out
   whole;
-- it copies what it read to a folder the command cannot write to, and the part of the deck that makes sense of
-  the files gets only that copy, so a process the command left running cannot swap a file for a link;
+- it copies what it read to a folder beside the run's result, among the deck's own files, and refuses the run if
+  that is in the worktree, where the command could write to it. The part of the deck that makes sense of the files
+  gets only that copy, so a process the command left running cannot swap a file for a link;
 - the run's result counts what was left out and names the first 100. Those names, and what the deck made of the
   files, are redacted before they are kept.
 
