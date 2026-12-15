@@ -831,8 +831,7 @@ def review_in_thread(result, work):
 TEST_BASE = ("PATH", "HOME", "USER", "LANG")
 TEST_ENV = {key: os.environ[key] for key in TEST_BASE if key in os.environ}
 TEST_OWN = (*TEST_BASE, "TMPDIR", "XDG_CACHE_HOME", "DECK_OUT")  # the names only the deck sets for such a run
-# What the deck reads of the files a command leaves in its output folder, and how many of the others it names
-OUT_FILES, OUT_BYTES, OUT_NAMED = 20, 5_000_000, 100
+OUT_FILES, OUT_BYTES = 20, 5_000_000  # what the deck reads of the files a command leaves in its output folder
 TOOLCHAINS = [".gitconfig", ".gitignore_global", ".config/git", ".pyenv", ".local", ".cache", "Library/Caches",
               ".nvm", ".npm", ".volta", ".bun", ".deno", "Library/pnpm", ".pnpm-store", ".cargo", ".rustup", "go",
               ".gradle", ".m2", ".sdkman", ".asdf"]
@@ -912,7 +911,7 @@ def gathered(folder, gather, kept):
                 (Path(copy) / name).write_bytes(held)
             found = json.loads(json.dumps(gather(Path(copy))))  # as the result will hold it: scrubbed reads no tuple
         return {"gathered": scrubbed(found),
-                "left_out": {"count": len(left), "names": [redact(name) for name in left[:OUT_NAMED]]}}
+                "left_out": {"count": len(left), "names": [redact(name) for name in left]}}
     except Exception as error:  # noqa: BLE001 -- the command's files can fail it in any way, and a run with no result starts again
         return {"problem": f"Could not read what the command wrote to its output folder: {error!r}"}
 

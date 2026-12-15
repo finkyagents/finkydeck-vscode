@@ -191,7 +191,7 @@ review wrote those files:
 - it copies what it read to a folder beside the run's result, among the deck's own files, and refuses the run if
   that is in the worktree, where the command could write to it. The part of the deck that makes sense of the files
   gets only that copy, so a process the command left running cannot swap a file for a link;
-- the run's result counts what was left out and names the first 100. Those names, and what the deck made of the
+- the run's result counts what was left out and names all of it. Those names, and what the deck made of the
   files, are redacted before they are kept.
 
 Code written to escape can still start a process outside the sandbox. Running tests in a container is
