@@ -309,6 +309,30 @@ class TicketTest(ToolsTest):
                          [f"/repos/acme/widgets/issues/{number}" for number in (40, 41, 50)])
         self.assertEqual(fake.gh, [])
 
+    def test_unblock_moves_research_to_ready_and_a_decision_to_its_owner(self):
+        fake = self.fake_tools()
+
+        def row(number, body, *labels, author="OWNER"):
+            return {"number": number, "body": body, "labels": [{"name": label} for label in ("blocked", *labels)],
+                    "author_association": author}
+        fake.issue_states = {40: "CLOSED", 41: "CLOSED", 50: "OPEN"}
+        fake.blocked_rows = [
+            row(60, "**Blocked by:** Read the format, #40; Pick a corpus, #41\n", "kind:research", "guarded"),
+            row(61, "**Blocked by:** #40; #50\n", "kind:research"),
+            row(62, "**Blocked by:** #40\n", "kind:research", "parked"),
+            row(63, "**Fed by:** Read the format, #40; Pick a corpus, #41\n", "kind:decision"),
+            row(64, "**Fed by:** #40; #50\n", "kind:decision"),
+            row(65, "**Fed by:** #40\n", "kind:decision", "parked"),
+            row(66, "**Fed by:** #40\n", "kind:decision", author="NONE"),
+            row(67, "**Fed by:** #40\n", "kind:research"),  # only a decision is fed
+            row(68, "**Blocked by:** #50\n**Fed by:** #40\n", "kind:decision"),  # fed, and still waiting on #50
+            row(69, "**Blocked by:** nothing\n**Fed by:** #40\n", "kind:decision"),
+        ]
+        labels = config.DEFAULTS["labels"] | {"owner": "for-the-owner"}
+        self.assertEqual(tools.unblock(labels, "acme/widgets"), [60, 63, 69])
+        self.assertEqual([(call[1].split("/")[5], call[2]["labels"]) for call in fake.api if call[0] == "POST"],
+                         [("60", ["ready-for-agent"]), ("63", ["for-the-owner"]), ("69", ["for-the-owner"])])
+
     def test_unblock_reads_past_pull_requests_to_200_issues_and_no_further(self):
         fake = self.fake_tools()
         fake.issue_states = {40: "CLOSED"}
