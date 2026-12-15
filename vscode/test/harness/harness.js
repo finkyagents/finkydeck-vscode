@@ -334,7 +334,7 @@
     answers: [{ at: NOW - 7200, text: "Use the per-key limit, not per-IP." }], tickets: [], session_id: "77aa11bb",
     notes: ["Lines against the base after round 1: +62/\u22123 src · +91/\u22120 tests · +0/\u22120 test data · +4/\u22121 other",
       "Lines against the base after round 2: +48/\u22123 src · +91/\u22120 tests · +0/\u22120 test data · +4/\u22121 other",
-      "Moved to ready-for-agent: #42, #48", "<b>A note</b> stays text", "Runs on claude-opus-5-5 at high effort",
+      "Unblocked: #42, #48", "<b>A note</b> stays text", "Runs on claude-opus-5-5 at high effort",
       "Tokens: claude-opus-5-5 1.2M in (1.1M cached), 42k out; claude-haiku-5-5 80k in (60k cached), 3k out"], tickets_task: 52,
     pulls: ["https://github.com/acme/app/pull/87", "javascript:alert(1)"],
   };

@@ -302,13 +302,13 @@ TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 REFERENCE = re.compile(r"(?<![\w/.-])(?:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#([0-9]+)\b")
 
 
-def blockers(body):
-    """The entries of a ticket's Blocked by line, each {"text", "refs"}, split at ";": [] when it says
+def blockers(body, line="Blocked by"):
+    """The entries of a ticket's Blocked by line, or of another `line` written the same way, each {"text", "refs"}, split at ";": [] when it says
     "nothing" (or "none"), None when there is no such line. Each ref is {"repo", "number"}: repo is the
     "owner/name" an `owner/name#7` reference names, lowercased, and None for a plain `#7`, an issue of
     the ticket's own repository. An entry with no reference is work that has no ticket yet, or the
     owner's own."""
-    found = re.search(r"^\*\*Blocked by:\*\*(.*)$", body or "", re.MULTILINE)
+    found = re.search(rf"^\*\*{re.escape(line)}:\*\*(.*)$", body or "", re.MULTILINE)
     if not found:
         return None
     entries = [entry.strip() for entry in found[1].split(";") if entry.strip()]
@@ -320,35 +320,52 @@ def blockers(body):
     return [{"text": entry, "refs": [{"repo": repo, "number": number} for repo, number in refs(entry)]} for entry in entries]
 
 
-def blocked_by(body):
-    """The issue numbers on a ticket's Blocked by line, or None when the line is missing, says
+def blocked_by(body, line="Blocked by"):
+    """The issue numbers on a ticket's Blocked by line, or on another `line` written the same way, or None when the line is missing, says
     nothing, or has an entry without a number: an entry without a number counts as open. So does one
     that names another repository's issue (`owner/name#7`), which this cannot look up by number."""
-    entries = blockers(body)
+    entries = blockers(body, line)
     if not entries or not all(entry["refs"] for entry in entries) or any(
             ref["repo"] for entry in entries for ref in entry["refs"]):
         return None
     return sorted({ref["number"] for entry in entries for ref in entry["refs"]})
 
 
+def next_label(row, labels):
+    """The label a blocked issue moves to and the issues that have to close first; None for one that stays.
+    Research, implementation and spike tickets wait for their Blocked by line and become ready. A decision
+    waits for the research on its Fed by line, and for its Blocked by line when that names anything, and
+    goes to the owner: an agent is not to take it as ready work."""
+    names = {label["name"] for label in row["labels"]}
+    if row.get("author_association") not in TRUSTED or labels["parked"] in names:
+        return None
+    body = row["body"]
+    if {labels["research"], labels["implementation"], labels["spike"]} & names:
+        waits = blocked_by(body)
+        return (labels["ready"], waits) if waits else None
+    if labels["decision"] not in names:
+        return None
+    fed, waits = blocked_by(body, "Fed by"), blocked_by(body) if blockers(body) else []
+    return (labels["owner"], fed + waits) if fed and waits is not None else None
+
+
 def unblock(labels, repo):
-    """Move each blocked implementation or spike ticket whose blockers have all closed to the ready
-    label, as /next-issue does. Returns the numbers it moved. Only tickets written by the repository's
+    """Move each blocked ticket whose blockers have all closed to the ready label, and each blocked
+    decision whose research has all closed to the owner's label (next_label). Returns the numbers it moved. Only tickets written by the repository's
     owner, members and collaborators are moved, the rule Run applies, since an issue's author can edit
-    its Blocked by line. `labels` is the deck's [labels] setting; `repo` the project's repository."""
+    its lines. `labels` is the deck's [labels] setting; `repo` the project's repository."""
     from . import github  # here, not at the top: deck.github imports this module
     states, moved = {}, []
     for row in github.labelled(repo, labels["blocked"]):
-        names = {label["name"] for label in row["labels"]}
-        blockers = blocked_by(row["body"])
-        if (row.get("author_association") not in TRUSTED or not {labels["implementation"], labels["spike"]} & names
-                or labels["parked"] in names or not blockers):
+        found = next_label(row, labels)
+        if not found:
             continue
-        for number in blockers:
+        label, waits = found
+        for number in waits:
             if number not in states:
                 states[number] = github.issue_state(repo, number)
-        if all(states[number] == "CLOSED" for number in blockers):
-            github.edit_issue(repo, row["number"], add_labels=[labels["ready"]], remove_labels=[labels["blocked"]])
+        if all(states[number] == "CLOSED" for number in waits):
+            github.edit_issue(repo, row["number"], add_labels=[label], remove_labels=[labels["blocked"]])
             moved.append(row["number"])
     return sorted(moved)
 

@@ -3391,8 +3391,8 @@ def unlocked(repo, tree):
 
 
 def unblock(cfg, task):
-    """After a merge, once GitHub has closed the task's issue, move the tickets it was blocking to
-    the ready label. A public project's pull request closes nothing, so the deck closes the private issue
+    """After a merge, once GitHub has closed the task's issue, move the tickets and
+    decisions that waited on it to their next label (tools.unblock). A public project's pull request closes nothing, so the deck closes the private issue
     itself first. Tried once a minute for unblock_give_up_minutes; a failure is shown on the card,
     never held."""
     task["unblock_checked"] = time.time()

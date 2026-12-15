@@ -422,7 +422,7 @@ def fix_notes(task):
     return found
 
 
-def notes(task, cfg=None):
+def notes(task):
     """What else to know about a task, one plain line each: the spec it writes, a session stopped at the
     time limit after its report, and the tickets its merge unblocked. Where the page can go (the tickets
     task, linked pull requests) is in fields of their own."""
@@ -438,8 +438,7 @@ def notes(task, cfg=None):
     if task.get("overran"):
         found.append(f"Stopped at the {task['overran']}-minute limit after it wrote its report; its work went on")
     if task.get("unblocked"):
-        ready = (cfg or config.DEFAULTS)["labels"]["ready"]
-        found.append(f"Moved to {ready}: " + ", ".join(f"#{number}" for number in task["unblocked"]))
+        found.append("Unblocked: " + ", ".join(f"#{number}" for number in task["unblocked"]))
     elif task.get("unblock") in ("pending", "gave up") and task.get("unblock_error"):
         verb = "Unblocking tickets gave up" if task["unblock"] == "gave up" else "Unblocking tickets waits"
         found.append(f"{verb}: {task['unblock_error']}")
@@ -507,7 +506,7 @@ def task_view(task, cfg=None):
         "asked": (task.get("asked_card") or task.get("asked") or "")[-4000:], "last": (task.get("last") or "")[-4000:],
         "attachable": attach is not None, "attach": attach, "attach_env": attach_env(task, cfg) if attach else {},
         "worktree": str(tasks.work(task)) if task.get("worktree") and tasks.work(task).exists() else None,
-        "notes": notes(task, cfg), "actions": allowed(task, cfg), "tickets_task": task.get("tickets_task"),
+        "notes": notes(task), "actions": allowed(task, cfg), "tickets_task": task.get("tickets_task"),
         # Pull requests the session linked (a command task opens its own), other than the one Accept opened.
         "pulls": [url for url in task.get("pulls", []) if url != task.get("pr")]}
 
