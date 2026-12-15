@@ -1014,7 +1014,12 @@ class OutputFolderTest(ToolsTest):
         result.unlink(missing_ok=True)
         # Windows starts no command without these, and a run there has no environment of its own yet.
         needed = {name: os.environ[name] for name in ("SYSTEMROOT", "COMSPEC", "PATHEXT") if WINDOWS and name in os.environ}
-        with patch.object(system, "sandboxed", lambda profile, args: system.startable([starts, *args[1:]])), \
+        self.rules = []  # the sandbox profile of each command the run started
+
+        def sandboxed(profile, args):
+            self.rules.append(profile)
+            return system.startable([starts, *args[1:]])
+        with patch.object(system, "sandboxed", sandboxed), \
                 patch.object(tools, "TEST_ENV", tools.TEST_ENV | needed), inline_threads():
             tools.start_tests(self.repo, "probe", result, **options)
         return json.loads(result.read_text(encoding="utf-8")) if result.exists() else None
@@ -1095,15 +1100,34 @@ class OutputFolderTest(ToolsTest):
                                  "    Path(os.environ['DECK_OUT'], f'{number:03}').write_bytes(b'')", gather=self.sizes)
         self.assertEqual(outcome["left_out"], {"count": 130, "names": [f"{number:03}" for number in range(20, 150)]})
 
-    def test_the_copy_is_out_of_the_commands_reach_where_the_temporary_folder_is_in_the_worktree(self):
-        inside, seen = self.repo / "tmp", []
-        inside.mkdir()
-        with patch.object(tempfile, "tempdir", str(inside)):
-            outcome = self.run_probe("Path(os.environ['DECK_OUT'], 'a').write_text('mine', encoding='utf-8')",
-                                     gather=lambda folder: seen.append(folder.resolve()) or self.sizes(folder))
-        self.assertEqual(outcome["gathered"], {"a": 4}, outcome["output"])
-        self.assertFalse(seen[0].is_relative_to(self.repo), seen)
-        self.assertFalse(seen[0].exists())
+    def test_a_prepare_step_that_swaps_the_scratch_folder_for_a_link_moves_neither_the_rules_nor_what_is_read(self):
+        # macOS's sandbox lets a command rename the very folder it may write to, and put a link in its place.
+        outside = Path(self.temp.name) / "outside"
+        (outside / "out").mkdir(parents=True)
+        (outside / "out" / "secret.txt").write_text("not yours", encoding="utf-8")
+        outcome = self.run_probe("scratch = Path(os.environ['TMPDIR'])\n"
+                                 "if sys.argv[1:]:\n"
+                                 "    scratch.rename('moved')\n"
+                                 "    scratch.symlink_to(os.environ['OUTSIDE'], target_is_directory=True)\n"
+                                 "    Path('link').write_text(str(scratch), encoding='utf-8')\n"
+                                 "else:\n"
+                                 "    Path('moved', 'out', 'a').write_text('mine', encoding='utf-8')",
+                                 prepare="probe deps", env={"OUTSIDE": str(outside)}, gather=self.sizes)
+        Path((self.repo / "link").read_text(encoding="utf-8")).unlink()
+        first, second = self.rules
+        self.assertIn("(deny network*)", second)
+        self.assertNotIn(subpath(outside.resolve()), second)
+        writes = [[line for line in rules.splitlines() if line.startswith("(allow file-write* ")] for rules in (first, second)]
+        self.assertEqual(writes[0], writes[1])
+        self.assertEqual([path.name for path in outside.rglob("*")], ["out", "secret.txt"])  # nor did the deck write there
+        if WINDOWS:  # which holds no folder open: the link is refused instead
+            self.assertIn("Could not read what the command wrote to its output folder", outcome["output"])
+        else:
+            self.assertEqual(outcome["gathered"], {"a": 4}, outcome["output"])
+
+    def test_a_command_finds_no_sandbox_rules_in_its_scratch_folder(self):
+        outcome = self.run_probe("print(sorted(os.listdir(os.environ['TMPDIR'])))", gather=self.sizes)
+        self.assertEqual(outcome["output"].strip(), "['out']")
 
     def test_a_run_that_gathers_is_refused_where_the_command_could_write_to_the_copy(self):
         within = self.repo / "kept"
@@ -1115,6 +1139,15 @@ class OutputFolderTest(ToolsTest):
                 with self.assertRaisesRegex(tools.Hold, "could write to"):
                     tools.start_tests(self.repo, "probe", folder / "result.json", gather=self.sizes)
                 spawn.assert_not_called()
+
+    def test_a_run_that_gathers_is_refused_where_the_temporary_folder_is_in_the_worktree(self):
+        inside = self.repo / "tmp"
+        inside.mkdir()
+        with patch.object(tempfile, "tempdir", str(inside)):
+            with self.assertRaisesRegex(tools.Hold, "could write to"):
+                self.run_probe("Path('ran').touch()", gather=self.sizes)
+            self.assertEqual(self.run_probe("print('ran')")["output"].strip(), "ran")  # one that gathers nothing runs as before
+        self.assertEqual(list(inside.iterdir()), [])
 
     def test_what_is_gathered_is_redacted_before_it_is_kept(self):
         fake = REDACT_CASES["cases"][2]
@@ -1176,6 +1209,25 @@ class OutputFolderTest(ToolsTest):
                           gather=lambda folder: (folder / "a").read_text(encoding="utf-8"))
         outcome = finished(result)
         self.assertEqual(outcome.get("gathered"), "more", outcome["output"])
+
+    @unittest.skipIf(NESTED, "no sandbox-exec here, or already inside a sandbox")
+    def test_the_sandbox_refuses_a_write_through_a_link_put_in_place_of_the_scratch_folder(self):
+        outside = Path(self.temp.name) / "outside"
+        outside.mkdir()
+        (self.repo / "first.py").write_text("import os, sys\nfrom pathlib import Path\n"
+                                            "scratch = Path(os.environ['TMPDIR'])\nscratch.rename('moved')\n"
+                                            "scratch.symlink_to(sys.argv[1])\n"
+                                            "Path('link').write_text(str(scratch))\n", encoding="utf-8")
+        (self.repo / "second.py").write_text("import os\nfrom pathlib import Path\n"
+                                             "Path('moved', 'out', 'a').write_text('mine')\n"
+                                             "try:\n    Path(os.environ['TMPDIR'], 'planted').write_text('mine')\n"
+                                             "except PermissionError:\n    print('refused')\n", encoding="utf-8")
+        result = Path(self.temp.name) / "result.json"
+        tools.start_tests(self.repo, "python3 second.py", result, prepare=f"python3 first.py {outside}", gather=self.sizes)
+        outcome = finished(result)
+        Path((self.repo / "link").read_text(encoding="utf-8")).unlink()
+        self.assertEqual((outcome["output"].strip(), outcome.get("gathered")), ("refused", {"a": 4}))
+        self.assertEqual(list(outside.iterdir()), [])
 
 
 class ClaudeQuotaTest(ToolsTest):
