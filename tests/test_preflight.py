@@ -111,7 +111,7 @@ class PreflightTest(ProjectTest):
 
     def test_windows_runs_no_command_under_a_sandbox_it_does_not_have(self):
         with patch.object(system, "SANDBOX", False), self.assertRaisesRegex(OSError, "Windows has no test sandbox"):
-            system.sandboxed("profile.sb", ["make", "test"])
+            system.sandboxed("(version 1)", ["make", "test"])
 
     def test_the_deck_has_a_sandbox_everywhere_but_windows(self):
         self.assertIs(system.SANDBOX, not system.WINDOWS)
@@ -125,9 +125,9 @@ class PreflightTest(ProjectTest):
             self.assertIsNone(preflight.sandbox_check("widgets", self.cfg["projects"]["widgets"]))
         with patch.object(system, "WINDOWS", False), patch.object(system, "SANDBOX", False), \
                 self.assertRaisesRegex(OSError, "Windows has no test sandbox"):
-            system.sandboxed("profile.sb", ["make", "test"])
+            system.sandboxed("(version 1)", ["make", "test"])
         with patch.object(system, "WINDOWS", True), patch.object(system, "SANDBOX", True):
-            self.assertEqual(system.sandboxed("profile.sb", ["make", "test"]), ["sandbox-exec", "-f", "profile.sb", "make", "test"])
+            self.assertEqual(system.sandboxed("(version 1)", ["make", "test"]), ["sandbox-exec", "-p", "(version 1)", "make", "test"])
 
     def test_create_labels_creates_only_the_missing_ones(self):
         for name in ("parked", "kind:spike"):

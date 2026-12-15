@@ -1,7 +1,8 @@
 """The calls that tie the deck to one operating system. Every other module reaches them through here, so a
 port to another platform has this one module to change.
 
-Today: an exclusive lock on a file, opening a file or a folder without following a link at its path, whether a
+Today: an exclusive lock on a file, opening a file or a folder without following a link at its path, reading the
+plain files of a folder that code the deck does not trust wrote to, whether a
 file is the user's own and only theirs to write, running a command inside a folder given as an open
 descriptor, whether a process runs, when it began and the environment it was started with, starting a command in a process group of its own and ending that group,
 starting one that outlives the deck, leaves its pid and exit status in files and holds a lock while it runs,
@@ -184,6 +185,70 @@ def open_folder(path, dir_fd=None, follow=False):
     if WINDOWS:
         raise OSError(errno.ENOSYS, "Windows opens no folder as a descriptor", str(path))
     return os.open(path, os.O_RDONLY | os.O_DIRECTORY | (0 if follow else os.O_NOFOLLOW), dir_fd=dir_fd)
+
+
+@contextlib.contextmanager
+def held_folder(path):
+    """The folder at `path` held open as a descriptor while the block runs, so it is still that one whatever is put at
+    `path` meanwhile; None on Windows, which opens no folder."""
+    held = None if WINDOWS else open_folder(path)
+    try:
+        yield held
+    finally:
+        if held is not None:
+            os.close(held)
+
+
+def plain_files(folder, held, most, size):
+    """The plain files directly in `folder`, a folder that code the deck does not trust wrote to and may still be
+    writing to: the contents of at most `most` of them, `size` bytes in all, by name, and the names of everything
+    else there. They are taken in the order of their names, and one that does not fit is left out whole.
+
+    `held` is the folder above it, which that code could have moved, as held_folder gave it before the code ran:
+    `folder` is the one of its name in there. No link is followed, one at `folder` included (an OSError), and each
+    file is read through the descriptor it was checked by, inside the folder opened here, so one swapped for a
+    link meanwhile leads nowhere. Windows, with no folder open, reaches each by its path, and refuses a link at
+    `folder` or the folder above it."""
+    handle = None if held is None else open_folder(Path(folder).name, dir_fd=held)
+    try:
+        if handle is None:
+            refuse_link(Path(folder).parent, None)
+            refuse_link(folder, None)
+        with os.scandir(folder if handle is None else handle) as entries:
+            names = sorted(entry.name for entry in entries)
+        taken, left = {}, []
+        for name in names:
+            path = Path(folder) / name if handle is None else name
+            held = plain_file(path, size, handle) if len(taken) < most else None
+            if held is None:
+                left.append(name)
+            else:
+                taken[name] = held
+                size -= len(held)
+        return taken, left
+    finally:
+        if handle is not None:
+            os.close(handle)
+
+
+def plain_file(path, size, dir_fd):
+    """What the file at `path` holds, or None when it is no plain file, has a second name (a hard link, whose other
+    name may be anywhere), holds more than `size` bytes or cannot be read."""
+    try:
+        handle = open_no_follow(path, os.O_RDONLY | NO_WAIT, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        found = os.fstat(handle)
+        if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1 or found.st_size > size:
+            return None
+        with os.fdopen(handle, "rb", closefd=False) as file:
+            held = file.read(size + 1)  # it may have grown since
+        return held if len(held) <= size else None
+    except OSError:
+        return None
+    finally:
+        os.close(handle)
 
 
 def private_file(found, handle=None):
@@ -548,12 +613,18 @@ def writable_again(function, name, error):
     function(name)
 
 
+def has_sandbox():
+    """Whether this platform has the sandbox that `sandboxed` wraps a command in."""
+    return SANDBOX
+
+
 def sandboxed(profile, args):
-    """The command line that runs `args` under the sandbox profile in the file `profile`. Windows has no such
-    sandbox, and the deck runs no project command without one: there it is refused."""
-    if not SANDBOX:
+    """The command line that runs `args` under the sandbox profile `profile`, its text: a file of it would have to
+    be kept from the commands it is for. Windows has no such sandbox, and the deck runs no project command
+    without one: there it is refused."""
+    if not has_sandbox():
         raise OSError(errno.ENOSYS, "Windows has no test sandbox")
-    return ["sandbox-exec", "-f", str(profile), *args]
+    return ["sandbox-exec", "-p", profile, *args]
 
 
 def readable(pipe, timeout):

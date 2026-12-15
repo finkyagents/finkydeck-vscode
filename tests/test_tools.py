@@ -18,7 +18,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from support import REDACT_CASES, ROOT, DeckTest, fake_command, inline_threads, private
+from support import REDACT_CASES, ROOT, WINDOWS, DeckTest, fake_command, inline_threads, private
 from windows_gaps import skip_gaps
 
 from deck import config, github, system, tools
@@ -1024,6 +1024,234 @@ class SandboxTest(ToolsTest):
         self.assertIn("(deny file-write*)", profile)  # only the network rules lift
         self.assertIn("(deny network*)", tools.sandbox_profile(["/tmp/x"]))
         self.assertIn('(literal "/usr/bin/osascript")', profile)  # what deck.system lists as ways out stays denied
+
+
+class OutputFolderTest(ToolsTest):
+    """What a run takes beside its command, and what it hands back from its output folder. The command here is a fake one
+    that runs without the sandbox, which macOS does not nest and Windows does not have; the last test has it."""
+
+    def run_probe(self, body, **options):
+        """The result of a run whose command is the Python in `body`."""
+        probe = fake_command(Path(self.temp.name) / "probe", f"#!{sys.executable}\nimport os, sys\nfrom pathlib import Path\n{body}")
+        starts = f"{probe}.cmd" if WINDOWS else str(probe)
+        result = Path(self.temp.name) / "result.json"
+        result.unlink(missing_ok=True)
+        # Windows starts no command without these, and a run there has no environment of its own yet.
+        needed = {name: os.environ[name] for name in ("SYSTEMROOT", "COMSPEC", "PATHEXT") if WINDOWS and name in os.environ}
+        self.rules = []  # the sandbox profile of each command the run started
+
+        def sandboxed(profile, args):
+            self.rules.append(profile)
+            return system.startable([starts, *args[1:]])
+        with patch.object(system, "sandboxed", sandboxed), \
+                patch.object(tools, "TEST_ENV", tools.TEST_ENV | needed), inline_threads():
+            tools.start_tests(self.repo, "probe", result, **options)
+        return json.loads(result.read_text(encoding="utf-8")) if result.exists() else None
+
+    @staticmethod
+    def sizes(folder):
+        return {path.name: path.stat().st_size for path in folder.iterdir()}
+
+    def test_a_run_gets_an_extra_variable_and_hands_back_what_the_command_wrote(self):
+        seen = {}
+
+        def gather(folder):
+            out = Path((self.repo / "where").read_text(encoding="utf-8"))
+            seen.update(out=out, there=(out / "note.txt").is_file(), apart=not folder.is_relative_to(out.parent))
+            return {"note": (folder / "note.txt").read_text(encoding="utf-8")}
+        outcome = self.run_probe("out = os.environ['DECK_OUT']\n"
+                                 "Path('where').write_text(out, encoding='utf-8')\n"
+                                 "Path(out, 'note.txt').write_text(os.environ['EXTRA'], encoding='utf-8')\n"
+                                 "sys.exit(3)", env={"EXTRA": "more"}, gather=gather)
+        self.assertEqual(outcome["gathered"], {"note": "more"}, outcome["output"])
+        self.assertEqual(outcome["left_out"], {"count": 0, "names": []})
+        self.assertEqual((outcome["code"], outcome["passed"]), (3, False))  # a command that found something still hands it back
+        self.assertTrue(seen["there"])  # the scratch folder was still there
+        self.assertTrue(seen["apart"])  # what is read is a copy that nothing the command left running can change
+        self.assertFalse(seen["out"].parent.exists())
+
+    def test_without_gather_a_run_has_no_output_folder_and_its_result_is_as_it_was(self):
+        outcome = self.run_probe("print(os.environ.get('DECK_OUT'), os.environ.get('EXTRA'))")
+        self.assertEqual(outcome["output"].strip(), "None None")
+        self.assertEqual(set(outcome), {"command", "passed", "code", "seconds", "output"})
+
+    def test_a_link_or_anything_but_a_plain_file_in_the_output_folder_is_named_and_not_read(self):
+        outside = Path(self.temp.name) / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("not yours", encoding="utf-8")
+        outcome = self.run_probe("out, outside = Path(os.environ['DECK_OUT']), Path(os.environ['OUTSIDE'])\n"
+                                 "(out / 'plain').write_text('mine', encoding='utf-8')\n"
+                                 "(out / 'folder').mkdir()\n"
+                                 "(out / 'folder' / 'deeper').write_text('deeper', encoding='utf-8')\n"
+                                 "(out / 'link').symlink_to(outside / 'secret.txt')\n"
+                                 "(out / 'linked-folder').symlink_to(outside, target_is_directory=True)\n"
+                                 "(out / 'hard').hardlink_to(outside / 'secret.txt')\n"
+                                 "getattr(os, 'mkfifo', Path.touch)(out / 'pipe')\n",
+                                 env={"OUTSIDE": str(outside)},
+                                 gather=lambda folder: {path.name: path.read_text(encoding="utf-8") for path in folder.iterdir()})
+        left = ["folder", "hard", "link", "linked-folder"]
+        if hasattr(os, "mkfifo"):
+            left.append("pipe")
+        else:
+            self.assertEqual(outcome["gathered"].pop("pipe"), "")  # an empty file where there are no pipes
+        self.assertEqual(outcome["gathered"], {"plain": "mine"}, outcome["output"])
+        self.assertEqual(outcome["left_out"], {"count": len(left), "names": left})
+
+    def test_an_output_folder_that_is_itself_a_link_is_not_read(self):
+        outside = Path(self.temp.name) / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("not yours", encoding="utf-8")
+        outcome = self.run_probe("out = Path(os.environ['DECK_OUT'])\nout.rmdir()\n"
+                                 "out.symlink_to(os.environ['OUTSIDE'], target_is_directory=True)",
+                                 env={"OUTSIDE": str(outside)}, gather=self.sizes)
+        self.assertNotIn("gathered", outcome)
+        self.assertEqual((outcome["code"], outcome["passed"]), (None, False))
+        self.assertIn("Could not read what the command wrote to its output folder", outcome["output"])
+
+    def test_files_past_the_count_or_the_size_are_named_and_not_read(self):
+        outcome = self.run_probe("for number in range(21):\n"
+                                 "    Path(os.environ['DECK_OUT'], f'{number:02}').write_bytes(b'x')", gather=self.sizes)
+        self.assertEqual(outcome["gathered"], {f"{number:02}": 1 for number in range(20)}, outcome["output"])
+        self.assertEqual(outcome["left_out"], {"count": 1, "names": ["20"]})
+        # A file that does not fit is left out whole, as half of one says nothing; a smaller one after it is read.
+        outcome = self.run_probe("for name, size in (('a', 3_000_000), ('b', 2_000_001), ('c', 2_000_000), ('d', 1)):\n"
+                                 "    Path(os.environ['DECK_OUT'], name).write_bytes(b'x' * size)", gather=self.sizes)
+        self.assertEqual(outcome["gathered"], {"a": 3_000_000, "c": 2_000_000}, outcome["output"])
+        self.assertEqual(outcome["left_out"], {"count": 2, "names": ["b", "d"]})
+
+    def test_every_entry_left_out_is_named_however_many_there_are(self):
+        outcome = self.run_probe("for number in range(150):\n"
+                                 "    Path(os.environ['DECK_OUT'], f'{number:03}').write_bytes(b'')", gather=self.sizes)
+        self.assertEqual(outcome["left_out"], {"count": 130, "names": [f"{number:03}" for number in range(20, 150)]})
+
+    def test_a_prepare_step_that_swaps_the_scratch_folder_for_a_link_moves_neither_the_rules_nor_what_is_read(self):
+        # macOS's sandbox lets a command rename the very folder it may write to, and put a link in its place.
+        outside = Path(self.temp.name) / "outside"
+        (outside / "out").mkdir(parents=True)
+        (outside / "out" / "secret.txt").write_text("not yours", encoding="utf-8")
+        outcome = self.run_probe("scratch = Path(os.environ['TMPDIR'])\n"
+                                 "if sys.argv[1:]:\n"
+                                 "    scratch.rename('moved')\n"
+                                 "    scratch.symlink_to(os.environ['OUTSIDE'], target_is_directory=True)\n"
+                                 "    Path('link').write_text(str(scratch), encoding='utf-8')\n"
+                                 "else:\n"
+                                 "    Path('moved', 'out', 'a').write_text('mine', encoding='utf-8')",
+                                 prepare="probe deps", env={"OUTSIDE": str(outside)}, gather=self.sizes)
+        Path((self.repo / "link").read_text(encoding="utf-8")).unlink()
+        first, second = self.rules
+        self.assertIn("(deny network*)", second)
+        self.assertNotIn(subpath(outside.resolve()), second)
+        writes = [[line for line in rules.splitlines() if line.startswith("(allow file-write* ")] for rules in (first, second)]
+        self.assertEqual(writes[0], writes[1])
+        self.assertEqual([path.name for path in outside.rglob("*")], ["out", "secret.txt"])  # nor did the deck write there
+        if WINDOWS:  # which holds no folder open: the link is refused instead
+            self.assertIn("Could not read what the command wrote to its output folder", outcome["output"])
+        else:
+            self.assertEqual(outcome["gathered"], {"a": 4}, outcome["output"])
+
+    def test_a_command_finds_no_sandbox_rules_in_its_scratch_folder(self):
+        outcome = self.run_probe("print(sorted(os.listdir(os.environ['TMPDIR'])))", gather=self.sizes)
+        self.assertEqual(outcome["output"].strip(), "['out']")
+
+    def test_a_run_that_gathers_is_refused_where_the_command_could_write_to_the_copy(self):
+        within = self.repo / "kept"
+        within.mkdir()
+        link = Path(self.temp.name) / "link"
+        link.symlink_to(within, target_is_directory=True)
+        for folder in (self.repo, within, link):
+            with self.subTest(folder.name), patch.object(tools, "spawn") as spawn:
+                with self.assertRaisesRegex(tools.Hold, "could write to"):
+                    tools.start_tests(self.repo, "probe", folder / "result.json", gather=self.sizes)
+                spawn.assert_not_called()
+
+    def test_a_run_that_gathers_is_refused_where_the_temporary_folder_is_in_the_worktree(self):
+        inside = self.repo / "tmp"
+        inside.mkdir()
+        with patch.object(tempfile, "tempdir", str(inside)):
+            with self.assertRaisesRegex(tools.Hold, "could write to"):
+                self.run_probe("Path('ran').touch()", gather=self.sizes)
+            self.assertEqual(self.run_probe("print('ran')")["output"].strip(), "ran")  # one that gathers nothing runs as before
+        self.assertEqual(list(inside.iterdir()), [])
+
+    def test_what_is_gathered_is_redacted_before_it_is_kept(self):
+        fake = REDACT_CASES["cases"][2]
+        outcome = self.run_probe("Path(os.environ['DECK_OUT'], 'a').write_text(os.environ['EXTRA'], encoding='utf-8')",
+                                 env={"EXTRA": fake["text"]},
+                                 gather=lambda folder: ({"text": (folder / "a").read_text(encoding="utf-8")},))
+        self.assertEqual(outcome["gathered"], [{"text": fake["redacted"]}])
+
+    def test_a_name_gathered_as_a_key_is_redacted_and_none_is_lost(self):
+        fake = REDACT_CASES["cases"][3]
+        outcome = self.run_probe("for end in 'AB':\n"
+                                 "    Path(os.environ['DECK_OUT'], os.environ['EXTRA'] + end).write_bytes(b'x')",
+                                 env={"EXTRA": fake["text"]}, gather=lambda folder: {"files": self.sizes(folder)})
+        self.assertEqual(outcome["gathered"], {"files": {fake["redacted"]: 1, f"{fake['redacted']} (2)": 1}}, outcome["output"])
+
+    def test_a_gather_that_fails_leaves_a_result_that_says_so(self):
+        # With no result the deck would take the run for one cut short, and start it again without end.
+        def refuses(folder):
+            raise KeyError("runs")
+        for gather in (refuses, lambda folder: object()):
+            outcome = self.run_probe("print('ran')", gather=gather)
+            self.assertNotIn("gathered", outcome)
+            self.assertEqual((outcome["code"], outcome["passed"]), (None, False))
+            self.assertRegex(outcome["output"], r"(?s)ran.*Could not read what the command wrote to its output folder: (Key|Type)Error")
+
+    def test_a_variable_the_deck_sets_is_refused_and_nothing_runs(self):
+        for name in ("PATH", "HOME", "USER", "LANG", "TMPDIR", "XDG_CACHE_HOME", "DECK_OUT", "Path"):
+            with self.subTest(name), self.assertRaisesRegex(tools.Hold, f"sets {name} itself"):
+                self.run_probe("Path('ran').touch()", env={"EXTRA": "fine", name: "/elsewhere"})
+        self.assertEqual(list(self.repo.iterdir()), [])
+
+    def test_a_deck_that_is_stopping_gathers_nothing_and_writes_no_result(self):
+        gathered = []
+        tools.STOPPING.set()
+        self.assertIsNone(self.run_probe("print('ran')", gather=gathered.append))
+        self.assertEqual(gathered, [])
+        tools.STOPPING.clear()
+        self.assertIsNone(self.run_probe("print('ran')", gather=lambda folder: tools.STOPPING.set()))  # stopped as it reads
+
+    def test_a_prepare_step_that_fails_names_what_did_not_run_and_gathers_nothing(self):
+        gathered = []
+        outcome = self.run_probe("sys.exit(4 if sys.argv[1:] else 0)", prepare="probe deps", what="the lint command",
+                                 gather=gathered.append)
+        self.assertTrue(outcome["output"].startswith("`probe deps` failed before the lint command ran (exit code 4)."), outcome)
+        self.assertEqual((gathered, "gathered" in outcome), ([], False))
+        self.assertIn("failed before the tests ran", self.run_probe("sys.exit(4)", prepare="probe deps")["output"])
+
+    def test_whether_there_is_a_sandbox_is_what_decides_if_a_command_is_wrapped_in_one(self):
+        for there in (True, False):
+            with patch.object(system, "SANDBOX", there):
+                self.assertIs(system.has_sandbox(), there)
+        self.assertIs(system.has_sandbox(), not WINDOWS)
+
+    @unittest.skipIf(NESTED, "no sandbox-exec here, or already inside a sandbox")
+    def test_a_sandboxed_command_can_write_to_its_output_folder(self):
+        result = Path(self.temp.name) / "result.json"
+        probe = "import os; open(os.environ['DECK_OUT'] + '/a', 'w').write(os.environ['EXTRA'])"
+        tools.start_tests(self.repo, f'python3 -c "{probe}"', result, env={"EXTRA": "more"},
+                          gather=lambda folder: (folder / "a").read_text(encoding="utf-8"))
+        outcome = finished(result)
+        self.assertEqual(outcome.get("gathered"), "more", outcome["output"])
+
+    @unittest.skipIf(NESTED, "no sandbox-exec here, or already inside a sandbox")
+    def test_the_sandbox_refuses_a_write_through_a_link_put_in_place_of_the_scratch_folder(self):
+        outside = Path(self.temp.name) / "outside"
+        outside.mkdir()
+        (self.repo / "first.py").write_text("import os, sys\nfrom pathlib import Path\n"
+                                            "scratch = Path(os.environ['TMPDIR'])\nscratch.rename('moved')\n"
+                                            "scratch.symlink_to(sys.argv[1])\n"
+                                            "Path('link').write_text(str(scratch))\n", encoding="utf-8")
+        (self.repo / "second.py").write_text("import os\nfrom pathlib import Path\n"
+                                             "Path('moved', 'out', 'a').write_text('mine')\n"
+                                             "try:\n    Path(os.environ['TMPDIR'], 'planted').write_text('mine')\n"
+                                             "except PermissionError:\n    print('refused')\n", encoding="utf-8")
+        result = Path(self.temp.name) / "result.json"
+        tools.start_tests(self.repo, "python3 second.py", result, prepare=f"python3 first.py {outside}", gather=self.sizes)
+        outcome = finished(result)
+        Path((self.repo / "link").read_text(encoding="utf-8")).unlink()
+        self.assertEqual((outcome["output"].strip(), outcome.get("gathered")), ("refused", {"a": 4}))
+        self.assertEqual(list(outside.iterdir()), [])
 
 
 class ClaudeQuotaTest(ToolsTest):

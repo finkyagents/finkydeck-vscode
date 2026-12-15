@@ -176,7 +176,26 @@ A project's `test` command runs under macOS `sandbox-exec`, with a minimal envir
 
 A project's `prepare` command runs first, in the same sandbox but with the network open, so packages can
 be fetched. Give it a command that runs no code from the worktree: anything it runs could send what the
-sandbox lets it read over the open network.
+sandbox lets it read over the open network. The rules for both commands are worked out before the first one
+runs and are kept in no file, so `prepare` cannot change what the next command may write to, not even by putting
+a link in the place of the temporary folder.
+
+The deck can also give such a command a few variables of its own, never one that replaces one the deck sets
+itself, such as `PATH`, `HOME` or `TMPDIR`, and an output folder: an empty `out` in the run's temporary
+folder, whose path is in `DECK_OUT`. The command writes there what it wants to hand back, and the deck,
+outside the sandbox, reads it once the command ends, before it removes the temporary folder. As code under
+review wrote those files:
+
+- the deck reads only plain files directly in the folder. It follows no link, not even one put in place of the
+  folder or of the temporary folder, which it holds open from before the first command runs, and leaves out
+  folders, pipes and files with a second name (a hard link);
+- it reads at most 20 files and 5 MB in all, in the order of their names. A file that does not fit is left out
+  whole;
+- it copies what it read to a folder beside the run's result, among the deck's own files, and refuses the run if
+  that, or the system's temporary folder, is in the worktree, where the command could write to it. The part of the deck that makes sense of the files
+  gets only that copy, so a process the command left running cannot swap a file for a link;
+- the run's result counts what was left out and names all of it. Those names, and what the deck made of the
+  files, are redacted before they are kept.
 
 Code written to escape can still start a process outside the sandbox. Running tests in a container is
 stronger.
