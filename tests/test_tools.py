@@ -1090,10 +1090,31 @@ class OutputFolderTest(ToolsTest):
         self.assertEqual(outcome["gathered"], {"a": 3_000_000, "c": 2_000_000}, outcome["output"])
         self.assertEqual(outcome["left_out"], {"count": 2, "names": ["b", "d"]})
 
-    def test_the_names_left_out_are_themselves_limited(self):
+    def test_every_entry_left_out_is_named_however_many_there_are(self):
         outcome = self.run_probe("for number in range(150):\n"
                                  "    Path(os.environ['DECK_OUT'], f'{number:03}').write_bytes(b'')", gather=self.sizes)
-        self.assertEqual((outcome["left_out"]["count"], len(outcome["left_out"]["names"])), (130, 100))
+        self.assertEqual(outcome["left_out"], {"count": 130, "names": [f"{number:03}" for number in range(20, 150)]})
+
+    def test_the_copy_is_out_of_the_commands_reach_where_the_temporary_folder_is_in_the_worktree(self):
+        inside, seen = self.repo / "tmp", []
+        inside.mkdir()
+        with patch.object(tempfile, "tempdir", str(inside)):
+            outcome = self.run_probe("Path(os.environ['DECK_OUT'], 'a').write_text('mine', encoding='utf-8')",
+                                     gather=lambda folder: seen.append(folder.resolve()) or self.sizes(folder))
+        self.assertEqual(outcome["gathered"], {"a": 4}, outcome["output"])
+        self.assertFalse(seen[0].is_relative_to(self.repo), seen)
+        self.assertFalse(seen[0].exists())
+
+    def test_a_run_that_gathers_is_refused_where_the_command_could_write_to_the_copy(self):
+        within = self.repo / "kept"
+        within.mkdir()
+        link = Path(self.temp.name) / "link"
+        link.symlink_to(within, target_is_directory=True)
+        for folder in (self.repo, within, link):
+            with self.subTest(folder.name), patch.object(tools, "spawn") as spawn:
+                with self.assertRaisesRegex(tools.Hold, "could write to"):
+                    tools.start_tests(self.repo, "probe", folder / "result.json", gather=self.sizes)
+                spawn.assert_not_called()
 
     def test_what_is_gathered_is_redacted_before_it_is_kept(self):
         fake = REDACT_CASES["cases"][2]
@@ -1101,6 +1122,13 @@ class OutputFolderTest(ToolsTest):
                                  env={"EXTRA": fake["text"]},
                                  gather=lambda folder: ({"text": (folder / "a").read_text(encoding="utf-8")},))
         self.assertEqual(outcome["gathered"], [{"text": fake["redacted"]}])
+
+    def test_a_name_gathered_as_a_key_is_redacted_and_none_is_lost(self):
+        fake = REDACT_CASES["cases"][3]
+        outcome = self.run_probe("for end in 'AB':\n"
+                                 "    Path(os.environ['DECK_OUT'], os.environ['EXTRA'] + end).write_bytes(b'x')",
+                                 env={"EXTRA": fake["text"]}, gather=lambda folder: {"files": self.sizes(folder)})
+        self.assertEqual(outcome["gathered"], {"files": {fake["redacted"]: 1, f"{fake['redacted']} (2)": 1}}, outcome["output"])
 
     def test_a_gather_that_fails_leaves_a_result_that_says_so(self):
         # With no result the deck would take the run for one cut short, and start it again without end.
