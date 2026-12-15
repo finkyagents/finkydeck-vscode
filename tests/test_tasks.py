@@ -1241,7 +1241,7 @@ class TasksTest(ProjectTest):
         tasks.revise(self.cfg, task)  # and it can be sent back again, on the findings alone
         self.assertEqual((task["state"], task["round"]), ("queued", 3))
         self.assertNotIn("The owner read the work", task["revision"])
-        self.assertNotIn("Take the finding", " ".join(web.notes(task, self.cfg)))
+        self.assertNotIn("Take the finding", " ".join(web.notes(task)))
 
     def test_a_pair_passes_only_on_the_commit_its_reviewer_judged(self):
         """A change the same worker makes after the verdict, in a round no one reviews, leaves the pair without a pass."""
@@ -2226,7 +2226,7 @@ class TasksTest(ProjectTest):
             tasks.accept(self.cfg, task)
         self.assertEqual((task["state"], task["conflicts"], task["pr_head"]), ("pr_open", True, before))
         self.assertIn("refusing this push", task["resolve_error"])
-        self.assertTrue(any("could not be pushed" in note and "by hand" in note for note in web.notes(task, self.cfg)))
+        self.assertTrue(any("could not be pushed" in note and "by hand" in note for note in web.notes(task)))
         self.fake.pr_view["mergeable"] = "MERGEABLE"  # you resolved it on the pull request
         task["pr_checked"] = 0
         tasks.save(task)
@@ -2239,7 +2239,7 @@ class TasksTest(ProjectTest):
         self.assertEqual((task["state"], task["conflicts"]), ("pr_open", True))
         self.assertNotIn("resolving", task)
         self.assertIn(why, task["resolve_error"])
-        self.assertTrue(any(why in note and "by hand" in note for note in web.notes(task, self.cfg)))
+        self.assertTrue(any(why in note and "by hand" in note for note in web.notes(task)))
         self.assertEqual(tasks.tree_git(self.cfg, task, "rev-parse", "HEAD").strip(), task["pr_head"])
         self.assertEqual(tasks.tree_git(self.cfg, task, "status", "--porcelain", "--untracked-files=no"), "")
         launched = len(self.fake.launched)

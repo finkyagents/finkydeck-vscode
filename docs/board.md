@@ -120,5 +120,7 @@ removed when the board leaves the list.
 ## What the deck writes to GitHub
 
 Only the writes behind Run, Write spec, Create issue, Move, Priority, Accept, Merge and Create ticket, the
-Status updates that follow a task, and after a merge the `ready` label on the tickets it unblocked.
+Status updates that follow a task, and after a merge the labels of what it unblocked:
+a blocked research, implementation or spike ticket whose `**Blocked by:**` issues have all closed gets the
+`ready` label, and a blocked decision whose `**Fed by:**` issues have all closed gets the `owner` label.
 Worker sessions are told not to push. A command task writes whatever its own skill writes.

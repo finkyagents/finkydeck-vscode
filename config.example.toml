@@ -58,6 +58,7 @@
 # labels.implementation = "kind:implementation" # An implementation issue, run as development
 # labels.spike = "kind:spike"      # A spike, run as development
 # labels.decision = "kind:decision" # An owner decision
+# labels.owner = "needs-owner-decision" # A decision whose research has all closed, waiting for the owner
 # labels.section = "section:"      # The prefix of a research epic's section label, e.g. section:C
 
 [projects.example]

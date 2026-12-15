@@ -473,6 +473,16 @@
    "pattern": "[^\\x00-\\x1f\\x7f,]{1,50}"
   },
   {
+   "key": "labels.owner",
+   "scope": "deck",
+   "type": "str",
+   "default": "needs-owner-decision",
+   "help": "A decision whose research has all closed, waiting for the owner",
+   "group": "Labels",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f,]{1,50}"
+  },
+  {
    "key": "labels.section",
    "scope": "deck",
    "type": "str",

@@ -200,6 +200,7 @@ The labels the deck reads on issues and writes to them.
 | `labels.implementation` | `kind:implementation` | An implementation issue, run as development |
 | `labels.spike` | `kind:spike` | A spike, run as development |
 | `labels.decision` | `kind:decision` | A decision for the owner |
+| `labels.owner` | `needs-owner-decision` | A decision whose `**Fed by:**` issues have all closed; the deck adds it after a merge |
 | `labels.section` | `section:` | The prefix of a research epic's section label, such as `section:C` |
 
 ## Projects

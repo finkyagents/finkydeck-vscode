@@ -164,6 +164,8 @@ SCHEMA = (
             "Labels", pattern=LABEL),
     Setting("labels.spike", "deck", "str", "kind:spike", "A spike, run as development", "Labels", pattern=LABEL),
     Setting("labels.decision", "deck", "str", "kind:decision", "An owner decision", "Labels", pattern=LABEL),
+    Setting("labels.owner", "deck", "str", "needs-owner-decision", "A decision whose research has all closed, waiting for the owner", "Labels",
+            pattern=LABEL),
     Setting("labels.section", "deck", "str", "section:", "The prefix of a research epic's section label, e.g. section:C",
             "Labels", pattern=LABEL),
     # Each project
