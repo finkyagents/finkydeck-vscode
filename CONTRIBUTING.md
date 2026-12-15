@@ -49,6 +49,12 @@ once per agent on `windows-latest`: install, sign-in, a turn with JSON events, t
 and the processes it leaves, and the files the agent wrote under the home folder. Each job's summary has
 the agent's row. Delete the branch with `sh scripts/agent-probe.sh delete OWNER/NAME`, then the environment.
 
+To see which in-session hooks run for a Claude or Copilot worker, and what a Claude background session does with
+its worktree, run `uv run python scripts/hook_probe.py PARENT OUT` on macOS or Linux, in your own terminal, signed
+in to both. PARENT is a folder outside every repository that Claude Code trusts. The probe starts a dozen short sessions
+on your own usage, in scratch repositories it makes in PARENT; it writes the facts to `OUT/hook-probe.json`,
+prints a table, and removes the repositories, hooks and sessions. Name cases after OUT to run only those.
+
 ## How changes are made
 
 - One issue per pull request. Keep a change under 400 changed source and test lines.
