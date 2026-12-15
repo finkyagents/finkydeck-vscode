@@ -892,20 +892,34 @@ def out_of_reach(folder, cwd):
     when it is in there. Folders are compared as the system knows them, not by how their paths are spelled."""
     kept = Path(folder).resolve()
     if any(parent.samefile(cwd) for parent in (kept, *kept.parents)):
-        raise Hold(f"The deck keeps no copy of a command's output files in {kept}, which the command could write to")
+        raise Hold(f"The deck reads no output files of a command by way of {kept}, which the command could write to")
     return kept
 
 
-def gathered(folder, gather, kept):
-    """What `gather` makes of the plain files a command left in `folder`, and what was left out, for the run's
-    result; or the `problem` that kept them from being read.
+@contextlib.contextmanager
+def scratch_folder(above):
+    """A fresh temporary folder for a run, in `above` or the system's own for None: its path, and it held open (see
+    system.held_folder). The sandbox lets the run rename even that folder and put a link at its path. The link is
+    not followed when the folder is removed, and no failure to remove it costs the run its result."""
+    scratch = tempfile.TemporaryDirectory(prefix="deck-tests-", dir=above, ignore_cleanup_errors=True)
+    try:
+        with system.held_folder(scratch.name) as held:
+            yield scratch.name, held
+    finally:
+        with contextlib.suppress(OSError):  # on Windows a file the command's child has not let go yet is waited for
+            system.remove_tree(scratch.name)
+        scratch.cleanup()  # what remove_tree could not remove; a folder already gone is no error
+
+
+def gathered(folder, held, gather, kept):
+    """What `gather` makes of the plain files a command left in `folder`, in the folder `held` open above it, and
+    what was left out, for the run's result; or the `problem` that kept them from being read.
 
     `gather` gets a copy of those files in a new folder in `kept`, where the sandbox does not let the command write
-    (see out_of_reach; the temporary folder could be set to one in the worktree), so something the command left
-    running cannot put a link in a file's place before it is read. What it returns can quote the code under test,
-    so it is redacted, as are the names."""
+    (see out_of_reach), so something the command left running cannot put a link in a file's place before it is
+    read. What it returns can quote the code under test, so it is redacted, as are the names."""
     try:
-        files, left = system.plain_files(folder, OUT_FILES, OUT_BYTES)
+        files, left = system.plain_files(folder, held, OUT_FILES, OUT_BYTES)
         with tempfile.TemporaryDirectory(prefix="deck-out-", dir=kept) as copy:
             for name, held in files.items():
                 (Path(copy) / name).write_bytes(held)
@@ -916,14 +930,12 @@ def gathered(folder, gather, kept):
         return {"problem": f"Could not read what the command wrote to its output folder: {error!r}"}
 
 
-def run_sandboxed(line, cwd, scratch, env, rules, timeout, began):
+def run_sandboxed(line, cwd, env, rules, timeout, began):
     """The exit code and output of one command line of a run that `began` then and has `timeout` seconds in all, under the
     sandbox profile `rules`. The code is None for one that could not start, or was stopped."""
-    profile = Path(scratch) / "sandbox.sb"
-    profile.write_text(rules, encoding="utf-8")
     left = max(1, timeout - (time.monotonic() - began))
     try:
-        done = spawn(system.sandboxed(profile, shlex.split(line)), cwd, left, env,
+        done = spawn(system.sandboxed(rules, shlex.split(line)), cwd, left, env,
                      text=True, encoding="utf-8", errors="replace")
         return done.returncode, done.stdout + done.stderr
     except subprocess.TimeoutExpired as error:
@@ -944,41 +956,35 @@ def start_tests(cwd, command, result, readable=(), timeout=1200, prepare="", env
     `env` holds extra variables for both; a Hold refuses one the deck sets itself. With `gather`, DECK_OUT
     names an empty folder, and once the command ends `gather` is called with a folder that holds the plain
     files it left there (see gathered); what it returns, which JSON must be able to hold, is the result's
-    `gathered`. That folder is made beside `result`, and a Hold refuses a `result` in the worktree."""
+    `gathered`. That folder is made beside `result`, and a Hold refuses a `result`, or a temporary folder, that
+    is in the worktree."""
     extra = dict(env or {})
     refuse_own(extra)
-    kept = out_of_reach(result.parent, cwd) if gather else None
+    kept, above = (out_of_reach(folder, cwd) for folder in (result.parent, tempfile.gettempdir())) if gather else (None, None)
 
     def work():
         began = time.monotonic()
-        scratch = tempfile.TemporaryDirectory(prefix="deck-tests-")
-        variables = TEST_ENV | extra | {"TMPDIR": scratch.name + "/"}
-        if prepare:
-            variables["XDG_CACHE_HOME"] = str(Path(scratch.name) / "cache")
-        out, handed = Path(scratch.name) / "out", {}
-        if gather:
-            out.mkdir()
-            variables["DECK_OUT"] = str(out)
-
-        def sandboxed(line, network=False):
-            return run_sandboxed(line, cwd, scratch.name, variables, sandbox_profile([cwd, scratch.name], readable, network),
-                                 timeout, began)
-
-        try:
-            code, output = sandboxed(prepare, network=True) if prepare else (0, "")
+        with scratch_folder(above) as (scratch, held):
+            variables = TEST_ENV | extra | {"TMPDIR": scratch + "/"}
+            if prepare:
+                variables["XDG_CACHE_HOME"] = str(Path(scratch) / "cache")
+            out, handed = Path(scratch) / "out", {}
+            if gather:
+                out.mkdir()
+                variables["DECK_OUT"] = str(out)
+            # Both are worked out before either command runs: the first could put a link where the rules let it
+            # write, and rules worked out after that would let the second write where the link leads.
+            online, offline = (sandbox_profile([cwd, scratch], readable, network) for network in (True, False))
+            code, output = run_sandboxed(prepare, cwd, variables, online, timeout, began) if prepare else (0, "")
             if code == 0:
-                code, ran = sandboxed(command)
+                code, ran = run_sandboxed(command, cwd, variables, offline, timeout, began)
                 output += ran
                 if gather and not STOPPING.is_set():
-                    handed = gathered(out, gather, kept)
+                    handed = gathered(out, held, gather, kept)
                     if "problem" in handed:
                         code, output = None, f"{output}\n{handed.pop('problem')}"
             else:
                 output = f"`{prepare}` failed before {what} ran (exit code {code}).\n{output}"
-        finally:
-            with contextlib.suppress(OSError):  # on Windows a file the command's child has not let go yet is waited for
-                system.remove_tree(scratch.name)
-            scratch.cleanup()  # what remove_tree could not remove; a folder already gone is no error
         if STOPPING.is_set():
             return  # cut short by a stop, not a result: the deck runs the tests again after it starts
         temp = result.with_suffix(".tmp")

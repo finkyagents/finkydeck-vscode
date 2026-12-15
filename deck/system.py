@@ -187,15 +187,32 @@ def open_folder(path, dir_fd=None, follow=False):
     return os.open(path, os.O_RDONLY | os.O_DIRECTORY | (0 if follow else os.O_NOFOLLOW), dir_fd=dir_fd)
 
 
-def plain_files(folder, most, size):
+@contextlib.contextmanager
+def held_folder(path):
+    """The folder at `path` held open as a descriptor while the block runs, so it is still that one whatever is put at
+    `path` meanwhile; None on Windows, which opens no folder."""
+    held = None if WINDOWS else open_folder(path)
+    try:
+        yield held
+    finally:
+        if held is not None:
+            os.close(held)
+
+
+def plain_files(folder, held, most, size):
     """The plain files directly in `folder`, a folder that code the deck does not trust wrote to and may still be
     writing to: the contents of at most `most` of them, `size` bytes in all, by name, and the names of everything
-    else there. They are taken in the order of their names, and one that does not fit is left out whole. No link
-    is followed, one at `folder` included (an OSError), and each file is read through the descriptor it was
-    checked by, inside the folder opened here, so one swapped for a link meanwhile leads nowhere."""
-    handle = None if WINDOWS else open_folder(folder)  # Windows opens no folder: there each file is reached by its path
+    else there. They are taken in the order of their names, and one that does not fit is left out whole.
+
+    `held` is the folder above it, which that code could have moved, as held_folder gave it before the code ran:
+    `folder` is the one of its name in there. No link is followed, one at `folder` included (an OSError), and each
+    file is read through the descriptor it was checked by, inside the folder opened here, so one swapped for a
+    link meanwhile leads nowhere. Windows, with no folder open, reaches each by its path, and refuses a link at
+    `folder` or the folder above it."""
+    handle = None if held is None else open_folder(Path(folder).name, dir_fd=held)
     try:
         if handle is None:
+            refuse_link(Path(folder).parent, None)
             refuse_link(folder, None)
         with os.scandir(folder if handle is None else handle) as entries:
             names = sorted(entry.name for entry in entries)
@@ -602,11 +619,12 @@ def has_sandbox():
 
 
 def sandboxed(profile, args):
-    """The command line that runs `args` under the sandbox profile in the file `profile`. Windows has no such
-    sandbox, and the deck runs no project command without one: there it is refused."""
+    """The command line that runs `args` under the sandbox profile `profile`, its text: a file of it would have to
+    be kept from the commands it is for. Windows has no such sandbox, and the deck runs no project command
+    without one: there it is refused."""
     if not has_sandbox():
         raise OSError(errno.ENOSYS, "Windows has no test sandbox")
-    return ["sandbox-exec", "-f", str(profile), *args]
+    return ["sandbox-exec", "-p", profile, *args]
 
 
 def readable(pipe, timeout):
