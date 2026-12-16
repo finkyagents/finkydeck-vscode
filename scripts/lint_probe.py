@@ -48,7 +48,8 @@ UV = "uv sync --locked"
 RUFF = "uv run --locked ruff check --output-format sarif"
 TY = "uv run --locked ty check --output-format sarif"
 NPM = "npm --prefix vscode ci --ignore-scripts"
-# npm keeps its cache in ~/.npm, which the sandbox does not let it write, and reads no XDG_CACHE_HOME.
+# npm keeps its cache in ~/.npm and reads no XDG_CACHE_HOME. The sandbox does not let it write there, so NPM alone
+# works only while that cache holds every locked package.
 NPM_CACHE = f"sh -c '{NPM} --cache \"$XDG_CACHE_HOME/npm\"'"
 CHECK = "npm --prefix vscode run check"
 CLEAN = [
@@ -95,7 +96,9 @@ def run(case, tree):
 
     with tempfile.TemporaryDirectory(prefix="lint-probe-") as folder, mock.patch.object(tools, "spawn", timed):
         path = Path(folder) / "tests.json"
-        tools.start_tests(tree, case.command, path, [ROOT], prepare=case.prepare)
+        # The deck opens the project's main checkout: a worktree's git folder is there, also when ROOT is a worktree.
+        project = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip()).parent
+        tools.start_tests(tree, case.command, path, [project], prepare=case.prepare)
         while tools.running(path):
             time.sleep(0.02)
         result = json.loads(path.read_text(encoding="utf-8"))
@@ -138,7 +141,7 @@ def fields(kind, output):
     if kind == "eslint":
         return [f"`{found.get('ruleId')}` severity {found.get('severity')}, fields {' '.join(found)}"
                 for file in output for found in file["messages"]]
-    return [f"{len(output.splitlines())} lines"] if output else []
+    return [f"{len(output.splitlines())} lines"]
 
 
 def shortened(value):
