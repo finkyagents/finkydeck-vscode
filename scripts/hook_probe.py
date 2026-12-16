@@ -1,11 +1,12 @@
 """Start Claude and Copilot sessions with hooks that log, as the deck starts its workers, and tabulate which hooks
 ran and what a background session does with its worktree. For a machine signed in to both agents (macOS or Linux):
     python scripts/hook_probe.py PARENT OUT [CASE...]
-PARENT is a folder outside every repository that Claude Code trusts: trust covers the folders inside it. The probe
-makes one folder there, holding a scratch repository per case with a worktree where the deck puts a task's, a
-local origin, the hooks and their log. It writes OUT/hook-probe.json and prints a Markdown table. Every session,
-its transcript and the folder are removed at the end, after a failure too. Each case is one short session, or two
-turns of one, on the account's own usage; CASE names the ones to run, all of them when none is given.
+PARENT is a folder outside every repository. The probe makes one folder there, holding a scratch repository with a
+worktree where the deck puts a task's, a local origin, the hooks and their log, and starts each case in it anew, at
+the same path: Claude Code keeps trust per repository, so it opens there once, first, for you to accept its prompt.
+It writes OUT/hook-probe.json and prints a Markdown table. Every session, its transcript and the folder are removed,
+after a failure too; Claude Code's own record of the trusted path stays. Each case is one short session, or two turns
+of one, on the account's own usage; CASE names the ones to run, all of them when none is given.
 
 A hook counts as run when its line is in the log, and its words as heard when the session's last reply repeats the
 code word that only the hook gave. A session that did not write its files, or was still running when time was up,
@@ -16,6 +17,7 @@ import re
 import secrets
 import shlex
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -227,20 +229,33 @@ def clean_up(root, started):
                 print(f"{item} was not {what}: {redact.redact(str(error))}", file=sys.stderr)
 
 
+def trust(checkout):
+    """Open Claude Code in the scratch repository for its trust prompt, which no background session can show. Only
+    the repository's own record counts: a trusted folder above it does not cover it."""
+    print(f"Claude Code opens in {checkout}: accept its trust prompt, then leave with /exit", file=sys.stderr, flush=True)
+    subprocess.run(["claude"], cwd=checkout, env=tools.agent_env("claude"), check=False)
+    if checkout not in (preflight.accepted() or ()):
+        raise tools.Hold(f"Claude Code does not trust {checkout}, so no session can start there: run the probe again and accept")
+
+
 def run(cases, root):
     """Each case's facts, or the error it ended on."""
-    facts, started = {}, []
-    root.mkdir()
-    try:
-        for case in cases:
-            print(f"{case.name}...", file=sys.stderr, flush=True)
-            try:
-                play = claude if case.worker == "claude" else copilot_turn
-                facts[case.name] = play(case, lay_out(root / case.name), started)
-            except Exception as error:  # noqa: BLE001 -- a case that fails is a finding, and the next one still runs
-                facts[case.name] = {"error": redact.redact(str(error) or type(error).__name__)[-400:]}
-    finally:
-        clean_up(root, started)
+    facts = {}
+    if any(case.worker == "claude" for case in cases):
+        try:
+            trust(lay_out(root).checkout)
+        finally:
+            clean_up(root, [])
+    for case in cases:
+        print(f"{case.name}...", file=sys.stderr, flush=True)
+        started = []
+        try:
+            play = claude if case.worker == "claude" else copilot_turn
+            facts[case.name] = play(case, lay_out(root), started)
+        except Exception as error:  # noqa: BLE001 -- a case that fails is a finding, and the next one still runs
+            facts[case.name] = {"error": redact.redact(str(error) or type(error).__name__)[-400:]}
+        finally:
+            clean_up(root, started)
     return facts
 
 
@@ -313,10 +328,11 @@ def main(args):
         sys.exit("The probe's hooks run in sh: run it on macOS or Linux")
     if tasks.in_repository(parent / "any"):
         sys.exit(f"{parent} is inside a repository, whose settings the scratch sessions would take for theirs")
-    if any(case.worker == "claude" for case in chosen) and not preflight.trusted(parent, preflight.accepted() or ()):
-        sys.exit(f"Claude Code does not trust {parent} yet: run claude there once and accept its prompt")
     out.mkdir(parents=True, exist_ok=True)
-    facts = run(chosen, parent / f"hook-probe-{secrets.token_hex(4)}")
+    try:
+        facts = run(chosen, parent / f"hook-probe-{secrets.token_hex(4)}")
+    except tools.Hold as error:
+        sys.exit(str(error))
     (out / "hook-probe.json").write_text(json.dumps(facts, indent=1) + "\n", encoding="utf-8")
     print("| Case | Behaviour | Worker | Result |\n| --- | --- | --- | --- |")
     for case, behaviour, worker, cell in table(facts):
