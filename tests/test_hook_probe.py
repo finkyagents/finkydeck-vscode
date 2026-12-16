@@ -53,11 +53,13 @@ class ClaudeTest(Scratch):
         self.patch(probe.time, "sleep", lambda seconds: None)
         self.patch(probe, "TIMEOUT", 0.2)
         self.patch(probe, "SEEN", 0)
+        self.places, self.trusting = [], self.patch(probe, "trust", mock.Mock())
         self.kept = self.root / "claude/projects"
         self.patch(probe.tools, "claude_home", lambda: self.root / "claude")
 
     def launch(self, cwd, name, prompt, mode, settings=""):
         self.began.append(name)
+        self.places.append(cwd)
         self.settings = json.loads(Path(settings).read_text(encoding="utf-8"))
         self.turn(cwd, name, prompt)
         return name
@@ -142,11 +144,43 @@ class ClaudeTest(Scratch):
         self.assertEqual(list(self.kept.iterdir()), [])
         self.assertFalse((self.root / "hook-probe-1").exists())
 
-    def test_a_folder_claude_code_does_not_trust_is_refused_before_anything_starts(self):
-        self.patch(probe.preflight, "accepted", lambda: [])
-        with self.assertRaisesRegex(SystemExit, "does not trust"):
-            probe.main([str(self.root), str(self.root / "out")])
+    def test_every_case_runs_in_the_one_repository_trusted_before_the_first_which_starts_anew(self):
+        self.trusting.side_effect = lambda checkout: self.assertEqual(self.began, [])
+        cells = self.cells("project-off", "hooks")
+        self.trusting.assert_called_once_with(self.root / "hook-probe-1/repo")
+        self.assertEqual(len(set(self.places)), 1)
+        self.assertEqual(cells["hooks", probe.COMMITS], "no")
+        self.assertFalse((self.root / "hook-probe-1").exists())
+
+    def test_a_repository_left_untrusted_starts_nothing_and_is_removed(self):
+        self.trusting.side_effect = probe.tools.Hold("not trusted")
+        with self.assertRaisesRegex(SystemExit, "not trusted"):
+            probe.main([str(self.root), str(self.root / "out"), "hooks"])
         self.assertEqual(self.began, [])
+        self.assertEqual(list(self.root.glob("hook-probe-*")), [])
+
+
+class TrustTest(Scratch):
+    """Claude Code keeps trust per repository: a trusted folder above one does not cover it."""
+
+    def setUp(self):
+        super().setUp()
+        self.record, self.accepts = {self.root}, True
+        self.patch(probe.preflight, "accepted", lambda: self.record)
+        self.opened = self.patch(probe.subprocess, "run", mock.Mock(side_effect=self.prompt))
+
+    def prompt(self, args, cwd, **_):
+        self.record |= {cwd} if self.accepts else set()
+
+    def test_claude_is_opened_for_its_prompt_although_the_folder_above_is_trusted(self):
+        probe.trust(self.root / "repo")
+        self.assertEqual(self.opened.call_args.args[0], ["claude"])
+        self.assertEqual(self.opened.call_args.kwargs["cwd"], self.root / "repo")
+
+    def test_a_declined_prompt_holds(self):
+        self.accepts = False
+        with self.assertRaisesRegex(probe.tools.Hold, "does not trust"):
+            probe.trust(self.root / "repo")
 
 
 @unittest.skipIf(sys.platform == "win32", "the probe and its hooks run in sh")
