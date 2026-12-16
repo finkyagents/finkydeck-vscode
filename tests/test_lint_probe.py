@@ -89,9 +89,18 @@ class RunTest(unittest.TestCase):
         self.assertEqual(run.kept, "mixed", "the deck's result has prepare's words and stderr around the JSON")
 
     def test_the_deck_s_hold_on_the_output_is_called_cut_only_when_some_of_it_is_gone(self):
-        for command, kept in (("echo 1", "alone"), ("head -c 60000 /dev/zero | tr '\\0' 1", "cut"),
-                              (f"echo {TOKEN}", "alone, redacted"), (f"echo {TOKEN}; echo 1 >&2", "mixed, redacted")):
-            self.assertEqual(probe.run(self.case(command), self.repo).kept, kept, command)
+        long = "head -c 60000 /dev/zero | tr '\\0' 1"
+        for prepare, command, kept in (
+                ("", "echo 1", "alone"), ("", long, "cut"), (long, "echo 2", "mixed"),
+                ("", "echo 1; yes 1 | head -n 30000 >&2", "cut"),  # the 1 that is kept is standard error's
+                ("", f"echo {TOKEN}", "alone, redacted"), ("", f"echo {TOKEN}; echo 1 >&2", "mixed, redacted"),
+                # The deck redacts all the output as one text, so a secret can begin in one part and end in the next.
+                (f"{long}; printf ' token='", "echo a1b2c3d4", "mixed, redacted"),
+                ("printf token=a1b2c3", "echo d4", "mixed, redacted"),
+                ("", "printf token=a1b; printf 2c3d4 >&2", "mixed, redacted"),
+                ("printf token=a1b", "printf 2c3d4 >&2", "mixed")):
+            with self.subTest(prepare=prepare, command=command):
+                self.assertEqual(probe.run(self.case(command, prepare), self.repo).kept, kept)
 
     def test_a_command_that_runs_out_of_time_keeps_its_seconds_and_prepare_is_not_blamed(self):
         case = self.case("echo begun; sleep 30", "true")
