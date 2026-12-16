@@ -47,6 +47,7 @@ class OutputTest(unittest.TestCase):
                  {"filePath": "/work/b.js", "messages": []}]
         self.assertEqual(probe.fields("eslint", found), ["`None` severity 2, fields ruleId severity line column"])
         self.assertEqual(probe.fields("text", "a.js(3,6): error TS2339: no\nb\n"), ["2 lines"])
+        self.assertEqual(probe.fields("text", ""), ["0 lines"], "a lint that could not start prints nothing too")
 
     def test_a_sample_names_no_folder_of_this_machine_and_keeps_only_the_rules_its_results_name(self):
         tree = Path(tempfile.gettempdir()) / "some one" / "tree"
@@ -104,6 +105,13 @@ class RunTest(unittest.TestCase):
         self.assertEqual(run.kept, "mixed", "the deck's result has prepare's words and stderr around the JSON")
         self.assertEqual(probe.run(self.case("echo '[]'", kind="eslint"), self.repo).kept, "alone")
         self.assertEqual(probe.run(self.case("head -c 60000 /dev/zero | tr '\\0' 1"), self.repo).kept, "cut")
+
+    def test_from_a_linked_worktree_a_command_may_read_the_main_checkout_whose_git_folder_it_needs(self):
+        linked = self.folder / "linked"
+        subprocess.run(["git", "worktree", "add", "-q", linked], cwd=self.repo, check=True, capture_output=True)
+        with mock.patch.object(probe, "ROOT", linked), mock.patch.object(tools, "sandbox_profile", return_value="") as made:
+            probe.run(self.case("true"), linked)
+        self.assertEqual(made.call_args.args[1], [self.repo])
 
     def test_a_prepare_that_fails_leaves_the_command_unrun_and_says_why(self):
         run = probe.run(self.case("echo never", "echo no cache >&2; exit 3"), self.repo)
