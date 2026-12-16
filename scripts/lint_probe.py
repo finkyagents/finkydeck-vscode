@@ -1,14 +1,11 @@
 """Run this repository's pinned linters through the deck's own test run, and write down how each one does there:
     python3 scripts/lint_probe.py OUT        from a checkout on macOS, in a terminal of your own
-Nothing in the deck's configuration is read or changed. The probe makes a worktree of HEAD inside the checkout,
-gives every command to deck.tools.start_tests as a task's test command, its prepare step with it, and removes the
-worktree at the end. It needs a terminal because macOS starts no sandbox inside another, such as an agent's.
-
-OUT/results.md has a table row per command: its seconds and its prepare step's, its exit code, what its output
-holds, and how the deck's own result, the last 50,000 characters redacted, keeps it: alone, mixed with prepare's
-output or standard error, or cut.
-Below the table is what git reports in the worktree after each command. OUT/NAME.json or OUT/NAME.txt is a short
-sample of each command's output, with this machine's folders replaced by /work."""
+It gives each command and its prepare step to deck.tools.start_tests, in a worktree of HEAD that it removes at the
+end. An agent's terminal will not do: macOS starts no sandbox inside another. OUT must not exist yet, so no sample of
+an earlier run is left beside the new table. OUT/results.md has a row per command, then its standard error and what
+git reports in the worktree after it. The last column is how the deck's result holds the command's standard output:
+alone, mixed with other output, or cut to its last 50,000 characters, and whether it was redacted. OUT/NAME.json or
+OUT/NAME.txt is a short sample of that output, with this machine's folders replaced by /work."""
 
 import json
 import re
@@ -38,7 +35,7 @@ class Case(NamedTuple):
 class Run(NamedTuple):
     prepare: float | None  # seconds; None when there is no prepare step
     seconds: float | None  # None when the command did not run
-    code: int | None
+    code: int | None  # None when a step ran out of time
     stdout: str
     stderr: str
     kept: str
@@ -90,8 +87,12 @@ def run(case, tree):
 
     def timed(*args, **options):
         began = time.monotonic()
-        done = spawn(*args, **options)
-        steps.append((time.monotonic() - began, done))
+        try:
+            done = spawn(*args, **options)
+        except subprocess.TimeoutExpired as late:
+            steps.append((time.monotonic() - began, None, late.stdout or "", late.stderr or ""))
+            raise
+        steps.append((time.monotonic() - began, done.returncode, done.stdout, done.stderr))
         return done
 
     with tempfile.TemporaryDirectory(prefix="lint-probe-") as folder, mock.patch.object(tools, "spawn", timed):
@@ -103,27 +104,24 @@ def run(case, tree):
             time.sleep(0.02)
         result = json.loads(path.read_text(encoding="utf-8"))
     prepare = steps[0][0] if case.prepare and steps else None
-    if len(steps) < (2 if case.prepare else 1):  # prepare failed, or a step ran out of time or did not start
+    if len(steps) < (2 if case.prepare else 1):  # prepare failed, or the command could not be started
         return Run(prepare, None, result["code"], "", result["output"], "")
-    seconds, done = steps[-1]
-    kept = "cut" if done.stdout not in result["output"] else "alone" if done.stdout == result["output"] else "mixed"
-    return Run(prepare, seconds, done.returncode, done.stdout, done.stderr, kept)
+    stdout, shown, held = steps[-1][2], tools.redact(steps[-1][2]), result["output"]
+    kept = "alone" if shown == held else "mixed" if shown in held or len(held) < 50_000 else "cut"
+    return Run(prepare, *steps[-1], kept + (", redacted" if shown != stdout else ""))
 
 
 def parsed(kind, text):
     """The command's output as its kind has it; None when it is not that."""
-    if kind == "text":
-        return text
     try:
-        return json.loads(text)
+        return text if kind == "text" else json.loads(text)
     except ValueError:
         return None
 
 
 def place(found):
     """Where one SARIF result points."""
-    locations = found.get("locations") or []
-    if not locations:
+    if not (locations := found.get("locations")):
         return "no location"
     physical = locations[0].get("physicalLocation", {})
     uri = physical.get("artifactLocation", {}).get("uri", "")
@@ -152,8 +150,8 @@ def shortened(value):
     return {key: shortened(item) for key, item in value.items()} if isinstance(value, dict) else value
 
 
-def sample(kind, output, tree):
-    """A short copy of the output that names no folder of this machine."""
+def sample(kind, output, named):
+    """A short copy of the output, with each folder in `named` under the name given there."""
     if kind == "sarif":
         for part in output["runs"]:
             used, driver = {found.get("ruleId") for found in part["results"]}, part["tool"]["driver"]
@@ -162,15 +160,9 @@ def sample(kind, output, tree):
         output = [file for file in output if file["messages"]]
     output = tools.scrubbed(output)  # before any of it is cut, which could leave part of a secret
     text = output if kind == "text" else json.dumps(shortened(output), indent=1, ensure_ascii=False) + "\n"
-    scratch = Path(tempfile.gettempdir())
-    for path, word in ((tree, "tree"), (ROOT, "checkout"), (scratch, "tmp"), (Path.home(), "home")):  # the innermost first
-        for form in (str(path.resolve()), str(path)):
-            text = text.replace(form, f"/work/{word}").replace(quote(form), f"/work/{word}")
+    for folder, name in named:
+        text = text.replace(folder, name).replace(quote(folder), name)
     return text
-
-
-def slug(name):
-    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
 
 
 def row(case, done):
@@ -179,6 +171,8 @@ def row(case, done):
     held = f"no {case.kind} in it" if output is None else "; ".join(fields(case.kind, output)) or "nothing found"
     if done.seconds is None:
         held = "did not run" + (": prepare failed" if case.prepare else "")
+    elif done.code is None:
+        held = "ran out of time"
     times = ["-" if seconds is None else f"{seconds:.2f}" for seconds in (done.prepare, done.seconds)]
     return f"| {' | '.join([case.name, *times, str(done.code), held, done.kept or '-'])} |"
 
@@ -197,16 +191,18 @@ def unlinked(folder):
 def measure(cases, tree, repo, out):
     """Run the cases in turn. Returns the table's rows, and a section for each on what it printed and left.
     `repo` is the worktree's git folder, named so that git reads no .git entry a command may have changed."""
+    places = ((tree, "tree"), (ROOT, "checkout"), (Path(tempfile.gettempdir()), "tmp"), (Path.home(), "home"))
+    named = [(str(form), f"/work/{word}") for path, word in places for form in (path.resolve(), path)]  # innermost first
     rows, notes = [], []
     for case in cases:
         print(case.name, flush=True)
         done = run(case, tree)
         output = parsed(case.kind, done.stdout)
         if output:
-            (out / f"{slug(case.name)}.{'txt' if case.kind == 'text' else 'json'}").write_text(
-                sample(case.kind, output, tree), encoding="utf-8")
+            name = re.sub(r"[^a-z0-9]+", "-", case.name.lower()) + (".txt" if case.kind == "text" else ".json")
+            (out / name).write_text(sample(case.kind, output, named), encoding="utf-8")
         rows.append(row(case, done))
-        said = sample("text", done.stderr, tree).strip()[-600:]
+        said = sample("text", done.stderr, named).strip()[-600:]
         left = git(f"--git-dir={repo}", "--work-tree=.", *tasks.SAFE, "status", "--porcelain", "--ignored", cwd=unlinked(tree)).rstrip()
         notes.append(f"### {case.name}\n\n    " + "\n".join(
             [f"prepare: {case.prepare or 'none'}", f"command: {case.command}", "standard error:", said or "(none)",
@@ -215,19 +211,18 @@ def measure(cases, tree, repo, out):
 
 
 def main(args):
-    if len(args) != 1:
-        print("usage: python3 scripts/lint_probe.py OUT", file=sys.stderr)
+    if len(args) != 1 or Path(args[0]).exists():
+        print("usage: python3 scripts/lint_probe.py OUT, a folder that does not exist yet", file=sys.stderr)
         return 2
     out, tree = Path(args[0]).resolve(), ROOT / TREE
-    started = run(Case("start", "true"), ROOT)
-    if started.code != 0:
+    if (started := run(Case("start", "true"), ROOT)).code != 0:
         print(f"lint-probe: the deck's sandbox does not start here: {started.stderr.strip()}", file=sys.stderr)
         return 1
     git("worktree", "add", "--detach", str(tree), "HEAD")
     try:
         tree = tree.resolve()
         repo = git("rev-parse", "--absolute-git-dir", cwd=tree).strip()
-        out.mkdir(parents=True, exist_ok=True)
+        out.mkdir(parents=True)
         rows, notes = measure(CLEAN, tree, repo, out)
         for name, text in PLANTS.items():
             with (unlinked((tree / name).parent) / Path(name).name).open("x", encoding="utf-8") as file:

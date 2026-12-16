@@ -51,7 +51,7 @@ the agent's row. Delete the branch with `sh scripts/agent-probe.sh delete OWNER/
 
 To see how the pinned linters run as a task's test command (offline, in the deck's macOS sandbox, after a
 prepare step), run `python3 scripts/lint_probe.py OUT` in a terminal of your own. It works in a worktree it
-removes again, and writes a table of timings and a short sample of each tool's output to the folder OUT.
+removes again, and writes a table of timings and a short sample of each tool's output to the new folder OUT.
 
 ## How changes are made
 
