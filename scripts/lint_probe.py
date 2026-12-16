@@ -19,7 +19,7 @@ from unittest import mock
 from urllib.parse import quote, unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from deck import system, tasks, tools
+from deck import redact, system, tasks, tools
 
 ROOT = Path(__file__).resolve().parent.parent
 TREE = ".claude/worktrees/lint-probe"  # where the deck's own worktrees are, which git ignores
@@ -80,6 +80,20 @@ PLANTED = [
 ]
 
 
+def redacted(text, start, end):
+    """`text` as the deck redacts it, and where its part from `start` to `end` is in that. A secret that begins or ends
+    outside the part is in it whole."""
+    for kind, pattern in redact.COMPILED:
+        mark = redact.mark(kind)
+        for found in reversed(list(pattern.finditer(text))):
+            first, last = found.span(pattern.groups)  # a pattern with a group hides only that
+            longer = len(mark) - (last - first)
+            end = end + longer if end >= last else first + len(mark) if end > max(first, start) else min(end, first)
+            start = start + longer if start >= last else min(start, first)
+            text = text[:first] + mark + text[last:]
+    return text, start, end
+
+
 def run(case, tree):
     """The case as the deck runs a task's tests in `tree`. Each command is timed here: the deck's result has whole
     seconds for prepare and the command together, and their outputs in one text."""
@@ -95,7 +109,8 @@ def run(case, tree):
         steps.append((time.monotonic() - began, done.returncode, done.stdout, done.stderr))
         return done
 
-    with tempfile.TemporaryDirectory(prefix="lint-probe-") as folder, mock.patch.object(tools, "spawn", timed):
+    with tempfile.TemporaryDirectory(prefix="lint-probe-") as folder, \
+            mock.patch.object(tools, "spawn", timed), mock.patch.object(tools, "redact", wraps=tools.redact) as asked:
         path = Path(folder) / "tests.json"
         # The deck opens the project's main checkout: a worktree's git folder is there, also when ROOT is a worktree.
         project = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip()).parent
@@ -106,9 +121,12 @@ def run(case, tree):
     prepare = steps[0][0] if case.prepare and steps else None
     if len(steps) < (2 if case.prepare else 1):  # prepare failed, or the command could not be started
         return Run(prepare, None, result["code"], "", result["output"], "")
-    stdout, shown, held = steps[-1][2], tools.redact(steps[-1][2]), result["output"]
-    kept = "alone" if shown == held else "mixed" if shown in held or len(held) < 50_000 else "cut"
-    return Run(prepare, *steps[-1], kept + (", redacted" if shown != stdout else ""))
+    whole, stdout = asked.call_args.args[0], steps[-1][2]
+    before = sum(len(text) for step in steps[:-1] for text in step[2:])  # prepare's output comes first
+    shown, start, end = redacted(whole, before, before + len(stdout))
+    cut = end > start and len(shown) - len(result["output"]) > start  # the deck keeps the end of what it redacted
+    kept = "cut" if cut else "alone" if whole == stdout else "mixed"
+    return Run(prepare, *steps[-1], kept + (", redacted" if shown[start:end] != stdout else ""))
 
 
 def parsed(kind, text):
