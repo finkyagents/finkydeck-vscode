@@ -85,7 +85,8 @@ class RunTest(unittest.TestCase):
             subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
 
         def sandboxed(profile, args):
-            self.asked.append("(deny network*)" not in Path(profile).read_text(encoding="utf-8"))
+            rules = profile if isinstance(profile, str) else profile.read_text(encoding="utf-8")  # the text, or its file
+            self.asked.append("(deny network*)" not in rules)
             return args
         self.enterContext(mock.patch.object(system, "sandboxed", sandboxed))
         self.enterContext(mock.patch.object(probe, "ROOT", self.repo))
