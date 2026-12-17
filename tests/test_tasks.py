@@ -20,12 +20,13 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from support import WINDOWS, ProjectTest, private, unreadable
+from support import WINDOWS, ProjectTest, fake_command, private, unreadable
 from windows_gaps import skip_gaps
 
 from deck import config, github, reviewers, system, tasks, tools, web
 
 load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
+START_TESTS = tools.start_tests  # the deck's own, before a test puts the fake in its place
 
 
 class TasksTest(ProjectTest):
@@ -3449,6 +3450,171 @@ class TasksTest(ProjectTest):
         self.assertEqual((first["unblock"], first["unblock_error"]), ("gave up", "Project demo is no longer in config.toml"))
         self.assertEqual((second["state"], second["reason"]), ("held", "Project demo is no longer in config.toml; add it back to go on with this task"))
         self.assertEqual(third["state"], "working")  # started in the same pass
+
+    def lint_project(self, command="ruff check ."):
+        """demo lints a dev task's commits with `command`, on a platform with the test sandbox: the fake runs it."""
+        self.cfg["projects"]["demo"]["lint"] = command
+        patcher = patch.object(system, "SANDBOX", True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def committed(self):
+        """A dev task whose session has finished and left a change, collected in the next pass."""
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        return task
+
+    def linting(self):
+        """A dev task whose lint run has begun, reached without collecting a session: Windows collects none yet."""
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        task["head"] = task["base"]
+        tasks.begin_lint(self.cfg, task)
+        tasks.save(task)
+        return task
+
+    def test_a_passing_lint_run_on_the_rounds_commit_starts_the_tests(self):
+        self.lint_project()
+        self.cfg["projects"]["demo"] |= {"prepare": "uv sync", "sandbox_read": ["/opt/tools"]}
+        self.committed()
+        task, = self.tick("done")
+        self.assertEqual(task["state"], "linting")
+        lint, = self.fake.lints
+        self.assertEqual(lint, {"cwd": tasks.work(task), "command": "ruff check .", "result": tasks.lint_file(task),
+                                "readable": [self.repo, "/opt/tools"], "timeout": self.cfg["lint_timeout_minutes"] * 60,
+                                "prepare": "uv sync", "env": {"DECK_BASE": task["base"], "DECK_HEAD": task["head"]}})
+        self.assertEqual(tasks.lint_file(task).name, "lint-1.json")
+        self.assertTrue(tasks.uses_slot(task))
+        self.assertEqual(tasks.state_label(task), "Linting")
+        task, = self.tick("done")
+        self.assertEqual(task["state"], "testing")
+        self.assertEqual(task["lint"], {"passed": True, "round": 1, "seconds": 2, "head": task["head"], "skipped": False})
+        for state in ("reviewing", "ready"):
+            task, = self.tick("done")
+            self.assertEqual(task["state"], state)
+
+    def test_a_passing_lint_run_in_a_project_with_no_tests_starts_the_review(self):
+        self.lint_project()
+        self.cfg["projects"]["demo"]["test"] = ""
+        self.committed()
+        task, = self.tick("done")
+        self.assertEqual(task["state"], "linting")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], len(self.fake.reviews), self.fake.prepares), ("reviewing", 1, []))
+        self.assertTrue(task["lint"]["passed"])
+
+    def test_a_failed_lint_run_hands_the_task_over_before_the_tests_and_the_review(self):
+        self.lint_project()
+        self.fake.lint_runs = [1]
+        self.committed()
+        task, = self.tick("done")
+        task, = self.tick("done")
+        self.assertEqual(task["state"], "ready")
+        self.assertEqual(task["lint"], {"passed": False, "round": 1, "seconds": 2, "head": task["head"], "skipped": False})
+        self.assertEqual((self.fake.prepares, self.fake.reviews, len(self.fake.launched)), ([], [], 1))
+
+    def test_a_project_with_no_lint_command_goes_from_the_session_to_the_tests(self):
+        self.committed()
+        task, = self.tick("done")
+        self.assertEqual(task["state"], "testing")
+        self.assertEqual(self.fake.lints, [])
+        self.assertNotIn("lint", task)
+        self.assertFalse(tasks.lint_file(task).exists())
+
+    def test_only_a_dev_task_is_linted(self):
+        self.lint_project()
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        task["head"] = task["base"]
+        for kind in ("research", "spec", "decision", "dev"):
+            task.update(kind=kind, state="working")
+            tasks.next_stage(self.cfg, task)
+            self.assertEqual(task["state"], "linting" if kind == "dev" else "testing", kind)
+        self.assertEqual(len(self.fake.lints), 1)
+        self.assertEqual(len(self.fake.prepares), 3)
+
+    def test_a_fix_checks_round_is_linted_before_its_tests(self):
+        task = self.failing_pr()
+        self.lint_project()
+        tasks.fix(self.cfg, task)
+        task, = self.tick()
+        self.edit(task, "one\nfixed\n")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["round"], tasks.lint_file(task).name), ("linting", 2, "lint-2.json"))
+        self.assertEqual(self.fake.lints[0]["env"], {"DECK_BASE": task["base"], "DECK_HEAD": task["head"]})
+        for state in ("testing", "ready"):
+            task, = self.tick("done")
+            self.assertEqual(task["state"], state)
+        self.assertEqual(task["lint"]["round"], 2)
+
+    def test_a_resolve_round_is_linted_against_the_base_it_merged(self):
+        task = self.conflicting_pr()
+        self.lint_project()
+        tasks.resolve(self.cfg, task)
+        task, = self.tick()
+        main = tools.git("rev-parse", "origin/main", cwd=self.repo).strip()
+        self.git_in(task, "merge", "origin/main", check=False)
+        (tasks.work(task) / "a.txt").write_text("main\none\n", encoding="utf-8")
+        self.git_in(task, "add", "a.txt")
+        self.git_in(task, "commit", "-q", "--no-edit")
+        (tasks.work(task) / tasks.REPORT).write_text("Kept both lines of a.txt.\n", encoding="utf-8")
+        task, = self.tick("done")
+        self.assertEqual(task["state"], "linting")
+        self.assertEqual(self.fake.lints[0]["env"], {"DECK_BASE": main, "DECK_HEAD": task["head"]})
+        task, = self.tick("done")
+        self.assertEqual(task["state"], "testing")
+
+    def test_a_lint_run_cut_short_by_a_restart_begins_again(self):
+        self.lint_project()
+        task = self.linting()
+        self.assertEqual(task["state"], "linting")
+        tasks.lint_file(task).unlink()  # a stop cut the run short, and it left no result
+        task, = self.tick()
+        self.assertEqual((task["state"], len(self.fake.lints)), ("linting", 2))
+        task, = self.tick()
+        self.assertEqual((task["state"], task["lint"]["passed"]), ("testing", True))
+
+    def test_a_task_held_while_linting_is_retried_from_its_finished_result(self):
+        self.lint_project()
+        task = self.linting()
+        task.update(held_from="linting", state="held", reason="Something after the lint run failed")
+        tasks.save(task)
+        self.assertTrue(tasks.finished_result(task))
+        tasks.retry(self.cfg, task)
+        self.assertEqual(task["state"], "linting")
+        task, = self.tick()
+        self.assertEqual((task["state"], len(self.fake.lints)), ("testing", 1))
+        # A result still being written, or none, is not finished: Retry begins the run again.
+        task.update(held_from="linting", state="held", reason="Stopped")
+        tasks.lint_file(task).write_text("{", encoding="utf-8")
+        self.assertFalse(tasks.finished_result(task))
+
+    def test_with_no_sandbox_the_lint_command_is_not_run_and_the_task_goes_on(self):
+        self.lint_project()
+        ran = Path(self.temp.name) / "ran"
+        lint = fake_command(Path(self.temp.name) / "lint", f"#!/bin/sh\necho ran > '{ran}'\n")
+        self.cfg["projects"]["demo"]["lint"] = str(lint)
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        task["head"] = task["base"]
+        def start(*args, **options):  # a lint run as the deck really starts one; the tests as the fake does
+            return (START_TESTS if options.get("what") == "lint" else self.fake.start_tests)(*args, **options)
+        with patch("deck.system.has_sandbox", return_value=False), patch("deck.tools.start_tests", start):
+            tasks.next_stage(self.cfg, task)
+        self.assertEqual(task["state"], "testing")
+        self.assertEqual(task["lint"], {"passed": True, "round": 1, "seconds": 0, "head": task["head"], "skipped": True})
+        result = json.loads(tasks.lint_file(task).read_text(encoding="utf-8"))
+        self.assertIn("no sandbox", result["skipped"])
+        self.assertFalse(tools.running(tasks.lint_file(task)))
+        self.assertFalse(ran.exists())
+        self.assertEqual(self.fake.lints, [])
+
+    def test_reject_stops_a_task_while_it_lints(self):
+        self.lint_project()
+        task = self.linting()
+        tasks.reject(self.cfg, task)
+        self.assertEqual(task["state"], "rejected")
 
 
 @unittest.skipIf(WINDOWS, "Windows opens no folder as a descriptor")
