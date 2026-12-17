@@ -2,10 +2,11 @@
 # VS Code's FinkyDeck: Settings tab edits this file, and comments other than these are not kept.
 
 # Work
-# max_parallel = 3                 # Sessions, test runs and reviews running at once; one waiting on you holds none
+# max_parallel = 3                 # Sessions, lint runs, test runs and reviews running at once; one waiting on you holds none
 # stop_at_percent = 75             # No new work once a subscription window is this full
 # stage_minutes = 90               # A working session is stopped after this long
 # review_rounds = 3                # Review rounds before the work goes to you regardless
+# lint_rounds = 2                  # Rounds the deck starts on its own to fix a failed lint run, counted apart from review_rounds
 # revise_on = "warning"            # The least serious finding that sends work back for a revision; the rest come to you with the work
 # skills_path = ""                 # A folder of skills, each in <name>/SKILL.md, that a stage's skill comes from first; a session gets a copy, outside its worktree, e.g. "~/dev-skills"
 # port = 8770                      # The port the deck's API listens on, on 127.0.0.1
@@ -35,6 +36,7 @@
 # limits_often_seconds = 300       # How old a usage reading may be while VS Code watches or work waits
 # limits_idle_seconds = 1800       # How old a usage reading may be otherwise
 # night = "20:00-08:00"            # At night a window that resets before morning may be used up; empty turns this off
+# lint_timeout_minutes = 5         # A project's lint run is stopped after this long
 # test_timeout_minutes = 20        # A project's test run is stopped after this long
 # codex_timeout_minutes = 30       # A review is stopped after this long
 # unblock_give_up_minutes = 60     # After a merge, how long the deck keeps trying to unblock the tickets it waited on
@@ -66,6 +68,7 @@ path = "~/projects/example"        # The project's git checkout
 # base = "origin/main"             # What a task's branch starts from, and the pull request's base
 # notes_dir = "docs/research"      # Where research notes are written
 # test = ""                        # The command a dev task must make pass, e.g. "make test"
+# lint = ""                        # A command the deck runs on a dev task's commits before the tests, in the test sandbox with no network, e.g. "ruff check ."
 # prepare = ""                     # Runs before the tests, with network; it should run no worktree code, e.g. "uv sync --locked --no-install-project --no-build"
 # permission_mode = "auto"         # The permission mode of the background sessions; bypassPermissions lets a session run any command with no prompt
 # sandbox_read = []                # More folders under your home the tests may read

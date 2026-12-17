@@ -5,7 +5,7 @@
    "scope": "deck",
    "type": "int",
    "default": 3,
-   "help": "Sessions, test runs and reviews running at once; one waiting on you holds none",
+   "help": "Sessions, lint runs, test runs and reviews running at once; one waiting on you holds none",
    "group": "Work",
    "apply": "live",
    "min": 1,
@@ -42,6 +42,17 @@
    "group": "Work",
    "apply": "live",
    "min": 1,
+   "max": 10
+  },
+  {
+   "key": "lint_rounds",
+   "scope": "deck",
+   "type": "int",
+   "default": 2,
+   "help": "Rounds the deck starts on its own to fix a failed lint run, counted apart from review_rounds",
+   "group": "Work",
+   "apply": "live",
+   "min": 0,
    "max": 10
   },
   {
@@ -273,6 +284,17 @@
    "group": "Timing",
    "apply": "live",
    "pattern": "(?:(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9])?"
+  },
+  {
+   "key": "lint_timeout_minutes",
+   "scope": "deck",
+   "type": "int",
+   "default": 5,
+   "help": "A project's lint run is stopped after this long",
+   "group": "Timing",
+   "apply": "live",
+   "min": 1,
+   "max": 60
   },
   {
    "key": "test_timeout_minutes",
@@ -531,6 +553,17 @@
    "apply": "live",
    "pattern": "[^\\x00]{0,2000}",
    "example": "make test",
+   "default": ""
+  },
+  {
+   "key": "lint",
+   "scope": "project",
+   "type": "str",
+   "help": "A command the deck runs on a dev task's commits before the tests, in the test sandbox with no network",
+   "group": "Project",
+   "apply": "live",
+   "pattern": "[^\\x00]{0,2000}",
+   "example": "ruff check .",
    "default": ""
   },
   {

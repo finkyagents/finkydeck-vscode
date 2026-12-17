@@ -60,6 +60,30 @@ class ConfigTest(DeckTest):
                           (bot | {"private_key": "x"}, "bot.private_key is named like a secret; config.toml keeps no secrets")):
             self.assertEqual(config.problems_of({"projects": {"demo": project | {"bot": bad}}}), [f"[projects.demo]: {said}"], bad)
 
+    def test_a_project_names_a_lint_command_and_the_deck_bounds_its_time_and_rounds(self):
+        settings = {key: config.SETTINGS[scope, key] for scope, key in
+                    (("project", "lint"), ("deck", "lint_timeout_minutes"), ("deck", "lint_rounds"))}
+        self.assertEqual({key: (item.group, item.default) for key, item in settings.items()},
+                         {"lint": ("Project", ""), "lint_timeout_minutes": ("Timing", 5), "lint_rounds": ("Work", 2)})
+        self.assertEqual((config.PROJECT["lint"], config.DEFAULTS["lint_timeout_minutes"], config.DEFAULTS["lint_rounds"]), ("", 5, 2))
+        raw = {"lint_timeout_minutes": 60, "lint_rounds": 0, "projects": {"demo": {"path": str(self.repo), "lint": "ruff check ."}}}
+        self.assertEqual(config.problems_of(raw), [])
+        rendered = config.render(raw)
+        self.assertEqual(tomllib.loads(rendered), raw)
+        loaded = config.load(tomllib.loads(rendered))
+        self.assertEqual((loaded["lint_timeout_minutes"], loaded["lint_rounds"], loaded["projects"]["demo"]["lint"]),
+                         (60, 0, "ruff check ."))
+        self.assertIn('\n# lint_timeout_minutes = 5 ', config.render({}))
+        for key, bad, said in (("lint_timeout_minutes", 0, "a whole number from 1 to 60"),
+                               ("lint_timeout_minutes", 61, "a whole number from 1 to 60"),
+                               ("lint_timeout_minutes", "5\x00", "a whole number from 1 to 60"),
+                               ("lint_rounds", -1, "a whole number from 0 to 10"), ("lint_rounds", 11, "a whole number from 0 to 10"),
+                               ("lint_rounds", "\x00", "a whole number from 0 to 10")):
+            self.assertEqual(config.problems_of({key: bad}), [f"config.toml: {key} is {said}"], (key, bad))
+        for bad in ("ruff\x00check", "x" * 2001):
+            self.assertEqual(config.problems_of({"projects": {"demo": {"path": str(self.repo), "lint": bad}}}),
+                             ["[projects.demo]: lint is a command line, or empty"], bad)
+
     def test_the_accounts_own_app_is_named_by_its_number(self):
         self.assertEqual(config.load({})["github_app_id"], "")
         self.assertEqual(config.load({"github_app_id": "4242"})["github_app_id"], "4242")
