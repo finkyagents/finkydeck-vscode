@@ -49,6 +49,10 @@ once per agent on `windows-latest`: install, sign-in, a turn with JSON events, t
 and the processes it leaves, and the files the agent wrote under the home folder. Each job's summary has
 the agent's row. Delete the branch with `sh scripts/agent-probe.sh delete OWNER/NAME`, then the environment.
 
+To see how the pinned linters run as a task's test command (offline, in the deck's macOS sandbox, after a
+prepare step), run `python3 scripts/lint_probe.py OUT` in a terminal of your own. It works in a worktree it
+removes again, and writes a table of timings and a short sample of each tool's output to the new folder OUT.
+
 ## How changes are made
 
 - One issue per pull request. Keep a change under 400 changed source and test lines.
