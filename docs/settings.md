@@ -40,10 +40,11 @@ kept.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `max_parallel` | `3` | Sessions, test runs and reviews running at once. A session waiting for your answer holds no slot |
+| `max_parallel` | `3` | Sessions, lint runs, test runs and reviews running at once. A session waiting for your answer holds no slot |
 | `stop_at_percent` | `75` | No new work starts once a usage window is this full. Running sessions are never interrupted |
 | `stage_minutes` | `90` | A working session is stopped after this long; time spent waiting for you does not count |
 | `review_rounds` | `3` | Rounds of work, including the first, before failed tests or the reviewer's findings come to you. `3` allows two revisions automatically and `1` allows none. **Send back** always asks for one more round |
+| `lint_rounds` | `2` | Rounds the deck starts on its own to fix a failed lint run, counted apart from `review_rounds` |
 | `revise_on` | `warning` | The least serious finding that sends work back for a revision; `critical` sends back only critical ones |
 | `skills_path` | empty | A folder of skills that a stage's skill comes from first, such as `~/dev-skills`: see [Skills from outside the repository](#skills-from-outside-the-repository). A project's own `skills_path` replaces it |
 | `port` | `8770` | The port the deck's API listens on, on 127.0.0.1. Applies after a restart |
@@ -167,6 +168,7 @@ such as `agents.codex.command = "/opt/codex/bin/codex"`.
 | `limits_often_seconds` | `300` | How old a usage reading may be while VS Code is connected or work is queued |
 | `limits_idle_seconds` | `1800` | How old a usage reading may be otherwise |
 | `night` | `20:00-08:00` | At night, a window that resets before morning may be used up completely; empty turns this off |
+| `lint_timeout_minutes` | `5` | A project's lint run is stopped after this long, from 1 to 60 minutes |
 | `test_timeout_minutes` | `20` | A project's test run is stopped after this long |
 | `codex_timeout_minutes` | `30` | A review is stopped after this long |
 | `unblock_give_up_minutes` | `60` | After a merge, how long the deck keeps trying to unblock the tickets that waited on it |
@@ -214,6 +216,7 @@ Each project is a `[projects.<name>]` table. **FinkyDeck: Add workspace folder a
 | `base` | `origin/main` | What a task's branch starts from, and the pull request's base |
 | `notes_dir` | `docs/research` | Where research notes are written |
 | `test` | empty | The command a development task must make pass, such as `make test` |
+| `lint` | empty | A command the deck runs on a development task's commits before the tests, in the test sandbox with no network, such as `ruff check .`. It is the deck's own stage, before the pull request; `fix_checks_rounds` is about the pull request's GitHub checks, after it |
 | `prepare` | empty | Runs before the tests, with the network open. Give it a command that runs no code from the worktree, such as `uv sync --locked --no-install-project --no-build` |
 | `permission_mode` | `auto` | The permission mode of the worker's background sessions. `bypassPermissions` lets a session run any command with no prompt: the Settings tab warns under it, and `doctor` lists it as a warning that does not fail |
 | `sandbox_read` | `[]` | More folders under your home that the tests may read |
@@ -222,7 +225,7 @@ Each project is a `[projects.<name>]` table. **FinkyDeck: Add workspace folder a
 | `settings` | empty | A worker settings file that the sessions load: a JSON object, inside the deck's home and outside every repository, project and task folder |
 | `remote` | `origin` | The git remote tasks fetch from and push to |
 | `merge_method` | `squash` | How Merge merges a pull request: `squash`, `merge` or `rebase` |
-| `fix_checks_rounds` | `1` | How many Fix checks rounds the deck starts on its own for one pull request, each the first time its checks fail on a new head commit. `0` leaves every round to the **Fix checks** button |
+| `fix_checks_rounds` | `1` | How many Fix checks rounds the deck starts on its own for one pull request, each the first time its checks fail on a new head commit. `0` leaves every round to the **Fix checks** button. These are GitHub's checks on the pull request, not the deck's own `lint` stage |
 | `branch_prefix` | `deck/` | What a task's branch name starts with |
 | `issues_repo` | empty | The repository the project's tickets come from, when it is not the project's own. Setting it makes the project public: see [public code, private issues](public-private.md) |
 | `bot.app_id`, `bot.installation_id` | empty | A GitHub App of the project's own whose bot opens its pull requests, in place of the App `github_app_id` names: see [A bot for pull requests](#a-bot-for-pull-requests). It takes both |

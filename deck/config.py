@@ -103,11 +103,13 @@ def agent_settings(scope):
 
 SCHEMA = (
     # The deck
-    Setting("max_parallel", "deck", "int", 3, "Sessions, test runs and reviews running at once; one waiting on you holds none",
+    Setting("max_parallel", "deck", "int", 3, "Sessions, lint runs, test runs and reviews running at once; one waiting on you holds none",
             "Work", min=1, max=20),
     Setting("stop_at_percent", "deck", "int", 75, "No new work once a subscription window is this full", "Work", min=1, max=100),
     Setting("stage_minutes", "deck", "int", 90, "A working session is stopped after this long", "Work", min=1, max=1440),
     Setting("review_rounds", "deck", "int", 3, "Review rounds before the work goes to you regardless", "Work", min=1, max=10),
+    Setting("lint_rounds", "deck", "int", 2,
+            "Rounds the deck starts on its own to fix a failed lint run, counted apart from review_rounds", "Work", min=0, max=10),
     Setting("revise_on", "deck", "choice", "warning",
             "The least serious finding that sends work back for a revision; the rest come to you with the work", "Work",
             choices=("warning", "critical")),
@@ -134,6 +136,7 @@ SCHEMA = (
     Setting("night", "deck", "str", "20:00-08:00",
             "At night a window that resets before morning may be used up; empty turns this off", "Timing",
             pattern=r"(?:(?:[01][0-9]|2[0-3]):[0-5][0-9]-(?:[01][0-9]|2[0-3]):[0-5][0-9])?"),
+    Setting("lint_timeout_minutes", "deck", "int", 5, "A project's lint run is stopped after this long", "Timing", min=1, max=60),
     Setting("test_timeout_minutes", "deck", "int", 20, "A project's test run is stopped after this long", "Timing", min=1, max=720),
     Setting("codex_timeout_minutes", "deck", "int", 30, "A review is stopped after this long", "Timing", min=1, max=720),
     Setting("unblock_give_up_minutes", "deck", "int", 60,
@@ -176,6 +179,9 @@ SCHEMA = (
             pattern=r"[A-Za-z0-9_][A-Za-z0-9_./ -]{0,200}"),
     Setting("test", "project", "str", "", "The command a dev task must make pass", "Project", pattern=r"[^\x00]{0,2000}",
             example="make test"),
+    Setting("lint", "project", "str", "",
+            "A command the deck runs on a dev task's commits before the tests, in the test sandbox with no network", "Project",
+            pattern=r"[^\x00]{0,2000}", example="ruff check ."),
     Setting("prepare", "project", "str", "", "Runs before the tests, with network; it should run no worktree code", "Project",
             pattern=r"[^\x00]{0,2000}", example="uv sync --locked --no-install-project --no-build"),
     Setting("permission_mode", "project", "choice", "auto", f"The permission mode of the background sessions; {BYPASS}", "Project",
@@ -313,7 +319,8 @@ TAKES = {"night": 'two times, "HH:MM-HH:MM", or empty', "branch_prefix": "letter
          "models": "a model's alias (opus, fable, sonnet, haiku) or full id, or empty",
          "efforts": "low, medium, high, xhigh or max, or empty",
          "base": "a branch, such as origin/main", "issues_repo": "a GitHub repository as owner/name, or empty", "notes_dir": "a folder in the repository",
-         "test": "a command line, or empty", "bot": "a number, or empty", "github_app_id": "a number, or empty", "settings": "a file's path, or empty", "skills_path": "a folder, or empty", "prepare": "a command line, or empty"}
+         "test": "a command line, or empty", "bot": "a number, or empty", "github_app_id": "a number, or empty", "settings": "a file's path, or empty", "skills_path": "a folder, or empty", "prepare": "a command line, or empty",
+         "lint": "a command line, or empty"}
 
 
 # A key named like one of these is a secret, and config.toml keeps none: the deck needs no secret of its own,
