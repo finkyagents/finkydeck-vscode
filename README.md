@@ -45,6 +45,7 @@ issue or prompt ─▶ Queued ─▶ Working ─▶ Running tests ─▶ Reviewi
 |---|---|---|
 | Queued | Waiting for a free slot and room in the usage windows | Reject |
 | Working | The worker works in the task's own worktree | Attach when it asks something; Reject |
+| Linting | A dev task's project sets `lint`: that command runs in the worktree, in the same sandbox as the tests. A failure comes to you | Reject |
 | Running tests | The project's `test` command runs in the worktree, in a sandbox | Reject |
 | Reviewing | The reviewer reads the change and the test result | Reject |
 | Ready for you | Report, findings and diff are on the task page | **Accept** opens a pull request, **Send back** asks for another round, **Reject** drops the task |

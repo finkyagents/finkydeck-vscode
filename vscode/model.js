@@ -3,7 +3,7 @@
 "use strict";
 
 const FINISHED = new Set(["merged", "rejected", "closed"]);
-const CHECKING = new Set(["testing", "reviewing"]);
+const CHECKING = new Set(["linting", "testing", "reviewing"]);
 
 // The sidebar's task sections, in the order the work needs you. Done holds every finished task, newest
 // first: the sidebar searches it rather than cutting it short.
@@ -33,6 +33,7 @@ function icon(task) {
   return {
     queued: { id: "clock", rail: "idle" },
     working: { id: "sync~spin", color: "charts.blue", rail: "run" },
+    linting: { id: "checklist", color: "charts.blue", rail: "run" },
     testing: { id: "beaker", color: "charts.blue", rail: "run" },
     reviewing: { id: "eye", color: "charts.blue", rail: "run" },
     held: { id: "warning", color: "charts.yellow", rail: "ask" },
@@ -536,7 +537,8 @@ const COMMAND_ACTIONS = {
 // The 409 from /api/shutdown, as the question before Stop anyway.
 function stopWarning(busy) {
   const reviewer = (t) => (t.agents && t.agents.reviewer ? `${t.agents.reviewer} ` : "");
-  const named = busy.map((t) => `#${t.id} is ${t.state === "reviewing" ? `in ${reviewer(t)}review` : "running its tests"}`);
+  const doing = { linting: "running its lint command", testing: "running its tests" };
+  const named = busy.map((t) => `#${t.id} is ${t.state === "reviewing" ? `in ${reviewer(t)}review` : doing[t.state] || "running its tests"}`);
   const review = busy.find((t) => t.state === "reviewing");
   const costs = review ? `, which costs another ${reviewer(review)}run` : "";
   return `${named.join("; ")}. Stopping cuts ${busy.length > 1 ? "them" : "it"} short, and the deck runs ` +

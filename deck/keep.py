@@ -25,7 +25,7 @@ LOG_MOST = 5  # the last lines kept per epic, for its band
 STARTED_MOST = 500  # the tickets an epic remembers starting, so it never starts one twice
 # A task in one of these holds the epic's room: it is queued, working, being checked, or needs you before
 # it can go on. One that is ready for your review, or has a pull request open, does not.
-BUSY = ("queued", "working", "testing", "reviewing", "held", "answered")
+BUSY = ("queued", "working", "linting", "testing", "reviewing", "held", "answered")
 
 LOCK = threading.Lock()  # around reading and writing the file
 WAKE = threading.Event()

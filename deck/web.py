@@ -94,7 +94,7 @@ class Creating:
 
 CREATING = Creating()
 STATUS: dict[str, Any] = {"listing": [], "windows": [], "hold": "Quota not read yet", "error": ""}
-TONES = {"working": "active", "testing": "active", "reviewing": "active", "ready": "good", "answered": "good", "merged": "good", "held": "warn",
+TONES = {"working": "active", "linting": "active", "testing": "active", "reviewing": "active", "ready": "good", "answered": "good", "merged": "good", "held": "warn",
          "APPROVED": "good", "REVISE": "warn", "passing": "good", "failing": "warn", "busy": "active",
          "blocked": "warn", "waiting": "warn"}
 KINDS = {"research": "Research", "dev": "Development", "spec": "Spec", "decision": "Decision", "command": "Command"}
@@ -121,6 +121,8 @@ def role_for(cfg, task):
     that is not running and has left no result."""
     if task["state"] == "queued" and not task.get("collect"):  # collecting a report runs tests first, then the review
         return "worker"
+    if task["state"] == "linting":
+        return None  # a failed lint run comes to you; a passed one starts the tests, or a review that holds itself
     if task["state"] == "testing":
         outcome = None if tools.running(tasks.tests_file(task)) else tasks.test_run(task)
         failed = isinstance(outcome, dict) and outcome.get("passed") is False
@@ -313,7 +315,8 @@ def allowed(task, cfg=None):
         found.append("cut")
     found += [name for name, states in (("accept", ("ready",)), ("revise", ("ready",)), ("merge", ("pr_open",)), ("retry", ("held",)),
                                         ("close", ("answered",)),
-                                        ("reject", ("queued", "working", "testing", "reviewing", "ready", "held", "answered")))
+                                        ("reject", ("queued", "working", "linting", "testing", "reviewing", "ready", "held",
+                                                    "answered")))
               if state in states]
     if state == "pr_open" and task.get("checks") == "failing":
         found.insert(0, "fix")
@@ -602,7 +605,7 @@ def text_field(body, key):
     return value
 
 
-STOPPING = ("testing", "reviewing")  # threads inside the deck process, cut short when it stops
+STOPPING = ("linting", "testing", "reviewing")  # threads inside the deck process, cut short when it stops
 
 
 def reload(cfg):

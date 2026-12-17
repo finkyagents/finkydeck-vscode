@@ -27,8 +27,9 @@ repository.
 - **Issues are input to an agent.** The worker reads the issue it works on. Run refuses an issue written
   by someone outside the repository's owner, members and collaborators, but its comments, and what it
   links to, can still carry text from anyone who can write there. Run only issues you have read.
-- **Tests run the branch's code.** A project's `test` command runs code the session wrote. It runs in
-  the test sandbox below, which is a fence against accidents, not a virtual machine.
+- **Tests run the branch's code.** A project's `test` command runs code the session wrote, and so can its
+  `lint` command, which runs on a dev task's commits before the tests. Both run in the test sandbox below,
+  which is a fence against accidents, not a virtual machine; where there is none, neither runs.
 - **The reviewer is optional.** The Codex, Claude or Copilot reviewer, when on, reads the change and returns
   findings. Codex runs in its read-only sandbox. Claude runs in restricted mode with only Read, Grep and
   Glob, kept to the worktree, with no MCP servers and none of your own or the repository's settings files
@@ -162,8 +163,8 @@ Redaction matches shapes, so a secret in another form passes through. These are 
 
 ## The test sandbox
 
-A project's `test` command runs under macOS `sandbox-exec`, with a minimal environment and a time limit
-(`test_timeout_minutes`). Windows has no such sandbox in this release. On macOS:
+A project's `test` and `lint` commands run under macOS `sandbox-exec`, with a minimal environment and a time limit
+(`test_timeout_minutes`, `lint_timeout_minutes`). Windows has no such sandbox in this release. On macOS:
 
 - it writes, and opens Unix sockets, only in the worktree and a fresh temporary folder;
 - its network reaches only this machine;
