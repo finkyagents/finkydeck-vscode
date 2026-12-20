@@ -132,6 +132,7 @@ test("a command bound to one deck does not run once the window has moved to anot
   await deck.configSet(change, () => true);
   assert.deepEqual(commands, [["-m", "deck", "config", "set", JSON.stringify(change), "--json"]]);
   const moved = () => false;
+  await assert.rejects(deck.boardSignOut(moved), /moved to another deck/);
   await assert.rejects(deck.configSet(change, moved), /moved to another deck/);
   await assert.rejects(deck.boardToken("a-token", moved), /moved to another deck/);
   assert.equal(commands.length, 1);

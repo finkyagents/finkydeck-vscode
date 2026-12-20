@@ -216,17 +216,17 @@ function host(/** @type {Record<string, any>} */ answers, deck = () => "http://1
                                                          update: async (/** @type {string} */ key, /** @type {any} */ value) => { store[key] = value; } } });
   /** @type {string[]} */
   const calls = [];
-  const call = async (/** @type {string} */ method, /** @type {string} */ route, /** @type {any} */ sent) => {
+  const call = async (/** @type {string} */ method, /** @type {string} */ route, /** @type {any} */ sent, /** @type {any} */ { to = deck() } = {}) => {
     const key = `${method} ${route}`;
-    calls.push(`${deck()} ${key}${sent === undefined ? "" : ` ${JSON.stringify(sent)}`}`);
+    calls.push(`${to} ${key}${sent === undefined ? "" : ` ${JSON.stringify(sent)}`}`);
     const got = answers[key];
-    return typeof got === "function" ? got(deck()) : got;
+    return typeof got === "function" ? got(to) : got;
   };
   /** @type {any[]} */
   const ran = []; // the deck commands run, with what each was given
-  const run = (/** @type {string} */ name) => async (/** @type {any} */ given = undefined) => { ran.push(given === undefined ? [name] : [name, given]); };
+  const run = (/** @type {string} */ name) => async (/** @type {any} */ given = undefined) => { ran.push(given === undefined || typeof given === "function" ? [name] : [name, given]); };
   const commands = { configSet: run("configSet"), reloadConfig: run("reloadConfig"), boardToken: run("boardToken"), boardSignOut: run("boardSignOut"), ...runs };
-  return { github: githubHost.create(context, { call, changed: () => {}, deck, commands }), calls, store, ran };
+  return { github: githubHost.create(context, { call, here: async () => deck(), changed: () => {}, deck, commands }), calls, store, ran };
 }
 
 test("Sign in shows the code, then copies it and opens GitHub's verification page", async () => {
@@ -628,6 +628,26 @@ test("a pasted token goes to the deck's command alone, from a password box, and 
   assert.match(failed[0], /^The token was not kept: it also has gist/);
   assert.ok(!failed[0].includes(token));
   assert.deepEqual(posts(refused.calls), []);
+  typed = undefined;
+});
+
+test("the deck told of a kept or dropped token is the one whose command it was, though the window moved on while it ran", async () => {
+  const one = "http://127.0.0.1:8770\n/home", other = "http://127.0.0.1:9000\n/elsewhere";
+  const answers = { "GET /api/signin": live(), "GET /api/signin/access": personal, "GET /api/signin/board": own(), "POST /api/signin/board": own({ signed_in: true }) };
+  let deck = one;
+  const during = async () => { deck = other; };
+  const { github, calls } = host(answers, () => deck, { boardToken: during, boardSignOut: during });
+  pick = (items) => items[1];
+  answer = (_message, _options, ...choices) => choices.at(-1);
+  typed = "a-token";
+  const told = `${one} POST /api/signin/board {"changed":true}`;
+  await github.read();
+  await github.board();
+  assert.deepEqual(calls.filter((c) => c.includes("POST")), [told]);
+  assert.equal(github.model().known, false); // and its answer is not shown for the deck the window is on
+  deck = one;
+  await github.forgetBoard();
+  assert.deepEqual(calls.filter((c) => c.includes("POST")), [told, told]);
   typed = undefined;
 });
 

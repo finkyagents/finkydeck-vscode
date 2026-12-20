@@ -104,7 +104,7 @@ class Node {
 }
 
 // A board's tab whole: board.js, and its page's scripts in the context the host's messages reach.
-function tab(/** @type {string} */ key, /** @type {(method: string, route: string) => Promise<any>} */ call) {
+function tab(/** @type {string} */ key, /** @type {(method: string, route: string, sent?: any) => Promise<any>} */ call) {
   const root = new Node("div");
   /** @type {any} */
   let kept = {};
@@ -191,4 +191,56 @@ test("the drawer of a card that a narrower sign-in no longer shows closes with i
   await shown.settle();
   assert.match(shown.root.textContent, /In the open/);
   assert.doesNotMatch(shown.root.textContent, /Behind a door/);
+});
+
+test("a move under way when the sign-in changes puts no card back, and one queued after it is not sent", async (t) => {
+  const open = privateRow(7, "In the open"), hidden = { ...privateRow(8, "Behind a door"), actions: ["move", "priority"] };
+  const fields = { status: { options: [{ id: "s0", name: "Backlog" }, { id: "s1", name: "Ready" }, { id: "s2", name: "Done" }] }, priority: { options: [{ id: "p1", name: "High" }] } };
+  const wide = { ...soloBoard(open, hidden), fields, signin: "wide" }, narrow = { ...soloBoard(open), fields, signin: "narrow" };
+  const refused = Object.assign(new Error("not signed in for a personal account's board"), { status: 409, body: { unreadable: true } });
+  for (const after of [[narrow], [refused], [refused, narrow]]) { // signed in for less, signed out, and both in turn
+    /** @type {any} */
+    let answer = wide;
+    /** @type {any[]} */
+    const sent = [];
+    /** @type {((row: any) => void)[]} */
+    const answered = [];
+    const shown = tab("solo/4", async (method, route, body) => {
+      if (method === "POST") {
+        sent.push([route, body.status_id || body.option]);
+        return new Promise((done) => answered.push((row) => done({ row, from: "s0" })));
+      }
+      if (route === "/api/boards") return { boards: [], problems: [] };
+      if (answer instanceof Error) throw answer;
+      return structuredClone(answer);
+    });
+    t.after(shown.dispose);
+    await shown.settle();
+    const moves = [shown.host.send("solo/4", { command: "move", item: hidden.item, status_id: "s1" }),
+                   shown.host.send("solo/4", { command: "move", item: hidden.item, status_id: "s2" }),
+                   shown.host.send("solo/4", { command: "priority", item: hidden.item, option: "p1" })];
+    await shown.settle();
+    const first = [["/api/board/priority", "p1"], ["/api/board/move", "s1"]];
+    assert.deepEqual([...sent].sort().reverse(), first);
+    for (answer of after) {
+      shown.host.boardChanged("solo/4");
+      await shown.settle();
+    }
+    for (const done of answered) done({ ...hidden, status: "Ready", status_id: "s1", priority: "High", priority_id: "p1" });
+    await Promise.all(moves);
+    await shown.settle();
+    assert.deepEqual([...sent].sort().reverse(), first);
+    assert.doesNotMatch(shown.root.textContent, /Behind a door/);
+    shown.host.settingsChanged(); // drawn again, from what the host holds
+    assert.doesNotMatch(shown.root.textContent, /Behind a door/);
+    if (answer === narrow) { // the board shown now still takes a move
+      const move = shown.host.send("solo/4", { command: "move", item: open.item, status_id: "s1" });
+      await shown.settle();
+      assert.deepEqual(sent.at(-1), ["/api/board/move", "s1"]);
+      answered.at(-1)?.({ ...open, status: "Ready", status_id: "s1" });
+      await move;
+      shown.find("card-PVTI_7").on.click();
+      assert.match(shown.root.textContent, /In the open/);
+    }
+  }
 });
