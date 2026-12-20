@@ -616,9 +616,11 @@ def row(pairs, owner, account, problem, url):
 
 def owner_rows(client, owner, one, pairs, login, owns):
     """The answers for one owner's repositories: one for each repository the installation leaves out, one for each
-    problem of the whole installation, and one for each repository that has neither."""
+    problem of the whole installation, and one for each repository that has neither. With no installation to see, a
+    personal account has its user_board beside that: its Projects boards need no installation."""
     if one is None:
-        return [row(pairs, owner, *missing(client, owner, login, owns), "")]
+        account, problem = missing(client, owner, login, owns)
+        return [row(pairs, owner, account, name, "") for name in (problem, *(["user_board"] if account == "User" else []))]
     url = one.get("html_url") if str(one.get("html_url") or "").startswith("https://github.com/") else ""
     account = one["account"].get("type", "")
     reached = selected(client, one) if one.get("repository_selection") == "selected" else None
@@ -633,7 +635,8 @@ def access(client, repos):
     """For the repositories deck projects work, {project, repo, owner, account, problem, url}: problem is "",
     not_installed, not_visible, not_selected, no_projects, no_issue_fields or user_board (the owner is a personal
     account, whose Projects boards take a sign-in of their own), and url the installation's settings page. An
-    installation that lacks both Projects and Issue fields has a row for each.
+    installation that lacks both Projects and Issue fields has a row for each, and so has a personal account on which
+    no installation shows.
     not_selected is one answer per repository; the others are one per owner, naming all its projects and
     repositories joined by ", ". A token GitHub refuses, or a sign-in that has run out, is a Lapsed."""
     by_owner: dict[str, list[tuple[str, str]]] = {}
