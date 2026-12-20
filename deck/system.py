@@ -137,6 +137,8 @@ def open_no_follow(path, flags, mode=0o600, dir_fd=None):
     someone pointed elsewhere. A file it creates gets `mode`, 0600 unless asked otherwise. With `dir_fd`,
     `path` is a name inside the folder open as that descriptor. Only the last name is checked: a folder
     above it may be a link."""
+    if WINDOWS and dir_fd is not None and not flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+        return read_in(path, dir_fd)
     if WINDOWS:
         return open_no_reparse(path, flags, mode, folder=dir_fd)
     return os.open(path, flags | os.O_NOFOLLOW, mode, dir_fd=dir_fd)
@@ -335,6 +337,7 @@ def running_in(handle, cwd):
 # is held the same. What is opened by such a path is kept only when the handle itself is found to be in the folder.
 # What is left is an empty folder, which Windows lets anyone turn into a junction, held or not: in_place.
 HELD = 0x1  # FILE_LIST_DIRECTORY, or of a file FILE_READ_DATA
+GENERIC_READ = 0x80000000
 DELETE, FILE_DISPOSITION_INFO = 0x10000, 4
 FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT = 0x02000000, 0x00200000
 OPEN_AS_IS = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT  # a folder, and a link rather than where it leads
@@ -373,6 +376,19 @@ def open_entry(name, folder, access, share, flags):
         advapi32().CloseHandle(handle)
         raise
     return handle
+
+
+def read_in(name, folder):
+    """open_no_follow of a file to read in the folder open as `folder`, on Windows. The name is opened as itself, a link
+    and never where it leads, then refused if it is one: a link put there at any moment leads nowhere."""
+    handle = open_entry(name, folder, GENERIC_READ, FILE_SHARE_READ_WRITE, FILE_FLAG_OPEN_REPARSE_POINT)
+    try:
+        if file_kind(handle)[0] & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise OSError(errno.ELOOP, "A link, not the file itself", name)
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    except BaseException:
+        advapi32().CloseHandle(handle)
+        raise
 
 
 def hold_folder(path, folder, follow):
