@@ -66,6 +66,7 @@ def keep(path, *rest, dir_fd=None):
     return os.open(path, *rest) if rest else None
 system.keep_to_user, system.create_private, system.private_folder = keep, keep, lambda path: None
 system.user_alone = lambda handle: True
+system.job_alive = lambda name: False  # nor are Windows's jobs
 done = {"init": config.init()[1]}
 with config.locked():
     done["held"] = system.lock_held(home / "config.lock")
@@ -401,6 +402,17 @@ class OnWindowsTest(unittest.TestCase):
                          ["line 3 of the log\noutput 3\n", "line 2 of the log\noutput 2\n", "line 1 of the log\noutput 1\n"])
         self.assertTrue(system.user_alone(path), system.access_list(path))
 
+    def test_a_file_open_to_be_moved_is_renamed_and_read_while_it_is_open_and_locked_and_is_never_written_through(self):
+        with open(self.file, "rb", opener=system.open_to_move) as held:
+            system.lock_now(held.fileno())
+            self.file.replace(self.root / "placed")
+            self.assertTrue(system.lock_held(self.root / "placed"))
+            self.assertEqual((self.root / "placed").read_bytes(), b"plain\n")
+            with self.assertRaises(OSError):
+                os.write(held.fileno(), b"other")
+            system.release_lock(held.fileno())
+        self.assertFalse(system.lock_held(self.root / "placed"))
+
     def test_the_deck_home_and_token_hash_grant_no_one_else_access(self):
         home = self.root / "home"
         with patch.object(config, "HOME", home):
@@ -453,6 +465,7 @@ class FakeKernel:
         return self.next
 
     def OpenJobObjectW(self, access, inherit, name):
+        self.calls.append(("open", access, inherit))
         return self.give(name) if name in self.jobs else None
 
     def CreateJobObjectW(self, attributes, name):
@@ -514,16 +527,20 @@ class WindowsGroupTest(unittest.TestCase):
             faked.start()
             self.addCleanup(faked.stop)
 
+    def called(self):
+        """What was asked of Windows, but for the jobs it was asked to open."""
+        return [call for call in self.kernel.calls if call[0] != "open"]
+
     def test_a_stop_breaks_into_the_group_only_while_its_leader_runs_in_the_job_named_after_it(self):
         for pid in (40, 60, 50, 0, -1):  # 50: no such job; 0 would reach every process on the console, the deck's own
             system.end_group(pid, signal.SIGTERM)
-        self.assertEqual(self.kernel.calls, [("ctrl-break", 40)])
+        self.assertEqual(self.called(), [("ctrl-break", 40)])
         self.assertEqual(self.kernel.open, {})
 
     def test_a_kill_ends_the_whole_job_even_once_its_leader_is_gone(self):
         self.assertTrue(system.group_alive(60))
         system.end_group(60, system.KILL)
-        self.assertEqual(self.kernel.calls, [("terminate", system.job_name(60))])
+        self.assertEqual(self.called(), [("terminate", system.job_name(60))])
         self.assertEqual([system.group_alive(pid) for pid in (60, 40, 50)], [False, True, False])
         self.assertEqual(self.kernel.open, {})
 
@@ -558,6 +575,101 @@ class WindowsGroupTest(unittest.TestCase):
             self.assertEqual([system.alive(40), system.alive(99), system.alive(0)], [True, False, False])
         self.assertEqual((system.began_at(40), system.began_at(99)), (1_765_000_000, None))
         self.assertEqual(self.kernel.open, {})
+
+
+@unittest.skipIf(sys.platform == "win32", "test_turns runs real turns there")
+class WindowsDetachedTest(unittest.TestCase):
+    """A command that outlives the deck on Windows, held in a job named after the file its lock is on: kernel32 faked."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.record = Path(temp.name) / "1.json"
+        self.record.write_text("{}", encoding="utf-8")
+        with self.record.open("rb") as file:
+            self.job = system.lock_job(file.fileno())
+        self.kernel, self.locked, self.asked = FakeKernel({}, {70: 0, 71: 0, 80: 0}), False, []
+        for name, value in (("WINDOWS", True), ("kernel32", lambda: self.kernel), ("last_error", lambda: self.kernel.error),
+                            ("take_lock", self.take_lock), ("release_lock", lambda handle: None), ("ask", self.asked.append),
+                            ("inheriting", lambda handle: {"startupinfo": handle})):
+            faked = patch.object(system, name, value)
+            faked.start()
+            self.addCleanup(faked.stop)
+
+    def take_lock(self, handle, wait):
+        if self.locked:
+            raise BlockingIOError
+
+    def start(self, pid=70):
+        """What start_detached gave subprocess.Popen, with the job each open handle was on as it did."""
+        started = []
+
+        def popen(args, **options):
+            started.append((args, options, dict(self.kernel.open)))
+            return SimpleNamespace(pid=pid, kill=lambda: started.append("killed"), wait=lambda: None)
+        with self.record.open("rb") as held, patch("subprocess.Popen", popen):
+            try:
+                system.start_detached(["agent", "go"], "1.exit", "1.pid", held.fileno(), cwd="here")
+            except OSError as error:
+                started.append(error)
+        return started
+
+    def test_it_runs_in_the_lock_file_s_job_on_a_console_of_its_own_with_a_handle_that_keeps_the_job_s_name(self):
+        (args, options, open_then), = self.start()
+        kept = int(args[args.index("agent") - 1])  # the handle the waiter passes on to the agent
+        self.assertEqual(open_then[kept], self.job)
+        self.assertIn(("open", system.JOB_OBJECT_QUERY, 1), self.kernel.calls)  # inherited, and good only to look
+        # suspended, in a new group, on a console with no window; and nothing Windows does not take, as pass_fds
+        self.assertEqual(options, {"creationflags": 0x8000204, "startupinfo": kept, "cwd": "here"})
+        self.assertEqual([call for call in self.kernel.calls if call[0] != "open"],
+                         [("create", self.job), ("assign", self.job, 70), ("resume", 70)])
+        self.assertEqual(self.kernel.open, {})
+
+    def test_a_job_there_already_is_never_joined_and_one_windows_refuses_leaves_no_command_behind(self):
+        self.kernel.jobs[self.job] = {80}
+        refused, = self.start()
+        self.assertIsInstance(refused, OSError)
+        del self.kernel.jobs[self.job]
+        self.kernel.running = {}  # the process cannot be opened, so it cannot be put in the job
+        _, killed, refused = self.start()
+        self.assertEqual(killed, "killed")
+        self.assertIsInstance(refused, OSError)
+        self.assertEqual(self.kernel.open, {})
+
+    def test_it_reads_as_held_while_the_deck_locks_the_file_and_then_while_the_job_runs_a_process(self):
+        self.assertFalse(system.lock_held(self.record))
+        self.locked = True  # the deck, as it starts the command
+        self.assertTrue(system.lock_held(self.record))
+        self.locked = False
+        self.start()
+        self.assertTrue(system.lock_held(self.record))
+        self.kernel.jobs[self.job].clear()
+        self.assertFalse(system.lock_held(self.record))
+        self.kernel.jobs[system.job_name(70)] = {70}  # another command of the deck's, with the pid the waiter had
+        self.assertFalse(system.lock_held(self.record))
+        self.assertEqual(self.kernel.open, {})
+
+    def test_a_stop_asks_only_a_waiter_in_the_job_and_a_kill_ends_the_job_even_before_the_waiter_noted_its_pid(self):
+        self.start()
+        self.kernel.jobs[system.job_name(80)] = {80}
+        with system.held_job(self.record) as job:
+            for pid in (None, 80, 70):  # 80: a pid that is another process's by now
+                system.end_detached(job, pid, signal.SIGTERM)
+            self.assertEqual(self.asked, [70])
+            self.assertTrue(system.detached_alive(job, 70))
+            self.kernel.jobs[self.job] = {71}  # the waiter and the agent ended, and left a child
+            system.end_detached(job, None, system.KILL)
+            self.assertFalse(system.detached_alive(job, 80))
+        self.assertEqual(self.kernel.jobs[system.job_name(80)], {80})
+        self.assertEqual(self.kernel.open, {})
+
+    def test_a_turn_that_is_over_or_has_no_record_has_no_job_to_end(self):
+        for path in (self.record, self.record.with_name("2.json")):
+            with system.held_job(path) as job:
+                self.assertIsNone(job)
+                system.end_detached(job, 70, system.KILL)
+                self.assertFalse(system.detached_alive(job, 70))
+        self.assertEqual([call[0] for call in self.kernel.calls], ["open"])
 
 
 class FakeCredentials:
@@ -906,6 +1018,21 @@ class WindowsPrivateTest(unittest.TestCase):
         self.assertEqual(modes, [os.O_APPEND] * 3)
         self.assertEqual([(self.home / name).read_text(encoding="utf-8") for name in ("deck.log", "deck.log.1", "deck.log.2")],
                          [f"line {number} of the log\n" for number in (2, 1, 0)])
+
+    def test_a_file_to_be_moved_while_it_is_open_is_opened_only_to_read_with_its_deletion_shared(self):
+        opened, modes = [], []
+
+        def create(name, access, share, given, disposition, flags, template):
+            opened.append((access, share, disposition))
+            return os.open(name, os.O_RDONLY)
+        self.enterContext(patch.object(self.access, "CreateFileW", create, create=True))
+        self.enterContext(patch.object(system.msvcrt, "open_osfhandle", lambda handle, flags: modes.append(flags) or handle))
+        self.home.mkdir()
+        (self.home / "1.json.tmp").write_bytes(b"{}")
+        with open(self.home / "1.json.tmp", "rb", opener=system.open_to_move) as held:
+            self.assertEqual(held.read(), b"{}")
+        # read alone; read, write and delete shared; only one that is there
+        self.assertEqual((opened, modes), ([(0x80000000, 7, 3)], [os.O_RDONLY]))
 
     def test_a_home_that_is_a_link_is_refused_even_where_what_it_leads_to_is_the_users_alone(self):
         elsewhere = self.home.parent / "elsewhere"
