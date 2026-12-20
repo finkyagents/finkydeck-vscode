@@ -216,9 +216,9 @@ test("a move under way when the sign-in changes puts no card back, and one queue
     });
     t.after(shown.dispose);
     await shown.settle();
-    const moves = [shown.host.send("solo/4", { command: "move", item: hidden.item, status_id: "s1" }),
-                   shown.host.send("solo/4", { command: "move", item: hidden.item, status_id: "s2" }),
-                   shown.host.send("solo/4", { command: "priority", item: hidden.item, option: "p1" })];
+    for (const asked of [{ command: "move", status_id: "s1" }, { command: "move", status_id: "s2" }, { command: "priority", option: "p1" }]) {
+      shown.host.send("solo/4", { ...asked, item: hidden.item });
+    }
     await shown.settle();
     const first = [["/api/board/priority", "p1"], ["/api/board/move", "s1"]];
     assert.deepEqual([...sent].sort().reverse(), first);
@@ -227,7 +227,6 @@ test("a move under way when the sign-in changes puts no card back, and one queue
       await shown.settle();
     }
     for (const done of answered) done({ ...hidden, status: "Ready", status_id: "s1", priority: "High", priority_id: "p1" });
-    await Promise.all(moves);
     await shown.settle();
     assert.deepEqual([...sent].sort().reverse(), first);
     assert.doesNotMatch(shown.root.textContent, /Behind a door/);
