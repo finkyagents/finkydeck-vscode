@@ -93,14 +93,32 @@ def trust_checks(name, project, record):
     return found
 
 
+def signed_out():
+    """Whether the deck keeps no GitHub sign-in. A Keychain that cannot be asked counts as signed in: a sign-in
+    would not fix that, so the check offers to look again."""
+    try:
+        return not github.status()["signed_in"]
+    except Hold:
+        return False
+
+
+def unread_check(name, repo, error):
+    """Labels that cannot be read: for want of a sign-in, the sign-in is the fix; otherwise GitHub's words are the
+    detail and the fix is to check again. Each carries an action, which Setup in VS Code offers as a button in place
+    of the command line doctor prints in a terminal."""
+    if signed_out():
+        return check(f"labels-{name}", unread(repo), False, system.deck_line("signin"), github.DeviceToken.absent,
+                     {"kind": "signin"})
+    return check(f"labels-{name}", unread(repo), False, system.deck_line("doctor"), str(error), {"kind": "recheck"})
+
+
 def label_check(cfg, name, repo):
-    """Whether `repo` has the deck's labels. Labels that cannot be read fail too, with GitHub's words, or why the
-    deck has no sign-in to read them with, as the detail."""
+    """Whether `repo` has the deck's labels. Labels that cannot be read fail too (unread_check)."""
     label = f"Project {name}: {repo} has the labels the deck sets"
     try:
         missing = missing_labels(cfg, repo)
     except (Hold, ValueError, KeyError, TypeError) as error:
-        return check(f"labels-{name}", unread(repo), False, system.deck_line("signin"), str(error))
+        return unread_check(name, repo, error)
     return check(f"labels-{name}", unlabelled(repo, missing) if missing else label, not missing,
                  system.deck_line(f"labels {name}"), action={"kind": "labels", "project": name, "repo": repo, "labels": missing})
 
@@ -144,7 +162,7 @@ def checks(cfg, name, labels=None):
     return [*found, labels[reading(cfg, name)] if labels is not None else label_check(cfg, name, repo)]
 
 
-FIXES = {"trust": "Trust folder", "labels": "Create labels"}
+FIXES = {"trust": "Trust folder", "labels": "Create labels", "signin": "Sign in to GitHub", "recheck": "Check setup"}
 
 
 def held(item, then="Retry"):

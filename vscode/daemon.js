@@ -621,10 +621,16 @@ function create(context, { call, readState, settings, changed, signIn }) {
   // FinkyDeck: Check setup. Returns the report, for the tests.
   async function doctor() {
     await checkSetup();
-    const failing = model.setupRows(setup);
-    if (failing.length) vscode.window.showWarningMessage(`Deck setup: ${failing[0].label}: ${failing[0].fix}. See Setup in the FinkyDeck sidebar.`);
+    const failing = model.setupRows(setup, { running: Boolean(last.state) });
+    if (failing.length) vscode.window.showWarningMessage(model.setupNotice(failing));
     else vscode.window.showInformationMessage("Deck setup: everything the deck needs is in place.");
     return setup;
+  }
+
+  // The deck newly signed in to GitHub: Setup is checked again when its latest check holds a row the sign-in fixes,
+  // so the row goes without a terminal.
+  function signedIn() {
+    return model.setupWantsSignIn(setup) ? checkSetup() : null;
   }
 
   // Setup's Trust folder: a terminal in the folder running claude, so you accept its trust prompt
@@ -770,7 +776,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     add("finkydeck.addProject", addProject);
   }
 
-  return { update, register, info, pair, revoke, boardToken, boardSignOut, probe, stop, start, trustFolder, createLabels, configGet, configSet, configRemoveProject, reloadConfig, running: () => Boolean(last.state),
+  return { update, register, info, signedIn, pair, revoke, boardToken, boardSignOut, probe, stop, start, trustFolder, createLabels, configGet, configSet, configRemoveProject, reloadConfig, running: () => Boolean(last.state),
            started: () => (last.state && last.state.deck ? last.state.deck.started : null) };
 }
 

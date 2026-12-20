@@ -101,6 +101,8 @@
   const boardsAnswer = { boards: [{ key: "acme/7", title: "Launch plan", owner: "acme", number: 7 }, { key: "acme/2", title: "Operations", owner: "acme", number: 2 }], problems: [] };
   const setup = variant === "setup" || variant === "stopped"
     ? { report: { checks: [{ id: "gh-scope", label: "gh can read GitHub Projects", ok: false, fix: "gh auth refresh -s project", detail: "gh auth status shows no project scope." },
+                           { id: "labels-widgets", label: "The deck could not read acme/widgets's labels, so it cannot tell whether acme/widgets has those it sets on issues.",
+                             ok: false, fix: "python3 -m deck signin", detail: "FinkyDeck is not signed in to GitHub", action: { kind: "signin" } },
                            { id: "projects", label: "At least one project", ok: variant === "setup", fix: "Add workspace folder as project" }] } }
     : null;
   // github: a GitHub sign-in waiting for its code; github-app: no GitHub App set yet; github-access: signed in, with each problem the App can have.

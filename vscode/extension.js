@@ -177,12 +177,13 @@ function activate(context) {
                                          attach: (id, session, cwd) => attach(id, session, cwd), refresh: () => refresh(),
                                          changed: () => side.update() });
   const config = settingsTab.create(context, { deck, refresh: () => refresh() });
-  const github = githubSignIn.create(context, { call, here, changed: () => side.update(),
+  const github = githubSignIn.create(context, { call, here, changed: () => side.update(), signedIn: () => deck.signedIn(),
                                                 deck: () => { const { url, home } = settings(); return `${url}\n${home}`; },
                                                 commands: { configSet: deck.configSet, reloadConfig: deck.reloadConfig,
                                                             boardToken: deck.boardToken, boardSignOut: deck.boardSignOut } });
   const side = sidebar.create(context, { snapshot, known: () => ({ tasks: current.state ? current.state.tasks : [], boards: board.listed().answer,
-                                                                     setup: model.setupRows(deck.info().setup), github: github.model().rows }),
+                                                                     setup: model.setupRows(deck.info().setup, { running: Boolean(current.state) }),
+                                                                     github: github.model().rows }),
                                          run: (message) => fromSidebar(message) });
   const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   bar.show();

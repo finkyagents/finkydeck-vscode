@@ -72,8 +72,10 @@ def install():
     print(f"Installed {path}")
 
 
-def check(name, label, ok, fix="", detail=""):
-    return {"id": name, "label": label, "ok": bool(ok), "fix": "" if ok else fix, "detail": detail}
+def check(name, label, ok, fix="", detail="", action=None):
+    """A row of doctor's report. `action` names what Setup in VS Code offers in place of a command line `fix`."""
+    row = {"id": name, "label": label, "ok": bool(ok), "fix": "" if ok else fix, "detail": detail}
+    return row | {"action": action} if action and not ok else row
 
 
 def command(args, timeout=20):
@@ -272,7 +274,8 @@ def doctor():
         checks.append(check(f"tool-{name}", f"{name} on PATH", found, system.INSTALL[name], found or f"no {name} on the deck's PATH"))
     path, cfg = config.HOME / "config.toml", None
     if not path.is_file():
-        checks.append(check("config", f"Settings in {path}", False, system.deck_line("init"), "there is no config.toml"))
+        checks.append(check("config", f"Settings in {path}", False, system.deck_line("init"), "there is no config.toml",
+                            {"kind": "init"}))
     else:
         try:
             cfg = config.load()

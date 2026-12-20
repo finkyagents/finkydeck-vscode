@@ -22,13 +22,13 @@ const OPEN = "Open GitHub";
 /**
  * @param {vscode.ExtensionContext} context
  * @param {{ call: (method: string, route: string, sent?: any, options?: { timeout?: number, to?: any }) => Promise<any>, here: () => Promise<any>,
- *           changed: () => void, deck: () => string,
+ *           changed: () => void, deck: () => string, signedIn?: () => void,
  *           commands: { configSet: (change: any, still: () => boolean) => Promise<any>, reloadConfig: () => Promise<any>,
  *                       boardToken: (token: string, still: () => boolean) => Promise<any>, boardSignOut: (still: () => boolean) => Promise<any> } }} wiring
  *   deck: the deck calls go to now, as its URL and home; here: that deck, for a call's `to`; commands: the deck's command line, as daemon.js runs it, where
- *   `still` says whether the window is still on the deck a command is for
+ *   `still` says whether the window is still on the deck a command is for; signedIn: the deck is newly read as signed in
  */
-function create(context, { call, here, changed, deck, commands }) {
+function create(context, { call, here, changed, deck, commands, signedIn = () => {} }) {
   let signin = /** @type {any} */ (null);
   let access = /** @type {any} */ (null);
   let own = /** @type {any} */ (null); // the sign-in for a personal account's boards, read only where a project has one
@@ -58,6 +58,7 @@ function create(context, { call, here, changed, deck, commands }) {
       signin = answer;
       if (!signin || !signin.signed_in) access = access && access.expired ? access : null;
       changed();
+      if (signin && signin.signed_in && !was) signedIn();
       if (signin && signin.signed_in && (!was || !access)) await check();
       else await readOwn();
     })().finally(() => { if (reading === running) reading = null; });

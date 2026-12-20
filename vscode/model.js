@@ -405,11 +405,25 @@ function pythonInstall(platform) {
   return PYTHON_INSTALL[platform] || "Install Python 3.11 or newer";
 }
 
-// A project's setup gap the extension fixes itself: Trust folder opens a terminal running claude there, so
-// you accept its prompt; Create labels runs `deck labels` after a confirm. Each takes only what it needs
-// from the check, or null when the check does not carry it in the shape expected.
-function setupFix(action) {
+// A setup gap whose fix needs the deck to answer, such as a sign-in, offers Start first while it does not.
+const START_FIRST = { action: "start", fix: "Start the deck" };
+
+// A setup gap the extension fixes itself: Trust folder opens a terminal running claude there, so you accept
+// its prompt; Create labels runs `deck labels` after a confirm; Sign in to GitHub asks the running deck to sign
+// in; Check setup reads doctor again; Start writes a missing config.toml before it starts the deck. Each takes
+// only what it needs from the check, or null when the check does not carry it in the shape expected.
+/** @param {any} action @param {string} detail @param {boolean} running @returns {any} */
+function setupFix(action, detail, running) {
   if (!action || typeof action !== "object") return null;
+  if (action.kind === "signin") {
+    return running ? { action: "githubSignIn", fix: "Sign in to GitHub" }
+      : { ...START_FIRST, detail: `Start the deck first, then sign in to GitHub from here.${detail ? ` ${detail}.` : ""}` };
+  }
+  if (action.kind === "recheck") return { action: "doctor", fix: "Check setup" };
+  if (action.kind === "init") {
+    return running ? { action: "openSettings", fix: "Open settings" }
+      : { ...START_FIRST, detail: "Start writes a config.toml with every setting commented, then starts the deck." };
+  }
   if (action.kind === "trust" && typeof action.folder === "string" && /^(?:\/|[A-Za-z]:[\\/])/.test(action.folder) && !action.folder.includes("\0")) {
     return { action: "trustFolder", fix: "Trust folder", folder: action.folder };
   }
@@ -427,13 +441,24 @@ function labelsCommand(check) {
   return ["labels", check.project, `--repo=${check.repo}`, ...check.labels.map((label) => `--label=${label}`), "--json"];
 }
 
+// A deck command line as doctor words it for a terminal. The installed extension runs its deck from
+// <deck home>/runtime/current, so the line works only there or in a checkout, and Setup never shows one.
+const DECK_LINE = /\S*\s-m deck\b/;
+
+// A detail without the clauses that hold a deck command line, such as "sign in with: python3 -m deck signin".
+function withoutDeckLines(text) {
+  return text.replace(/(^|[.;]\s*)[^.;]*-m deck\b[^.;]*[.;]?/g, "$1").trim().replace(/[\s;:,]+$/, "");
+}
+
 // `deck doctor --json`'s report as the sidebar's Setup checklist: one row per failing check, with its fix.
 // `missing` is set when no Python 3.11 or newer was found, so doctor could not run. A row whose fix is a
-// command of the extension names it in `action`, a SIDEBAR_COMMANDS entry.
+// command of the extension names it in `action`, a SIDEBAR_COMMANDS entry, and its fix is that button's name.
+// `running` says whether the deck answers, which decides whether a fix that asks it can be offered yet.
 /** @param {{ report?: any, missing?: boolean, platform?: string, error?: string } | null} setup
+ *  @param {{ running?: boolean }} [options]
  *  @returns {{ id: string, label: string, fix: string, detail: string, action?: string, folder?: string,
  *              project?: string, repo?: string, labels?: string[] }[]} */
-function setupRows(setup) {
+function setupRows(setup, { running = false } = {}) {
   if (!setup) return [];
   /** @type {any[]} */
   let failing;
@@ -444,15 +469,38 @@ function setupRows(setup) {
     failing = [{ id: "python", label: "Python 3.11 or newer", fix: pythonInstall(setup.platform),
                  detail: looked + "Set finkydeck.python to one that is." }];
   } else if (setup.error) {
-    failing = [{ id: "doctor", label: "Setup check did not run", fix: "FinkyDeck: Check setup", detail: setup.error }];
+    failing = [{ id: "doctor", label: "Setup check did not run", fix: "Check setup", detail: setup.error }];
   } else {
     const checks = setup.report && Array.isArray(setup.report.checks) ? setup.report.checks : [];
     failing = checks.filter((c) => c && !c.ok && typeof c.label === "string");
   }
-  return failing.map((c) => ({
-    id: String(c.id).replace(/[^A-Za-z0-9_-]/g, "-"), label: c.label, fix: String(c.fix || ""), detail: String(c.detail || ""),
-    ...(c.id === "projects" ? { action: "addProject" } : c.id === "doctor" ? { action: "doctor" } : {}),
-    ...setupFix(c.action) }));
+  return failing.map((c) => setupRow(c, running));
+}
+
+const OWN_FIXES = { projects: { action: "addProject", fix: "Add workspace folder as project" }, doctor: { action: "doctor", fix: "Check setup" } };
+
+function setupRow(c, running) {
+  const detail = withoutDeckLines(String(c.detail || ""));
+  const row = { id: String(c.id).replace(/[^A-Za-z0-9_-]/g, "-"), label: c.label, fix: String(c.fix || ""), detail,
+                ...(Object.hasOwn(OWN_FIXES, c.id) ? OWN_FIXES[c.id] : {}), ...setupFix(c.action, detail, running) };
+  // A command line no button stands for is left out: the label still says what is wrong.
+  return row.action || !DECK_LINE.test(row.fix) ? row : { ...row, fix: "" };
+}
+
+// The notice Check setup shows for the first row: what is wrong, and where Setup is. It names the fix only when
+// the fix is a button there; any other fix is shown in Setup itself.
+/** @param {{ label: string, fix: string, action?: string }[]} rows */
+function setupNotice(rows) {
+  if (!rows.length) return "";
+  const [first] = rows;
+  const where = "under Setup in the FinkyDeck sidebar.";
+  return `Deck setup: ${first.label.replace(/\.$/, "")}. ${first.action && first.fix ? `Fix it with ${first.fix} ${where}` : "See Setup in the FinkyDeck sidebar."}`;
+}
+
+// Whether the latest Setup check holds a check a GitHub sign-in fixes, so a sign-in is followed by a fresh check.
+function setupWantsSignIn(setup) {
+  const checks = setup && setup.report && Array.isArray(setup.report.checks) ? setup.report.checks : [];
+  return checks.some((c) => c && !c.ok && c.action && c.action.kind === "signin");
 }
 
 // The deck's own section of the sidebar: whether it runs, its slots, what to update, Setup, the usage
@@ -462,7 +510,7 @@ function setupRows(setup) {
  *           versions: { extension?: string, checkout?: string }, setup?: any, link?: string }} input
  */
 function deckModel({ state, offline, error, url, now, versions, setup, link }) {
-  const fix = setupRows(setup);
+  const fix = setupRows(setup, { running: Boolean(state) });
   if (!state) {
     return { status: offline === "stopped" ? "stopped" : "unanswering", url, error: error || "", setup: fix,
              advice: [], limits: [], others: [] };
@@ -2002,7 +2050,7 @@ module.exports = {
   REDACTION_KINDS, redact,
   taskSections, icon, validSession, attachLine, shellKind, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
   offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, forceStopWarning, COMMAND_ACTIONS, parsePid,
-  pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, setupRows, labelsCommand, plistWorkingDirectory,
+  pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, setupRows, setupNotice, setupWantsSignIn, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf, windowsProcessQuery, parseWindowsProcess, restartDecision, restartAllowed, recentRestarts, parseRestarts,
   RESTARTS, RESTART_MINUTES,
   KINDS, kindChoices, taskForm, specPrompt, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
