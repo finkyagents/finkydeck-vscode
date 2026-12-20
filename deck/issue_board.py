@@ -108,11 +108,16 @@ def swap(labels, names, chosen):
             [label for label in labels if label.lower() in ours and label.lower() != want])
 
 
-def item(issue, names, fields):
-    """An issue as a Projects board's item. One with no column label is in the first column, or once it is closed in
+def column(labels, state, names):
+    """The column of an issue with `labels`. One with no column label is in the first column, or once it is closed in
     the column a merge sets, as a Projects board moves a closed issue's card."""
+    return carried(labels, names["status"]) or (names["closed"] if state == "CLOSED" else names["status"][0])
+
+
+def item(issue, names, fields):
+    """An issue as a Projects board's item."""
     labels = labels_of(issue)
-    status = carried(labels, names["status"]) or (names["closed"] if issue["state"] == "CLOSED" else names["status"][0])
+    status = column(labels, issue["state"], names)
     def values(kind, chosen):
         return {"nodes": [{"__typename": kind, "name": name, "optionId": options([name])[0]["id"], "field": {"name": fields[field]}}
                           for field, name in chosen.items() if name]}

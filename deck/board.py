@@ -834,12 +834,16 @@ def refresh(key, item):
 
 
 def as_written(key, row, field, chosen):
-    """A row with the option `chosen` written to its Status or Priority, or None: on an issues board, in its labels too."""
-    row = row | {field: chosen and chosen["name"], f"{field}_id": chosen and chosen["id"]}
+    """A row with the option `chosen` written to its Status or Priority, or None: on an issues board, in its labels too,
+    where one left with no column label shows in the column a read gives it."""
+    labels = row["labels"]
     if issue_board.repo_of(key):
-        add, remove = issue_board.swap(row["labels"], label_names(key)[field], chosen and chosen["name"])
-        row["labels"] = [label for label in row["labels"] if label not in remove] + add
-    return row
+        names = label_names(key)
+        add, remove = issue_board.swap(labels, names[field], chosen and chosen["name"])
+        labels = [label for label in labels if label not in remove] + add
+        if field == "status" and chosen is None:
+            chosen = issue_board.options([issue_board.column(labels, row["state"], names)])[0]
+    return row | {field: chosen and chosen["name"], f"{field}_id": chosen and chosen["id"], "labels": labels}
 
 
 def refreshed(key, row, field, chosen):
