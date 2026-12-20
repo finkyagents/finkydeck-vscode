@@ -237,19 +237,39 @@ def names_for(key):
     return dict(NAMES) | ({"labels": label_names(key)} if issue_board.repo_of(key) else {})
 
 
-def foreign(entry):
-    """Whether a board's copy was read with a sign-in that is no longer the one kept: what it holds, the one kept now may
-    not read, so nothing of it is answered or acted on. The copy itself says so, as another process may have changed
-    the sign-in, and a copy on disk may have outlived it."""
-    names = entry.get("names") or {}
-    return "signin" in names and names["signin"] != board_signin.mark()
+def read_by(entry):
+    """The mark of the sign-in a personal account's Projects board was read with; None for any other board's copy, and for
+    one saved before copies named it."""
+    return (entry.get("names") or {}).get("signin")
+
+
+def is_own(key, entry):
+    """own_board, as the board's copy says it: GitHub is asked only for a copy saved before copies did."""
+    return entry["own"] if "own" in entry else own_board(key)
+
+
+def foreign(key, entry):
+    """Whether the copy of a personal account's Projects board was read with a sign-in that is not the one kept now, or
+    names none: what it holds, the one kept now may not read, so nothing of it is answered or acted on. The copy itself
+    says so, as another process may have changed the sign-in, and a copy on disk may have outlived it."""
+    if not is_own(key, entry):
+        return False
+    read = read_by(entry)
+    return read is None or read != board_signin.mark()
+
+
+def same_signin(key, mark):
+    """Refuse what was read or written of a card with the sign-in `mark` (read_by) once another, or none, is kept: the one
+    kept now may not read that card. On any other board `mark` is None, and nothing is refused."""
+    if mark != (board_signin.mark() if own_board(key) else None):
+        raise Gone(f"The sign-in for board {key} changed meanwhile; open the board again")
 
 
 def cached(key):
     """The board in memory, or None. One read with another sign-in is forgotten, as signin_changed does."""
     with BOARD_LOCK:
         entry = CACHE.get(key)
-    if entry is not None and foreign(entry):
+    if entry is not None and foreign(key, entry):
         signin_changed()
         return None
     return entry
@@ -635,9 +655,9 @@ def load_disk(key):
 def from_disk(key, began):
     """The board's saved copy, put in the cache unless forget_gone or forget dropped the board after
     `began`, when the read of the copy began: then it is only returned, as land returns such a read. None when there is
-    none, or it was read with another sign-in: the next read of the board replaces it."""
+    none, or it was read with another sign-in or names none: the next read of the board replaces it."""
     entry = load_disk(key)
-    if entry is None or foreign(entry):
+    if entry is None or foreign(key, entry):
         return None
     with BOARD_LOCK:
         if GONE.get(key, 0) >= began:
@@ -648,7 +668,7 @@ def from_disk(key, began):
 def save_disk(key, entry):
     folder = disk(key).parent
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    kept = {name: entry[name] for name in ("project", "fields", "names", "stamp", "synced", "full_at")} | {"blank": entry.get("blank", [])}
+    kept = {name: entry[name] for name in ("project", "fields", "names", "stamp", "synced", "full_at", "own", "blank") if name in entry}
     try:
         config.write_private(disk(key), json.dumps(kept | {"items": list(entry["items"].values())}), replace=True)
     except OSError as error:  # the board still works from memory
@@ -732,8 +752,8 @@ def sync(key, full=False, cfg=None):
             rows, cut, blank = pages(key, project["id"])
             if cut and issue_board.repo_of(key):
                 fields["cut"] = issue_board.cut_notice(len(rows), cut)
-            return land(key, began, {"project": project, "fields": fields, "names": names, "stamp": stamp, "synced": began,
-                                     "full_at": began, "checked": began, "error": "", "blank": sorted(blank)}, rows, replace=True)
+            return land(key, began, {"project": project, "fields": fields, "names": names, "own": own_board(key), "stamp": stamp,
+                                     "synced": began, "full_at": began, "checked": began, "error": "", "blank": sorted(blank)}, rows, replace=True)
         except (Hold, AttributeError, KeyError, TypeError, ValueError) as error:
             if entry is None:
                 raise Hold(str(error)) from error
@@ -779,14 +799,15 @@ def view(cfg, key):
     return {"project": entry["project"], "fields": entry["fields"], "kind_labels": tasks.kind_labels(cfg),
             "done_status": status_name(cfg, key, "merged"),
             "items": [decorate(cfg, row, entry, all_tasks, states) for row in entry["items"].values()],
-            "synced": entry["synced"], "stale": stale(entry), "error": entry["error"], "hidden": hidden(entry),
+            "synced": entry["synced"], "stale": stale(entry), "error": entry["error"], "hidden": hidden(key, entry),
+            "signin": read_by(entry),
             "notice": (entry["fields"] or {}).get("notice") or (entry["fields"] or {}).get("cut") or ""}
 
 
-def hidden(entry):
-    """How many items the board sign-in may not read, which are in no column, and whether one that covers private
-    repositories could (`widen`); None when there are none."""
-    count = len(entry.get("blank", ()))
+def hidden(key, entry):
+    """How many items of a personal account's Projects board its sign-in may not read, which are in no column, and
+    whether one that covers private repositories could (`widen`); None when there are none, and on any other board."""
+    count = len(entry.get("blank", ())) if is_own(key, entry) else 0
     if not count:
         return None
     try:
@@ -904,17 +925,18 @@ def locate(item):
         raise Hold("Name a board item by its id (PVTI_… or I_…)")
     with BOARD_LOCK:
         found = next(((key, entry) for key, entry in CACHE.items() if item in entry["items"]), None)
-    if found and not foreign(found[1]):
+    if found and not foreign(*found):
         return *found, found[1]["items"][item]
     raise Hold("That item is on no board the deck has read; open the board again")
 
 
-def merge_row(key, row=None, drop=None):
-    """Keep a card as a write left it (or drop the item `drop`), noting when, for land."""
+def merge_row(key, row=None, drop=None, mark=None):
+    """Keep a card as a write left it (or drop the item `drop`), noting when, for land. Nothing is kept on a board that has
+    been read again since with another sign-in than `mark` (read_by), the one the card was read with."""
     item = row["item"] if row else drop
     with BOARD_LOCK:
         entry = CACHE.get(key)
-        if entry is None:
+        if entry is None or read_by(entry) != mark:
             return
         rows = {**entry["items"], item: row} if row else {name: kept for name, kept in entry["items"].items() if name != item}
         CACHE[key] = entry | {"items": rows, "written": {**entry.get("written", {}), item: time.time()}}
@@ -922,21 +944,24 @@ def merge_row(key, row=None, drop=None):
 
 
 def refresh(key, item):
-    """Read one item again (1 point) and keep it in the cached board. Returns the new row."""
+    """Read one item again (1 point) and keep it in the cached board. Returns the new row. One read with a sign-in that
+    changed meanwhile is neither kept nor returned (same_signin)."""
+    own = own_board(key)
+    mark = board_signin.mark() if own else None  # before the read: a sign-in kept during it has another
     if issue_board.repo_of(key):
         issue = issue_board.read(item)
         node = issue and issue_board.item(issue, label_names(key), NAMES)
     else:
         node = projects(key, ITEM_QUERY, id=item).get("node")
+    same_signin(key, mark)
     with BOARD_LOCK:
         entry = CACHE.get(key)
-    own = own_board(key)
     if (not node or node.get("isArchived") or (own and node.get("type") == BLANK) or not entry
             or (node.get("project") or {}).get("id") != entry["project"]["id"]):
-        merge_row(key, drop=item)
+        merge_row(key, drop=item, mark=mark)
         raise Gone("That item is no longer on the board")
     row = row_of(node, own)
-    merge_row(key, row)
+    merge_row(key, row, mark=mark)
     return row
 
 
@@ -953,15 +978,17 @@ def as_written(key, row, field, chosen):
     return row | {field: chosen and chosen["name"], f"{field}_id": chosen and chosen["id"], "labels": labels}
 
 
-def refreshed(key, row, field, chosen):
-    """After a write: the item read again, or when that read fails, the cached row with the write applied."""
+def refreshed(key, row, field, chosen, mark):
+    """After a write: the item read again, or when that read fails, the cached row with the write applied. `mark` is the
+    sign-in that row was read with (read_by)."""
     try:
         return refresh(key, row["item"])
     except Gone:
         raise
     except Hold:
+        same_signin(key, mark)
         row = as_written(key, row, field, chosen)
-        merge_row(key, row)
+        merge_row(key, row, mark=mark)
         return row
 
 
@@ -1017,7 +1044,7 @@ def move(cfg, item, status_id):
         raise Hold("This board has no Status field")
     chosen = None if status_id is None else option(status, status_id, "Status")
     write_field({"key": key, "project_id": entry["project"]["id"], "item_id": item}, "status", status, chosen)
-    return refreshed(key, row, "status", chosen), status_held(key, row)
+    return refreshed(key, row, "status", chosen, read_by(entry)), status_held(key, row)
 
 
 def set_priority(cfg, item, option_id):
@@ -1039,7 +1066,7 @@ def set_priority(cfg, item, option_id):
     else:
         value = {"fieldId": priority["id"]} | ({"singleSelectOptionId": option_id} if chosen else {"delete": True})
         graphql(PRIORITY, input={"issueId": row["issue_id"], "issueFields": [value]})
-    return refreshed(key, row, "priority", chosen)
+    return refreshed(key, row, "priority", chosen, read_by(entry))
 
 
 def create(cfg, key, repo, title, body="", kind="", priority=None, parent=None, status=None):
@@ -1280,9 +1307,10 @@ def set_status(cfg, task, transition):
         raise Hold(f"Board {target['key']} has no Status option {name!r}")
     write_field(target, "status", status, found)
     with BOARD_LOCK:
-        row = (CACHE.get(target["key"]) or {"items": {}})["items"].get(target["item_id"])
+        entry = CACHE.get(target["key"]) or {"items": {}}
+    row = entry["items"].get(target["item_id"])
     if row:
-        merge_row(target["key"], as_written(target["key"], row, "status", found))
+        merge_row(target["key"], as_written(target["key"], row, "status", found), mark=read_by(entry))
     return target, f"Board {target['key']}: Status set to {found['name']}"
 
 
