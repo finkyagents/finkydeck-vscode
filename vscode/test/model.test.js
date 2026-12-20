@@ -1135,8 +1135,9 @@ test("labels unread for lack of a sign-in offer Sign in to GitHub while the deck
   }
 });
 
-// Something else holds the deck's port: Start refuses it, so Setup does not offer Start, nor a fix that needs the deck.
-test("with the deck's port held by something that does not answer as the deck, Setup offers neither Start nor a sign-in", () => {
+// A deck that does not answer may be something else on its port or a finkydeck.url that cannot be used: Start refuses
+// either, so Setup offers neither Start nor a fix that needs the deck, and does not guess which of the two it is.
+test("with the deck not answering, Setup offers neither Start nor a sign-in, and does not say its port is held", () => {
   const signin = unreadLabels("py -m deck", "signin", "FinkyDeck is not signed in to GitHub");
   const init = { ok: false, checks: [{ id: "config", label: "Settings in /h/config.toml", ok: false, fix: "py -m deck init",
                                        detail: "there is no config.toml", action: { kind: "init" } }] };
@@ -1144,7 +1145,8 @@ test("with the deck's port held by something that does not answer as the deck, S
     const [row] = model.deckModel({ state: null, offline: "unanswering", url: "u", now: 0, versions: {}, setup: { report } }).setup;
     assert.equal(row.action, undefined, row.id);
     assert.equal(row.fix, "", row.id);
-    assert.match(row.detail, /does not answer as the deck/, row.id);
+    assert.match(row.detail, /^The deck does not answer at finkydeck\.url/, row.id);
+    assert.doesNotMatch(row.detail, /holds|port/, row.id);
     assert.doesNotMatch(row.detail, /-m deck/, row.id);
   }
 });

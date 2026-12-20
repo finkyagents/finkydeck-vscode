@@ -319,3 +319,21 @@ test("a sign-in while a Setup check runs is followed by a fresh check, so a row 
   doctors[1](JSON.stringify({ ok: true, checks: [] }));
   assert.deepEqual(await signedIn, { report: { ok: true, checks: [] } });
 });
+
+// doctor reads the labels before it asks whether the deck is signed in: a check the sign-in overtook between the two
+// reports the read GitHub refused as one to check again, not as one a sign-in fixes, and still is not kept.
+test("a sign-in while a Setup check runs is followed by a fresh check, whatever fix the overtaken check names", async (t) => {
+  /** @type {((stdout: string) => void)[]} */
+  const doctors = [];
+  const { decks: [deck] } = windows(t, 1, { doctor: () => new Promise((resolve) => { doctors.push(resolve); }) });
+  deck.update(null, "stopped");
+  await settle();
+  assert.equal(doctors.length, 1);
+  const signedIn = deck.signedIn();
+  doctors[0](JSON.stringify({ ok: false, checks: [{ id: "labels-web", label: "unread", ok: false, fix: "", detail: "GitHub refused it (401)",
+                                                    action: { kind: "recheck" } }] }));
+  await settle();
+  assert.equal(doctors.length, 2);
+  doctors[1](JSON.stringify({ ok: true, checks: [] }));
+  assert.deepEqual(await signedIn, { report: { ok: true, checks: [] } });
+});
