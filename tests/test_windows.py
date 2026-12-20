@@ -1240,6 +1240,31 @@ class WindowsFolderTest(unittest.TestCase):
         self.assertEqual(system.names_in(work), ["folder"])
         self.assertTrue((self.elsewhere / "a.txt").exists())
 
+    def test_a_link_put_in_place_of_a_file_as_it_opens_is_refused_as_a_link_and_never_followed(self):
+        (self.work / "a.txt").write_text("yours", encoding="utf-8")
+        work, lstat, create, swapped = self.hold("steps", "work"), os.lstat, self.access.CreateFileW, []
+
+        def swap(path):  # once, at the last step before the open, whatever the deck looked at first
+            if Path(path).name == "a.txt" and not swapped:
+                swapped.append(path)
+                (self.work / "a.txt").unlink()
+                (self.work / "a.txt").symlink_to(self.elsewhere / "missing")
+
+        def looked(path, *rest, **options):
+            found = lstat(path, *rest, **options)
+            swap(path)
+            return found
+
+        def opened(name, *rest):
+            swap(name)
+            return create(name, *rest)
+
+        with patch.object(os, "lstat", looked), patch.object(self.access, "CreateFileW", opened), \
+                self.assertRaises(OSError) as refused:
+            system.open_no_follow("a.txt", os.O_RDONLY, dir_fd=work)
+        self.assertEqual(refused.exception.errno, errno.ELOOP)  # followed, it would be a missing file
+        self.assertTrue(swapped)
+
     def test_a_command_runs_at_the_folders_path_with_what_git_keeps_there_held_too(self):
         # Windows lets an empty folder be made a junction while it is held, so one thing in it is held as well.
         (self.work / "a.txt").write_text("yours", encoding="utf-8")
