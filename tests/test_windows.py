@@ -327,7 +327,7 @@ class OnWindowsTest(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         (self.root / "inner").mkdir()
         self.file = self.root / "inner" / "plain.txt"
-        self.file.write_text("plain\n", encoding="utf-8")
+        self.file.write_bytes(b"plain\n")  # write_text would end the line with CRLF on Windows
 
     def test_a_planted_symbolic_link_is_refused(self):
         try:
