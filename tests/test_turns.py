@@ -2,6 +2,7 @@
 folder, and followed from those files alone after the deck restarts."""
 
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -559,6 +560,20 @@ class TurnTaskTest(ProjectTest):
 
 
 class ExitStatusTest(DeckTest):
+    def test_a_program_of_the_command_s_name_in_the_folder_it_runs_in_is_not_taken_for_it(self):
+        # A worktree may hold any file: an agent is started by its name, and found in PATH alone.
+        work, status, lock = config.HOME / "work", config.HOME / "1.exit", config.HOME / "1.lock"
+        work.mkdir(parents=True)
+        if WINDOWS:
+            shutil.copy(Path(os.environ["SYSTEMROOT"]) / "System32" / "hostname.exe", work / "deck-decoy.exe")
+        else:
+            (work / "deck-decoy").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (work / "deck-decoy").chmod(0o755)
+        with lock.open("xb") as record:
+            child = system.start_detached(["deck-decoy"], status, config.HOME / "1.pid", record.fileno(), cwd=work,
+                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.assertEqual((child.wait(10), status.read_text(encoding="utf-8")), (0, "127"))
+
     def test_the_waiter_writes_how_the_command_ended_and_holds_the_lock_while_it_runs(self):
         config.HOME.mkdir(parents=True)
         for args, code in (([sys.executable, "-c", "import time; time.sleep(0.3); raise SystemExit(4)"], "4"),

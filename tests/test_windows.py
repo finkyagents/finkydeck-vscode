@@ -600,7 +600,7 @@ class WindowsDetachedTest(unittest.TestCase):
         if self.locked:
             raise BlockingIOError
 
-    def start(self, pid=70):
+    def start(self, pid=70, cwd=None):
         """What start_detached gave subprocess.Popen, with the job each open handle was on as it did."""
         started = []
 
@@ -609,18 +609,21 @@ class WindowsDetachedTest(unittest.TestCase):
             return SimpleNamespace(pid=pid, kill=lambda: started.append("killed"), wait=lambda: None)
         with self.record.open("rb") as held, patch("subprocess.Popen", popen):
             try:
-                system.start_detached(["agent", "go"], "1.exit", "1.pid", held.fileno(), cwd="here")
+                system.start_detached(["agent", "go"], "1.exit", "1.pid", held.fileno(), cwd=cwd or self.record.parent)
             except OSError as error:
                 started.append(error)
         return started
 
     def test_it_runs_in_the_lock_file_s_job_on_a_console_of_its_own_with_a_handle_that_keeps_the_job_s_name(self):
         (args, options, open_then), = self.start()
-        kept = int(args[args.index("agent") - 1])  # the handle the waiter passes on to the agent
+        kept = int(args[args.index("agent") - 2])  # the handle the waiter passes on to the agent
         self.assertEqual(open_then[kept], self.job)
         self.assertIn(("open", system.JOB_OBJECT_QUERY, 1), self.kernel.calls)  # inherited, and good only to look
         # suspended, in a new group, on a console with no window; and nothing Windows does not take, as pass_fds
-        self.assertEqual(options, {"creationflags": 0x8000204, "startupinfo": kept, "cwd": "here"})
+        # The waiter runs outside the command's folder, which it is told: Windows looks for a command in the folder of
+        # the process that starts it before it looks in PATH.
+        self.assertEqual(options, {"creationflags": 0x8000204, "startupinfo": kept, "cwd": Path(sys.executable).parent})
+        self.assertEqual(args[-3:], [str(self.record.parent), "agent", "go"])
         self.assertEqual([call for call in self.kernel.calls if call[0] != "open"],
                          [("create", self.job), ("assign", self.job, 70), ("resume", 70)])
         self.assertEqual(self.kernel.open, {})
@@ -635,6 +638,11 @@ class WindowsDetachedTest(unittest.TestCase):
         self.assertEqual(killed, "killed")
         self.assertIsInstance(refused, OSError)
         self.assertEqual(self.kernel.open, {})
+
+    def test_a_folder_that_is_not_there_is_refused_before_anything_starts(self):
+        refused, = self.start(cwd=self.record.parent / "gone")
+        self.assertIsInstance(refused, NotADirectoryError)
+        self.assertEqual(self.kernel.calls, [])
 
     def test_it_reads_as_held_while_the_deck_locks_the_file_and_then_while_the_job_runs_a_process(self):
         self.assertFalse(system.lock_held(self.record))
