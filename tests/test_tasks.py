@@ -3482,7 +3482,7 @@ class TasksTest(ProjectTest):
         self.assertEqual(task["state"], "linting")
         lint, = self.fake.lints
         self.assertEqual(lint, {"cwd": tasks.work(task), "command": "ruff check .", "result": tasks.lint_file(task),
-                                "readable": [self.repo, "/opt/tools"], "timeout": self.cfg["lint_timeout_minutes"] * 60,
+                                "readable": [self.repo, Path(task["gitdir"]).parents[1], "/opt/tools"], "timeout": self.cfg["lint_timeout_minutes"] * 60,
                                 "prepare": "uv sync", "env": {"DECK_BASE": task["base"], "DECK_HEAD": task["head"]}})
         self.assertEqual(tasks.lint_file(task).name, "lint-1.json")
         self.assertTrue(tasks.uses_slot(task))
@@ -3574,6 +3574,40 @@ class TasksTest(ProjectTest):
         self.assertEqual((task["state"], len(self.fake.lints)), ("linting", 2))
         task, = self.tick()
         self.assertEqual((task["state"], task["lint"]["passed"]), ("testing", True))
+
+    def test_a_lint_run_begun_again_once_the_project_lints_no_more_goes_on_to_the_tests(self):
+        self.lint_project()
+        task = self.linting()
+        tasks.lint_file(task).unlink()
+        self.cfg["projects"]["demo"]["lint"] = ""
+        task, = self.tick()
+        self.assertEqual((task["state"], len(self.fake.lints), len(self.fake.prepares)), ("testing", 1, 1))
+        self.assertNotIn("lint", task)
+
+    def test_a_lint_run_begins_again_only_on_the_rounds_commit(self):
+        self.lint_project()
+        task = self.linting()
+        tasks.lint_file(task).unlink()
+        self.git_in(task, "commit", "-q", "--allow-empty", "-m", "Made by hand")
+        moved = tools.git("rev-parse", "HEAD", cwd=tasks.work(task)).strip()
+        task, = self.tick()
+        self.assertEqual((task["state"], task.get("held_from"), len(self.fake.lints)), ("held", "linting", 1))
+        self.assertIn(moved[:12], task["reason"])
+        self.assertIn(task["head"][:12], task["reason"])
+        self.assertNotIn("lint", task)
+
+    def test_a_lint_command_may_read_the_commits_of_a_project_that_is_a_linked_worktree(self):
+        self.lint_project()
+        linked = Path(self.temp.name) / "linked"
+        tools.git("worktree", "add", "-q", "--detach", linked, cwd=self.repo)
+        self.cfg["projects"]["demo"]["path"] = linked
+        task = self.linting()
+        lint, = self.fake.lints
+        for commit in lint["env"].values():  # where git, run in the task's worktree, reads each commit from
+            objects = Path(tools.git("rev-parse", "--path-format=absolute", "--git-path", "objects", cwd=tasks.work(task)).strip())
+            self.assertEqual(tools.git("cat-file", "-t", commit, cwd=tasks.work(task)).strip(), "commit")
+            self.assertFalse(objects.resolve().is_relative_to(linked.resolve()))
+            self.assertTrue(any(objects.resolve().is_relative_to(Path(folder).resolve()) for folder in lint["readable"]))
 
     def test_a_task_held_while_linting_is_retried_from_its_finished_result(self):
         self.lint_project()
