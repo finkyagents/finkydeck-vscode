@@ -839,11 +839,6 @@ const GITHUB_PROBLEMS = {
     detail: `The installation on ${r.owner} lacks the organization's Issue fields permission (read), so its board shows no Priority. ` +
             `Fix: accept the App's requested permissions there, or ask an owner of ${r.owner} to. An App made before the deck asked ` +
             "for it needs Issue fields: Read-only in the App's settings, under Permissions, first; GitHub then asks the installation to accept it." }),
-  user_board: (r) => ({
-    label: `${r.project}: ${r.owner} is a personal account`, fix: "",
-    detail: "A GitHub App cannot reach a Projects board that a personal account owns, so its board stays empty. Fix: keep the board " +
-            "in an organization that owns the issues repository of one of the deck's projects, and install the GitHub App there with " +
-            `write access to its Projects; until then tasks still run from the issues of ${r.repo}.` }),
 };
 
 function signInRow(signin, access, now) {
@@ -934,18 +929,11 @@ function githubRequested(requested, access) {
 }
 
 /**
- * What the Board section says is wrong: the problems of GET /api/boards, then its personal accounts' problems, but for
- * an owner Setup already has a user_board row for, so each personal account is told once, then why it could not list.
- * @param {any} boards GET /api/boards @param {string} [error] @param {{ problem?: string, owner?: string }[]} [setup]
- * @returns {string[]}
+ * What the Board section says is wrong: the problems of GET /api/boards, then why it could not list.
+ * @param {any} boards GET /api/boards @param {string} [error] @returns {string[]}
  */
-function boardProblems(boards, error, setup) {
-  const told = new Set((setup || []).filter((r) => r.problem === "user_board").map((r) => String(r.owner).toLowerCase()));
-  const listed = boards && typeof boards === "object" ? boards : {};
-  const personal = Array.isArray(listed.personal) ? listed.personal : [];
-  return [...(Array.isArray(listed.problems) ? listed.problems.map(String) : []),
-          ...personal.filter((p) => p && !told.has(String(p.owner).toLowerCase())).map((p) => String(p.problem)),
-          ...(error ? [error] : [])];
+function boardProblems(boards, error) {
+  return [...(boards && Array.isArray(boards.problems) ? boards.problems.map(String) : []), ...(error ? [error] : [])];
 }
 
 /**
@@ -964,7 +952,15 @@ function heardReads(topics) {
 function boardChoices(answer) {
   const listed = answer && Array.isArray(answer.boards) ? answer.boards : [];
   return listed.filter((b) => b && !b.closed && typeof b.key === "string")
-    .map((b) => ({ key: b.key, title: String(b.title || b.key), owner: String(b.owner || ""), number: b.number }));
+    .map((b) => ({ key: b.key, title: String(b.title || b.key), source: boardSource(b) }));
+}
+
+// Where a board's cards come from: a GitHub Project, "acme #7", or the issues of a personal account's repository,
+// whose board's number is repo:<name>.
+function boardSource(project) {
+  const { owner = "", number = "", repos } = project || {};
+  if (!String(number).startsWith("repo:")) return `${owner} #${number}`;
+  return `Issues of ${Array.isArray(repos) && repos[0] ? repos[0] : `${owner}/${String(number).slice("repo:".length)}`}`;
 }
 
 /**
@@ -984,7 +980,7 @@ function sidebarModel(input) {
     needs: state ? needsCount(state) : 0,
     boards: choices,
     board: choices.some((b) => b.key === board) ? board : choices.length ? choices[0].key : "",
-    boardProblems: boardProblems(boards, boardsError, signedIn.rows),
+    boardProblems: boardProblems(boards, boardsError),
     projects: state && Array.isArray(state.projects) ? state.projects.length : 0,
   };
 }
@@ -1432,7 +1428,7 @@ function boardCreate(form, { rows, fields, repos, key }) {
   if (!["", "research", "dev"].includes(text("start"))) errors.start = "Start it as research or implementation, or not now";
   const [owner, number] = String(key || "").split("/");
   const body = Object.keys(errors).length ? null : {
-    owner, number: Number(number), repo, title, body: text("body"), kind: text("kind") || text("start"),
+    owner, number: /^[0-9]+$/.test(number) ? Number(number) : number, repo, title, body: text("body"), kind: text("kind") || text("start"),
     priority: text("priority") || null, parent: parent ? parent.item : null, status: text("status") || null, start: text("start"),
   };
   return { errors, body };
@@ -1754,7 +1750,7 @@ function logSession(task) {
 
 const SETTINGS_COMMANDS = new Set(["ready", "set", "browse", "addProject", "removeProject", "openExtensionSettings", "restart", "refresh"]);
 const SETTING_SCOPES = ["deck", "project", "board_status"];
-const BOARD_KEY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[1-9][0-9]{0,8}$/;
+const BOARD_KEY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?:[1-9][0-9]{0,8}|repo:[A-Za-z0-9._-]{1,100})$/;
 
 /** @returns {any} */
 function settingOf(held, scope, key) {
@@ -1958,7 +1954,7 @@ module.exports = {
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf, windowsProcessQuery, parseWindowsProcess, restartDecision, restartAllowed, recentRestarts, parseRestarts,
   RESTARTS, RESTART_MINUTES,
   KINDS, kindChoices, taskForm, specPrompt, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
-  taskCard, boardChoices, boardProblems, heardReads, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, githubModel, githubRequestKey, githubRequested,
+  taskCard, boardChoices, boardSource, boardProblems, heardReads, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, githubModel, githubRequestKey, githubRequested,
   RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, boardFilter, boardView, epicOf, epicOptions, boardBadges, createRepos, boardCreate,
   READINESS, readinessOf, BOARD_COMMANDS, boardMessage, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, laneTickets, takeoverConfirm,
   TASK_ACTIONS, validTaskId, taskTabs, taskPage, worktreePath, findingPlace, FILE_SCHEME, filePath, parseFilePath, fileRoute,

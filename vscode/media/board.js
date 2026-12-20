@@ -236,6 +236,7 @@
       el("p", { class: "bcard-title", text: row.title }),
       el("div", { class: "chips" },
         row.priority ? el("span", { class: "chip", "data-tone": priorityTone(row.priority), text: row.priority }) : null,
+        row.issue_type ? el("span", { class: "chip", title: "Issue type", text: row.issue_type }) : null,
         kind ? el("span", { class: "chip", text: KIND_NAMES[kind] || kind }) : null,
         row.size ? el("span", { class: "chip", text: row.size }) : null,
         row.state === "CLOSED" && !/^done$/i.test(row.status || "") ? el("span", { class: "chip", "data-tone": "done", text: "Closed" }) : null,
@@ -406,7 +407,8 @@
     const synced = el("span", { title: shown.error || (shown.synced ? `Read from GitHub ${fullTime(shown.synced)}` : ""), "data-stale": shown.stale || null },
       shown.stale ? `Stale${shown.error ? `: ${shown.error}` : ""}` : shown.synced ? `Synced ${relTime(shown.synced)}` : "");
     return el("header", { class: "bar" },
-      el("div", { class: "bar-title" }, icon("project"), shown.boards.length > 1 ? pick : el("h1", { text: shown.project.title })),
+      el("div", { class: "bar-title" }, icon("project"), shown.boards.length > 1 ? pick : el("h1", { text: shown.project.title }),
+        el("span", { class: "muted source", title: "Where its cards come from", text: shown.source })),
       el("div", { class: "search" }, icon("search"), search),
       el("div", { class: "filters", role: "group", "aria-label": "Filters" },
         filterSelect("assignee", "Assignee", [["", "Anyone"], ["me", shown.viewer ? `Me (${shown.viewer})` : "Me"], ["unassigned", "Unassigned"]]),
@@ -489,7 +491,7 @@
     const facts = [
       ["Status", pending.has(row.item) ? columnName(pending.get(row.item)) : row.status || "No status"],
       ["Repository", row.repo || "Draft"],
-      ["Priority", row.priority], ["Size", row.size], ["Iteration", row.iteration], ["Milestone", row.milestone],
+      ["Type", row.issue_type], ["Priority", row.priority], ["Size", row.size], ["Iteration", row.iteration], ["Milestone", row.milestone],
       ["Assignees", row.assignees.join(", ") || "Nobody"],
       ["Labels", row.labels.join(", ")],
       ["Updated", row.updated ? `${relTime(row.updated)} (${fullTime(row.updated)})` : ""],

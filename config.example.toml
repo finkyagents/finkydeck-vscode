@@ -50,6 +50,9 @@
 # board_fields.status = "Status"   # The board's single-select field that holds a card's column
 # board_fields.priority = "Priority" # The organization's issue field that holds Priority
 # board_fields.size = "Size"       # The board's single-select field that holds Size
+# board_labels.columns = ["Backlog", "Ready"] # On a personal account's board, the labels of its first columns, before those a task sets ([board_status])
+# board_labels.priority = ["Urgent", "High", "Medium", "Low"] # On a personal account's board, the labels that hold an issue's Priority, highest first
+# board_labels.size = ["XS", "S", "M", "L", "XL"] # On a personal account's board, the labels that hold an issue's Size
 
 # Labels
 # labels.blocked = "blocked"       # An issue that waits on others; Run refuses it
