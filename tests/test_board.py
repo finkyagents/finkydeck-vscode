@@ -918,6 +918,14 @@ class BoardTest(ProjectTest):
         shown = board.view(self.cfg, "acme/1")
         self.assertEqual((sorted(row["item"] for row in shown["items"]), shown["hidden"]), (["PVTI_5", "PVTI_6"], None))
         self.assertEqual(board.refresh("acme/1", "PVTI_6")["type"], "REDACTED")
+        # Nor does a saved copy that counts such items, as one made before only a personal account's board did.
+        saved = config.HOME / "boards" / "acme-1.json"
+        copy = json.loads(saved.read_text(encoding="utf-8"))
+        copy.pop("own", None)
+        saved.write_text(json.dumps(copy | {"blank": ["PVTI_6"]}), encoding="utf-8")
+        board.CACHE.clear()
+        self.assertIsNone(board.view(self.cfg, "acme/1")["hidden"])
+        self.assertEqual(board.CACHE["acme/1"]["blank"], ["PVTI_6"])
 
     def test_a_board_with_no_issue_field_reads_as_before_with_or_without_issue_fields(self):
         self.widgets()

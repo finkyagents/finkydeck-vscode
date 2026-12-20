@@ -327,6 +327,88 @@ class BoardTest(PersonalTest):
                         with self.assertRaisesRegex(tools.Hold, "board signin"):
                             board.view(self.cfg, KEY)
 
+    def test_a_copy_that_names_no_sign_in_is_read_again_before_anything_of_it_is_answered(self):
+        """As a deck saved one before copies said which sign-in read them."""
+        saved = config.HOME / "boards" / "solo-4.json"
+        for narrower in (False, True):
+            with self.subTest(narrower=narrower), patch("deck.board.prune"):
+                self.signed("project", "repo")
+                self.assertEqual(set(self.rows()), {7, 8})
+                copy = json.loads(saved.read_text(encoding="utf-8"))
+                copy["names"] = {name: field for name, field in copy["names"].items() if name != "signin"} | {"private": True}
+                copy.pop("own", None)
+                saved.write_text(json.dumps(copy), encoding="utf-8")
+                board.CACHE.clear()
+                board.PERSONAL.clear()
+                board_signin.sign_out()
+                if narrower:
+                    self.signed("project")
+                    shown = board.view(self.cfg, KEY)
+                    self.assertEqual(([row["number"] for row in shown["items"]], shown["hidden"]["count"]), ([7], 1))
+                else:
+                    with self.assertRaisesRegex(tools.Hold, "board signin"):
+                        board.view(self.cfg, KEY)
+
+    def overtaken(self, operation, number, *scopes, broken=False):
+        """Have GitHub's next answer to `operation` about a card come after the sign-in has become one with `scopes`, or
+        none, and the board has been read again with it. `broken`: that answer is an error."""
+        real = getattr(self.github, operation)
+
+        def answer(variables):
+            found = real(variables)
+            if (variables.get("id") or variables["input"]["itemId"]) == f"PVTI_{number}":
+                delattr(self.github, operation)
+                if scopes:
+                    self.signed(*scopes, token=RENEWED)
+                else:
+                    board_signin.sign_out()
+                board.signin_changed()
+                if scopes:
+                    board.view(self.cfg, KEY)
+                if broken:
+                    self.github.fail.add("BoardItem")
+            return found
+        setattr(self.github, operation, answer)
+
+    def test_a_card_read_with_a_sign_in_that_changed_meanwhile_is_neither_kept_nor_answered(self):
+        for scopes in (("project",), ()):
+            for operation, broken in (("BoardItem", False), ("BoardMove", True)):  # read before the write, and its answer after it
+                with self.subTest(scopes=scopes, operation=operation):
+                    self.github.fail.discard("BoardItem")
+                    self.signed("project", "repo")
+                    board.signin_changed()
+                    self.assertEqual(set(self.rows()), {7, 8})
+                    self.overtaken(operation, 8, *scopes, broken=broken)
+                    self.github.written.clear()
+                    with self.assertRaisesRegex(board.Gone, "sign-in for board solo/4 changed"):
+                        board.move(self.cfg, "PVTI_8", "s_ready")
+                    self.assertEqual(len(self.github.written), int(broken))
+                    self.assertEqual(set((board.CACHE.get(KEY) or {"items": {}})["items"]), {"PVTI_7"} if scopes else set())
+
+    def test_a_tasks_status_puts_no_card_of_an_earlier_sign_in_back_on_the_board(self):
+        task = tasks.add(self.cfg, "notes", "dev", "A task", "Do it", issue=8)
+        self.signed("project", "repo")
+        self.rows()
+        real = board.as_written
+
+        def as_written(*given):
+            self.signed("project", token=RENEWED)
+            board.signin_changed()
+            self.rows()
+            return real(*given)
+        with patch("deck.board.as_written", as_written):
+            board.set_status(self.cfg, task, "queued")
+        self.assertEqual(set(board.CACHE[KEY]["items"]), {"PVTI_7"})
+
+    def test_the_answer_tells_one_sign_in_from_another_and_names_none_on_other_boards(self):
+        self.signed("project")
+        first = board.view(self.cfg, KEY)["signin"]
+        self.assertTrue(first)
+        self.assertEqual(board.view(self.cfg, KEY)["signin"], first)
+        self.signed("project", token=RENEWED)
+        self.assertNotIn(board.view(self.cfg, KEY)["signin"], (first, None))
+        self.assertIsNone(board.view(self.cfg, LABELS)["signin"])
+
     def test_an_item_that_turned_blank_since_it_was_read_is_not_written_to(self):
         self.signed("project")
         for write, option in ((board.move, "s_ready"), (board.set_priority, "p_high")):
