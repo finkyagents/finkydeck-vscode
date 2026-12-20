@@ -98,7 +98,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   function post(page, extra = {}) {
     if (page.disposed) return;
     if (!page.data) {
-      if (page.problem) page.panel.webview.postMessage({ command: "problem", text: page.problem });
+      if (page.problem) page.panel.webview.postMessage({ command: "problem", text: page.problem, unreadable: page.unreadable });
       return;
     }
     const { data } = page;
@@ -129,24 +129,31 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     });
   }
 
-  // Reads the board again. A refusal keeps the board as shown, with the reason above it.
+  // Reads the board again. A refusal keeps the board as shown, with the reason above it, unless the deck says that its
+  // sign-in may no longer read the board: then nothing of it stays, here or in the page.
   async function load(page) {
     const mine = ++page.reads;
     try {
       const [owner, number] = page.key.split("/");
       const data = await call("GET", `/api/board?owner=${encodeURIComponent(owner)}&number=${encodeURIComponent(number)}`, undefined, { timeout: 120000 });
       if (mine !== page.reads || page.disposed) return;
-      page.data = data;
-      page.problem = "";
+      Object.assign(page, { data, problem: "", unreadable: false });
     } catch (error) {
       if (mine !== page.reads || page.disposed) return;
       page.problem = `The deck could not show board ${page.key}: ${error.message}`;
+      page.unreadable = Boolean(error.body && error.body.unreadable === true);
+      if (page.unreadable) {
+        page.data = null;
+        page.pending.clear();
+        page.moving.clear();
+        page.panel.title = title(page);
+      }
     }
     post(page);
   }
 
   function setUp(panel, key, filter) {
-    const page = { key, panel, data: null, filter: model.boardFilter(filter), pending: new Map(), moving: new Map(), problem: "",
+    const page = { key, panel, data: null, filter: model.boardFilter(filter), pending: new Map(), moving: new Map(), problem: "", unreadable: false,
                    reads: 0, disposed: false, badges: "", timer: null };
     pages.set(key, page);
     panel.iconPath = vscode.Uri.joinPath(media, "deck.svg");
@@ -234,7 +241,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
         }
         pages.delete(page.key);
         page.key = message.key;
-        page.data = null;
+        [page.data, page.problem, page.unreadable] = [null, "", false];
         page.pending.clear(); // a move on its way still lands on its own board; its answer is not shown here
         pages.set(page.key, page);
         await pick(page.key);

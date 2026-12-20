@@ -617,12 +617,20 @@
     });
   }
 
+  // Nothing of the board stays: not its cards, an open card or a move on its way, nor an issue being written.
+  function forget() {
+    shown = detail = adding = null;
+    drawerItem = "";
+    pending.clear();
+    save({ drawer: "", adding: null });
+  }
+
   window.addEventListener("message", (event) => {
     const message = event.data || {};
     if (message.command === "board") {
       if (shown && shown.key !== message.key) {
         drawerItem = "";
-        adding = null;
+        detail = adding = null;
         pending.clear();
       }
       shown = message;
@@ -633,7 +641,10 @@
         if (!row || (row.status_id || null) === (column || null)) pending.delete(item);
       }
       problem = message.problem || "";
-      if (drawerItem && !rowOf(drawerItem)) drawerItem = "";
+      if (drawerItem && !rowOf(drawerItem)) {
+        drawerItem = "";
+        detail = null; // else the drawer would still show the card
+      }
       render();
     } else if (message.command === "detail") {
       if (message.row && message.row.item === drawerItem) {
@@ -664,6 +675,7 @@
       render();
     } else if (message.command === "problem") {
       problem = String(message.text || "");
+      if (message.unreadable === true) forget();
       render();
     }
   });

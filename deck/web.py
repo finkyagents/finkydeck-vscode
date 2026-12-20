@@ -738,8 +738,15 @@ def board_call(cfg, method, path, params, sent):
         # Read first: a ticket assigned to you can still be one Run ready starts (board.flow).
         login = me()
         key = board.board_key(params.get("owner"), params.get("number"))
+        try:
+            shown = board.view(cfg, key)
+        except Hold as problem:
+            if not board.own_board(key, ask=False):
+                raise
+            # The deck answers such a board from its own copy while the sign-in may read it, so there is none.
+            raise Answer(HTTPStatus.CONFLICT, {"error": str(problem), "unreadable": True}) from None
         # keep_going: the epics of this board switched on, with what Keep going last did in each.
-        return board.view(cfg, key) | {"viewer": login, "keep_going": keep.on_board(key)}
+        return shown | {"viewer": login, "keep_going": keep.on_board(key)}
     return BOARD_WRITES[path](cfg, sent)
 
 
