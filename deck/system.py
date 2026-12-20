@@ -239,8 +239,9 @@ def unlink_in(name, folder):
     if not WINDOWS:
         os.unlink(name, dir_fd=folder)
         return
-    # Without FILE_FLAG_BACKUP_SEMANTICS Windows opens no folder. What is deleted is what was opened, then found here.
-    with opened(open_entry(name, folder, DELETE, FILE_SHARE_ALL, FILE_FLAG_OPEN_REPARSE_POINT)) as handle:
+    # Without FILE_FLAG_BACKUP_SEMANTICS Windows opens no folder. What is deleted is what was opened, then found here,
+    # and shared with no one for deletion, so no one can move it elsewhere between the two.
+    with opened(open_entry(name, folder, DELETE, FILE_SHARE_READ_WRITE, FILE_FLAG_OPEN_REPARSE_POINT)) as handle:
         if not advapi32().SetFileInformationByHandle(handle, FILE_DISPOSITION_INFO, ctypes.pointer(ctypes.c_ubyte(1)), 1):
             raise OSError(errno.EACCES, f"Windows did not delete it (Windows error {last_error()})", name)
 
@@ -321,7 +322,11 @@ def running_in(handle, cwd):
         yield cwd, (handle,)
         return
     with in_place(handle) as path:
-        yield without_prefix(path), ()
+        plain = without_prefix(path)
+        # Without the prefix Windows reads a path its own way, dropping a name's trailing dots and spaces, say
+        if os.path.abspath(plain) != plain:  # noqa: PTH100 -- how Windows itself reads it; resolve follows links
+            raise OSError(errno.EINVAL, "Without its prefix, Windows would read the folder's path as another", plain)
+        yield plain, ()
 
 
 # Windows has no dir_fd and gives a command no open folder to run in, so there the deck reaches what is in a folder by
