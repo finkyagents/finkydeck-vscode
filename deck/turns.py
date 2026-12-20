@@ -255,7 +255,11 @@ def start_turn(path, args, cwd, env, agent, **noted):
                                               held.fileno(), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                               stdout=out, stderr=err)
             except (OSError, ValueError):  # ValueError: an argument no command can take, such as one with a NUL
-                turn.with_suffix(".json").unlink(missing_ok=True)  # so the turn before it is the session's last again
+                # Moved out of the records' names first, so the turn before it is the session's last again at once:
+                # Windows keeps a removed file's name until the last handle on it, such as a reader's, is closed.
+                with contextlib.suppress(FileNotFoundError):  # not in place yet
+                    turn.with_suffix(".json").replace(unnoted)
+                unnoted.unlink(missing_ok=True)
                 raise
             finally:
                 system.release_lock(held.fileno())
