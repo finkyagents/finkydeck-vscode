@@ -413,7 +413,7 @@ class AccessTest(unittest.TestCase):
                         (200, {"login": "zed", "type": "Organization"}, {}))
         rows = github.access(reach(double), {"acme/a": "a", "me/b": "b", "new/e": "e", "own/c": "c", "zed/d": "d"})
         self.assertEqual([(row["project"], row["account"], row["problem"], row["url"]) for row in rows],
-                         [("a", "Organization", "not_visible", ""), ("b", "User", "not_installed", ""),
+                         [("a", "Organization", "not_visible", ""), ("b", "User", "not_installed", ""), ("b", "User", "user_board", ""),
                           ("e", "Organization", "not_visible", ""), ("c", "Organization", "not_installed", ""),
                           ("d", "Organization", "not_visible", "")])
         self.assertEqual([seen["path"] for seen in double.seen][1:], [

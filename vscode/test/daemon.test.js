@@ -49,6 +49,8 @@ function windows(t, count, given = {}) {
   const signals = [];
   /** @type {Record<string, Function>[]} */
   const commands = [];
+  /** @type {string[][]} */
+  const ran = []; // the deck commands Python ran
   const vscode = {
     ProgressLocation: { Notification: 15 },
     workspace: { getConfiguration: () => ({ get: (/** @type {string} */ key) => configured[key] || "" }) },
@@ -77,6 +79,7 @@ function windows(t, count, given = {}) {
   const real = require("child_process");
   const childProcess = { ...real, execFile: (/** @type {string} */ command, /** @type {string[]} */ args, /** @type {any} */ _options,
                                             /** @type {(error: Error | null, out?: object) => void} */ done) => {
+    if (command === PYTHON && args[0] === "-m") ran.push(args);
     if (command === PYTHON) return done(null, { stdout: args[0] === "-c" ? `3 12\r\n${PYTHON}\r\n` : "{}", stderr: "" });
     if (command !== "powershell.exe") return done(Object.assign(new Error(`${command} is not here`), { code: "ENOENT" }));
     powershell(Number(/ProcessId=([0-9]+)/.exec(args[3])[1]))
@@ -108,7 +111,7 @@ function windows(t, count, given = {}) {
     deck.register(async () => {});
     return { ...deck, commands: commands[commands.length - 1] };
   });
-  return { home, notices, live, signals, decks };
+  return { home, notices, live, signals, decks, commands: ran };
 }
 
 async function settle() {
@@ -122,6 +125,17 @@ async function goesDown(t, decks, pid = GONE) {
   t.mock.timers.tick(5000);
   await settle();
 }
+
+test("a command bound to one deck does not run once the window has moved to another while Python is looked for", async (t) => {
+  const { decks: [deck], commands } = windows(t, 1, { serve: () => {} });
+  const change = { scope: "deck", key: "github_oauth_client_id", value: "Ov23liAbc" };
+  await deck.configSet(change, () => true);
+  assert.deepEqual(commands, [["-m", "deck", "config", "set", JSON.stringify(change), "--json"]]);
+  const moved = () => false;
+  await assert.rejects(deck.configSet(change, moved), /moved to another deck/);
+  await assert.rejects(deck.boardToken("a-token", moved), /moved to another deck/);
+  assert.equal(commands.length, 1);
+});
 
 test("of the windows that saw the deck go down without a Stop, one starts it again", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

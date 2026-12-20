@@ -500,6 +500,13 @@ test("only a personal account has the board's row, an offer that goes once signe
   for (const command of ["githubBoard", "githubBoardSignOut"]) assert.deepEqual(model.sidebarMessage({ command }, {}), { command });
 });
 
+test("a personal account with no installation shown has the App's row and the board's, with what ended its sign-in", () => {
+  const access = checked(row("not_installed", SOLO), row("user_board", SOLO));
+  assert.deepEqual(boardRows(own(), access).map((r) => [r.id, r.fix]),
+                   [["github-not_installed-solo", "Install the App"], ["github-user_board-solo", "Use its Projects board"]]);
+  assert.deepEqual(boardRows(own({ expired: true, error: "GitHub refused it" }), access).map((r) => r.fix), ["Install the App", "Sign in again"]);
+});
+
 test("the deck's menu offers to sign out of the board only while signed in for it", () => {
   const state = { runner: { slots: 1, in_use: 0, limits: {} }, deck: { version: "0.2.0" }, tasks: [], projects: [] };
   const side = (/** @type {any} */ board) => model.sidebarModel({ state, offline: null, url: "http://127.0.0.1:8770", now: NOW, versions: {},
@@ -565,6 +572,38 @@ test("with no OAuth App set, the steps and GitHub's page come first, and the cli
   typed = undefined; // dismissed
   await github.board();
   assert.equal(commands.length, 2);
+});
+
+test("a window moved to another deck while the board's sign-in is set up writes nothing to either", async () => {
+  const answers = { "GET /api/signin": live(), "GET /api/signin/access": personal, "GET /api/signin/board": own({ app: false }), "POST /api/signin/board": own() };
+  const one = "http://127.0.0.1:8770\n/home", other = "http://127.0.0.1:8770\n/elsewhere";
+  let deck = one;
+  for (const choice of [0, 1]) { // the OAuth App's client id, and a token
+    failed.length = 0;
+    deck = one;
+    const moved = host(answers, () => deck);
+    await moved.github.read();
+    pick = (items) => items[choice];
+    answer = (_message, _options, ...choices) => choices.at(-1);
+    typed = async () => { deck = other; return "Ov23liAbc"; };
+    await moved.github.board();
+    assert.deepEqual([moved.ran, posts(moved.calls), failed], [[], [], []]);
+  }
+  // Moved once the command is asked for: the command is told which deck it is for, and the rest is left out.
+  deck = one;
+  /** @type {boolean[]} */
+  const still = [];
+  const late = host(answers, () => deck, { configSet: async (/** @type {any} */ _change, /** @type {() => boolean} */ stays) => {
+    still.push(stays());
+    deck = other;
+    still.push(stays());
+  } });
+  await late.github.read();
+  pick = (items) => items[0];
+  typed = "Ov23liAbc";
+  await late.github.board();
+  assert.deepEqual([still, late.ran, posts(late.calls)], [[true, false], [], []]);
+  typed = undefined;
 });
 
 test("a pasted token goes to the deck's command alone, from a password box, and no call, setting or message carries it", async () => {

@@ -909,6 +909,16 @@ class BoardTest(ProjectTest):
         board.set_priority(self.cfg, "PVTI_5", "IFSSO_low")
         self.assertEqual(self.rows()[5]["priority"], "Low")
 
+    def test_an_item_the_app_may_not_read_is_a_card_as_before_and_offers_no_other_sign_in(self):
+        """The sign-in for a personal account's boards is never used for an organization's, so it could show no more."""
+        self.widgets()
+        self.github.issue(5, "Five", "kind:implementation")
+        self.github.items["PVTI_6"] = {"id": "PVTI_6", "type": "REDACTED", "updatedAt": NOW, "isArchived": False,
+                                       "project": {"id": "PVT_acme1"}, "fieldValues": {"nodes": []}, "content": {}}
+        shown = board.view(self.cfg, "acme/1")
+        self.assertEqual((sorted(row["item"] for row in shown["items"]), shown["hidden"]), (["PVTI_5", "PVTI_6"], None))
+        self.assertEqual(board.refresh("acme/1", "PVTI_6")["type"], "REDACTED")
+
     def test_a_board_with_no_issue_field_reads_as_before_with_or_without_issue_fields(self):
         self.widgets()
         self.github.issue(5, "Five", "kind:implementation", priority=None)

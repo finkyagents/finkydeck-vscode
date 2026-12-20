@@ -301,22 +301,41 @@ class BoardTest(PersonalTest):
         shown = board.view(self.cfg, KEY)
         self.assertEqual(({row["number"] for row in shown["items"]}, shown["hidden"]), ({7, 8}, None))
 
-    def test_a_saved_copy_read_with_a_wider_sign_in_loses_its_private_cards_at_the_next_sync(self):
-        self.signed("project", "repo")
-        self.assertEqual(set(self.rows()), {7, 8})
-        board.CACHE.clear()  # the deck stopped, `deck board token` kept a narrower token, and the deck started
-        self.signed("project")
-        self.rows()
-        board.sync(KEY)
-        self.assertEqual((set(self.rows()), board.view(self.cfg, KEY)["hidden"]["count"]), ({7}, 1))
+    def test_the_first_read_after_another_sign_in_or_none_answers_nothing_the_one_before_read(self):
+        """No saved copy is deleted here, as on Windows, and no signin_changed is called, as when `deck board` changed
+        the sign-in in a process of its own, while this deck ran or before it started."""
+        saved = config.HOME / "boards" / "solo-4.json"
+        for restarted in (False, True):
+            for narrower in (False, True):
+                with self.subTest(restarted=restarted, narrower=narrower), patch("deck.board.prune"):
+                    self.signed("project", "repo")
+                    self.assertEqual(set(self.rows()), {7, 8})
+                    self.assertIn("Behind a door", saved.read_text(encoding="utf-8"))
+                    board_signin.sign_out()
+                    if narrower:
+                        self.signed("project")
+                    if restarted:
+                        board.CACHE.clear()
+                        board.PERSONAL.clear()
+                    with self.assertRaisesRegex(tools.Hold, "on no board the deck has read"):
+                        board.locate("PVTI_8")
+                    if narrower:
+                        shown = board.view(self.cfg, KEY)
+                        self.assertEqual(([row["number"] for row in shown["items"]], shown["hidden"]["count"]), ([7], 1))
+                        self.assertNotIn("Behind a door", saved.read_text(encoding="utf-8"))
+                    else:
+                        with self.assertRaisesRegex(tools.Hold, "board signin"):
+                            board.view(self.cfg, KEY)
 
     def test_an_item_that_turned_blank_since_it_was_read_is_not_written_to(self):
         self.signed("project")
-        self.rows()
-        self.github.items["PVTI_7"]["content"]["repository"] = {"nameWithOwner": "solo/notes"}
-        with self.assertRaises(board.Gone):
-            board.set_priority(self.cfg, "PVTI_7", "p_high")
-        self.assertEqual(self.github.written, [])
+        for write, option in ((board.move, "s_ready"), (board.set_priority, "p_high")):
+            self.github.items["PVTI_7"]["content"]["repository"] = {"nameWithOwner": "solo/open"}
+            board.sync(KEY, full=True)
+            self.github.items["PVTI_7"]["content"]["repository"] = {"nameWithOwner": "solo/notes"}
+            with self.subTest(write=write.__name__), self.assertRaises(board.Gone):
+                write(self.cfg, "PVTI_7", option)
+            self.assertEqual(self.github.written, [])
 
     def test_a_new_issue_is_made_by_the_app_and_added_with_the_boards_token(self):
         self.signed("project")
@@ -354,6 +373,20 @@ class BoardTest(PersonalTest):
         board.signin_changed()
         target, _ = board.set_status(self.cfg, added["notes"] | {"board": target}, "merged")
         self.assertEqual((target["key"], self.github.note_labels(8), self.github.field(8, "Status")), (LABELS, ["Done"], "In review"))
+
+    def test_a_task_run_from_the_card_of_another_owners_issue_keeps_to_that_card(self):
+        self.cfg["projects"]["widgets"] = self.cfg["projects"]["open"] | {"repo": "acme/widgets"}
+        self.github.card(9, "From elsewhere", repo="acme/widgets")
+        task = tasks.add(self.cfg, "widgets", "dev", "A task", "Do it", issue=9)
+        task["board"] = card = {"key": KEY, "project_id": "PVT_solo4", "item_id": "PVTI_9"}
+        self.signed("project")
+        for transition, column in (("queued", "In progress"), ("accepted", "In review")):
+            target, _ = board.set_status(self.cfg, task, transition)
+            self.assertEqual((target, self.github.field(9, "Status")), (card, column))
+        # A task run from no board of the account's stays off it, though the board's token sees the card there.
+        with self.assertRaisesRegex(tools.Hold, "not accessible by integration"):  # asked of the App, as before
+            board.set_status(self.cfg, task | {"board": None}, "merged")
+        self.assertEqual(self.github.field(9, "Status"), "In review")
 
     def test_a_refused_token_that_cannot_be_replaced_ends_the_sign_in_once_and_leaves_the_issues_board(self):
         for refresh in (None, REFRESH):  # a pasted token, and a sign-in revoked on GitHub
@@ -414,6 +447,17 @@ class SignInTest(PersonalTest):
         self.assertEqual((answers[-1][1]["signed_in"], self.keychain), (False, {}))
         self.assertNotIn(CLIENT, json.dumps(answers))
         self.assert_unseen(json.dumps(answers), *self.logged)
+
+    def test_a_board_its_sign_in_no_longer_reads_tells_the_client_to_drop_what_it_shows(self):
+        call = self.api()
+        self.signed("project", "repo")
+        self.assertEqual(call("/api/board?owner=solo&number=4")[0], 200)
+        call("/api/signout/board", "POST", {})
+        code, body = call("/api/board?owner=solo&number=4")
+        self.assertEqual((code, body["unreadable"], "Behind" in json.dumps(body)), (409, True, False))
+        self.github.fail.add("IssueBoard")  # a board read with the App: what a tab shows of it stays
+        code, body = call("/api/board?owner=solo&number=repo:notes")
+        self.assertEqual((code, "unreadable" in body), (409, False))
 
     def assert_unseen(self, *seen):
         texts = list(seen)
