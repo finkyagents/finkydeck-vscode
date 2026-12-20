@@ -8,7 +8,8 @@ it runs as, when it began, and, once it ends, its exit status. The deck reads a 
 so after a restart it follows a turn begun before it the same way. N.json is in place, whole and locked,
 before the turn starts, so no turn runs that a restarted deck cannot find. The turn runs while its waiter or
 the agent holds the lock on N.json, and the waiter writes N.exit as the agent ends: a lock is released
-however its holders end.
+however its holders end. On Windows, where neither can hold the deck's lock, they run in a job named after
+N.json, which system.lock_held reads as the lock.
 
 A turn that ended reads done, waiting (it ended on a question for the owner), limited (it stopped at a usage
 limit) or failed, as the subclass reads its exit status and events, or stopped, when the deck ended it. The
@@ -241,18 +242,20 @@ def start_turn(path, args, cwd, env, agent, **noted):
             record.write(json.dumps(noted | {"began": time.time(), "agent": agent}).encode())
         # The lock is taken on a read-only descriptor: the agent inherits it, and must not be able to rewrite
         # the record through it.
-        with open(unnoted, "rb", opener=system.open_no_follow) as held, \
+        with open(unnoted, "rb", opener=system.open_to_move) as held, \
                 open(turn.with_suffix(".jsonl"), "xb", opener=system.open_no_follow) as out, \
                 open(turn.with_suffix(".log"), "xb", opener=system.open_no_follow) as err:
             system.lock_now(held.fileno())  # before it is in place, so it is never seen ended before it began
-            unnoted.replace(turn.with_suffix(".json"))
             try:
+                unnoted.replace(turn.with_suffix(".json"))
                 child = system.start_detached(args, turn.with_suffix(".exit"), turn.with_suffix(".pid"),
                                               held.fileno(), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                               stdout=out, stderr=err)
             except (OSError, ValueError):  # ValueError: an argument no command can take, such as one with a NUL
-                turn.with_suffix(".json").unlink()  # so the turn before it is the session's last again
+                turn.with_suffix(".json").unlink(missing_ok=True)  # so the turn before it is the session's last again
                 raise
+            finally:
+                system.release_lock(held.fileno())
     except (OSError, ValueError) as error:
         raise tools.Hold(f"The turn could not start: {error}") from error
     # This deck reaps the waiter as it ends; launchd reaps one that a deck before a restart started.
@@ -266,17 +269,18 @@ def end_turn(path, number):
     runs: a child the agent started need not hold the lock. The waiter may not have noted its pid yet. While
     the lock is held, or the group has a member, the group's id is not another's."""
     held = path / f"{number}.json"
-    for sig in (signal.SIGTERM, system.KILL):
-        deadline, sent = time.monotonic() + STOP_SECONDS, False
-        while time.monotonic() < deadline:
-            noted = read_text(path / f"{number}.pid").strip()
-            group = int(noted) if noted.isdigit() else None
-            if not system.lock_held(held) and (group is None or not system.group_alive(group)):
-                return True
-            if not sent and group is not None:
-                system.end_group(group, sig)
-                sent = True
-            time.sleep(0.05)
+    with system.held_job(held) as job:
+        for sig in (signal.SIGTERM, system.KILL):
+            deadline, sent = time.monotonic() + STOP_SECONDS, False
+            while time.monotonic() < deadline:
+                noted = read_text(path / f"{number}.pid").strip()
+                group = int(noted) if noted.isdigit() else None
+                if not system.lock_held(held) and not system.detached_alive(job, group):
+                    return True
+                if not sent:
+                    system.end_detached(job, group, sig)
+                    sent = group is not None
+                time.sleep(0.05)
     return False
 
 
