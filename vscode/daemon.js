@@ -20,6 +20,8 @@ const LABEL = "local.finkydeck"; // the LaunchAgent `python3 -m deck install` wr
 const MANAGED = "finkydeck.managed"; // + home and url: whether that deck, last seen, was started by launchd
 const PYTHON = "finkydeck.pythonFound"; // + the finkydeck.python setting: the Python 3.11+ found for it
 const WINDOWS = process.platform === "win32";
+const MOVED = "The window moved to another deck, so nothing was changed";
+const stays = () => true; // a command for whichever deck the window is on as it runs
 const REVIVE_WAIT = 5000; // ms a window waits before it starts a deck again: a Force stop elsewhere removes deck.pid by then
 
 // finkydeck.startTimeoutSeconds: how long Start and Stop wait for the deck to answer, or to let go of its port.
@@ -108,17 +110,20 @@ function create(context, { call, readState, settings, changed, signIn }) {
     return null;
   }
 
-  // `python -m deck <args>`, with the Python found, in the deck's folder and home.
+  // `python -m deck <args>`, with the Python found, in the deck's folder and home. `still` says whether the window is
+  // still on the deck the command is for: asked once Python is found, as the home is read right after.
   /** @returns {Promise<{ stdout: string, stderr: string }>} */
-  async function deckCommand(args, { start = false, timeout = 60000 } = {}) {
+  async function deckCommand(args, { start = false, timeout = 60000, still = stays } = {}) {
     const python = await findPython();
+    if (!still()) throw new Error(MOVED);
     if (!python) throw Object.assign(new Error(`There is no Python 3.11 or newer. Install one (${model.pythonInstall(process.platform)}), or set finkydeck.python.`), { code: "NO_PYTHON" });
     return run(python, ["-m", "deck", ...args], { cwd: deckFolder(start), timeout, env: deckEnv() });
   }
 
   // A deck command that signin.js makes, such as `deck pair` with the token on standard input only, and `deck pair --revoke`.
-  async function pairCommand(make, options) {
+  async function pairCommand(make, options, still = stays) {
     const python = await findPython();
+    if (!still()) throw new Error(MOVED);
     if (!python) throw new Error(`There is no Python 3.11 or newer to pair with the deck. Install one (${model.pythonInstall(process.platform)}), or set finkydeck.python.`);
     fs.mkdirSync(where().home, { recursive: true, mode: 0o700 });
     return make({ spawn, python, cwd: deckFolder(), env: deckEnv(), ...options });
@@ -126,7 +131,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
   const pair = (label, token, { unlessRevoked = false } = {}) => pairCommand(signin.pair, { label, token, unlessRevoked });
   const revoke = (label) => pairCommand(signin.revoke, { label });
   // `deck board token`, with the token on standard input only, and `deck board signout`: for github.js.
-  const boardToken = (token) => pairCommand(signin.boardToken, { token });
+  const boardToken = (token, still = stays) => pairCommand(signin.boardToken, { token }, still);
   const boardSignOut = () => pairCommand(signin.boardSignOut, {});
 
   // `deck doctor --json`, shown as the sidebar's Setup checklist.
@@ -657,9 +662,9 @@ function create(context, { call, readState, settings, changed, signIn }) {
   // config.toml through the deck's own `deck config`: get, set and remove-project, with --json. A refusal
   // throws with the deck's reason as its message. The deck need not be running.
   /** @returns {Promise<any>} */
-  async function config(args) {
+  async function config(args, still = stays) {
     try {
-      return JSON.parse((await deckCommand(["config", ...args, "--json"])).stdout);
+      return JSON.parse((await deckCommand(["config", ...args, "--json"], { still })).stdout);
     } catch (error) {
       /** @type {any} */
       let said = null;
@@ -673,7 +678,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     }
   }
   const configGet = () => config(["get"]);
-  const configSet = (change) => config(["set", JSON.stringify(change)]);
+  const configSet = (change, still = stays) => config(["set", JSON.stringify(change)], still);
   const configRemoveProject = (name) => config(["remove-project", name]);
 
   // A running deck reads config.toml again (POST /api/config/reload): {applied, restart}, or null when it

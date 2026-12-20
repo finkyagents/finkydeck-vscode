@@ -23,9 +23,10 @@ const OPEN = "Open GitHub";
  * @param {vscode.ExtensionContext} context
  * @param {{ call: (method: string, route: string, sent?: any, options?: { timeout?: number }) => Promise<any>,
  *           changed: () => void, deck: () => string,
- *           commands: { configSet: (change: any) => Promise<any>, reloadConfig: () => Promise<any>,
- *                       boardToken: (token: string) => Promise<any>, boardSignOut: () => Promise<any> } }} wiring
- *   deck: the deck calls go to now, as its URL and home; commands: the deck's command line, as daemon.js runs it
+ *           commands: { configSet: (change: any, still: () => boolean) => Promise<any>, reloadConfig: () => Promise<any>,
+ *                       boardToken: (token: string, still: () => boolean) => Promise<any>, boardSignOut: () => Promise<any> } }} wiring
+ *   deck: the deck calls go to now, as its URL and home; commands: the deck's command line, as daemon.js runs it, where
+ *   `still` says whether the window is still on the deck a command is for
  */
 function create(context, { call, changed, deck, commands }) {
   let signin = /** @type {any} */ (null);
@@ -150,7 +151,7 @@ function create(context, { call, changed, deck, commands }) {
   }
 
   async function signInBoard(wider, key) {
-    if (!(own && own.app) && !(await nameOAuthApp())) return;
+    if (!(own && own.app) && !(await nameOAuthApp(key))) return;
     const choices = [
       { label: "Public repositories", detail: "Asks GitHub for the project scope. Items from private repositories are counted, not shown.", private: false },
       { label: "Public and private repositories", private: true,
@@ -171,17 +172,20 @@ function create(context, { call, changed, deck, commands }) {
     await showCode(model.boardCode(answer, Date.now() / 1000), "to sign the deck in for your Projects boards");
   }
 
-  // The OAuth App's client id, kept in config.toml. No client secret is asked for, and one pasted by mistake is refused.
-  async function nameOAuthApp() {
+  // The OAuth App's client id, kept in the config.toml of `key`'s deck, the one it was asked for: a window moved to another
+  // deck meanwhile writes to neither. No client secret is asked for, and one pasted by mistake is refused.
+  async function nameOAuthApp(key) {
     if (!(await stepOnGitHub("Create an OAuth App of your own for the board",
       "GitHub opens its new OAuth App page with the name and addresses filled in. Tick Enable Device Flow, press Register application, " +
       "then copy the Client ID and paste it in the next step. Make no client secret: the deck needs none.", NEW_OAUTH_APP, "I have a client ID"))) return false;
     const typed = await vscode.window.showInputBox({ title: "The OAuth App's Client ID", prompt: "It is not a secret, and is kept in the deck's settings (github_oauth_client_id)",
       ignoreFocusOut: true, validateInput: (text) => (/^[0-9a-f]{40}$/.test(text.trim()) ? "That looks like a client secret. Paste the Client ID"
         : /^[A-Za-z0-9._-]{1,64}$/.test(text.trim()) ? null : "Not a Client ID") });
-    if (!typed || !typed.trim()) return false;
+    const still = () => deck() === key;
+    if (!typed || !typed.trim() || !still()) return false;
     try {
-      await commands.configSet({ scope: "deck", key: "github_oauth_client_id", value: typed.trim() });
+      await commands.configSet({ scope: "deck", key: "github_oauth_client_id", value: typed.trim() }, still);
+      if (!still()) return false;
       await commands.reloadConfig();
       return true;
     } catch (error) {
@@ -198,7 +202,7 @@ function create(context, { call, changed, deck, commands }) {
       prompt: "The deck keeps it in the Keychain, and VS Code keeps it nowhere" });
     if (!token || deck() !== key) return;
     try {
-      await commands.boardToken(token);
+      await commands.boardToken(token, () => deck() === key);
     } catch (error) {
       vscode.window.showErrorMessage(`The token was not kept: ${model.redact(error.message)}`);
       return;
