@@ -821,14 +821,23 @@ def refresh(key, item):
     return row
 
 
-def refreshed(key, row, **changed):
+def as_written(key, row, field, chosen):
+    """A row with the option `chosen` written to its Status or Priority, or None: on an issues board, in its labels too."""
+    row = row | {field: chosen and chosen["name"], f"{field}_id": chosen and chosen["id"]}
+    if issue_board.repo_of(key):
+        add, remove = issue_board.swap(row["labels"], label_names(key)[field], chosen and chosen["name"])
+        row["labels"] = [label for label in row["labels"] if label not in remove] + add
+    return row
+
+
+def refreshed(key, row, field, chosen):
     """After a write: the item read again, or when that read fails, the cached row with the write applied."""
     try:
         return refresh(key, row["item"])
     except Gone:
         raise
     except Hold:
-        row = row | changed
+        row = as_written(key, row, field, chosen)
         merge_row(key, row)
         return row
 
@@ -864,8 +873,16 @@ def relabel(target, field, chosen):
         raise Gone("That item is no longer on the board")
 
 
+def status_held(key, row):
+    """The id of the Status a card holds, for Undo: None for an issue shown in a column it has no label of."""
+    if not issue_board.repo_of(key):
+        return row["status_id"]
+    name = issue_board.carried(row["labels"], label_names(key)["status"])
+    return name and issue_board.options([name])[0]["id"]
+
+
 def move(cfg, item, status_id):
-    """Set a card's Status (status_id None clears it). Returns (row, the status it had)."""
+    """Set a card's Status (status_id None clears it). Returns (row, the status it held)."""
     key, entry, row = locate(item)
     allowed_key(cfg, key)
     status = current_fields(key, entry).get("status")
@@ -873,7 +890,7 @@ def move(cfg, item, status_id):
         raise Hold("This board has no Status field")
     chosen = None if status_id is None else option(status, status_id, "Status")
     write_status({"key": key, "project_id": entry["project"]["id"], "item_id": item}, status, chosen)
-    return refreshed(key, row, status=chosen and chosen["name"], status_id=status_id), row["status_id"]
+    return refreshed(key, row, "status", chosen), status_held(key, row)
 
 
 def set_priority(cfg, item, option_id):
@@ -895,7 +912,7 @@ def set_priority(cfg, item, option_id):
     else:
         value = {"fieldId": priority["id"]} | ({"singleSelectOptionId": option_id} if chosen else {"delete": True})
         graphql(PRIORITY, input={"issueId": row["issue_id"], "issueFields": [value]})
-    return refreshed(key, row, priority=chosen and chosen["name"], priority_id=option_id)
+    return refreshed(key, row, "priority", chosen)
 
 
 def create(cfg, key, repo, title, body="", kind="", priority=None, parent=None, status=None):
@@ -1075,7 +1092,7 @@ def set_status(cfg, task, transition):
     with BOARD_LOCK:
         row = (CACHE.get(target["key"]) or {"items": {}})["items"].get(target["item_id"])
     if row:
-        merge_row(target["key"], row | {"status": found["name"], "status_id": found["id"]})
+        merge_row(target["key"], as_written(target["key"], row, "status", found))
     return target, f"Board {target['key']}: Status set to {found['name']}"
 
 

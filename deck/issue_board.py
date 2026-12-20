@@ -95,22 +95,30 @@ def labels_of(issue):
     return [label["name"] for label in issue["labels"]["nodes"] if label]
 
 
-def carried(issue, names):
-    """The first of `names` an issue has a label of, or None. GitHub's label names ignore case."""
-    found = {label.lower() for label in labels_of(issue)}
+def carried(labels, names):
+    """The first of `names` that is one of an issue's `labels`, or None. GitHub's label names ignore case."""
+    found = {label.lower() for label in labels}
     return next((name for name in names if name.lower() in found), None)
+
+
+def swap(labels, names, chosen):
+    """What gives an issue with `labels` the one `chosen` of `names`, or none of them for None: (to add, to take off)."""
+    ours, want = {name.lower() for name in names}, (chosen or "").lower()
+    return ([chosen] if chosen and want not in {label.lower() for label in labels} else [],
+            [label for label in labels if label.lower() in ours and label.lower() != want])
 
 
 def item(issue, names, fields):
     """An issue as a Projects board's item. One with no column label is in the first column, or once it is closed in
     the column a merge sets, as a Projects board moves a closed issue's card."""
-    status = carried(issue, names["status"]) or (names["closed"] if issue["state"] == "CLOSED" else names["status"][0])
+    labels = labels_of(issue)
+    status = carried(labels, names["status"]) or (names["closed"] if issue["state"] == "CLOSED" else names["status"][0])
     def values(kind, chosen):
         return {"nodes": [{"__typename": kind, "name": name, "optionId": options([name])[0]["id"], "field": {"name": fields[field]}}
                           for field, name in chosen.items() if name]}
     return {"id": issue["id"], "type": "ISSUE", "isArchived": False, "project": {"id": issue["repository"]["id"]},
-            "fieldValues": values("ProjectV2ItemFieldSingleSelectValue", {"status": status, "size": carried(issue, names["size"])}),
-            "content": issue | {"issueFieldValues": values("IssueFieldSingleSelectValue", {"priority": carried(issue, names["priority"])})}}
+            "fieldValues": values("ProjectV2ItemFieldSingleSelectValue", {"status": status, "size": carried(labels, names["size"])}),
+            "content": issue | {"issueFieldValues": values("IssueFieldSingleSelectValue", {"priority": carried(labels, names["priority"])})}}
 
 
 def page(repo, after, since, names, fields):
@@ -148,12 +156,9 @@ def relabel(repo_id, issue_id, names, chosen):
         issue = read(issue_id)
         if not issue or issue["repository"]["id"] != repo_id:
             return False
-        repo, has = issue["repository"]["nameWithOwner"], labels_of(issue)
-        ours, want = {name.lower() for name in names}, (chosen or "").lower()
-        add = [chosen] if chosen and want not in {label.lower() for label in has} else []
+        repo, (add, remove) = issue["repository"]["nameWithOwner"], swap(labels_of(issue), names, chosen)
         create_missing(repo, add)
-        github.edit_issue(repo, issue["number"], add_labels=add,
-                          remove_labels=[label for label in has if label.lower() in ours and label.lower() != want])
+        github.edit_issue(repo, issue["number"], add_labels=add, remove_labels=remove)
     return True
 
 
