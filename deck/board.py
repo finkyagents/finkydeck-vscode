@@ -30,6 +30,7 @@ The loop also drains the Status syncs the task state machine asks for (tasks.wan
 card's Status, then records the outcome in the task's history. A failure never blocks the task.
 """
 import json
+import math
 import os
 import re
 import sys
@@ -57,6 +58,7 @@ TITLE_LIMIT, NEW_BODY_LIMIT = 256, 65536
 
 BOARD_LOCK = threading.Lock()
 FETCH_LOCK = threading.Lock()
+MOMENT_LOCK = threading.Lock()
 WAKE = threading.Event()  # set to run the loop's next pass now
 CACHE = {}  # "owner/n" -> the board as last read
 WATCHED = {}  # "owner/n" -> watched until
@@ -66,6 +68,7 @@ GONE = {}  # "owner/n" -> when forget_gone or forget dropped it: a read that beg
 LISTED: dict[str, Any] = {"at": 0, "boards": None, "problems": [], "signed": 0, "repos": []}
 PERSONAL: dict[str, bool] = {}  # an owner's login in lower case -> whether it is a personal account, as GitHub last said
 VIEWER: dict[str, str | None] = {"login": None}
+MOMENT = {"last": 0.0}  # what moment last gave
 
 # The Status option each transition sets, unless config's [board_status] names another.
 TRANSITIONS = dict(config.STATUS)
@@ -150,6 +153,14 @@ ADD = """mutation BoardAdd($input: AddProjectV2ItemByIdInput!) {
   addProjectV2ItemById(input: $input) { item { id } } }"""
 CREATE = """mutation BoardCreate($input: CreateIssueInput!) {
   createIssue(input: $input) { issue { id number url projectItems(first: 10) { nodes { id project { id } } } } } }"""
+
+
+def moment():
+    """The time now, and always later than the one given before: reads, writes and drops of a board are told apart by when
+    they came, and a clock may stand still between two of them (on Windows, for up to 16 ms)."""
+    with MOMENT_LOCK:
+        MOMENT["last"] = max(time.time(), math.nextafter(MOMENT["last"], math.inf))
+        return MOMENT["last"]
 
 
 def graphql(document, **variables):
@@ -384,7 +395,7 @@ def boards(cfg, max_age=None):
 
     def current():
         return LISTED["signed"] == signed and sorted(repos(cfg)) == asked
-    began, found, problems, unread = time.time(), [], [], False
+    began, found, problems, unread = moment(), [], [], False
     for login in sorted({repo.split("/")[0] for repo in asked}):
         listed, failed, missed = owner_boards(login, asked)
         found, problems, unread = found + listed, problems + failed, unread or missed
@@ -435,7 +446,7 @@ def forget(keys):
 
 def drop(keys):
     """Take boards out of memory and the watch, and note when in GONE (see land). Under BOARD_LOCK."""
-    now = time.time()
+    now = moment()
     for key in keys:
         CACHE.pop(key, None)
         WATCHED.pop(key, None)
@@ -730,7 +741,7 @@ def sync(key, full=False, cfg=None):
             forget([key])
             return None
         entry = cached(key)
-        began = time.time()
+        began = moment()
         if entry is None:
             entry = from_disk(key, began)
         try:
@@ -778,7 +789,7 @@ def entry_for(key):
     """The board as cached, reading it first when the deck has no copy, not even on disk."""
     entry = cached(key)
     if entry is None:
-        entry = from_disk(key, time.time())
+        entry = from_disk(key, moment())
         if entry is not None:
             WAKE.set()  # the copy from disk is checked on the loop's next pass
         else:
@@ -939,7 +950,7 @@ def merge_row(key, row=None, drop=None, mark=None):
         if entry is None or read_by(entry) != mark:
             return
         rows = {**entry["items"], item: row} if row else {name: kept for name, kept in entry["items"].items() if name != item}
-        CACHE[key] = entry | {"items": rows, "written": {**entry.get("written", {}), item: time.time()}}
+        CACHE[key] = entry | {"items": rows, "written": {**entry.get("written", {}), item: moment()}}
     events.bump(f"board:{key}")
 
 
