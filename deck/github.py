@@ -576,7 +576,7 @@ def owner_problems(one):
     """What keeps installation `one` from its owner's board, each one problem: none when nothing does. Without
     Issue fields the board still reads, but shows no Priority, the organization's issue field."""
     if one["account"].get("type") == "User":
-        return ["user_board"]  # an App's token does not reach a personal account's Projects
+        return []  # its board is made of its repositories' issues, which every installation reads
     has = one.get("permissions") or {}
     return ([] if has.get("organization_projects") == "write" else ["no_projects"]) + \
         ([] if has.get("issue_fields") in ("read", "write") else ["no_issue_fields"])
@@ -612,7 +612,7 @@ def owner_rows(client, owner, one, pairs, login, owns):
 
 def access(client, repos):
     """For the repositories deck projects work, {project, repo, owner, account, problem, url}: problem is "",
-    not_installed, not_visible, not_selected, no_projects, no_issue_fields or user_board, and url the installation's
+    not_installed, not_visible, not_selected, no_projects or no_issue_fields, and url the installation's
     settings page. An installation that lacks both Projects and Issue fields has a row for each.
     not_selected is one answer per repository; the others are one per owner, naming all its projects and
     repositories joined by ", ". A token GitHub refuses, or a sign-in that has run out, is a Lapsed."""

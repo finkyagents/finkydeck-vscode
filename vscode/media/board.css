@@ -15,6 +15,7 @@ body { background: var(--vscode-editor-background); overflow: hidden; }
 }
 .bar-title { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
 .bar-title h1 { font-size: 1.25em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar-title .source { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bar-title select { width: auto; max-width: 280px; font-weight: 600; }
 .bar .search { flex: 1 1 200px; max-width: 320px; }
 .filters { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }

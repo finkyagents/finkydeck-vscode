@@ -1,15 +1,10 @@
 # The board
 
-The board is a GitHub Project (v2), opened in a VS Code editor tab. From it you run issues as tasks,
+The board is a GitHub Project (v2), or [a personal repository's issues](#a-personal-accounts-board), opened in a
+VS Code editor tab. From it you run issues as tasks,
 move cards, set priorities and add issues. The deck reads and writes the board through GitHub's GraphQL API
 as the user you signed in with your account's GitHub App (**Sign in to GitHub** under Setup, or
 `python3 -m deck signin`); the App's installation needs write access to the organization's Projects.
-
-A GitHub App's token cannot reach a Projects board that a personal account owns. For a project whose issues
-repository belongs to a personal account the deck lists none of that account's boards and shows one problem
-instead. The deck lists the boards of its projects' issues repository owners alone, so the fix is to keep the
-board in an organization that owns the issues repository of one of the deck's projects, and to install the
-GitHub App there with write access to its Projects. Until then the account's issues still run as tasks.
 
 <!-- SCREENSHOT board-grouped: the board grouped by epic, dark theme, made-up data -->
 
@@ -19,6 +14,24 @@ GitHub App there with write access to its Projects. Until then the account's iss
 board in its own tab; open tabs come back after a reload. The picker lists the open projects of the
 owners of your configured repositories. A board can span several repositories: each card's repository
 maps to the deck project that works it, and cards from a repository no project works are shown dimmed.
+
+## A personal account's board
+
+A GitHub App's token cannot reach a Projects board that a personal account owns. For a project whose issues
+repository belongs to a personal account, the deck makes the board from that repository's issues, open and
+closed. The picker and the board's header show it as **Issues of owner/repo**. It works as a Projects board does,
+Run ready, Keep going and the Status a task sets included, except that:
+
+- **Its columns are labels.** They are Backlog and Ready (`board_labels.columns`), then the Status names a task sets
+  ([Board status](settings.md#board-status)): In progress, In review and Done. An issue is in the column it has a
+  label named after, in any case. Moving its card swaps that label, and creates it when the repository has none.
+  An issue with no such label is in the first column, or in Done once it is closed. With the labels of two
+  columns, it is in the earlier one.
+- **Priority and Size are labels** too (`board_labels.priority`, `board_labels.size`). Iteration is empty.
+- **A card shows its issue type**, such as Bug. Run still goes by its `kind:` label.
+- **It has the newest 5,000 issues.** When the repository has more, a line above the board says how many.
+
+In `config.toml` such a board is named `<owner>/repo:<name>`, as in `[board_status."octocat/repo:notes"]`.
 
 ## Columns, cards and filters
 

@@ -442,7 +442,7 @@ class AccessTest(unittest.TestCase):
         rows = github.access(reach(double), repos)
         self.assertEqual([(row["project"], row["repo"], row["problem"]) for row in rows],
                          [("widgets", "acme/widgets", "not_selected"), ("tools, widgets", "acme/tools, acme/widgets", "no_projects"),
-                          ("x, y", "beta/x, beta/y", "no_projects"), ("app, web", "solo/app, solo/web", "user_board")])
+                          ("x, y", "beta/x, beta/y", "no_projects"), ("app", "solo/app", ""), ("web", "solo/web", "")])
 
     def test_an_installation_without_issue_fields_is_a_problem_of_its_own_beside_one_without_projects(self):
         """A board reads the organization's Priority field with the Issue fields permission, read or write; an
@@ -455,7 +455,7 @@ class AccessTest(unittest.TestCase):
             ("a", "no_issue_fields", "https://github.com/organizations/acme/settings/installations/4"),
             ("b", "no_projects", "https://github.com/organizations/beta/settings/installations/4"),
             ("b", "no_issue_fields", "https://github.com/organizations/beta/settings/installations/4"),
-            ("c", "", "https://github.com/organizations/gamma/settings/installations/5"), ("d", "user_board", "https://github.com/organizations/solo/settings/installations/4")])
+            ("c", "", "https://github.com/organizations/gamma/settings/installations/5"), ("d", "", "https://github.com/organizations/solo/settings/installations/4")])
 
     def test_a_token_github_refuses_is_a_lapsed_sign_in(self):
         double = Double((401, {"message": "Bad credentials"}, {}))

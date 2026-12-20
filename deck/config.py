@@ -155,6 +155,11 @@ SCHEMA = (
     Setting("board_fields.priority", "deck", "str", "Priority", "The organization's issue field that holds Priority", "Board",
             pattern=FIELD),
     Setting("board_fields.size", "deck", "str", "Size", "The board's single-select field that holds Size", "Board", pattern=FIELD),
+    *(Setting(f"board_labels.{key}", "deck", "list", names, f"On a personal account's board, the labels {what}", "Board", pattern=LABEL)
+      for key, names, what in (
+          ("columns", ["Backlog", "Ready"], "of its first columns, before those a task sets ([board_status])"),
+          ("priority", ["Urgent", "High", "Medium", "Low"], "that hold an issue's Priority, highest first"),
+          ("size", ["XS", "S", "M", "L", "XL"], "that hold an issue's Size"))),
     Setting("labels.blocked", "deck", "str", "blocked", "An issue that waits on others; Run refuses it", "Labels", pattern=LABEL),
     Setting("labels.parked", "deck", "str", "parked", "An issue set aside; Run refuses it", "Labels", pattern=LABEL),
     Setting("labels.ready", "deck", "str", "ready-for-agent", "What an unblocked ticket is labelled after its blockers close",
@@ -255,7 +260,8 @@ LEGACY = {"codex_model": "model", "codex_effort": "effort", "codex_recheck_effor
 RESTART = tuple(item.key for item in SCHEMA if item.scope == "deck" and item.apply == "restart")
 RETIRED = {"issues": "the board lists a project's issues now, once its repository is on a GitHub project"}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")  # a project name, a bare TOML key
-BOARD = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[1-9][0-9]{0,8}")  # a board's key, owner/number
+# A board's key: owner/number, or owner/repo:name for the issues of a personal account's repository.
+BOARD = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?:[1-9][0-9]{0,8}|repo:[A-Za-z0-9._-]{1,100})")
 
 
 def nest(scope, flat):
@@ -323,6 +329,9 @@ TAKES = {"night": 'two times, "HH:MM-HH:MM", or empty', "branch_prefix": "letter
          "lint": "a command line, or empty"}
 
 
+LISTS = {"pass_env": "environment variable names", "board_labels": "labels of 1 to 50 characters, with no comma"}  # or folders
+
+
 # A key named like one of these is a secret, and config.toml keeps none: the deck needs no secret of its own,
 # and gh, Claude and Codex keep theirs in the keychain.
 SECRET_KEY = re.compile(r"(?i).*(?:token|password|passwd|secret|api_?key|private_?key).*")
@@ -375,7 +384,7 @@ def type_problem(item, value):
     elif item.type == "list":
         if (not isinstance(value, list) or len(value) > 50
                 or not all(isinstance(part, str) and re.fullmatch(item.pattern, part) for part in value)):
-            return f"{name} is a list of up to 50 {'environment variable names' if name == 'pass_env' else 'folders'}"
+            return f"{name} is a list of up to 50 {LISTS.get(name.split('.')[0], 'folders')}"
     elif not isinstance(value, str) or not re.fullmatch(item.pattern, value):
         return f"{name} is {TAKES.get(name) or TAKES.get(name.split('.')[0]) or 'text of the usual characters'}"
     return ""
@@ -479,7 +488,7 @@ def board_status_problems(table):
     for key, values in table.items():
         if isinstance(values, dict):
             if not BOARD.fullmatch(key):
-                found.append(f'[board_status."{key}"] names a board as "<owner>/<number>"')
+                found.append(f'[board_status."{key}"] names a board as "<owner>/<number>" or "<owner>/repo:<name>"')
             found += scope_problems("board_status", values, f'[board_status."{key}"]')
     return found
 
@@ -837,7 +846,7 @@ def scope_table(raw, scope, project=None, board=None, create=False):
     if board in (None, ""):
         return table
     if not isinstance(board, str) or not BOARD.fullmatch(board):
-        raise ValueError('A board is named "<owner>/<number>"')
+        raise ValueError('A board is named "<owner>/<number>" or "<owner>/repo:<name>"')
     board = board.lower()
     found = next((key for key in table if isinstance(table[key], dict) and key.lower() == board), None)
     if found is None:

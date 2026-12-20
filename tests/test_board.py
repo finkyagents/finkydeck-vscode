@@ -203,23 +203,6 @@ class BoardTest(ProjectTest):
         self.assertEqual(sorted(path.name for path in elsewhere.iterdir()), ["a.json", "other-1.json"])
         self.assertIn("is a link", said.getvalue())
 
-    def test_a_personal_account_owner_lists_no_board_and_one_problem_naming_the_fix(self):
-        self.widgets()
-        self.cfg["projects"]["notes"] = self.cfg["projects"]["demo"] | {"repo": "solo/notes"}
-        self.github.personal.add("solo")
-        board.watch("acme/2")  # a board that left acme's list is forgotten though solo lists none
-        listed = board.boards(self.cfg)
-        self.assertEqual(board.watched(), [])
-        self.assertEqual([entry["key"] for entry in listed["boards"]], ["acme/1"])
-        self.assertEqual(listed["problems"], [])  # its own field, so Setup's row for the account can stand in for it
-        self.assertEqual(listed["personal"], [{"owner": "solo", "problem": (
-            "solo is a personal account: a GitHub App cannot reach a Projects board that a personal account owns, so "
-            "the deck shows none of its boards. Fix: keep the board in an organization that owns the issues "
-            "repository of one of the deck's projects, and install the GitHub App there with write access to its "
-            "Projects; until then tasks still run from the issues of solo/notes.")}])
-        self.assertEqual(self.github.ops(), ["Boards", "Boards"])  # one call per owner, answered without an error
-        self.assertEqual(board.boards(self.cfg), listed)  # kept, personal account and all
-
     def test_a_sign_in_or_out_reads_the_board_list_again(self):
         self.widgets()
         self.github.fail.add("Boards")  # as GitHub answers a deck not yet signed in
@@ -347,7 +330,7 @@ class BoardTest(ProjectTest):
         self.assertEqual(board.boards(self.cfg), {"boards": [{
             "key": "acme/1", "id": "PVT_acme1", "owner": "acme", "number": 1, "title": "Widgets",
             "url": "https://github.com/orgs/acme/projects/1", "closed": False, "updated": NOW, "repos": ["acme/widgets"]}],
-            "problems": [], "personal": []})
+            "problems": []})
         board.boards(self.cfg)  # read at most every 10 minutes
         self.assertEqual(github.ops(), ["Boards"])
 
@@ -366,7 +349,7 @@ class BoardTest(ProjectTest):
         self.assertEqual(list(rows), ["PVTI_5", "PVTI_2", "PVTI_7", "PVTI_d1"])  # board order
         question = rows["PVTI_5"]
         self.assertEqual(question | {"body": None}, {
-            "item": "PVTI_5", "type": "ISSUE", "issue_id": "I_5", "number": 5, "repo": "acme/widgets",
+            "item": "PVTI_5", "type": "ISSUE", "issue_type": None, "issue_id": "I_5", "number": 5, "repo": "acme/widgets",
             "project": "widgets", "board": "acme/1", "kind": "research", "title": "A <b>question</b>", "state": "OPEN",
             "status": "Backlog", "status_id": "s_backlog", "priority": "High", "priority_id": "IFSSO_high", "size": None,
             "iteration": None, "assignees": ["me"], "labels": ["kind:research", "area:C"], "milestone": "M1",

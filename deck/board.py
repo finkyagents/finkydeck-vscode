@@ -1,6 +1,7 @@
 """The board: a GitHub Projects (v2) board, read and written with GraphQL through the deck's GitHub client
 (deck.github), as are the calls on an issue or a label alone (the repository's label for a new issue, the issue
-itself, its Priority).
+itself, its Priority). The board of a repository that a personal account owns is its issues: deck.issue_board gives
+them in the same shapes, and what differs here asks issue_board.repo_of(key).
 
 The board keeps its own locks and its own thread (board_loop), so a slow GitHub never delays a task tick
 and a read never takes tasks.LOCK:
@@ -17,10 +18,10 @@ Every STAMP_EVERY seconds the loop asks for a 1-point stamp: the project's updat
 plus the newest issue and pull request in its repositories. A changed stamp fetches a delta,
 `items(query: "updated:>=<day>")`, merged by item id. A changed count, or FULL_EVERY seconds, fetches
 the whole board. Each change bumps the `board:<owner>/<n>` event topic. Rows are kept in memory and
-in <deck home>/boards/<owner>-<n>.json, mode 0600, so a board opens at once after a restart.
+in <deck home>/boards/<owner>-<n>.json (disk), mode 0600, so a board opens at once after a restart.
 
 WATCH, STAMP_EVERY, FULL_EVERY, BOARDS_AGE and the names of the Status, Priority and Size fields are
-settings (board_watch_seconds and the rest, in config.SCHEMA): configure() takes them from the deck's
+settings, as are the labels of an issues board (board_watch_seconds and the rest, in config.SCHEMA): configure() takes them from the deck's
 config when it starts and on each reload, since the board's reads have no cfg of their own.
 
 The loop also drains the Status syncs the task state machine asks for (tasks.want_board): it sets the
@@ -35,7 +36,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from . import config, events, github, system, tasks, tools
+from . import config, events, github, issue_board, system, tasks, tools
 from .tools import Hold
 
 WATCH = 120  # seconds a board stays watched after a client reads it
@@ -45,6 +46,7 @@ BOARDS_AGE = 600  # the board list is read again after this long
 NAMES = dict(config.DEFAULTS["board_fields"])  # the fields that hold a card's Status, Priority and Size
 # A board entry's `names` are the NAMES its `fields` were read with; an entry saved without them was read with the defaults.
 FIRST_NAMES = dict(config.DEFAULTS["board_fields"])
+LABELS = {key: config.DEFAULTS[key] for key in ("board_labels", "board_status")}  # what names an issues board's labels
 STALE_AFTER = 90  # a board last synced longer ago than this shows as stale
 BODY_LIMIT = 4096  # the first part of an issue's body a row carries
 ENTRY_LIMIT = 200  # the text a row keeps of each entry on its Blocked by line
@@ -57,16 +59,20 @@ WAKE = threading.Event()  # set to run the loop's next pass now
 CACHE = {}  # "owner/n" -> the board as last read
 WATCHED = {}  # "owner/n" -> watched until
 GONE = {}  # "owner/n" -> when forget_gone or forget dropped it: a read that began before then keeps nothing
-# The board list as last read; `signed` counts the sign-ins and sign-outs since the deck started (relist).
-LISTED: dict[str, Any] = {"at": 0, "boards": None, "problems": [], "personal": [], "signed": 0}
+# The board list as last read, for the issue repositories `repos`; `signed` counts the sign-ins and sign-outs since the
+# deck started (relist).
+LISTED: dict[str, Any] = {"at": 0, "boards": None, "problems": [], "signed": 0, "repos": []}
+PERSONAL: dict[str, bool] = {}  # an owner's login in lower case -> whether it is a personal account, as GitHub last said
 VIEWER: dict[str, str | None] = {"login": None}
 
 # The Status option each transition sets, unless config's [board_status] names another.
 TRANSITIONS = dict(config.STATUS)
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
-ITEM = re.compile(r"PVTI_[A-Za-z0-9_-]{1,100}")
-KEY = re.compile(rf"({LOGIN.pattern})/([1-9][0-9]{{0,8}})")
-SAVED = re.compile(rf"{LOGIN.pattern}-[1-9][0-9]{{0,8}}\.json")  # a name disk() gives a board's saved copy
+# A Projects board's item, or an issue: GitHub gives one opened years ago an id in its earlier form, base64.
+ITEM = re.compile(r"(?:PVTI|I)_[A-Za-z0-9_-]{1,100}|MDU6SXNzdW[A-Za-z0-9]{1,40}={0,2}")
+REPO_NAME = r"[A-Za-z0-9._-]{1,100}"
+KEY = re.compile(rf"({LOGIN.pattern})/([1-9][0-9]{{0,8}}|{issue_board.MARK}{REPO_NAME})")
+SAVED = re.compile(rf"{LOGIN.pattern}(?:-[1-9][0-9]{{0,8}}|\.repo\.{REPO_NAME})\.json")  # a name disk() gives a board's saved copy
 
 PROJECT = "id number title url closed updatedAt repositories(first: 20) { nodes { nameWithOwner } }"
 OWNER = "owner { ... on Organization { login } ... on User { login } }"
@@ -75,6 +81,7 @@ BOARDS_QUERY = f"""query Boards($login: String!) {{
   repositoryOwner(login: $login) {{ __typename login ... on Organization {{
     projectsV2(first: 20, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ nodes {{ {PROJECT} }} }} }} }}
 }}"""
+OWNER_QUERY = "query Owner($login: String!) { repositoryOwner(login: $login) { __typename } }"
 SCHEMA = """query BoardSchema($login: String!, $number: Int!) {{
   repositoryOwner(login: $login) {{ login ... on ProjectV2Owner {{ projectV2(number: $number) {{
     {project}
@@ -98,12 +105,9 @@ ITEM_FIELDS = """fragment Item on ProjectV2Item {
     ... on ProjectV2ItemFieldIterationValue { title iterationId field { ... on ProjectV2FieldCommon { id name } } } } }
   content { __typename
     ... on DraftIssue { title body updatedAt }
-    ... on Issue { id number title url state body updatedAt authorAssociation repository { nameWithOwner }
-      labels(first: 30) { nodes { name } } assignees(first: 10) { nodes { login } } milestone { title }
-      parent { number title repository { nameWithOwner } } subIssuesSummary { total completed }
+    ... on Issue { """ + issue_board.ISSUE_FIELDS + """
       issueFieldValues(first: 10) { nodes { __typename
-        ... on IssueFieldSingleSelectValue { name optionId field { ... on IssueFieldSingleSelect { id name } } } } }
-      closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { nodes { number state url } } }
+        ... on IssueFieldSingleSelectValue { name optionId field { ... on IssueFieldSingleSelect { id name } } } } } }
     ... on PullRequest { id number title url state body updatedAt authorAssociation repository { nameWithOwner }
       labels(first: 30) { nodes { name } } assignees(first: 10) { nodes { login } } milestone { title } } }
 }"""
@@ -157,25 +161,43 @@ def configure(cfg):
     WATCH, STAMP_EVERY = cfg["board_watch_seconds"], cfg["board_check_seconds"]
     FULL_EVERY, BOARDS_AGE = cfg["board_full_minutes"] * 60, cfg["board_list_minutes"] * 60
     with BOARD_LOCK:
-        if NAMES != cfg["board_fields"]:
+        labels = {key: cfg[key] for key in LABELS}
+        if (NAMES, LABELS) != (cfg["board_fields"], labels):
             NAMES.clear()
             NAMES.update(cfg["board_fields"])
+            LABELS.update(labels)
             for entry in CACHE.values():
                 entry["full_at"] = 0
 
 
+def label_names(key):
+    """The labels that hold an issue's Status, Priority and Size on the issues board `key`, as the settings have them:
+    its columns end with those a task sets, and `closed` is the one a merge sets."""
+    ours = LABELS["board_labels"]
+    tasks_set = [status_name(LABELS, key, transition) for transition in TRANSITIONS]
+    return {"status": issue_board.distinct([*ours["columns"], *tasks_set]), "priority": issue_board.distinct(ours["priority"]),
+            "size": issue_board.distinct(ours["size"]), "closed": tasks_set[-1]}
+
+
+def names_for(key):
+    """The names board `key` is read with now, kept beside its fields so a change of them is seen."""
+    return dict(NAMES) | ({"labels": label_names(key)} if issue_board.repo_of(key) else {})
+
+
 def split(key):
+    """A board's owner, and its number or an issues board's repo:<name>."""
     found = KEY.fullmatch(key or "")
     if not found:
         raise Hold("Name a board as owner and number")
-    return found[1], int(found[2])
+    return found[1], found[2]
 
 
 def board_key(owner, number):
-    """'owner/n' from a request's owner and number, checked. GitHub logins ignore case; keys are lower case."""
-    owner, number = str(owner or "").lower(), str(number or "")
-    split(f"{owner}/{number}")
-    return f"{owner}/{int(number)}"
+    """'owner/n' from a request's owner and number, checked. GitHub logins and repositories ignore case; keys are
+    lower case."""
+    key = f"{owner or ''}/{number or ''}".lower()
+    split(key)
+    return key
 
 
 def repos(cfg):
@@ -193,13 +215,17 @@ def owners(cfg):
 
 
 def may_read(cfg, key):
-    """Whether the deck may read the board `key` under `cfg`: its owner owns a deck project's repository."""
-    return split(key)[0].lower() in owners(cfg)
+    """Whether the deck may read the board `key` under `cfg`: its owner owns a deck project's issues repository, or
+    an issues board's repository is one."""
+    repo = issue_board.repo_of(key)
+    return repo in repos(cfg) if repo else split(key)[0].lower() in owners(cfg)
 
 
 def allowed_key(cfg, key):
     if not may_read(cfg, key):
-        raise Hold(f"{split(key)[0]} owns no repository of a deck project")
+        repo = issue_board.repo_of(key)
+        raise Hold(f"{repo} is the issues repository of no deck project" if repo else
+                   f"{split(key)[0]} owns no repository of a deck project")
     return key
 
 
@@ -219,59 +245,65 @@ def project_of(node, login):
             "repos": [repo["nameWithOwner"] for repo in ((node.get("repositories") or {}).get("nodes") or []) if repo]}
 
 
-def personal(cfg, login):
-    """The problem of a personal account's owner, whose Projects boards an App's token cannot reach: one sentence
-    that names the fix and the repositories whose issues still run as tasks. The deck lists the boards of the owners
-    of its projects' issues repositories alone, so a board moved to an organization shows only once that
-    organization owns one of them."""
-    owned = ", ".join(sorted(repo for repo in repos(cfg) if repo.split("/")[0] == login.lower()))
-    return (f"{login} is a personal account: a GitHub App cannot reach a Projects board that a personal account owns, "
-            f"so the deck shows none of its boards. Fix: keep the board in an organization that owns the issues "
-            f"repository of one of the deck's projects, and install the GitHub App there with write access to its "
-            f"Projects; until then tasks still run from the issues of {owned}.")
+def issue_project(key):
+    """The issues board `key` as a Projects board's project, read from GitHub."""
+    return issue_board.project(issue_board.repo_of(key), label_names(key), NAMES)
 
 
-def owner_boards(cfg, login):
-    """One owner's (boards, problems, personal, unread): a personal account's problem is in personal, as {owner,
-    problem}, and unread says GitHub gave no list."""
+def owner_boards(login, asked):
+    """One owner's (boards, problems, unread): an organization's are its GitHub Projects, a personal account's one for
+    each of its repositories in `asked`, those whose issues a deck project works, as an App's token cannot reach its
+    Projects. `unread` says GitHub gave no list."""
     try:
         owner = graphql(BOARDS_QUERY, login=login).get("repositoryOwner")
     except Hold as problem:
-        return [], [f"{login}: {problem}"], [], True
+        return [], [f"{login}: {problem}"], True
     if not owner:
-        return [], [f"{login}: no such GitHub owner"], [], True
-    if owner.get("__typename") == "User":
-        return [], [], [{"owner": owner["login"], "problem": personal(cfg, owner["login"])}], False
-    return [project_of(node, owner["login"]) for node in ((owner.get("projectsV2") or {}).get("nodes") or []) if node], [], [], False
+        return [], [f"{login}: no such GitHub owner"], True
+    PERSONAL[login] = owner.get("__typename") == "User"
+    if not PERSONAL[login]:
+        return [project_of(node, owner["login"]) for node in ((owner.get("projectsV2") or {}).get("nodes") or []) if node], [], False
+    found, problems = [], []
+    for repo in [repo for repo in asked if repo.split("/")[0] == login]:
+        try:
+            node = issue_project(issue_board.key_of(repo))
+            found.append(project_of(node, node["owner"]))
+        except Hold as problem:
+            problems.append(f"{repo}: {problem}")
+    return found, problems, bool(problems)
 
 
 def boards(cfg, max_age=None):
-    """The boards of the configured projects' owners, newest first: {boards, problems, personal}. A personal account
-    lists no board, and its problem is in personal, so Setup's row for it can stand in for it. Read at most every
-    BOARDS_AGE seconds, and again after a sign-in or sign-out (relist)."""
+    """The boards of the configured projects' owners, newest first: {boards, problems}. Read at most every
+    BOARDS_AGE seconds, and again after a sign-in or sign-out (relist) or once the projects' issue repositories
+    are others. A list that either change overtook is answered, but it is not kept and forgets no board."""
+    asked = sorted(repos(cfg))
     with BOARD_LOCK:
-        if LISTED["boards"] is not None and time.time() - LISTED["at"] < (BOARDS_AGE if max_age is None else max_age):
-            return {"boards": list(LISTED["boards"]), "problems": list(LISTED["problems"]), "personal": list(LISTED["personal"])}
+        if LISTED["boards"] is not None and LISTED["repos"] == asked and time.time() - LISTED["at"] < (BOARDS_AGE if max_age is None else max_age):
+            return {"boards": list(LISTED["boards"]), "problems": list(LISTED["problems"])}
         signed = LISTED["signed"]
-    began, found, problems, alone, unread = time.time(), [], [], [], False
-    for login in owners(cfg):
-        listed, failed, own, missed = owner_boards(cfg, login)
-        found, problems, alone, unread = found + listed, problems + failed, alone + own, unread or missed
+
+    def current():
+        return LISTED["signed"] == signed and sorted(repos(cfg)) == asked
+    began, found, problems, unread = time.time(), [], [], False
+    for login in sorted({repo.split("/")[0] for repo in asked}):
+        listed, failed, missed = owner_boards(login, asked)
+        found, problems, unread = found + listed, problems + failed, unread or missed
     with BOARD_LOCK:
-        if LISTED["signed"] == signed:  # a list read under a sign-in that has changed since is not kept
-            LISTED.update(at=time.time(), boards=found, problems=problems, personal=alone)
-    if not unread:  # a personal account has no boards to lose, so the others' gone boards are still forgotten
-        forget_gone({board["key"] for board in found}, began, signed)
-    return {"boards": list(found), "problems": problems, "personal": alone}
+        if current():
+            LISTED.update(at=time.time(), boards=found, problems=problems, repos=asked)
+    if not unread:
+        forget_gone({board["key"] for board in found}, began, current)
+    return {"boards": list(found), "problems": problems}
 
 
 def relist():
     """Read the board list again when it is next asked for: the sign-in it was read with has changed."""
     with BOARD_LOCK:
-        LISTED.update(at=0, boards=None, problems=[], personal=[], signed=LISTED["signed"] + 1)
+        LISTED.update(at=0, boards=None, problems=[], signed=LISTED["signed"] + 1)
 
 
-def forget_gone(keys, began, signed=None):
+def forget_gone(keys, began, current=lambda: True):
     """Forget the boards that left the list (deleted, or of an owner no project names any more): their
     saved copies, their rows in memory and their watch, so the loop reads them no more. A board's items
     stay on disk only while the deck may still read it. A read of one already under way when it left
@@ -279,11 +311,12 @@ def forget_gone(keys, began, signed=None):
     answer keeps its copies.
 
     The list began at `began`. A board dropped after that is still forgotten, even when the list names
-    it: the list read the owners as they were before, so it does not clear that board's mark in GONE. A list read
-    under the sign-in count `signed` forgets nothing once a sign-in or sign-out has changed it (relist)."""
+    it: the list read the owners as they were before, so it does not clear that board's mark in GONE. A list that is no
+    longer `current` forgets nothing. That is asked under BOARD_LOCK, so a board opened after the change that overtook
+    the list is cached and saved only once this is done."""
     kept = {disk(key).name for key in keys}
     with BOARD_LOCK:
-        if signed is not None and LISTED["signed"] != signed:
+        if not current():
             return
         drop([key for key in {*CACHE, *WATCHED} if key not in keys])
         for key in [key for key, at in GONE.items() if key in keys and at < began]:
@@ -371,7 +404,7 @@ def schema_of(project):
 
 
 def row_of(node):
-    """One board item as a flat row: an issue, a pull request or a draft."""
+    """One board item as a flat row: an issue, a pull request or a draft. Only an issues board reads `issue_type`."""
     content = node.get("content") or {}
     values = {}
     for value in (node.get("fieldValues") or {}).get("nodes") or []:
@@ -388,7 +421,7 @@ def row_of(node):
     def nodes(name):
         return ((content.get(name) or {}).get("nodes") or [])
     return {
-        "item": node["id"], "type": node.get("type") or "", "issue_id": content.get("id"),
+        "item": node["id"], "type": node.get("type") or "", "issue_type": (content.get("issueType") or {}).get("name"), "issue_id": content.get("id"),
         "number": content.get("number"), "repo": (content.get("repository") or {}).get("nameWithOwner"),
         "title": content.get("title") or "", "state": content.get("state") or ("DRAFT" if content else ""),
         "status": status, "status_id": status_id, "priority": priority, "priority_id": priority_id,
@@ -429,28 +462,39 @@ def blockers_read(row):
     return isinstance(row.get("blocked_by"), list)
 
 
-def pages(project_id, query=None):
-    """Every item of a board, or those a filter matches, 100 at a time: (rows by item id, total)."""
+def pages(key, project_id, since=None):
+    """Every item of a board, or those updated from the day `since` on, 100 at a time, MAX_PAGES at most: (rows by item
+    id, how many there are when some were left unread, else 0)."""
     rows, after, total = {}, None, 0
     for _ in range(MAX_PAGES):
-        node = graphql(ITEMS_QUERY, id=project_id, after=after, query=query).get("node")
-        if not node:
-            raise Hold("The board is gone, or you can no longer read it")
-        items = node["items"]
+        items = page(key, project_id, after, since)
         total = items["totalCount"]
         for item in items["nodes"]:
             if item and not item.get("isArchived"):
                 rows[item["id"]] = row_of(item)
         if not items["pageInfo"]["hasNextPage"]:
-            break
+            return rows, 0
         after = items["pageInfo"]["endCursor"]
     return rows, total
+
+
+def page(key, project_id, after, since):
+    repo = issue_board.repo_of(key)
+    if repo:
+        return issue_board.page(repo, after, since, label_names(key), NAMES)
+    node = graphql(ITEMS_QUERY, id=project_id, after=after, query=since and f"updated:>={since}").get("node")
+    if not node:
+        raise Hold("The board is gone, or you can no longer read it")
+    return node["items"]
 
 
 def read_schema(key):
     """The project and its fields, from GitHub. When GitHub refuses the App the board's issue field, and the board
     reads without it, its fields have no Priority and their notice says which permission the App lacks."""
-    owner, number = split(key)
+    if issue_board.repo_of(key):
+        node = issue_project(key)
+        return project_of(node, node["owner"]), schema_of(node) | {"notice": ""}
+    owner, number = split(key)[0], int(split(key)[1])
     notice = ""
     try:
         found = graphql(SCHEMA_QUERY, login=owner, number=number).get("repositoryOwner") or {}
@@ -472,8 +516,11 @@ def issue_fields_notice(owner):
             f"(read), which reading Priority needs. Fix: {github.issue_fields_fix(owner, page)}.")
 
 
-def stamp_of(project_id):
+def stamp_of(key, project_id):
     """What changes when anything on the board does, for 1 point."""
+    repo = issue_board.repo_of(key)
+    if repo:
+        return issue_board.stamp(repo)
     node = graphql(STAMP_QUERY, id=project_id).get("node")
     if not node:
         raise Hold("The board is gone, or you can no longer read it")
@@ -485,7 +532,9 @@ def stamp_of(project_id):
 
 def disk(key):
     owner, number = split(key)
-    return config.HOME / "boards" / f"{owner}-{number}.json"
+    # ":" is in no file name on Windows, and "." in no login, so the two kinds of name never meet.
+    name = number.replace(issue_board.MARK, ".repo.") if issue_board.repo_of(key) else f"-{number}"
+    return config.HOME / "boards" / f"{owner}{name}.json"
 
 
 def load_disk(key):
@@ -571,20 +620,26 @@ def sync(key, full=False, cfg=None):
         if entry is None:
             entry = from_disk(key, began)
         try:
-            if entry is not None and not full and began - entry["full_at"] < FULL_EVERY:
-                stamp = stamp_of(entry["project"]["id"])
+            # A copy from disk may have been read with the names of earlier settings, which no stamp tells.
+            named = entry is not None and entry.get("names", FIRST_NAMES) == names_for(key)
+            if entry is not None and named and not full and began - entry["full_at"] < FULL_EVERY:
+                stamp = stamp_of(key, entry["project"]["id"])
                 if stamp["total"] == entry["stamp"]["total"]:
                     if stamp == entry["stamp"]:
                         return land(key, began, {"synced": began, "checked": began, "error": ""},
                                     changed=bool(entry["error"]))
                     # GitHub filters items by day: a day back covers any time zone and a sync that ran late.
                     since = (datetime.fromtimestamp(entry["synced"], UTC) - timedelta(days=1)).date().isoformat()
-                    rows, _ = pages(entry["project"]["id"], f"updated:>={since}")
+                    rows, _ = pages(key, entry["project"]["id"], since)
+                    if entry["fields"].get("cut"):  # an older issue that changed is still past the cut its notice names
+                        rows = {item: row for item, row in rows.items() if item in entry["items"]}
                     return land(key, began, {"stamp": stamp, "synced": began, "checked": began, "error": ""}, rows)
-            names = dict(NAMES)  # what read_schema reads with, kept beside the fields it finds
+            names = names_for(key)  # what read_schema reads with, kept beside the fields it finds
             project, fields = read_schema(key)
-            stamp = stamp_of(project["id"])  # before the items, so a change made while they are read shows next time
-            rows, _ = pages(project["id"])
+            stamp = stamp_of(key, project["id"])  # before the items, so a change made while they are read shows next time
+            rows, cut = pages(key, project["id"])
+            if cut and issue_board.repo_of(key):
+                fields["cut"] = issue_board.cut_notice(len(rows), cut)
             return land(key, began, {"project": project, "fields": fields, "names": names, "stamp": stamp, "synced": began,
                                      "full_at": began, "checked": began, "error": ""}, rows, replace=True)
         except (Hold, AttributeError, KeyError, TypeError, ValueError) as error:
@@ -634,7 +689,7 @@ def view(cfg, key):
             "done_status": status_name(cfg, key, "merged"),
             "items": [decorate(cfg, row, entry, all_tasks, states) for row in entry["items"].values()],
             "synced": entry["synced"], "stale": stale(entry), "error": entry["error"],
-            "notice": (entry["fields"] or {}).get("notice") or ""}
+            "notice": (entry["fields"] or {}).get("notice") or (entry["fields"] or {}).get("cut") or ""}
 
 
 def stale(entry):
@@ -743,7 +798,7 @@ def actions(cfg, row, task, fields):
 def locate(item):
     """The board whose rows hold this item: (key, entry, row). Only an item the deck has read is acted on."""
     if not isinstance(item, str) or not ITEM.fullmatch(item):
-        raise Hold("Name a board item by its id (PVTI_…)")
+        raise Hold("Name a board item by its id (PVTI_… or I_…)")
     with BOARD_LOCK:
         for key, entry in CACHE.items():
             if item in entry["items"]:
@@ -765,7 +820,11 @@ def merge_row(key, row=None, drop=None):
 
 def refresh(key, item):
     """Read one item again (1 point) and keep it in the cached board. Returns the new row."""
-    node = graphql(ITEM_QUERY, id=item).get("node")
+    if issue_board.repo_of(key):
+        issue = issue_board.read(item)
+        node = issue and issue_board.item(issue, label_names(key), NAMES)
+    else:
+        node = graphql(ITEM_QUERY, id=item).get("node")
     with BOARD_LOCK:
         entry = CACHE.get(key)
     if not node or node.get("isArchived") or not entry or (node.get("project") or {}).get("id") != entry["project"]["id"]:
@@ -776,14 +835,27 @@ def refresh(key, item):
     return row
 
 
-def refreshed(key, row, **changed):
+def as_written(key, row, field, chosen):
+    """A row with the option `chosen` written to its Status or Priority, or None: on an issues board, in its labels too,
+    where one left with no column label shows in the column a read gives it."""
+    labels = row["labels"]
+    if issue_board.repo_of(key):
+        names = label_names(key)
+        add, remove = issue_board.swap(labels, names[field], chosen and chosen["name"])
+        labels = [label for label in labels if label not in remove] + add
+        if field == "status" and chosen is None:
+            chosen = issue_board.options([issue_board.column(labels, row["state"], names)])[0]
+    return row | {field: chosen and chosen["name"], f"{field}_id": chosen and chosen["id"], "labels": labels}
+
+
+def refreshed(key, row, field, chosen):
     """After a write: the item read again, or when that read fails, the cached row with the write applied."""
     try:
         return refresh(key, row["item"])
     except Gone:
         raise
     except Hold:
-        row = row | changed
+        row = as_written(key, row, field, chosen)
         merge_row(key, row)
         return row
 
@@ -799,26 +871,49 @@ def option(field, option_id, what):
     return found
 
 
+def write_status(target, status, chosen):
+    """Write a card's Status: `target` is its {key, project_id, item_id}, `status` the board's field, and `chosen` one
+    of its options, or None to clear it. On an issues board the issue's label is the Status."""
+    if issue_board.repo_of(target["key"]):
+        relabel(target, "status", chosen)
+        return
+    sent = {"projectId": target["project_id"], "itemId": target["item_id"], "fieldId": status["id"]}
+    if chosen is None:
+        graphql(CLEAR, input=sent)
+    else:
+        graphql(MOVE, input=sent | {"value": {"singleSelectOptionId": chosen["id"]}})
+
+
+def relabel(target, field, chosen):
+    """Swap the label that holds `field` on an issue of an issues board for that of the option `chosen`, or for none."""
+    if not issue_board.relabel(target["project_id"], target["item_id"], label_names(target["key"])[field], chosen and chosen["name"]):
+        merge_row(target["key"], drop=target["item_id"])
+        raise Gone("That item is no longer on the board")
+
+
+def status_held(key, row):
+    """The id of the Status a card holds, for Undo: None for an issue shown in a column it has no label of."""
+    if not issue_board.repo_of(key):
+        return row["status_id"]
+    name = issue_board.carried(row["labels"], label_names(key)["status"])
+    return name and issue_board.options([name])[0]["id"]
+
+
 def move(cfg, item, status_id):
-    """Set a card's Status (status_id None clears it). Returns (row, the status it had)."""
+    """Set a card's Status (status_id None clears it). Returns (row, the status it held)."""
     key, entry, row = locate(item)
     allowed_key(cfg, key)
     status = current_fields(key, entry).get("status")
-    target = {"projectId": entry["project"]["id"], "itemId": item, "fieldId": (status or {}).get("id")}
-    if status_id is None:
-        if not status:
-            raise Hold("This board has no Status field")
-        graphql(CLEAR, input=target)
-        name = None
-    else:
-        name = option(status, status_id, "Status")["name"]
-        graphql(MOVE, input=target | {"value": {"singleSelectOptionId": status_id}})
-    return refreshed(key, row, status=name, status_id=status_id), row["status_id"]
+    if not status:
+        raise Hold("This board has no Status field")
+    chosen = None if status_id is None else option(status, status_id, "Status")
+    write_status({"key": key, "project_id": entry["project"]["id"], "item_id": item}, status, chosen)
+    return refreshed(key, row, "status", chosen), status_held(key, row)
 
 
 def set_priority(cfg, item, option_id):
-    """Set an issue's Priority, an issue field of the organization (option_id None clears it). The issue
-    field belongs to the issue, not the card, so the card is read again first: a card archived or
+    """Set an issue's Priority, an issue field of the organization, or a label on an issues board (option_id None
+    clears it). The issue field belongs to the issue, not the card, so the card is read again first: a card archived or
     removed since the board was read is refused (Gone) before anything is written."""
     key, entry, row = locate(item)
     allowed_key(cfg, key)
@@ -829,13 +924,13 @@ def set_priority(cfg, item, option_id):
         raise Hold("Only an issue has a Priority")
     if not priority:
         raise Hold(fields.get("notice") or "This board has no Priority field")
-    if option_id is None:
-        value, name = {"fieldId": priority["id"], "delete": True}, None
+    chosen = None if option_id is None else option(priority, option_id, "Priority")
+    if issue_board.repo_of(key):
+        relabel({"key": key, "project_id": entry["project"]["id"], "item_id": item}, "priority", chosen)
     else:
-        name = option(priority, option_id, "Priority")["name"]
-        value = {"fieldId": priority["id"], "singleSelectOptionId": option_id}
-    graphql(PRIORITY, input={"issueId": row["issue_id"], "issueFields": [value]})
-    return refreshed(key, row, priority=name, priority_id=option_id)
+        value = {"fieldId": priority["id"]} | ({"singleSelectOptionId": option_id} if chosen else {"delete": True})
+        graphql(PRIORITY, input={"issueId": row["issue_id"], "issueFields": [value]})
+    return refreshed(key, row, "priority", chosen)
 
 
 def create(cfg, key, repo, title, body="", kind="", priority=None, parent=None, status=None):
@@ -847,14 +942,17 @@ def create(cfg, key, repo, title, body="", kind="", priority=None, parent=None, 
     is placed is reported the same way: raised, it would lose the issue's number and URL."""
     allowed_key(cfg, key)
     entry = entry_for(key)
+    only = issue_board.repo_of(key)
+    if only and str(repo).lower() != only:
+        raise Hold(f"This board shows the issues of {only} alone; create the issue there")
     labels = checked_new(cfg, repo, title, body, kind)
     fields = current_fields(key, entry)
     made = new_issue(entry, fields, repo, title, body, kind, labels, priority, parent, status)
-    issue = graphql(CREATE, input=made)["createIssue"]["issue"]
+    issue = graphql(issue_board.CREATE if only else CREATE, input=made)["createIssue"]["issue"]
     made = {"id": issue["id"], "number": issue["number"], "url": issue["url"], "repo": repo}
     problems, row = [], None
     try:
-        row = place(key, entry, fields, issue, made, status, problems)
+        row = place(key, entry, fields, issue, made, status, problems, priority if only else None)
     except (AttributeError, KeyError, TypeError, ValueError) as error:  # the issue exists either way
         problems.append(f"GitHub's answer was not what the deck expected: {type(error).__name__}: {error}")
     except tools.Stopping:
@@ -885,14 +983,18 @@ def new_issue(entry, fields, repo, title, body, kind, labels, priority, parent, 
     found = graphql(REPO_QUERY, owner=owner, name=name, label=labels.get(kind, labels["research"])).get("repository")
     if not found:
         raise Hold(f"Could not read {repo}")
-    made = {"repositoryId": found["id"], "title": title.strip(), "body": body, "projectV2Ids": [entry["project"]["id"]]}
+    made = {"repositoryId": found["id"], "title": title.strip(), "body": body}
+    issues_board = issue_board.repo_of(entry["project"]["key"])  # where Priority is a label, which place sets
+    if not issues_board:
+        made["projectV2Ids"] = [entry["project"]["id"]]
     if kind:
         if not found.get("label"):
             raise Hold(f"{repo} has no {labels[kind]} label")
         made["labelIds"] = [found["label"]["id"]]
     if priority is not None:
         option(fields.get("priority"), priority, "Priority")
-        made["issueFields"] = [{"fieldId": fields["priority"]["id"], "singleSelectOptionId": priority}]
+        if not issues_board:
+            made["issueFields"] = [{"fieldId": fields["priority"]["id"], "singleSelectOptionId": priority}]
     if parent is not None:
         if parent not in entry["items"] or not entry["items"][parent].get("issue_id") or entry["items"][parent]["type"] != "ISSUE":
             raise Hold("The parent is an issue on this board")
@@ -902,21 +1004,24 @@ def new_issue(entry, fields, repo, title, body, kind, labels, priority, parent, 
     return made
 
 
-def place(key, entry, fields, issue, made, status, problems):
-    """After GitHub made the issue: find its card on this board (noted in `made`), set its Status, and
-    read the card. Returns the row, or None; what fails goes in `problems`."""
-    item = next((node["id"] for node in (issue.get("projectItems") or {}).get("nodes") or []
-                 if node and node["project"]["id"] == entry["project"]["id"]), None)
+def place(key, entry, fields, issue, made, status, problems, priority=None):
+    """After GitHub made the issue: find its card on this board (noted in `made`), set its Status, and its `priority`
+    where that is a label, and read the card. Returns the row, or None; what fails goes in `problems`."""
+    project_id = entry["project"]["id"]
+    item = issue["id"] if issue_board.repo_of(key) else next(
+        (node["id"] for node in (issue.get("projectItems") or {}).get("nodes") or [] if node and node["project"]["id"] == project_id), None)
     if item is None:
         problems.append("The issue is not on the board yet; refresh the board")
         return None
     made["item"] = item
-    if status is not None:
-        try:
-            graphql(MOVE, input={"projectId": entry["project"]["id"], "itemId": item, "fieldId": fields["status"]["id"],
-                                 "value": {"singleSelectOptionId": status}})
-        except Hold as problem:
-            problems.append(f"Its Status was not set: {problem}")
+    target = {"key": key, "project_id": project_id, "item_id": item}
+    try:
+        if status is not None:
+            write_status(target, fields["status"], option(fields["status"], status, "Status"))
+        if priority is not None:
+            relabel(target, "priority", option(fields["priority"], priority, "Priority"))
+    except Hold as problem:
+        problems.append(f"Its Status {'or Priority ' if priority is not None else ''}was not set: {problem}")
     try:
         return refresh(key, item)
     except Hold as problem:
@@ -937,10 +1042,10 @@ def current_fields(key, entry):
     """A board's fields for a write: read with the field names config.toml has now. A board read with
     others (board_fields changed since) is read whole again first, so no write goes to a field id of the
     old names; while that read fails, the write is refused."""
-    if entry.get("names", FIRST_NAMES) == NAMES:
+    if entry.get("names", FIRST_NAMES) == names_for(key):
         return entry["fields"]
     entry = sync(key, full=True)
-    if entry.get("names", FIRST_NAMES) != NAMES:
+    if entry.get("names", FIRST_NAMES) != names_for(key):
         raise Hold(f"Board {key} could not be read again with the field names in FinkyDeck: Settings; try again")
     return entry["fields"]
 
@@ -948,18 +1053,32 @@ def current_fields(key, entry):
 def schema_for(key):
     with BOARD_LOCK:
         entry = CACHE.get(key)
-    return entry["fields"] if entry and entry.get("names", FIRST_NAMES) == NAMES else read_schema(key)[1]
+    return entry["fields"] if entry and entry.get("names", FIRST_NAMES) == names_for(key) else read_schema(key)[1]
+
+
+def personal(login):
+    """Whether an owner is a personal account, asked of GitHub once: the board list says it too."""
+    if login.lower() not in PERSONAL:
+        owner = graphql(OWNER_QUERY, login=login).get("repositoryOwner")
+        if not owner:
+            raise Hold(f"{login}: no such GitHub owner")
+        PERSONAL[login.lower()] = owner["__typename"] == "User"
+    return PERSONAL[login.lower()]
 
 
 def resolve(cfg, task):
     """The board item of a task's issue, through issue.projectItems: {key, project_id, item_id}, or None
     when the issue is on no open board the deck may write. An issue can also sit on a board of another
     owner (someone's own project, another organization): only boards of the configured repositories'
-    owners count, and one that lists the task's repository comes first."""
+    owners count, and one that lists the task's repository comes first. An issue of a personal account's repository
+    is on that repository's own board."""
     repo = tasks.issues_of(cfg, task)
     if "/" not in repo:
         return None
     owner, name = repo.split("/")
+    if personal(owner):
+        project_id, item_id = issue_board.locate(repo, int(task["issue"]))
+        return {"key": issue_board.key_of(repo), "project_id": project_id, "item_id": item_id}
     issue = (graphql(ISSUE_ITEMS_QUERY, owner=owner, name=name, number=int(task["issue"])).get("repository") or {}).get("issue")
     if not issue:
         raise Hold(f"{repo}#{task['issue']} is not an issue")
@@ -987,12 +1106,11 @@ def set_status(cfg, task, transition):
     found = next((item for item in (status or {}).get("options", []) if item["name"].lower() == name.lower()), None)
     if found is None:
         raise Hold(f"Board {target['key']} has no Status option {name!r}")
-    graphql(MOVE, input={"projectId": target["project_id"], "itemId": target["item_id"], "fieldId": status["id"],
-                         "value": {"singleSelectOptionId": found["id"]}})
+    write_status(target, status, found)
     with BOARD_LOCK:
         row = (CACHE.get(target["key"]) or {"items": {}})["items"].get(target["item_id"])
     if row:
-        merge_row(target["key"], row | {"status": found["name"], "status_id": found["id"]})
+        merge_row(target["key"], as_written(target["key"], row, "status", found))
     return target, f"Board {target['key']}: Status set to {found['name']}"
 
 

@@ -415,6 +415,50 @@
    "pattern": "[^\\x00-\\x1f\\x7f]{1,100}"
   },
   {
+   "key": "board_labels.columns",
+   "scope": "deck",
+   "type": "list",
+   "default": [
+    "Backlog",
+    "Ready"
+   ],
+   "help": "On a personal account's board, the labels of its first columns, before those a task sets ([board_status])",
+   "group": "Board",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f,]{1,50}"
+  },
+  {
+   "key": "board_labels.priority",
+   "scope": "deck",
+   "type": "list",
+   "default": [
+    "Urgent",
+    "High",
+    "Medium",
+    "Low"
+   ],
+   "help": "On a personal account's board, the labels that hold an issue's Priority, highest first",
+   "group": "Board",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f,]{1,50}"
+  },
+  {
+   "key": "board_labels.size",
+   "scope": "deck",
+   "type": "list",
+   "default": [
+    "XS",
+    "S",
+    "M",
+    "L",
+    "XL"
+   ],
+   "help": "On a personal account's board, the labels that hold an issue's Size",
+   "group": "Board",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f,]{1,50}"
+  },
+  {
    "key": "labels.blocked",
    "scope": "deck",
    "type": "str",

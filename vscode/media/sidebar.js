@@ -141,7 +141,7 @@
     } else {
       const select = el("select", { class: "input", id: "board-pick", "aria-label": "Board",
                                     on: { change: () => send("pickBoard", { key: select.value }) } },
-        m.boards.map((b) => el("option", { value: b.key, title: `${b.owner} #${b.number}`, text: b.title })));
+        m.boards.map((b) => el("option", { value: b.key, title: b.source, text: b.title })));
       select.value = m.board;
       body = [el("div", { class: "picker" }, select, button("Open board", () => send("openBoard", { key: select.value }), { kind: "secondary", icon: "project" })),
               ...m.boardProblems.map((p) => el("p", { class: "muted", text: p }))];

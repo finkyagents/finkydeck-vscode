@@ -118,7 +118,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     const options = (field) => (field ? field.options.map((o) => ({ id: o.id, name: o.name })) : []);
     page.panel.title = title(page);
     page.panel.webview.postMessage({
-      command: "board", key: page.key, project: data.project, boards: model.boardChoices(listed.answer),
+      command: "board", key: page.key, project: data.project, source: model.boardSource(data.project), boards: model.boardChoices(listed.answer),
       repos: model.createRepos(data.project, now ? now.projects : []), viewer: data.viewer || null,
       fields: { status: options(data.fields.status), priority: options(data.fields.priority) },
       epics: model.epicOptions(data.items),
@@ -202,7 +202,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     }
     const current = picked();
     /** @type {(vscode.QuickPickItem & { key: string })[]} */
-    const items = choices.map((b) => ({ label: b.title, description: `${b.owner} #${b.number}`, detail: b.key === current ? "Last opened" : undefined, key: b.key }));
+    const items = choices.map((b) => ({ label: b.title, description: b.source, detail: b.key === current ? "Last opened" : undefined, key: b.key }));
     const chosen = await vscode.window.showQuickPick(items, { placeHolder: "Which board?" });
     return chosen ? chosen.key : "";
   }
@@ -352,7 +352,8 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       settle();
       post(page);
       page.panel.webview.postMessage({ command: "moved", item });
-      const column = page.key === key ? statusName(page, target) : "its new column";
+      // Named from the answer: a card moved to no Status still has a column on a personal account's board.
+      const column = page.key === key ? statusName(page, answer.row ? answer.row.status_id : target) : "its new column";
       if (!offerUndo) {
         vscode.window.setStatusBarMessage(`Moved ${name} back to ${column}`, 4000);
         return;

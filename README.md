@@ -118,8 +118,8 @@ Open a GitHub Project as an editor tab: columns are its Status options, and each
 priority, kind, size, assignees, pull request and the deck task on it. Run a card as research,
 development or a decision, move cards, set priorities and add issues without leaving VS Code. **Run
 ready** queues an epic's unblocked tickets, up to 50 at a press, and **Keep going** keeps starting them
-as merges unblock more. A GitHub App cannot reach a Projects board that a personal account owns, so the deck
-shows no board for a repository of a personal account, and says so once; its issues still run as tasks. See
+as merges unblock more. A GitHub App cannot reach a Projects board that a personal account owns, so for a
+repository of a personal account the board is made of its issues, with labels for its columns. See
 [docs/board.md](docs/board.md).
 
 ## Public code, private issues

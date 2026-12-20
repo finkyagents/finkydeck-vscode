@@ -116,8 +116,7 @@
         { project: "ops", repo: "beta/ops", owner: "beta", account: "Organization", problem: "no_issue_fields", url: settingsPage("beta") },
         { project: "site", repo: "gamma/site", owner: "gamma", account: "Organization", problem: "not_installed", url: "" },
         { project: "api", repo: "delta/api", owner: "delta", account: "Organization", problem: "not_visible", url: "" },
-        { project: "docs", repo: "omega/docs", owner: "omega", account: "Organization", problem: "not_visible", url: "" },
-        { project: "notes", repo: "solo/notes", owner: "solo", account: "User", problem: "user_board", url: "" }] }, { "example-app/delta": NOW - 600 }, NOW)
+        { project: "docs", repo: "omega/docs", owner: "omega", account: "Organization", problem: "not_visible", url: "" }] }, { "example-app/delta": NOW - 600 }, NOW)
       : undefined;
 
   // --- The sidebar
@@ -227,7 +226,7 @@
       return lite;
     });
     toView({
-      command: "board", key: project.key, project, boards: model.boardChoices(boardsAnswer), repos: model.createRepos(project, state.projects),
+      command: "board", key: project.key, project, source: model.boardSource(project), boards: model.boardChoices(boardsAnswer), repos: model.createRepos(project, state.projects),
       viewer: harness.viewer || "you", fields: { status: statusOptions(), priority: fields.priority ? fields.priority.options : [] },
       epics: model.epicOptions(rows),
       view: model.boardView(shown, filter, { fields, viewer: harness.viewer || "you" }), badges: model.boardBadges(rows, state.tasks),

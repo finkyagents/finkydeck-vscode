@@ -187,6 +187,9 @@ See [the board](board.md) for what these change.
 | `board_fields.status` | `Status` | The board's single-select field that holds a card's column |
 | `board_fields.priority` | `Priority` | The organization's issue field that holds Priority |
 | `board_fields.size` | `Size` | The board's single-select field that holds Size |
+| `board_labels.columns` | `["Backlog", "Ready"]` | On [a personal account's board](board.md#a-personal-accounts-board), the labels of its first columns. The columns a task sets ([Board status](#board-status)) follow them |
+| `board_labels.priority` | `["Urgent", "High", "Medium", "Low"]` | On a personal account's board, the labels that hold an issue's Priority, highest first |
+| `board_labels.size` | `["XS", "S", "M", "L", "XL"]` | On a personal account's board, the labels that hold an issue's Size |
 
 ### Labels
 

@@ -42,6 +42,8 @@ GAPS = {
         test_copilot.CopilotTaskTest.test_the_copy_for_copilot_takes_a_name_no_skill_copilot_finds_before_it_has
         test_copilot.CopilotTaskTest.test_the_copy_of_a_skill_with_a_long_name_takes_one_copilot_accepts
         test_copilot.CopilotTaskTest.test_the_deck_s_loop_runs_a_copilot_task_with_no_claude_neither_trusting_its_folder_nor_reading_its_usage
+        test_issue_board.IssueBoardTest.test_a_board_whose_project_is_gone_loses_its_saved_copy
+        test_issue_board.IssueBoardTest.test_queue_accept_and_merge_move_the_card
         test_preflight.PreflightTest.test_an_unreadable_trust_record_passes_the_check_and_a_refused_start_names_the_folder
         test_preflight.PreflightTest.test_an_untrusted_add_dirs_folder_and_a_missing_label_each_give_one_failed_check_naming_its_fix
         test_preflight.PreflightTest.test_on_windows_a_test_command_set_after_its_task_started_holds_the_task_rather_than_running_it
