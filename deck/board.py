@@ -545,13 +545,14 @@ def blockers_read(row):
 
 def pages(key, project_id, since=None):
     """Every item of a board, or those updated from the day `since` on, 100 at a time, MAX_PAGES at most: (rows by item
-    id, how many there are when some were left unread, else 0, the ids of the items that came blank)."""
+    id, how many there are when some were left unread, else 0, the ids of the items of a personal account's board that
+    came blank)."""
     rows, blank, after, total, own = {}, set(), None, 0, own_board(key)
     for _ in range(MAX_PAGES):
         items = page(key, project_id, after, since)
         total = items["totalCount"]
         for item in items["nodes"]:
-            if item and item.get("type") == BLANK:
+            if own and item and item.get("type") == BLANK:
                 blank.add(item["id"])
             elif item and not item.get("isArchived"):
                 rows[item["id"]] = row_of(item, own)
@@ -929,10 +930,12 @@ def refresh(key, item):
         node = projects(key, ITEM_QUERY, id=item).get("node")
     with BOARD_LOCK:
         entry = CACHE.get(key)
-    if not node or node.get("isArchived") or node.get("type") == BLANK or not entry or (node.get("project") or {}).get("id") != entry["project"]["id"]:
+    own = own_board(key)
+    if (not node or node.get("isArchived") or (own and node.get("type") == BLANK) or not entry
+            or (node.get("project") or {}).get("id") != entry["project"]["id"]):
         merge_row(key, drop=item)
         raise Gone("That item is no longer on the board")
-    row = row_of(node, own_board(key))
+    row = row_of(node, own)
     merge_row(key, row)
     return row
 
@@ -1003,9 +1006,12 @@ def status_held(key, row):
 
 
 def move(cfg, item, status_id):
-    """Set a card's Status (status_id None clears it). Returns (row, the status it held)."""
+    """Set a card's Status (status_id None clears it). Returns (row, the status it held). On a personal account's
+    Projects board the card is read again first: one its sign-in may no longer read is refused (Gone) and left alone."""
     key, entry, row = locate(item)
     allowed_key(cfg, key)
+    if own_board(key):
+        row = refresh(key, item)
     status = current_fields(key, entry).get("status")
     if not status:
         raise Hold("This board has no Status field")
@@ -1197,15 +1203,18 @@ def resolve(cfg, task):
     when the issue is on no open board the deck may write. An issue can also sit on a board of another
     owner (someone's own project, another organization): only boards of the configured repositories'
     owners count, and one that lists the task's repository comes first. An issue of a personal account's repository
-    is on that account's Projects board where the sign-in for it shows a card, else on that repository's own board."""
+    is on that account's Projects board where the sign-in for it shows a card, else on that repository's own board. A
+    task run from a personal account's Projects board keeps to its card there, whoever owns the issue's repository."""
     repo = tasks.issues_of(cfg, task)
     if "/" not in repo:
         return None
     owner, name = repo.split("/")
-    if personal(owner):
+    kept = (task.get("board") or {}).get("key")
+    if personal(owner) or (kept and own_board(kept)):
         card = own_card(repo, task)
         if card:
             return card
+    if personal(owner):
         project_id, item_id = issue_board.locate(repo, int(task["issue"]))
         return {"key": issue_board.key_of(repo), "project_id": project_id, "item_id": item_id}
     issue = (graphql(ISSUE_ITEMS_QUERY, owner=owner, name=name, number=int(task["issue"])).get("repository") or {}).get("issue")
@@ -1225,8 +1234,9 @@ def resolve(cfg, task):
 
 
 def own_card(repo, task):
-    """The card of a task's issue on a Projects board of the personal account that owns `repo`, as resolve gives one:
-    the board the task was run from first. None when no such board has it, or the sign-in may not read the issue."""
+    """The card of a task's issue on a personal account's Projects board, as resolve gives one: on the board the task was
+    run from, else on one of the account that owns `repo`. None when neither has it, or the sign-in may not read the
+    issue. The board's token may see cards on other boards too, an organization's among them: those are not its own."""
     if not board_signin.status()["signed_in"]:
         return None
     owner, name = repo.lower().split("/")
@@ -1239,11 +1249,11 @@ def own_card(repo, task):
             raise
         return None
     nodes = (((found.get("repository") or {}).get("issue") or {}).get("projectItems") or {}).get("nodes") or []
-    cards = [{"key": f"{owner}/{node['project']['number']}", "project_id": node["project"]["id"], "item_id": node["id"]}
-             for node in nodes if node and node.get("project") and not node["project"].get("closed")
-             and ((node["project"].get("owner") or {}).get("login") or "").lower() == owner]
     kept = (task.get("board") or {}).get("key")
-    return min(cards, key=lambda card: card["key"] != kept, default=None)
+    cards = {f"{((node['project'].get('owner') or {}).get('login') or '').lower()}/{node['project']['number']}": node
+             for node in nodes if node and node.get("project") and not node["project"].get("closed")}
+    key = kept if kept in cards else next((key for key in cards if personal(owner) and key.split("/")[0] == owner), None)
+    return key and {"key": key, "project_id": cards[key]["project"]["id"], "item_id": cards[key]["id"]}
 
 
 def target_of(cfg, task):
