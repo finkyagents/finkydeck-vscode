@@ -120,6 +120,7 @@ Every setting is described in [docs/settings.md](https://github.com/finkyagents/
 | **Setup** in the sidebar, or *Deck setup: …* | Run the fix shown beside each item, then **FinkyDeck: Check setup** |
 | **No GitHub App yet** under **Setup** | Press **Create GitHub App**, name an organization or leave it empty for your account, and press **Create** on the GitHub page it opens. The page it comes back to links to the App's settings, where you tick **Enable Device Flow**, and to its install page; **Sign in to GitHub** follows |
 | **Not signed in to GitHub** under **Setup**, or a row about the GitHub App | Press **Sign in to GitHub**, enter the code it shows on the page it opens, and the deck signs in by itself. Each row about the App names its fix and opens the GitHub page for it; **Check GitHub access** in the deck's menu checks again |
+| *… is a personal account* under **Setup** | Optional: the board is made of the repository's issues. To use the account's own GitHub Projects board, press **Use its Projects board**, then sign in with an OAuth App of your own or paste a classic token. See [the board](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/board.md#a-personal-accounts-own-projects-board) |
 | A task held because Claude Code does not trust a folder, or a repository lacks the deck's labels | Press **Trust folder** (accept Claude Code's prompt in the terminal it opens) or **Create labels** under **Setup**, then **Retry** on the task |
 | `git` missing from the deck's `PATH` | Install it (`xcode-select --install` on macOS, `winget install Git.Git` on Windows), or quit VS Code and start it from a terminal that finds it (`code .`), then Restart the deck |
 | The sidebar stays on *FinkyDeck is not running* | Press **Start the deck**. If you run the deck from a terminal, check that `finkydeck.url` names its `port` |
@@ -135,7 +136,7 @@ for each.
   `finkydeck.url` on this machine (`127.0.0.1`, `[::1]` or `localhost`, with a port) and refuses any other.
 - The extension runs only in a local window that you trust. In a remote window (SSH, WSL, a container,
   Codespaces) it shows one message and starts nothing; in Restricted Mode or a virtual workspace it stays off.
-- FinkyDeck sends no telemetry. It talks to GitHub as the user you signed in with its GitHub App, and the agents talk to their own
+- FinkyDeck sends no telemetry. It talks to GitHub as the user you signed in with its GitHub App (and, if you set one up, with your token for a personal account's Projects board), and the agents talk to their own
   services with their own sign-ins.
 - Secrets in logs, reports and test output are redacted before they are written or shown.
 - Tests run in a macOS sandbox that reaches only this machine's network (loopback) and cannot read your

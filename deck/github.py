@@ -12,7 +12,8 @@ tokens with JWTs that AppKey signs with the App's private key, read from the log
 account's App's installation on a project's repository is asked of GitHub with such a JWT, and kept.
 
 The deck's other issue, label and pull request calls, its Projects board's reads and writes, and its reads of checks
-and their logs, go as the user the device flow signed in (client), so the deck never runs gh."""
+and their logs, go as the user the device flow signed in (client), so the deck never runs gh. Only the Projects board of
+a personal account, which no App's token reaches, has a sign-in of its own: deck.board_signin."""
 import contextlib
 import datetime
 import functools
@@ -324,12 +325,13 @@ def later(got, key, now):
 
 class DeviceFlow:
     """GitHub's OAuth device flow for the account's own App: start gives a code the user enters in a browser, poll waits for
-    the tokens, refresh replaces them. Each call is a form POST to `base`, answered with JSON."""
+    the tokens, refresh replaces them. Each call is a form POST to `base`, answered with JSON. `again` is how to start
+    it over, said when the code lapses."""
 
-    def __init__(self, client_id, base=LOGIN, timeout=30, handlers=()):
+    def __init__(self, client_id, base=LOGIN, timeout=30, handlers=(), again=SIGN_IN):
         if not client_id:
             raise tools.Hold("Name the GitHub App to sign in with: set github_app_client_id in config.toml")
-        self.client_id = client_id
+        self.client_id, self.again = client_id, again
         self.base, self.timeout = checked_base(base), timeout
         self.opener = urllib.request.build_opener(NoRedirect(), *handlers)
 
@@ -361,8 +363,9 @@ class DeviceFlow:
             raise tools.Hold(f"GitHub's sign-in answered {path} with {status} and no JSON object")
         return got
 
-    def start(self):
-        got = self.post("/login/device/code", {})
+    def start(self, scope=""):
+        """`scope` is what an OAuth App's token may do; a GitHub App's goes by its permissions, and takes none."""
+        got = self.post("/login/device/code", {"scope": scope} if scope else {})
         code, user_code, uri = got.get("device_code"), got.get("user_code"), got.get("verification_uri")
         if not (usable(code) and usable(user_code) and usable(uri) and uri.startswith("https://")):
             raise tools.Hold("GitHub's sign-in sent no code to enter")
@@ -383,7 +386,7 @@ class DeviceFlow:
                 if denied.code not in ("authorization_pending", "slow_down"):
                     raise
                 interval += 5 if denied.code == "slow_down" else 0
-        raise tools.Hold(f"The code lapsed before it was entered; {SIGN_IN}")
+        raise tools.Hold(f"The code lapsed before it was entered; {self.again}")
 
     def refresh(self, token):
         return self.pair(self.post("/login/oauth/access_token", {"grant_type": "refresh_token", "refresh_token": token}))
@@ -395,30 +398,31 @@ class DeviceFlow:
         return Pair(access, later(got, "expires_in", now), refresh, later(got, "refresh_token_expires_in", now))
 
 
-def item():
+def item(service=KEYCHAIN):
     """The Keychain item, as service and account, of this deck's home. Two homes keep two sign-ins, so the lock in
     each home is the only one that guards its refresh token."""
-    return KEYCHAIN, "github.com-" + hashlib.sha256(str(config.HOME.resolve()).encode()).hexdigest()[:16]
+    return service, "github.com-" + hashlib.sha256(str(config.HOME.resolve()).encode()).hexdigest()[:16]
 
 
-def keychain(call, *args):
+def keychain(call, *args, service=KEYCHAIN):
     try:
-        return call(*item(), *args)
+        return call(*item(service), *args)
     except OSError as error:
         raise tools.Hold(str(error)) from None
 
 
-def stored():
-    """The tokens the Keychain keeps, or None. An item that is not the deck's is refused, and left as it is."""
-    raw = keychain(system.keychain_read)
+def stored(service=KEYCHAIN, kind: type = Pair, again=SIGN_IN):
+    """The tokens the Keychain keeps for `service`, as a `kind`, or None. An item that is not the deck's is refused,
+    and left as it is."""
+    raw = keychain(system.keychain_read, service=service)
     if raw is None:
         return None
     try:
-        pair = Pair(**json.loads(raw))
+        pair = kind(**json.loads(raw))
     except (ValueError, TypeError):
         pair = None
     if pair is None or not usable(pair.access) or (pair.refresh is not None and not usable(pair.refresh)):
-        raise tools.Hold(f"The Keychain's {KEYCHAIN} item is not the deck's: {SIGN_IN}")
+        raise tools.Hold(f"The Keychain's {service} item is not the deck's: {again}")
     return pair
 
 
@@ -465,42 +469,57 @@ class DeviceToken:
     find the token lapsing, one replaces the pair and the other reads the new one. A refresh that fails drops both,
     as GitHub may have spent the refresh token on a call whose answer did not arrive. A Client asks for the token
     before every call, so a sign-out or a new sign-in reaches calls at once. With no `client_id`, a refresh goes to
-    the App config.toml names at the time, so a deck that runs on sees the App onboarding set."""
+    the App config.toml names at the time, so a deck that runs on sees the App onboarding set. A subclass names another
+    sign-in: its Keychain item, what is kept there, and the words for it."""
     cached = False
+    service, kind, again, name = KEYCHAIN, Pair, SIGN_IN, "The GitHub sign-in"
+    absent = "FinkyDeck is not signed in to GitHub"
 
     def __init__(self, client_id, flow=None):
         self.client_id, self.flow = client_id, flow
 
+    def kept(self):
+        return stored(self.service, self.kind, self.again)
+
+    def keep(self, pair):
+        keychain(system.keychain_write, json.dumps(pair._asdict()), service=self.service)
+
+    def drop(self):
+        keychain(system.keychain_delete, service=self.service)
+
+    def flow_of(self, pair):
+        return self.flow or DeviceFlow(self.client_id or named_app())  # no App named keeps the pair for when one is
+
     def token(self):
-        pair = stored()
+        pair = self.kept()
         if pair is None or not fresh(pair):
             with locked():
-                pair = self.refreshed(stored())  # read again, as another process may have replaced it
+                pair = self.refreshed(self.kept())  # read again, as another process may have replaced it
         return Token(pair.access, pair.expires)
 
     def refused(self, token):
         """Mark the pair lapsed, so the next token() refreshes it: GitHub refused its access token early, as when the
         App's access changed. A pair another process has replaced since is left as it is."""
         with locked():
-            pair = stored()
+            pair = self.kept()
             if pair is not None and pair.access == token:
-                keychain(system.keychain_write, json.dumps(pair._replace(expires=0)._asdict()))
+                self.keep(pair._replace(expires=0))
 
-    def refreshed(self, pair: Pair | None) -> Pair:
+    def refreshed(self, pair):
         if pair is not None and fresh(pair):
             return pair
         if pair is None:
-            raise tools.Hold(f"FinkyDeck is not signed in to GitHub; {SIGN_IN}")
+            raise tools.Hold(f"{self.absent}; {self.again}")
         if not pair.refresh or (pair.refresh_expires is not None and pair.refresh_expires <= time.time()):
-            keychain(system.keychain_delete)
-            raise Lapsed(f"The GitHub sign-in lapsed; {SIGN_IN}")
-        flow = self.flow or DeviceFlow(self.client_id or named_app())  # no App named keeps the pair for when one is
+            self.drop()
+            raise Lapsed(f"{self.name} lapsed; {self.again}")
+        flow = self.flow_of(pair)
         try:
-            new = flow.refresh(pair.refresh)
+            new = pair._replace(**flow.refresh(pair.refresh)._asdict())
         except tools.Hold as failed:
-            keychain(system.keychain_delete)
-            raise Lapsed(f"{failed}. The GitHub sign-in was dropped; {SIGN_IN}") from None
-        keychain(system.keychain_write, json.dumps(new._asdict()))
+            self.drop()
+            raise Lapsed(f"{failed}. {self.name} was dropped; {self.again}") from None
+        self.keep(new)
         return new
 
 
@@ -573,10 +592,10 @@ def missing(client, owner, login, owns):
 
 
 def owner_problems(one):
-    """What keeps installation `one` from its owner's board, each one problem: none when nothing does. Without
+    """What keeps installation `one` from its owner's boards, each one problem: none when nothing does. Without
     Issue fields the board still reads, but shows no Priority, the organization's issue field."""
     if one["account"].get("type") == "User":
-        return []  # its board is made of its repositories' issues, which every installation reads
+        return ["user_board"]  # its repositories' issues make a board, but no App's token reaches its own Projects
     has = one.get("permissions") or {}
     return ([] if has.get("organization_projects") == "write" else ["no_projects"]) + \
         ([] if has.get("issue_fields") in ("read", "write") else ["no_issue_fields"])
@@ -612,8 +631,9 @@ def owner_rows(client, owner, one, pairs, login, owns):
 
 def access(client, repos):
     """For the repositories deck projects work, {project, repo, owner, account, problem, url}: problem is "",
-    not_installed, not_visible, not_selected, no_projects or no_issue_fields, and url the installation's
-    settings page. An installation that lacks both Projects and Issue fields has a row for each.
+    not_installed, not_visible, not_selected, no_projects, no_issue_fields or user_board (the owner is a personal
+    account, whose Projects boards take a sign-in of their own), and url the installation's settings page. An
+    installation that lacks both Projects and Issue fields has a row for each.
     not_selected is one answer per repository; the others are one per owner, naming all its projects and
     repositories joined by ", ". A token GitHub refuses, or a sign-in that has run out, is a Lapsed."""
     by_owner: dict[str, list[tuple[str, str]]] = {}

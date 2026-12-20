@@ -52,6 +52,7 @@ body {
 .checks { display: grid; gap: var(--space-3); }
 .check { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-1) var(--space-3); align-items: start; }
 .check > .codicon { color: var(--state-bad); margin-top: 1px; }
+.check[data-optional] > .codicon { color: var(--muted); }
 .check-fix { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .check-fix code { overflow-wrap: anywhere; }
 /* The code to type on GitHub: large and spaced, so it reads at a glance. */

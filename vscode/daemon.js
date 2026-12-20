@@ -116,7 +116,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     return run(python, ["-m", "deck", ...args], { cwd: deckFolder(start), timeout, env: deckEnv() });
   }
 
-  // `deck pair`, with the token on standard input only, and `deck pair --revoke`: for signin.js.
+  // A deck command that signin.js makes, such as `deck pair` with the token on standard input only, and `deck pair --revoke`.
   async function pairCommand(make, options) {
     const python = await findPython();
     if (!python) throw new Error(`There is no Python 3.11 or newer to pair with the deck. Install one (${model.pythonInstall(process.platform)}), or set finkydeck.python.`);
@@ -125,6 +125,9 @@ function create(context, { call, readState, settings, changed, signIn }) {
   }
   const pair = (label, token, { unlessRevoked = false } = {}) => pairCommand(signin.pair, { label, token, unlessRevoked });
   const revoke = (label) => pairCommand(signin.revoke, { label });
+  // `deck board token`, with the token on standard input only, and `deck board signout`: for github.js.
+  const boardToken = (token) => pairCommand(signin.boardToken, { token });
+  const boardSignOut = () => pairCommand(signin.boardSignOut, {});
 
   // `deck doctor --json`, shown as the sidebar's Setup checklist.
   function checkSetup() {
@@ -762,7 +765,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     add("finkydeck.addProject", addProject);
   }
 
-  return { update, register, info, pair, revoke, probe, stop, start, trustFolder, createLabels, configGet, configSet, configRemoveProject, reloadConfig, running: () => Boolean(last.state),
+  return { update, register, info, pair, revoke, boardToken, boardSignOut, probe, stop, start, trustFolder, createLabels, configGet, configSet, configRemoveProject, reloadConfig, running: () => Boolean(last.state),
            started: () => (last.state && last.state.deck ? last.state.deck.started : null) };
 }
 

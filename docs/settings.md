@@ -159,6 +159,7 @@ such as `agents.codex.command = "/opt/codex/bin/codex"`.
 | `github_app_client_id` | empty | The client id of the GitHub App that `deck signin` signs in with. It is not a secret, and the deck needs no client secret with it. Empty: there is no sign-in, and `deck doctor` lists setting it as a step, then `deck signin` |
 | `github_app_id` | empty | The id of the same App. Its bot opens the pull requests of every project that sets no `bot.app_id`: see [A bot for pull requests](#a-bot-for-pull-requests). Creating the App sets it. Empty: you open them |
 | `github_app_slug` | empty | The GitHub App's name, as in its `github.com/apps/<name>` address. VS Code's Setup links to its install page when a project's owner has not installed it |
+| `github_oauth_client_id` | empty | The client id of your own OAuth App, which signs in for [a personal account's own Projects board](board.md#a-personal-accounts-own-projects-board). It is not a secret, and no client secret goes with it. Empty: that sign-in cannot start; a pasted token needs none |
 
 ### Timing
 
@@ -185,7 +186,7 @@ See [the board](board.md) for what these change.
 | `board_full_minutes` | `15` | A watched board is read whole at least this often |
 | `board_list_minutes` | `10` | How often the list of boards is read again |
 | `board_fields.status` | `Status` | The board's single-select field that holds a card's column |
-| `board_fields.priority` | `Priority` | The organization's issue field that holds Priority |
+| `board_fields.priority` | `Priority` | The organization's issue field that holds Priority; on a personal account's Projects board, its single-select field |
 | `board_fields.size` | `Size` | The board's single-select field that holds Size |
 | `board_labels.columns` | `["Backlog", "Ready"]` | On [a personal account's board](board.md#a-personal-accounts-board), the labels of its first columns. The columns a task sets ([Board status](#board-status)) follow them |
 | `board_labels.priority` | `["Urgent", "High", "Medium", "Low"]` | On a personal account's board, the labels that hold an issue's Priority, highest first |

@@ -173,7 +173,9 @@ function activate(context) {
                                          changed: () => side.update() });
   const config = settingsTab.create(context, { deck, refresh: () => refresh() });
   const github = githubSignIn.create(context, { call, changed: () => side.update(),
-                                                deck: () => { const { url, home } = settings(); return `${url}\n${home}`; } });
+                                                deck: () => { const { url, home } = settings(); return `${url}\n${home}`; },
+                                                commands: { configSet: deck.configSet, reloadConfig: deck.reloadConfig,
+                                                            boardToken: deck.boardToken, boardSignOut: deck.boardSignOut } });
   const side = sidebar.create(context, { snapshot, known: () => ({ tasks: current.state ? current.state.tasks : [], boards: board.listed().answer,
                                                                      setup: model.setupRows(deck.info().setup), github: github.model().rows }),
                                          run: (message) => fromSidebar(message) });
@@ -435,12 +437,14 @@ function activate(context) {
     const answer = await vscode.window.showWarningMessage(
       `Reset the deck's sign-in for ${home}?`,
       { modal: true, detail: "VS Code makes a new token, keeps it in its SecretStorage and pairs it with the deck, which keeps " +
-                             "only its hash. The old token stops working at once, in every window of this profile." }, label);
+                             "only its hash. The old token stops working at once, in every window of this profile. The deck's sign-in for a " +
+                             "personal account's Projects board is dropped too, if there is one." }, label);
     if (answer !== label) return;
     try {
       await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Pairing with the deck…" },
         () => signIn.reset());
       vscode.window.showInformationMessage("The deck's sign-in was reset. The old token no longer signs in.");
+      await github.forgetBoard();
     } catch (error) {
       vscode.window.showErrorMessage(`Deck: the sign-in was not reset: ${model.redact(error.message)}`);
     }
@@ -450,6 +454,8 @@ function activate(context) {
   deck.register(refresh);
   register("finkydeck.githubSignIn", () => github.signIn());
   register("finkydeck.githubSignOut", () => github.signOut());
+  register("finkydeck.githubBoard", (asked) => github.board({ private: Boolean(asked && asked.private === true) }));
+  register("finkydeck.githubBoardSignOut", () => github.boardSignOut());
   register("finkydeck.githubCheck", () => github.check());
   register("finkydeck.githubCreateApp", () => github.createApp());
   register("finkydeck.openSettings", () => config.open());

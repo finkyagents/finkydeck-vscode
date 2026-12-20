@@ -82,7 +82,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   function known(page) {
     const data = page.data || { items: [], fields: {}, project: { repos: [] } };
     const now = state();
-    return { rows: withTasks(data.items), fields: data.fields, boards: listed.answer, key: page.key,
+    return { rows: withTasks(data.items), fields: data.fields, boards: listed.answer, key: page.key, hidden: data.hidden,
              repos: model.createRepos(data.project, now ? now.projects : []) };
   }
 
@@ -125,7 +125,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       view: model.boardView(rows, page.filter, { fields: data.fields, viewer: data.viewer, doneShown: boardSettings().doneShown, laneDoneShown: boardSettings().laneDoneShown, doneStatus: data.done_status }), badges,
       keepGoing: data.keep_going && typeof data.keep_going === "object" ? data.keep_going : {},
       synced: data.synced, stale: Boolean(data.stale), error: data.error || "", problem: page.problem,
-      notice: typeof data.notice === "string" ? data.notice : "", ...extra,
+      notice: typeof data.notice === "string" ? data.notice : "", hidden: model.boardHidden(data.hidden), ...extra,
     });
   }
 
@@ -273,6 +273,8 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       }
       case "addProject":
         return vscode.commands.executeCommand("finkydeck.addProject");
+      case "widen":
+        return vscode.commands.executeCommand("finkydeck.githubBoard", { private: true });
       default:
         return undefined;
     }

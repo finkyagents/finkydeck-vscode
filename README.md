@@ -119,8 +119,9 @@ priority, kind, size, assignees, pull request and the deck task on it. Run a car
 development or a decision, move cards, set priorities and add issues without leaving VS Code. **Run
 ready** queues an epic's unblocked tickets, up to 50 at a press, and **Keep going** keeps starting them
 as merges unblock more. A GitHub App cannot reach a Projects board that a personal account owns, so for a
-repository of a personal account the board is made of its issues, with labels for its columns. See
-[docs/board.md](docs/board.md).
+repository of a personal account the board is made of its issues, with labels for its columns. To use that
+account's own Projects boards as well, sign in for them with an OAuth App of your own, or paste a classic token. See
+[docs/board.md](docs/board.md#a-personal-accounts-own-projects-board).
 
 ## Public code, private issues
 
@@ -139,7 +140,7 @@ names: the host GitHub redirects an Actions log to, and a project's git remote w
 | From | To | What |
 |---|---|---|
 | The extension | The deck on this machine: `127.0.0.1`, `[::1]` or `localhost` | Its API calls, with its sign-in token. A GitHub link you click opens in your browser, at `github.com`. |
-| The deck | `api.github.com` | With your GitHub sign-in or an installation token: the issues, board, pull requests, checks, labels and comments of the projects you add. A JWT signed with the App's private key, which stays on this machine, mints each installation token. When you create the App, the one-time code GitHub hands back goes with no sign-in, and collects the App's id and key. |
+| The deck | `api.github.com` | With your GitHub sign-in or an installation token: the issues, board, pull requests, checks, labels and comments of the projects you add. With the sign-in or classic token you give for a personal account's Projects boards: those boards' reads and writes, and that token's own scopes. A JWT signed with the App's private key, which stays on this machine, mints each installation token. When you create the App, the one-time code GitHub hands back goes with no sign-in, and collects the App's id and key. |
 | The deck | The host GitHub redirects an Actions log to | A request for a failed job's log, at the short-lived signed address GitHub gives, without the token. |
 | The deck | `github.com` | The device-flow sign-in and its refresh, and git's fetches and pushes to a project's HTTPS remote on GitHub, with that token. |
 | git, as you set it up | A project's SSH remote, or one not on GitHub | git's fetches and the branch Accept pushes, with your own git credentials. A push address not on GitHub must be the one the deck first read for that checkout and remote in this run: at its start, or when you add the project. |

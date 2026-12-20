@@ -129,6 +129,9 @@ SCHEMA = (
     Setting("github_app_slug", "deck", "str", "",
             "Your GitHub App's name in its github.com/apps/ address; VS Code links to its install page", "GitHub",
             pattern=r"(?:[a-z0-9][a-z0-9-]{0,62})?", example="acme-finkydeck"),
+    Setting("github_oauth_client_id", "deck", "str", "",
+            "The client id of your own OAuth App, which signs in for the Projects boards of a personal account; empty: no such sign-in",
+            "GitHub", pattern=r"[A-Za-z0-9._-]{0,64}"),
     Setting("loop_seconds", "deck", "int", 20, "How often the deck moves its tasks along", "Timing", min=5, max=600),
     Setting("limits_often_seconds", "deck", "int", 300,
             "How old a usage reading may be while VS Code watches or work waits", "Timing", min=60, max=3600),
@@ -152,7 +155,8 @@ SCHEMA = (
     Setting("board_list_minutes", "deck", "int", 10, "How often the list of boards is read again", "Board", min=1, max=1440),
     Setting("board_fields.status", "deck", "str", "Status", "The board's single-select field that holds a card's column", "Board",
             pattern=FIELD),
-    Setting("board_fields.priority", "deck", "str", "Priority", "The organization's issue field that holds Priority", "Board",
+    Setting("board_fields.priority", "deck", "str", "Priority", "The organization's issue field that holds Priority; on a personal account's "
+            "Projects board, its single-select field", "Board",
             pattern=FIELD),
     Setting("board_fields.size", "deck", "str", "Size", "The board's single-select field that holds Size", "Board", pattern=FIELD),
     *(Setting(f"board_labels.{key}", "deck", "list", names, f"On a personal account's board, the labels {what}", "Board", pattern=LABEL)
