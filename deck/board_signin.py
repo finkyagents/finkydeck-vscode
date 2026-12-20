@@ -5,6 +5,7 @@ Keychain beside the App's sign-in, never in a file, and used for that board's ca
 
 It has the project scope alone, or project and repo: GitHub has no narrower classic scope that shows the issues of
 private repositories. A token with any other scope is refused, as it could do what the deck has no use for."""
+import secrets
 from typing import NamedTuple
 
 from . import github, system, tools
@@ -16,13 +17,14 @@ SCOPES = {False: ["project"], True: ["project", "repo"]}  # by whether it covers
 
 class Kept(NamedTuple):
     """The token and, from the device flow, what replaces it: the refresh token and the client id it came from, which
-    the setting may no longer name."""
+    the setting may no longer name. `mark`, made up as it is kept, tells one sign-in from another and outlives a refresh."""
     access: str
     expires: float | None
     refresh: str | None
     refresh_expires: float | None
     scopes: list[str]
     client: str
+    mark: str = ""
 
 
 class BoardToken(github.DeviceToken):
@@ -102,7 +104,7 @@ def pasted(text):
 
 def keep(kept):
     with github.locked():
-        TOKEN.keep(kept)
+        TOKEN.keep(kept._replace(mark=secrets.token_hex(8)))
         TOKEN.ended = ""
 
 
@@ -116,6 +118,13 @@ def status():
     """Whether a token is kept, and whether it covers private repositories; never the token."""
     kept = TOKEN.kept()
     return {"signed_in": kept is not None, "private": kept is not None and "repo" in kept.scopes}
+
+
+def mark():
+    """What tells the sign-in kept now from any other, or None when there is none. It is no secret: a board's saved copy
+    names the sign-in that read it."""
+    kept = TOKEN.kept()
+    return kept and kept.mark
 
 
 def graphql(document, variables):

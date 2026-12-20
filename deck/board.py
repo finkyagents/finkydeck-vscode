@@ -231,11 +231,28 @@ def label_names(key):
 
 def names_for(key):
     """The names board `key` is read with now, kept beside its fields so a change of them is seen. With a personal
-    account's Projects board goes whether its sign-in covers private repositories: one that covers less, made while
-    the deck was stopped, must not leave their cards in the saved copy."""
-    if own_board(key, ask=False):
-        return NAMES | {"private": board_signin.status()["private"]}
+    account's Projects board goes the sign-in it is read with (foreign)."""
+    if own_board(key):
+        return NAMES | {"signin": board_signin.mark()}
     return dict(NAMES) | ({"labels": label_names(key)} if issue_board.repo_of(key) else {})
+
+
+def foreign(entry):
+    """Whether a board's copy was read with a sign-in that is no longer the one kept: what it holds, the one kept now may
+    not read, so nothing of it is answered or acted on. The copy itself says so, as another process may have changed
+    the sign-in, and a copy on disk may have outlived it."""
+    names = entry.get("names") or {}
+    return "signin" in names and names["signin"] != board_signin.mark()
+
+
+def cached(key):
+    """The board in memory, or None. One read with another sign-in is forgotten, as signin_changed does."""
+    with BOARD_LOCK:
+        entry = CACHE.get(key)
+    if entry is not None and foreign(entry):
+        signin_changed()
+        return None
+    return entry
 
 
 def split(key):
@@ -616,9 +633,10 @@ def load_disk(key):
 
 def from_disk(key, began):
     """The board's saved copy, put in the cache unless forget_gone or forget dropped the board after
-    `began`, when the read of the copy began: then it is only returned, as land returns such a read."""
+    `began`, when the read of the copy began: then it is only returned, as land returns such a read. None when there is
+    none, or it was read with another sign-in: the next read of the board replaces it."""
     entry = load_disk(key)
-    if entry is None:
+    if entry is None or foreign(entry):
         return None
     with BOARD_LOCK:
         if GONE.get(key, 0) >= began:
@@ -690,9 +708,8 @@ def sync(key, full=False, cfg=None):
         if cfg is not None and not may_read(cfg, key):
             forget([key])
             return None
+        entry = cached(key)
         began = time.time()
-        with BOARD_LOCK:
-            entry = CACHE.get(key)
         if entry is None:
             entry = from_disk(key, began)
         try:
@@ -738,8 +755,7 @@ def watched():
 
 def entry_for(key):
     """The board as cached, reading it first when the deck has no copy, not even on disk."""
-    with BOARD_LOCK:
-        entry = CACHE.get(key)
+    entry = cached(key)
     if entry is None:
         entry = from_disk(key, time.time())
         if entry is not None:
@@ -886,9 +902,9 @@ def locate(item):
     if not isinstance(item, str) or not ITEM.fullmatch(item):
         raise Hold("Name a board item by its id (PVTI_… or I_…)")
     with BOARD_LOCK:
-        for key, entry in CACHE.items():
-            if item in entry["items"]:
-                return key, entry, entry["items"][item]
+        found = next(((key, entry) for key, entry in CACHE.items() if item in entry["items"]), None)
+    if found and not foreign(found[1]):
+        return *found, found[1]["items"][item]
     raise Hold("That item is on no board the deck has read; open the board again")
 
 
