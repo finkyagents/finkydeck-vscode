@@ -405,10 +405,11 @@ function pythonInstall(platform) {
   return PYTHON_INSTALL[platform] || "Install Python 3.11 or newer";
 }
 
-// A setup gap whose fix needs the deck to answer, such as a sign-in, offers Start first while it is stopped. While
-// something else holds its port, Start refuses, so such a gap offers no button and says why.
+// A setup gap whose fix needs the deck to answer, such as a sign-in, offers Start first while it is stopped. A deck
+// that does not answer may be something else on its port or a finkydeck.url that cannot be used; Start refuses
+// either, so such a gap offers no button, and its words do not guess which it is.
 const START_FIRST = { action: "start", fix: "Start the deck" };
-const HELD = "Something holds the deck's port but does not answer as the deck";
+const UNANSWERED = "The deck does not answer at finkydeck.url";
 
 // A setup gap the extension fixes itself: Trust folder opens a terminal running claude there, so you accept
 // its prompt; Create labels runs `deck labels` after a confirm; Sign in to GitHub asks the running deck to sign
@@ -421,13 +422,13 @@ function setupFix(action, detail, deck) {
     const why = detail ? ` ${detail}.` : "";
     if (deck === "running") return { action: "githubSignIn", fix: "Sign in to GitHub" };
     return deck === "stopped" ? { ...START_FIRST, detail: `Start the deck first, then sign in to GitHub from here.${why}` }
-      : { fix: "", detail: `${HELD}. Once the deck answers, sign in to GitHub from here.${why}` };
+      : { fix: "", detail: `${UNANSWERED}. Once it answers, sign in to GitHub from here.${why}` };
   }
   if (action.kind === "recheck") return { action: "doctor", fix: "Check setup" };
   if (action.kind === "init") {
     if (deck === "running") return { action: "openSettings", fix: "Open settings" };
     const writes = "Start writes a config.toml with every setting commented, then starts the deck.";
-    return deck === "stopped" ? { ...START_FIRST, detail: writes } : { fix: "", detail: `${HELD}. Once nothing else holds it: ${writes}` };
+    return deck === "stopped" ? { ...START_FIRST, detail: writes } : { fix: "", detail: `${UNANSWERED}, so Start is not offered. Once it is: ${writes}` };
   }
   if (action.kind === "trust" && typeof action.folder === "string" && /^(?:\/|[A-Za-z]:[\\/])/.test(action.folder) && !action.folder.includes("\0")) {
     return { action: "trustFolder", fix: "Trust folder", folder: action.folder };

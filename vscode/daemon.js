@@ -629,11 +629,12 @@ function create(context, { call, readState, settings, changed, signIn }) {
   }
 
   // The deck newly signed in to GitHub: Setup is checked again when its latest check holds a row the sign-in fixes,
-  // so the row goes without a terminal. A check under way may have read the labels before the sign-in, so its
-  // answer is waited for and judged like any other.
+  // so the row goes without a terminal. A check under way when the sign-in came may have read the labels before it,
+  // and then asked about the sign-in after it, so its rows name no sign-in as their fix: it is always checked again.
   async function signedIn() {
-    if (checking) await checking;
-    return model.setupWantsSignIn(setup) ? checkSetup() : null;
+    const overtaken = checking;
+    if (overtaken) await overtaken;
+    return overtaken || model.setupWantsSignIn(setup) ? checkSetup() : null;
   }
 
   // Setup's Trust folder: a terminal in the folder running claude, so you accept its trust prompt
