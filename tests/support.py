@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 import urllib.request
@@ -149,8 +150,10 @@ class ProjectTest(DeckTest):
         origin, self.repo = root / "origin.git", root / "repo"
         for args in (["git", "init", "-q", "--bare", "-b", "main", origin], ["git", "init", "-q", "-b", "main", self.repo]):
             subprocess.run(args, check=True)
-        (self.repo / "README.md").write_text("start\n", encoding="utf-8")
+        (self.repo / "README.md").write_text("start\n", encoding="utf-8", newline="")  # LF, on Windows too
+        # core.autocrlf: a CI runner's git on Windows sets it, and would commit a file's CRLF line ends as LF.
         for args in (["config", "user.email", "deck@example.invalid"], ["config", "user.name", "Deck test"],
+                     ["config", "core.autocrlf", "false"],
                      ["add", "-A"], ["commit", "-qm", "start"], ["remote", "add", "origin", origin],
                      ["push", "-q", "origin", "main"]):
             subprocess.run(["git", *args], cwd=self.repo, check=True)
@@ -158,6 +161,10 @@ class ProjectTest(DeckTest):
         self.cfg = config.DEFAULTS | {"projects": {"demo": config.PROJECT | {"path": self.repo, "test": "make test",
                                                                              "push_address": str(origin)}}}
         self.fake = self.fake_tools()
+        # The fake runs a project's commands in no sandbox, so a task is not held on Windows for having none.
+        patcher = patch.object(system, "SANDBOX", True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.fake.github = self.github = FakeGitHub()  # the board acme/1, of the repository acme/widgets
         self.keychain = {}  # (service, account) -> secret: no test reads or writes the login Keychain of whoever runs it
         for name, stand_in in (("keychain_read", lambda *key, **_: self.keychain.get(key)),
@@ -217,6 +224,11 @@ class ProjectTest(DeckTest):
 
         listing = [{"id": f"id{index}", "sessionId": f"uuid-{index}", "name": item["name"], "kind": "background",
                     "state": state, **session} for index, item in enumerate(self.fake.launched)] if state else []
+        # The deck reads a listing taken at the moment a session was launched as one taken before it, and the clock of
+        # Python before 3.13 on Windows moves every 15.6 ms: this pass's listing comes once it has moved.
+        began = time.time()
+        while time.time() <= began:
+            time.sleep(0.001)
         tasks.tick(self.cfg, listing, hold, listed_at)
         return tasks.load_all()
 
@@ -241,7 +253,7 @@ class ProjectTest(DeckTest):
         from deck import tasks
 
         tree = tasks.work(task)
-        (tree / "a.txt").write_text(text, encoding="utf-8")
+        (tree / "a.txt").write_text(text, encoding="utf-8", newline="")  # as given, on Windows too
         (tree / tasks.REPORT).write_text("Did the work.\n", encoding="utf-8")
 
     def public(self):

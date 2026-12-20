@@ -100,17 +100,22 @@ def tree_git(cfg, task, *args, timeout=60, raw=False, tree=True, options=()):
     # Git runs in the folder open_work reached from the project without passing a link, and is given
     # `.`, never the worktree's path: a link put there, or above it, before or while git runs, leads
     # nowhere. A missing worktree is refused rather than handed to git.
-    handle = open_work(cfg, task)
-    try:
+    with contextlib.ExitStack() as held:
+        handle = open_work(cfg, task)
+        held.callback(system.close_folder, handle)
+        try:
+            cwd, passed = held.enter_context(system.running_in(handle, folder(task)))
+        except FileNotFoundError as error:  # Windows alone: see system.in_place
+            raise Hold("This task's worktree is empty, and on Windows the deck runs git in no empty folder") from error
+        except OSError as error:
+            raise Hold(f"The deck could not hold this task's worktree open: {error}") from error
         out = tools.run(system.in_folder(handle, [*git, "--work-tree=.", *args]),
-                        folder(task), timeout, raw=raw, pass_fds=(handle,), shown=shown)
+                        cwd, timeout, raw=raw, pass_fds=passed, shown=shown)
         # Git still looks the folder up by its path once, as it moves to the worktree's top. A link put
         # there in that moment and left there would have led it elsewhere: refuse what it read or added.
         if not same_folder(handle, work(task)):
             raise Hold("This task's worktree was replaced while git ran")
         return out
-    finally:
-        os.close(handle)
 
 
 def same_folder(handle, path):
@@ -122,13 +127,23 @@ def same_folder(handle, path):
     return (opened.st_dev, opened.st_ino) == (named.st_dev, named.st_ino)
 
 
-def take_report(task):
-    """Copy the session's report out of the worktree, refusing links and oversized files."""
-    source = work(task) / REPORT
+def take_report(cfg, task):
+    """Move the session's report out of the worktree, refusing links, on the way to the worktree too, and oversized
+    files."""
+    tree = open_work(cfg, task)
     try:
-        handle = system.open_no_follow(source, os.O_RDONLY | system.NO_WAIT)
+        if keep_report(task, tree):
+            system.unlink_in(REPORT, tree)
+    finally:
+        system.close_folder(tree)
+
+
+def keep_report(task, tree):
+    """Keep the report in the worktree open as `tree`, redacted, as the task's; False when there is none."""
+    try:
+        handle = system.open_no_follow(REPORT, os.O_RDONLY | system.NO_WAIT, dir_fd=tree)
     except FileNotFoundError:
-        return
+        return False
     except OSError as error:
         raise Hold(f"{REPORT} is a link, not a file the session wrote") from error
     with os.fdopen(handle, "rb") as file:
@@ -138,9 +153,10 @@ def take_report(task):
         data = file.read(200_001)
     if len(data) > 200_000:
         raise Hold(f"{REPORT} is larger than 200,000 bytes")
-    (folder(task) / "report.md").write_text(redact.redact(data.decode(errors="replace")), encoding="utf-8")
+    # Kept with the line ends the session wrote: the report is read back as text, which takes either.
+    (folder(task) / "report.md").write_text(redact.redact(data.decode(errors="replace")), encoding="utf-8", newline="")
     task["reported"] = task["round"]  # a round that writes none leaves this one in place
-    source.unlink()
+    return True
 
 
 FILE_LIMIT = 1_000_000  # the largest file the extension's diff reads
@@ -155,14 +171,13 @@ def parts_of(path):
 
 
 def descend(folder_fd, parts):
-    """Open each folder in turn below folder_fd, refusing a link at any step; closes folder_fd."""
+    """Open each folder in turn below folder_fd, refusing a link at any step, for system.close_folder to close;
+    folder_fd is closed with it, or before."""
     try:
         for part in parts:
-            inner = system.open_folder(part, dir_fd=folder_fd)
-            os.close(folder_fd)
-            folder_fd = inner
+            folder_fd = system.inner_folder(folder_fd, part)
     except BaseException:
-        os.close(folder_fd)
+        system.close_folder(folder_fd)
         raise
     return folder_fd
 
@@ -194,7 +209,7 @@ def work_bytes(cfg, task, path):
         try:
             handle = system.open_no_follow(parts[-1], os.O_RDONLY | system.NO_WAIT, dir_fd=folder_fd)
         finally:
-            os.close(folder_fd)
+            system.close_folder(folder_fd)
     except FileNotFoundError:
         return None
     except OSError as error:
@@ -1273,7 +1288,7 @@ def start(cfg, task, note="", labels=None):
     if sent_back(task):
         # The queue can wait long enough for the worktree to disappear. Recreating it from
         # the base would reset the branch whose commits the owner asked us to revise.
-        os.close(open_work(cfg, task))
+        system.close_folder(open_work(cfg, task))
     elif not work(task).exists():
         preflight.require(cfg, task["project"], labels)
         # Inside the project, where Claude Code keeps its own background worktrees: a folder you
@@ -1944,7 +1959,7 @@ def collect_report(cfg, task):
 
 def collect(cfg, task):
     """A session finished: keep its report, commit what it left, send it on."""
-    take_report(task)
+    take_report(cfg, task)
     why = task.get("resolving") and unmerged(cfg, task)
     if why:
         unresolved(cfg, task, why)
@@ -3142,7 +3157,8 @@ def own_repository(task, project):
     if not (path / "objects").is_dir():
         tools.run(["git", *SAFE, "init", "-q", "--bare", path], timeout=60)
     common = tools.git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=project["path"]).strip()
-    (path / "objects" / "info" / "alternates").write_text(f"{common}/objects\n", encoding="utf-8")
+    # newline: git reads a carriage return, which Windows would write, as part of the path
+    (path / "objects" / "info" / "alternates").write_text(f"{common}/objects\n", encoding="utf-8", newline="\n")
     return path
 
 

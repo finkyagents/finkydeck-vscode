@@ -14,7 +14,6 @@ import io
 import json
 import os
 import re
-import sys
 import threading
 import time
 import tomllib
@@ -22,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from support import NOW, FakeGitHub, ProjectTest, private
+from support import NOW, WINDOWS, FakeGitHub, ProjectTest, private
 from windows_gaps import skip_gaps
 
 from deck import board, config, events, tasks, tools, web
@@ -272,7 +271,6 @@ class BoardTest(ProjectTest):
             board.boards(self.cfg)
         self.assertEqual(board.watched(), ["acme/2"])
 
-    @unittest.skipIf(sys.platform == "win32", "Windows opens no folder as a descriptor")
     def test_a_boards_folder_that_cannot_be_read_still_lists_the_boards(self):
         self.widgets()
         folder = config.HOME / "boards"
@@ -286,7 +284,7 @@ class BoardTest(ProjectTest):
             return opened[-1]
 
         def refused(path):
-            if isinstance(path, int):
+            if isinstance(path, int) or (WINDOWS and Path(path).name == folder.name):  # listed there by its path
                 raise OSError(errno.EMFILE, "Too many open files")
             return real_scandir(path)
         with (patch.object(board.system, "open_folder", recorded), patch.object(os, "scandir", refused),
@@ -307,16 +305,22 @@ class BoardTest(ProjectTest):
         elsewhere.mkdir()
         (elsewhere / "acme-2.json").write_text("{}", encoding="utf-8")
         moved = folder.with_name("boards-moved")
-        real_scandir = os.scandir
+        real_scandir, refused = os.scandir, []
 
         def swapped(path):
             listing = real_scandir(path)
+            if WINDOWS and Path(path).name == folder.name:  # the folder is open: Windows lets no one move it
+                self.assertRaises(PermissionError, folder.rename, moved)
+                refused.append(path)
             if isinstance(path, int) and not moved.exists():  # the folder is open: swap a link in for it
                 folder.rename(moved)
                 folder.symlink_to(elsewhere, target_is_directory=True)
             return listing
         with patch.object(os, "scandir", swapped), patch("sys.stderr", new_callable=io.StringIO):
             self.assertEqual(board.boards(self.cfg)["problems"], [])
+        if WINDOWS:
+            self.assertTrue(refused)
+            moved = folder
         self.assertEqual(([path.name for path in elsewhere.iterdir()], list(moved.iterdir())), (["acme-2.json"], []))
 
     def test_only_saved_board_copies_are_pruned(self):
