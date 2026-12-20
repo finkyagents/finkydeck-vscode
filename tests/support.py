@@ -260,6 +260,8 @@ class FakeTools:
         self.review_args = []  # (model, effort) per Codex round
         self.review_env = []  # the project's pass_env per Codex round
         self.test_runs = []  # one exit code per test run; 0 once the list is empty
+        self.lint_runs = []  # one exit code per lint run; 0 once the list is empty
+        self.lints = []  # what each lint run was started with
         self.issue_states = {}  # issue number -> OPEN or CLOSED, as GitHub's REST API reads an issue
         self.issue_comments = {}  # issue number -> its comments, as GitHub's REST API lists them
         self.api = []  # [method, path with its query, JSON body] per REST call to GitHub
@@ -307,7 +309,14 @@ class FakeTools:
                           encoding="utf-8")
         self.reviews.append(prompt)
 
-    def start_tests(self, cwd, command, result, readable=(), timeout=None, prepare=""):
+    def start_tests(self, cwd, command, result, readable=(), timeout=None, prepare="", env=None, gather=None, what="the tests"):
+        if what == "lint":
+            self.lints.append({"cwd": cwd, "command": command, "result": result, "readable": list(readable),
+                               "timeout": timeout, "prepare": prepare, "env": env})
+            code = self.lint_runs.pop(0) if self.lint_runs else 0
+            result.write_text(json.dumps({"command": command, "passed": code == 0, "code": code, "seconds": 2,
+                                          "output": "All checks passed!" if code == 0 else "a.txt:1: E501"}), encoding="utf-8")
+            return
         self.prepares.append(prepare)
         self.timeouts.append(("tests", timeout))
         code = self.test_runs.pop(0) if self.test_runs else 0

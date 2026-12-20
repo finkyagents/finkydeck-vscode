@@ -1,7 +1,8 @@
 """Task records and the state machine that moves them.
 
-queued -> working -> reviewing -> ready -> pr_open -> merged
-A Codex REVISE sends the task back to working, up to the round limit.
+queued -> working -> linting -> testing -> reviewing -> ready -> pr_open -> merged
+A dev task is linted only when its project names a lint command, and tested only when it names a test command.
+The reviewer's REVISE sends the task back to working, up to the round limit.
 Anything unexpected parks the task as held, with the reason.
 """
 import codecs
@@ -35,7 +36,7 @@ from . import (
 from .tools import Hold
 
 LOCK = threading.RLock()
-ACTIVE = ("working", "testing", "reviewing")
+ACTIVE = ("working", "linting", "testing", "reviewing")
 
 
 def uses_slot(task):
@@ -58,7 +59,7 @@ def uses_slot(task):
 KINDS = ("research", "dev", "spec", "decision", "command")
 NEEDS_SKILL = ("spec", "decision")  # kinds the deck has no brief of its own for
 PHASES = range(7)  # the phases a spec may be written for, 0 to 6
-LABELS = {"queued": "Queued", "working": "Working", "testing": "Running tests", "reviewing": "{reviewer} reviewing", "ready": "Ready for you",
+LABELS = {"queued": "Queued", "working": "Working", "linting": "Linting", "testing": "Running tests", "reviewing": "{reviewer} reviewing", "ready": "Ready for you",
           "held": "Held", "pr_open": "PR open", "merged": "Merged", "rejected": "Rejected",
           "answered": "{worker} replied", "closed": "Closed"}
 REPORT = "DECK_REPORT.md"
@@ -1977,6 +1978,18 @@ def collect(cfg, task):
         raise Hold(f"The session finished without writing {task['spec_path']}; read its report and log")
     with contextlib.suppress(Hold, ValueError):  # the ledger is information: it never holds the round
         task.setdefault("lines", {})[str(task["round"])] = ledger(cfg, task)
+    next_stage(cfg, task)
+
+
+def next_stage(cfg, task):
+    """What checks a round's commit first: the project's lint command for a dev task, else its tests or the review."""
+    if task["kind"] == "dev" and cfg["projects"][task["project"]]["lint"]:
+        begin_lint(cfg, task)
+    else:
+        after_lint(cfg, task)
+
+
+def after_lint(cfg, task):
     if cfg["projects"][task["project"]]["test"]:
         begin_tests(cfg, task)
     else:
@@ -2019,6 +2032,35 @@ def unresolved(cfg, task, why):
                 "Resolve again.")
     del task["resolving"]
     back_to_pull_request(task, why)
+
+
+def lint_file(task):
+    return folder(task) / f"lint-{task['round']}.json"
+
+
+def begin_lint(cfg, task):
+    """Run the project's lint command on the round's commits, as the tests run: in the test sandbox, with no network
+    once `prepare` has run. DECK_BASE and DECK_HEAD name the commits, so the command can check only what changed.
+    Where there is no sandbox the deck runs no project command: the stage passes, and its result says why.
+    A Hold when the worktree has left the round's commit: the result would name a commit the command never saw."""
+    project = cfg["projects"][task["project"]]
+    task["state"] = "linting"
+    if not system.has_sandbox():
+        lint_file(task).write_text(json.dumps({
+            "command": project["lint"], "passed": True, "code": None, "seconds": 0, "output": "",
+            "skipped": "This system has no sandbox to run the lint command in, so the deck did not run it."}), encoding="utf-8")
+        step_linting(cfg, task)
+        return
+    now = tree_git(cfg, task, "rev-parse", "HEAD", tree=False).strip()
+    if now != task["head"]:
+        raise Hold(f"The worktree is on commit {now[:12]}, not on {task['head'][:12]}, which this round was to be linted "
+                   "on; nothing was linted. Retry starts a session that goes on from what is there now")
+    # A project that is itself a linked worktree keeps its commits elsewhere, in the git folder it shares. That folder is
+    # worked out from what git recorded before the task's session ran, as a session can write the files that name it.
+    common = Path(task["gitdir"]).parents[1]  # git keeps a worktree's own folder in <shared folder>/worktrees
+    tools.start_tests(work(task), project["lint"], lint_file(task), [project["path"], common, *project["sandbox_read"]],
+                      timeout=cfg["lint_timeout_minutes"] * 60, prepare=project["prepare"],
+                      env={"DECK_BASE": task["base"], "DECK_HEAD": task["head"]}, what="lint")
 
 
 def tests_file(task):
@@ -2333,6 +2375,8 @@ def step(cfg, task, listing):
         step_answered(task, listing)
     elif state == "reviewing":
         step_reviewing(cfg, task)
+    elif state == "linting":
+        step_linting(cfg, task)
     elif state == "testing":
         step_testing(cfg, task)
     elif state == "merged" and task.get("unblock") == "pending" and time.time() - task.get("unblock_checked", 0) > 60:
@@ -2505,6 +2549,24 @@ def step_reviewing(cfg, task):
     task["round"] += 1
     task["revision"] = findings_note(review["findings"], task)
     start(cfg, task, task["revision"])
+
+
+def step_linting(cfg, task):
+    """Read a finished lint run: go on to the tests, or hand a failed one to you."""
+    result = lint_file(task)
+    if tools.running(result):
+        return
+    if not result.exists():  # the deck restarted in the middle of a lint run
+        next_stage(cfg, task)  # the project may have stopped linting since
+        return
+    outcome = json.loads(result.read_text(encoding="utf-8"))
+    # The run was started only with the worktree on the round's head (see begin_lint).
+    task["lint"] = {"passed": outcome["passed"], "round": task["round"], "seconds": outcome["seconds"],
+                    "head": task["head"], "skipped": bool(outcome.get("skipped"))}
+    if outcome["passed"]:
+        after_lint(cfg, task)
+    else:
+        task["state"] = "ready"  # yours to judge, before the tests and the review spend their time on it
 
 
 def step_testing(cfg, task):
@@ -3285,7 +3347,7 @@ def merge_pull(task, project, pull, message):
 
 def reject(cfg, task):
     """Stop the work and remove the worktree. The branch stays, so nothing committed is lost."""
-    require(task, "queued", "working", "testing", "reviewing", "ready", "held", "answered")
+    require(task, "queued", "working", "linting", "testing", "reviewing", "ready", "held", "answered")
     halt_stray(cfg, task)
     if task.get("session_id") and task["state"] == "working":
         with contextlib.suppress(Hold):
@@ -3295,8 +3357,8 @@ def reject(cfg, task):
 
 
 def finished_result(task):
-    """Whether a task held while reviewing or testing has that round's result, complete and readable."""
-    result = {"reviewing": review_file, "testing": tests_file}.get(task.get("held_from"))
+    """Whether a task held while reviewing, linting or testing has that round's result, complete and readable."""
+    result = {"reviewing": review_file, "linting": lint_file, "testing": tests_file}.get(task.get("held_from"))
     if not result or tools.running(result(task)) or not result(task).is_file():
         return False
     try:
@@ -3313,7 +3375,7 @@ def retry(cfg, task):
     require(task, "held")
     halt_stray(cfg, task)
     if finished_result(task):
-        # The round's Codex review or test run is done; only what came after it (stopping the
+        # The round's review, lint run or test run is done; only what came after it (stopping the
         # earlier session for the next round) failed. The next pass reads the result again.
         task["state"] = task["held_from"]
     elif task.pop("owner_push", None):

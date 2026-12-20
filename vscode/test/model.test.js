@@ -28,6 +28,15 @@ test("sections put what blocks a session first, keep empty ones, and Done holds 
   assert.equal(done.tasks[0].id, 40);
 });
 
+test("a task the deck lints is working, with the icon of a check that runs", () => {
+  const sections = model.taskSections([task(1, "linting"), task(2, "queued")]);
+  assert.deepEqual(sections[1].tasks.map((t) => t.id), [1]);
+  assert.deepEqual(model.taskCard(task(1, "linting")).icon, { id: "checklist", color: "charts.blue", rail: "run" });
+  assert.equal(model.stopWarning([{ id: 3, state: "linting" }]),
+               "#3 is running its lint command. Stopping cuts it short, and the deck runs it again after it starts. " +
+               "Background sessions keep running and the deck picks them up again.");
+});
+
 test("a pull request that conflicts offers Resolve before Merge, and the sidebar acts on it", () => {
   const shown = task(1, "pr_open", { actions: ["resolve", "merge"], pr: "https://github.com/o/r/pull/7" });
   assert.deepEqual(model.taskCard(shown).actions, [{ name: "resolve", label: "Resolve", primary: true },

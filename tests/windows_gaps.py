@@ -64,10 +64,12 @@ GAPS = {
         test_tasks.TasksTest.test_a_command_file_in_the_worktree_or_claudes_own_folder_is_a_skill_the_stage_runs
         test_tasks.TasksTest.test_a_copy_a_wake_could_not_stop_is_stopped_before_retry_or_reject
         test_tasks.TasksTest.test_a_dev_brief_asks_for_a_report_that_reads_as_a_visual_pull_request
+        test_tasks.TasksTest.test_a_failed_lint_run_hands_the_task_over_before_the_tests_and_the_review
         test_tasks.TasksTest.test_a_failed_resolve_leaves_a_worktree_on_another_branch_as_it_is
         test_tasks.TasksTest.test_a_failed_resolve_whose_worktree_cannot_be_reset_still_goes_back_to_its_pull_request
         test_tasks.TasksTest.test_a_finished_task_never_asks_for_the_answer_its_session_waited_on
         test_tasks.TasksTest.test_a_fix_checks_brief_stays_small_enough_to_launch_whatever_its_logs_hold
+        test_tasks.TasksTest.test_a_fix_checks_round_is_linted_before_its_tests
         test_tasks.TasksTest.test_a_fix_checks_round_queued_without_its_logs_downloads_them_when_it_starts
         test_tasks.TasksTest.test_a_fix_checks_round_whose_push_fails_stays_ready_for_another_accept
         test_tasks.TasksTest.test_a_fix_checks_session_that_changes_nothing_leaves_the_pull_request_open
@@ -76,7 +78,10 @@ GAPS = {
         test_tasks.TasksTest.test_a_merge_of_a_pull_request_github_finds_conflicting_offers_resolve
         test_tasks.TasksTest.test_a_new_round_stops_the_old_session_and_still_hears_what_you_told_it
         test_tasks.TasksTest.test_a_pair_passes_only_on_the_commit_its_reviewer_judged
+        test_tasks.TasksTest.test_a_passing_lint_run_in_a_project_with_no_tests_starts_the_review
+        test_tasks.TasksTest.test_a_passing_lint_run_on_the_rounds_commit_starts_the_tests
         test_tasks.TasksTest.test_a_project_a_task_still_needs_stays_and_a_vanished_one_never_stops_the_pass
+        test_tasks.TasksTest.test_a_project_with_no_lint_command_goes_from_the_session_to_the_tests
         test_tasks.TasksTest.test_a_project_with_no_reviewer_agent_skips_the_review
         test_tasks.TasksTest.test_a_public_accept_checks_what_it_knows_and_what_it_pushes
         test_tasks.TasksTest.test_a_public_accept_refuses_a_local_base_and_renames_a_titled_branch
@@ -90,6 +95,7 @@ GAPS = {
         test_tasks.TasksTest.test_a_report_that_cannot_be_collected_lets_the_next_retry_run_a_new_session
         test_tasks.TasksTest.test_a_research_task_with_no_skill_runs_its_built_in_brief_to_ready
         test_tasks.TasksTest.test_a_resolve_does_not_hand_a_retry_an_earlier_rounds_codex_note
+        test_tasks.TasksTest.test_a_resolve_round_is_linted_against_the_base_it_merged
         test_tasks.TasksTest.test_a_resolve_session_that_failed_goes_back_to_its_pull_request
         test_tasks.TasksTest.test_a_resolve_session_that_stopped_goes_back_to_its_pull_request
         test_tasks.TasksTest.test_a_resolve_that_did_not_merge_the_base_goes_back_to_its_pull_request

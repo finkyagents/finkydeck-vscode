@@ -452,6 +452,22 @@ class TaskCallTest(ApiTest):
             web.loop(self.cfg)
         self.assertEqual(ticked, [])
 
+    def test_a_task_that_lints_is_shown_stops_the_deck_only_when_forced_and_can_be_rejected(self):
+        call = self.api()
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        linting = tasks.get(1) | {"state": "linting"}
+        tasks.save(linting)
+        self.assertEqual(web.status(linting), ("active", "Linting"))
+        self.assertEqual(web.role_for(self.cfg, linting), None)  # a lint run starts no agent: a failure comes to you
+        code, refused = call("/api/shutdown", "POST")
+        self.assertEqual((code, [(task["id"], task["state"], task["state_label"]) for task in refused["busy"]]),
+                         (409, [(1, "linting", "Linting")]))
+        self.assertIn("#1 linting", refused["error"])
+        code, shown = call("/api/task/1")
+        self.assertEqual((code, shown["actions"]), (200, ["reject"]))
+        self.assertEqual(call("/api/task/1/reject", "POST", {})[0], 200)
+        self.assertEqual(tasks.get(1)["state"], "rejected")
+
     def test_reload_applies_live_settings_and_names_the_ones_that_wait_for_a_restart(self):
         self.write_config(f'max_parallel = 3\n\n[projects.demo]\npath = {config.toml_string(str(self.repo))}\ntest = "make test"\n')
         self.cfg = config.load()

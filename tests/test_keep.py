@@ -99,6 +99,23 @@ class KeepTest(ProjectTest):
         keep.path().write_text("not json", encoding="utf-8")
         self.assertEqual(keep.load(), {})
 
+    def test_a_ticket_whose_task_lints_holds_the_epics_room(self):
+        self.cfg["max_parallel"] = 1
+        for number in (31, 32):
+            self.ticket(number)
+        board.view(self.cfg, "acme/1")
+        keep.switch(self.cfg, "PVTI_30", True)
+        keep.tick(self.cfg, self.stop)
+        task, = tasks.load_all()
+        task["state"] = "linting"
+        tasks.save(task)
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.issues(), [31])  # its lint run still checks it
+        task["state"] = "ready"
+        tasks.save(task)
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.issues(), [31, 32])
+
     def test_keep_going_stops_when_told_rechecks_blockers_and_never_starts_a_ticket_twice(self):
         self.cfg["max_parallel"] = 5
         github = self.github
