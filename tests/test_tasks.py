@@ -3465,11 +3465,17 @@ class TasksTest(ProjectTest):
         self.edit(task, "one\n")
         return task
 
-    def linting(self):
-        """A dev task whose lint run has begun, reached without collecting a session: Windows collects none yet."""
+    def started(self):
+        """A started dev task with its worktree's commit as its base and its head. That commit is asked of git here:
+        Windows makes the worktree, then holds the start before its base is recorded."""
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
-        task["head"] = task["base"]
+        task["base"] = task["head"] = tools.git("rev-parse", "HEAD", cwd=tasks.work(task)).strip()
+        return task
+
+    def linting(self):
+        """A dev task whose lint run has begun, reached without collecting a session: Windows collects none yet."""
+        task = self.started()
         tasks.begin_lint(self.cfg, task)
         tasks.save(task)
         return task
@@ -3524,9 +3530,7 @@ class TasksTest(ProjectTest):
 
     def test_only_a_dev_task_is_linted(self):
         self.lint_project()
-        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
-        task, = self.tick()
-        task["head"] = task["base"]
+        task = self.started()
         for kind in ("research", "spec", "decision", "dev"):
             task.update(kind=kind, state="working")
             tasks.next_stage(self.cfg, task)
@@ -3629,9 +3633,7 @@ class TasksTest(ProjectTest):
         ran = Path(self.temp.name) / "ran"
         lint = fake_command(Path(self.temp.name) / "lint", f"#!/bin/sh\necho ran > '{ran}'\n")
         self.cfg["projects"]["demo"]["lint"] = str(lint)
-        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
-        task, = self.tick()
-        task["head"] = task["base"]
+        task = self.started()
         def start(*args, **options):  # a lint run as the deck really starts one; the tests as the fake does
             return (START_TESTS if options.get("what") == "lint" else self.fake.start_tests)(*args, **options)
         with patch("deck.system.has_sandbox", return_value=False), patch("deck.tools.start_tests", start):
