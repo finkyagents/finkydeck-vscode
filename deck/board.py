@@ -31,7 +31,6 @@ card's Status, then records the outcome in the task's history. A failure never b
 """
 import json
 import math
-import os
 import re
 import sys
 import threading
@@ -469,8 +468,7 @@ def prune(folder, doomed):
         return
     try:
         try:
-            with os.scandir(handle) as entries:
-                names = [entry.name for entry in entries]
+            names = system.names_in(handle)
         except OSError as error:  # out of descriptors, say: the list the caller asked for still stands
             print(f"Saved boards not pruned: {folder} {error}", file=sys.stderr, flush=True)
             return
@@ -478,13 +476,13 @@ def prune(folder, doomed):
             if not SAVED.fullmatch(name) or not doomed(name):
                 continue
             try:
-                os.unlink(name, dir_fd=handle)
+                system.unlink_in(name, handle)
             except FileNotFoundError:
                 pass
             except OSError as error:  # a folder with a saved copy's name, say: not one the deck wrote
                 print(f"Saved board {name} not pruned: {error}", file=sys.stderr, flush=True)
     finally:
-        os.close(handle)
+        system.close_folder(handle)
 
 
 def select(field):
