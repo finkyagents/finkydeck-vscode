@@ -236,18 +236,28 @@ class TurnTest(DeckTest):
         self.start()
         self.gate.write_text("fine", encoding="utf-8")
         self.settle(Fake(self.script, self.gate), "done")
-        path, reading = config.HOME / "tasks/7/turns/deck-7-1700000000", []
+        path, reading, pending, unlink = config.HOME / "tasks/7/turns/deck-7-1700000000", [], [], Path.unlink
 
         def read_and_fail(*args, **options):  # the record held open as the deck reads it, while the start fails
             reading.append(system.open_to_move(path / "2.json", os.O_RDONLY))
             raise OSError("no such program")
+
+        def delete_pending(file, missing_ok=False):  # Windows keeps a removed file's name while a handle holds it open
+            held = {os.fstat(handle).st_ino for handle in reading}
+            if file.exists() and file.stat().st_ino in held:
+                return pending.append(file)
+            return unlink(file, missing_ok=missing_ok)
         try:
-            with patch("deck.system.start_detached", read_and_fail), self.assertRaisesRegex(tools.Hold, "could not start"):
+            with patch("deck.system.start_detached", read_and_fail), patch.object(Path, "unlink", delete_pending), \
+                    self.assertRaisesRegex(tools.Hold, "could not start"):
                 turns.start_turn(path, ["agent"], self.work, ENV, "fake")
             self.assertFalse((path / "2.json").exists())
+            self.assertEqual(Fake(self.script, self.gate).reading(path.name), ("done", ""))
         finally:
             for handle in reading:
                 os.close(handle)
+            for file in pending:
+                unlink(file, missing_ok=True)
         self.assertEqual(Fake(self.script, self.gate).reading(path.name), ("done", ""))
 
     def test_a_relative_deck_home_still_gets_the_turn_s_exit_status(self):
