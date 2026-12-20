@@ -631,6 +631,8 @@ def sync(key, full=False, cfg=None):
                     # GitHub filters items by day: a day back covers any time zone and a sync that ran late.
                     since = (datetime.fromtimestamp(entry["synced"], UTC) - timedelta(days=1)).date().isoformat()
                     rows, _ = pages(key, entry["project"]["id"], since)
+                    if entry["fields"].get("cut"):  # an older issue that changed is still past the cut its notice names
+                        rows = {item: row for item, row in rows.items() if item in entry["items"]}
                     return land(key, began, {"stamp": stamp, "synced": began, "checked": began, "error": ""}, rows)
             names = names_for(key)  # what read_schema reads with, kept beside the fields it finds
             project, fields = read_schema(key)
