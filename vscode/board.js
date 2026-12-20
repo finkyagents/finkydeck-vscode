@@ -352,7 +352,8 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       settle();
       post(page);
       page.panel.webview.postMessage({ command: "moved", item });
-      const column = page.key === key ? statusName(page, target) : "its new column";
+      // Named from the answer: a card moved to no Status still has a column on a personal account's board.
+      const column = page.key === key ? statusName(page, answer.row ? answer.row.status_id : target) : "its new column";
       if (!offerUndo) {
         vscode.window.setStatusBarMessage(`Moved ${name} back to ${column}`, 4000);
         return;
