@@ -7,6 +7,7 @@ import errno
 import importlib
 import json
 import os
+import re
 import signal
 import stat
 import subprocess
@@ -516,6 +517,38 @@ class HeldFolderTest(unittest.TestCase):
         finally:
             system.close_folder(handle)
         self.assertEqual((elsewhere / "a.txt").read_text(encoding="utf-8"), "not yours")
+
+    def test_a_file_being_deleted_cannot_be_moved_out_of_the_folder_first(self):
+        (self.work / "a.txt").write_text("yours", encoding="utf-8")
+        handle, real, moved = self.hold(), system.refuse_outside, []
+
+        def checked(opened, folder):  # found in the folder, then moved away before it is deleted, if Windows lets it
+            real(opened, folder)
+            with contextlib.suppress(PermissionError):
+                (self.work / "a.txt").rename(self.moved)
+                moved.append(self.moved)
+
+        try:
+            with patch.object(system, "refuse_outside", checked):
+                system.unlink_in("a.txt", handle)
+        finally:
+            system.close_folder(handle)
+        self.assertEqual((moved, (self.work / "a.txt").exists(), self.moved.exists()), ([], False, False))
+
+    def test_a_command_starts_in_no_path_windows_would_read_as_another_folder(self):
+        # Without the prefix Windows drops a name's trailing dot: work. would be read as work, the folder beside it
+        dotted = Path("\\\\?\\" + str(self.work) + ".")
+        dotted.mkdir()
+        (dotted / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
+        self.addCleanup(dotted.rmdir)
+        self.addCleanup((dotted / ".git").unlink)
+        handle = system.inner_folder(system.open_folder(self.work.parent, follow=True), "work.")
+        try:
+            with self.assertRaises(OSError) as refused, system.running_in(handle, self.root):
+                self.fail("it ran")
+            self.assertEqual(refused.exception.errno, errno.EINVAL)
+        finally:
+            system.close_folder(handle)
 
 
 class FakeKernel:
@@ -1230,6 +1263,30 @@ class WindowsFolderTest(unittest.TestCase):
                 with self.assertRaises(OSError) as refused:
                     call()
                 self.assertEqual(refused.exception.errno, errno.ELOOP)
+
+    def test_a_file_is_deleted_through_a_handle_that_lets_no_one_move_it_meanwhile(self):
+        (self.work / "a.txt").write_text("yours", encoding="utf-8")
+        work = self.hold("steps", "work")
+        self.access.opens.clear()
+        system.unlink_in("a.txt", work)
+        self.assertEqual(self.access.opens, [("a.txt", system.DELETE, 3)])  # sharing reading and writing, not deletion
+        self.assertFalse((self.work / "a.txt").exists())
+
+    def test_a_command_starts_in_no_path_windows_would_read_as_another_folder(self):
+        dotted = self.work.parent / "work."
+        dotted.mkdir()
+        (dotted / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
+        work = self.hold("steps", "work.")
+
+        def trimmed(path):  # as Windows reads a path without the prefix, dropping a name's trailing dots and spaces
+            return re.sub(r"[. ]+(?=[\\/]|$)", "", path)
+
+        with patch.object(os.path, "abspath", trimmed), self.assertRaises(OSError) as refused, \
+                system.running_in(work, self.root):
+            self.fail("it ran")
+        self.assertEqual(refused.exception.errno, errno.EINVAL)
+        with system.running_in(self.hold("steps", "work."), self.root) as (cwd, _):  # read as it is written
+            self.assertEqual(Path(cwd), dotted)
 
     def test_a_path_git_starts_in_has_no_prefix(self):
         for long, plain in ((r"\\?\C:\work\tree", r"C:\work\tree"), (r"\\?\UNC\server\share\tree", r"\\server\share\tree")):
