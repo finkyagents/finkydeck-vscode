@@ -8,7 +8,8 @@ it runs as, when it began, and, once it ends, its exit status. The deck reads a 
 so after a restart it follows a turn begun before it the same way. N.json is in place, whole and locked,
 before the turn starts, so no turn runs that a restarted deck cannot find. The turn runs while its waiter or
 the agent holds the lock on N.json, and the waiter writes N.exit as the agent ends: a lock is released
-however its holders end.
+however its holders end. On Windows, where neither can hold the deck's lock, they run in a job named after
+N.json, which system.lock_held reads as the lock.
 
 A turn that ended reads done, waiting (it ended on a question for the owner), limited (it stopped at a usage
 limit) or failed, as the subclass reads its exit status and events, or stopped, when the deck ended it. The
@@ -130,7 +131,7 @@ class Turns(Worker):
         number = last(path)
         if not number:
             return "failed", "The session has no turn"
-        if exit_status(path, number) is None and system.lock_held(path / f"{number}.json"):
+        if exit_status(path, number) is None and system.lock_held(path / f"{number}.json", system.open_to_move):
             return "running", ""
         if (path / f"{number}.stopped").exists():
             return "stopped", ""
@@ -198,12 +199,15 @@ class Turns(Worker):
         it started, asked to end and then made to. A session with no turn running has nothing to stop."""
         path = session_folder(session_id)
         number = last(path)
-        if self.reading(session_id)[0] != "running":
-            return
-        with open(path / f"{number}.stopped", "ab", opener=system.open_no_follow):
-            pass  # so the turn reads stopped, not failed, once it ends
-        if not end_turn(path, number):
-            raise tools.Hold(f"The turn of {session_id} still runs after it was stopped")
+        # The turn's job is held before the turn reads as running: Windows forgets its name once the waiter and
+        # the agent end, and what they started may still run in it.
+        with system.held_job(path / f"{number}.json") as job:
+            if self.reading(session_id)[0] != "running":
+                return
+            with open(path / f"{number}.stopped", "ab", opener=system.open_no_follow):
+                pass  # so the turn reads stopped, not failed, once it ends
+            if not end_turn(path, number, job):
+                raise tools.Hold(f"The turn of {session_id} still runs after it was stopped")
 
     def spent(self, session_uuid):
         """What the session's turns used, as `used` reads each: their sum, or the highest running total; 0 for a
@@ -241,18 +245,24 @@ def start_turn(path, args, cwd, env, agent, **noted):
             record.write(json.dumps(noted | {"began": time.time(), "agent": agent}).encode())
         # The lock is taken on a read-only descriptor: the agent inherits it, and must not be able to rewrite
         # the record through it.
-        with open(unnoted, "rb", opener=system.open_no_follow) as held, \
+        with open(unnoted, "rb", opener=system.open_to_move) as held, \
                 open(turn.with_suffix(".jsonl"), "xb", opener=system.open_no_follow) as out, \
                 open(turn.with_suffix(".log"), "xb", opener=system.open_no_follow) as err:
             system.lock_now(held.fileno())  # before it is in place, so it is never seen ended before it began
-            unnoted.replace(turn.with_suffix(".json"))
             try:
+                unnoted.replace(turn.with_suffix(".json"))
                 child = system.start_detached(args, turn.with_suffix(".exit"), turn.with_suffix(".pid"),
                                               held.fileno(), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                               stdout=out, stderr=err)
             except (OSError, ValueError):  # ValueError: an argument no command can take, such as one with a NUL
-                turn.with_suffix(".json").unlink()  # so the turn before it is the session's last again
+                # Moved out of the records' names first, so the turn before it is the session's last again at once:
+                # Windows keeps a removed file's name until the last handle on it, such as a reader's, is closed.
+                with contextlib.suppress(FileNotFoundError):  # not in place yet
+                    turn.with_suffix(".json").replace(unnoted)
+                unnoted.unlink(missing_ok=True)
                 raise
+            finally:
+                system.release_lock(held.fileno())
     except (OSError, ValueError) as error:
         raise tools.Hold(f"The turn could not start: {error}") from error
     # This deck reaps the waiter as it ends; launchd reaps one that a deck before a restart started.
@@ -260,22 +270,25 @@ def start_turn(path, args, cwd, env, agent, **noted):
     return number
 
 
-def end_turn(path, number):
+def end_turn(path, number, job):
     """Signal the turn's process group to end, then to end at once, giving each STOP_SECONDS; whether the
     turn's lock was let go and its group has emptied, so neither its waiter, its agent nor what they started
     runs: a child the agent started need not hold the lock. The waiter may not have noted its pid yet. While
-    the lock is held, or the group has a member, the group's id is not another's."""
+    the lock is held, or the group has a member, the group's id is not another's. `job` is the turn's, as
+    system.held_job holds it."""
     held = path / f"{number}.json"
     for sig in (signal.SIGTERM, system.KILL):
         deadline, sent = time.monotonic() + STOP_SECONDS, False
-        while time.monotonic() < deadline:
+        while True:  # it looks once more after the last wait, which a busy machine may end past the deadline
             noted = read_text(path / f"{number}.pid").strip()
             group = int(noted) if noted.isdigit() else None
-            if not system.lock_held(held) and (group is None or not system.group_alive(group)):
+            if not system.lock_held(held, system.open_to_move) and not system.detached_alive(job, group):
                 return True
-            if not sent and group is not None:
-                system.end_group(group, sig)
-                sent = True
+            if time.monotonic() >= deadline:
+                break
+            if not sent:
+                system.end_detached(job, group, sig)
+                sent = group is not None
             time.sleep(0.05)
     return False
 
@@ -336,8 +349,10 @@ def events(path, ended=False):
 
 
 def read_text(path):
+    """A turn's file, "" when it cannot be read. It is read sharing its deletion: a turn that cannot start removes
+    its record, which the deck may be reading meanwhile."""
     try:
-        with os.fdopen(system.open_no_follow(path, os.O_RDONLY), encoding="utf-8", errors="replace") as file:
+        with os.fdopen(system.open_to_move(path, os.O_RDONLY), encoding="utf-8", errors="replace") as file:
             return file.read()
     except OSError:
         return ""

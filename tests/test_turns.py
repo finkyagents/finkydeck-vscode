@@ -2,7 +2,7 @@
 folder, and followed from those files alone after the deck restarts."""
 
 import os
-import signal
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -10,12 +10,17 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-from support import ROOT, DeckTest, ProjectTest
+from support import ROOT, WINDOWS, DeckTest, ProjectTest
 from windows_gaps import skip_gaps
 
 from deck import config, system, tasks, tools, turns, web, workers
 
 load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
+
+# What Stop asks an agent to end with, as a test's agent names it: a Ctrl+Break on Windows.
+ASKED = "getattr(signal, 'SIGBREAK', signal.SIGTERM)"
+# The environment of a turn a test starts itself: nothing, but for the one variable much of Windows needs.
+ENV = {name: os.environ[name] for name in ("SYSTEMROOT",) if WINDOWS and name in os.environ}
 
 # The fake agent: prints a first event naming its own session, the one --resume names or a new one, the
 # arguments after its prompt and one unit of usage, waits until its gate file appears, then prints a result naming the prompt and
@@ -67,6 +72,9 @@ class Fake(turns.Turns):
     def command(self, prompt, mode, model, effort, add_dirs, settings, budget=None):
         return [sys.executable, "-I", str(self.script), str(self.gate), prompt, "--mode", mode]
 
+    def environment(self, pass_env, skills):
+        return super().environment(pass_env, skills) | ENV
+
     def resume(self, own, prompt, mode, model, effort, add_dirs, settings, budget=None):
         return [*self.command(prompt, mode, model, effort, add_dirs, settings), "--resume", own]
 
@@ -91,6 +99,15 @@ class Fake(turns.Turns):
         return next((event["text"] for event in reversed(events) if event.get("type") == "result"), "")
 
 
+def kill_turn(record, pid):
+    """End the turn whose record is at `record` and whose waiter is `pid` at once, with all it started."""
+    with system.held_job(record) as job:
+        system.end_detached(job, pid, system.KILL)
+        deadline = time.monotonic() + 10
+        while system.detached_alive(job, pid) and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+
 class TurnTest(DeckTest):
     def setUp(self):
         super().setUp()
@@ -103,9 +120,12 @@ class TurnTest(DeckTest):
         self.addCleanup(self.end_turns)
 
     def end_turns(self):
-        """End every turn a failed test left running."""
+        """End every turn a failed test left running. Windows removes no folder a process runs in, nor a file one
+        has open, so there the deck's home goes once they have ended."""
         for noted in config.HOME.glob("tasks/*/turns/*/*.pid"):
-            system.end_group(int(noted.read_text(encoding="utf-8")), signal.SIGKILL)
+            kill_turn(noted.with_suffix(".json"), int(noted.read_text(encoding="utf-8")))
+        if WINDOWS:
+            system.remove_tree(config.HOME)
 
     def pid(self, number=1, session_id="deck-7-1700000000"):
         """The pid the turn's waiter noted, once it has."""
@@ -143,7 +163,8 @@ class TurnTest(DeckTest):
         self.assertEqual((session["id"], session["sessionId"], now), (session_id, session_id, workers.State("running", busy=True)))
         self.assertLessEqual(abs(session["startedAt"] / 1000 - time.time()), 10)
         pid = self.pid()
-        self.assertEqual((os.getsid(pid), os.getpgid(pid)), (pid, pid))  # its own session, which the deck's stop left alone
+        if not WINDOWS:  # which has no sessions: there a job of the turn's own, and a console of its own
+            self.assertEqual((os.getsid(pid), os.getpgid(pid)), (pid, pid))  # its own session, which the deck's stop left alone
         worker = Fake(self.script, self.gate)
         self.gate.write_text("fine", encoding="utf-8")
         session, now = self.settle(worker, "done")
@@ -167,7 +188,7 @@ class TurnTest(DeckTest):
         worker = Fake(self.script, self.gate)
         self.settle(worker, "running")
         self.await_agent()
-        system.end_group(self.pid(), signal.SIGKILL)  # the waiter and the agent, before either can write a status
+        kill_turn(turns.last_turn(session_id, ".json"), self.pid())  # the waiter and the agent, before either can write a status
         _, now = self.settle(worker, "failed")
         self.assertTrue(now.ended)
         self.assertIn("ended without an exit status", worker.logs(session_id))
@@ -178,7 +199,7 @@ class TurnTest(DeckTest):
         self.settle(worker, "running")
         waiter = self.pid()
         self.await_agent(session_id)  # so the waiter does not end before the agent runs
-        os.kill(waiter, signal.SIGKILL)
+        os.kill(waiter, system.KILL)
         deadline = time.monotonic() + 10
         while system.alive(waiter) and time.monotonic() < deadline:
             time.sleep(0.02)
@@ -207,9 +228,37 @@ class TurnTest(DeckTest):
         path = config.HOME / "tasks/7/turns/deck-7-1700000000"
         with patch("deck.system.start_detached", side_effect=OSError("no such program")), \
                 self.assertRaisesRegex(tools.Hold, "could not start"):
-            turns.start_turn(path, ["agent"], self.work, {}, "fake")
+            turns.start_turn(path, ["agent"], self.work, ENV, "fake")
         session, _ = self.settle(Fake(self.script, self.gate), "done")
         self.assertEqual(Fake(self.script, self.gate).conversation(session["sessionId"]), ("Add a file: fine", {}))
+
+    def test_a_turn_that_cannot_start_while_its_record_is_read_still_hides_no_earlier_turn(self):
+        self.start()
+        self.gate.write_text("fine", encoding="utf-8")
+        self.settle(Fake(self.script, self.gate), "done")
+        path, reading, pending, unlink = config.HOME / "tasks/7/turns/deck-7-1700000000", [], [], Path.unlink
+
+        def read_and_fail(*args, **options):  # the record held open as the deck reads it, while the start fails
+            reading.append(system.open_to_move(path / "2.json", os.O_RDONLY))
+            raise OSError("no such program")
+
+        def delete_pending(file, missing_ok=False):  # Windows keeps a removed file's name while a handle holds it open
+            held = {os.fstat(handle).st_ino for handle in reading}
+            if file.exists() and file.stat().st_ino in held:
+                return pending.append(file)
+            return unlink(file, missing_ok=missing_ok)
+        try:
+            with patch("deck.system.start_detached", read_and_fail), patch.object(Path, "unlink", delete_pending), \
+                    self.assertRaisesRegex(tools.Hold, "could not start"):
+                turns.start_turn(path, ["agent"], self.work, ENV, "fake")
+            self.assertFalse((path / "2.json").exists())
+            self.assertEqual(Fake(self.script, self.gate).reading(path.name), ("done", ""))
+        finally:
+            for handle in reading:
+                os.close(handle)
+            for file in pending:
+                unlink(file, missing_ok=True)
+        self.assertEqual(Fake(self.script, self.gate).reading(path.name), ("done", ""))
 
     def test_a_relative_deck_home_still_gets_the_turn_s_exit_status(self):
         here = Path.cwd()
@@ -234,7 +283,7 @@ class TurnTest(DeckTest):
         worker = Fake(self.script, self.gate)
         self.settle(worker, "done")
         self.gate.unlink()
-        self.assertEqual(turns.start_turn(config.HOME / "tasks/7/turns" / session_id, worker.command("Go on", "", "", "", (), ""), self.work, {}, "fake"), 2)
+        self.assertEqual(turns.start_turn(config.HOME / "tasks/7/turns" / session_id, worker.command("Go on", "", "", "", (), ""), self.work, ENV, "fake"), 2)
         self.settle(worker, "running")
         self.gate.write_text("again", encoding="utf-8")
         session, _ = self.settle(worker, "done")
@@ -326,7 +375,7 @@ class TurnTest(DeckTest):
 
     def test_an_answer_needs_a_session_of_the_agent_s_own_to_resume(self):
         path = config.HOME / "tasks/7/turns/deck-7-1700000000"
-        turns.start_turn(path, [sys.executable, "-c", "pass"], self.work, {}, "fake")
+        turns.start_turn(path, [sys.executable, "-c", "pass"], self.work, ENV, "fake")
         worker = Fake(self.script, self.gate)
         self.settle(worker, "failed")
         with self.assertRaisesRegex(tools.Hold, "no session of its own"):
@@ -350,7 +399,7 @@ class TurnTest(DeckTest):
         for own in ("x; rm -rf ~", "-x", "a" * 65, ""):
             with self.subTest(own=own):
                 said = f'print(\'{{"type": "started", "session": "{own}"}}\')'
-                turns.start_turn(path, [sys.executable, "-c", said], self.work, {}, "fake")
+                turns.start_turn(path, [sys.executable, "-c", said], self.work, ENV, "fake")
                 self.settle(worker, "failed")
                 with self.assertRaisesRegex(tools.Hold, "no session of its own"):
                     worker.attach(path.name)
@@ -368,10 +417,41 @@ class TurnTest(DeckTest):
         self.assertEqual(worker.reading(session_id), ("stopped", ""))
         self.assertFalse(system.alive(pid))
 
+    def test_a_turn_s_record_is_in_place_while_it_runs(self):
+        launch, seen = system.start_detached, []
+
+        def placed_first(args, status, pid, lock, **options):  # the record as it is the moment the waiter starts
+            record = Path(status).with_suffix(".json")
+            seen.append((turns.read_record(record.parent, 1).get("agent"), system.lock_held(record),
+                         list(record.parent.glob("*.tmp"))))
+            return launch(args, status, pid, lock, **options)
+        with patch("deck.system.start_detached", placed_first):
+            session_id = self.start()
+        self.assertEqual(seen, [("fake", True, [])])
+        record = turns.last_turn(session_id, ".json")
+        self.await_agent()
+        self.assertEqual((record.name, turns.read_record(record.parent, 1)["agent"]), ("1.json", "fake"))
+        self.assertEqual(list(record.parent.glob("*.tmp")), [])
+        self.assertTrue(system.lock_held(record))
+        self.gate.write_text("7", encoding="utf-8")
+        self.settle(Fake(self.script, self.gate), "failed")
+        self.assertEqual(turns.exit_status(record.parent, 1), 7)
+
+    def test_stop_asks_the_agent_to_end_before_it_makes_it(self):
+        path, asked = config.HOME / "tasks/7/turns/deck-7-1700000000", config.HOME / "asked"
+        # Short sleeps: Python on Windows runs a signal's handler only once a sleep is over.
+        agent = (f"import pathlib, signal, sys, time; ends = lambda *_: (pathlib.Path({str(asked)!r}).touch(), sys.exit(0)); "
+                 f"signal.signal({ASKED}, ends); print('{{}}', flush=True); [time.sleep(0.02) for _ in range(3000)]")
+        turns.start_turn(path, [sys.executable, "-c", agent], self.work, ENV, "fake")
+        self.await_agent()
+        Fake(self.script, self.gate).stop(path.name)
+        self.assertTrue(asked.exists())
+        self.assertEqual(Fake(self.script, self.gate).reading(path.name), ("stopped", ""))
+
     def test_stop_forces_a_turn_that_ignores_being_asked_and_leaves_an_ended_turn_alone(self):
         path = config.HOME / "tasks/7/turns/deck-7-1700000000"
-        stubborn = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('{}', flush=True); time.sleep(60)"
-        turns.start_turn(path, [sys.executable, "-c", stubborn], self.work, {}, "fake")
+        stubborn = f"import signal, time; signal.signal({ASKED}, signal.SIG_IGN); print('{{}}', flush=True); time.sleep(60)"
+        turns.start_turn(path, [sys.executable, "-c", stubborn], self.work, ENV, "fake")
         worker = Fake(self.script, self.gate)
         self.settle(worker, "running")
         while not (path / "1.jsonl").read_text(encoding="utf-8"):  # SIGTERM is ignored from here on
@@ -389,10 +469,10 @@ class TurnTest(DeckTest):
         path = config.HOME / "tasks/7/turns/deck-7-1700000000"
         # The agent starts a child in its own process group, which ignores SIGTERM and does not inherit the
         # turn's lock, then waits; the agent itself ends when asked.
-        child = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('{}', flush=True); time.sleep(60)"
+        child = f"import signal, time; signal.signal({ASKED}, signal.SIG_IGN); print('{{}}', flush=True); time.sleep(60)"
         agent = (f"import json, subprocess, sys, time; child = subprocess.Popen([sys.executable, '-c', {child!r}]); "
                  "print(json.dumps({'child': child.pid}), flush=True); time.sleep(60)")
-        turns.start_turn(path, [sys.executable, "-c", agent], self.work, {}, "fake")
+        turns.start_turn(path, [sys.executable, "-c", agent], self.work, ENV, "fake")
         worker = Fake(self.script, self.gate)
         self.settle(worker, "running")
         deadline = time.monotonic() + 10
@@ -430,7 +510,8 @@ class TurnTaskTest(ProjectTest):
         registry = patch.dict(workers.WORKERS, {"fake": Fake(self.script, self.gate)})
         registry.start()
         self.addCleanup(registry.stop)
-        self.cfg["projects"]["demo"] = self.cfg["projects"]["demo"] | {"worker": {"agent": "fake", "model": "", "effort": ""}}
+        self.cfg["projects"]["demo"] = self.cfg["projects"]["demo"] | {"worker": {"agent": "fake", "model": "", "effort": ""},
+                                                                        "test": ""}  # Windows holds a task with one at its start
         self.addCleanup(TurnTest.end_turns, self)
 
     def pass_until(self, number, check):
@@ -516,11 +597,25 @@ class TurnTaskTest(ProjectTest):
 
 
 class ExitStatusTest(DeckTest):
+    def test_a_program_of_the_command_s_name_in_the_folder_it_runs_in_is_not_taken_for_it(self):
+        # A worktree may hold any file: an agent is started by its name, and found in PATH alone.
+        work, status, lock = config.HOME / "work", config.HOME / "1.exit", config.HOME / "1.lock"
+        work.mkdir(parents=True)
+        if WINDOWS:
+            shutil.copy(Path(os.environ["SYSTEMROOT"]) / "System32" / "hostname.exe", work / "deck-decoy.exe")
+        else:
+            (work / "deck-decoy").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (work / "deck-decoy").chmod(0o755)
+        with lock.open("xb") as record:
+            child = system.start_detached(["deck-decoy"], status, config.HOME / "1.pid", record.fileno(), cwd=work,
+                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.assertEqual((child.wait(10), status.read_text(encoding="utf-8")), (0, "127"))
+
     def test_the_waiter_writes_how_the_command_ended_and_holds_the_lock_while_it_runs(self):
         config.HOME.mkdir(parents=True)
         for args, code in (([sys.executable, "-c", "import time; time.sleep(0.3); raise SystemExit(4)"], "4"),
                            (["/nonexistent/agent"], "127"),
-                           ([sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"], "-9")):
+                           ([sys.executable, "-c", f"import os; os.kill(os.getpid(), {system.KILL})"], "9" if WINDOWS else "-9")):
             with self.subTest(code=code):
                 status, lock = config.HOME / f"{code}.exit", config.HOME / f"{code}.lock"
                 self.assertFalse(system.lock_held(lock))  # no such file

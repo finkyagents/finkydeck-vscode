@@ -11,7 +11,7 @@ how to install each command the deck runs, where Claude Code's managed settings 
 defining and loading it, whether it runs as one, and unloading it, which Windows refuses, and a secret kept in the login Keychain,
 or on Windows in Credential Manager, and a file or folder only the user may reach.
 
-The locks, the opens, the folder held open, the private file and the process groups (a Job Object) have a Windows path too, so the deck imports and its tests run there, and remove_tree removes a folder Windows holds on to."""
+The locks, the opens, the folder held open, the private file, the process groups and the command that outlives the deck (a Job Object each) have a Windows path too, so the deck imports and its tests run there, and remove_tree removes a folder Windows holds on to."""
 import contextlib
 import ctypes
 import errno
@@ -508,16 +508,19 @@ def lock_now(handle):
     take_lock(handle, wait=False)
 
 
-def lock_held(path):
-    """Whether something holds a lock on the file at `path`; False when there is no such file."""
+def lock_held(path, opener=open_no_follow):
+    """Whether something holds a lock on the file at `path`, opened by `opener` as open_no_follow does; False when
+    there is no such file. On Windows a child does not hold its parent's lock, so there a command start_detached
+    started counts as holding it while its job runs. The lock is looked at first: the deck lets go of it only once
+    the job holds the command."""
     try:
-        handle = open_no_follow(path, os.O_RDONLY)
+        handle = opener(path, os.O_RDONLY)
     except OSError:
         return False
     try:
         take_lock(handle, wait=False)
         release_lock(handle)
-        return False
+        return WINDOWS and job_alive(lock_job(handle))
     except BlockingIOError:
         return True
     finally:
@@ -594,16 +597,25 @@ def start_group(args, **options):
 # Runs a command and writes its exit status to a file when it ends: only a process's parent learns how it
 # ended, and a deck that restarted is no longer the parent of what it started. It notes its own pid first, so
 # the pid is there whenever the command runs. A command that cannot start gets 127, as in a shell; one a
-# signal ended gets minus that signal, as in subprocess.
+# signal ended gets minus that signal, as in subprocess. The command gets what says it runs from this Python: the
+# descriptor that holds the lock, or on Windows the handle that keeps the job's name, where a command given a list
+# of handles gets no others, so its output is named too. No one has the files it renames open: the deck looks for a
+# pid or a status by the name it ends up with, and no turn writes either twice.
 NOTE_EXIT = """import os, subprocess, sys
 def note(path, text):
     with open(path + ".tmp", "w", encoding="utf-8") as file:
         file.write(text)
     os.replace(path + ".tmp", path)
-status, pid, lock = sys.argv[1], sys.argv[2], int(sys.argv[3])
+status, pid, held, args = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4:]
 note(pid, str(os.getpid()))
+if sys.platform == "win32":
+    folder, *args = args
+    given = {"cwd": folder, "stdin": 0, "stdout": 1, "stderr": 2,
+             "startupinfo": subprocess.STARTUPINFO(lpAttributeList={"handle_list": [held]})}
+else:
+    given = {"pass_fds": (held,)}
 try:
-    code = subprocess.call(sys.argv[4:], pass_fds=(lock,))
+    code = subprocess.call(args, **given)
 except OSError as error:
     print(error, file=sys.stderr, flush=True)
     code = 127
@@ -616,9 +628,38 @@ def start_detached(args, status, pid, lock, **options):
     they end. Both paths are taken from the deck's folder, not the command's (`cwd`). `lock`, a descriptor that
     holds a lock (lock_now), stays open in that Python and in the command, so lock_held on its file says
     whether either still runs, with no pid that another process may have taken since: open it read-only, as
-    the command gets it too. Returns that Python's Popen: its pid leads the session's process group."""
-    paths = (str(Path(status).absolute()), str(Path(pid).absolute()), str(lock))
-    return start_group([sys.executable, "-I", "-S", "-c", NOTE_EXIT, *paths, *args], pass_fds=(lock,), **options)
+    the command gets it too. Returns that Python's Popen: its pid leads the session's process group. On Windows
+    they run in a job named after that file instead (start_in_lock_job), which lock_held looks for."""
+    def waiter(held, *folder):
+        paths = (str(Path(status).absolute()), str(Path(pid).absolute()), str(held))
+        return [own_python(), "-I", "-S", "-c", NOTE_EXIT, *paths, *folder, *args]
+    if WINDOWS:
+        return start_in_lock_job(waiter, lock, **options)
+    return start_group(waiter(lock), pass_fds=(lock,), **options)
+
+
+def own_python():
+    """The Python the deck runs on, to start a waiter or a helper with. On Windows a virtual environment's python.exe
+    starts that Python as a child of its own, so there it is the one beneath it: a waiter's own pid must lead its
+    process group, which a Ctrl+Break reaches."""
+    return (getattr(sys, "_base_executable", None) or sys.executable) if WINDOWS else sys.executable
+
+
+def end_detached(job, pid, sig):
+    """end_group of a command start_detached started, whose waiter is `pid`, None until it has noted it. `job` is
+    held_job's: on Windows KILL ends all it holds, with the waiter's pid or without, and any other signal asks the
+    waiter and the command, only while the waiter still runs in it."""
+    if WINDOWS:
+        if job is not None:
+            end_in_job(job, pid, sig, ask)
+    elif pid is not None:
+        end_group(pid, sig)
+
+
+def detached_alive(job, pid):
+    """Whether anything a command start_detached started still runs, in the group its waiter `pid` leads or on
+    Windows in `job`, held_job's: what it started too, which holds no lock."""
+    return job is not None and job_running(job) if WINDOWS else pid is not None and group_alive(pid)
 
 
 def end_group(pid, sig):
@@ -636,7 +677,7 @@ def group_alive(pid):
     given to another process while any member runs, even once its leader has ended. On Windows: whether its
     job still holds a process, which keeps the job and its name."""
     if WINDOWS:
-        return job_alive(pid)
+        return job_alive(job_name(pid))
     try:
         os.killpg(pid, 0)
         return True
@@ -649,6 +690,7 @@ def group_alive(pid):
 # the job and its name until it ends, and no job is ever ended on close.
 KILL = getattr(signal, "SIGKILL", 9)  # Windows has no SIGKILL: end_group ends the job for it
 CREATE_SUSPENDED, CREATE_NEW_PROCESS_GROUP, CTRL_BREAK_EVENT = 0x4, 0x200, 1
+DETACHED_PROCESS, CREATE_NO_WINDOW = 0x8, 0x8000000
 PROCESS_TERMINATE, PROCESS_SET_QUOTA, PROCESS_SUSPEND_RESUME, PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZE = \
     0x1, 0x100, 0x800, 0x1000, 0x100000
 JOB_OBJECT_QUERY, JOB_OBJECT_TERMINATE, JOB_ACCOUNTING = 0x4, 0x8, 1
@@ -704,39 +746,142 @@ def run_in_job(pid):
     """Put the suspended process `pid` in a new Job Object named after it, then let it run, so that nothing it
     starts is outside the job. A job by that name that still runs what an earlier process with the pid started
     is never joined."""
-    windows = kernel32()
-    job = windows.CreateJobObjectW(None, job_name(pid))
+    with new_job(job_name(pid)) as job:
+        resume_in(job, pid)
+
+
+@contextlib.contextmanager
+def new_job(name):
+    """A new Job Object, held open while the block runs; an OSError when there is one by that name already."""
+    job = kernel32().CreateJobObjectW(None, name)
     taken = last_error() == ERROR_ALREADY_EXISTS
-    with opened(job), opened(windows.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_SUSPEND_RESUME,
-                                                 0, pid)) as process:
-        if (not job or taken or process is None or not windows.AssignProcessToJobObject(job, process)
-                or windows.NtResumeProcess(process)):
-            raise OSError(errno.EPERM, f"The command could not run in a job of its own (Windows error {last_error()})")
+    with opened(job):
+        if not job or taken:
+            raise no_job()
+        yield job
+
+
+def no_job():
+    return OSError(errno.EPERM, f"The command could not run in a job of its own (Windows error {last_error()})")
+
+
+def resume_in(job, pid):
+    """Put the suspended process `pid` in `job`, then let it run."""
+    windows = kernel32()
+    with opened(windows.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_SUSPEND_RESUME, 0, pid)) as process:
+        if process is None or not windows.AssignProcessToJobObject(job, process) or windows.NtResumeProcess(process):
+            raise no_job()
 
 
 def end_job(pid, sig):
-    """end_group on Windows. Never a Ctrl+Break to group 0, which is every process on the deck's console, nor to
-    a pid that is no longer the one in the job: the console may send it to every process there."""
+    """end_group on Windows. Never a Ctrl+Break to group 0, which is every process on the deck's console."""
     if pid <= 0:
         return
     windows = kernel32()
     with opened(windows.OpenJobObjectW(JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE, 0, job_name(pid))) as job:
-        if job is None:
-            return
-        if sig == KILL:
-            windows.TerminateJobObject(job, 1)
-            return
-        inside = ctypes.c_int(0)
-        with opened(windows.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)) as process:
-            if process and windows.IsProcessInJob(process, job, ctypes.pointer(inside)) and inside.value:
-                windows.GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid)
+        if job is not None:
+            end_in_job(job, pid, sig, lambda group: windows.GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, group))
 
 
-def job_alive(pid):
-    info, windows = Accounting(), kernel32()
-    with opened(windows.OpenJobObjectW(JOB_OBJECT_QUERY, 0, job_name(pid))) as job:
-        return bool(job and windows.QueryInformationJobObject(job, JOB_ACCOUNTING, ctypes.pointer(info),
-                                                               ctypes.sizeof(info), None) and info.ActiveProcesses)
+def end_in_job(job, pid, sig, send):
+    """End `job` on KILL; on any other signal have `send` reach the group `pid` leads, and never a pid that is no
+    longer the one in the job: a console may send a Ctrl+Break to every process on it. The process is held open
+    meanwhile, so that Windows gives its pid to no other."""
+    windows = kernel32()
+    if sig == KILL:
+        windows.TerminateJobObject(job, 1)
+        return
+    inside = ctypes.c_int(0)
+    with opened(windows.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid or 0)) as process:
+        if process and windows.IsProcessInJob(process, job, ctypes.pointer(inside)) and inside.value:
+            send(pid)
+
+
+def job_alive(name):
+    with opened(kernel32().OpenJobObjectW(JOB_OBJECT_QUERY, 0, name)) as job:
+        return job is not None and job_running(job)
+
+
+def job_running(job):
+    """Whether `job` still holds a process."""
+    info = Accounting()
+    return bool(kernel32().QueryInformationJobObject(job, JOB_ACCOUNTING, ctypes.pointer(info), ctypes.sizeof(info), None)
+                and info.ActiveProcesses)
+
+
+# A command that outlives the deck runs in a job named after the file its lock is on, not after a pid, which
+# Windows may give to another process once the command has ended. A job's name lasts only while some process has the
+# job open, whatever still runs in it, so the waiter and the command each get a handle on it: the name says they
+# run, as the lock does on macOS, and a child that outlives them both does not keep it.
+def lock_job(handle):
+    """The name of the job of the detached command whose lock is on the file open as `handle`: the file's own identity,
+    which stays the same when it is renamed. Python before 3.12 gives only the lower half of a volume's number."""
+    found = os.fstat(handle)
+    return f"Local\\finkydeck-lock-{found.st_dev & 0xFFFFFFFF:x}-{found.st_ino:x}"
+
+
+def start_in_lock_job(waiter, lock, cwd=None, **options):
+    """start_detached on Windows: start `waiter(handle, folder)`, the command line for a waiter that gets `handle` and
+    runs its command in `folder`, in the job of the lock file open as `lock`. It gets a console of its own, with no window, so closing the deck's does
+    not end it, and leads a process group there, which `ask` reaches. The waiter runs in its Python's folder and is
+    told `cwd`, the command's: Windows looks for a command started by its bare name in the folder of the process that
+    starts it, before PATH, and a program in a worktree must never pass for the agent."""
+    folder = Path(cwd or ".").absolute()
+    if not folder.is_dir():
+        raise NotADirectoryError(errno.ENOTDIR, "Not a folder to run a command in", str(folder))
+    name = lock_job(lock)
+    with new_job(name) as job, opened(kernel32().OpenJobObjectW(JOB_OBJECT_QUERY, 1, name)) as kept:
+        if kept is None:
+            raise no_job()
+        flags = CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED | CREATE_NO_WINDOW
+        child = subprocess.Popen(waiter(kept, str(folder)), cwd=Path(own_python()).parent, creationflags=flags,
+                                 **inheriting(kept), **options)
+        try:
+            resume_in(job, child.pid)
+        except OSError:
+            child.kill()
+            child.wait()
+            raise
+        return child
+
+
+def inheriting(handle):
+    """The options that have subprocess.Popen give the command `handle`, which must be inheritable."""
+    if sys.platform != "win32":
+        raise OSError(errno.ENOSYS, "Not Windows")
+    return {"startupinfo": subprocess.STARTUPINFO(lpAttributeList={"handle_list": [handle]})}
+
+
+@contextlib.contextmanager
+def held_job(path):
+    """The job of the detached command whose lock is on the file at `path`, for end_detached and detached_alive: held
+    open while the block runs, as its name is gone once the waiter and the command are, and what they started may
+    not be. None when neither runs, and off Windows."""
+    job = None
+    if WINDOWS:
+        with contextlib.suppress(OSError):
+            handle = open_to_move(path, os.O_RDONLY)
+            try:
+                job = kernel32().OpenJobObjectW(JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE, 0, lock_job(handle))
+            finally:
+                os.close(handle)
+    with opened(job) as found:
+        yield found
+
+
+# A Ctrl+Break reaches only a group on the console of the process that sends it, so a Python of its own, started with
+# no console, takes the group's and sends it there.
+ASK = """import ctypes, sys
+kernel32, group = ctypes.WinDLL("kernel32"), int(sys.argv[1])
+sys.exit(not (kernel32.AttachConsole(group) and kernel32.GenerateConsoleCtrlEvent(1, group)))"""
+
+
+def ask(pid):
+    """Send a Ctrl+Break to the process group `pid` leads on a console of its own. One that cannot be sent is left:
+    what does not end when asked is made to."""
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        subprocess.run([own_python(), "-I", "-S", "-c", ASK, str(pid)], creationflags=DETACHED_PROCESS, timeout=5,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
 def windows_alive(pid):
@@ -1310,25 +1455,31 @@ def keep_private(handle, path):
 
 
 def open_log(path):
-    """open_no_follow of a log to append to, made if it is not there. On Windows its handle shares the file's
-    deletion: Windows renames no file that some handle holds without that, and a log moves aside while the
-    deck's standard output and error, put on it, still hold it."""
-    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    """open_to_move of a log to append to, made if it is not there: a log moves aside while the deck's standard
+    output and error, put on it, still hold it."""
+    return open_to_move(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+
+
+def open_to_move(path, flags):
+    """open_no_follow of a file that is renamed or removed while it is open, either to read it, there already, or as
+    open_log does. On Windows its handle shares the file's deletion: Windows renames or removes no file that some
+    handle holds without that."""
     if not WINDOWS:
         return open_no_follow(path, flags)
     return open_no_reparse(path, flags, 0o600, opener=open_movable)
 
 
 def open_movable(path, flags, mode):
-    """os.open, for open_log on Windows, of a file to append to that others may read, write, rename or delete
-    while it is open."""
-    handle = advapi32().CreateFileW(str(path), GENERIC_WRITE | FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, None, OPEN_ALWAYS,
-                                    FILE_ATTRIBUTE_NORMAL, None)
+    """os.open, for open_to_move on Windows, of a file that others may read, write, rename or delete while it is
+    open: to append to, or to read alone."""
+    appends = flags & os.O_APPEND
+    access, there = (GENERIC_WRITE | FILE_READ_ATTRIBUTES, OPEN_ALWAYS) if appends else (GENERIC_READ, OPEN_EXISTING)
+    handle = advapi32().CreateFileW(str(path), access, FILE_SHARE_ALL, None, there, FILE_ATTRIBUTE_NORMAL, None)
     code = last_error()
     if handle in (None, INVALID_HANDLE):
         raise OSError(f"Windows could not open {path} (Windows error {code})")
     try:
-        return msvcrt.open_osfhandle(handle, os.O_APPEND)
+        return msvcrt.open_osfhandle(handle, flags & (os.O_APPEND | getattr(os, "O_BINARY", 0)))
     except BaseException:
         kernel32().CloseHandle(handle)
         raise
