@@ -648,6 +648,9 @@ class CarriedCommandLineTest(DeckTest):
         report = json.loads(out)
         self.assertEqual((code, report["ok"], report["version"], report["home"]), (0, False, web.VERSION, str(home)))
         self.assertEqual({key: item["fix"] for key, item in self.failing().items()}, {"config": system.deck_line("init")})
+        # Setup in VS Code offers what writes config.toml in place of the command line, which doctor still prints.
+        self.assertEqual(self.failing()["config"]["action"], {"kind": "init"})
+        self.assertIn(f" - {system.deck_line('init')}\n", self.run_deck("doctor")[1])
         self.assertFalse([item for item in report["checks"] if "gh" in item["id"].split("-")])  # gh is not asked for
         self.assertEqual(self.run_deck("doctor")[0], 1)  # in words, a failing check is exit code 1
         # init writes a commented config, only you can read it, and never replaces one.
@@ -666,8 +669,8 @@ class CarriedCommandLineTest(DeckTest):
         self.assertEqual((code, said.strip()), (1, f"{repo} is already the project repo"))
         # The labels are read from GitHub as the deck's own sign-in, which the Keychain does not keep: nothing is sent.
         unread = self.failing()["labels-repo"]
-        self.assertEqual((unread["fix"], unread["detail"]),
-                         (system.deck_line("signin"), f"FinkyDeck is not signed in to GitHub; {github.SIGN_IN}"))
+        self.assertEqual((unread["fix"], unread["detail"], unread["action"]),
+                         (system.deck_line("signin"), "FinkyDeck is not signed in to GitHub", {"kind": "signin"}))
         # A project whose origin is not on GitHub is listed with its fix.
         subprocess.run(["git", "remote", "set-url", "origin", "https://gitlab.com/someone/demo-repo.git"], cwd=repo, check=True)
         problem = self.failing()["project-repo"]

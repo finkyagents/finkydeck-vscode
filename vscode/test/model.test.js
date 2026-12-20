@@ -1060,16 +1060,16 @@ test("Setup lists each failing check with its fix, and nothing once all pass", (
   const report = { ok: false, checks: [
     { id: "python", label: "Python 3.12.1", ok: true, fix: "" },
     { id: "tool-codex", label: "codex on PATH", ok: false, fix: "brew install --cask codex", detail: "/usr/bin:/bin" },
-    { id: "projects", label: "At least one project", ok: false, fix: "FinkyDeck: Add workspace folder as project" },
+    { id: "projects", label: "At least one project", ok: false, fix: "FinkyDeck: Add workspace folder as project, or python3 -m deck add-project <path>" },
   ] };
   assert.deepEqual(model.setupRows({ report }).map((c) => [c.id, c.label, c.fix, c.detail, c.action]), [
     ["tool-codex", "codex on PATH", "brew install --cask codex", "/usr/bin:/bin", undefined],
-    ["projects", "At least one project", "FinkyDeck: Add workspace folder as project", "", "addProject"]]);
+    ["projects", "At least one project", "Add workspace folder as project", "", "addProject"]]);
   assert.deepEqual(model.setupRows({ report: { ok: true, checks: [report.checks[0]] } }), []);
   assert.deepEqual(model.setupRows(null), []);
   assert.equal(model.setupRows({ missing: true, platform: "darwin" })[0].fix, "brew install python@3.12");
   assert.equal(model.setupRows({ missing: true, platform: "linux" })[0].fix, "Install Python 3.11 or newer");
-  assert.deepEqual([model.setupRows({ error: "Traceback" })[0].detail, model.setupRows({ error: "Traceback" })[0].action], ["Traceback", "doctor"]);
+  assert.deepEqual(["detail", "action", "fix"].map((key) => model.setupRows({ error: "Traceback" })[0][key]), ["Traceback", "doctor", "Check setup"]);
   // Setup shows whether the deck runs or not.
   assert.equal(model.deckModel({ state: null, offline: "stopped", url: "u", now: 0, versions: {}, setup: { report } }).setup.length, 2);
   const running = model.deckModel({ state: { runner: { slots: 3, in_use: 0, windows: [] }, tasks: [], deck: { pid: 2, started: 0, version: "0.6.0" } },
@@ -1104,6 +1104,114 @@ test("a project's setup gaps offer Trust folder and Create labels, and the sideb
                  undefined, folder);
   }  // Create labels asks the deck for what its confirm showed: that repository, those labels.
   assert.deepEqual(model.labelsCommand(rows[1]), ["labels", "web", "--repo=o/web", "--label=parked", "--json"]);
+});
+
+// The label check of a project whose issues repository's labels the deck could not read, as doctor reports it: for
+// lack of a sign-in, or because GitHub refused a signed-in read.
+const UNREAD = "The deck could not read o/web's labels, so it cannot tell whether o/web has those it sets on issues.";
+const unreadLabels = (deckLine, kind, detail) => ({ ok: false, checks: [{ id: "labels-web", label: UNREAD, ok: false,
+  fix: kind === "signin" ? `${deckLine} signin` : `${deckLine} doctor`, detail, action: { kind } }] });
+const RUNNING = { runner: { slots: 3, in_use: 0, windows: [] }, tasks: [], deck: { pid: 2, started: 0, version: "0.6.0" } };
+
+test("labels unread for lack of a sign-in offer Sign in to GitHub while the deck runs, and Start the deck first while it does not", () => {
+  for (const deckLine of ["python3 -m deck", "py -m deck"]) {
+    const report = unreadLabels(deckLine, "signin", "FinkyDeck is not signed in to GitHub");
+    const [running] = model.deckModel({ state: RUNNING, offline: null, url: "u", now: 0, versions: { extension: "0.6.0" }, setup: { report } }).setup;
+    assert.deepEqual([running.label, running.fix, running.action], [UNREAD, "Sign in to GitHub", "githubSignIn"]);
+    assert.match(running.detail, /not signed in to GitHub/);
+    for (const offline of ["stopped", "unanswering"]) {
+      const [stopped] = model.deckModel({ state: null, offline, url: "u", now: 0, versions: {}, setup: { report } }).setup;
+      // A sign-in asks the deck, so with none answering it could only fail: Start comes first.
+      assert.deepEqual([stopped.fix, stopped.action], ["Start the deck", "start"], offline);
+      assert.match(stopped.detail, /^Start the deck first, then sign in to GitHub/, offline);
+    }
+    assert.deepEqual(model.setupRows({ report }, { running: true }).map((r) => r.action), ["githubSignIn"]);
+    assert.deepEqual(model.setupRows({ report }).map((r) => r.action), ["start"]);
+    for (const running of [true, false]) {
+      for (const row of model.setupRows({ report }, { running })) {
+        assert.doesNotMatch(`${row.fix}\n${row.detail}`, /-m deck/);
+      }
+    }
+  }
+});
+
+test("labels GitHub refused to read for a signed-in deck offer Check setup again, with GitHub's words as the detail", () => {
+  const said = "GitHub refused GET /repos/o/web/labels (401): Bad credentials";
+  for (const deckLine of ["python3 -m deck", "py -m deck"]) {
+    for (const running of [true, false]) {
+      const [row] = model.setupRows({ report: unreadLabels(deckLine, "recheck", said) }, { running });
+      assert.deepEqual([row.label, row.fix, row.action, row.detail], [UNREAD, "Check setup", "doctor", said]);
+    }
+  }
+});
+
+test("no config.toml offers Start the deck, which writes it, or the Settings tab while a deck runs", () => {
+  const report = { ok: false, checks: [{ id: "config", label: "Settings in /h/config.toml", ok: false, fix: "py -m deck init",
+                                         detail: "there is no config.toml", action: { kind: "init" } }] };
+  const [stopped] = model.setupRows({ report });
+  assert.deepEqual([stopped.fix, stopped.action], ["Start the deck", "start"]);
+  assert.match(stopped.detail, /writes a config\.toml/);
+  const [running] = model.setupRows({ report }, { running: true });
+  assert.deepEqual([running.fix, running.action], ["Open settings", "openSettings"]);
+});
+
+// Every check `deck doctor --json` can fail, on macOS and on Windows, with the fix it gives.
+function everyFailingCheck(deckLine, install) {
+  const fail = (id, fix, action, detail = "") => ({ id, label: `Check ${id}`, ok: false, fix, detail, ...(action ? { action } : {}) });
+  return [
+    fail("python", install.python), fail("tool-git", install.git, null, "no git on the deck's PATH"),
+    fail("config", `${deckLine} init`, { kind: "init" }, "there is no config.toml"),
+    fail("config", "fix /h/config.toml", null, "Expected '=' after a key"),
+    fail("projects", `FinkyDeck: Add workspace folder as project, or ${deckLine} add-project <path>`),
+    fail("project-web", "clone it to /w/web, or remove [projects.web] from /h/config.toml"),
+    fail("project-web", "git -C /w/web remote add origin https://github.com/OWNER/NAME.git", null, "its origin remote is not on github.com"),
+    fail("sandbox-web", "remove test and prepare under [projects.web] in /h/config.toml"),
+    fail("trust-web-0", "cd /w/web && claude", { kind: "trust", folder: "/w/web" }),
+    fail("trust-web-1", "correct add_dirs under [projects.web] in /h/config.toml"),
+    fail("labels-web", `${deckLine} signin`, { kind: "signin" }, "FinkyDeck is not signed in to GitHub"),
+    fail("labels-web", `${deckLine} doctor`, { kind: "recheck" }, "GitHub refused GET /repos/o/web/labels (403): Forbidden"),
+    fail("labels-web", `${deckLine} labels web`, { kind: "labels", project: "web", repo: "o/web", labels: ["parked"] }),
+    fail("skills-path-web", "correct skills_path or base under [projects.web], or the deck's, in /h/config.toml"),
+    fail("skills-read-web", "let the user the deck runs as read that folder, then run doctor again"),
+    fail("skill-web-dev", "correct workflows.dev under [projects.web] in /h/config.toml, or add the skill"),
+    fail("copilot-signin-web", "copilot login"),
+    // A check a newer or older deck words with its own command line, which the installed extension cannot run.
+    fail("future", `${deckLine} something`, { kind: "unknown" }, `the deck says: sign in with: ${deckLine} signin`),
+  ];
+}
+
+test("no Setup row built from any failing check doctor can return shows a deck command line", () => {
+  const platforms = [["python3 -m deck", { python: "brew install python@3.12", git: "xcode-select --install" }],
+                     ["py -m deck", { python: "winget install Python.Python.3.12", git: "winget install Git.Git" }]];
+  for (const [deckLine, install] of platforms) {
+    const checks = everyFailingCheck(deckLine, install);
+    for (const running of [true, false]) {
+      const rows = model.setupRows({ report: { ok: false, checks } }, { running });
+      assert.equal(rows.length, checks.length);
+      for (const row of rows) {
+        assert.doesNotMatch(row.fix, /-m deck/, `${row.id} ${deckLine}`);
+        assert.doesNotMatch(row.detail, /-m deck/, `${row.id} ${deckLine}`);
+      }
+    }
+  }
+});
+
+test("the setup notice names the first row and points to Setup, adding the fix only when it is a button's name", () => {
+  const notice = (checks, running = false) => model.setupNotice(model.setupRows({ report: { ok: false, checks } }, { running }));
+  assert.equal(notice(unreadLabels("py -m deck", "signin", "x").checks),
+               `Deck setup: ${UNREAD.replace(/\.$/, "")}. Fix it with Start the deck under Setup in the FinkyDeck sidebar.`);
+  assert.equal(notice(unreadLabels("py -m deck", "signin", "x").checks, true),
+               `Deck setup: ${UNREAD.replace(/\.$/, "")}. Fix it with Sign in to GitHub under Setup in the FinkyDeck sidebar.`);
+  assert.equal(notice([{ id: "tool-codex", label: "codex on PATH", ok: false, fix: "brew install --cask codex" }]),
+               "Deck setup: codex on PATH. See Setup in the FinkyDeck sidebar.");
+  assert.equal(model.setupNotice([]), "");
+});
+
+test("a sign-in is followed by a fresh Setup check only while Setup holds a row the sign-in fixes", () => {
+  assert.equal(model.setupWantsSignIn({ report: unreadLabels("py -m deck", "signin", "x") }), true);
+  assert.equal(model.setupWantsSignIn({ report: unreadLabels("py -m deck", "recheck", "x") }), false);
+  assert.equal(model.setupWantsSignIn({ report: { ok: true, checks: [{ id: "labels-web", ok: true, action: {} }] } }), false);
+  for (const none of [null, { missing: true }, { error: "Traceback" }, { report: {} }]) assert.equal(model.setupWantsSignIn(none), false);
 });
 
 test("a held task's sidebar card lists Retry as a button beside its reason", () => {
