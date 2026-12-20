@@ -279,11 +279,13 @@ def end_turn(path, number, job):
     held = path / f"{number}.json"
     for sig in (signal.SIGTERM, system.KILL):
         deadline, sent = time.monotonic() + STOP_SECONDS, False
-        while time.monotonic() < deadline:
+        while True:  # it looks once more after the last wait, which a busy machine may end past the deadline
             noted = read_text(path / f"{number}.pid").strip()
             group = int(noted) if noted.isdigit() else None
             if not system.lock_held(held, system.open_to_move) and not system.detached_alive(job, group):
                 return True
+            if time.monotonic() >= deadline:
+                break
             if not sent:
                 system.end_detached(job, group, sig)
                 sent = group is not None
