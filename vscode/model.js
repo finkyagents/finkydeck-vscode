@@ -938,13 +938,14 @@ function boardProblems(boards, error) {
 
 /**
  * What a change the deck announced has the extension read again: a sign-in that changed changes what the GitHub rows
- * and the board list say, so both are read again; a board topic reads that board; any other topic, the state.
+ * and the board list say, so both are read again; `boards` reads the board list, a board topic that board, and any
+ * other topic the state.
  * @param {string[]} topics @returns {{ github: boolean, boards: boolean, state: boolean, board: string[] }}
  */
 function heardReads(topics) {
   const all = topics.includes("*");
   const signin = all || topics.includes("signin");
-  return { github: signin, boards: signin, state: all || topics.some((topic) => !topic.startsWith("board:")),
+  return { github: signin, boards: signin || topics.includes("boards"), state: all || topics.some((topic) => !topic.startsWith("board:")),
            board: all ? ["*"] : topics.filter((topic) => topic.startsWith("board:")).map((topic) => topic.slice("board:".length)) };
 }
 

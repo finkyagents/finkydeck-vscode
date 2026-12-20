@@ -618,7 +618,7 @@ def reload(cfg):
         for name, project in settings["projects"].items():
             found[("project", name)] = {key: str(value) if key == "path" else value for key, value in project.items()}
         return found
-    before, after = flat(cfg), flat(fresh)
+    before, after, listed = flat(cfg), flat(fresh), board.repos(cfg).keys()
     changed = sorted({key for key in before.keys() | after.keys() if before.get(key) != after.get(key)})
     restart = [key for scope, key in changed if scope == "deck" and key in config.RESTART]
     for key, value in fresh.items():
@@ -626,6 +626,8 @@ def reload(cfg):
             cfg[key] = value
     board.configure(cfg)
     events.bump("status")
+    if board.repos(cfg).keys() != listed:  # the board list is read for these
+        events.bump("boards")
     if ("deck", "github_app_client_id") in changed:  # Setup offers the sign-in once there is an App to sign in with
         events.bump("signin")
     return {"applied": [{"scope": scope, "key": key} for scope, key in changed if key not in restart or scope != "deck"],

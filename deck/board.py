@@ -59,8 +59,9 @@ WAKE = threading.Event()  # set to run the loop's next pass now
 CACHE = {}  # "owner/n" -> the board as last read
 WATCHED = {}  # "owner/n" -> watched until
 GONE = {}  # "owner/n" -> when forget_gone or forget dropped it: a read that began before then keeps nothing
-# The board list as last read; `signed` counts the sign-ins and sign-outs since the deck started (relist).
-LISTED: dict[str, Any] = {"at": 0, "boards": None, "problems": [], "signed": 0}
+# The board list as last read, for the issue repositories `repos`; `signed` counts the sign-ins and sign-outs since the
+# deck started (relist).
+LISTED: dict[str, Any] = {"at": 0, "boards": None, "problems": [], "signed": 0, "repos": []}
 PERSONAL: dict[str, bool] = {}  # an owner's login in lower case -> whether it is a personal account, as GitHub last said
 VIEWER: dict[str, str | None] = {"login": None}
 
@@ -274,9 +275,11 @@ def owner_boards(cfg, login):
 
 def boards(cfg, max_age=None):
     """The boards of the configured projects' owners, newest first: {boards, problems}. Read at most every
-    BOARDS_AGE seconds, and again after a sign-in or sign-out (relist)."""
+    BOARDS_AGE seconds, and again after a sign-in or sign-out (relist) or once the projects' issue repositories
+    are others."""
+    asked = sorted(repos(cfg))
     with BOARD_LOCK:
-        if LISTED["boards"] is not None and time.time() - LISTED["at"] < (BOARDS_AGE if max_age is None else max_age):
+        if LISTED["boards"] is not None and LISTED["repos"] == asked and time.time() - LISTED["at"] < (BOARDS_AGE if max_age is None else max_age):
             return {"boards": list(LISTED["boards"]), "problems": list(LISTED["problems"])}
         signed = LISTED["signed"]
     began, found, problems, unread = time.time(), [], [], False
@@ -285,7 +288,7 @@ def boards(cfg, max_age=None):
         found, problems, unread = found + listed, problems + failed, unread or missed
     with BOARD_LOCK:
         if LISTED["signed"] == signed:  # a list read under a sign-in that has changed since is not kept
-            LISTED.update(at=time.time(), boards=found, problems=problems)
+            LISTED.update(at=time.time(), boards=found, problems=problems, repos=asked)
     if not unread:
         forget_gone({board["key"] for board in found}, began, signed)
     return {"boards": list(found), "problems": problems}
