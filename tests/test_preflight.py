@@ -27,6 +27,7 @@ def as_if_on(windows):
 class PreflightTest(ProjectTest):
     def setUp(self):
         super().setUp()
+        self.enterContext(patch.object(system, "SANDBOX", not system.WINDOWS))  # as the deck itself has it
         self.widgets()
         # No test command: Windows has no test sandbox and fails a check for one (sandbox_check), which only the
         # tests of that check want.

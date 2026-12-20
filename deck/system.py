@@ -1,17 +1,17 @@
 """The calls that tie the deck to one operating system. Every other module reaches them through here, so a
 port to another platform has this one module to change.
 
-Today: an exclusive lock on a file, opening a file or a folder without following a link at its path, reading the
-plain files of a folder that code the deck does not trust wrote to, whether a
-file is the user's own and only theirs to write, running a command inside a folder given as an open
-descriptor, whether a process runs, when it began and the environment it was started with, starting a command in a process group of its own and ending that group,
+Today: an exclusive lock on a file, opening a file or a folder without following a link at its path, listing a folder
+held open and opening or deleting what is in it, reading the plain files of a folder that code the deck does not
+trust wrote to, whether a file is the user's own and only theirs to write, running a command inside a folder given as
+an open descriptor, whether a process runs, when it began and the environment it was started with, starting a command in a process group of its own and ending that group,
 starting one that outlives the deck, leaves its pid and exit status in files and holds a lock while it runs,
 starting a command in a sandbox and what that sandbox blocks, waiting until a pipe has something to read,
 how to install each command the deck runs, where Claude Code's managed settings live, the deck as a login service (a launchd LaunchAgent):
 defining and loading it, whether it runs as one, and unloading it, which Windows refuses, and a secret kept in the login Keychain,
 or on Windows in Credential Manager, and a file or folder only the user may reach.
 
-The locks, the opens, the private file and the process groups (a Job Object) have a Windows path too, so the deck imports and its tests run there, and remove_tree removes a folder Windows holds on to."""
+The locks, the opens, the folder held open, the private file and the process groups (a Job Object) have a Windows path too, so the deck imports and its tests run there, and remove_tree removes a folder Windows holds on to."""
 import contextlib
 import ctypes
 import errno
@@ -137,8 +137,10 @@ def open_no_follow(path, flags, mode=0o600, dir_fd=None):
     someone pointed elsewhere. A file it creates gets `mode`, 0600 unless asked otherwise. With `dir_fd`,
     `path` is a name inside the folder open as that descriptor. Only the last name is checked: a folder
     above it may be a link."""
+    if WINDOWS and dir_fd is not None and not flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+        return read_in(path, dir_fd)
     if WINDOWS:
-        return open_no_reparse(path, flags, mode, dir_fd)
+        return open_no_reparse(path, flags, mode, folder=dir_fd)
     return os.open(path, flags | os.O_NOFOLLOW, mode, dir_fd=dir_fd)
 
 
@@ -148,28 +150,33 @@ def is_link(found):
     return stat.S_ISLNK(found.st_mode) or bool(reparse)
 
 
-def refuse_link(path, dir_fd):
+def refuse_link(path):
     """os.lstat of `path`, or an OSError when it is a link."""
-    found = os.lstat(path, dir_fd=dir_fd)
+    found = os.lstat(path)
     if is_link(found):
         raise OSError(errno.ELOOP, "A link, not the file itself", str(path))
     return found
 
 
-def open_no_reparse(path, flags, mode, dir_fd, opener=None):
+def open_no_reparse(path, flags, mode, opener=None, folder=None):
     """open_no_follow on Windows, which has no O_NOFOLLOW: its open follows a symbolic link or a junction.
     The path is checked before the open, and again after it, for no link and for the very file the
     descriptor has open; a file opened to be truncated is truncated only once both checks pass. What that
     leaves open beside O_NOFOLLOW: a link put there between the first check and the open is followed, so an
     open that creates a file has created it where the link leads before it is refused. O_BINARY: the deck
-    writes its own line endings. `opener`, os.open unless given, opens as os.open does."""
+    writes its own line endings. `opener`, os.open unless given, opens as os.open does. With `folder`, `path` is
+    a name in the folder open as that descriptor (path_in), and a file opened anywhere else is refused."""
+    if folder is not None:
+        path = path_in(folder, path)
     with contextlib.suppress(FileNotFoundError):  # one the open will create
-        refuse_link(path, dir_fd)
-    handle = (opener or os.open)(path, flags & ~os.O_TRUNC | getattr(os, "O_BINARY", 0), mode, dir_fd=dir_fd)
+        refuse_link(path)
+    handle = (opener or os.open)(path, flags & ~os.O_TRUNC | getattr(os, "O_BINARY", 0), mode)
     try:
-        found, opened = refuse_link(path, dir_fd), os.fstat(handle)
+        found, opened = refuse_link(path), os.fstat(handle)
         if (found.st_dev, found.st_ino) != (opened.st_dev, opened.st_ino):
             raise OSError(errno.ELOOP, "Another file was put in its place while it opened", str(path))
+        if folder is not None:
+            refuse_outside(msvcrt.get_osfhandle(handle), folder)
         if flags & os.O_TRUNC:
             os.ftruncate(handle, 0)
     except BaseException:
@@ -180,23 +187,65 @@ def open_no_reparse(path, flags, mode, dir_fd, opener=None):
 
 def open_folder(path, dir_fd=None, follow=False):
     """The folder at `path` open as a descriptor, for names inside it (dir_fd) and for in_folder. A link at
-    `path` is refused unless `follow`. Windows opens no folder as a descriptor and takes no dir_fd: there
-    it is refused."""
+    `path` is refused unless `follow`. On Windows no one can rename, replace or delete the folder while it is
+    open (see HELD), and `dir_fd`, as everywhere here, is a folder this opened."""
     if WINDOWS:
-        raise OSError(errno.ENOSYS, "Windows opens no folder as a descriptor", str(path))
+        return hold_folder(path, dir_fd, follow)
     return os.open(path, os.O_RDONLY | os.O_DIRECTORY | (0 if follow else os.O_NOFOLLOW), dir_fd=dir_fd)
+
+
+def inner_folder(folder, name):
+    """open_folder of `name` in the folder open as `folder`, to go on from in its place: `folder` is closed, or on
+    Windows kept open until close_folder closes both, so that no folder on the way is replaced meanwhile."""
+    inner = open_folder(name, dir_fd=folder)
+    if WINDOWS:
+        return Below.made(inner, folder)
+    os.close(folder)
+    return inner
+
+
+def close_folder(folder):
+    """Close a folder that open_folder or inner_folder opened, with every folder held for it."""
+    while folder is not None:
+        above = getattr(folder, "above", None)
+        os.close(folder)
+        folder = above
 
 
 @contextlib.contextmanager
 def held_folder(path):
     """The folder at `path` held open as a descriptor while the block runs, so it is still that one whatever is put at
-    `path` meanwhile; None on Windows, which opens no folder."""
-    held = None if WINDOWS else open_folder(path)
+    `path` meanwhile, or on Windows so that nothing can be."""
+    held = open_folder(path)
     try:
         yield held
     finally:
-        if held is not None:
-            os.close(held)
+        close_folder(held)
+
+
+def names_in(folder):
+    """The names of everything in the folder open as `folder`."""
+    if not WINDOWS:
+        with os.scandir(folder) as entries:
+            return [entry.name for entry in entries]
+    try:
+        with in_place(folder) as path, os.scandir(path) as entries:
+            return [entry.name for entry in entries]
+    except FileNotFoundError:  # in_place holds no empty folder
+        return []
+
+
+def unlink_in(name, folder):
+    """Delete the file `name`, or a link there and not what it leads to, in the folder open as `folder`; a folder
+    there is an OSError."""
+    if not WINDOWS:
+        os.unlink(name, dir_fd=folder)
+        return
+    # Without FILE_FLAG_BACKUP_SEMANTICS Windows opens no folder. What is deleted is what was opened, then found here,
+    # and shared with no one for deletion, so no one can move it elsewhere between the two.
+    with opened(open_entry(name, folder, DELETE, FILE_SHARE_READ_WRITE, FILE_FLAG_OPEN_REPARSE_POINT)) as handle:
+        if not advapi32().SetFileInformationByHandle(handle, FILE_DISPOSITION_INFO, ctypes.pointer(ctypes.c_ubyte(1)), 1):
+            raise OSError(errno.EACCES, f"Windows did not delete it (Windows error {last_error()})", name)
 
 
 def plain_files(folder, held, most, size):
@@ -207,19 +256,12 @@ def plain_files(folder, held, most, size):
     `held` is the folder above it, which that code could have moved, as held_folder gave it before the code ran:
     `folder` is the one of its name in there. No link is followed, one at `folder` included (an OSError), and each
     file is read through the descriptor it was checked by, inside the folder opened here, so one swapped for a
-    link meanwhile leads nowhere. Windows, with no folder open, reaches each by its path, and refuses a link at
-    `folder` or the folder above it."""
-    handle = None if held is None else open_folder(Path(folder).name, dir_fd=held)
+    link meanwhile leads nowhere."""
+    handle = open_folder(Path(folder).name, dir_fd=held)
     try:
-        if handle is None:
-            refuse_link(Path(folder).parent, None)
-            refuse_link(folder, None)
-        with os.scandir(folder if handle is None else handle) as entries:
-            names = sorted(entry.name for entry in entries)
         taken, left = {}, []
-        for name in names:
-            path = Path(folder) / name if handle is None else name
-            held = plain_file(path, size, handle) if len(taken) < most else None
+        for name in sorted(names_in(handle)):
+            held = plain_file(name, size, handle) if len(taken) < most else None
             if held is None:
                 left.append(name)
             else:
@@ -227,8 +269,7 @@ def plain_files(folder, held, most, size):
                 size -= len(held)
         return taken, left
     finally:
-        if handle is not None:
-            os.close(handle)
+        close_folder(handle)
 
 
 def plain_file(path, size, dir_fd):
@@ -268,8 +309,147 @@ IN_FOLDER = "import os, sys; fd = int(sys.argv[1]); os.fchdir(fd); os.close(fd);
 
 def in_folder(handle, args):
     """The command line that runs `args` inside the folder open as the descriptor `handle`, which the
-    caller passes to the child (pass_fds) and closes itself."""
+    caller passes to the child (pass_fds) and closes itself. On Windows that is `args` as they are, as the
+    command starts in the folder: running_in gives what to start either with."""
+    if WINDOWS:
+        return args
     return [sys.executable, "-I", "-S", "-c", IN_FOLDER, str(handle), *args]
+
+
+@contextlib.contextmanager
+def running_in(handle, cwd):
+    """What to start in_folder's command with, for a command that ends with the block: the working folder, `cwd` or on
+    Windows the path of the folder open as `handle`, held where it is (in_place); and the descriptors to pass it."""
+    if not WINDOWS:
+        yield cwd, (handle,)
+        return
+    with in_place(handle) as path:
+        plain = without_prefix(path)
+        # Without the prefix Windows reads a path its own way, dropping a name's trailing dots and spaces, say
+        if os.path.abspath(plain) != plain:  # noqa: PTH100 -- how Windows itself reads it; resolve follows links
+            raise OSError(errno.EINVAL, "Without its prefix, Windows would read the folder's path as another", plain)
+        yield plain, ()
+
+
+# Windows has no dir_fd and gives a command no open folder to run in, so there the deck reaches what is in a folder by
+# its path, and keeps that path from leading anywhere else. A folder is opened to be listed, which Windows counts as
+# an access, without sharing its deletion: no one can then rename, replace or delete it. Each folder on the way to it
+# is held the same. What is opened by such a path is kept only when the handle itself is found to be in the folder.
+# What is left is an empty folder, which Windows lets anyone turn into a junction, held or not: in_place.
+HELD = 0x1  # FILE_LIST_DIRECTORY, or of a file FILE_READ_DATA
+GENERIC_READ = 0x80000000
+DELETE, FILE_DISPOSITION_INFO = 0x10000, 4
+FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT = 0x02000000, 0x00200000
+OPEN_AS_IS = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT  # a folder, and a link rather than where it leads
+FILE_SHARE_READ_WRITE, FILE_SHARE_ALL, OPEN_EXISTING = 0x3, 0x7, 3  # 0x7: read, write, delete
+ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, INVALID_HANDLE = 2, 3, ctypes.c_void_p(-1).value
+
+
+class Below(int):
+    """The descriptor of a folder inner_folder opened on Windows, with that of the folder `above` it, held as long."""
+
+    above: int
+
+    @classmethod
+    def made(cls, handle, above):
+        found = cls(handle)
+        found.above = above
+        return found
+
+
+def open_handle(path, access, share, flags):
+    """A handle to what is at `path` on Windows; a FileNotFoundError when nothing is."""
+    handle = advapi32().CreateFileW(str(path), access, share, None, OPEN_EXISTING, flags, None)
+    code = last_error()
+    if handle in (None, INVALID_HANDLE):
+        missing = code in (ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND)
+        raise OSError(errno.ENOENT if missing else errno.EACCES, f"Windows could not open it (Windows error {code})", str(path))
+    return handle
+
+
+def open_entry(name, folder, access, share, flags):
+    """open_handle of `name` in the folder open as `folder`; what opened anywhere else is refused."""
+    handle = open_handle(path_in(folder, name), access, share, flags)
+    try:
+        refuse_outside(handle, folder)
+    except BaseException:
+        advapi32().CloseHandle(handle)
+        raise
+    return handle
+
+
+def read_in(name, folder):
+    """open_no_follow of a file to read in the folder open as `folder`, on Windows. The name is opened as itself, a link
+    and never where it leads, then refused if it is one: a link put there at any moment leads nowhere."""
+    handle = open_entry(name, folder, GENERIC_READ, FILE_SHARE_READ_WRITE, FILE_FLAG_OPEN_REPARSE_POINT)
+    try:
+        if file_kind(handle)[0] & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise OSError(errno.ELOOP, "A link, not the file itself", name)
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    except BaseException:
+        advapi32().CloseHandle(handle)
+        raise
+
+
+def hold_folder(path, folder, follow):
+    """open_folder on Windows."""
+    flags = FILE_FLAG_BACKUP_SEMANTICS if follow else OPEN_AS_IS
+    handle = open_handle(path, HELD, FILE_SHARE_READ_WRITE, flags) if folder is None else \
+        open_entry(path, folder, HELD, FILE_SHARE_READ_WRITE, flags)
+    try:
+        attributes = file_kind(handle)[0]
+        if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT and not follow:
+            raise OSError(errno.ELOOP, "A link, not the folder itself", str(path))
+        if not attributes & stat.FILE_ATTRIBUTE_DIRECTORY:
+            raise OSError(errno.ENOTDIR, "Not a folder", str(path))
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    except BaseException:
+        advapi32().CloseHandle(handle)
+        raise
+
+
+def path_in(folder, name):
+    """The path of `name` in the folder open as `folder` on Windows, which must name one thing there: not a path, nor
+    with a colon a drive or another stream of a file."""
+    if name in ("", ".", "..") or set(name) & set("\\/:"):
+        raise OSError(errno.EINVAL, "Not the name of one file or folder", name)
+    return str(Path(final_path(msvcrt.get_osfhandle(folder))) / name)
+
+
+def refuse_outside(handle, folder):
+    """An OSError unless what is open as the Windows `handle` is directly in the folder open as `folder`."""
+    path, above = final_path(handle), final_path(msvcrt.get_osfhandle(folder))
+    # As text: Path on Windows ignores case, and a folder whose case allows it may hold two names that differ in it alone
+    if str(Path(path).parent) != str(Path(above)):
+        raise OSError(errno.ELOOP, "Reached through a link, not in the folder itself", path)
+
+
+@contextlib.contextmanager
+def in_place(folder):
+    """The path of the folder open as `folder` on Windows, which leads there and nowhere else while the block runs: one
+    thing in it is held open too, so no one can empty it and make it a junction. That is .git if it is there, which
+    nothing git does in a worktree removes. A FileNotFoundError when the folder is empty."""
+    path = final_path(msvcrt.get_osfhandle(folder))
+    with os.scandir(path) as entries:
+        names = sorted((entry.name for entry in entries), key=lambda name: name.lower() != ".git")
+    if not names:
+        raise OSError(errno.ENOENT, "The folder is empty", path)
+    for name in names:
+        with contextlib.suppress(FileNotFoundError, PermissionError):  # gone since, or held by another: try the next
+            handle = open_entry(name, folder, HELD, FILE_SHARE_READ_WRITE, OPEN_AS_IS)
+            break
+    else:
+        raise OSError(errno.EACCES, "Windows let the deck open nothing in the folder", path)
+    with opened(handle):
+        yield path
+
+
+def without_prefix(path):
+    """A path final_path gave, as a command takes its working folder: without the prefix that asks Windows to read it
+    as it is written."""
+    if path.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + path.removeprefix("\\\\?\\UNC\\")
+    return path.removeprefix("\\\\?\\")
 
 
 # Windows locks bytes, not a file, and no one else may read or write a locked byte: the deck locks one byte
@@ -778,9 +958,8 @@ CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE, CRED_MAX_BLOB, ERROR_NOT_FOUND = 
 # from above) with one entry: full control for the user, and with OICI inherited by everything a folder holds.
 SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, DACL_SECURITY_INFORMATION = 1, 0x1, 0x4
 PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER, SDDL_REVISION_1 = 0x80000000, 0x8, 1, 1
-GENERIC_READ_WRITE, FILE_SHARE_READ_WRITE, CREATE_NEW, FILE_ATTRIBUTE_NORMAL = 0xC0000000, 0x3, 1, 0x80
-ERROR_FILE_EXISTS, INVALID_HANDLE = 80, ctypes.c_void_p(-1).value
-GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, OPEN_ALWAYS = 0x40000000, 0x80, 0x7, 4  # 0x7: read, write, delete
+GENERIC_READ_WRITE, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, ERROR_FILE_EXISTS = 0xC0000000, 1, 0x80, 80
+GENERIC_WRITE, FILE_READ_ATTRIBUTES, OPEN_ALWAYS = 0x40000000, 0x80, 4
 ENTRY = re.compile(r"\((\w+);[^;]*;[^;]*;[^;]*;[^;]*;([^;)]*)")  # an entry of an access list in SDDL: its kind and SID
 ACE = re.compile(r"\((\w+);(\w*);([^;]*);[^;]*;[^;]*;([^;)]*)")  # the same with its flags and rights
 # SYSTEM and the Administrators, who may make any file on this computer theirs anyway, and the rights that only read
@@ -793,8 +972,7 @@ OWNER_RIGHTS = "S-1-3-4"
 # reads its owner and list, WRITE_DAC and WRITE_OWNER change them, and FILE_READ_DATA (a folder's listing), shared
 # with no one for deletion, keeps anyone from removing, renaming or replacing it while it is open. Windows renames no
 # folder that holds an open file, so the folders above it stay where they are too.
-READ_CONTROL, WRITE_DAC, WRITE_OWNER, FILE_READ_DATA, OPEN_EXISTING = 0x20000, 0x40000, 0x80000, 0x1, 3
-OPEN_AS_IS = 0x02000000 | 0x00200000  # FILE_FLAG_BACKUP_SEMANTICS opens a folder, FILE_FLAG_OPEN_REPARSE_POINT a link
+READ_CONTROL, WRITE_DAC, WRITE_OWNER, FILE_READ_DATA = 0x20000, 0x40000, 0x80000, 0x1
 
 
 class Security(ctypes.Structure):  # SECURITY_ATTRIBUTES
@@ -832,9 +1010,10 @@ def advapi32():
              "ConvertSecurityDescriptorToStringSecurityDescriptorW": (flag, (out, number, number, ctypes.POINTER(out), out)),
              "LocalFree": (out, (out,)), "GetCurrentProcess": (out, ()), "CreateDirectoryW": (flag, (text, out)),
              "CreateFileW": (out, (text, number, number, out, number, number, out)), "CloseHandle": (flag, (out,)),
-             "GetFileInformationByHandle": (flag, (out, out)), "GetFinalPathNameByHandleW": (number, (out, out, number, number))}
+             "GetFileInformationByHandle": (flag, (out, out)), "GetFinalPathNameByHandleW": (number, (out, out, number, number)),
+             "SetFileInformationByHandle": (flag, (out, flag, out, number))}
     kernel = ("LocalFree", "GetCurrentProcess", "CreateDirectoryW", "CreateFileW", "CloseHandle", "GetFileInformationByHandle",
-              "GetFinalPathNameByHandleW")
+              "GetFinalPathNameByHandleW", "SetFileInformationByHandle")
     found = {}
     for name, (result, arguments) in calls.items():
         library = "kernel32" if name in kernel else "advapi32"
@@ -1137,10 +1316,10 @@ def open_log(path):
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
     if not WINDOWS:
         return open_no_follow(path, flags)
-    return open_no_reparse(path, flags, 0o600, None, opener=open_movable)
+    return open_no_reparse(path, flags, 0o600, opener=open_movable)
 
 
-def open_movable(path, flags, mode, dir_fd=None):
+def open_movable(path, flags, mode):
     """os.open, for open_log on Windows, of a file to append to that others may read, write, rename or delete
     while it is open."""
     handle = advapi32().CreateFileW(str(path), GENERIC_WRITE | FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, None, OPEN_ALWAYS,
@@ -1160,10 +1339,10 @@ def open_private(path, flags):
     and access list from the moment it is made, so no one else has it open first."""
     if not WINDOWS:
         return open_no_follow(path, flags)
-    return open_no_reparse(path, flags, 0o600, None, opener=create_private)
+    return open_no_reparse(path, flags, 0o600, opener=create_private)
 
 
-def create_private(path, flags, mode, dir_fd=None):
+def create_private(path, flags, mode):
     """os.open, for open_private on Windows, of a file to write that Windows makes with user_only's owner and
     access list as it makes it. One there already is refused, as Windows would keep its list."""
     with user_only() as described:
