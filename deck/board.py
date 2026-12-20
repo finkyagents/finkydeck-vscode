@@ -615,7 +615,9 @@ def sync(key, full=False, cfg=None):
         if entry is None:
             entry = from_disk(key, began)
         try:
-            if entry is not None and not full and began - entry["full_at"] < FULL_EVERY:
+            # A copy from disk may have been read with the names of earlier settings, which no stamp tells.
+            named = entry is not None and entry.get("names", FIRST_NAMES) == names_for(key)
+            if entry is not None and named and not full and began - entry["full_at"] < FULL_EVERY:
                 stamp = stamp_of(key, entry["project"]["id"])
                 if stamp["total"] == entry["stamp"]["total"]:
                     if stamp == entry["stamp"]:
