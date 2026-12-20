@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 from windows_gaps import skip_gaps
 
-from deck import config, github, redact, system, tokens, tools
+from deck import config, github, redact, system, tokens, tools, turns
 
 load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
@@ -577,6 +577,13 @@ class WindowsGroupTest(unittest.TestCase):
         self.assertEqual(self.kernel.open, {})
 
 
+ASK = system.ask  # as it is, before a test fakes it
+
+
+class Plain(turns.Turns):
+    name = "plain"
+
+
 @unittest.skipIf(sys.platform == "win32", "test_turns runs real turns there")
 class WindowsDetachedTest(unittest.TestCase):
     """A command that outlives the deck on Windows, held in a job named after the file its lock is on: kernel32 faked."""
@@ -584,17 +591,26 @@ class WindowsDetachedTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.record = Path(temp.name) / "1.json"
-        self.record.write_text("{}", encoding="utf-8")
+        self.record = Path(temp.name) / "tasks/7/turns/deck-7-1700000000/1.json"
+        self.record.parent.mkdir(parents=True)
+        self.record.write_text('{"agent": "plain"}', encoding="utf-8")
         with self.record.open("rb") as file:
             self.job = system.lock_job(file.fileno())
-        self.kernel, self.locked, self.asked = FakeKernel({}, {70: 0, 71: 0, 80: 0}), False, []
+        self.kernel, self.locked, self.asked, self.moving = FakeKernel({}, {70: 0, 71: 0, 80: 0}), False, [], []
         for name, value in (("WINDOWS", True), ("kernel32", lambda: self.kernel), ("last_error", lambda: self.kernel.error),
                             ("take_lock", self.take_lock), ("release_lock", lambda handle: None), ("ask", self.asked.append),
-                            ("inheriting", lambda handle: {"startupinfo": handle})):
+                            ("inheriting", lambda handle: {"startupinfo": handle}), ("open_movable", self.open_movable)):
             faked = patch.object(system, name, value)
             faked.start()
             self.addCleanup(faked.stop)
+        home = patch.object(config, "HOME", Path(temp.name))
+        home.start()
+        self.addCleanup(home.stop)
+
+    def open_movable(self, path, flags, mode, dir_fd=None):
+        """Windows's open that shares a file's deletion, which a file removed while the deck reads it needs."""
+        self.moving.append(Path(path).name)
+        return os.open(path, flags, mode)
 
     def take_lock(self, handle, wait):
         if self.locked:
@@ -670,6 +686,41 @@ class WindowsDetachedTest(unittest.TestCase):
             self.assertFalse(system.detached_alive(job, 80))
         self.assertEqual(self.kernel.jobs[system.job_name(80)], {80})
         self.assertEqual(self.kernel.open, {})
+
+    def test_the_waiter_and_the_helper_that_asks_it_to_end_run_on_the_python_under_a_virtual_environment(self):
+        # A virtual environment's python.exe on Windows starts the interpreter as its child: the pid the waiter notes
+        # would then lead no process group, and a Ctrl+Break to it would reach no group.
+        base = str(Path(sys.executable).parent / "base" / "python.exe")
+        ran = []
+        with patch.object(sys, "_base_executable", base, create=True):
+            (args, options, _), = self.start()
+            with patch("subprocess.run", lambda args, **options: ran.append(args)):
+                ASK(70)
+        self.assertEqual((args[0], options["cwd"]), (base, Path(base).parent))
+        self.assertEqual([given[0] for given in ran], [base])
+
+    def test_stop_holds_the_job_before_it_reads_the_turn_so_it_ends_what_is_left_once_the_waiter_and_the_agent_end(self):
+        self.start()
+
+        def read(session_id):  # they end as the turn is read, and leave a child: a job's name lasts while a handle holds it
+            if self.job in self.kernel.open.values():
+                self.kernel.jobs[self.job] = {71}
+            else:
+                del self.kernel.jobs[self.job]
+            return "running", ""
+        worker = Plain()
+        with patch.object(worker, "reading", read), patch.object(turns, "STOP_SECONDS", 0.1):
+            worker.stop(self.record.parent.name)
+        self.assertIn(("terminate", self.job), self.kernel.calls)
+        self.assertEqual((self.kernel.jobs[self.job], self.kernel.open), (set(), {}))
+
+    def test_a_turn_s_files_are_read_sharing_their_deletion_so_a_turn_that_cannot_start_removes_its_record(self):
+        Plain().reading(self.record.parent.name)
+        self.assertEqual(turns.read_record(self.record.parent, 1), {"agent": "plain"})
+        with system.held_job(self.record):
+            pass
+        self.assertEqual(sorted(set(self.moving)), ["1.exit", "1.json"])
+        self.assertEqual(self.moving.count("1.json"), 3)  # read as running, read as a record, and its job looked for
 
     def test_a_turn_that_is_over_or_has_no_record_has_no_job_to_end(self):
         for path in (self.record, self.record.with_name("2.json")):

@@ -232,6 +232,24 @@ class TurnTest(DeckTest):
         session, _ = self.settle(Fake(self.script, self.gate), "done")
         self.assertEqual(Fake(self.script, self.gate).conversation(session["sessionId"]), ("Add a file: fine", {}))
 
+    def test_a_turn_that_cannot_start_while_its_record_is_read_still_hides_no_earlier_turn(self):
+        self.start()
+        self.gate.write_text("fine", encoding="utf-8")
+        self.settle(Fake(self.script, self.gate), "done")
+        path, reading = config.HOME / "tasks/7/turns/deck-7-1700000000", []
+
+        def read_and_fail(*args, **options):  # the record held open as the deck reads it, while the start fails
+            reading.append(system.open_to_move(path / "2.json", os.O_RDONLY))
+            raise OSError("no such program")
+        try:
+            with patch("deck.system.start_detached", read_and_fail), self.assertRaisesRegex(tools.Hold, "could not start"):
+                turns.start_turn(path, ["agent"], self.work, ENV, "fake")
+            self.assertFalse((path / "2.json").exists())
+        finally:
+            for handle in reading:
+                os.close(handle)
+        self.assertEqual(Fake(self.script, self.gate).reading(path.name), ("done", ""))
+
     def test_a_relative_deck_home_still_gets_the_turn_s_exit_status(self):
         here = Path.cwd()
         self.addCleanup(os.chdir, here)
@@ -390,7 +408,16 @@ class TurnTest(DeckTest):
         self.assertFalse(system.alive(pid))
 
     def test_a_turn_s_record_is_in_place_while_it_runs(self):
-        session_id = self.start()
+        launch, seen = system.start_detached, []
+
+        def placed_first(args, status, pid, lock, **options):  # the record as it is the moment the waiter starts
+            record = Path(status).with_suffix(".json")
+            seen.append((turns.read_record(record.parent, 1).get("agent"), system.lock_held(record),
+                         list(record.parent.glob("*.tmp"))))
+            return launch(args, status, pid, lock, **options)
+        with patch("deck.system.start_detached", placed_first):
+            session_id = self.start()
+        self.assertEqual(seen, [("fake", True, [])])
         record = turns.last_turn(session_id, ".json")
         self.await_agent()
         self.assertEqual((record.name, turns.read_record(record.parent, 1)["agent"]), ("1.json", "fake"))
