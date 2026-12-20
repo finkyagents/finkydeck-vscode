@@ -328,12 +328,13 @@ def lock_now(handle):
     take_lock(handle, wait=False)
 
 
-def lock_held(path):
-    """Whether something holds a lock on the file at `path`; False when there is no such file. On Windows a child
-    does not hold its parent's lock, so there a command start_detached started counts as holding it while its job
-    runs. The lock is looked at first: the deck lets go of it only once the job holds the command."""
+def lock_held(path, opener=open_no_follow):
+    """Whether something holds a lock on the file at `path`, opened by `opener` as open_no_follow does; False when
+    there is no such file. On Windows a child does not hold its parent's lock, so there a command start_detached
+    started counts as holding it while its job runs. The lock is looked at first: the deck lets go of it only once
+    the job holds the command."""
     try:
-        handle = open_no_follow(path, os.O_RDONLY)
+        handle = opener(path, os.O_RDONLY)
     except OSError:
         return False
     try:
@@ -451,10 +452,17 @@ def start_detached(args, status, pid, lock, **options):
     they run in a job named after that file instead (start_in_lock_job), which lock_held looks for."""
     def waiter(held, *folder):
         paths = (str(Path(status).absolute()), str(Path(pid).absolute()), str(held))
-        return [sys.executable, "-I", "-S", "-c", NOTE_EXIT, *paths, *folder, *args]
+        return [own_python(), "-I", "-S", "-c", NOTE_EXIT, *paths, *folder, *args]
     if WINDOWS:
         return start_in_lock_job(waiter, lock, **options)
     return start_group(waiter(lock), pass_fds=(lock,), **options)
+
+
+def own_python():
+    """The Python the deck runs on, to start a waiter or a helper with. On Windows a virtual environment's python.exe
+    starts that Python as a child of its own, so there it is the one beneath it: a waiter's own pid must lead its
+    process group, which a Ctrl+Break reaches."""
+    return (getattr(sys, "_base_executable", None) or sys.executable) if WINDOWS else sys.executable
 
 
 def end_detached(job, pid, sig):
@@ -646,7 +654,7 @@ def start_in_lock_job(waiter, lock, cwd=None, **options):
         if kept is None:
             raise no_job()
         flags = CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED | CREATE_NO_WINDOW
-        child = subprocess.Popen(waiter(kept, str(folder)), cwd=Path(sys.executable).parent, creationflags=flags,
+        child = subprocess.Popen(waiter(kept, str(folder)), cwd=Path(own_python()).parent, creationflags=flags,
                                  **inheriting(kept), **options)
         try:
             resume_in(job, child.pid)
@@ -672,7 +680,7 @@ def held_job(path):
     job = None
     if WINDOWS:
         with contextlib.suppress(OSError):
-            handle = open_no_follow(path, os.O_RDONLY)
+            handle = open_to_move(path, os.O_RDONLY)
             try:
                 job = kernel32().OpenJobObjectW(JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE, 0, lock_job(handle))
             finally:
@@ -692,7 +700,7 @@ def ask(pid):
     """Send a Ctrl+Break to the process group `pid` leads on a console of its own. One that cannot be sent is left:
     what does not end when asked is made to."""
     with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        subprocess.run([sys.executable, "-I", "-S", "-c", ASK, str(pid)], creationflags=DETACHED_PROCESS, timeout=5,
+        subprocess.run([own_python(), "-I", "-S", "-c", ASK, str(pid)], creationflags=DETACHED_PROCESS, timeout=5,
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
@@ -1274,8 +1282,9 @@ def open_log(path):
 
 
 def open_to_move(path, flags):
-    """open_no_follow of a file that is renamed while it is open, either to read it, there already, or as open_log
-    does. On Windows its handle shares the file's deletion: Windows renames no file that some handle holds without that."""
+    """open_no_follow of a file that is renamed or removed while it is open, either to read it, there already, or as
+    open_log does. On Windows its handle shares the file's deletion: Windows renames or removes no file that some
+    handle holds without that."""
     if not WINDOWS:
         return open_no_follow(path, flags)
     return open_no_reparse(path, flags, 0o600, None, opener=open_movable)
@@ -1291,7 +1300,7 @@ def open_movable(path, flags, mode, dir_fd=None):
     if handle in (None, INVALID_HANDLE):
         raise OSError(f"Windows could not open {path} (Windows error {code})")
     try:
-        return msvcrt.open_osfhandle(handle, appends)
+        return msvcrt.open_osfhandle(handle, flags & (os.O_APPEND | getattr(os, "O_BINARY", 0)))
     except BaseException:
         kernel32().CloseHandle(handle)
         raise
