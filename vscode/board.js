@@ -129,6 +129,20 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     });
   }
 
+  // The sign-in the board `key` was last read with, as the deck tells one from another (GET /api/board's signin), which
+  // is null on a board that has none of its own. undefined once the deck has said that none reads the board.
+  const readWith = (page, key) => page.signins.get(key);
+
+  // That sign-in is another now, or none: a card read with the one before may be one it does not show. So no move is
+  // still on its way here: one not sent yet is not sent, and what comes back for one that was is dropped (write, replace).
+  function signedWith(page, signin) {
+    if (page.signins.has(page.key) && readWith(page, page.key) !== signin) {
+      page.pending.clear();
+      page.moving.clear();
+    }
+    page.signins.set(page.key, signin);
+  }
+
   // Reads the board again. A refusal keeps the board as shown, with the reason above it, unless the deck says that its
   // sign-in may no longer read the board: then nothing of it stays, here or in the page.
   async function load(page) {
@@ -137,6 +151,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       const [owner, number] = page.key.split("/");
       const data = await call("GET", `/api/board?owner=${encodeURIComponent(owner)}&number=${encodeURIComponent(number)}`, undefined, { timeout: 120000 });
       if (mine !== page.reads || page.disposed) return;
+      signedWith(page, data.signin ?? null);
       Object.assign(page, { data, problem: "", unreadable: false });
     } catch (error) {
       if (mine !== page.reads || page.disposed) return;
@@ -144,8 +159,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       page.unreadable = Boolean(error.body && error.body.unreadable === true);
       if (page.unreadable) {
         page.data = null;
-        page.pending.clear();
-        page.moving.clear();
+        signedWith(page, undefined);
         page.panel.title = title(page);
       }
     }
@@ -153,7 +167,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   }
 
   function setUp(panel, key, filter) {
-    const page = { key, panel, data: null, filter: model.boardFilter(filter), pending: new Map(), moving: new Map(), problem: "", unreadable: false,
+    const page = { key, panel, data: null, filter: model.boardFilter(filter), pending: new Map(), moving: new Map(), signins: new Map(), problem: "", unreadable: false,
                    reads: 0, disposed: false, badges: "", timer: null };
     pages.set(key, page);
     panel.iconPath = vscode.Uri.joinPath(media, "deck.svg");
@@ -287,9 +301,10 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     }
   }
 
-  // A write's answer, applied to the board it was made on: the tab may show another board by now.
-  function replace(page, key, row) {
-    if (!row || !page.data || page.key !== key) return;
+  // A write's answer, applied to the board it was made on: the tab may show another board by now, or this one as another
+  // sign-in than `signin`, the one at the write (readWith), reads it.
+  function replace(page, key, row, signin) {
+    if (!row || !page.data || page.key !== key || readWith(page, key) !== signin) return;
     const at = page.data.items.findIndex((r) => r.item === row.item);
     if (at >= 0) page.data.items[at] = row;
     else page.data.items.push(row);
@@ -326,17 +341,18 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     const target = statusId || null;
     if (!page.moving.has(item) && (row.status_id || null) === target) return undefined;
     const key = page.key;
+    const signin = readWith(page, key);
     page.pending.set(item, target);
     post(page);
     // moving: item -> { chain: the last write queued, count: the writes not settled yet }
     const queue = page.moving.get(item) || { chain: Promise.resolve(), count: 0 };
     queue.count += 1;
-    queue.chain = queue.chain.then(() => write(page, key, row, target, offerUndo, queue)).catch(() => undefined);
+    queue.chain = queue.chain.then(() => write(page, key, signin, row, target, offerUndo, queue)).catch(() => undefined);
     page.moving.set(item, queue);
     return queue.chain;
   }
 
-  async function write(page, key, row, target, offerUndo, queue) {
+  async function write(page, key, signin, row, target, offerUndo, queue) {
     const item = row.item;
     const name = `#${row.number || ""}`.trim();
     // Where the card is now: where the move before this one left it, or where it was shown.
@@ -346,9 +362,16 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     const settle = () => {
       queue.count -= 1;
       if (queue.count) return;
-      if (page.moving.get(item) === queue) page.moving.delete(item);
+      if (page.moving.get(item) !== queue) return; // a sign-in since then ended this one, and a newer move may wait
+      page.moving.delete(item);
       if (page.key === key) page.pending.delete(item);
     };
+    if (readWith(page, key) !== signin) {
+      settle();
+      page.panel.webview.postMessage({ command: "moved", item });
+      vscode.window.showErrorMessage(`${name} did not move: the sign-in for its board changed before the move was sent.`);
+      return;
+    }
     if (from === target) {
       settle();
       post(page);
@@ -357,10 +380,11 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     }
     try {
       const answer = await call("POST", "/api/board/move", { item, status_id: target, from });
-      replace(page, key, answer.row);
+      replace(page, key, answer.row, signin);
       settle();
       post(page);
       page.panel.webview.postMessage({ command: "moved", item });
+      if (readWith(page, key) !== signin) return; // no Undo of a card this tab may not show
       // Named from the answer: a card moved to no Status still has a column on a personal account's board.
       const column = page.key === key ? statusName(page, answer.row ? answer.row.status_id : target) : "its new column";
       if (!offerUndo) {
@@ -384,19 +408,22 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
 
   async function priority(page, row, option) {
     const key = page.key;
+    const signin = readWith(page, key);
     const before = { priority: row.priority, priority_id: row.priority_id };
     const name = `#${row.number}'s priority`;
     try {
       const answer = await call("POST", "/api/board/priority", { item: row.item, option });
-      replace(page, key, answer.row);
+      replace(page, key, answer.row, signin);
       post(page);
+      if (readWith(page, key) !== signin) return;
       const set = answer.row ? answer.row.priority_id || null : option || null;
       vscode.window.showInformationMessage(`Set ${name} to ${(answer.row && answer.row.priority) || "none"}`, "Undo").then(async (choice) => {
         if (choice !== "Undo") return;
         if (!undoable(page, key, row.item, (r) => (r.priority_id || null) === set, name)) return;
+        const now = readWith(page, key);
         try {
           const undone = await call("POST", "/api/board/priority", { item: row.item, option: before.priority_id || null });
-          replace(page, key, undone.row);
+          replace(page, key, undone.row, now);
           post(page);
         } catch (error) {
           vscode.window.showErrorMessage(`${name} was not put back: ${error.message}`);
@@ -500,6 +527,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     }
     const body = message.body;
     const key = page.key;
+    const signin = readWith(page, key);
     const status = statusName(page, body.status);
     const label = "Create issue";
     const detail = `"${body.title}" goes in ${status} on ${page.data.project.title}` +
@@ -512,7 +540,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     try {
       const made = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Creating the issue in ${body.repo}…` },
         () => call("POST", "/api/board/item", body));
-      replace(page, key, made.row);
+      replace(page, key, made.row, signin);
       post(page);
       if (page.key === key) page.panel.webview.postMessage({ command: "created", ok: true });
       const notes = [...(made.problems || []), made.start_error ? `It did not start: ${made.start_error}` : ""].filter(Boolean);
