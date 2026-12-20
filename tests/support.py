@@ -159,6 +159,13 @@ class ProjectTest(DeckTest):
                                                                              "push_address": str(origin)}}}
         self.fake = self.fake_tools()
         self.fake.github = self.github = FakeGitHub()  # the board acme/1, of the repository acme/widgets
+        self.keychain = {}  # (service, account) -> secret: no test reads or writes the login Keychain of whoever runs it
+        for name, stand_in in (("keychain_read", lambda *key, **_: self.keychain.get(key)),
+                               ("keychain_write", lambda service, account, secret: self.keychain.update({(service, account): secret})),
+                               ("keychain_delete", lambda *key: self.keychain.pop(key, None))):
+            patcher = patch(f"deck.system.{name}", stand_in)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         environment = patch.dict(os.environ)  # Claude's folder is ~/.claude unless a test moves it
         environment.start()
         self.addCleanup(environment.stop)
@@ -405,6 +412,7 @@ class FakeTools:
         """The fake board's answer to a GraphQL call over HTTP: an operation it fails answers with GitHub's errors."""
         if self.github is None:
             return 200, {"errors": [{"message": "this test has no fake board"}]}
+        self.github.token = self.tokens[-1]  # whose call it is: the App's, or a personal account's board sign-in
         try:
             return 200, json.loads(self.github.answer(json.dumps(body)))
         except self.hold as refused:
@@ -512,6 +520,7 @@ class FakeGitHub:
         self.other_boards = []  # the issue's items on boards before the acme/1 one, for IssueItems
         self.personal = set()  # logins of personal accounts, whose Projects boards an App's token cannot reach
         self.query = ""  # the document of the last call
+        self.token = ""  # the token of the last call
         self.issue_field = True  # the board shows the organization's Priority, an issue field
         self.issue_fields = True  # the App's installation has the organization's Issue fields permission
         self.notes = {}  # issue number -> the issue GitHub returns, in solo/notes, a personal account's repository

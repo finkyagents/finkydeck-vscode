@@ -23,6 +23,12 @@ const ran = [];
 let answer = () => undefined;
 /** @type {(message: string, ...rest: any[]) => string | undefined} */
 let warn = () => undefined;
+/** @type {any[]} */
+const boxes = []; // the options of each input box
+/** @type {any[][]} */
+const picks = []; // the items of each pick
+/** @type {(items: any[]) => any} */
+let pick = () => undefined;
 /** @type {string | undefined | (() => Promise<string | undefined>)} */
 let typed; // what the input box answers, or what it does while it is open
 const vscode = {
@@ -31,7 +37,8 @@ const vscode = {
          openExternal: async (/** @type {any} */ uri) => { opened.push(String(uri)); return true; } },
   window: { showInformationMessage: async (/** @type {string} */ message, /** @type {any[]} */ ...rest) => { asked.push(message); return answer(message, ...rest); },
             showWarningMessage: async (/** @type {string} */ message, /** @type {any[]} */ ...rest) => { asked.push(message); return warn(message, ...rest); },
-            showInputBox: async () => (typeof typed === "function" ? typed() : typed),
+            showInputBox: async (/** @type {any} */ options) => { boxes.push(options); return typeof typed === "function" ? typed() : typed; },
+            showQuickPick: async (/** @type {any[]} */ items) => { picks.push(items); return pick(items); },
             showErrorMessage: async (/** @type {string} */ message) => { failed.push(message); return undefined; } },
   commands: { executeCommand: async (/** @type {string} */ command) => { ran.push(command); } },
 };
@@ -203,7 +210,7 @@ test("the sidebar joins the GitHub rows to Setup while the deck runs, and opens 
 });
 
 // The host side, github.js, against a stand-in deck: `answers` by "METHOD route", each a value or a function of the deck.
-function host(/** @type {Record<string, any>} */ answers, deck = () => "http://127.0.0.1:8770\n/home") {
+function host(/** @type {Record<string, any>} */ answers, deck = () => "http://127.0.0.1:8770\n/home", runs = {}) {
   const store = /** @type {Record<string, any>} */ ({});
   const context = /** @type {any} */ ({ globalState: { get: (/** @type {string} */ key, /** @type {any} */ fallback) => store[key] ?? fallback,
                                                          update: async (/** @type {string} */ key, /** @type {any} */ value) => { store[key] = value; } } });
@@ -215,7 +222,11 @@ function host(/** @type {Record<string, any>} */ answers, deck = () => "http://1
     const got = answers[key];
     return typeof got === "function" ? got(deck()) : got;
   };
-  return { github: githubHost.create(context, { call, changed: () => {}, deck }), calls, store };
+  /** @type {any[]} */
+  const ran = []; // the deck commands run, with what each was given
+  const run = (/** @type {string} */ name) => async (/** @type {any} */ given = undefined) => { ran.push(given === undefined ? [name] : [name, given]); };
+  const commands = { configSet: run("configSet"), reloadConfig: run("reloadConfig"), boardToken: run("boardToken"), boardSignOut: run("boardSignOut"), ...runs };
+  return { github: githubHost.create(context, { call, changed: () => {}, deck, commands }), calls, store, ran };
 }
 
 test("Sign in shows the code, then copies it and opens GitHub's verification page", async () => {
@@ -456,4 +467,156 @@ test("an App set while the organization is asked for is not replaced unasked, an
   assert.equal(calls.filter((c) => c.includes("POST")).length, 1);
   typed = "";
   warn = () => undefined;
+});
+
+// A personal account's own Projects board, which takes a sign-in of its own.
+const own = (extra = {}) => ({ signed_in: false, private: false, app: true, expired: false, error: "", pending: null, ...extra });
+const SOLO = { project: "notes, open", repo: "solo/notes, solo/open", owner: "solo", account: "User", url: "" };
+const personal = checked(row("user_board", SOLO), row(""));
+const boardRows = (/** @type {any} */ board, access = personal) => model.githubModel(SIGNED, access, {}, NOW, board).rows;
+const posts = (/** @type {string[]} */ calls) => calls.filter((c) => c.includes("POST")).map((c) => c.split(" ").slice(1).join(" "));
+const live = () => ({ ...SIGNED, expires: Date.now() / 1000 + 3600, refresh_expires: Date.now() / 1000 + 86400 });
+
+test("only a personal account has the board's row, an offer that goes once signed in and comes back when GitHub ends it", () => {
+  const [shown, ...more] = boardRows(own());
+  assert.deepEqual([shown.id, shown.action, shown.optional, more], ["github-user_board-solo", "githubBoard", true, []]);
+  assert.equal(shown.label, "notes, open: solo is a personal account");
+  assert.match(shown.detail, /GitHub App cannot reach a Projects board that a personal account owns/);
+  assert.deepEqual(boardRows(own(), checked(row(""))), []);
+  assert.deepEqual(boardRows(null), []); // not read yet
+  assert.deepEqual(boardRows(own({ signed_in: true })), []);
+  const [again] = boardRows(own({ expired: true, error: "GitHub refused it" }));
+  assert.deepEqual([again.fix, again.action, again.optional], ["Sign in again", "githubBoard", undefined]);
+  assert.match(again.detail, /^GitHub refused it\. /);
+  const [failed] = boardRows(own({ error: "GitHub gave a token with project and repo" }));
+  assert.match(failed.detail, /^GitHub gave a token with project and repo\. /);
+  // A wider sign-in that was not kept leaves the one before, and says why.
+  const [kept] = boardRows(own({ signed_in: true, error: "GitHub gave a token with project" }));
+  assert.deepEqual([kept.label, kept.optional, kept.action], ["The new sign-in for solo's Projects boards was not kept", true, "githubBoard"]);
+  const pending = { user_code: "WDJB-MJHT", verification_uri: "https://github.com/login/device", expires: NOW + 600 };
+  const [code] = boardRows(own({ pending }));
+  assert.deepEqual([code.code, code.action, code.url], ["WDJB-MJHT", "githubOpen", "https://github.com/login/device"]);
+  assert.deepEqual(model.sidebarMessage({ command: "githubOpen", id: code.id }, { github: [code] }), { command: "githubOpen", row: code });
+  for (const command of ["githubBoard", "githubBoardSignOut"]) assert.deepEqual(model.sidebarMessage({ command }, {}), { command });
+});
+
+test("the deck's menu offers to sign out of the board only while signed in for it", () => {
+  const state = { runner: { slots: 1, in_use: 0, limits: {} }, deck: { version: "0.2.0" }, tasks: [], projects: [] };
+  const side = (/** @type {any} */ board) => model.sidebarModel({ state, offline: null, url: "http://127.0.0.1:8770", now: NOW, versions: {},
+                                                                github: model.githubModel(SIGNED, personal, {}, NOW, board) }).github;
+  assert.equal(side(own({ signed_in: true })).ownBoard, true);
+  assert.equal(side(own()).ownBoard, undefined);
+});
+
+test("the board's sign-in is read only where a project's issues are in a personal account", async () => {
+  const answers = { "GET /api/signin": live(), "GET /api/signin/access": checked(row("")), "GET /api/signin/board": own() };
+  const { github, calls } = host(answers);
+  await github.read();
+  assert.ok(!calls.some((c) => c.endsWith("/api/signin/board")));
+  answers["GET /api/signin/access"] = personal;
+  await github.check();
+  assert.deepEqual(github.model().rows.map((r) => r.id), ["github-user_board-solo"]);
+  answers["GET /api/signin/board"] = own({ signed_in: true });
+  await github.read(); // as the deck's signin event asks for
+  assert.deepEqual(github.model().rows, []);
+});
+
+test("Sign in for this board asks what to cover, says what repo allows, and shows the code with Copy", async () => {
+  opened.length = copied.length = asked.length = picks.length = 0;
+  const pending = { user_code: "WDJB-MJHT", verification_uri: "https://github.com/login/device", expires: Date.now() / 1000 + 900 };
+  const { github, calls } = host({ "GET /api/signin": live(), "GET /api/signin/access": personal, "GET /api/signin/board": own(),
+                                   "POST /api/signin/board": own({ pending }) });
+  await github.read();
+  answer = (_message, ...choices) => choices.find((c) => typeof c === "string");
+  pick = (items) => items[0];
+  await github.board();
+  assert.deepEqual(picks[0].map((i) => i.label), ["Sign in for this board", "Use a token instead", "Move the board to an organization"]);
+  assert.deepEqual(picks[1].map((i) => i.label), ["Public repositories", "Public and private repositories"]);
+  assert.match(picks[1][1].detail, /write access to the code of all your repositories.*no narrower classic scope/);
+  assert.deepEqual(posts(calls), ['POST /api/signin/board {"private":false}']);
+  assert.match(asked[0], /Enter WDJB-MJHT on GitHub/);
+  assert.deepEqual([copied, opened], [["WDJB-MJHT"], ["https://github.com/login/device"]]);
+  // From the line about blank items, the wider choice comes first.
+  picks.length = 0;
+  await github.board({ private: true });
+  assert.equal(picks[1][0].label, "Public and private repositories");
+  assert.equal(posts(calls).at(-1), 'POST /api/signin/board {"private":true}');
+  pick = () => undefined; // dismissed: nothing is asked of the deck
+  await github.board();
+  assert.equal(posts(calls).length, 2);
+});
+
+test("with no OAuth App set, the steps and GitHub's page come first, and the client id goes through deck config set", async () => {
+  opened.length = asked.length = boxes.length = picks.length = failed.length = 0;
+  const { github, calls, ran: commands } = host({ "GET /api/signin": live(), "GET /api/signin/access": personal,
+    "GET /api/signin/board": own({ app: false }), "POST /api/signin/board": own() });
+  await github.read();
+  pick = (items) => items[0];
+  answer = (_message, _options, ...choices) => choices[0];
+  typed = " Ov23liAbc ";
+  await github.board();
+  assert.match(opened[0], /^https:\/\/github\.com\/settings\/applications\/new\?/);
+  assert.match(asked[0], /OAuth App/);
+  assert.deepEqual(commands, [["configSet", { scope: "deck", key: "github_oauth_client_id", value: "Ov23liAbc" }], ["reloadConfig"]]);
+  assert.deepEqual(posts(calls), ['POST /api/signin/board {"private":false}']);
+  assert.match(boxes[0].validateInput("0123456789abcdef0123456789abcdef01234567"), /client secret/);
+  assert.equal(boxes[0].validateInput("Ov23liAbc"), null);
+  assert.ok(boxes[0].validateInput("two words"));
+  typed = undefined; // dismissed
+  await github.board();
+  assert.equal(commands.length, 2);
+});
+
+test("a pasted token goes to the deck's command alone, from a password box, and no call, setting or message carries it", async () => {
+  opened.length = asked.length = boxes.length = failed.length = copied.length = 0;
+  const token = ["ghp", "Pasted".repeat(6)].join("_");
+  const answers = { "GET /api/signin": live(), "GET /api/signin/access": personal, "GET /api/signin/board": own({ app: false }),
+                    "POST /api/signin/board": own({ signed_in: true, app: false }) };
+  const { github, calls, store, ran: commands } = host(answers);
+  await github.read();
+  pick = (items) => items[1];
+  answer = (_message, _options, ...choices) => choices.at(-1); // I have a token
+  typed = token;
+  await github.board();
+  assert.equal(boxes[0].password, true);
+  assert.deepEqual(commands, [["boardToken", token]]);
+  assert.deepEqual(posts(calls), ['POST /api/signin/board {"changed":true}']);
+  assert.deepEqual(github.model().rows, []);
+  assert.ok(![calls, asked, opened, copied, failed, github.model()].some((seen) => JSON.stringify(seen).includes(token)) && !JSON.stringify(store).includes(token));
+  const refused = host(answers, undefined, { boardToken: async () => { throw new Error(`it also has gist: ${token}`); } });
+  await refused.github.read();
+  await refused.github.board();
+  assert.match(failed[0], /^The token was not kept: it also has gist/);
+  assert.ok(!failed[0].includes(token));
+  assert.deepEqual(posts(refused.calls), []);
+  typed = undefined;
+});
+
+test("the third choice says how to move the board and opens the account's projects", async () => {
+  opened.length = asked.length = 0;
+  const { github, calls } = host({ "GET /api/signin": live(), "GET /api/signin/access": personal, "GET /api/signin/board": own() });
+  await github.read();
+  pick = (items) => items[2];
+  answer = (_message, _options, ...choices) => choices[0];
+  await github.board();
+  assert.deepEqual([opened, posts(calls)], [["https://github.com/solo?tab=projects"], []]);
+  pick = () => undefined;
+});
+
+test("signing out of the board asks first, and Reset sign-in drops its token even while no deck answers", async () => {
+  asked.length = failed.length = 0;
+  const { github, calls } = host({ "GET /api/signin": live(), "GET /api/signin/access": personal, "GET /api/signin/board": own({ signed_in: true }),
+                                   "POST /api/signout/board": own() });
+  await github.read();
+  warn = () => undefined;
+  await github.boardSignOut();
+  assert.deepEqual(posts(calls), []);
+  warn = (_message, _options, ...choices) => choices[0];
+  await github.boardSignOut();
+  assert.deepEqual(posts(calls), ["POST /api/signout/board"]);
+  assert.deepEqual(github.model().rows.map((r) => r.id), ["github-user_board-solo"]);
+  warn = () => undefined;
+  const stopped = host({ "POST /api/signin/board": () => { throw new Error("connect ECONNREFUSED"); } });
+  await stopped.github.forgetBoard();
+  assert.deepEqual(stopped.ran, [["boardSignOut"]]);
 });

@@ -243,6 +243,16 @@
    "default": ""
   },
   {
+   "key": "github_oauth_client_id",
+   "scope": "deck",
+   "type": "str",
+   "help": "The client id of your own OAuth App, which signs in for the Projects boards of a personal account; empty: no such sign-in",
+   "group": "GitHub",
+   "apply": "live",
+   "pattern": "[A-Za-z0-9._-]{0,64}",
+   "default": ""
+  },
+  {
    "key": "loop_seconds",
    "scope": "deck",
    "type": "int",
@@ -399,7 +409,7 @@
    "scope": "deck",
    "type": "str",
    "default": "Priority",
-   "help": "The organization's issue field that holds Priority",
+   "help": "The organization's issue field that holds Priority; on a personal account's Projects board, its single-select field",
    "group": "Board",
    "apply": "live",
    "pattern": "[^\\x00-\\x1f\\x7f]{1,100}"
