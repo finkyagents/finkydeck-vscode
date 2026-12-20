@@ -182,7 +182,7 @@ function activate(context) {
                                                 commands: { configSet: deck.configSet, reloadConfig: deck.reloadConfig,
                                                             boardToken: deck.boardToken, boardSignOut: deck.boardSignOut } });
   const side = sidebar.create(context, { snapshot, known: () => ({ tasks: current.state ? current.state.tasks : [], boards: board.listed().answer,
-                                                                     setup: model.setupRows(deck.info().setup, { running: Boolean(current.state) }),
+                                                                     setup: model.setupRows(deck.info().setup, { deck: model.deckStatus(current.state, current.offline) }),
                                                                      github: github.model().rows }),
                                          run: (message) => fromSidebar(message) });
   const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);

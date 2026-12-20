@@ -405,24 +405,29 @@ function pythonInstall(platform) {
   return PYTHON_INSTALL[platform] || "Install Python 3.11 or newer";
 }
 
-// A setup gap whose fix needs the deck to answer, such as a sign-in, offers Start first while it does not.
+// A setup gap whose fix needs the deck to answer, such as a sign-in, offers Start first while it is stopped. While
+// something else holds its port, Start refuses, so such a gap offers no button and says why.
 const START_FIRST = { action: "start", fix: "Start the deck" };
+const HELD = "Something holds the deck's port but does not answer as the deck";
 
 // A setup gap the extension fixes itself: Trust folder opens a terminal running claude there, so you accept
 // its prompt; Create labels runs `deck labels` after a confirm; Sign in to GitHub asks the running deck to sign
 // in; Check setup reads doctor again; Start writes a missing config.toml before it starts the deck. Each takes
 // only what it needs from the check, or null when the check does not carry it in the shape expected.
-/** @param {any} action @param {string} detail @param {boolean} running @returns {any} */
-function setupFix(action, detail, running) {
+/** @param {any} action @param {string} detail @param {string} deck @returns {any} */
+function setupFix(action, detail, deck) {
   if (!action || typeof action !== "object") return null;
   if (action.kind === "signin") {
-    return running ? { action: "githubSignIn", fix: "Sign in to GitHub" }
-      : { ...START_FIRST, detail: `Start the deck first, then sign in to GitHub from here.${detail ? ` ${detail}.` : ""}` };
+    const why = detail ? ` ${detail}.` : "";
+    if (deck === "running") return { action: "githubSignIn", fix: "Sign in to GitHub" };
+    return deck === "stopped" ? { ...START_FIRST, detail: `Start the deck first, then sign in to GitHub from here.${why}` }
+      : { fix: "", detail: `${HELD}. Once the deck answers, sign in to GitHub from here.${why}` };
   }
   if (action.kind === "recheck") return { action: "doctor", fix: "Check setup" };
   if (action.kind === "init") {
-    return running ? { action: "openSettings", fix: "Open settings" }
-      : { ...START_FIRST, detail: "Start writes a config.toml with every setting commented, then starts the deck." };
+    if (deck === "running") return { action: "openSettings", fix: "Open settings" };
+    const writes = "Start writes a config.toml with every setting commented, then starts the deck.";
+    return deck === "stopped" ? { ...START_FIRST, detail: writes } : { fix: "", detail: `${HELD}. Once nothing else holds it: ${writes}` };
   }
   if (action.kind === "trust" && typeof action.folder === "string" && /^(?:\/|[A-Za-z]:[\\/])/.test(action.folder) && !action.folder.includes("\0")) {
     return { action: "trustFolder", fix: "Trust folder", folder: action.folder };
@@ -445,20 +450,40 @@ function labelsCommand(check) {
 // <deck home>/runtime/current, so the line works only there or in a checkout, and Setup never shows one.
 const DECK_LINE = /\S*\s-m deck\b/;
 
-// A detail without the clauses that hold a deck command line, such as "sign in with: python3 -m deck signin".
+// The deck ends a message with how to fix it in a terminal, such as "; sign in with: python3 -m deck signin".
+const WITH_DECK_LINE = /[;:,]?\s*[^;:,]*\bwith:\s*`?\S*\s-m deck\b[^;]*$/;
+
+// A message without its deck command lines, keeping the words that say what is wrong: the trailing "… with: <line>"
+// goes, then any other clause, as split at "; " or ". ", that holds one. A dot inside a word, as in a Keychain
+// item's name, splits nothing.
+/** @param {string} text */
 function withoutDeckLines(text) {
-  return text.replace(/(^|[.;]\s*)[^.;]*-m deck\b[^.;]*[.;]?/g, "$1").trim().replace(/[\s;:,]+$/, "");
+  return text.replace(WITH_DECK_LINE, "").split(/(?<=[;.])\s+/).filter((clause) => !DECK_LINE.test(clause))
+    .join(" ").trim().replace(/[\s;:,]+$/, "");
+}
+
+// An error the deck sent, as the start of a row's detail: its own words, without a deck command line.
+/** @param {any} error */
+function saidFirst(error) {
+  const said = error ? withoutDeckLines(String(error)).replace(/\.$/, "") : "";
+  return said ? `${said}. ` : "";
+}
+
+/** Whether the deck answers ("running"), nothing holds its port ("stopped"), or something that is not the deck does.
+ *  @param {any} state @param {string | null | undefined} offline */
+function deckStatus(state, offline) {
+  return state ? "running" : offline === "stopped" ? "stopped" : "unanswering";
 }
 
 // `deck doctor --json`'s report as the sidebar's Setup checklist: one row per failing check, with its fix.
 // `missing` is set when no Python 3.11 or newer was found, so doctor could not run. A row whose fix is a
 // command of the extension names it in `action`, a SIDEBAR_COMMANDS entry, and its fix is that button's name.
-// `running` says whether the deck answers, which decides whether a fix that asks it can be offered yet.
+// `deck` is deckStatus's word for the deck, which decides whether a fix that asks it, or Start, can be offered.
 /** @param {{ report?: any, missing?: boolean, platform?: string, error?: string } | null} setup
- *  @param {{ running?: boolean }} [options]
+ *  @param {{ deck?: string }} [options]
  *  @returns {{ id: string, label: string, fix: string, detail: string, action?: string, folder?: string,
  *              project?: string, repo?: string, labels?: string[] }[]} */
-function setupRows(setup, { running = false } = {}) {
+function setupRows(setup, { deck = "stopped" } = {}) {
   if (!setup) return [];
   /** @type {any[]} */
   let failing;
@@ -474,15 +499,15 @@ function setupRows(setup, { running = false } = {}) {
     const checks = setup.report && Array.isArray(setup.report.checks) ? setup.report.checks : [];
     failing = checks.filter((c) => c && !c.ok && typeof c.label === "string");
   }
-  return failing.map((c) => setupRow(c, running));
+  return failing.map((c) => setupRow(c, deck));
 }
 
 const OWN_FIXES = { projects: { action: "addProject", fix: "Add workspace folder as project" }, doctor: { action: "doctor", fix: "Check setup" } };
 
-function setupRow(c, running) {
+function setupRow(c, deck) {
   const detail = withoutDeckLines(String(c.detail || ""));
   const row = { id: String(c.id).replace(/[^A-Za-z0-9_-]/g, "-"), label: c.label, fix: String(c.fix || ""), detail,
-                ...(Object.hasOwn(OWN_FIXES, c.id) ? OWN_FIXES[c.id] : {}), ...setupFix(c.action, detail, running) };
+                ...(Object.hasOwn(OWN_FIXES, c.id) ? OWN_FIXES[c.id] : {}), ...setupFix(c.action, detail, deck) };
   // A command line no button stands for is left out: the label still says what is wrong.
   return row.action || !DECK_LINE.test(row.fix) ? row : { ...row, fix: "" };
 }
@@ -510,7 +535,7 @@ function setupWantsSignIn(setup) {
  *           versions: { extension?: string, checkout?: string }, setup?: any, link?: string }} input
  */
 function deckModel({ state, offline, error, url, now, versions, setup, link }) {
-  const fix = setupRows(setup, { running: Boolean(state) });
+  const fix = setupRows(setup, { deck: deckStatus(state, offline) });
   if (!state) {
     return { status: offline === "stopped" ? "stopped" : "unanswering", url, error: error || "", setup: fix,
              advice: [], limits: [], others: [] };
@@ -912,7 +937,7 @@ function ownBoardRow(r, own, now) {
   if (own.signed_in && !own.error) return null;
   const row = { id: `github-user_board-${r.owner}`.replace(/[^A-Za-z0-9_-]/g, "-"), action: "githubBoard", problem: "user_board", owner: r.owner,
                 account: String(r.account || "") };
-  const why = own.error ? `${own.error}. ` : "";
+  const why = saidFirst(own.error);
   if (own.signed_in) { // a wider one asked for since, say: the one before still works
     return { ...row, optional: true, label: `The new sign-in for ${r.owner}'s Projects boards was not kept`, fix: "Sign in again",
              detail: `${why}The deck keeps the sign-in it had.` };
@@ -932,15 +957,15 @@ function signInRow(signin, access, now) {
   const lapsing = signin.signed_in && Number(signin.refresh_expires) > 0 && signin.refresh_expires <= now;
   if ((access && access.expired) || lapsing) { // a check made before then offers no fix beside it
     return { id: "github-expired", label: "The GitHub sign-in expired", fix: "Sign in again", action: "githubSignIn",
-             detail: `${access && access.error ? `${access.error}. ` : ""}Fix: sign in to GitHub again.` };
+             detail: `${saidFirst(access && access.error)}Fix: sign in to GitHub again.` };
   }
   if (!signin.signed_in) {
     return { id: "github-signin", label: "Not signed in to GitHub", fix: "Sign in to GitHub", action: "githubSignIn",
-             detail: `${signin.error ? `${signin.error}. ` : ""}Fix: sign in, then enter the code GitHub asks for.` };
+             detail: `${saidFirst(signin.error)}Fix: sign in, then enter the code GitHub asks for.` };
   }
   if (access && access.error) {
     return { id: "github-unchecked", label: "The GitHub App's access was not checked", fix: "Check again", action: "githubCheck",
-             detail: `${access.error}. Fix: check again once GitHub answers.` };
+             detail: `${saidFirst(access.error)}Fix: check again once GitHub answers.` };
   }
   return null;
 }
@@ -2050,7 +2075,7 @@ module.exports = {
   REDACTION_KINDS, redact,
   taskSections, icon, validSession, attachLine, shellKind, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
   offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, forceStopWarning, COMMAND_ACTIONS, parsePid,
-  pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, setupRows, setupNotice, setupWantsSignIn, labelsCommand, plistWorkingDirectory,
+  pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, deckStatus, setupRows, setupNotice, setupWantsSignIn, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf, windowsProcessQuery, parseWindowsProcess, restartDecision, restartAllowed, recentRestarts, parseRestarts,
   RESTARTS, RESTART_MINUTES,
   KINDS, kindChoices, taskForm, specPrompt, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
