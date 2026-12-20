@@ -548,6 +548,12 @@ class FakeGitHub:
     def note_labels(self, number):
         return [label["name"] for label in self.notes[number]["labels"]["nodes"]]
 
+    def labelled(self, issue, after=0):
+        """An issue with the page of its labels after `after`, as many as the query asks for."""
+        size, nodes = int(re.search(r"labels\(first: (\d+)", self.query)[1]), issue["labels"]["nodes"]
+        return issue | {"labels": {"nodes": nodes[after:after + size],
+                                   "pageInfo": {"hasNextPage": after + size < len(nodes), "endCursor": str(after + size)}}}
+
     def relabel(self, number, added, removed):
         kept = [name for name in self.note_labels(number) if name not in removed]
         self.notes[number]["labels"]["nodes"] = [{"name": name} for name in dict.fromkeys([*kept, *added])]
@@ -608,11 +614,14 @@ class FakeGitHub:
     def IssuePage(self, variables):
         found = [issue for issue in self.notes.values() if issue["updatedAt"] >= (variables["since"] or "")]
         start = int(variables["after"] or 0)
-        return {"repository": {"issues": {"totalCount": len(found), "nodes": found[start:start + self.page], "pageInfo": {
+        return {"repository": {"issues": {"totalCount": len(found), "nodes": [self.labelled(issue) for issue in found[start:start + self.page]], "pageInfo": {
             "hasNextPage": start + self.page < len(found), "endCursor": str(start + self.page)}}}}
 
     def IssueCard(self, variables):
-        return {"node": next((issue for issue in self.notes.values() if issue["id"] == variables["id"]), None)}
+        return {"node": next((self.labelled(issue, int(variables.get("after") or 0)) for issue in self.notes.values()
+                              if issue["id"] == variables["id"]), None)}
+
+    IssueLabels = IssueCard
 
     def IssueId(self, variables):
         return {"repository": {"id": "R_notes", "issue": self.notes.get(variables["number"])}}

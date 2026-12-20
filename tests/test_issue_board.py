@@ -7,8 +7,11 @@ import unittest
 from unittest.mock import patch
 
 from support import NOW, ProjectTest
+from windows_gaps import skip_gaps
 
-from deck import board, config, keep, tasks, tools, web
+from deck import board, config, events, keep, tasks, tools, web
+
+load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
 KEY = "solo/repo:notes"
 
@@ -89,6 +92,27 @@ class IssueBoardTest(ProjectTest):
             board.move(self.cfg, "I_note5", self.option("status", "Done"))
         self.assertEqual(self.github.note_labels(5), ["bug"])
 
+    def test_undo_of_a_move_takes_the_label_off_an_issue_that_had_none(self):
+        self.github.note(5, "Fix it", "bug")
+        self.rows()
+        _, was = board.move(self.cfg, "I_note5", self.option("status", "Ready"))
+        self.assertIsNone(was)
+        row, _ = board.move(self.cfg, "I_note5", was)
+        self.assertEqual((row["status"], self.github.note_labels(5)), ("Backlog", ["bug"]))
+        self.github.notes[5]["state"] = "CLOSED"
+        self.assertEqual(board.refresh(KEY, "I_note5")["status"], "Done")
+
+    def test_undo_goes_back_to_a_label_the_deck_wrote_without_reading_the_card_again(self):
+        self.github.note(5, "Fix it")
+        self.rows()
+        board.set_status(self.cfg, tasks.add(self.cfg, "notes", "dev", "By hand", "Work issue 5", issue=5), "queued")
+        self.github.fail.add("IssueCard")
+        with patch("deck.issue_board.relabel", return_value=True):  # written, then the card could not be read
+            _, was = board.move(self.cfg, "I_note5", self.option("status", "Ready"))
+            self.assertEqual(was, self.option("status", "In progress"))
+            _, was = board.move(self.cfg, "I_note5", None)
+        self.assertEqual(was, self.option("status", "Ready"))
+
     def test_queue_accept_and_merge_move_the_card(self):
         self.github.note(5, "Fix it", "Ready", "kind:implementation")
         self.github.note(6, "Queued by hand", "kind:implementation")
@@ -148,12 +172,66 @@ class IssueBoardTest(ProjectTest):
         self.assertEqual((len(self.rows()), self.github.ops()), (2, ["Boards", "IssueBoard"]))
         self.assertIn(KEY, board.watched())
         self.assertEqual(config.cached_boards(), [{"key": KEY, "title": "notes", "statuses": ["Backlog", "Ready", "In progress", "In review", "Done"]}])
-        # Its project gone, the board is refused and forgotten, though its owner has another.
-        self.cfg["projects"]["notes"]["repo"] = "solo/other"
+
+    def test_a_board_whose_project_is_gone_loses_its_saved_copy(self):
+        self.rows()
+        saved = config.HOME / "boards" / "solo.repo.notes.json"
+        self.assertTrue(saved.exists())
+        self.cfg["projects"]["notes"]["repo"] = "solo/other"  # refused and forgotten, though its owner has another
         with self.assertRaisesRegex(tools.Hold, "solo/notes"):
             board.view(self.cfg, KEY)
         board.sync(KEY, cfg=self.cfg)
         self.assertEqual((saved.exists(), KEY in board.CACHE), (False, False))
+
+    def test_a_repository_added_to_or_taken_from_the_projects_changes_the_board_list_at_once(self):
+        def listed():
+            return [one["key"] for one in board.boards(self.cfg)["boards"]]
+        self.assertEqual(listed(), [KEY])
+        self.cfg["projects"]["more"] = self.cfg["projects"]["notes"] | {"repo": "solo/more"}
+        self.assertEqual(listed(), ["solo/repo:more", KEY])
+        del self.cfg["projects"]["notes"]
+        self.assertEqual(listed(), ["solo/repo:more"])
+        self.github.calls.clear()
+        self.assertEqual((listed(), self.github.ops()), (["solo/repo:more"], []))  # kept while they stay the same
+
+    def test_a_reload_that_changes_the_issue_repositories_announces_the_board_list(self):
+        def reloaded(repo):
+            self.write_config(f'[projects.notes]\npath = {config.toml_string(str(self.repo))}\nissues_repo = "{repo}"\n')
+            before = events.REVS.get("boards", 0)
+            web.reload(self.cfg)
+            return events.REVS.get("boards", 0) - before
+        self.assertEqual([reloaded("solo/more"), reloaded("solo/more")], [1, 0])
+
+    def test_a_saved_board_read_with_other_labels_is_read_whole_after_a_restart(self):
+        self.github.note(5, "Fix it", "Inbox")
+        self.assertEqual(self.rows()[5]["status"], "Backlog")
+        board.CACHE.clear()
+        board.configure(config.DEFAULTS | {"board_labels": config.DEFAULTS["board_labels"] | {"columns": ["Triage", "Inbox"]}})
+        self.rows()  # from its saved copy, for the loop to check
+        board.sync(KEY)  # GitHub's stamp is the saved one
+        self.assertEqual((self.rows()[5]["status"], board.CACHE[KEY]["fields"]["status"]["options"][0]["name"]), ("Inbox", "Triage"))
+
+    def test_an_issue_with_more_labels_than_a_page_shows_and_moves_by_all_of_them(self):
+        many = [f"area:{number}" for number in range(230)]
+        self.github.note(5, "Fix it", *many, "In review", "High", "S")
+        row = self.rows()[5]
+        self.assertEqual((row["status"], row["priority"], row["size"], len(row["labels"])), ("In review", "High", "S", 233))
+        row, _ = board.move(self.cfg, "I_note5", self.option("status", "Done"))
+        self.assertEqual((row["status"], self.github.note_labels(5)), ("Done", [*many, "High", "S", "Done"]))
+
+    def test_a_board_cut_at_its_last_page_says_so(self):
+        for number in (3, 2, 1):  # newest first, as GitHub gives them
+            self.github.note(number, f"Issue {number}", "High")
+        self.github.page = 2
+        with patch("deck.board.MAX_PAGES", 1):
+            board.sync(KEY, full=True)
+            shown = board.view(self.cfg, KEY)
+        self.assertEqual([(row["number"], row["priority"]) for row in shown["items"]], [(3, "High"), (2, "High")])
+        self.assertIn("2 newest of the repository's 3 issues", shown["notice"])
+        board.sync(KEY)
+        self.assertEqual(board.view(self.cfg, KEY)["notice"], shown["notice"])  # kept until the board is read whole
+        board.sync(KEY, full=True)
+        self.assertEqual((len(self.rows()), board.view(self.cfg, KEY)["notice"]), (3, ""))
 
     def test_the_columns_and_labels_come_from_the_settings(self):
         self.write_config('[board_labels]\ncolumns = ["Inbox"]\npriority = ["P1", "P2"]\n[board_status]\nmerged = "Shipped"\n'

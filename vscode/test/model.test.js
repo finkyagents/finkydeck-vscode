@@ -774,6 +774,7 @@ test("a sign-in or sign-out reads the board list again, with the GitHub rows", (
   assert.deepEqual(model.heardReads(["signin"]), { github: true, boards: true, state: true, board: [] });
   assert.deepEqual(model.heardReads(["*"]), { github: true, boards: true, state: true, board: ["*"] });
   assert.deepEqual(model.heardReads(["board:acme/1", "board:acme/2"]), { github: false, boards: false, state: false, board: ["acme/1", "acme/2"] });
+  assert.deepEqual(model.heardReads(["boards"]), { github: false, boards: true, state: true, board: [] });
   assert.deepEqual(model.heardReads(["status"]), { github: false, boards: false, state: true, board: [] });
 });
 
