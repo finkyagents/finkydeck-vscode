@@ -54,10 +54,11 @@ them. **Setup** offers this for a project whose issues repository belongs to a p
 
 On such a board Priority is the board's own single-select field, named by `board_fields.priority`. A new issue is
 created by the GitHub App and then added to the board. A task sets the Status of its issue's card here when the issue
-is on one of these boards, and swaps the issue's column label when it is not.
+is on one of these boards, and swaps the issue's column label when it is not. A task run from a card here keeps to that
+card, also when another account owns the issue's repository.
 
 The token is used for these boards only. When GitHub refuses it and it cannot be renewed, the deck drops it, the
-boards leave the picker, and **Setup** asks you to sign in again; the board of the repository's issues goes on. To end
+boards leave the picker, an open tab of one empties, and **Setup** asks you to sign in again; the board of the repository's issues goes on. To end
 it yourself, use **Sign out of the personal account's board** in the deck's menu, or `python3 -m deck board signout`,
 then revoke the OAuth App or delete the token on GitHub. **FinkyDeck: Reset sign-in** drops it too.
 

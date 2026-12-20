@@ -98,7 +98,9 @@ files keeps its original content.
   password box to `deck board token` on standard input, never in an argument, a setting, a webview or an API call. The
   OAuth App's token is refreshed as the GitHub sign-in is; one GitHub refuses and that cannot be refreshed is dropped.
   `deck board signout` and Reset sign-in drop it too, and the deck deletes its saved copies of those boards when it
-  next lists the boards; GitHub keeps the token valid until you revoke the OAuth App or delete the token.
+  next lists the boards; GitHub keeps the token valid until you revoke the OAuth App or delete the token. A saved copy
+  names the sign-in that read it, and the deck answers nothing from one another sign-in read. On Windows the deck cannot
+  delete saved copies yet, so the file stays in `boards/` until you delete it or the board is read again.
 - **Creating the GitHub App** (`deck app create`, or **Create GitHub App** in Setup through `POST /api/app`)
   opens a one-shot page on a random 127.0.0.1 port, which exists only while it waits, ten minutes at most,
   and answers only requests addressed to 127.0.0.1 and that port. It posts the App's manifest to GitHub with a
