@@ -121,6 +121,29 @@ class BoardTest(ProjectTest):
         self.assertNotIn("acme/1", board.WATCHED)
         self.assertFalse(saved.exists())
 
+    def test_reads_writes_and_drops_keep_their_order_while_the_clock_stands_still(self):
+        """As it does on Windows, for up to 16 ms at a time."""
+        self.widgets()
+        self.github.issue(1, "Area A", "kind:research")
+        real_pages = board.pages
+
+        def forget_during(*args):
+            board.forget(["acme/1"])
+            return real_pages(*args)
+        with patch("deck.board.time", Mock(time=Mock(return_value=time.time()))):
+            board.view(self.cfg, "acme/1")
+            board.forget(["acme/1"])
+            board.view(self.cfg, "acme/1")  # begun after the board was dropped, so kept
+            self.assertIn("acme/1", board.CACHE)
+            with patch("deck.board.pages", forget_during):
+                board.sync("acme/1", full=True)  # begun before it was dropped again
+            self.assertNotIn("acme/1", board.CACHE)
+            board.view(self.cfg, "acme/1")
+            board.move(self.cfg, "PVTI_1", "s_ready")
+            self.github.issue(1, "Area A", "kind:research", status="Done")
+            board.sync("acme/1", full=True)  # begun after the write, so what it finds is newer
+            self.assertEqual(board.CACHE["acme/1"]["items"]["PVTI_1"]["status"], "Done")
+
     def test_an_owner_that_leaves_while_the_loop_waits_its_turn_to_read_is_not_read(self):
         self.widgets()
         self.github.issue(1, "Area A", "kind:research")
