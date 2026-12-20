@@ -169,7 +169,8 @@ A project's `test` and `lint` commands run under macOS `sandbox-exec`, with a mi
 - it writes, and opens Unix sockets, only in the worktree and a fresh temporary folder;
 - its network reaches only this machine;
 - under your home folder it reads file contents only in the project, the folders on `PATH`, common
-  toolchain folders and caches, and the project's `sandbox_read` list. `~/.ssh`, `~/.config/gh`, the
+  toolchain folders and caches, and the project's `sandbox_read` list; `lint` also reads the git folder the
+  project shares with its main checkout, when the project is a linked worktree. `~/.ssh`, `~/.config/gh`, the
   worker's and reviewer's folders, cloud and container credentials, package-registry credentials, the
   keychains and the deck's own home stay unreadable even there;
 - `launchctl`, `open`, `osascript` and `security` cannot run, and Launch Services, Apple Events and the

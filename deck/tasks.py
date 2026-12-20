@@ -2041,7 +2041,8 @@ def lint_file(task):
 def begin_lint(cfg, task):
     """Run the project's lint command on the round's commits, as the tests run: in the test sandbox, with no network
     once `prepare` has run. DECK_BASE and DECK_HEAD name the commits, so the command can check only what changed.
-    Where there is no sandbox the deck runs no project command: the stage passes, and its result says why."""
+    Where there is no sandbox the deck runs no project command: the stage passes, and its result says why.
+    A Hold when the worktree has left the round's commit: the result would name a commit the command never saw."""
     project = cfg["projects"][task["project"]]
     task["state"] = "linting"
     if not system.has_sandbox():
@@ -2050,7 +2051,14 @@ def begin_lint(cfg, task):
             "skipped": "This system has no sandbox to run the lint command in, so the deck did not run it."}), encoding="utf-8")
         step_linting(cfg, task)
         return
-    tools.start_tests(work(task), project["lint"], lint_file(task), [project["path"], *project["sandbox_read"]],
+    now = tree_git(cfg, task, "rev-parse", "HEAD", tree=False).strip()
+    if now != task["head"]:
+        raise Hold(f"The worktree is on commit {now[:12]}, not on {task['head'][:12]}, which this round was to be linted "
+                   "on; nothing was linted. Retry starts a session that goes on from what is there now")
+    # A project that is itself a linked worktree keeps its commits elsewhere, in the git folder it shares. That folder is
+    # worked out from what git recorded before the task's session ran, as a session can write the files that name it.
+    common = Path(task["gitdir"]).parents[1]  # git keeps a worktree's own folder in <shared folder>/worktrees
+    tools.start_tests(work(task), project["lint"], lint_file(task), [project["path"], common, *project["sandbox_read"]],
                       timeout=cfg["lint_timeout_minutes"] * 60, prepare=project["prepare"],
                       env={"DECK_BASE": task["base"], "DECK_HEAD": task["head"]}, what="lint")
 
@@ -2549,10 +2557,10 @@ def step_linting(cfg, task):
     if tools.running(result):
         return
     if not result.exists():  # the deck restarted in the middle of a lint run
-        begin_lint(cfg, task)
+        next_stage(cfg, task)  # the project may have stopped linting since
         return
     outcome = json.loads(result.read_text(encoding="utf-8"))
-    # Nothing moves the branch while it is linted, so the round's head is the commit the run was started on.
+    # The run was started only with the worktree on the round's head (see begin_lint).
     task["lint"] = {"passed": outcome["passed"], "round": task["round"], "seconds": outcome["seconds"],
                     "head": task["head"], "skipped": bool(outcome.get("skipped"))}
     if outcome["passed"]:
