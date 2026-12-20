@@ -1,8 +1,12 @@
-// node --test vscode/test/*.test.js: the board list board.js keeps, as GET /api/boards answers it.
+// node --test vscode/test/*.test.js: the board list board.js keeps, as GET /api/boards answers it, and what a board's
+// tab shows, with media/board.js drawing it on a stand-in page.
 "use strict";
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
 const Module = require("node:module");
 
 // board.js requires("vscode"), which exists only inside VS Code: it gets a stand-in with what create() calls.
@@ -73,4 +77,169 @@ test("Undo of a move from a column the issue had no label for takes the label of
   const text = await said;
   dispose();
   assert.deepEqual([moves, text], [[ready.id, null], "Moved #5 back to Backlog"]);
+});
+
+// Just enough of a page for media/ui.js and media/board.js: elements that keep their text, children and listeners.
+class Node {
+  constructor(/** @type {string} */ tag) {
+    this.tag = tag;
+    /** @type {Record<string, string>} */ this.dataset = {};
+    this.style = { setProperty() {} };
+    this.isConnected = true;
+    /** @type {any[]} */ this.children = [];
+    /** @type {Record<string, string>} */ this.attributes = {};
+    /** @type {Record<string, Function>} */ this.on = {};
+    this.value = "";
+  }
+  set textContent(text) { this.children = [text]; }
+  get textContent() { return this.children.map((c) => (typeof c === "string" ? c : c.textContent)).join(" "); }
+  setAttribute(/** @type {string} */ name, /** @type {string} */ value) { this.attributes[name] = value; }
+  addEventListener(/** @type {string} */ name, /** @type {Function} */ fn) { this.on[name] = fn; }
+  append(/** @type {any[]} */ ...nodes) { this.children.push(...nodes); }
+  replaceChildren(/** @type {any[]} */ ...nodes) { this.children = nodes; }
+  contains() { return false; }
+  querySelector() { return null; }
+  focus() {}
+  remove() {}
+}
+
+// A board's tab whole: board.js, and its page's scripts in the context the host's messages reach.
+function tab(/** @type {string} */ key, /** @type {(method: string, route: string, sent?: any) => Promise<any>} */ call) {
+  const root = new Node("div");
+  /** @type {any} */
+  let kept = {};
+  /** @type {any} */
+  let receive;
+  /** @type {any} */
+  let toView;
+  /** @type {() => void} */
+  let dispose = () => {};
+  const context = vm.createContext({
+    document: { createElement: (/** @type {string} */ tag) => new Node(tag), createTextNode: (/** @type {string} */ text) => text, activeElement: null,
+                getElementById: (/** @type {string} */ id) => (id === "root" ? root : null), querySelectorAll: () => [], body: new Node("body") },
+    acquireVsCodeApi: () => ({ getState: () => kept, setState: (/** @type {any} */ state) => { kept = state; }, postMessage: (/** @type {any} */ message) => receive(message) }),
+    addEventListener: (/** @type {string} */ _name, /** @type {any} */ heard) => { toView = heard; }, CSS: { escape: String }, setTimeout: () => 0, clearTimeout() {},
+  });
+  context.window = context;
+  const listener = () => ({ dispose() {} });
+  const panel = { title: "", visible: true, onDidChangeViewState: listener, onDidDispose: (/** @type {() => void} */ end) => { dispose = end; }, webview: {
+    asWebviewUri: () => "", postMessage: (/** @type {any} */ data) => toView({ data }), onDidReceiveMessage: (/** @type {any} */ heard) => { receive = heard; } } };
+  const host = boardHost.create(/** @type {any} */ ({ extensionUri: {}, subscriptions: [], globalState: { get: () => undefined } }),
+                                { call, state: () => null, openTask() {}, attach() {}, refresh: async () => {}, changed() {} });
+  vscode.serializer.deserializeWebviewPanel(panel, { key });
+  for (const file of ["ui.js", "board.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "media", file), "utf8"), context, { filename: file });
+  }
+  const find = (/** @type {string} */ data, /** @type {any} */ node = root) => node instanceof Node
+    ? node.attributes["data-key"] === data ? node : node.children.map((c) => find(data, c)).find(Boolean) : null;
+  const settle = async () => { for (let turn = 0; turn < 10; turn++) await new Promise((tick) => setImmediate(tick)); };
+  return { host, panel, root, find, settle, state: () => kept, dispose: () => dispose() };
+}
+
+const privateRow = (/** @type {number} */ number, /** @type {string} */ title) => ({ item: `PVTI_${number}`, number, type: "ISSUE", title, body: `Body of ${title}`,
+  repo: "solo/notes", status: "Backlog", status_id: "s0", labels: [], assignees: [], prs: [], actions: ["move"], sub: { total: 0, completed: 0 } });
+const soloBoard = (/** @type {any[]} */ ...items) => ({ project: { key: "solo/4", title: "Lantern", repos: ["solo/notes"] },
+  fields: { status: { options: [{ id: "s0", name: "Backlog" }] } }, items });
+
+test("signing out with a private card open leaves nothing of the board in its tab; another refusal leaves it as shown", async (t) => {
+  /** @type {any} */
+  let answer = soloBoard(privateRow(8, "Behind a door"));
+  const shown = tab("solo/4", async (_method, route) => {
+    if (route === "/api/boards") return { boards: [], problems: [] };
+    if (answer instanceof Error) throw answer;
+    return structuredClone(answer);
+  });
+  t.after(shown.dispose);
+  await shown.settle();
+  shown.find("card-PVTI_8").on.click(); // its drawer opens, with the description
+  await shown.settle();
+  assert.match(shown.root.textContent, /Body of Behind a door/);
+  assert.equal(shown.state().drawer, "PVTI_8");
+
+  answer = Object.assign(new Error("GitHub did not answer"), { status: 409, body: {} });
+  shown.host.boardChanged("solo/4");
+  await shown.settle();
+  assert.match(shown.root.textContent, /GitHub did not answer.*Body of Behind a door/);
+
+  answer = Object.assign(new Error("not signed in for a personal account's board"), { status: 409, body: { unreadable: true } });
+  shown.host.boardChanged("solo/4"); // the deck's event for a sign-out, or for a sign-in GitHub revoked
+  await shown.settle();
+  assert.match(shown.root.textContent, /not signed in for a personal account's board/);
+  assert.doesNotMatch(shown.root.textContent, /Behind a door/);
+  assert.ok(!shown.panel.title.includes("Lantern") && !shown.state().drawer);
+  await shown.host.send("solo/4", { command: "detail", item: "PVTI_8" }); // the host holds no card to answer with either
+  shown.host.settingsChanged();
+  assert.doesNotMatch(shown.root.textContent, /Behind a door/);
+
+  answer = soloBoard(privateRow(7, "In the open")); // signed in again, for public repositories alone
+  shown.host.boardChanged("solo/4");
+  await shown.settle();
+  assert.match(shown.root.textContent, /In the open/);
+  assert.doesNotMatch(shown.root.textContent, /Behind a door|not signed in/);
+});
+
+test("the drawer of a card that a narrower sign-in no longer shows closes with it", async (t) => {
+  let answer = soloBoard(privateRow(7, "In the open"), privateRow(8, "Behind a door"));
+  const shown = tab("solo/4", async (_method, route) => (route === "/api/boards" ? { boards: [], problems: [] } : structuredClone(answer)));
+  t.after(shown.dispose);
+  await shown.settle();
+  shown.find("card-PVTI_8").on.click();
+  await shown.settle();
+  assert.match(shown.root.textContent, /Body of Behind a door/);
+  answer = soloBoard(privateRow(7, "In the open"));
+  shown.host.boardChanged("solo/4");
+  await shown.settle();
+  assert.match(shown.root.textContent, /In the open/);
+  assert.doesNotMatch(shown.root.textContent, /Behind a door/);
+});
+
+test("a move under way when the sign-in changes puts no card back, and one queued after it is not sent", async (t) => {
+  const open = privateRow(7, "In the open"), hidden = { ...privateRow(8, "Behind a door"), actions: ["move", "priority"] };
+  const fields = { status: { options: [{ id: "s0", name: "Backlog" }, { id: "s1", name: "Ready" }, { id: "s2", name: "Done" }] }, priority: { options: [{ id: "p1", name: "High" }] } };
+  const wide = { ...soloBoard(open, hidden), fields, signin: "wide" }, narrow = { ...soloBoard(open), fields, signin: "narrow" };
+  const refused = Object.assign(new Error("not signed in for a personal account's board"), { status: 409, body: { unreadable: true } });
+  for (const after of [[narrow], [refused], [refused, narrow]]) { // signed in for less, signed out, and both in turn
+    /** @type {any} */
+    let answer = wide;
+    /** @type {any[]} */
+    const sent = [];
+    /** @type {((row: any) => void)[]} */
+    const answered = [];
+    const shown = tab("solo/4", async (method, route, body) => {
+      if (method === "POST") {
+        sent.push([route, body.status_id || body.option]);
+        return new Promise((done) => answered.push((row) => done({ row, from: "s0" })));
+      }
+      if (route === "/api/boards") return { boards: [], problems: [] };
+      if (answer instanceof Error) throw answer;
+      return structuredClone(answer);
+    });
+    t.after(shown.dispose);
+    await shown.settle();
+    for (const asked of [{ command: "move", status_id: "s1" }, { command: "move", status_id: "s2" }, { command: "priority", option: "p1" }]) {
+      shown.host.send("solo/4", { ...asked, item: hidden.item });
+    }
+    await shown.settle();
+    const first = [["/api/board/priority", "p1"], ["/api/board/move", "s1"]];
+    assert.deepEqual([...sent].sort().reverse(), first);
+    for (answer of after) {
+      shown.host.boardChanged("solo/4");
+      await shown.settle();
+    }
+    for (const done of answered) done({ ...hidden, status: "Ready", status_id: "s1", priority: "High", priority_id: "p1" });
+    await shown.settle();
+    assert.deepEqual([...sent].sort().reverse(), first);
+    assert.doesNotMatch(shown.root.textContent, /Behind a door/);
+    shown.host.settingsChanged(); // drawn again, from what the host holds
+    assert.doesNotMatch(shown.root.textContent, /Behind a door/);
+    if (answer === narrow) { // the board shown now still takes a move
+      const move = shown.host.send("solo/4", { command: "move", item: open.item, status_id: "s1" });
+      await shown.settle();
+      assert.deepEqual(sent.at(-1), ["/api/board/move", "s1"]);
+      answered.at(-1)?.({ ...open, status: "Ready", status_id: "s1" });
+      await move;
+      shown.find("card-PVTI_7").on.click();
+      assert.match(shown.root.textContent, /In the open/);
+    }
+  }
 });

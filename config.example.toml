@@ -30,6 +30,7 @@
 # github_app_client_id = ""        # The client id of your account's own GitHub App, which deck signin signs in with; empty: no sign-in
 # github_app_id = ""               # The id of your account's own GitHub App, whose bot opens pull requests where a project names no bot App; empty: you open them, e.g. "123456"
 # github_app_slug = ""             # Your GitHub App's name in its github.com/apps/ address; VS Code links to its install page, e.g. "acme-finkydeck"
+# github_oauth_client_id = ""      # The client id of your own OAuth App, which signs in for the Projects boards of a personal account; empty: no such sign-in
 
 # Timing
 # loop_seconds = 20                # How often the deck moves its tasks along
@@ -48,7 +49,7 @@
 # board_full_minutes = 15          # A watched board is read whole at least this often
 # board_list_minutes = 10          # How often the list of boards is read again
 # board_fields.status = "Status"   # The board's single-select field that holds a card's column
-# board_fields.priority = "Priority" # The organization's issue field that holds Priority
+# board_fields.priority = "Priority" # The organization's issue field that holds Priority; on a personal account's Projects board, its single-select field
 # board_fields.size = "Size"       # The board's single-select field that holds Size
 # board_labels.columns = ["Backlog", "Ready"] # On a personal account's board, the labels of its first columns, before those a task sets ([board_status])
 # board_labels.priority = ["Urgent", "High", "Medium", "Low"] # On a personal account's board, the labels that hold an issue's Priority, highest first

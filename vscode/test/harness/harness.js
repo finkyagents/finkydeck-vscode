@@ -4,7 +4,7 @@
 // (?theme=dark|light|hc), gives the page a fake acquireVsCodeApi, and answers the view's messages the way
 // the extension host would: each view's messages pass the same check in the real model.js (loaded before
 // this file, with a `module` shim) that the extension gives them, and the board is laid out with it too.
-// ?variant= picks a made-up state (preview, paused, setup, stopped, polling, empty, restart, github, github-app, github-access),
+// ?variant= picks a made-up state (preview, paused, setup, stopped, polling, empty, restart, github, github-app, github-access, github-board, github-board-ended),
 // ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves.
 // Every message the view sends is kept in window.harness.sent; VS Code's notices and modals show as a box
 // in the corner and are kept in window.harness.notices. Fixtures are made up: nothing here comes from a
@@ -117,6 +117,10 @@
         { project: "site", repo: "gamma/site", owner: "gamma", account: "Organization", problem: "not_installed", url: "" },
         { project: "api", repo: "delta/api", owner: "delta", account: "Organization", problem: "not_visible", url: "" },
         { project: "docs", repo: "omega/docs", owner: "omega", account: "Organization", problem: "not_visible", url: "" }] }, { "example-app/delta": NOW - 600 }, NOW)
+    // github-board: the offer to sign in for a personal account's own board; github-board-ended: GitHub refused that sign-in.
+    : variant.startsWith("github-board")
+      ? model.githubModel({ signed_in: true }, { projects: [{ project: "notes", repo: "solo/notes", owner: "solo", account: "User", problem: "user_board", url: "" }] }, {}, NOW,
+                          variant === "github-board" ? { signed_in: false } : { signed_in: false, expired: true, error: "GitHub refused the sign-in for a personal account's board" })
       : undefined;
 
   // --- The sidebar
@@ -210,12 +214,16 @@
   // made-up board. It is a real board's content: .gitignore keeps zz-*.json out of git.
   /** @type {unknown} what the saved answer says of a board read in part */
   let boardNotice = "";
+  // ?hidden=<n>: a personal account's board whose sign-in may not read n of its items.
+  /** @type {any} */
+  let boardHidden = { count: Number(params.get("hidden")) || 0, widen: true };
   const saved = view === "board" && /^zz-[\w.-]+\.json$/.test(params.get("data") || "") ? fetch(params.get("data")).then((r) => r.json()).then((answer) => {
     rows = answer.items;
     Object.assign(fields, answer.fields);
     Object.assign(project, answer.project);
     harness.viewer = answer.viewer;
     boardNotice = answer.notice;
+    boardHidden = answer.hidden;
   }) : Promise.resolve();
 
   function postBoard() {
@@ -231,6 +239,7 @@
       epics: model.epicOptions(rows),
       view: model.boardView(shown, filter, { fields, viewer: harness.viewer || "you" }), badges: model.boardBadges(rows, state.tasks),
       keepGoing, synced: NOW - 40, stale: false, error: "", problem: "", notice: typeof boardNotice === "string" ? boardNotice : "",
+      hidden: model.boardHidden(boardHidden),
     });
   }
   // Keep going, as the deck's keep_going answers it: epic item -> { since, log }.
@@ -238,7 +247,7 @@
 
   async function boardHost(raw) {
     await saved;
-    const message = model.boardMessage(raw, { rows, fields, boards: boardsAnswer, key: project.key, repos: model.createRepos(project, state.projects) });
+    const message = model.boardMessage(raw, { rows, fields, boards: boardsAnswer, key: project.key, repos: model.createRepos(project, state.projects), hidden: boardHidden });
     if (!message) {
       harness.refused = (harness.refused || 0) + 1;
       return;

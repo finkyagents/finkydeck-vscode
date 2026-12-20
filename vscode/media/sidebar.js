@@ -24,7 +24,8 @@
       items.push({ separator: true });
       items.push(...(github.signedIn
         ? [{ label: "Check GitHub access", icon: "github", run: () => send("githubCheck") },
-           { label: "Sign out of GitHub", icon: "sign-out", run: () => send("githubSignOut") }]
+           { label: "Sign out of GitHub", icon: "sign-out", run: () => send("githubSignOut") },
+           ...(github.ownBoard ? [{ label: "Sign out of the personal account's board", icon: "sign-out", run: () => send("githubBoardSignOut") }] : [])]
         : !github.known ? [] // until the deck's sign-in is read, no one can say whether a sign-in could start
         : github.app === false ? [{ label: "Create GitHub App", icon: "github", run: () => send("githubCreateApp") }]
           : [{ label: "Sign in to GitHub", icon: "github", run: () => send("githubSignIn") }]));
@@ -101,15 +102,17 @@
 
   function setup(deck) {
     if (!deck.setup || !deck.setup.length) return null;
-    const rows = deck.setup.map((check) => el("li", { class: "check" }, icon("error"),
+    // An optional row is an offer: the deck runs without it, so it is neither counted nor shown as an error.
+    const needed = deck.setup.filter((check) => !check.optional).length;
+    const rows = deck.setup.map((check) => el("li", { class: "check", "data-optional": check.optional ? "" : null }, icon(check.optional ? "info" : "error"),
       el("span", { text: check.label }),
       el("div", { class: "check-fix" }, check.code ? el("code", { class: "device-code", text: check.code }) : null, check.action
         ? button(check.fix || "Fix", () => send(check.action, { id: check.id }), { kind: "secondary" })
         : check.fix ? el("code", { text: check.fix }) : null),
       check.detail ? el("p", { class: "check-detail", text: check.detail }) : null));
-    return section("setup", "Setup", { count: deck.setup.length, tone: "bad",
+    return section("setup", "Setup", { count: needed || undefined, tone: "bad",
       tools: [button("Check setup again", () => send("doctor"), { kind: "icon", icon: "refresh" })],
-      body: [el("p", { class: "muted", text: "Fix these before the deck can run work." }), el("ul", { class: "checks" }, rows)] });
+      body: [el("p", { class: "muted", text: needed ? "Fix these before the deck can run work." : "The deck can run work. This is optional." }), el("ul", { class: "checks" }, rows)] });
   }
 
   function limits(deck) {

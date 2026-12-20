@@ -24,7 +24,21 @@ import time
 import webbrowser
 from pathlib import Path
 
-from . import config, copilot, github, onboard, preflight, reviewers, tasks, tokens, tools, vsix, web, workers
+from . import (
+    board_signin,
+    config,
+    copilot,
+    github,
+    onboard,
+    preflight,
+    reviewers,
+    tasks,
+    tokens,
+    tools,
+    vsix,
+    web,
+    workers,
+)
 
 LABEL = web.LABEL
 
@@ -124,6 +138,7 @@ GRANTS = {"no_projects": ("write access to the organization's Projects",
                           lambda owner, url: f"accept the App's requested permissions at {url}, or ask an owner of {owner} to"),
           "no_issue_fields": ("the organization's Issue fields permission (read), which a board's Priority needs",
                               github.issue_fields_fix)}
+OWN_BOARD = "Project {project}: {owner} is a personal account, and no GitHub App can reach its Projects boards"
 
 
 def github_signin(cfg):
@@ -155,7 +170,25 @@ def grant_checks(cfg):
     return [warn(f"github-{row['problem']}-{row['owner']}",
                  f"Project {row['project']}: the GitHub App's installation on {row['owner']} lacks {GRANTS[row['problem']][0]}",
                  GRANTS[row["problem"]][1](row["owner"], row["url"]))
-            for row in answer["projects"] if row["problem"] in GRANTS]
+            for row in answer["projects"] if row["problem"] in GRANTS] + own_board_checks(answer["projects"])
+
+
+def own_board_checks(rows):
+    """A check for each personal account a project's issues are in: whether the deck is signed in for its Projects
+    boards. It warns and passes while not, as the repository's issues make a board without it."""
+    found = []
+    for row in rows:
+        if row["problem"] != "user_board":
+            continue
+        name, label, fix = f"github-user_board-{row['owner']}", OWN_BOARD.format(**row), system.deck_line("board signin [--private]")
+        try:
+            signed = board_signin.status()["signed_in"]
+        except tools.Hold as problem:
+            found.append(warn(name, label, fix, str(problem)))
+            continue
+        found.append(check(name, f"Signed in for the Projects boards of {row['owner']}, a personal account", True) if signed else
+                     warn(name, label, f"{fix}, or move the board to an organization", "its repositories' issues make a board without it"))
+    return found
 
 
 def copilot_checks(cfg):
@@ -425,6 +458,14 @@ def parser():
     sub.add_parser("signin", help="sign in to GitHub in a browser with the FinkyDeck App; the tokens go to the Keychain"
                    ).add_argument("--status", action="store_true", help="say whether you are signed in, and until when")
     sub.add_parser("signout", help="drop the GitHub sign-in from the Keychain")
+    own = sub.add_parser("board", help="the sign-in for the Projects boards of a personal account, which no GitHub App reaches"
+                         ).add_subparsers(dest="board_action", required=True)
+    own.add_parser("signin", help="sign in with your own OAuth App, which github_oauth_client_id names").add_argument(
+        "--private", action="store_true", help="cover private repositories too: GitHub's repo scope, which also lets "
+        "the token write the code of all your repositories")
+    for name, what in (("token", "keep a classic token with the project scope alone, or project and repo, read on standard input"),
+                       ("signout", "drop the board sign-in from the Keychain")):
+        own.add_parser(name, help=what).add_argument("--json", action="store_true")
     app = sub.add_parser("app", help="the account's own GitHub App").add_subparsers(dest="app_action", required=True)
     create = app.add_parser("create", help="create it on GitHub from a manifest, in a browser; its key goes to the Keychain")
     create.add_argument("--org", default="", help="the organization to create it for; your own account by default")
@@ -542,6 +583,29 @@ def signout_command(_args):
           "under Settings > Applications until you revoke it there.")
 
 
+def board_command(args):
+    """deck board: the sign-in for personal accounts' Projects boards. A pasted token comes on standard input, never as
+    an argument that ps shows."""
+    if args.board_action == "signin":
+        flow = board_signin.flow(config.load()["github_oauth_client_id"])
+        device = flow.start(board_signin.scope(args.private))
+        print(f"Open {device.uri} and enter the code {device.user_code}. Waiting for GitHub...", flush=True)
+        board_signin.keep(board_signin.approved(flow.poll(device), flow.client_id, args.private))
+    elif args.board_action == "token":
+        board_signin.keep(board_signin.pasted(sys.stdin.read(TOKEN_MOST)))
+    else:
+        board_signin.sign_out()
+    signed = board_signin.status()
+    if getattr(args, "json", False):
+        print(json.dumps({"ok": True, "private": signed["private"]}))
+    elif signed["signed_in"]:
+        print(f"Signed in for the Projects boards of personal accounts, {'public and private' if signed['private'] else 'public'} "
+              "repositories. The token is in your login Keychain; a running deck lists the boards when it next reads its list.")
+    else:
+        print("Signed out: the Keychain no longer holds the board token. GitHub keeps it valid until you revoke your OAuth "
+              "App under Settings > Applications, or delete the classic token.")
+
+
 def app_key_command(args):
     """deck app-key: the key from standard input, never from an argument that ps shows, to the Keychain."""
     github.store_app_key(args.app_id, sys.stdin.read())
@@ -574,7 +638,8 @@ def reap_command(_args):
 WITHOUT_CONFIG = {"doctor": doctor_command, "init": init_command, "add-project": add_project_command,
                   "config": config_command, "pair": tokens.command, "list": list_command, "pairs": pairs_command, "vscode": vscode_command,
                   "reap": reap_command, "signin": signin_command, "signout": signout_command,
-                  "app-key": app_key_command}
+                  "app-key": app_key_command, "board": board_command}
+TOKEN_MOST = 4096  # characters read of a pasted token: GitHub's are far shorter
 
 
 def main():

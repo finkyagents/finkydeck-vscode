@@ -765,6 +765,16 @@ test("the sidebar's snapshot keeps the picked board only while the deck lists it
   assert.deepEqual([stopped.sections, stopped.board, stopped.boardProblems], [[], "", ["down"]]);
 });
 
+test("a board counts the items its sign-in may not read, and offers the wider sign-in where that would show them", () => {
+  assert.deepEqual(model.boardHidden({ count: 3, widen: true }), { text: "3 items from private repositories can't be shown", widen: true });
+  assert.deepEqual(model.boardHidden({ count: 1, widen: false }), { text: "1 item from a private repository can't be shown", widen: false });
+  for (const none of [null, undefined, { count: 0, widen: true }, { count: "3" }]) assert.equal(model.boardHidden(none), null);
+  const board = (/** @type {any} */ hidden) => ({ rows: [], fields: {}, hidden });
+  assert.deepEqual(model.boardMessage({ command: "widen" }, board({ count: 3, widen: true })), { command: "widen" });
+  assert.equal(model.boardMessage({ command: "widen" }, board({ count: 3, widen: false })), null);
+  assert.equal(model.boardMessage({ command: "widen" }, board(null)), null);
+});
+
 test("a personal account's board is named by its repository, and its cards are made and moved as a Project's are", () => {
   const listed = { problems: ["acme: no access"], boards: [
     { key: "acme/7", title: "App", owner: "acme", number: 7, repos: ["acme/app"] },

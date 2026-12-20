@@ -98,6 +98,20 @@ function revoke({ spawn, python, cwd, env, label, timeout = 30000 }) {
   return command({ spawn, python, cwd, env, timeout, args: ["pair", "--revoke", label, "--json"], input: "" });
 }
 
+// `python -m deck board token --json`, with a pasted GitHub token on standard input only, as pair's is. The deck
+// checks its scopes with GitHub, so it may wait on GitHub's answer.
+/** @param {{ spawn: any, python: string, cwd: string, env: Record<string, string | undefined>, token: string, timeout?: number }} options */
+function boardToken({ spawn, python, cwd, env, token, timeout = 60000 }) {
+  const line = token.trim();
+  if (!/^[\x21-\x7e]{1,1024}$/.test(line)) return Promise.reject(new Error("That is not a token: paste one classic token, on one line"));
+  return command({ spawn, python, cwd, env, timeout, args: ["board", "token", "--json"], input: `${line}\n` });
+}
+
+/** @param {{ spawn: any, python: string, cwd: string, env: Record<string, string | undefined>, timeout?: number }} options */
+function boardSignOut({ spawn, python, cwd, env, timeout = 30000 }) {
+  return command({ spawn, python, cwd, env, timeout, args: ["board", "signout", "--json"], input: "" });
+}
+
 /** @returns {Promise<any>} */
 function command({ spawn, python, cwd, env, timeout, args, input }) {
   return new Promise((resolve, reject) => {
@@ -223,4 +237,4 @@ function create({ secrets, home, label, pairWith, revokeWith }) {
   };
 }
 
-module.exports = { create, pair, revoke, profileLabel, pairedEntries, isPaired, digest, makeToken, KEY, TOKEN };
+module.exports = { create, pair, revoke, boardToken, boardSignOut, profileLabel, pairedEntries, isPaired, digest, makeToken, KEY, TOKEN };

@@ -55,7 +55,7 @@ repository.
 ## Secrets
 
 The deck stores no credential of its own but token hashes and, once you sign in to GitHub with it, that
-sign-in in your login Keychain. It redacts the secret shapes it knows from
+sign-in in your login Keychain, with the one for a personal account's Projects boards if you make it. It redacts the secret shapes it knows from
 its log and the records it keeps (see [Redaction](#redaction)). Text it reads from GitHub and from your
 files keeps its original content.
 
@@ -75,7 +75,8 @@ files keeps its original content.
   fails is tried again on the next request. `deck pair` writes scrypt only.
 - **FinkyDeck: Reset sign-in** makes a new token and pairs it; the old one stops working at once.
   `python3 -m deck pair --list` names the paired profiles, and `--revoke <label>` drops one. A revoked
-  profile stays out until Reset sign-in is run in it.
+  profile stays out until Reset sign-in is run in it. It also drops the token for a personal account's Projects
+  boards, if there is one.
 - **The GitHub sign-in** comes from a GitHub App's device flow: `deck signin`, or the extension through
   `POST /api/signin`, shows a code you enter on github.com. The App is the one `github_app_client_id`
   in `config.toml` names; a client id is not a secret, and the deck carries no client secret. The access token and its refresh token are kept
@@ -86,6 +87,20 @@ files keeps its original content.
   fails, even one whose answer does not arrive, drops both, and you sign in again. A sign-out reaches the
   deck's next GitHub call. `deck signout` drops them; GitHub lists the App's
   authorization until you revoke it in your GitHub settings.
+- **The sign-in for a personal account's Projects boards** is a token of its own, as no GitHub App's token reaches such a
+  board: your own OAuth App's, through the device flow, or a classic token you paste. It has the `project` scope alone, or
+  `project` and `repo` when you choose to see private repositories' issues. `repo` also lets the token write the code of
+  every repository you can write to; GitHub has no narrower classic scope that reads private issues, so prefer `project`.
+  The deck asks GitHub for the token's scopes before it keeps it, and refuses one with any other scope, or a sign-in
+  that got more than you chose. It uses the token for those boards' calls only, never for git, pull requests or an
+  agent. It is kept in a login Keychain item of the service `finkydeck.github-board`, one for each deck home, with its
+  refresh token and the OAuth App's client id; no client secret is asked for. A pasted token goes from VS Code's
+  password box to `deck board token` on standard input, never in an argument, a setting, a webview or an API call. The
+  OAuth App's token is refreshed as the GitHub sign-in is; one GitHub refuses and that cannot be refreshed is dropped.
+  `deck board signout` and Reset sign-in drop it too, and the deck deletes its saved copies of those boards when it
+  next lists the boards; GitHub keeps the token valid until you revoke the OAuth App or delete the token. A saved copy
+  names the sign-in that read it, and the deck answers nothing from one another sign-in read. On Windows the deck cannot
+  delete saved copies yet, so the file stays in `boards/` until you delete it or the board is read again.
 - **Creating the GitHub App** (`deck app create`, or **Create GitHub App** in Setup through `POST /api/app`)
   opens a one-shot page on a random 127.0.0.1 port, which exists only while it waits, ten minutes at most,
   and answers only requests addressed to 127.0.0.1 and that port. It posts the App's manifest to GitHub with a

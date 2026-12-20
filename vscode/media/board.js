@@ -606,6 +606,8 @@
         problem ? el("div", { class: "callout error notice", role: "alert" }, icon("error"), el("p", { text: problem })) : null,
         // What the deck says of a board it read in part, such as one whose Priority the App may not read.
         shown.notice ? el("div", { class: "callout notice", "data-tone": "ask", role: "status" }, icon("info"), el("p", { text: shown.notice })) : null,
+        shown.hidden ? el("div", { class: "callout notice", "data-tone": "ask", role: "status" }, icon("lock"), el("p", {}, `${shown.hidden.text}. `,
+          shown.hidden.widen ? button("Sign in for private repositories too", () => send("widen"), { kind: "link" }) : null)) : null,
         el("p", { class: "sr-only", id: "card-keys", text: "Enter opens the card. M moves it to a column; Alt with the left or right arrow moves it a column over." }),
         // A new board with no cards still shows its columns, so the first issue can be added to one.
         el("main", { class: "board", "aria-label": shown.project.title }, v.total || v.columns.length ? body
@@ -615,12 +617,20 @@
     });
   }
 
+  // Nothing of the board stays: not its cards, an open card or a move on its way, nor an issue being written.
+  function forget() {
+    shown = detail = adding = null;
+    drawerItem = "";
+    pending.clear();
+    save({ drawer: "", adding: null });
+  }
+
   window.addEventListener("message", (event) => {
     const message = event.data || {};
     if (message.command === "board") {
       if (shown && shown.key !== message.key) {
         drawerItem = "";
-        adding = null;
+        detail = adding = null;
         pending.clear();
       }
       shown = message;
@@ -631,7 +641,10 @@
         if (!row || (row.status_id || null) === (column || null)) pending.delete(item);
       }
       problem = message.problem || "";
-      if (drawerItem && !rowOf(drawerItem)) drawerItem = "";
+      if (drawerItem && !rowOf(drawerItem)) {
+        drawerItem = "";
+        detail = null; // else the drawer would still show the card
+      }
       render();
     } else if (message.command === "detail") {
       if (message.row && message.row.item === drawerItem) {
@@ -662,6 +675,7 @@
       render();
     } else if (message.command === "problem") {
       problem = String(message.text || "");
+      if (message.unreadable === true) forget();
       render();
     }
   });

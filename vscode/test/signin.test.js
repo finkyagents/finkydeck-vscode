@@ -57,6 +57,21 @@ test("a token is 32 random bytes in base64url, and each one is new", () => {
   assert.equal(signin.digest("abc"), sha("abc"));
 });
 
+test("a pasted board token is on the command's standard input, never in its arguments or environment", async () => {
+  const token = ["ghp", "Pasted".repeat(6)].join("_");
+  const { spawn, calls } = fakeSpawn({ ok: true, private: false });
+  await signin.boardToken({ spawn, python: "python3", cwd: "/runtime", env: { PATH: "/bin" }, token: ` ${token}\n` });
+  assert.deepEqual(calls[0].args, ["-m", "deck", "board", "token", "--json"]);
+  assert.equal(calls[0].stdin, `${token}\n`);
+  assert.ok(!JSON.stringify([calls[0].args, calls[0].options]).includes(token));
+  for (const bad of ["", "two words", "a\nb"]) {
+    await assert.rejects(signin.boardToken({ spawn, python: "python3", cwd: "/", env: {}, token: bad }), /not a token/);
+  }
+  assert.equal(calls.length, 1);
+  await signin.boardSignOut({ spawn, python: "python3", cwd: "/", env: {} });
+  assert.deepEqual([calls[1].args.slice(2), calls[1].stdin], [["board", "signout", "--json"], ""]);
+});
+
 test("the label names the VS Code profile its global storage is in", () => {
   assert.equal(signin.profileLabel("/u/Code/User/globalStorage/finkyagents.finkydeck"), "vscode-default");
   assert.equal(signin.profileLabel("/u/Code/User/profiles/-6b1c2e3f/globalStorage/finkyagents.finkydeck"), "vscode--6b1c2e3f");

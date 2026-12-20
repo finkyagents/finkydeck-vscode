@@ -18,6 +18,7 @@ from urllib.parse import parse_qs
 
 from . import (
     board,
+    board_signin,
     config,
     events,
     github,
@@ -631,7 +632,8 @@ def reload(cfg):
     events.bump("status")
     if board.repos(cfg).keys() != listed:  # the board list is read for these
         events.bump("boards")
-    if ("deck", "github_app_client_id") in changed:  # Setup offers the sign-in once there is an App to sign in with
+    if {("deck", "github_app_client_id"), ("deck", "github_oauth_client_id")} & set(changed):
+        # Setup offers each sign-in once there is an App to sign in with
         events.bump("signin")
     return {"applied": [{"scope": scope, "key": key} for scope, key in changed if key not in restart or scope != "deck"],
             "restart": restart}
@@ -736,8 +738,15 @@ def board_call(cfg, method, path, params, sent):
         # Read first: a ticket assigned to you can still be one Run ready starts (board.flow).
         login = me()
         key = board.board_key(params.get("owner"), params.get("number"))
+        try:
+            shown = board.view(cfg, key)
+        except Hold as problem:
+            if not board.own_board(key, ask=False):
+                raise
+            # The deck answers such a board from its own copy while the sign-in may read it, so there is none.
+            raise Answer(HTTPStatus.CONFLICT, {"error": str(problem), "unreadable": True}) from None
         # keep_going: the epics of this board switched on, with what Keep going last did in each.
-        return board.view(cfg, key) | {"viewer": login, "keep_going": keep.on_board(key)}
+        return shown | {"viewer": login, "keep_going": keep.on_board(key)}
     return BOARD_WRITES[path](cfg, sent)
 
 
@@ -935,7 +944,19 @@ class SignIn:
     lock = threading.Lock()
 
 
-SIGNIN = SignIn()
+class BoardSignIn(SignIn):
+    """The same for the boards of personal accounts, with what the flow under way asks for: whether to cover private
+    repositories too."""
+    private = False
+
+
+SIGNIN, BOARD_SIGNIN = SignIn(), BoardSignIn()
+
+
+def pending(device):
+    """The code a sign-in waits for, as the API shows it; None when none waits."""
+    waiting = device is not None and device.expires > time.time()
+    return {"user_code": device.user_code, "verification_uri": device.uri, "expires": device.expires} if waiting else None
 
 
 def signin_view(cfg=None, sent=None):
@@ -944,9 +965,7 @@ def signin_view(cfg=None, sent=None):
     keeps its tokens under, so no answer shows both."""
     with SIGNIN.lock:
         device, error, signed = SIGNIN.device, SIGNIN.error, github.status()
-    waiting = device is not None and device.expires > time.time()
-    pending = {"user_code": device.user_code, "verification_uri": device.uri, "expires": device.expires} if waiting else None
-    return signed | {"app": bool((cfg or {}).get("github_app_client_id")), "error": error, "pending": pending}
+    return signed | {"app": bool((cfg or {}).get("github_app_client_id")), "error": error, "pending": pending(device)}
 
 
 def start_signin(cfg, sent):
@@ -962,24 +981,33 @@ def start_signin(cfg, sent):
     return signin_view(cfg)
 
 
-def finish_signin(flow, device):
+def keep_signin(pair, client_id):
+    """Keep the tokens of the App's sign-in."""
+    def keep():
+        github.sign_in(pair, client_id)
+        board.relist()  # a list read before held the earlier sign-in's answer
+    return keep
+
+
+def finish_signin(flow, device, kept=keep_signin, at=None):
     """Poll until the code is entered, and keep the tokens unless a sign-out or a newer start replaced this flow.
-    However it ends, the code it waited for is no longer shown."""
+    However it ends, the code it waited for is no longer shown. `kept` takes the tokens and the client id they came
+    from, and gives what keeps them, called under the lock of `at`, the SignIn under way (SIGNIN)."""
+    at = at or SIGNIN
     error = "The sign-in stopped on an error the deck did not expect"
     try:
-        pair = flow.poll(device, lambda seconds: tools.STOPPING.wait(seconds) or SIGNIN.device is not device)
-        with SIGNIN.lock:
-            if SIGNIN.device is device:
-                github.sign_in(pair, flow.client_id)
-                board.relist()  # a list read before held the earlier sign-in's answer
-                SIGNIN.device = None
+        keep = kept(flow.poll(device, lambda seconds: tools.STOPPING.wait(seconds) or at.device is not device), flow.client_id)
+        with at.lock:
+            if at.device is device:
+                keep()
+                at.device = None
         error = ""
     except (Hold, tools.Stopping) as problem:
         error = str(problem)
     finally:
-        with SIGNIN.lock:
-            if SIGNIN.device is device:
-                SIGNIN.device, SIGNIN.error = None, error
+        with at.lock:
+            if at.device is device:
+                at.device, at.error = None, error
         events.bump("signin")
 
 
@@ -991,6 +1019,59 @@ def signout(cfg, sent):
     board.relist()
     events.bump("signin")
     return signin_view(cfg)
+
+
+def board_signin_view(cfg, sent=None):
+    """GET /api/signin/board: whether the deck is signed in for the Projects boards of personal accounts, and whether
+    for private repositories too, whether there is an OAuth App to sign in with (`app`, never its client id), whether
+    GitHub ended the last sign-in (`expired`, and `error` how), and the code to enter while a sign-in waits for it."""
+    with BOARD_SIGNIN.lock:
+        device, error, signed = BOARD_SIGNIN.device, BOARD_SIGNIN.error, board_signin.status()
+    ended = "" if signed["signed_in"] else board_signin.TOKEN.ended
+    return signed | {"app": bool(cfg.get("github_oauth_client_id")), "expired": bool(ended), "error": error or ended,
+                     "pending": pending(device)}
+
+
+def start_board_signin(cfg, sent):
+    """POST /api/signin/board: start the OAuth App's device flow, for public repositories or with `private` for private
+    ones too, unless one for the same choice waits for its code already. `changed` says instead that `deck board`
+    has just kept a pasted token or dropped one, so a flow under way stops and the boards are read again."""
+    not_stopping()
+    private, changed = sent.get("private", False), sent.get("changed", False)
+    if type(private) is not bool or type(changed) is not bool:
+        raise Hold("private and changed are true or false")
+    with BOARD_SIGNIN.lock:
+        if changed:
+            BOARD_SIGNIN.device, BOARD_SIGNIN.error, board_signin.TOKEN.ended = None, "", ""
+            board.signin_changed()
+        elif pending(BOARD_SIGNIN.device) is None or BOARD_SIGNIN.private != private:
+            flow = board_signin.flow(cfg["github_oauth_client_id"])
+            BOARD_SIGNIN.device, BOARD_SIGNIN.error = flow.start(board_signin.scope(private)), ""
+            BOARD_SIGNIN.private = private
+            threading.Thread(target=finish_signin, args=(flow, BOARD_SIGNIN.device, keep_board_signin(private), BOARD_SIGNIN),
+                             daemon=True).start()
+    events.bump("signin")
+    return board_signin_view(cfg)
+
+
+def keep_board_signin(private):
+    def kept(pair, client_id):
+        tokens = board_signin.approved(pair, client_id, private)  # asks GitHub, so before the lock is taken
+
+        def keep():
+            board_signin.keep(tokens)
+            board.signin_changed()
+        return keep
+    return kept
+
+
+def board_signout(cfg, sent):
+    """POST /api/signout/board: drop the board sign-in from the Keychain, and the boards read with it."""
+    with BOARD_SIGNIN.lock:
+        BOARD_SIGNIN.device, BOARD_SIGNIN.error = None, ""
+        board_signin.sign_out()
+    board.signin_changed()
+    return board_signin_view(cfg)
 
 
 def access_view(cfg, sent=None):
@@ -1054,6 +1135,8 @@ def onboarded(cfg, creation, server):
 # Outside tasks.LOCK: they wait on GitHub and the Keychain.
 SIGNIN_CALLS = {("GET", "/api/signin"): signin_view, ("POST", "/api/signin"): start_signin,
                 ("POST", "/api/signout"): signout, ("GET", "/api/signin/access"): access_view,
+                ("GET", "/api/signin/board"): board_signin_view, ("POST", "/api/signin/board"): start_board_signin,
+                ("POST", "/api/signout/board"): board_signout,
                 ("POST", "/api/app"): create_app}
 
 

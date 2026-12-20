@@ -33,6 +33,35 @@ Run ready, Keep going and the Status a task sets included, except that:
 
 In `config.toml` such a board is named `<owner>/repo:<name>`, as in `[board_status."octocat/repo:notes"]`.
 
+## A personal account's own Projects board
+
+The account's GitHub Projects boards join the picker, beside the boards above, once the deck has a token that reaches
+them. **Setup** offers this for a project whose issues repository belongs to a personal account: press
+**Use its Projects board** and pick one of three ways.
+
+- **Sign in for this board** with an OAuth App of your own. The first time, VS Code opens GitHub's new OAuth App page
+  with its name and addresses filled in: tick **Enable Device Flow**, register it, and paste its Client ID
+  (`github_oauth_client_id`). It needs no client secret. Then choose what the sign-in covers and enter the code it
+  shows on GitHub. The deck renews the sign-in by itself.
+- **Use a token instead**: paste a classic token with the `project` scope alone, or `project` and `repo`. The deck
+  asks GitHub which scopes it has and refuses any other, `read:project` included, as no card can be moved with it.
+- **Move the board to an organization**, where the GitHub App reaches it.
+
+| What it covers | Scopes | What the board shows |
+|---|---|---|
+| Public repositories (the default) | `project` | Issues of public repositories. A line above the board counts the items of private ones, which the deck neither shows nor changes |
+| Public and private repositories | `project`, `repo` | Every item you can see. `repo` also gives write access to the code of all your repositories: GitHub has no narrower classic scope for private issues |
+
+On such a board Priority is the board's own single-select field, named by `board_fields.priority`. A new issue is
+created by the GitHub App and then added to the board. A task sets the Status of its issue's card here when the issue
+is on one of these boards, and swaps the issue's column label when it is not. A task run from a card here keeps to that
+card, also when another account owns the issue's repository.
+
+The token is used for these boards only. When GitHub refuses it and it cannot be renewed, the deck drops it, the
+boards leave the picker, an open tab of one empties, and **Setup** asks you to sign in again; the board of the repository's issues goes on. To end
+it yourself, use **Sign out of the personal account's board** in the deck's menu, or `python3 -m deck board signout`,
+then revoke the OAuth App or delete the token on GitHub. **FinkyDeck: Reset sign-in** drops it too.
+
 ## Columns, cards and filters
 
 - **Columns** are the board's Status options, in board order. Cards sort by Priority, then newest first.
