@@ -361,6 +361,8 @@ class FakeTools:
             return (201, {"number": 12, "html_url": "https://github.com/o/r/issues/12"}) if method == "POST" else (200, self.page_of(query))
         if rest[:1] == ["issues"] and rest[2:] == ["comments"] and method == "GET":
             return 200, self.issue_comments.get(int(rest[1]), []) if dict(urllib.parse.parse_qsl(query)).get("page") == "1" else []
+        if path.startswith("/repos/solo/notes/issues/") and rest[2:3] == ["labels"]:
+            self.github.relabel(int(rest[1]), (body or {}).get("labels", []), [urllib.parse.unquote(name) for name in rest[3:]])
         if rest[:1] == ["issues"] and len(rest) == 2:
             return self.issue_answer(method, int(rest[1]), body)
         return 200, {}
@@ -503,6 +505,7 @@ class FakeGitHub:
         self.query = ""  # the document of the last call
         self.issue_field = True  # the board shows the organization's Priority, an issue field
         self.issue_fields = True  # the App's installation has the organization's Issue fields permission
+        self.notes = {}  # issue number -> the issue GitHub returns, in solo/notes, a personal account's repository
 
     def project(self):
         return {"id": "PVT_acme1", "number": 1, "title": "Widgets", "url": "https://github.com/orgs/acme/projects/1",
@@ -530,6 +533,24 @@ class FakeGitHub:
         if status:
             self.set_status(node, dict((name, id_) for id_, name in self.STATUS)[status])
         return node
+
+    def note(self, number, title, *labels, state="OPEN", issue_type="Task", parent=None, sub=(0, 0), updated=NOW):
+        """Open an issue in solo/notes, which is on no Projects board the App can reach."""
+        self.notes[number] = {
+            "id": f"I_note{number}", "number": number, "title": title, "state": state, "body": "Body of " + title,
+            "url": f"https://github.com/solo/notes/issues/{number}", "updatedAt": updated, "authorAssociation": "OWNER",
+            "repository": {"id": "R_notes", "nameWithOwner": "solo/notes"}, "issueType": issue_type and {"name": issue_type},
+            "labels": {"nodes": [{"name": label} for label in labels]}, "assignees": {"nodes": []}, "milestone": None,
+            "parent": parent and {"number": parent, "title": "Parent", "repository": {"nameWithOwner": "solo/notes"}},
+            "subIssuesSummary": {"total": sub[0], "completed": sub[1]}, "closedByPullRequestsReferences": {"nodes": []}}
+        return self.notes[number]
+
+    def note_labels(self, number):
+        return [label["name"] for label in self.notes[number]["labels"]["nodes"]]
+
+    def relabel(self, number, added, removed):
+        kept = [name for name in self.note_labels(number) if name not in removed]
+        self.notes[number]["labels"]["nodes"] = [{"name": name} for name in dict.fromkeys([*kept, *added])]
 
     def draft(self, item, title):
         self.items[item] = {"id": item, "type": "DRAFT_ISSUE", "updatedAt": NOW, "isArchived": False, "project": {"id": "PVT_acme1"},
@@ -570,6 +591,36 @@ class FakeGitHub:
                 return {"errors": [{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}]}
             return {"repositoryOwner": {"__typename": "User", "login": login}}
         return {"repositoryOwner": {"__typename": "Organization", "login": "acme", "projectsV2": {"nodes": [self.project()]}}}
+
+    def Owner(self, variables):
+        return {"repositoryOwner": {"__typename": "User" if variables["login"] in self.personal else "Organization"}}
+
+    def IssueBoard(self, variables):
+        owner, name = variables["owner"], variables["name"]
+        return {"repository": {"id": f"R_{name}", "nameWithOwner": f"{owner}/{name}", "url": f"https://github.com/{owner}/{name}",
+                               "updatedAt": NOW, "isArchived": False,
+                               "owner": {"__typename": "User" if owner in self.personal else "Organization", "login": owner}}}
+
+    def IssueStamp(self, variables):
+        newest = max((issue["updatedAt"] for issue in self.notes.values()), default="")
+        return {"repository": {"issues": {"totalCount": len(self.notes), "nodes": [{"updatedAt": newest}]}, "pullRequests": {"nodes": []}}}
+
+    def IssuePage(self, variables):
+        found = [issue for issue in self.notes.values() if issue["updatedAt"] >= (variables["since"] or "")]
+        start = int(variables["after"] or 0)
+        return {"repository": {"issues": {"totalCount": len(found), "nodes": found[start:start + self.page], "pageInfo": {
+            "hasNextPage": start + self.page < len(found), "endCursor": str(start + self.page)}}}}
+
+    def IssueCard(self, variables):
+        return {"node": next((issue for issue in self.notes.values() if issue["id"] == variables["id"]), None)}
+
+    def IssueId(self, variables):
+        return {"repository": {"id": "R_notes", "issue": self.notes.get(variables["number"])}}
+
+    def IssueCreate(self, variables):
+        sent = variables["input"]
+        issue = self.note(max(self.notes, default=0) + 1, sent["title"], *[label.removeprefix("LA_") for label in sent.get("labelIds", [])])
+        return {"createIssue": {"issue": {key: issue[key] for key in ("id", "number", "url")}}}
 
     def BoardSchema(self, variables):
         if (variables["login"].lower(), variables["number"]) != ("acme", 1):

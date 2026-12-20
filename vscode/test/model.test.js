@@ -756,21 +756,18 @@ test("the sidebar's snapshot keeps the picked board only while the deck lists it
   assert.deepEqual([stopped.sections, stopped.board, stopped.boardProblems], [[], "", ["down"]]);
 });
 
-test("a personal account's board is told once: by Setup's row when it has one, else by the Board section", () => {
-  const state = { runner: { slots: 2, in_use: 0, windows: [], paused: false }, tasks: [], deck: { pid: 1, started: 0, version: "0.9.0" },
-                  others: [], projects: [{ name: "notes" }] };
-  const boards = { boards: [], problems: ["acme: no access"], personal: [{ owner: "Solo", problem: "Solo is a personal account: fix it" }] };
-  const signin = { signed_in: true, app: true, expires: null, refresh_expires: null };
-  const access = { signed_in: true, expired: false, error: "", install: "", projects: [
-    { project: "notes", repo: "solo/notes", owner: "solo", account: "User", problem: "user_board", url: "" }] };
-  const shown = (github) => model.sidebarModel({ state, offline: null, url: "u", now: 0, versions: {}, boards, boardsError: "slow", github });
-  const both = shown(model.githubModel(signin, access, {}, 0));
-  const setup = /** @type {any[]} */ (both.deck.setup);
-  assert.deepEqual(setup.filter((r) => r.problem === "user_board").map((r) => r.owner), ["solo"]);
-  assert.deepEqual(both.boardProblems, ["acme: no access", "slow"]);
-  const unchecked = shown(model.githubModel(signin, { ...access, projects: [] }, {}, 0));
-  assert.deepEqual(unchecked.boardProblems, ["acme: no access", "Solo is a personal account: fix it", "slow"]);
-  assert.deepEqual(model.boardProblems({ problems: ["x"] }), ["x"]);
+test("a personal account's board is named by its repository, and its cards are made and moved as a Project's are", () => {
+  const listed = { problems: ["acme: no access"], boards: [
+    { key: "acme/7", title: "App", owner: "acme", number: 7, repos: ["acme/app"] },
+    { key: "solo/repo:notes", title: "Notes", owner: "Solo", number: "repo:notes", repos: ["Solo/Notes"] }] };
+  assert.deepEqual(model.boardChoices(listed).map((b) => [b.key, b.source]), [["acme/7", "acme #7"], ["solo/repo:notes", "Issues of Solo/Notes"]]);
+  assert.equal(model.boardSource({ owner: "solo", number: "repo:notes", repos: [] }), "Issues of solo/notes");
+  assert.deepEqual(model.boardProblems(listed, "slow"), ["acme: no access", "slow"]);
+  assert.deepEqual(model.boardProblems(null), []);
+  const made = (key) => model.boardCreate({ title: "New", repo: "solo/notes" }, { rows: [], fields: {}, repos: ["solo/notes"], key }).body;
+  assert.deepEqual([made("solo/repo:notes").owner, made("solo/repo:notes").number, made("acme/7").number], ["solo", "repo:notes", 7]);
+  const boards = model.settingsView({ schema: [], values: { board_status: { "solo/repo:notes": {}, "solo/notes": {} } } }).boardStatus.boards;
+  assert.deepEqual(boards.map((b) => b.key), ["solo/repo:notes"]);
 });
 
 test("a sign-in or sign-out reads the board list again, with the GitHub rows", () => {
