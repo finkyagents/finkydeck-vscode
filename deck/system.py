@@ -425,15 +425,16 @@ def note(path, text):
     with open(path + ".tmp", "w", encoding="utf-8") as file:
         file.write(text)
     os.replace(path + ".tmp", path)
-status, pid, held = sys.argv[1], sys.argv[2], int(sys.argv[3])
+status, pid, held, args = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4:]
 note(pid, str(os.getpid()))
 if sys.platform == "win32":
-    given = {"stdin": 0, "stdout": 1, "stderr": 2,
+    folder, *args = args
+    given = {"cwd": folder, "stdin": 0, "stdout": 1, "stderr": 2,
              "startupinfo": subprocess.STARTUPINFO(lpAttributeList={"handle_list": [held]})}
 else:
     given = {"pass_fds": (held,)}
 try:
-    code = subprocess.call(sys.argv[4:], **given)
+    code = subprocess.call(args, **given)
 except OSError as error:
     print(error, file=sys.stderr, flush=True)
     code = 127
@@ -448,9 +449,9 @@ def start_detached(args, status, pid, lock, **options):
     whether either still runs, with no pid that another process may have taken since: open it read-only, as
     the command gets it too. Returns that Python's Popen: its pid leads the session's process group. On Windows
     they run in a job named after that file instead (start_in_lock_job), which lock_held looks for."""
-    def waiter(held):
+    def waiter(held, *folder):
         paths = (str(Path(status).absolute()), str(Path(pid).absolute()), str(held))
-        return [sys.executable, "-I", "-S", "-c", NOTE_EXIT, *paths, *args]
+        return [sys.executable, "-I", "-S", "-c", NOTE_EXIT, *paths, *folder, *args]
     if WINDOWS:
         return start_in_lock_job(waiter, lock, **options)
     return start_group(waiter(lock), pass_fds=(lock,), **options)
@@ -631,16 +632,22 @@ def lock_job(handle):
     return f"Local\\finkydeck-lock-{found.st_dev & 0xFFFFFFFF:x}-{found.st_ino:x}"
 
 
-def start_in_lock_job(waiter, lock, **options):
-    """start_detached on Windows: start `waiter(handle)`, the command line for a waiter that gets `handle`, in the
-    job of the lock file open as `lock`. It gets a console of its own, with no window, so closing the deck's does
-    not end it, and leads a process group there, which `ask` reaches."""
+def start_in_lock_job(waiter, lock, cwd=None, **options):
+    """start_detached on Windows: start `waiter(handle, folder)`, the command line for a waiter that gets `handle` and
+    runs its command in `folder`, in the job of the lock file open as `lock`. It gets a console of its own, with no window, so closing the deck's does
+    not end it, and leads a process group there, which `ask` reaches. The waiter runs in its Python's folder and is
+    told `cwd`, the command's: Windows looks for a command started by its bare name in the folder of the process that
+    starts it, before PATH, and a program in a worktree must never pass for the agent."""
+    folder = Path(cwd or ".").absolute()
+    if not folder.is_dir():
+        raise NotADirectoryError(errno.ENOTDIR, "Not a folder to run a command in", str(folder))
     name = lock_job(lock)
     with new_job(name) as job, opened(kernel32().OpenJobObjectW(JOB_OBJECT_QUERY, 1, name)) as kept:
         if kept is None:
             raise no_job()
         flags = CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED | CREATE_NO_WINDOW
-        child = subprocess.Popen(waiter(kept), creationflags=flags, **inheriting(kept), **options)
+        child = subprocess.Popen(waiter(kept, str(folder)), cwd=Path(sys.executable).parent, creationflags=flags,
+                                 **inheriting(kept), **options)
         try:
             resume_in(job, child.pid)
         except OSError:
