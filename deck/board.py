@@ -250,21 +250,21 @@ def issue_project(key):
     return issue_board.project(issue_board.repo_of(key), label_names(key), NAMES)
 
 
-def owner_boards(cfg, login):
+def owner_boards(login, asked):
     """One owner's (boards, problems, unread): an organization's are its GitHub Projects, a personal account's one for
-    each of its repositories whose issues a deck project works, as an App's token cannot reach its Projects. `unread`
-    says GitHub gave no list."""
+    each of its repositories in `asked`, those whose issues a deck project works, as an App's token cannot reach its
+    Projects. `unread` says GitHub gave no list."""
     try:
         owner = graphql(BOARDS_QUERY, login=login).get("repositoryOwner")
     except Hold as problem:
         return [], [f"{login}: {problem}"], True
     if not owner:
         return [], [f"{login}: no such GitHub owner"], True
-    PERSONAL[login.lower()] = owner.get("__typename") == "User"
-    if not PERSONAL[login.lower()]:
+    PERSONAL[login] = owner.get("__typename") == "User"
+    if not PERSONAL[login]:
         return [project_of(node, owner["login"]) for node in ((owner.get("projectsV2") or {}).get("nodes") or []) if node], [], False
     found, problems = [], []
-    for repo in sorted(repo for repo in repos(cfg) if repo.split("/")[0] == login.lower()):
+    for repo in [repo for repo in asked if repo.split("/")[0] == login]:
         try:
             node = issue_project(issue_board.key_of(repo))
             found.append(project_of(node, node["owner"]))
@@ -276,21 +276,24 @@ def owner_boards(cfg, login):
 def boards(cfg, max_age=None):
     """The boards of the configured projects' owners, newest first: {boards, problems}. Read at most every
     BOARDS_AGE seconds, and again after a sign-in or sign-out (relist) or once the projects' issue repositories
-    are others."""
+    are others. A list that either change overtook is answered, but it is not kept and forgets no board."""
     asked = sorted(repos(cfg))
     with BOARD_LOCK:
         if LISTED["boards"] is not None and LISTED["repos"] == asked and time.time() - LISTED["at"] < (BOARDS_AGE if max_age is None else max_age):
             return {"boards": list(LISTED["boards"]), "problems": list(LISTED["problems"])}
         signed = LISTED["signed"]
+
+    def current():
+        return LISTED["signed"] == signed and sorted(repos(cfg)) == asked
     began, found, problems, unread = time.time(), [], [], False
-    for login in owners(cfg):
-        listed, failed, missed = owner_boards(cfg, login)
+    for login in sorted({repo.split("/")[0] for repo in asked}):
+        listed, failed, missed = owner_boards(login, asked)
         found, problems, unread = found + listed, problems + failed, unread or missed
     with BOARD_LOCK:
-        if LISTED["signed"] == signed:  # a list read under a sign-in that has changed since is not kept
+        if current():
             LISTED.update(at=time.time(), boards=found, problems=problems, repos=asked)
     if not unread:
-        forget_gone({board["key"] for board in found}, began, signed)
+        forget_gone({board["key"] for board in found}, began, current)
     return {"boards": list(found), "problems": problems}
 
 
@@ -300,7 +303,7 @@ def relist():
         LISTED.update(at=0, boards=None, problems=[], signed=LISTED["signed"] + 1)
 
 
-def forget_gone(keys, began, signed=None):
+def forget_gone(keys, began, current=lambda: True):
     """Forget the boards that left the list (deleted, or of an owner no project names any more): their
     saved copies, their rows in memory and their watch, so the loop reads them no more. A board's items
     stay on disk only while the deck may still read it. A read of one already under way when it left
@@ -308,11 +311,12 @@ def forget_gone(keys, began, signed=None):
     answer keeps its copies.
 
     The list began at `began`. A board dropped after that is still forgotten, even when the list names
-    it: the list read the owners as they were before, so it does not clear that board's mark in GONE. A list read
-    under the sign-in count `signed` forgets nothing once a sign-in or sign-out has changed it (relist)."""
+    it: the list read the owners as they were before, so it does not clear that board's mark in GONE. A list that is no
+    longer `current` forgets nothing. That is asked under BOARD_LOCK, so a board opened after the change that overtook
+    the list is cached and saved only once this is done."""
     kept = {disk(key).name for key in keys}
     with BOARD_LOCK:
-        if signed is not None and LISTED["signed"] != signed:
+        if not current():
             return
         drop([key for key in {*CACHE, *WATCHED} if key not in keys])
         for key in [key for key, at in GONE.items() if key in keys and at < began]:
