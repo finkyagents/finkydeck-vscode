@@ -1,5 +1,6 @@
 """A stand-in worker runs tasks through the loop, which leaves out what its capabilities say it cannot do."""
 
+import time
 import unittest
 from unittest.mock import patch
 
@@ -87,6 +88,11 @@ class WorkerTest(ProjectTest):
         """One pass of the loop, in which every session of the double reports `word`."""
         for session_id in self.double.now:
             self.double.now[session_id] = workers.State(word, detail, busy=word in ("running", "waiting"))
+        # The deck reads a listing taken at the moment a session was launched as one taken before it, and the clock of
+        # Python before 3.13 on Windows moves every 15.6 ms: this pass's listing comes once it has moved.
+        began = time.time()
+        while time.time() <= began:
+            time.sleep(0.001)
         tasks.tick(self.cfg, workers.sessions(self.cfg), None)
         return tasks.load_all()
 
