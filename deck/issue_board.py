@@ -15,7 +15,7 @@ MARK = "repo:"
 WRITES = threading.Lock()  # held over a label swap, so two moves of one card leave it one column label
 # An issue as a card shows it, on either kind of board.
 ISSUE_FIELDS = """id number title url state body updatedAt authorAssociation repository { nameWithOwner }
-      labels(first: 30) { nodes { name } } assignees(first: 10) { nodes { login } } milestone { title }
+      labels(first: 100) { nodes { name } pageInfo { hasNextPage endCursor } } assignees(first: 10) { nodes { login } } milestone { title }
       parent { number title repository { nameWithOwner } } subIssuesSummary { total completed }
       closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { nodes { number state url } }"""
 CARD = f"{ISSUE_FIELDS} repository {{ id }} issueType {{ name }}"
@@ -29,6 +29,8 @@ PAGE = f"""query IssuePage($owner: String!, $name: String!, $after: String, $sin
     issues(first: 100, after: $after, filterBy: {{since: $since}}, orderBy: {{field: CREATED_AT, direction: DESC}}) {{
       totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ {CARD} }} }} }} }}"""
 ISSUE = f"query IssueCard($id: ID!) {{ node(id: $id) {{ ... on Issue {{ {CARD} }} }} }}"
+LABELS = """query IssueLabels($id: ID!, $after: String) { node(id: $id) { ... on Issue {
+  labels(first: 100, after: $after) { nodes { name } pageInfo { hasNextPage endCursor } } } } }"""
 ISSUE_ID = """query IssueId($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { id issue(number: $number) { id } } }"""
 CREATE = """mutation IssueCreate($input: CreateIssueInput!) { createIssue(input: $input) { issue { id number url } } }"""
@@ -78,6 +80,17 @@ def project(repo, names, fields):
                                  single("priority") | {"isIssueField": True, "issueField": single("priority")}]}}
 
 
+def whole(issue):
+    """An issue with all its labels: one past the first page may be its column, Priority or Size."""
+    labels = issue["labels"]
+    while labels["pageInfo"]["hasNextPage"]:
+        node = graphql(LABELS, id=issue["id"], after=labels["pageInfo"]["endCursor"]).get("node")
+        if not node:
+            raise Hold(f"GitHub no longer shows issue #{issue['number']}")
+        labels = node["labels"] | {"nodes": labels["nodes"] + node["labels"]["nodes"]}
+    return issue | {"labels": labels}
+
+
 def labels_of(issue):
     return [label["name"] for label in issue["labels"]["nodes"] if label]
 
@@ -104,7 +117,7 @@ def page(repo, after, since, names, fields):
     """One page of the repository's issues, open and closed, as a page of a board's items; with `since`, those
     updated from that day on."""
     found = repository(PAGE, repo, after=after, since=since and f"{since}T00:00:00Z")["issues"]
-    return found | {"nodes": [item(issue, names, fields) for issue in found["nodes"] if issue]}
+    return found | {"nodes": [item(whole(issue), names, fields) for issue in found["nodes"] if issue]}
 
 
 def stamp(repo):
@@ -116,7 +129,8 @@ def stamp(repo):
 
 def read(issue_id):
     """One issue as GitHub has it now, or None when it is gone."""
-    return graphql(ISSUE, id=issue_id).get("node") or None
+    issue = graphql(ISSUE, id=issue_id).get("node")
+    return whole(issue) if issue else None
 
 
 def locate(repo, number):
