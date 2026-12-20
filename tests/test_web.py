@@ -258,12 +258,13 @@ class TaskCallTest(ApiTest):
                          {"pid": os.getpid(), "started": None, "path": str(ROOT), "version": package["version"],
                           "managed": os.environ.get("XPC_SERVICE_NAME") == "local.finkydeck"})
         self.assertEqual(state["others"], [])
+        mine = str(Path("/tmp/a"))  # as this system writes it
         listing = [{"id": "id0", "name": "deck-1-0", "state": "blocked", "cwd": "/w", "kind": "background"},
-                   {"id": "x1", "name": "mine", "state": "running", "cwd": "/tmp/a", "kind": "interactive"},
+                   {"id": "x1", "name": "mine", "state": "running", "cwd": mine, "kind": "interactive"},
                    {"id": "x2", "name": "old", "state": "done", "cwd": "/tmp/b", "kind": "background"}]
         with patch.dict(web.STATUS, listing=listing):
             self.assertEqual(call("/api/state")[1]["others"],
-                             [{"id": "x1", "name": "mine", "state": "running", "cwd": "/tmp/a", "kind": "interactive"}])
+                             [{"id": "x1", "name": "mine", "state": "running", "cwd": mine, "kind": "interactive"}])
 
     def test_a_session_log_is_served_redacted(self):
         call = self.api()

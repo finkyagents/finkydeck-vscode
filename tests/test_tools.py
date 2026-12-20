@@ -1137,6 +1137,11 @@ class OutputFolderTest(ToolsTest):
                                  "else:\n"
                                  "    Path('moved', 'out', 'a').write_text('mine', encoding='utf-8')",
                                  prepare="probe deps", env={"OUTSIDE": str(outside)}, gather=self.sizes)
+        if WINDOWS:  # which lets no one rename a folder the deck holds open
+            self.assertIn("`probe deps` failed before the tests ran", outcome["output"])
+            self.assertIn("PermissionError", outcome["output"])
+            self.assertEqual([path.name for path in outside.rglob("*")], ["out", "secret.txt"])
+            return
         Path((self.repo / "link").read_text(encoding="utf-8")).unlink()
         first, second = self.rules
         self.assertIn("(deny network*)", second)
@@ -1144,10 +1149,7 @@ class OutputFolderTest(ToolsTest):
         writes = [[line for line in rules.splitlines() if line.startswith("(allow file-write* ")] for rules in (first, second)]
         self.assertEqual(writes[0], writes[1])
         self.assertEqual([path.name for path in outside.rglob("*")], ["out", "secret.txt"])  # nor did the deck write there
-        if WINDOWS:  # which holds no folder open: the link is refused instead
-            self.assertIn("Could not read what the command wrote to its output folder", outcome["output"])
-        else:
-            self.assertEqual(outcome["gathered"], {"a": 4}, outcome["output"])
+        self.assertEqual(outcome["gathered"], {"a": 4}, outcome["output"])
 
     def test_a_command_finds_no_sandbox_rules_in_its_scratch_folder(self):
         outcome = self.run_probe("print(sorted(os.listdir(os.environ['TMPDIR'])))", gather=self.sizes)

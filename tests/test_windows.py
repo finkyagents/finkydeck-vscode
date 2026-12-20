@@ -186,11 +186,6 @@ class WindowsOpenTest(unittest.TestCase):
         self.assertEqual(refused.exception.errno, errno.ELOOP)
         self.assertEqual(closed, opened)
 
-    def test_a_folder_is_not_opened_as_a_descriptor(self):
-        with self.assertRaises(OSError) as refused:
-            system.open_folder(self.root)
-        self.assertEqual(refused.exception.errno, errno.ENOSYS)
-
     def test_a_private_file_is_checked_by_its_access_list_without_a_user_id(self):
         found = SimpleNamespace(st_mode=stat.S_IFREG | 0o666, st_uid=0)
         with patch.object(os, "getuid", side_effect=AssertionError("getuid"), create=True), \
@@ -304,18 +299,16 @@ class MacOSFileTest(unittest.TestCase):
             self.assertFalse(system.private_file(SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_uid=mine + 1)))
             self.assertFalse(system.private_file(SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=mine)))
 
-    @unittest.skipIf(sys.platform == "win32", "Windows opens no folder as a descriptor")
     def test_a_folder_opens_as_a_descriptor_and_a_link_to_one_only_when_followed(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            (root / "inner").mkdir()
-            (root / "link").symlink_to(root / "inner")
-            handle = system.open_folder(root)
-            self.addCleanup(os.close, handle)
-            os.close(system.open_folder("inner", dir_fd=handle))
-            with self.assertRaises(OSError):
-                system.open_folder("link", dir_fd=handle)
-            os.close(system.open_folder(root / "link", follow=True))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "inner").mkdir()
+        (root / "link").symlink_to(root / "inner", target_is_directory=True)
+        handle = system.open_folder(root)
+        self.addCleanup(os.close, handle)
+        os.close(system.open_folder("inner", dir_fd=handle))
+        with self.assertRaises(OSError):
+            system.open_folder("link", dir_fd=handle)
+        os.close(system.open_folder(root / "link", follow=True))
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows's own links, junctions and locks")
@@ -438,6 +431,91 @@ class OnWindowsTest(unittest.TestCase):
         self.assertTrue(listed.startswith("D:P"), listed)
         self.assertEqual([(kind, system.full_sid(who)) for kind, who in system.ENTRY.findall(listed)],
                          [("A", system.user_sid())], listed)
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows's own handles")
+class HeldFolderTest(unittest.TestCase):
+    """What Windows itself does with a folder the deck holds, which no fake can show."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.work = self.root / "above" / "steps" / "work"
+        self.work.mkdir(parents=True)
+        (self.work / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
+        self.moved = self.root / "moved"
+
+    def hold(self):
+        handle = system.open_folder(self.root / "above", follow=True)
+        for name in ("steps", "work"):
+            handle = system.inner_folder(handle, name)
+        return handle
+
+    def test_a_folder_held_and_each_one_above_it_cannot_be_renamed_or_deleted_until_it_is_closed(self):
+        handle = self.hold()
+        try:
+            for folder in (self.work, self.work.parent, self.work.parent.parent):
+                with self.subTest(folder.name):
+                    for replace in (folder.rename, folder.replace):
+                        self.assertRaises(PermissionError, replace, self.moved)
+            (self.work / ".git").unlink()
+            self.assertRaises(PermissionError, self.work.rmdir)  # empty, and still not removed
+        finally:
+            system.close_folder(handle)
+        self.work.parent.parent.rename(self.moved)
+
+    def test_one_open_handle_below_stops_a_rename_of_the_folders_above_it(self):
+        handle = system.open_folder(self.work)  # only the last folder is held
+        try:
+            for folder in (self.work.parent, self.work.parent.parent):
+                self.assertRaises(PermissionError, folder.rename, self.moved)
+        finally:
+            system.close_folder(handle)
+
+    def test_files_in_the_folder_held_can_still_be_made_renamed_and_deleted(self):
+        handle = self.hold()
+        try:
+            (self.work / "new.tmp").write_text("x", encoding="utf-8")
+            (self.work / "new.tmp").replace(self.work / "new")
+            (self.work / "inner").mkdir()
+            (self.work / "inner").rename(self.work / "other")
+            self.assertEqual(sorted(system.names_in(handle)), [".git", "new", "other"])
+            system.unlink_in("new", handle)
+            self.assertFalse((self.work / "new").exists())
+            with self.assertRaises(PermissionError):
+                system.unlink_in("other", handle)
+        finally:
+            system.close_folder(handle)
+
+    def test_a_command_runs_in_the_folder_and_cannot_empty_it_meanwhile(self):
+        handle = self.hold()
+        try:
+            with system.running_in(handle, self.root) as (cwd, passed):
+                shown = subprocess.run(system.in_folder(handle, [sys.executable, "-c", "import os; print(os.getcwd())"]), cwd=cwd,
+                                       pass_fds=passed, capture_output=True, text=True, encoding="utf-8", check=True).stdout
+                self.assertTrue(Path(shown.strip()).samefile(self.work))
+                self.assertFalse(cwd.startswith("\\\\"), cwd)
+                self.assertRaises(PermissionError, (self.work / ".git").unlink)  # so it is never empty, and no junction
+        finally:
+            system.close_folder(handle)
+        (self.work / ".git").unlink()
+
+    def test_a_file_reached_through_a_junction_made_of_the_parent_is_refused(self):
+        import _winapi
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "a.txt").write_text("not yours", encoding="utf-8")
+        _winapi.CreateJunction(str(elsewhere), str(self.work / "junction"))
+        handle, real = self.hold(), system.path_in
+        try:
+            with patch.object(system, "path_in", lambda folder, name: real(folder, "junction") + "\\" + name):
+                for call in (lambda: system.open_no_follow("a.txt", os.O_RDONLY, dir_fd=handle),
+                             lambda: system.unlink_in("a.txt", handle)):
+                    with self.assertRaises(OSError) as refused:
+                        call()
+                    self.assertEqual(refused.exception.errno, errno.ELOOP)
+        finally:
+            system.close_folder(handle)
+        self.assertEqual((elsewhere / "a.txt").read_text(encoding="utf-8"), "not yours")
 
 
 class FakeKernel:
@@ -686,6 +764,7 @@ class FakeAccess:
             {}, {}, [], [], [], [], 0, 0
         self.refused = set()  # names whose list or owner Windows will not set
         self.names, self.checked = {}, {}  # each open handle's name; what to do once a file's list is read, by inode
+        self.opens = []  # the name, access and sharing of each file or folder there already, as it was opened
 
     def give(self, out, value):
         out[0] = value
@@ -736,12 +815,17 @@ class FakeAccess:
         return 1
 
     def CreateFileW(self, name, access, share, given, disposition, flags, template):
-        if disposition == 3:  # OPEN_EXISTING, a link itself and never what it leads to
-            self.error = self.code or (0 if os.path.lexists(name) else 2)
+        if disposition == 3:  # OPEN_EXISTING
+            as_itself = flags & 0x200000  # FILE_FLAG_OPEN_REPARSE_POINT: a link itself and never what it leads to
+            folder = Path(name).is_dir() and not (as_itself and Path(name).is_symlink())
+            self.error = self.code or (2 if not os.path.lexists(name) else
+                                       5 if folder and not flags & 0x2000000 else 0)  # FILE_FLAG_BACKUP_SEMANTICS
             if self.error:
                 return None
-            handle = os.open(name, os.O_RDONLY | getattr(os, "O_SYMLINK", getattr(os, "O_PATH", 0) | os.O_NOFOLLOW))
+            handle = os.open(name, os.O_RDONLY | (getattr(os, "O_SYMLINK", getattr(os, "O_PATH", 0) | os.O_NOFOLLOW)
+                                                  if as_itself else 0))
             self.names[handle] = Path(name).name
+            self.opens.append((Path(name).name, access, share))
             return handle
         there = Path(name).exists()
         self.error = 80 if there and disposition == 1 else self.code  # ERROR_FILE_EXISTS for CREATE_NEW
@@ -773,6 +857,13 @@ class FakeAccess:
     def GetFinalPathNameByHandleW(self, handle, out, size, flags):
         out.value = where(handle)
         return len(out.value)
+
+    def SetFileInformationByHandle(self, handle, kind, info, size):
+        if kind != 4 or not info.contents.value:  # FileDispositionInfo: delete it
+            self.error = 87
+            return 0
+        Path(where(handle)).unlink()
+        return 1
 
     def CloseHandle(self, handle):
         self.names.pop(handle)
@@ -1005,6 +1096,144 @@ class WindowsPrivateTest(unittest.TestCase):
             config.init()
         self.assertEqual(sorted(path.name for path in self.home.iterdir()), [tokens.FILE])
         self.assertEqual(tokens.load(), ([], []))
+
+
+@unittest.skipIf(sys.platform == "win32", "Windows's own calls are not faked there: HeldFolderTest makes them")
+class WindowsFolderTest(unittest.TestCase):
+    """A folder held open on Windows, and what the deck opens, lists, deletes and runs in it: each thing is reached by
+    its path, and kept only when the handle opened is in the folder held."""
+
+    def setUp(self):
+        self.root, self.access = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve(), FakeAccess()
+        handles = SimpleNamespace(open_osfhandle=lambda handle, flags: handle, get_osfhandle=lambda handle: handle)
+        for name, value in (("WINDOWS", True), ("advapi32", lambda: self.access), ("kernel32", lambda: self.access),
+                            ("last_error", lambda: self.access.error)):
+            self.enterContext(patch.object(system, name, value))
+        self.enterContext(patch.object(system, "msvcrt", handles, create=True))
+        self.work = self.root / "steps" / "work"
+        self.work.mkdir(parents=True)
+        self.elsewhere = self.root / "elsewhere"
+        (self.elsewhere / "work").mkdir(parents=True)
+        (self.elsewhere / "a.txt").write_text("not yours", encoding="utf-8")
+        self.before = self.open_now()
+        self.addCleanup(lambda: self.assertEqual(self.open_now(), self.before))  # nothing is left open
+
+    def open_now(self):
+        """The descriptors this process has open."""
+        found = set()
+        for handle in range(256):
+            with contextlib.suppress(OSError):
+                os.fstat(handle)
+                found.add(handle)
+        return found
+
+    def hold(self, *names):
+        """The folder `names` lead to from the root, held with each folder on the way."""
+        handle = system.open_folder(self.root, follow=True)
+        for name in names:
+            handle = system.inner_folder(handle, name)
+        self.addCleanup(system.close_folder, handle)
+        return handle
+
+    def misled(self, name, to):
+        """CreateFileW that opens `to` for `name`, as it does once a folder on the way was made a junction."""
+        real = self.access.CreateFileW
+        return patch.object(self.access, "CreateFileW",
+                            lambda path, *rest: real(str(to) if Path(path).name == name else path, *rest))
+
+    def test_every_folder_on_the_way_is_held_against_renaming_until_the_last_is_closed(self):
+        handle = system.open_folder(self.root, follow=True)
+        for name in ("steps", "work"):
+            handle = system.inner_folder(handle, name)
+        # each to list it, which Windows counts as an access, sharing reading and writing but not deletion
+        self.assertEqual(self.access.opens, [(self.root.name, 1, 3), ("steps", 1, 3), ("work", 1, 3)])
+        self.assertEqual(len(self.open_now() - self.before), 3)
+        self.assertTrue(os.path.samestat(os.fstat(handle), self.work.stat()))
+        system.close_folder(handle)
+        self.assertEqual(self.open_now(), self.before)
+
+    def test_a_link_a_file_or_nothing_in_a_folders_place_is_refused(self):
+        (self.root / "link").symlink_to(self.elsewhere, target_is_directory=True)
+        (self.root / "file").write_text("x", encoding="utf-8")
+        held = self.hold()
+        for name, code in (("link", errno.ELOOP), ("file", errno.ENOTDIR), ("missing", errno.ENOENT)):
+            for path, options in ((self.root / name, {}), (name, {"dir_fd": held})):
+                with self.subTest(path=path), self.assertRaises(OSError) as refused:
+                    system.open_folder(path, **options)
+                self.assertEqual(refused.exception.errno, code)
+        system.close_folder(system.open_folder(self.root / "link", follow=True))
+
+    def test_what_opens_outside_the_folder_held_is_refused(self):
+        (self.work / "a.txt").write_text("yours", encoding="utf-8")
+        steps, work = self.hold("steps"), self.hold("steps", "work")
+        with self.misled("work", self.elsewhere / "work"), self.assertRaises(OSError) as refused:
+            system.open_folder("work", dir_fd=steps)
+        self.assertEqual(refused.exception.errno, errno.ELOOP)
+        with self.misled("a.txt", self.elsewhere / "a.txt"), self.assertRaises(OSError) as refused:
+            system.unlink_in("a.txt", work)
+        self.assertEqual(refused.exception.errno, errno.ELOOP)
+        self.assertTrue((self.elsewhere / "a.txt").exists())
+        # The folder held, emptied, is a junction now: the same file is at the path and open, and it is elsewhere.
+        with patch.object(system, "path_in", lambda folder, name: self.elsewhere / name), \
+                self.assertRaises(OSError) as refused:
+            system.open_no_follow("a.txt", os.O_RDONLY, dir_fd=work)
+        self.assertEqual(refused.exception.errno, errno.ELOOP)
+
+    def test_only_the_name_of_one_thing_in_the_folder_is_taken(self):
+        work = self.hold("steps", "work")
+        for name in ("", ".", "..", "..\\a.txt", "../a.txt", "a.txt:stream", "C:a.txt"):
+            for call in (lambda name: system.open_folder(name, dir_fd=work), lambda name: system.unlink_in(name, work),
+                         lambda name: system.open_no_follow(name, os.O_RDONLY, dir_fd=work)):
+                with self.subTest(name), self.assertRaises(OSError) as refused:
+                    call(name)
+                self.assertEqual(refused.exception.errno, errno.EINVAL)
+
+    def test_a_file_in_the_folder_is_read_and_deleted_and_a_folder_there_is_not_deleted(self):
+        (self.work / "a.txt").write_text("yours", encoding="utf-8")
+        (self.work / "b.txt").symlink_to(self.elsewhere / "a.txt")
+        (self.work / "folder").mkdir()
+        work = self.hold("steps", "work")
+        with os.fdopen(system.open_no_follow("a.txt", os.O_RDONLY, dir_fd=work), "rb") as file:
+            self.assertEqual(file.read(), b"yours")
+        with self.assertRaises(OSError):
+            system.open_no_follow("b.txt", os.O_RDONLY, dir_fd=work)
+        self.assertEqual(sorted(system.names_in(work)), ["a.txt", "b.txt", "folder"])
+        for name in ("a.txt", "b.txt"):  # the link goes, not what it leads to
+            system.unlink_in(name, work)
+        with self.assertRaises(PermissionError):
+            system.unlink_in("folder", work)
+        with self.assertRaises(FileNotFoundError):
+            system.unlink_in("a.txt", work)
+        self.assertEqual(system.names_in(work), ["folder"])
+        self.assertTrue((self.elsewhere / "a.txt").exists())
+
+    def test_a_command_runs_at_the_folders_path_with_what_git_keeps_there_held_too(self):
+        # Windows lets an empty folder be made a junction while it is held, so one thing in it is held as well.
+        (self.work / "a.txt").write_text("yours", encoding="utf-8")
+        (self.work / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
+        work = self.hold("steps", "work")
+        self.access.opens.clear()
+        with system.running_in(work, self.root) as (cwd, passed):
+            self.assertEqual((Path(cwd), passed, self.access.opens), (self.work, (), [(".git", 1, 3)]))
+            self.assertEqual(len(self.open_now() - self.before), 4)
+            self.assertEqual(system.in_folder(work, ["git", "status"]), ["git", "status"])
+        self.assertEqual(len(self.open_now() - self.before), 3)
+
+    def test_a_command_runs_in_no_folder_that_is_empty_or_leads_elsewhere(self):
+        work = self.hold("steps", "work")
+        self.assertEqual(system.names_in(work), [])
+        with self.assertRaises(FileNotFoundError), system.running_in(work, self.root):
+            self.fail("it ran")
+        (self.work / "a.txt").write_text("yours", encoding="utf-8")
+        with self.misled("a.txt", self.elsewhere / "a.txt"):
+            for call in (lambda: system.running_in(work, self.root).__enter__(), lambda: system.names_in(work)):
+                with self.assertRaises(OSError) as refused:
+                    call()
+                self.assertEqual(refused.exception.errno, errno.ELOOP)
+
+    def test_a_path_git_starts_in_has_no_prefix(self):
+        for long, plain in ((r"\\?\C:\work\tree", r"C:\work\tree"), (r"\\?\UNC\server\share\tree", r"\\server\share\tree")):
+            self.assertEqual(system.without_prefix(long), plain)
 
 
 class RemoveTreeTest(unittest.TestCase):

@@ -480,7 +480,7 @@ class TasksTest(ProjectTest):
         for path, text in {"app.py": "a = 1\nb = 2\n", "tests/test_app.py": "assert True\n",
                            "tests/fixtures/cases.json": "[]\n", "notes.txt": "x\n" * 12_000, "README.md": "start\nmore\n"}.items():
             (tree / path).parent.mkdir(parents=True, exist_ok=True)
-            (tree / path).write_text(text, encoding="utf-8")
+            (tree / path).write_text(text, encoding="utf-8", newline="")  # LF on Windows too, as the base has it
         (tree / "old.log").unlink()
         (tree / tasks.REPORT).write_text("Did it.\n", encoding="utf-8")
         self.fake.test_runs = [1]  # the first round fails its tests: a second round follows
@@ -670,8 +670,8 @@ class TasksTest(ProjectTest):
             subprocess.run(["git", "init", "-q", "--bare", bare], check=True)
         # The remote is pointed at another repository while the deck runs: on GitHub, or anywhere else, as a session
         # can do by rewriting the URL in the project's config.
-        for key, value, named in (("remote.origin.url", f"file://{other}", "o/other"),
-                                  ("remote.origin.pushurl", f"file://{other}", "o/other"),
+        for key, value, named in (("remote.origin.url", self.url.replace("/o/r.git", "/o/other.git"), "o/other"),
+                                  ("remote.origin.pushurl", self.url.replace("/o/r.git", "/o/other.git"), "o/other"),
                                   (f"url.file://{elsewhere}.pushInsteadOf", self.url, "not on GitHub")):
             with self.subTest(key=key):
                 tools.git("config", key, value, cwd=self.repo)
@@ -694,7 +694,7 @@ class TasksTest(ProjectTest):
         other = Path(self.temp.name).resolve() / "o" / "other.git"
         subprocess.run(["git", "init", "-q", "--bare", other], check=True)
         # The remote already pushed to another repository when the deck first read it.
-        tools.git("remote", "set-url", "--push", "origin", f"file://{other}", cwd=self.repo)
+        tools.git("remote", "set-url", "--push", "origin", self.url.replace("/o/r.git", "/o/other.git"), cwd=self.repo)
         self.cfg["projects"]["demo"]["push_repo"] = "o/other"
         with self.assertRaisesRegex(tools.Hold, "o/other"):
             tasks.accept(self.cfg, task)
@@ -2851,19 +2851,20 @@ class TasksTest(ProjectTest):
         # Line endings survive on both sides, so the diff shows the one line that changed.
         self.assertEqual(tasks.read_base(self.cfg, task, "crlf.txt"), "a\r\nb\r\n")
         self.assertEqual(tasks.read_work(self.cfg, task, "crlf.txt"), "a\r\nc\r\n")
-        # A name that is not UTF-8 keeps its bytes, through the list and back to git.
-        name = os.fsdecode(b"caf\xe9.txt")
-        listed = {"--name-status": b"M\0caf\xe9.txt\0", "--numstat": b"1\t0\tcaf\xe9.txt\0"}
-        asked = []
+        if not WINDOWS:  # which names files in Unicode: no name there is bytes that are not UTF-8
+            # A name that is not UTF-8 keeps its bytes, through the list and back to git.
+            name = os.fsdecode(b"caf\xe9.txt")
+            listed = {"--name-status": b"M\0caf\xe9.txt\0", "--numstat": b"1\t0\tcaf\xe9.txt\0"}
+            asked = []
 
-        def fake(cfg, task, *args, timeout=60, raw=False, tree=True):
-            asked.append(args)
-            return next((out for flag, out in listed.items() if flag in args), b"")
-        with patch("deck.tasks.tree_git", fake):
-            self.assertEqual(tasks.changes(self.cfg, task)[0]["path"], name)
-            self.assertIsNone(tasks.read_base(self.cfg, task, name))
-        self.assertEqual(os.fsencode(asked[-1][-1]), b"caf\xe9.txt")
-        self.assertIn("\\udce9", json.dumps({"path": name}))
+            def fake(cfg, task, *args, timeout=60, raw=False, tree=True):
+                asked.append(args)
+                return next((out for flag, out in listed.items() if flag in args), b"")
+            with patch("deck.tasks.tree_git", fake):
+                self.assertEqual(tasks.changes(self.cfg, task)[0]["path"], name)
+                self.assertIsNone(tasks.read_base(self.cfg, task, name))
+            self.assertEqual(os.fsencode(asked[-1][-1]), b"caf\xe9.txt")
+            self.assertIn("\\udce9", json.dumps({"path": name}))
         # A link put where the worktree was leads nowhere, even to a copy of the same files.
         moved = Path(self.temp.name) / "moved"
         tree.rename(moved)
@@ -2881,6 +2882,8 @@ class TasksTest(ProjectTest):
         # git runs in the folder the deck opened, not at its path.
         tree.unlink()
         moved.rename(tree)
+        if WINDOWS:  # which lets no one move a folder the deck opened: WorktreeLinkTest tries
+            return
         elsewhere = Path(self.temp.name) / "elsewhere"
         elsewhere.mkdir()
         (elsewhere / "secret.txt").write_text("not the session's\n", encoding="utf-8")
@@ -3653,7 +3656,97 @@ class TasksTest(ProjectTest):
         self.assertEqual(task["state"], "rejected")
 
 
-@unittest.skipIf(WINDOWS, "Windows opens no folder as a descriptor")
+def symbolic_link(path, target):
+    path.symlink_to(target, target_is_directory=True)
+
+
+def junction(path, target):
+    import _winapi
+    _winapi.CreateJunction(str(target), str(path))
+
+
+class WorktreeLinkTest(ProjectTest):
+    """A link a session put on the way to what the deck reads in its worktree is refused with the same Hold on every
+    system: a symbolic link, and on Windows a junction too, which anyone may make there."""
+
+    KINDS = (symbolic_link, junction) if WINDOWS else (symbolic_link,)
+    THROUGH = "The way to this task's worktree passes through a link"
+
+    def setUp(self):
+        super().setUp()
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.task, = self.tick()
+        self.tree = tasks.work(self.task)
+        (self.tree / "docs").mkdir()
+        (self.tree / "docs" / "a.txt").write_bytes(b"mine\n")
+        (self.tree / tasks.REPORT).write_text("Did the work.\n", encoding="utf-8")
+        self.moved = Path(self.temp.name).resolve() / "moved"
+
+    def test_a_link_at_the_worktree_or_above_it_is_refused_before_git_runs_or_a_file_is_read(self):
+        for make in self.KINDS:
+            for place in (self.tree, self.tree.parent, self.tree.parent.parent):
+                with self.subTest(kind=make.__name__, place=place.name):
+                    place.rename(self.moved)  # what it held is still there, where the link leads
+                    make(place, self.moved)
+                    try:
+                        with patch("deck.tools.run", side_effect=AssertionError("git ran")):
+                            for read in (lambda: tasks.read_work(self.cfg, self.task, "docs/a.txt"),
+                                         lambda: tasks.take_report(self.cfg, self.task),
+                                         lambda: tasks.tree_git(self.cfg, self.task, "status", "--porcelain")):
+                                with self.assertRaises(tools.Hold) as refused:
+                                    read()
+                                self.assertEqual(str(refused.exception), self.THROUGH)
+                    finally:
+                        place.unlink()
+                        self.moved.rename(place)
+        self.assertEqual(tasks.report(self.task), "")
+        self.assertEqual(tasks.read_work(self.cfg, self.task, "docs/a.txt"), "mine\n")
+
+    def test_a_link_at_a_files_parent_is_refused(self):
+        elsewhere = self.moved
+        elsewhere.mkdir()
+        (elsewhere / "a.txt").write_text("not the session's\n", encoding="utf-8")
+        for make in self.KINDS:
+            with self.subTest(kind=make.__name__):
+                make(self.tree / "linked", elsewhere)
+                with self.assertRaises(tools.Hold) as refused:
+                    tasks.read_work(self.cfg, self.task, "linked/a.txt")
+                self.assertEqual(str(refused.exception),
+                                 "linked/a.txt is a link or passes through one, not a file the session wrote")
+                (self.tree / "linked").unlink()
+
+    def test_the_report_is_taken_out_of_the_worktree(self):
+        tasks.take_report(self.cfg, self.task)
+        self.assertEqual(tasks.report(self.task), "Did the work.\n")
+        self.assertFalse((self.tree / tasks.REPORT).exists())
+        tasks.take_report(self.cfg, self.task)  # one that is not there leaves the last in place
+        self.assertEqual(tasks.report(self.task), "Did the work.\n")
+
+    @unittest.skipUnless(WINDOWS, "elsewhere a held folder may be renamed, and git runs in it all the same")
+    def test_the_worktree_cannot_be_moved_while_git_runs_in_it(self):
+        refused = []
+
+        def during(*args, **kw):
+            for folder in (self.tree, self.tree.parent):
+                with self.assertRaises(PermissionError):
+                    folder.rename(self.moved)
+                refused.append(folder)
+            return self.fake.real_run(*args, **kw)
+        with patch("deck.tools.run", during):
+            listed = tasks.tree_git(self.cfg, self.task, "ls-files", "--others", "-z", raw=True)
+        self.assertIn(b"docs/a.txt", listed.split(b"\0"))
+        self.assertEqual(refused, [self.tree, self.tree.parent])
+
+    @unittest.skipUnless(WINDOWS, "elsewhere git runs in an empty folder as in any other")
+    def test_a_worktree_emptied_whole_is_refused(self):
+        """Windows lets an empty folder be made a junction while it is held, so git is not run in one."""
+        for path in sorted(self.tree.rglob("*"), reverse=True):
+            path.rmdir() if path.is_dir() else path.unlink()
+        with self.assertRaisesRegex(tools.Hold, "worktree is empty"):
+            tasks.tree_git(self.cfg, self.task, "status", "--porcelain")
+
+
+@unittest.skipIf(WINDOWS, "the same calls on Windows, which has neither os.fchdir nor dir_fd, are in test_windows")
 class SystemTest(unittest.TestCase):
     """The calls deck.tasks makes through deck.system: opening a name inside a folder without following a
     link, and running a command inside a folder given as an open descriptor."""
