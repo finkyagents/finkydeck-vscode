@@ -714,6 +714,19 @@ class WindowsDetachedTest(unittest.TestCase):
         self.assertIn(("terminate", self.job), self.kernel.calls)
         self.assertEqual((self.kernel.jobs[self.job], self.kernel.open), (set(), {}))
 
+    def test_stop_looks_again_once_its_wait_is_over_so_a_turn_that_ended_as_it_waited_reads_stopped(self):
+        self.start()
+        self.kernel.jobs[self.job] = {71}  # a child that ignores being asked: only the kill ends it
+        sleep = time.sleep
+
+        def late(seconds):  # a busy machine wakes a sleeper only after the time a stop gives the turn is over
+            sleep(seconds + 0.1)
+        worker = Plain()
+        with (patch.object(worker, "reading", lambda session_id: ("running", "")), patch.object(turns, "STOP_SECONDS", 0.05),
+              patch.object(turns.time, "sleep", late)):
+            worker.stop(self.record.parent.name)
+        self.assertEqual(self.kernel.jobs[self.job], set())
+
     def test_a_turn_s_files_are_read_sharing_their_deletion_so_a_turn_that_cannot_start_removes_its_record(self):
         Plain().reading(self.record.parent.name)
         self.assertEqual(turns.read_record(self.record.parent, 1), {"agent": "plain"})
