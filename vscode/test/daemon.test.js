@@ -27,9 +27,11 @@ const DECK = { started: "2026-12-09T08:01:02.1234567Z", command: "C:\\Python312\
  * Windows of one deck home, each its own daemon.js, as VS Code windows are.
  * @param {import("node:test").TestContext} t @param {number} count
  * @param {{ starts?: (home: string) => void, powershell?: (pid: number) => Promise<string | { stdout: string, stderr: string }>,
- *           serve?: (home: string, child: EventEmitter) => void, unanswered?: boolean }} [given]
+ *           serve?: (home: string, child: EventEmitter) => void, unanswered?: boolean, managed?: boolean,
+ *           doctor?: () => Promise<string> }} [given]
  *   starts: what a deck started again leaves behind; powershell: what the lookup of a pid prints; serve: Start runs,
- *   and this is what the deck it spawns does; unanswered: no one answers an error notice that offers a button
+ *   and this is what the deck it spawns does; unanswered: no one answers an error notice that offers a button;
+ *   managed: the deck was last seen started by launchd; doctor: what `deck doctor --json` prints, when it does
  */
 function windows(t, count, given = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-daemon-"));
@@ -40,7 +42,7 @@ function windows(t, count, given = {}) {
   fs.mkdirSync(path.join(checkout, "deck"));
   fs.writeFileSync(path.join(checkout, "deck", "__main__.py"), "");
   /** @type {Record<string, string>} */
-  const configured = given.serve ? { deckDirectory: checkout, python: PYTHON } : {};
+  const configured = given.serve || given.doctor ? { deckDirectory: checkout, python: PYTHON } : {};
   /** @type {string[]} */
   const notices = [];
   /** @type {Set<number>} */
@@ -80,6 +82,9 @@ function windows(t, count, given = {}) {
   const childProcess = { ...real, execFile: (/** @type {string} */ command, /** @type {string[]} */ args, /** @type {any} */ _options,
                                             /** @type {(error: Error | null, out?: object) => void} */ done) => {
     if (command === PYTHON && args[0] === "-m") ran.push(args);
+    if (command === PYTHON && args[2] === "doctor" && given.doctor) {
+      return given.doctor().then((stdout) => done(null, { stdout, stderr: "" }), done);
+    }
     if (command === PYTHON) return done(null, { stdout: args[0] === "-c" ? `3 12\r\n${PYTHON}\r\n` : "{}", stderr: "" });
     if (command !== "powershell.exe") return done(Object.assign(new Error(`${command} is not here`), { code: "ENOENT" }));
     powershell(Number(/ProcessId=([0-9]+)/.exec(args[3])[1]))
@@ -106,7 +111,8 @@ function windows(t, count, given = {}) {
                    settings: () => ({ home, url: "http://127.0.0.1:8770" }) };
   const decks = Array.from({ length: count }, () => {
     commands.push({});
-    const context = { extensionPath: home, subscriptions: [], globalState: { get: () => undefined, update: async () => {} } };
+    const context = { extensionPath: home, subscriptions: [], globalState: { get: (/** @type {string} */ key) => (given.managed && key.startsWith("finkydeck.managed:") ? true : undefined),
+                                                                       update: async () => {} } };
     const deck = create(/** @type {any} */ (context), wiring);
     deck.register(async () => {});
     return { ...deck, commands: commands[commands.length - 1] };
@@ -290,4 +296,26 @@ test("Force stop says a pid PowerShell finds no process for is not running", asy
   await deck.commands["finkydeck.forceStop"]();
   assert.deepEqual(signals, []);
   assert.ok(notices.includes(`The deck's pid ${HUNG} is not running.`), notices.join("\n"));
+});
+
+test("Start writes a missing config.toml before it loads a launchd deck's agent, as before it starts one itself", async (t) => {
+  const { notices, decks: [deck], commands } = windows(t, 1, { serve: () => {}, managed: true });
+  assert.equal(await deck.start(), false); // there is no launchctl here
+  assert.deepEqual(commands, [["-m", "deck", "init", "--port", "8770"]]);
+  assert.ok(notices.some((notice) => notice.startsWith("launchctl could not load")), notices.join("\n"));
+});
+
+test("a sign-in while a Setup check runs is followed by a fresh check, so a row read before the sign-in goes", async (t) => {
+  /** @type {((stdout: string) => void)[]} */
+  const doctors = [];
+  const { decks: [deck] } = windows(t, 1, { doctor: () => new Promise((resolve) => { doctors.push(resolve); }) });
+  deck.update(null, "stopped"); // a stopped deck has Setup checked
+  await settle();
+  assert.equal(doctors.length, 1);
+  const signedIn = deck.signedIn();
+  doctors[0](JSON.stringify({ ok: false, checks: [{ id: "labels-web", label: "unread", ok: false, fix: "", action: { kind: "signin" } }] }));
+  await settle();
+  assert.equal(doctors.length, 2);
+  doctors[1](JSON.stringify({ ok: true, checks: [] }));
+  assert.deepEqual(await signedIn, { report: { ok: true, checks: [] } });
 });

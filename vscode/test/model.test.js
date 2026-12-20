@@ -1111,6 +1111,8 @@ test("a project's setup gaps offer Trust folder and Create labels, and the sideb
 const UNREAD = "The deck could not read o/web's labels, so it cannot tell whether o/web has those it sets on issues.";
 const unreadLabels = (deckLine, kind, detail) => ({ ok: false, checks: [{ id: "labels-web", label: UNREAD, ok: false,
   fix: kind === "signin" ? `${deckLine} signin` : `${deckLine} doctor`, detail, action: { kind } }] });
+const NOW_SECONDS = 1_800_000_000;
+const DECK_STATES = ["running", "stopped", "unanswering"];
 const RUNNING = { runner: { slots: 3, in_use: 0, windows: [] }, tasks: [], deck: { pid: 2, started: 0, version: "0.6.0" } };
 
 test("labels unread for lack of a sign-in offer Sign in to GitHub while the deck runs, and Start the deck first while it does not", () => {
@@ -1119,27 +1121,39 @@ test("labels unread for lack of a sign-in offer Sign in to GitHub while the deck
     const [running] = model.deckModel({ state: RUNNING, offline: null, url: "u", now: 0, versions: { extension: "0.6.0" }, setup: { report } }).setup;
     assert.deepEqual([running.label, running.fix, running.action], [UNREAD, "Sign in to GitHub", "githubSignIn"]);
     assert.match(running.detail, /not signed in to GitHub/);
-    for (const offline of ["stopped", "unanswering"]) {
-      const [stopped] = model.deckModel({ state: null, offline, url: "u", now: 0, versions: {}, setup: { report } }).setup;
-      // A sign-in asks the deck, so with none answering it could only fail: Start comes first.
-      assert.deepEqual([stopped.fix, stopped.action], ["Start the deck", "start"], offline);
-      assert.match(stopped.detail, /^Start the deck first, then sign in to GitHub/, offline);
-    }
-    assert.deepEqual(model.setupRows({ report }, { running: true }).map((r) => r.action), ["githubSignIn"]);
+    const [stopped] = model.deckModel({ state: null, offline: "stopped", url: "u", now: 0, versions: {}, setup: { report } }).setup;
+    // A sign-in asks the deck, so with none answering it could only fail: Start comes first.
+    assert.deepEqual([stopped.fix, stopped.action], ["Start the deck", "start"]);
+    assert.match(stopped.detail, /^Start the deck first, then sign in to GitHub/);
+    assert.deepEqual(model.setupRows({ report }, { deck: "running" }).map((r) => r.action), ["githubSignIn"]);
     assert.deepEqual(model.setupRows({ report }).map((r) => r.action), ["start"]);
-    for (const running of [true, false]) {
-      for (const row of model.setupRows({ report }, { running })) {
+    for (const deck of DECK_STATES) {
+      for (const row of model.setupRows({ report }, { deck })) {
         assert.doesNotMatch(`${row.fix}\n${row.detail}`, /-m deck/);
       }
     }
   }
 });
 
+// Something else holds the deck's port: Start refuses it, so Setup does not offer Start, nor a fix that needs the deck.
+test("with the deck's port held by something that does not answer as the deck, Setup offers neither Start nor a sign-in", () => {
+  const signin = unreadLabels("py -m deck", "signin", "FinkyDeck is not signed in to GitHub");
+  const init = { ok: false, checks: [{ id: "config", label: "Settings in /h/config.toml", ok: false, fix: "py -m deck init",
+                                       detail: "there is no config.toml", action: { kind: "init" } }] };
+  for (const report of [signin, init]) {
+    const [row] = model.deckModel({ state: null, offline: "unanswering", url: "u", now: 0, versions: {}, setup: { report } }).setup;
+    assert.equal(row.action, undefined, row.id);
+    assert.equal(row.fix, "", row.id);
+    assert.match(row.detail, /does not answer as the deck/, row.id);
+    assert.doesNotMatch(row.detail, /-m deck/, row.id);
+  }
+});
+
 test("labels GitHub refused to read for a signed-in deck offer Check setup again, with GitHub's words as the detail", () => {
   const said = "GitHub refused GET /repos/o/web/labels (401): Bad credentials";
   for (const deckLine of ["python3 -m deck", "py -m deck"]) {
-    for (const running of [true, false]) {
-      const [row] = model.setupRows({ report: unreadLabels(deckLine, "recheck", said) }, { running });
+    for (const deck of DECK_STATES) {
+      const [row] = model.setupRows({ report: unreadLabels(deckLine, "recheck", said) }, { deck });
       assert.deepEqual([row.label, row.fix, row.action, row.detail], [UNREAD, "Check setup", "doctor", said]);
     }
   }
@@ -1151,7 +1165,7 @@ test("no config.toml offers Start the deck, which writes it, or the Settings tab
   const [stopped] = model.setupRows({ report });
   assert.deepEqual([stopped.fix, stopped.action], ["Start the deck", "start"]);
   assert.match(stopped.detail, /writes a config\.toml/);
-  const [running] = model.setupRows({ report }, { running: true });
+  const [running] = model.setupRows({ report }, { deck: "running" });
   assert.deepEqual([running.fix, running.action], ["Open settings", "openSettings"]);
 });
 
@@ -1185,8 +1199,8 @@ test("no Setup row built from any failing check doctor can return shows a deck c
                      ["py -m deck", { python: "winget install Python.Python.3.12", git: "winget install Git.Git" }]];
   for (const [deckLine, install] of platforms) {
     const checks = everyFailingCheck(deckLine, install);
-    for (const running of [true, false]) {
-      const rows = model.setupRows({ report: { ok: false, checks } }, { running });
+    for (const deck of DECK_STATES) {
+      const rows = model.setupRows({ report: { ok: false, checks } }, { deck });
       assert.equal(rows.length, checks.length);
       for (const row of rows) {
         assert.doesNotMatch(row.fix, /-m deck/, `${row.id} ${deckLine}`);
@@ -1196,8 +1210,38 @@ test("no Setup row built from any failing check doctor can return shows a deck c
   }
 });
 
+// The deck's own words for a sign-in it cannot use end with the command line that signs in again in a terminal.
+const KEYCHAIN_NOT_OURS = (deckLine) => `The Keychain's finkydeck.github item is not the deck's: sign in with: ${deckLine} signin`;
+
+test("a diagnostic loses only its deck command line in Setup, not the words that say what is wrong", () => {
+  for (const deckLine of ["python3 -m deck", "py -m deck"]) {
+    const [row] = model.setupRows({ report: unreadLabels(deckLine, "recheck", KEYCHAIN_NOT_OURS(deckLine)) });
+    assert.equal(row.detail, "The Keychain's finkydeck.github item is not the deck's");
+    const [dropped] = model.setupRows({ report: unreadLabels(deckLine, "recheck",
+      `Bad credentials. The GitHub sign-in was dropped; sign in with: ${deckLine} signin`) });
+    assert.equal(dropped.detail, "Bad credentials. The GitHub sign-in was dropped");
+  }
+});
+
+test("the GitHub rows Setup shows keep the deck's words for a sign-in and drop its command line", () => {
+  for (const deckLine of ["python3 -m deck", "py -m deck"]) {
+    const again = `sign in with: ${deckLine} signin`;
+    const expired = model.githubModel({ signed_in: true, app: true }, { expired: true, error: `The GitHub sign-in lapsed; ${again}` }, {}, NOW_SECONDS);
+    assert.deepEqual([expired.rows[0].id, expired.rows[0].detail], ["github-expired", "The GitHub sign-in lapsed. Fix: sign in to GitHub again."]);
+    const out = model.githubModel({ signed_in: false, app: true, error: KEYCHAIN_NOT_OURS(deckLine) }, null, {}, NOW_SECONDS);
+    assert.equal(out.rows[0].detail, "The Keychain's finkydeck.github item is not the deck's. Fix: sign in, then enter the code GitHub asks for.");
+    const unchecked = model.githubModel({ signed_in: true, app: true }, { error: `GitHub refused the sign-in; ${again}` }, {}, NOW_SECONDS);
+    assert.equal(unchecked.rows[0].detail, "GitHub refused the sign-in. Fix: check again once GitHub answers.");
+    const own = model.githubModel({ signed_in: true, app: true },
+                                  { projects: [{ project: "web", owner: "me", account: "User", problem: "user_board" }] }, {}, NOW_SECONDS,
+                                  { signed_in: false, expired: true, error: `GitHub refused the sign-in for a personal account's board; sign in for the board with: ${deckLine} board signin` });
+    for (const row of [...expired.rows, ...out.rows, ...unchecked.rows, ...own.rows]) assert.doesNotMatch(row.detail, /-m deck/, row.id);
+    assert.match(own.rows[0].detail, /^GitHub refused the sign-in for a personal account's board\. /);
+  }
+});
+
 test("the setup notice names the first row and points to Setup, adding the fix only when it is a button's name", () => {
-  const notice = (checks, running = false) => model.setupNotice(model.setupRows({ report: { ok: false, checks } }, { running }));
+  const notice = (checks, running = false) => model.setupNotice(model.setupRows({ report: { ok: false, checks } }, { deck: running ? "running" : "stopped" }));
   assert.equal(notice(unreadLabels("py -m deck", "signin", "x").checks),
                `Deck setup: ${UNREAD.replace(/\.$/, "")}. Fix it with Start the deck under Setup in the FinkyDeck sidebar.`);
   assert.equal(notice(unreadLabels("py -m deck", "signin", "x").checks, true),
