@@ -21,14 +21,14 @@ const OPEN = "Open GitHub";
 
 /**
  * @param {vscode.ExtensionContext} context
- * @param {{ call: (method: string, route: string, sent?: any, options?: { timeout?: number }) => Promise<any>,
+ * @param {{ call: (method: string, route: string, sent?: any, options?: { timeout?: number, to?: any }) => Promise<any>, here: () => Promise<any>,
  *           changed: () => void, deck: () => string,
  *           commands: { configSet: (change: any, still: () => boolean) => Promise<any>, reloadConfig: () => Promise<any>,
- *                       boardToken: (token: string, still: () => boolean) => Promise<any>, boardSignOut: () => Promise<any> } }} wiring
- *   deck: the deck calls go to now, as its URL and home; commands: the deck's command line, as daemon.js runs it, where
+ *                       boardToken: (token: string, still: () => boolean) => Promise<any>, boardSignOut: (still: () => boolean) => Promise<any> } }} wiring
+ *   deck: the deck calls go to now, as its URL and home; here: that deck, for a call's `to`; commands: the deck's command line, as daemon.js runs it, where
  *   `still` says whether the window is still on the deck a command is for
  */
-function create(context, { call, changed, deck, commands }) {
+function create(context, { call, here, changed, deck, commands }) {
   let signin = /** @type {any} */ (null);
   let access = /** @type {any} */ (null);
   let own = /** @type {any} */ (null); // the sign-in for a personal account's boards, read only where a project has one
@@ -201,18 +201,23 @@ function create(context, { call, changed, deck, commands }) {
     const token = await vscode.window.showInputBox({ title: "A classic token for your Projects boards", password: true, ignoreFocusOut: true,
       prompt: "The deck keeps it in the Keychain, and VS Code keeps it nowhere" });
     if (!token || deck() !== key) return;
+    const to = await reach();
     try {
       await commands.boardToken(token, () => deck() === key);
     } catch (error) {
       vscode.window.showErrorMessage(`The token was not kept: ${model.redact(error.message)}`);
       return;
     }
-    await told(key);
+    await told(key, to);
   }
 
-  // `deck board` changed what is kept, in a process of its own: the running deck is told, and reads the boards again.
-  async function told(key) {
-    const answer = await call("POST", "/api/signin/board", { changed: true }).catch(() => null);
+  // The deck the window is on, taken before a command that changes what it keeps; null when the window cannot sign in to it.
+  const reach = () => here().catch(() => null);
+
+  // `deck board` changed what is kept, in a process of its own: the running deck whose command that was, `to`, is told, and
+  // reads the boards again. The window may be on another deck by now, whose own sign-in under way this would stop.
+  async function told(key, to) {
+    const answer = to && (await call("POST", "/api/signin/board", { changed: true }, { to }).catch(() => null));
     if (answer && mine(key)) own = answer;
     changed();
   }
@@ -244,13 +249,14 @@ function create(context, { call, changed, deck, commands }) {
   // Reset sign-in drops the board's token too. The deck may not be running, so its command line does it.
   async function forgetBoard() {
     const key = deck();
+    const to = await reach();
     try {
-      await commands.boardSignOut();
+      await commands.boardSignOut(() => deck() === key);
     } catch (error) {
       vscode.window.showErrorMessage(`The sign-in for a personal account's board was not dropped: ${model.redact(error.message)}`);
       return;
     }
-    await told(key);
+    await told(key, to);
   }
 
   // The deck opens a one-shot page on 127.0.0.1 that posts the App's manifest to GitHub and takes the App back; it

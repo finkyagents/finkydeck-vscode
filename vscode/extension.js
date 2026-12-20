@@ -59,11 +59,10 @@ function deckUrl() {
 
 // The deck's JSON interface, signed in with this window's token from SecretStorage (signin.js). A refusal
 // keeps the deck's status and body on the error, for the 409 that names what Stop would cut short. Its text
-// is redacted.
+// is redacted. `to` is a deck that here() gave, for a call that stays with it though the window has moved on.
 /** @returns {Promise<any>} */
-async function call(method, route, sent = undefined, { timeout = method === "GET" ? 8000 : 180000 } = {}) {
-  const url = deckUrl();
-  const tokens = await bearers();
+async function call(method, route, sent = undefined, { timeout = method === "GET" ? 8000 : 180000, to = undefined } = {}) {
+  const { url, tokens } = to || (await here());
   for (let i = 0; ; i++) {
     /** @type {Record<string, string>} */
     const headers = { Authorization: `Bearer ${tokens[i]}` };
@@ -81,6 +80,12 @@ async function call(method, route, sent = undefined, { timeout = method === "GET
     signIn.accepted(tokens[i]);
     return body;
   }
+}
+
+// The deck the window is on now, with what signs in to it.
+async function here() {
+  const url = deckUrl();
+  return { url, tokens: await bearers() };
 }
 
 /** @returns {Promise<string[]>} */
@@ -172,7 +177,7 @@ function activate(context) {
                                          attach: (id, session, cwd) => attach(id, session, cwd), refresh: () => refresh(),
                                          changed: () => side.update() });
   const config = settingsTab.create(context, { deck, refresh: () => refresh() });
-  const github = githubSignIn.create(context, { call, changed: () => side.update(),
+  const github = githubSignIn.create(context, { call, here, changed: () => side.update(),
                                                 deck: () => { const { url, home } = settings(); return `${url}\n${home}`; },
                                                 commands: { configSet: deck.configSet, reloadConfig: deck.reloadConfig,
                                                             boardToken: deck.boardToken, boardSignOut: deck.boardSignOut } });

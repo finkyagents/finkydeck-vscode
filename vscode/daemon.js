@@ -132,7 +132,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
   const revoke = (label) => pairCommand(signin.revoke, { label });
   // `deck board token`, with the token on standard input only, and `deck board signout`: for github.js.
   const boardToken = (token, still = stays) => pairCommand(signin.boardToken, { token }, still);
-  const boardSignOut = () => pairCommand(signin.boardSignOut, {});
+  const boardSignOut = (still = stays) => pairCommand(signin.boardSignOut, {}, still);
 
   // `deck doctor --json`, shown as the sidebar's Setup checklist.
   function checkSetup() {
