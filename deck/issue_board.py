@@ -128,6 +128,12 @@ def page(repo, after, since, names, fields):
     return found | {"nodes": [item(whole(issue), names, fields) for issue in found["nodes"] if issue]}
 
 
+def cut_notice(shown, total):
+    """What a board says when its repository has more issues than the deck reads."""
+    return (f"This board has only the {shown:,} newest of the repository's {total:,} issues. An older one is in no column, "
+            "and a ticket it blocks is left out of Run ready.")
+
+
 def stamp(repo):
     """What changes when an issue or a pull request of the repository does, for 1 point."""
     found = repository(STAMP, repo)

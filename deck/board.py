@@ -459,7 +459,8 @@ def blockers_read(row):
 
 
 def pages(key, project_id, since=None):
-    """Every item of a board, or those updated from the day `since` on, 100 at a time: (rows by item id, total)."""
+    """Every item of a board, or those updated from the day `since` on, 100 at a time, MAX_PAGES at most: (rows by item
+    id, how many there are when some were left unread, else 0)."""
     rows, after, total = {}, None, 0
     for _ in range(MAX_PAGES):
         items = page(key, project_id, after, since)
@@ -468,7 +469,7 @@ def pages(key, project_id, since=None):
             if item and not item.get("isArchived"):
                 rows[item["id"]] = row_of(item)
         if not items["pageInfo"]["hasNextPage"]:
-            break
+            return rows, 0
         after = items["pageInfo"]["endCursor"]
     return rows, total
 
@@ -630,7 +631,9 @@ def sync(key, full=False, cfg=None):
             names = names_for(key)  # what read_schema reads with, kept beside the fields it finds
             project, fields = read_schema(key)
             stamp = stamp_of(key, project["id"])  # before the items, so a change made while they are read shows next time
-            rows, _ = pages(key, project["id"])
+            rows, cut = pages(key, project["id"])
+            if cut and issue_board.repo_of(key):
+                fields["cut"] = issue_board.cut_notice(len(rows), cut)
             return land(key, began, {"project": project, "fields": fields, "names": names, "stamp": stamp, "synced": began,
                                      "full_at": began, "checked": began, "error": ""}, rows, replace=True)
         except (Hold, AttributeError, KeyError, TypeError, ValueError) as error:
@@ -680,7 +683,7 @@ def view(cfg, key):
             "done_status": status_name(cfg, key, "merged"),
             "items": [decorate(cfg, row, entry, all_tasks, states) for row in entry["items"].values()],
             "synced": entry["synced"], "stale": stale(entry), "error": entry["error"],
-            "notice": (entry["fields"] or {}).get("notice") or ""}
+            "notice": (entry["fields"] or {}).get("notice") or (entry["fields"] or {}).get("cut") or ""}
 
 
 def stale(entry):

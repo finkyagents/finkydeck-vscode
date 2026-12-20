@@ -29,6 +29,7 @@ Run ready, Keep going and the Status a task sets included, except that:
   columns, it is in the earlier one.
 - **Priority and Size are labels** too (`board_labels.priority`, `board_labels.size`). Iteration is empty.
 - **A card shows its issue type**, such as Bug. Run still goes by its `kind:` label.
+- **It has the newest 5,000 issues.** When the repository has more, a line above the board says how many.
 
 In `config.toml` such a board is named `<owner>/repo:<name>`, as in `[board_status."octocat/repo:notes"]`.
 
