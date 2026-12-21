@@ -100,11 +100,13 @@ def cmd_argument(arg):
 
 
 def startable(args):
-    """What subprocess starts to run `args`, whose first is a program found on PATH. Windows runs a .cmd or .bat
-    launcher, such as VS Code's code.cmd, only through cmd.exe, which reads the line for syntax of its own and would
-    let an argument end the command and start another: so the deck writes that line itself."""
+    """What subprocess starts to run `args`, whose first is a program found on PATH or its bare name. On Windows a bare
+    name is first the file PATH finds for it (resolved). Windows runs a .cmd or .bat launcher, such as VS Code's
+    code.cmd, only through cmd.exe, which reads the line for syntax of its own and would let an argument end the
+    command and start another: so the deck writes that line itself."""
+    args = resolved(args) if WINDOWS else list(args)
     if not (WINDOWS and args[0].lower().endswith(LAUNCHERS)):
-        return list(args)
+        return args
     # A Windows path holds no quote, and inside quotes a space or an = does not end the launcher's name. A % there
     # would still start a variable's name: %cd:~,% names none a folder holds and comes out as nothing, so each % of
     # the path stays. The launcher and the escapes rely on command extensions on and delayed expansion off, which
@@ -112,6 +114,41 @@ def startable(args):
     launcher = args[0].replace("%", "%%cd:~,%")
     line = " ".join([f'"{launcher}"', *map(cmd_argument, args[1:])])
     return f'"{os.environ.get("COMSPEC") or "cmd.exe"}" /d /e:on /v:off /s /c "{line}"'
+
+
+# The whole of npm's launcher for a package's script run by node alone, as npm writes it, older and newer: one that
+# also sets a variable, gives node a flag, starts another program or runs a step of its own does not match.
+NPM_LAUNCHER = re.compile(
+    r'@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\n\n'
+    r'IF EXIST "%dp0%\\node\.exe" \(\n  SET "_prog=%dp0%\\node\.exe"\n\) ELSE \(\n  SET "_prog=node"\n'
+    r'(?:  SET PATHEXT=%PATHEXT:;\.JS;=;%\n)?\)\n\n'
+    r'endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & (?:set PATHEXT=%PATHEXT:;\.JS;=;% & )?'
+    r'"%_prog%" +"%dp0%\\([^"%\n]+\.[cm]?js)" %\*\n?', re.IGNORECASE)
+
+
+def resolved(args):
+    """`args` with a bare command name first made the file `program` finds for it: Windows starts only an .exe by its
+    bare name, and npm installs Codex and Copilot as .cmd launchers alone. An npm launcher hands its arguments to node
+    and its package's script and does nothing else, so those start in its place, and no cmd.exe reads a prompt."""
+    name, *rest = args
+    found = None if re.search(r"[\\/:]", name) else program(name)
+    if not found:
+        return [name, *rest]
+    script = npm_script(found) if found.lower().endswith(LAUNCHERS) else None
+    return [*(script or [found]), *rest]
+
+
+def npm_script(launcher):
+    """The node and the script the npm launcher `launcher` starts, the node beside it first as the launcher takes it;
+    None for a launcher of another kind, which runs as it is, or with no node to start."""
+    try:
+        text = Path(launcher).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    found = NPM_LAUNCHER.fullmatch(text.replace("\r\n", "\n"))
+    beside = Path(launcher).parent / "node.exe"
+    node = str(beside) if beside.is_file() else program("node")
+    return [node, str(Path(launcher).parent / found[1])] if found and node else None
 
 
 def program(name):
@@ -553,8 +590,11 @@ def began_at(pid):
 
 
 def environment(pid):
-    """The environment a process of ours was started with, read from the kernel (sysctl KERN_PROCARGS2).
-    An OSError when it cannot be read: no such process, or one that is not ours."""
+    """The environment a process of ours was started with, read from the kernel (sysctl KERN_PROCARGS2), on Windows
+    from the process itself (windows_environment). An OSError when it cannot be read: no such process, or one that
+    is not ours."""
+    if WINDOWS:
+        return windows_environment(pid)
     libc = ctypes.CDLL(None, use_errno=True)
     size = ctypes.c_size_t(1 << 20)  # ARG_MAX on macOS
     buffer = ctypes.create_string_buffer(size.value)
@@ -609,7 +649,7 @@ def note(path, text):
 status, pid, held, args = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4:]
 note(pid, str(os.getpid()))
 if sys.platform == "win32":
-    folder, *args = args
+    folder, args = args
     given = {"cwd": folder, "stdin": 0, "stdout": 1, "stderr": 2,
              "startupinfo": subprocess.STARTUPINFO(lpAttributeList={"handle_list": [held]})}
 else:
@@ -629,10 +669,15 @@ def start_detached(args, status, pid, lock, **options):
     holds a lock (lock_now), stays open in that Python and in the command, so lock_held on its file says
     whether either still runs, with no pid that another process may have taken since: open it read-only, as
     the command gets it too. Returns that Python's Popen: its pid leads the session's process group. On Windows
-    they run in a job named after that file instead (start_in_lock_job), which lock_held looks for."""
+    they run in a job named after that file instead (start_in_lock_job), which lock_held looks for, and the waiter
+    is given the one line Windows starts them with (startable)."""
+    command = startable(args)
+    if WINDOWS:
+        command = [command if isinstance(command, str) else subprocess.list2cmdline(command)]
+
     def waiter(held, *folder):
         paths = (str(Path(status).absolute()), str(Path(pid).absolute()), str(held))
-        return [own_python(), "-I", "-S", "-c", NOTE_EXIT, *paths, *folder, *args]
+        return [own_python(), "-I", "-S", "-c", NOTE_EXIT, *paths, *folder, *command]
     if WINDOWS:
         return start_in_lock_job(waiter, lock, **options)
     return start_group(waiter(lock), pass_fds=(lock,), **options)
@@ -715,10 +760,20 @@ def kernel32():
              "QueryInformationJobObject": (flag, (handle, flag, out, number, out)),
              "IsProcessInJob": (flag, (handle, handle, ctypes.POINTER(flag))), "OpenProcess": (handle, (number, flag, number)),
              "WaitForSingleObject": (number, (handle, number)), "GenerateConsoleCtrlEvent": (flag, (number, number)),
-             "GetProcessTimes": (flag, (handle, *[ctypes.POINTER(ctypes.c_uint64)] * 4)), "CloseHandle": (flag, (handle,))}
+             "GetProcessTimes": (flag, (handle, *[ctypes.POINTER(ctypes.c_uint64)] * 4)), "CloseHandle": (flag, (handle,)),
+             "ReadProcessMemory": (flag, (handle, out, out, ctypes.c_size_t, out)),
+             "GetCurrentProcess": (handle, ()), "IsWow64Process": (flag, (handle, ctypes.POINTER(flag))),
+             "NtQueryInformationProcess": (ctypes.c_int32, (handle, flag, out, number, out)),
+             "NtResumeProcess": (ctypes.c_int32, (handle,))}
+    # Only a 32-bit process on 64-bit Windows has these: ntdll's calls that reach a 64-bit process from it
+    wow64 = {"NtWow64QueryInformationProcess64": (ctypes.c_int32, (handle, flag, out, number, out)),
+             "NtWow64ReadVirtualMemory64": (ctypes.c_int32, (handle, ctypes.c_uint64, out, ctypes.c_uint64, out))}
     found = {}
-    for name, (result, arguments) in [*calls.items(), ("NtResumeProcess", (ctypes.c_int32, (handle,)))]:
-        call = getattr(ctypes.WinDLL("ntdll" if name.startswith("Nt") else "kernel32", use_last_error=True), name)
+    for name, (result, arguments) in [*calls.items(), *wow64.items()]:
+        library = ctypes.WinDLL("ntdll" if name.startswith("Nt") else "kernel32", use_last_error=True)
+        if name in wow64 and not hasattr(library, name):
+            continue
+        call = getattr(library, name)
         call.restype, call.argtypes = result, arguments
         found[name] = call
     return SimpleNamespace(**found)
@@ -900,6 +955,69 @@ def windows_began_at(pid):
         if process is None or not windows.GetProcessTimes(process, *map(ctypes.pointer, times)):
             return None
     return times[0].value // 10**7 - EPOCH
+
+
+PROCESS_VM_READ = 0x10
+# Where a process keeps its environment, by the width of a pointer: its parameters' address in its PEB, then the
+# environment block's address and its size in bytes in those parameters (RTL_USER_PROCESS_PARAMETERS)
+PROCESS_PARAMETERS = {8: (0x20, 0x80, 0x3F0), 4: (0x10, 0x48, 0x290)}
+
+
+def windows_environment(pid):
+    """The environment process `pid` was started with, read from its memory: its PEB points at its parameters, and
+    those at its environment block, NAME=value strings each ended by a NUL. Windows reads a name without regard to
+    case, so each comes in upper case, as os.environ gives the deck's own; one that starts with = is a drive's
+    working folder, not a variable."""
+    windows = kernel32()
+    access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ
+    with opened(windows.OpenProcess(access, 0, pid) if 0 < pid < 2**32 else None) as process:
+        if process is None:
+            raise OSError(errno.ESRCH, f"Windows did not open process {pid} (error {last_error()})")
+        query, read_at, width = process_calls(windows, process)
+
+        def read(address, size):
+            buffer = ctypes.create_string_buffer(size)
+            if not read_at(process, address, ctypes.cast(buffer, ctypes.c_void_p), size, None):
+                raise OSError(errno.EIO, f"Windows did not read the memory of process {pid} (error {last_error()})")
+            return buffer.raw
+
+        def pointer(address):
+            return int.from_bytes(read(address, width), sys.byteorder)
+        # PROCESS_BASIC_INFORMATION, six fields as wide as the process's pointers: the PEB's address is the second
+        basic = ((ctypes.c_uint64 if width == 8 else ctypes.c_uint32) * 6)()
+        if query(process, 0, ctypes.cast(basic, ctypes.c_void_p), ctypes.sizeof(basic), None) or not basic[1]:
+            raise OSError(errno.EIO, f"Windows did not say where process {pid} keeps its parameters")
+        in_peb, block_at, size_at = PROCESS_PARAMETERS[width]
+        parameters = pointer(basic[1] + in_peb)
+        block, size = pointer(parameters + block_at), pointer(parameters + size_at)
+        raw = read(block, size) if block and size else b""
+    found = {}
+    for entry in raw[:len(raw) // 2 * 2].decode("utf-16-le", "surrogatepass").split("\0"):
+        if not entry:
+            break
+        name, sep, value = entry.partition("=")
+        if sep and name:
+            found[name.upper()] = value
+    return found
+
+
+def process_calls(windows, process):
+    """The calls that read `process`: (query its basic information, read its memory, the width of its pointers),
+    the read giving whether it succeeded. A deck that runs under WOW64, a 32-bit Python on 64-bit Windows, reaches
+    neither a 64-bit process's PEB nor memory past 4 GB with the calls for its own width, only with ntdll's 64-bit
+    ones, which report success as 0."""
+    if not (wow64(windows, windows.GetCurrentProcess()) and not wow64(windows, process)):
+        return windows.NtQueryInformationProcess, lambda *args: bool(windows.ReadProcessMemory(*args)), ctypes.sizeof(ctypes.c_void_p)
+    query, read = (getattr(windows, name, None) for name in ("NtWow64QueryInformationProcess64", "NtWow64ReadVirtualMemory64"))
+    if query is None or read is None:
+        raise OSError(errno.ENOSYS, "Windows has no call for a 32-bit deck to read a 64-bit process")
+    return query, lambda *args: read(*args) == 0, 8
+
+
+def wow64(windows, process):
+    """Whether `process` runs under WOW64, a 32-bit process on 64-bit Windows; False when Windows does not say."""
+    found = ctypes.c_int()
+    return bool(windows.IsWow64Process(process, ctypes.pointer(found))) and bool(found.value)
 
 
 def remove_tree(path, seconds=10):

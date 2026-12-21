@@ -211,6 +211,55 @@ class CommandLineTest(DeckTest):
             self.write_config(demo)
             self.assertFalse({"tool-copilot", "copilot-signin-demo"} & {item["id"] for item in cli.doctor()["checks"]})
 
+    def test_on_windows_a_copilot_sign_in_the_deck_cannot_confirm_warns_naming_credential_manager(self):
+        """Windows's Credential Manager tells whether it keeps an item only by handing over its secret, so the deck
+        cannot confirm the account `copilot login` stored there: the row warns and passes rather than fail."""
+        with patch.object(system, "WINDOWS", True):
+            unsure, signed_out = cli.copilot_signin("demo", None), cli.copilot_signin("demo", False)
+        self.assertEqual((unsure["ok"], unsure.get("warn"), unsure.get("optional"), unsure["fix"]), (True, True, True, "copilot login"))
+        self.assertIn("cannot tell", unsure["detail"])
+        self.assertIn("config.json cannot be read", unsure["detail"])
+        self.assertIn("`gh auth token` did not answer", unsure["detail"])
+        self.assertIn("Credential Manager", unsure["detail"])
+        self.assertNotIn("Keychain", unsure["label"] + unsure["detail"])
+        self.assertFalse(signed_out["ok"])
+        with patch.object(system, "WINDOWS", False):
+            unsure = cli.copilot_signin("demo", None)
+        self.assertEqual((unsure["ok"], unsure.get("warn")), (False, None))
+        self.assertIn("Keychain", unsure["detail"])
+
+    def test_on_windows_a_gh_that_does_not_answer_is_a_reason_of_its_own_the_deck_cannot_tell(self):
+        """With Copilot's config.json read and no account stored in it, Credential Manager is never asked: a `gh auth
+        token` that does not answer is then the only reason the deck cannot tell, and the row says it as one."""
+        root = Path(self.temp.name)
+        (root / ".copilot").mkdir()
+        (root / ".copilot" / "config.json").write_text("{}", encoding="utf-8")
+        project = {"pass_env": []}
+        with patch.dict(os.environ, {"PATH": os.environ.get("PATH", ""), "HOME": str(root)}, clear=True), \
+                patch.object(system, "WINDOWS", True), patch("deck.copilot.gh_signed_in", return_value=None):
+            [signin] = cli.copilot_signins([("demo", project)])
+        self.assertEqual((signin["ok"], signin.get("warn")), (True, True))
+        self.assertRegex(signin["detail"], r"^The deck cannot tell: `gh auth token` did not answer, or ")
+
+    def test_doctor_says_whether_claude_s_bypass_disclaimer_is_accepted_once_a_project_runs_claude_in_bypass(self):
+        root = Path(self.temp.name)
+        demo = f'[projects.demo]\npath = {config.toml_value(str(root / "demo"))}\n'
+        self.write_config(demo)
+        self.assertEqual(cli.bypass_checks(config.load()), [])
+        self.write_config(demo + 'permission_mode = "bypassPermissions"\n')
+        cfg = config.load()
+        with patch("deck.tools.bypass_accepted", return_value=False):
+            row, = cli.bypass_checks(cfg)
+        self.assertEqual((row["ok"], row.get("warn"), row["fix"]), (True, True, "claude --dangerously-skip-permissions"))
+        self.assertTrue(row.get("optional"))  # Setup in the sidebar lists it, as an offer
+        self.assertIn("demo", row["label"])
+        with patch("deck.tools.bypass_accepted", return_value=True):
+            row, = cli.bypass_checks(cfg)
+        self.assertEqual((row["ok"], row.get("warn"), row["fix"]), (True, None, ""))
+        # Copilot takes the mode as a flag of its own, with no disclaimer.
+        self.write_config(demo + 'permission_mode = "bypassPermissions"\n[projects.demo.worker]\nagent = "copilot"\n')
+        self.assertEqual(cli.bypass_checks(config.load()), [])
+
     def test_doctor_reports_each_agent_by_its_exit_codes_and_never_shows_a_token(self):
         root = Path(self.temp.name)
         bin_, token = root / "bin", "sk-ant-oat01-" + "Q" * 40
@@ -297,8 +346,10 @@ class CommandLineTest(DeckTest):
         environment = {"PATH": f"{bin_}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(root)}
         with patch.dict(os.environ, environment, clear=True), patch.dict(tools._signed_in, clear=True):
             signin = {item["id"]: item for item in cli.doctor()["checks"]}["copilot-signin-demo"]
-        # Not shown as signed in: Setup lists it, saying the deck cannot tell.
-        self.assertEqual((signin["ok"], signin["fix"]), (False, "copilot login"))
+        # Not shown as signed in: Setup lists it, saying the deck cannot tell; on Windows, where the deck cannot ask
+        # Credential Manager either, as a warning.
+        self.assertEqual((signin["ok"], signin.get("warn"), signin["fix"]), (True, True, "copilot login") if WINDOWS
+                         else (False, None, "copilot login"))
         self.assertIn("cannot tell", signin["detail"])
 
     def test_example_config_matches_init(self):

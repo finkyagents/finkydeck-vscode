@@ -133,7 +133,9 @@ credential the login Keychain still keeps (service `copilot-cli`, asked only whe
 whether `gh auth token` succeeds, read by its exit code alone so no token is read. A task held because Copilot is
 signed out names `copilot login`. `deck doctor` and Setup show the same for each project whose worker or reviewer
 is Copilot, read with that project's own `pass_env`, and say when the deck cannot tell, as when the look takes
-longer than 20 seconds or Copilot's `config.json` cannot be read and gh is not signed in.
+longer than 20 seconds or Copilot's `config.json` cannot be read and gh is not signed in. On Windows the deck
+cannot ask Credential Manager whether it keeps a stored account's credential without reading it, so there the row
+warns, naming Credential Manager, instead of failing, and Setup lists it as optional.
 
 A `config.toml` written before the roles still loads as it did: `codex_model`, `codex_effort` and
 `codex_recheck_effort` are read as the reviewer's model and efforts, and a project's `review = false` as an
@@ -222,7 +224,7 @@ Each project is a `[projects.<name>]` table. **FinkyDeck: Add workspace folder a
 | `test` | empty | The command a development task must make pass, such as `make test` |
 | `lint` | empty | A command the deck runs on a development task's commits before the tests, in the test sandbox with no network, such as `ruff check .`. It is the deck's own stage, before the pull request; `fix_checks_rounds` is about the pull request's GitHub checks, after it |
 | `prepare` | empty | Runs before the tests, with the network open. Give it a command that runs no code from the worktree, such as `uv sync --locked --no-install-project --no-build` |
-| `permission_mode` | `auto` | The permission mode of the worker's background sessions. `bypassPermissions` lets a session run any command with no prompt: the Settings tab warns under it, and `doctor` lists it as a warning that does not fail |
+| `permission_mode` | `auto` | The permission mode of the worker's background sessions. `bypassPermissions` lets a session run any command with no prompt: the Settings tab warns under it, and `doctor` lists it as a warning that does not fail. Claude Code starts no background session in it until you have accepted its disclaimer once, by running `claude --dangerously-skip-permissions` in a terminal; `doctor` warns, and Setup lists it as optional, until its settings record that, and a task it refuses holds with that command |
 | `sandbox_read` | `[]` | More folders under your home that the tests may read |
 | `add_dirs` | `[]` | More folders the worker's sessions may read. Needs `settings`: see below |
 | `pass_env` | `[]` | More environment variables, by name, that the worker's sessions and the reviewer get from the deck's environment, such as `NODE_OPTIONS` or `HTTPS_PROXY`. `GH_*` and `GITHUB_*` names are never passed. Claude Code's one supervisor gives every background session its environment, so a Claude session gets the names of every project's `pass_env`; a Copilot turn gets its own project's: see [SECURITY.md](../SECURITY.md#secrets) |

@@ -161,7 +161,7 @@ class ClaimsTest(unittest.TestCase):
     def test_sessions_get_only_the_environment_the_security_policy_names(self):
         text = section(read("SECURITY.md"), "Secrets")
         self.assertNotIn("inherit the deck's environment", text)
-        for key in {*tools.TEST_ENV, *tools.AGENT_BASE, "pass_env"}:
+        for key in {*tools.TEST_ENV, *tools.AGENT_BASE, *tools.WINDOWS_BASE, "pass_env"}:
             self.assertIn(f"`{key}`", text)
         for prefix in (*tools.GITHUB_ENV, *(prefix for own in tools.AGENT_OWN.values() for prefix in own)):
             self.assertIn(f"`{prefix}*`", text)

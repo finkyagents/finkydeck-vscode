@@ -476,14 +476,15 @@ function deckStatus(state, offline) {
   return state ? "running" : offline === "stopped" ? "stopped" : "unanswering";
 }
 
-// `deck doctor --json`'s report as the sidebar's Setup checklist: one row per failing check, with its fix.
+// `deck doctor --json`'s report as the sidebar's Setup checklist: one row per failing check, with its fix, and one
+// per passing check doctor marks optional, a warning Setup lists as an offer.
 // `missing` is set when no Python 3.11 or newer was found, so doctor could not run. A row whose fix is a
 // command of the extension names it in `action`, a SIDEBAR_COMMANDS entry, and its fix is that button's name.
 // `deck` is deckStatus's word for the deck, which decides whether a fix that asks it, or Start, can be offered.
 /** @param {{ report?: any, missing?: boolean, platform?: string, error?: string } | null} setup
  *  @param {{ deck?: string }} [options]
  *  @returns {{ id: string, label: string, fix: string, detail: string, action?: string, folder?: string,
- *              project?: string, repo?: string, labels?: string[] }[]} */
+ *              project?: string, repo?: string, labels?: string[], optional?: boolean }[]} */
 function setupRows(setup, { deck = "stopped" } = {}) {
   if (!setup) return [];
   /** @type {any[]} */
@@ -498,9 +499,9 @@ function setupRows(setup, { deck = "stopped" } = {}) {
     failing = [{ id: "doctor", label: "Setup check did not run", fix: "Check setup", detail: setup.error }];
   } else {
     const checks = setup.report && Array.isArray(setup.report.checks) ? setup.report.checks : [];
-    failing = checks.filter((c) => c && !c.ok && typeof c.label === "string");
+    failing = checks.filter((c) => c && typeof c.label === "string" && (!c.ok || c.optional === true));
   }
-  return failing.map((c) => setupRow(c, deck));
+  return failing.map((c) => (c.ok ? { ...setupRow(c, deck), optional: true } : setupRow(c, deck)));
 }
 
 const OWN_FIXES = { projects: { action: "addProject", fix: "Add workspace folder as project" }, doctor: { action: "doctor", fix: "Check setup" } };
@@ -513,12 +514,12 @@ function setupRow(c, deck) {
   return row.action || !DECK_LINE.test(row.fix) ? row : { ...row, fix: "" };
 }
 
-// The notice Check setup shows for the first row: what is wrong, and where Setup is. It names the fix only when
+// The notice Check setup shows for the first row that is not optional: what is wrong, and where Setup is. It names the fix only when
 // the fix is a button there; any other fix is shown in Setup itself.
-/** @param {{ label: string, fix: string, action?: string }[]} rows */
+/** @param {{ label: string, fix: string, action?: string, optional?: boolean }[]} rows */
 function setupNotice(rows) {
-  if (!rows.length) return "";
-  const [first] = rows;
+  const [first] = rows.filter((row) => !row.optional);
+  if (!first) return "";
   const where = "under Setup in the FinkyDeck sidebar.";
   return `Deck setup: ${first.label.replace(/\.$/, "")}. ${first.action && first.fix ? `Fix it with ${first.fix} ${where}` : "See Setup in the FinkyDeck sidebar."}`;
 }

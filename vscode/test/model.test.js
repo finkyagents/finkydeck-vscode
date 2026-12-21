@@ -1077,6 +1077,26 @@ test("Setup lists each failing check with its fix, and nothing once all pass", (
   assert.equal(running.setup.length, 2);
 });
 
+test("Setup shows a warning doctor marks optional as an optional row with its fix and why, and no other warning", () => {
+  const copilot = { id: "copilot-signin-demo", label: "Project demo: Copilot CLI signed in", ok: true, warn: true, fix: "copilot login",
+                    detail: "The deck cannot tell: it cannot ask Windows Credential Manager", optional: true };
+  const report = { ok: true, checks: [
+    { id: "python", label: "Python 3.12.1", ok: true, fix: "" },
+    copilot,
+    { id: "github-signin", label: "Signed in to GitHub with the App", ok: true, warn: true, fix: "python3 -m deck signin" },
+    { id: "warn-demo-permission_mode", label: "Project demo: bypassPermissions", ok: true, warn: true, fix: "choose another" },
+  ] };
+  const rows = model.setupRows({ report });
+  assert.deepEqual(rows.map((r) => [r.id, r.label, r.fix, r.detail, r.optional]),
+                   [[copilot.id, copilot.label, "copilot login", copilot.detail, true]]);
+  // It is an offer, not a gap: Check setup's notice still says everything is in place.
+  assert.equal(model.setupNotice(rows), "");
+  const failing = { id: "tool-codex", label: "codex on PATH", ok: false, fix: "brew install --cask codex" };
+  const both = model.setupRows({ report: { ok: false, checks: [copilot, failing] } });
+  assert.equal(model.setupNotice(both), "Deck setup: codex on PATH. See Setup in the FinkyDeck sidebar.");
+  assert.deepEqual(both.map((r) => Boolean(r.optional)), [true, false]);
+});
+
 test("a project's setup gaps offer Trust folder and Create labels, and the sidebar acts only on a row Setup lists", () => {
   const report = { ok: false, checks: [
     { id: "trust-web-1", label: "Claude Code does not trust /work/shared yet.", ok: false, fix: "cd /work/shared && claude",
