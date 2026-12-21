@@ -729,6 +729,53 @@ test("after a row opens GitHub, Setup's refresh or a signin event, the App's acc
   }
 });
 
+test("back from GitHub while a check from before runs, the App's access is checked once more after it", async () => {
+  let access = checked(row("not_installed", { url: "" }));
+  /** @type {(() => void)[]} */
+  const held = [];
+  let holding = false;
+  answer = () => undefined;
+  const { github, calls } = host({ "GET /api/signin": live(), "GET /api/signin/access": async () => {
+    const said = access;
+    if (holding) await new Promise((done) => { held.push(() => done(undefined)); });
+    return said;
+  } });
+  const turn = () => new Promise((done) => setImmediate(done));
+  await github.read();
+  await github.open(github.model().rows[0]);
+  await github.focus(false);
+  holding = true;
+  const early = github.recheck(); // GitHub is asked before the install
+  await turn();
+  access = checked(row(""));
+  const returned = github.focus(true);
+  const again = github.recheck(); // waits for the one that runs, as any other does
+  await turn();
+  assert.equal(checks(calls), 2);
+  held[0]();
+  await Promise.all([early, again]);
+  await turn();
+  assert.equal(checks(calls), 3);
+  held[1]();
+  await returned;
+  assert.deepEqual(github.model().rows, []);
+  await back(github);
+  assert.equal(checks(calls), 3);
+
+  // A check that began once the window was back is fresh, so it is the one check.
+  access = checked(row("not_installed", { url: "" }));
+  holding = false;
+  await github.check();
+  await github.open(github.model().rows[0]);
+  await github.focus(false);
+  holding = true;
+  const fresh = github.focus(true, async () => { github.recheck(); return true; });
+  await turn();
+  held[2]();
+  await fresh;
+  assert.equal(checks(calls), 5);
+});
+
 test("a page GitHub's row did not open, or a window that never lost the focus, checks nothing", async (t) => {
   const { github, calls } = await notInstalled(t);
   t.mock.method(vscode.env, "openExternal", async () => false); // VS Code asked, and the user cancelled

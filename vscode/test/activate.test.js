@@ -13,6 +13,7 @@ const childProcess = require("node:child_process");
 const model = require("../model");
 
 const EXTENSION = path.join(__dirname, "..", "extension.js");
+const PYTHON = "/test/python3";
 const DEFAULTS = { url: "http://127.0.0.1:8770", home: "", pollSeconds: 30, notify: false, claudeCommand: "echo",
                    startTimeoutSeconds: 15, boardPollSeconds: 60, doneShown: 5, laneDoneShown: 5, python: "", deckDirectory: "" };
 
@@ -23,6 +24,8 @@ function fakeVscode({ remoteName, settings }) {
   const used = [];
   /** @type {string[]} */
   const commands = [];
+  /** @type {Record<string, (...args: any[]) => any>} */
+  const handlers = {}; // what each command runs
   /** @type {((state: { focused: boolean }) => void)[]} */
   const windows = []; // what listens to the window's focus
   const shown = { warning: /** @type {string[]} */ ([]), error: /** @type {string[]} */ ([]) };
@@ -40,11 +43,13 @@ function fakeVscode({ remoteName, settings }) {
       used.push("workspace.getConfiguration");
       return { get: (/** @type {string} */ key) => (section === "finkydeck" ? settings[key] : undefined), update: async () => {} };
     },
-    "commands.registerCommand": (/** @type {string} */ name) => {
+    "commands.registerCommand": (/** @type {string} */ name, /** @type {(...args: any[]) => any} */ handler) => {
       used.push("commands.registerCommand");
       commands.push(name);
+      handlers[name] = handler;
       return disposable();
     },
+    "commands.executeCommand": async (/** @type {string} */ name, /** @type {any[]} */ ...args) => (handlers[name] ? handlers[name](...args) : undefined),
     "window.showWarningMessage": async (/** @type {string} */ message) => {
       used.push("window.showWarningMessage");
       shown.warning.push(message);
@@ -98,6 +103,11 @@ async function activate(fake, t, deck) {
     ...childProcess,
     execFile: (/** @type {string} */ file, /** @type {any} */ args, /** @type {any[]} */ ...rest) => {
       const done = [args, ...rest].find((item) => typeof item === "function");
+      if (file === PYTHON) { // a Python that is there, for the test that has the deck's doctor run
+        ran.push([file, ...args].join(" "));
+        process.nextTick(done, null, { stdout: args[0] === "-c" ? `3 12\n${PYTHON}\n` : JSON.stringify({ ok: true, checks: [] }), stderr: "" });
+        return;
+      }
       const error = refuse(file, args);
       if (done) process.nextTick(done, error);
     },
@@ -179,8 +189,8 @@ test("the deck's signin event, Setup's refresh and the way back from GitHub each
   /** @type {Record<string, any>} */
   const answers = { "/api/state": state, "/api/boards": { boards: [], problems: [] }, "/api/signin/access": access,
                     "/api/signin": { signed_in: true, app: true, expires: null, refresh_expires: null, pending: null, error: "" } };
-  const fake = fakeVscode({ remoteName: undefined, settings: DEFAULTS });
-  const { answer, fetched } = await activate(fake, t, (route) => (route === "/api/events"
+  const fake = fakeVscode({ remoteName: undefined, settings: { ...DEFAULTS, python: PYTHON, deckDirectory: path.join(__dirname, "..", "..") } });
+  const { answer, fetched, ran } = await activate(fake, t, (route) => (route === "/api/events"
     ? new Response(new ReadableStream({ start(controller) { stream = controller; } }), { headers: { "content-type": "text/event-stream" } })
     : Response.json(answers[route] || {})));
   const checks = () => fetched.filter((url) => url.endsWith("/api/signin/access")).length;
@@ -200,6 +210,8 @@ test("the deck's signin event, Setup's refresh and the way back from GitHub each
     await settled();
     assert.equal(checks(), before + 1, name);
   }
+  // Setup's refresh runs doctor too, which leaves the App's access to the one check above.
+  assert.deepEqual(ran.filter((line) => line.includes(" doctor ")), [`${PYTHON} -m deck doctor --json --no-access`]);
   stream.close();
 });
 

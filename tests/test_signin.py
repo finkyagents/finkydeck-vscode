@@ -17,7 +17,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from support import ROOT, DeckTest, command_line
 from test_github import BASE as API
@@ -232,7 +232,57 @@ class SignInTest(Keychain, DeckTest):
             revision = events.REVS.get("signin", 0)
             web.finish_signin(github.DeviceFlow(CLIENT, BASE, handlers=(Cut(),)), device)
             self.assertEqual((web.SIGNIN.device, events.REVS["signin"]), (None, revision + 1))
+            # While the deck runs it still says why, and no longer once the next sign-in starts.
+            self.assertRegex(web.signin_view()["error"], "^Could not reach GitHub to sign in")
+            starting, _ = self.flow(STARTED)
+            with patch("deck.github.DeviceFlow", lambda _: starting), patch("deck.web.finish_signin"):
+                self.assertEqual(web.start_signin({"github_app_client_id": CLIENT}, {})["error"], "")
         self.assertIn("disk full", said.getvalue())
+
+    def test_a_sign_in_github_gives_no_code_for_keeps_why_and_still_refuses_the_call(self):
+        cfg = {"github_app_client_id": CLIENT, "github_oauth_client_id": CLIENT}
+        for name, kind, start, view, flow in (
+                ("SIGNIN", web.SignIn, web.start_signin, web.signin_view, "deck.github.DeviceFlow"),
+                ("BOARD_SIGNIN", web.BoardSignIn, web.start_board_signin, web.board_signin_view, "deck.board_signin.flow")):
+            for made, said in ((self.flow((200, {"error": "device_flow_disabled"}, {}))[0], "device_flow_disabled"),
+                               (github.DeviceFlow(CLIENT, BASE, handlers=(Cut(),)), "Could not reach GitHub")):
+                with self.subTest(name=name, said=said), patch.object(web, name, kind()), patch(flow, return_value=made):
+                    getattr(web, name).error = "an older reason"
+                    revision = events.REVS.get("signin", 0)
+                    with self.assertRaisesRegex(tools.Hold, said):
+                        start(cfg, {})
+                    self.assertEqual(events.REVS.get("signin", 0), revision + 1)
+                    setattr(web, name, kind())  # a restart
+                    self.assertRegex(view(cfg)["error"], said)
+
+    def test_a_denial_that_echoes_the_code_across_the_cut_keeps_no_part_of_it(self):
+        for code in ("ABCD-1234", DEVICE):
+            for before in range(github.DETAIL_MOST - 80, github.DETAIL_MOST):
+                said = "x" * before + code
+                answer = (200, {"error": "access_denied", "error_description": said}, {})
+                with patch.object(web, "SIGNIN", web.SignIn()):
+                    web.SIGNIN.device = device = waiting()
+                    web.finish_signin(self.flow(answer)[0], device)
+                kept = github.failure(github.FAILED)
+                self.assertIn("access_denied", kept)
+                self.assertNotIn(code[:4], kept, before)
+
+    def test_a_deck_that_stops_keeps_why_a_sign_in_ended_without_waiting_for_its_thread(self):
+        self.addCleanup(tools.STOPPING.clear)
+        self.addCleanup(events.reopen)
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        cfg, server = config.load({}), MagicMock(server_port=0)
+        server.__enter__.return_value = server
+        said = io.StringIO()
+        with patch.object(web, "SIGNIN", web.SignIn()), patch.object(web, "BOARD_SIGNIN", web.BoardSignIn()), \
+                patch("deck.web.DeckServer", return_value=server), patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), \
+                patch("deck.web.loop"), patch("deck.web.limits_loop"), patch("deck.board.board_loop"), patch("deck.keep.loop"), \
+                patch("deck.tools.reap", return_value=[]), patch("deck.web.signal.signal"), contextlib.redirect_stdout(said):
+            web.SIGNIN.device = web.BOARD_SIGNIN.device = waiting()  # each one's thread never gets to run again
+            web.serving(cfg, 0)
+        with patch.object(web, "SIGNIN", web.SignIn()), patch.object(web, "BOARD_SIGNIN", web.BoardSignIn()):  # a restart
+            self.assertEqual({view["error"] for view in (web.signin_view(), web.board_signin_view(cfg))},
+                             {"The deck stopped before the code was entered"})
 
     def test_a_token_github_refuses_early_is_refreshed_on_the_next_call(self):
         github.sign_in(github.Pair(ACCESS, time.time() + 28800, REFRESH, time.time() + 3600))
@@ -312,7 +362,6 @@ class SignInTest(Keychain, DeckTest):
             self.assertNotIn(secret, said.getvalue())
 
 
-@patch.object(system, "WINDOWS", False)  # the macOS path, through `security`
 class StoreNameTest(Keychain, DeckTest):
     """The deck's texts about what it keeps name Credential Manager on Windows and the Keychain on macOS."""
 
@@ -362,6 +411,7 @@ class StoreNameTest(Keychain, DeckTest):
             self.assertEqual([text for text in named if "Copilot" not in text and "Library/" not in text], [], file.name)
 
 
+@patch.object(system, "WINDOWS", False)  # the macOS path, through `security`
 class KeychainTest(unittest.TestCase):
     def test_the_keychain_gets_the_secret_on_standard_input_never_on_a_command_line(self):
         def run(args, **options):
