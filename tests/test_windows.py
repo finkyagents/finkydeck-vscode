@@ -8,6 +8,7 @@ import importlib
 import json
 import os
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -20,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from support import fake_command
 from windows_gaps import skip_gaps
 
 from deck import config, github, redact, system, tokens, tools, turns
@@ -198,6 +200,28 @@ class WindowsOpenTest(unittest.TestCase):
             self.assertFalse(system.private_file(SimpleNamespace(st_mode=stat.S_IFDIR | 0o777, st_uid=0), 3))
 
 
+HOSTILE = 'a "quoted" 100% ^caret & echo pwned | more'  # all that cmd.exe reads as syntax of its own
+# The launcher npm writes for a package's command, as its cmd-shim writes it
+NPM_LAUNCHER = """@ECHO off\r
+GOTO start\r
+:find_dp0\r
+SET dp0=%~dp0\r
+EXIT /b\r
+:start\r
+SETLOCAL\r
+CALL :find_dp0\r
+\r
+IF EXIST "%dp0%\\node.exe" (\r
+  SET "_prog=%dp0%\\node.exe"\r
+) ELSE (\r
+  SET "_prog=node"\r
+  SET PATHEXT=%PATHEXT:;.JS;=;%\r
+)\r
+\r
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\{script}" %*\r
+"""
+
+
 class LauncherTest(unittest.TestCase):
     """How the deck starts a program it found on PATH: on Windows a .cmd launcher runs through cmd.exe, which reads
     its line for syntax of its own, twice, since the launcher hands its arguments on with %*."""
@@ -278,6 +302,30 @@ class LauncherTest(unittest.TestCase):
             with patch.object(system, "WINDOWS", True), patch("os.stat", stat_), \
                     patch.dict(os.environ, {"PATH": f"{blocked};{listed}", "PATHEXT": ".exe;.cmd"}):
                 self.assertEqual(system.program("code"), str(listed / "code.cmd"))
+
+    def test_a_bare_name_starts_the_file_path_finds_and_an_npm_launcher_starts_its_script_with_node(self):
+        """npm installs Codex and Copilot as .cmd launchers alone, which Windows does not start by a bare name. The
+        launcher only hands its arguments to node and its package's script, so those start in its place and no
+        cmd.exe reads the prompt."""
+        with tempfile.TemporaryDirectory() as root:
+            npm, tools_, node = (Path(root) / name for name in ("npm", "tools", "node"))
+            for folder in (npm, tools_, node):
+                folder.mkdir()
+            script = r"node_modules\@openai\codex\bin\codex.js"
+            (npm / "codex.cmd").write_text(NPM_LAUNCHER.format(script=script), encoding="utf-8", newline="")
+            (tools_ / "gh.exe").write_text("", encoding="utf-8")
+            (tools_ / "other.cmd").write_text('@"%~dp0other.exe" %*\n', encoding="utf-8")
+            (node / "node.exe").write_text("", encoding="utf-8")
+            with patch.object(system, "WINDOWS", True), \
+                    patch.dict(os.environ, {"PATH": f"{npm};{tools_};{node}", "PATHEXT": ".exe;.cmd", "COMSPEC": self.COMSPEC}):
+                self.assertEqual(system.startable(["codex", "exec", HOSTILE]),
+                                 [str(node / "node.exe"), str(npm / script), "exec", HOSTILE])
+                (npm / "node.exe").write_text("", encoding="utf-8")  # npm's own node, which the launcher prefers
+                self.assertEqual(system.startable(["codex"])[0], str(npm / "node.exe"))
+                self.assertEqual(system.startable(["gh", "auth"]), [str(tools_ / "gh.exe"), "auth"])
+                self.assertEqual(system.startable(["other", "%x%"]),
+                                 f'{self.START} ""{tools_ / "other.cmd"}" ^^^"^^^%x^^^%^^^""')
+                self.assertEqual(system.startable(["missing", "go"]), ["missing", "go"])
 
     def test_a_line_break_cmd_exe_would_end_the_line_at_is_refused(self):
         with patch.object(system, "WINDOWS", True), self.assertRaisesRegex(ValueError, "line break"):
@@ -743,14 +791,15 @@ class WindowsDetachedTest(unittest.TestCase):
 
     def test_it_runs_in_the_lock_file_s_job_on_a_console_of_its_own_with_a_handle_that_keeps_the_job_s_name(self):
         (args, options, open_then), = self.start()
-        kept = int(args[args.index("agent") - 2])  # the handle the waiter passes on to the agent
+        kept = int(args[-3])  # the handle the waiter passes on to the agent
         self.assertEqual(open_then[kept], self.job)
         self.assertIn(("open", system.JOB_OBJECT_QUERY, 1), self.kernel.calls)  # inherited, and good only to look
         # suspended, in a new group, on a console with no window; and nothing Windows does not take, as pass_fds
         # The waiter runs outside the command's folder, which it is told: Windows looks for a command in the folder of
         # the process that starts it before it looks in PATH.
         self.assertEqual(options, {"creationflags": 0x8000204, "startupinfo": kept, "cwd": Path(sys.executable).parent})
-        self.assertEqual(args[-3:], [str(self.record.parent), "agent", "go"])
+        # The command comes as the one line Windows starts it with, a launcher's through cmd.exe as startable writes it.
+        self.assertEqual(args[-2:], [str(self.record.parent), "agent go"])
         self.assertEqual([call for call in self.kernel.calls if call[0] != "open"],
                          [("create", self.job), ("assign", self.job, 70), ("resume", 70)])
         self.assertEqual(self.kernel.open, {})
@@ -1621,3 +1670,44 @@ class CommandEndTest(unittest.TestCase):
         tools.end_app_server(server, [])
         self.assertIsNotNone(server.returncode)
         self.assert_ended(child)
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows's own cmd.exe and its .cmd launchers")
+class LauncherOnWindowsTest(unittest.TestCase):
+    """A prompt with all that cmd.exe reads as syntax reaches an agent started by its bare name unchanged: a fake one
+    that is a .cmd launcher, as a test's fake is, and one npm installed, through a command and through a turn."""
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.seen = self.folder / "argv.json"
+        self.enterContext(patch.dict(os.environ, {"PATH": f"{self.folder};{os.environ['PATH']}"}))
+
+    def heard(self):
+        return json.loads(self.seen.read_text(encoding="utf-8"))
+
+    def started(self, name):
+        tools.run([name, HOSTILE], cwd=self.folder, timeout=30)
+        self.assertEqual(self.heard(), [HOSTILE])
+        self.seen.unlink()
+        with (self.folder / "1.lock").open("xb") as record:
+            system.lock_now(record.fileno())
+            child = system.start_detached([name, HOSTILE], self.folder / "1.exit", self.folder / "1.pid", record.fileno(),
+                                          cwd=self.folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL)
+        self.assertEqual(child.wait(30), 0)
+        self.assertEqual(((self.folder / "1.exit").read_text(encoding="utf-8"), self.heard()), ("0", [HOSTILE]))
+
+    def test_a_fake_cmd_agent_gets_the_prompt_as_it_was_given(self):
+        fake_command(self.folder / "probe", f"#!{sys.executable}\nimport json, sys\nfrom pathlib import Path\n"
+                                            f"Path({str(self.seen)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n")
+        self.started("probe")
+
+    @unittest.skipUnless(shutil.which("node"), "no node to run an npm package with")
+    def test_an_npm_installed_agent_gets_the_prompt_as_it_was_given(self):
+        script = self.folder / "node_modules" / "probe" / "probe.js"
+        script.parent.mkdir(parents=True)
+        script.write_text(f"require('fs').writeFileSync({json.dumps(str(self.seen))}, JSON.stringify(process.argv.slice(2)));\n",
+                          encoding="utf-8")
+        (self.folder / "npmprobe.cmd").write_text(NPM_LAUNCHER.format(script=r"node_modules\probe\probe.js"),
+                                                     encoding="utf-8", newline="")
+        self.started("npmprobe")

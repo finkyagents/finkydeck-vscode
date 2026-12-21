@@ -2,6 +2,7 @@
 reviews, the test sandbox, GitHub tickets, and the Claude and Codex usage windows. Nothing reaches Claude,
 Codex or GitHub: their command lines are faked, and the test sandbox runs for real where macOS allows it."""
 
+import itertools
 import json
 import os
 import shlex
@@ -572,6 +573,23 @@ class AgentEnvironmentTest(ToolsTest):
         for name in ("GITHUB_TOKEN", "GH_TOKEN", "gh_token", "GITHUB_ENTERPRISE_TOKEN", "UNSET"):
             self.assertNotIn(name, seen)
 
+    def test_on_windows_an_agent_gets_what_a_windows_program_needs_whatever_the_case_of_its_names(self):
+        """Bun and Node stop at start-up without SystemRoot, and an agent finds its settings and sign-in through the
+        user's folders. Windows reads a variable's name without regard to case, and Python gives every name in upper
+        case, a project's pass_env written in mixed case included. A GitHub variable is still never passed."""
+        windows = ("SystemRoot", "windir", "SystemDrive", "ComSpec", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE",
+                   "HOMEPATH", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)",
+                   "NUMBER_OF_PROCESSORS")
+        deck = {name.upper(): f"value of {name}" for name in windows} | {
+            "PATH": r"C:\bin", "NODE_OPTIONS": "--max-old-space-size=4096", "CODEX_HOME": r"C:\codex",
+            "GH_TOKEN": "gho_" + "F" * 36, "GITHUB_TOKEN": "ghp_" + "F" * 36, "GH_HOST": "example.invalid", "OTHER": "x"}
+        with patch.object(system, "WINDOWS", True):
+            given = tools.agent_env("codex", ["Node_Options", "GitHub_Token", "gh_host"], environ=deck)
+        self.assertEqual(given, {name.upper(): f"value of {name}" for name in windows} | {
+            "PATH": r"C:\bin", "NODE_OPTIONS": "--max-old-space-size=4096", "CODEX_HOME": r"C:\codex"})
+        with patch.object(system, "WINDOWS", False):  # elsewhere a name is matched as it is written, and none of these is needed
+            self.assertEqual(set(tools.agent_env("codex", ["Node_Options"], environ=deck)), {"PATH", "CODEX_HOME"})
+
     def test_each_agent_gets_its_own_settings_and_not_the_others(self):
         deck = self.deck_environment(OPENAI_BASE_URL="https://openai.invalid", PROJECT_FLAG="1")
         with patch.dict(os.environ, deck, clear=True):
@@ -633,6 +651,33 @@ class AgentEnvironmentTest(ToolsTest):
         (command, env), = started
         self.assertEqual((command, env["HTTPS_PROXY"]), (["claude", "-p"], "http://proxy.invalid:3128"))
         self.assertFalse({"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"} & set(env))
+
+
+class BypassTest(ToolsTest):
+    """Claude Code starts no background session in bypassPermissions until its disclaimer has been accepted once, which
+    its user settings record."""
+
+    def test_a_refusal_for_the_disclaimer_holds_the_task_naming_the_one_command_that_accepts_it(self):
+        said = ("`claude --bg --name` failed: --bg with bypassPermissions requires accepting the disclaimer first. "
+                "Run `claude --dangerously-skip-permissions` once interactively.")
+        with patch("deck.tools.check_supervisor"), patch("deck.tools.run", side_effect=tools.Hold(said)), \
+                self.assertRaisesRegex(tools.Hold, r"^Claude Code starts no background session in bypassPermissions .*"
+                                                   r"`claude --dangerously-skip-permissions`.*then Retry$"):
+            tools.launch(self.repo, "deck-1", "Do it", "bypassPermissions")
+        with patch("deck.tools.check_supervisor"), patch("deck.tools.run", side_effect=tools.Hold("`claude --bg` failed: other")), \
+                self.assertRaisesRegex(tools.Hold, "^`claude --bg` failed: other$"):
+            tools.launch(self.repo, "deck-1", "Do it", "bypassPermissions")
+
+    def test_claude_s_user_settings_say_whether_the_disclaimer_was_accepted(self):
+        home = Path(self.temp.name) / "claude-home"
+        home.mkdir()
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
+            self.assertFalse(tools.bypass_accepted())  # no settings file
+            for text, accepted in (('{"skipDangerousModePermissionPrompt": true}', True),
+                                   ('{"skipDangerousModePermissionPrompt": "true"}', False),
+                                   ('{"model": "opus"}', False), ("[true]", False), ("{", False)):
+                (home / "settings.json").write_text(text, encoding="utf-8")
+                self.assertEqual(tools.bypass_accepted(), accepted, text)
 
 
 class SupervisorTest(AgentEnvironmentTest):
@@ -792,6 +837,11 @@ class SignInTest(ToolsTest):
         self.assertEqual(len(asked), 2)
 
 
+def pairs(args):
+    """Each argument of a command line with the one after it."""
+    return [list(pair) for pair in itertools.pairwise(args)]
+
+
 class ReviewTest(ToolsTest):
     def test_codex_gets_model_and_effort_on_the_command_line(self):
         captured = []
@@ -802,9 +852,17 @@ class ReviewTest(ToolsTest):
             tools.start_review(self.repo, result, "Review", "", "")
         with_effort, plain = captured
         self.assertEqual(with_effort[with_effort.index("-m") + 1], "gpt-6.2-sol")
-        self.assertEqual(with_effort[with_effort.index("-c") + 1], 'model_reasoning_effort="high"')
+        self.assertIn(["-c", 'model_reasoning_effort="high"'], pairs(with_effort))
         self.assertNotIn("-m", plain)
-        self.assertNotIn("-c", plain)
+        self.assertNotIn("model_reasoning_effort", " ".join(map(str, plain)))
+
+    def test_a_codex_review_waits_for_no_approval_no_one_can_give_and_stays_read_only(self):
+        captured = []
+        with patch("deck.tools.run", lambda args, cwd=None, timeout=60, env=None: captured.append(args)), inline_threads():
+            tools.start_review(self.repo, Path(self.temp.name) / "review.json", "Review", "", "")
+        args, = captured
+        self.assertIn(["-c", 'approval_policy="never"'], pairs(args))
+        self.assertIn(["-s", "read-only"], pairs(args))
 
     def test_a_review_that_wrote_nothing_leaves_an_error_and_no_result(self):
         result = Path(self.temp.name) / "review-1.json"
