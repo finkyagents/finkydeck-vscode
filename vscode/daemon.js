@@ -134,12 +134,13 @@ function create(context, { call, readState, settings, changed, signIn }) {
   const boardToken = (token, still = stays) => pairCommand(signin.boardToken, { token }, still);
   const boardSignOut = (still = stays) => pairCommand(signin.boardSignOut, {}, still);
 
-  // `deck doctor --json`, shown as the sidebar's Setup checklist.
+  // `deck doctor --json`, shown as the sidebar's Setup checklist. The App's access is left out: github.js asks the
+  // running deck for it, for rows of its own, and one refresh should not have GitHub asked twice.
   function checkSetup() {
     if (!checking) {
       checking = (async () => {
         try {
-          const { stdout } = await deckCommand(["doctor", "--json"]);
+          const { stdout } = await deckCommand(["doctor", "--json", "--no-access"]);
           setup = { report: JSON.parse(stdout) };
         } catch (error) {
           setup = error.code === "NO_PYTHON" ? { missing: true, platform: process.platform } : { error: model.redact(String(error.stderr || error.message).trim()).slice(0, 400) };

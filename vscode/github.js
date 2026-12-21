@@ -128,15 +128,21 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
   const waits = () => Boolean(access && Array.isArray(access.projects) && access.projects.some((r) => r && model.INSTALL_PROBLEMS.has(r.problem)));
 
   // The window lost the focus or got it. Back from a page a row opened it checks once, and while a row waits for the App,
-  // at most once in CHECK_AGAIN. `answers` says whether the deck does: with none to ask, what it said last stays.
+  // at most once in CHECK_AGAIN. A check that began before the window was back may have asked GitHub before the App was
+  // installed, so the way back from a page waits for it and checks after it. `answers` says whether the deck does: with
+  // none to ask, what it said last stays.
   /** @param {boolean} focused @param {() => Promise<boolean>} [answers] */
   async function focus(focused, answers = async () => true) {
     const back = focused && away;
     away = !focused;
+    const early = last.of === deck() ? last.running : null;
     if (!back || !(await answers()) || !signedInHere()) return;
     const opened = openedOf === deck();
     if (opened) openedOf = "";
-    if (opened || (waits() && (last.of !== deck() || Date.now() - last.at >= CHECK_AGAIN))) await check();
+    if (opened && early && last.running === early) {
+      await early;
+      await recheck();
+    } else if (opened || (waits() && (last.of !== deck() || Date.now() - last.at >= CHECK_AGAIN))) await check();
   }
 
   // The offer of a personal account's own Projects board, put away with Keep the issues board, for this deck and that

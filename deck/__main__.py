@@ -143,11 +143,11 @@ GRANTS = {"no_projects": ("write access to the organization's Projects",
 OWN_BOARD = "Project {project}: {owner} is a personal account, and no GitHub App can reach its Projects boards"
 
 
-def github_signin(cfg):
+def github_signin(cfg, access=True):
     """The GitHub App's client id and the sign-in, as checks that warn while missing: Setup in the sidebar offers each
     as a step of its own, with the App's access to each project, so a failing check would show it twice. Reads
     whether the Keychain holds a sign-in, never a token. Signed in, each installation that lacks a permission the
-    App asks for warns too, with the page it is granted on."""
+    App asks for warns too, with the page it is granted on, unless `access` is false."""
     app, signin = "GitHub App client id (github_app_client_id)", "Signed in to GitHub with the App"
     if not cfg["github_app_client_id"]:
         return [warn("github-app", "No GitHub App yet: create your account's GitHub App, which names its client id "
@@ -159,7 +159,7 @@ def github_signin(cfg):
         return [check("github-app", app, True), warn("github-signin", signin, system.deck_line("signin"), str(problem))]
     if not signed:
         return [check("github-app", app, True), warn("github-signin", signin, system.deck_line("signin"))]
-    return [check("github-app", app, True), check("github-signin", signin, True), *grant_checks(cfg)]
+    return [check("github-app", app, True), check("github-signin", signin, True), *(grant_checks(cfg) if access else [])]
 
 
 def grant_checks(cfg):
@@ -260,12 +260,13 @@ def agent_check(name, found, uses):
     return row | {"warn": True, "fix": fix} if fix and uses else row
 
 
-def doctor():
+def doctor(access=True):
     """What the deck needs and whether it has it, each with how to fix it: Python, the commands it runs,
     config.toml, each agent command line (agent_checks), the GitHub App's client id and sign-in, and each
     project's checkout, GitHub remote and setup: Claude Code trusts its folders, its issues repository has the deck's labels (preflight)
     and Claude Code can find each skill it names under workflows. A setting whose value risks something, such
-    as bypassPermissions, is a warning that passes. Shows no secret."""
+    as bypassPermissions, is a warning that passes. Shows no secret. Without `access` GitHub is not asked what the App
+    reaches."""
     version = ".".join(map(str, sys.version_info[:3]))
     checks = [check("python", f"Python {version} ({sys.executable})", sys.version_info >= (3, 11),
                     system.INSTALL["python"])]
@@ -284,7 +285,7 @@ def doctor():
             checks.append(check("config", f"Settings in {path}", False, f"fix {path}", str(error)))
     checks += agent_checks(cfg)
     if cfg is not None:
-        checks += github_signin(cfg) + copilot_checks(cfg)
+        checks += github_signin(cfg, access) + copilot_checks(cfg)
     if cfg is not None and not cfg["projects"]:
         checks.append(check("projects", "At least one project", False,
                             f"FinkyDeck: Add workspace folder as project, or {system.deck_line('add-project <path>')}"))
@@ -430,8 +431,10 @@ def parser():
                       help="make Start run this checkout, with this Python, instead of the deck the extension carries")
     code.add_argument("--package-only", action="store_true", help="only write the .vsix, to share it")
     sub.add_parser("reap", help="end the reviews and test runs a deck that was killed left running")
-    sub.add_parser("doctor", help="check what the deck needs: Python, commands, config, the GitHub sign-in and projects"
-                   ).add_argument("--json", action="store_true")
+    checkup = sub.add_parser("doctor", help="check what the deck needs: Python, commands, config, the GitHub sign-in and projects")
+    checkup.add_argument("--json", action="store_true")
+    checkup.add_argument("--no-access", action="store_true",
+                         help="do not ask GitHub what the App reaches, which Setup in VS Code reads from the running deck")
     labels = sub.add_parser("labels", help="create the labels the deck sets that a project's issues repository lacks")
     labels.add_argument("project")
     labels.add_argument("--repo", help="the issues repository a confirm showed: nothing is created if it is another now")
@@ -491,7 +494,7 @@ def parser():
 
 
 def doctor_command(args):
-    report = doctor()
+    report = doctor(access=not args.no_access)
     if args.json:
         print(json.dumps(report))
         return

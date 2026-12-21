@@ -939,18 +939,43 @@ DECK_CALLS = {("GET", "/api/state"): lambda cfg, sent: state_view(cfg), ("POST",
 
 class SignIn:
     """The device flow under way, and why the last one ended without a sign-in, which the file `kept` in the deck's
-    home holds, so a restart still says it, and a sign-in kept by another process, such as `deck signin`, drops it."""
+    home holds, so a restart still says it, and a sign-in kept by another process, such as `deck signin`, drops it.
+    `unkept` is what that file should say when it could not be written or removed: the deck says it while it runs."""
     device: github.Device | None = None
     kept = github.FAILED
+    unkept: str | None = None
     lock = threading.Lock()
 
     @property
     def error(self):
-        return github.failure(self.kept)
+        return github.failure(self.kept) if self.unkept is None else self.unkept
 
     @error.setter
     def error(self, text):
-        github.keep_failure(self.kept, text)
+        self.unkept = None if github.keep_failure(self.kept, text) else text
+
+    def start(self, flow, *scope):
+        """Start `flow`, for an OAuth App with its scope, with the lock held. When GitHub gives no code, why is kept as
+        for a flow that failed later, and an earlier flow whose code still waits goes on."""
+        try:
+            self.device, self.error = flow.start(*scope), ""
+        except Hold as problem:
+            if pending(self.device) is None:
+                self.device = None
+            self.error = str(problem)
+            events.bump("signin")
+            raise
+
+    def interrupt(self):
+        """Keep that the deck's stop ended a sign-in under way, whose thread may not get to run again. A start that
+        waits for GitHub holds the lock, and the stop does not wait for it: no one has seen its code."""
+        if not self.lock.acquire(timeout=2):
+            return
+        try:
+            if self.device is not None:
+                self.device, self.error = None, INTERRUPTED
+        finally:
+            self.lock.release()
 
 
 class BoardSignIn(SignIn):
@@ -960,6 +985,7 @@ class BoardSignIn(SignIn):
     private = False
 
 
+INTERRUPTED = "The deck stopped before the code was entered"  # said once the deck runs again
 SIGNIN, BOARD_SIGNIN = SignIn(), BoardSignIn()
 
 
@@ -985,7 +1011,7 @@ def start_signin(cfg, sent):
     with SIGNIN.lock:
         if SIGNIN.device is None or SIGNIN.device.expires <= time.time():
             flow = github.DeviceFlow(cfg["github_app_client_id"])
-            SIGNIN.device, SIGNIN.error = flow.start(), ""
+            SIGNIN.start(flow)
             threading.Thread(target=finish_signin, args=(flow, SIGNIN.device), daemon=True).start()
     events.bump("signin")
     return signin_view(cfg)
@@ -1016,8 +1042,8 @@ def finish_signin(flow, device, kept=keep_signin, at=None):
                 keep()
                 at.device = None
         error = ""
-    except tools.Stopping:  # said once the deck runs again
-        error = "The deck stopped before the code was entered"
+    except tools.Stopping:
+        error = INTERRUPTED
     except Hold as problem:
         error = github.scrub(str(problem), *secret)
     finally:
@@ -1062,7 +1088,7 @@ def start_board_signin(cfg, sent):
             board.signin_changed()
         elif pending(BOARD_SIGNIN.device) is None or BOARD_SIGNIN.private != private:
             flow = board_signin.flow(cfg["github_oauth_client_id"])
-            BOARD_SIGNIN.device, BOARD_SIGNIN.error = flow.start(board_signin.scope(private)), ""
+            BOARD_SIGNIN.start(flow, board_signin.scope(private))
             BOARD_SIGNIN.private = private
             threading.Thread(target=finish_signin, args=(flow, BOARD_SIGNIN.device, keep_board_signin(private), BOARD_SIGNIN),
                              daemon=True).start()
@@ -1424,6 +1450,8 @@ def serving(cfg, port):
             # Codex reviews and test runs end with the deck rather than running on unwatched; they leave no
             # result, so the deck runs them again once it starts.
             tools.stop_children()
+            for at in (SIGNIN, BOARD_SIGNIN):
+                at.interrupt()
             if not CREATING.wait(CREATE_GRACE):
                 print("The deck stopped before it answered every new issue; refresh the board to find them",
                       file=sys.stderr, flush=True)

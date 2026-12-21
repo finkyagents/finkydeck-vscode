@@ -349,9 +349,10 @@ class DeviceFlow:
             with error:
                 return error.code, error.read()
 
-    def post(self, path, fields):
-        """GitHub's JSON answer to `fields`; an OAuth error in it is a Denied. The code or token sent is redacted."""
-        secret = fields.get("device_code") or fields.get("refresh_token") or "\0"
+    def post(self, path, fields, *shown):
+        """GitHub's JSON answer to `fields`; an OAuth error in it is a Denied. The code or token sent is redacted, and
+        so is `shown`, the code the user enters: before the text is cut, as part of a code would not be found after."""
+        secrets = [secret for secret in (fields.get("device_code"), fields.get("refresh_token"), *shown) if secret]
         data = urllib.parse.urlencode({"client_id": self.client_id} | fields).encode()
         request = urllib.request.Request(self.base + path, data=data, method="POST",  # noqa: S310 checked_base: HTTPS
                                          headers={"Accept": "application/json", "User-Agent": HEADERS["User-Agent"]})
@@ -359,11 +360,11 @@ class DeviceFlow:
             status, raw = self.answer(request)
         except (OSError, http.client.HTTPException) as error:  # an error's body cut short too
             reason = error.reason if isinstance(error, urllib.error.URLError) else error
-            raise tools.Hold(scrub(f"Could not reach GitHub to sign in: {reason}", secret)) from None
+            raise tools.Hold(scrub(f"Could not reach GitHub to sign in: {reason}", *secrets)) from None
         got = parsed(raw)
         if isinstance(got, dict) and got.get("error"):
             said = f"GitHub's sign-in refused it: {got['error']}: {got.get('error_description') or ''}"
-            raise Denied(scrub(said, secret), str(got["error"]))
+            raise Denied(scrub(said, *secrets), str(got["error"]))
         if status >= 300 or not isinstance(got, dict):
             raise tools.Hold(f"GitHub's sign-in answered {path} with {status} and no JSON object")
         return got
@@ -386,7 +387,7 @@ class DeviceFlow:
                 raise tools.Stopping("The deck is stopping")
             try:
                 return self.pair(self.post("/login/oauth/access_token", {"device_code": device.code,
-                                                                         "grant_type": DEVICE_GRANT}))
+                                                                         "grant_type": DEVICE_GRANT}, device.user_code))
             except Denied as denied:
                 if denied.code not in ("authorization_pending", "slow_down"):
                     raise
@@ -476,7 +477,7 @@ def failure(name):
 def keep_failure(name, text):
     """Keep why a sign-in ended without one, so that a deck that restarts still says it, or with no text drop what was
     kept. Whoever calls has scrubbed the text of the sign-in's code and tokens. A file that cannot be written or
-    removed is logged: neither a sign-in nor its end fails for it."""
+    removed is logged, and the answer False: neither a sign-in nor its end fails for it."""
     path = config.HOME / name
     try:
         if text:
@@ -486,6 +487,8 @@ def keep_failure(name, text):
             path.unlink(missing_ok=True)
     except OSError as error:
         print(f"Why the last GitHub sign-in ended was not kept or dropped: {error}", file=sys.stderr, flush=True)
+        return False
+    return True
 
 
 def status():
