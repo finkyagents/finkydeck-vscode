@@ -774,6 +774,18 @@ test("back from GitHub while a check from before runs, the App's access is check
   held[2]();
   await fresh;
   assert.equal(checks(calls), 5);
+
+  // So is one that has ended before the window asks.
+  access = checked(row("not_installed", { url: "" }));
+  holding = false;
+  await github.check();
+  await github.open(github.model().rows[0]);
+  await github.focus(false);
+  access = checked(row(""));
+  await github.focus(true, async () => { await github.recheck(); return true; });
+  assert.deepEqual([checks(calls), github.model().rows], [7, []]);
+  await back(github);
+  assert.equal(checks(calls), 7);
 });
 
 test("a page GitHub's row did not open, or a window that never lost the focus, checks nothing", async (t) => {
@@ -902,6 +914,23 @@ test("Keep the issues board is remembered for that deck and owner, until a sign-
   await github.board();
   assert.deepEqual(ids(), ["github-user_board-solo"]); // so that why it failed is shown
   pick = () => undefined;
+});
+
+test("a sign-in for the board that GitHub gives no code for brings the put-away row back, with why", async () => {
+  let kept = own();
+  const { github } = host({ "GET /api/signin": live(), "GET /api/signin/access": personal, "GET /api/signin/board": () => kept,
+                            "POST /api/signin/board": () => { throw new Error("device_flow_disabled"); } });
+  await github.read();
+  await github.keepIssues(github.model().rows[0]);
+  assert.deepEqual(github.model().rows, []);
+  pick = (items) => items[0]; // from the deck's menu
+  answer = () => undefined;
+  await github.board();
+  pick = () => undefined;
+  assert.deepEqual(github.model().rows.map((/** @type {any} */ r) => r.id), ["github-user_board-solo"]);
+  kept = own({ error: "GitHub's sign-in refused it: device_flow_disabled" }); // the deck kept it, and says so with a signin event
+  await github.heard();
+  assert.match(github.model().rows[0].detail, /device_flow_disabled/);
 });
 
 test("each text about a kept token names the store of the platform it is on", async (t) => {

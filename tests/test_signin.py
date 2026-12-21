@@ -284,6 +284,68 @@ class SignInTest(Keychain, DeckTest):
             self.assertEqual({view["error"] for view in (web.signin_view(), web.board_signin_view(cfg))},
                              {"The deck stopped before the code was entered"})
 
+    def test_a_stop_while_another_scope_s_request_waits_for_github_keeps_why_the_first_code_ended(self):
+        self.addCleanup(tools.STOPPING.clear)
+        cfg, asked, answered = {"github_oauth_client_id": CLIENT}, threading.Event(), threading.Event()
+        self.addCleanup(answered.set)
+
+        def slow(answer):
+            asked.set()
+            answered.wait(20)
+            return answer
+        for answer in (STARTED, (200, {"error": "device_flow_disabled"}, {})):
+            tools.STOPPING.clear()
+            asked.clear()
+            answered.clear()
+            refused = []
+
+            def widen(refused=refused):
+                try:
+                    web.start_board_signin(cfg, {"private": True})
+                except tools.Hold as problem:
+                    refused.append(str(problem))
+            with self.subTest(answer=answer), patch.object(web, "BOARD_SIGNIN", web.BoardSignIn()), \
+                    patch("deck.board_signin.flow", lambda _, made=self.flow(lambda said=answer: slow(said))[0]: made):
+                web.BOARD_SIGNIN.device = waiting()
+                other = threading.Thread(target=widen, daemon=True)
+                other.start()
+                self.assertTrue(asked.wait(10))
+                self.assertEqual(web.board_signin_view(cfg)["pending"]["user_code"], "ABCD-1234")  # still answered
+                tools.STOPPING.set()
+                web.BOARD_SIGNIN.interrupt()
+                self.assertEqual(github.failure(board_signin.FAILED), web.INTERRUPTED)
+                answered.set()  # GitHub's answer comes before the process is gone
+                other.join(10)
+                self.assertEqual((len(refused), web.BOARD_SIGNIN.device), (1, None))
+                self.assertEqual(github.failure(board_signin.FAILED), web.INTERRUPTED)
+            github.keep_failure(board_signin.FAILED, "")
+
+    def test_a_reason_the_home_did_not_take_goes_once_another_process_keeps_a_sign_in(self):
+        sign_ins = (("SIGNIN", web.SignIn, web.signin_view, lambda: github.sign_in(github.Pair(ACCESS, None, None, None))),
+                    ("BOARD_SIGNIN", web.BoardSignIn, lambda: web.board_signin_view({}),
+                     lambda: board_signin.keep(board_signin.Kept(ACCESS, None, None, None, ["project"], CLIENT))))
+        for name, kind, view, keep in sign_ins:
+            for before in (False, True):  # signed in already, or not
+                with self.subTest(name=name, before=before), patch.object(web, name, kind()), patch("sys.stderr", io.StringIO()):
+                    self.keychain.clear()
+                    if before:
+                        github.sign_in(github.Pair(NEW, None, None, None))
+                        board_signin.keep(board_signin.Kept(NEW, None, None, None, ["project"], CLIENT))
+                    with patch("deck.config.write_private", side_effect=OSError("disk full")):
+                        getattr(web, name).error = "GitHub's sign-in refused it"
+                    self.assertEqual([view()["error"], view()["error"]], ["GitHub's sign-in refused it"] * 2)
+                    keep()
+                    self.assertEqual((view()["signed_in"], view()["error"]), (True, ""))
+
+    def test_a_reason_is_said_while_the_keychain_cannot_be_read_as_the_home_takes_no_file(self):
+        with patch.object(web, "SIGNIN", web.SignIn()), patch("sys.stderr", io.StringIO()), \
+                patch("deck.config.write_private", side_effect=OSError("disk full")), \
+                patch("deck.system.keychain_read", side_effect=OSError("locked")):
+            web.SIGNIN.device = device = waiting()
+            web.finish_signin(github.DeviceFlow(CLIENT, BASE, handlers=(Cut(),)), device)
+            self.assertIsNone(web.SIGNIN.device)
+            self.assertRegex(web.SIGNIN.error, "^Could not reach GitHub to sign in")
+
     def test_a_token_github_refuses_early_is_refreshed_on_the_next_call(self):
         github.sign_in(github.Pair(ACCESS, time.time() + 28800, REFRESH, time.time() + 3600))
         api = Double((401, {"message": "Bad credentials"}, {}), (200, {}, {}))
