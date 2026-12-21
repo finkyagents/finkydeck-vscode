@@ -9,7 +9,6 @@ COMMANDS = ("a test's fake agent or gh is, on Windows, a .cmd launcher that runs
             "a PATH written for POSIX or without Windows's variables, where its interpreter is not found, or hand it a "
             "prompt with line breaks, which cmd.exe cannot pass on")
 STOP = "stopping the deck leaves a command it runs on Windows going until the command's timeout"
-ENVIRONMENT = "the deck reads a process's environment with macOS's sysctl"
 PATHS = ("the deck writes a path as POSIX does where Windows reads it otherwise: quoted for a POSIX shell in a fix "
          "doctor shows, and after a slash in the permission rule that keeps an added folder read-only")
 PRIVATE = "a review's result is kept private by its mode alone, which Windows does not read"
@@ -47,9 +46,6 @@ GAPS = {
     STOP: """
         test_tools.CommandTest.test_stopping_the_deck_ends_its_commands_and_writes_no_result
         test_windows.CommandEndTest.test_stopping_the_deck_ends_the_command_and_the_child_it_started
-    """,
-    ENVIRONMENT: """
-        test_tools.SupervisorTest.test_the_environment_of_a_process_of_ours_is_read_from_the_system
     """,
     PATHS: """
         test_preflight.PreflightTest.test_an_untrusted_add_dirs_folder_and_a_missing_label_each_give_one_failed_check_naming_its_fix

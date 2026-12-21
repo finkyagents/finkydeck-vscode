@@ -756,10 +756,33 @@ class SupervisorTest(AgentEnvironmentTest):
             tools.wake(self.repo, "ab12-uuid", "ab12")
         self.assertEqual([command for command, _ in started], [["claude", "daemon", "status"]])
 
+    def test_a_second_launch_and_a_wake_go_ahead_while_the_supervisor_the_deck_started_still_runs(self):
+        """Claude Code keeps its supervisor until it is idle, so every launch after the first, and each answer, finds it
+        running and reads its environment from the system."""
+        script = "import time; print('up', flush=True); time.sleep(30)"
+        with patch.dict(os.environ, {"PROJECT_FLAG": "1"}):
+            supervisor = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True,
+                                          env=tools.agent_env("claude", ["PROJECT_FLAG"]))
+            try:
+                supervisor.stdout.readline()
+                started = []
+                spawn, _ = self.started_commands(f"pid:      {supervisor.pid}\nuptime:   3m\n", started)
+                with patch("deck.tools.spawn", spawn):
+                    for name in ("deck-1", "deck-2"):
+                        tools.launch(self.repo, name, "Do it", "auto", pass_env=["PROJECT_FLAG"])
+                    tools.wake(self.repo, "ab12-uuid", "ab12", pass_env=["PROJECT_FLAG"])
+            finally:
+                supervisor.kill()
+                supervisor.wait()
+                supervisor.stdout.close()
+        self.assertEqual([command for command, _ in started].count(["claude", "--bg"]), 3)
+
     def test_the_environment_of_a_process_of_ours_is_read_from_the_system(self):
         script = "import sys, time; print('up', flush=True); time.sleep(10)"
+        # Windows's own variable, which Python there needs to start
+        windows = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if WINDOWS else {}
         child = subprocess.Popen([sys.executable, "-c", script, "", "A=not-env"], stdout=subprocess.PIPE, text=True,
-                                 env={"PATH": "/bin", "GH_TOKEN": "t", "EMPTY": "", "SPACED": "a b=c"})
+                                 env={"PATH": "/bin", "GH_TOKEN": "t", "EMPTY": "", "SPACED": "a b=c", **windows})
         try:
             child.stdout.readline()
             found = system.environment(child.pid)
@@ -863,6 +886,21 @@ class ReviewTest(ToolsTest):
         args, = captured
         self.assertIn(["-c", 'approval_policy="never"'], pairs(args))
         self.assertIn(["-s", "read-only"], pairs(args))
+
+    def test_a_line_break_a_windows_batch_launcher_cannot_take_holds_the_review_and_keeps_the_prompt_out(self):
+        """cmd.exe cannot pass a line break on to a .cmd launcher that is not npm's own: the review holds with the
+        reason in its error file, so it is not started again as one cut short, and the prompt is not quoted there."""
+        bin_ = Path(self.temp.name) / "bin"
+        bin_.mkdir()
+        (bin_ / "codex.cmd").write_text('@"%~dp0codex.exe" %*\n', encoding="utf-8")
+        result, spawned = Path(self.temp.name) / "review.json", []
+        with patch.object(system, "WINDOWS", True), patch.dict(os.environ, {"PATH": str(bin_), "PATHEXT": ".exe;.cmd"}), \
+                patch("deck.tools.spawn", lambda *args, **kwargs: spawned.append(args)), inline_threads():
+            tools.start_review(self.repo, result, "Review\nthe secret plan", "", "")
+        self.assertEqual((spawned, result.exists()), ([], False))
+        error = result.with_suffix(".error").read_text(encoding="utf-8")
+        self.assertIn("line break", error)
+        self.assertNotIn("secret plan", error)
 
     def test_a_review_that_wrote_nothing_leaves_an_error_and_no_result(self):
         result = Path(self.temp.name) / "review-1.json"

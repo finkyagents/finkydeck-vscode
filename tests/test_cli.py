@@ -216,9 +216,10 @@ class CommandLineTest(DeckTest):
         cannot confirm the account `copilot login` stored there: the row warns and passes rather than fail."""
         with patch.object(system, "WINDOWS", True):
             unsure, signed_out = cli.copilot_signin("demo", None), cli.copilot_signin("demo", False)
-        self.assertEqual((unsure["ok"], unsure.get("warn"), unsure["fix"]), (True, True, "copilot login"))
+        self.assertEqual((unsure["ok"], unsure.get("warn"), unsure.get("optional"), unsure["fix"]), (True, True, True, "copilot login"))
         self.assertIn("cannot tell", unsure["detail"])
         self.assertIn("config.json cannot be read", unsure["detail"])
+        self.assertIn("`gh auth token` did not answer", unsure["detail"])
         self.assertIn("Credential Manager", unsure["detail"])
         self.assertNotIn("Keychain", unsure["label"] + unsure["detail"])
         self.assertFalse(signed_out["ok"])
@@ -237,6 +238,7 @@ class CommandLineTest(DeckTest):
         with patch("deck.tools.bypass_accepted", return_value=False):
             row, = cli.bypass_checks(cfg)
         self.assertEqual((row["ok"], row.get("warn"), row["fix"]), (True, True, "claude --dangerously-skip-permissions"))
+        self.assertTrue(row.get("optional"))  # Setup in the sidebar lists it, as an offer
         self.assertIn("demo", row["label"])
         with patch("deck.tools.bypass_accepted", return_value=True):
             row, = cli.bypass_checks(cfg)

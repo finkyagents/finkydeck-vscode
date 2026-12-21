@@ -327,6 +327,30 @@ class LauncherTest(unittest.TestCase):
                                  f'{self.START} ""{tools_ / "other.cmd"}" ^^^"^^^%x^^^%^^^""')
                 self.assertEqual(system.startable(["missing", "go"]), ["missing", "go"])
 
+    def test_only_npm_s_plain_node_launcher_starts_its_script_with_node_and_any_other_stays_a_launcher(self):
+        """npm's launcher may set variables, pass node flags or start another program for a package's script: starting
+        the script with node alone would drop them, so such a launcher runs as it is. npm's newer launcher, which
+        sets PATHEXT on its last line, is the plain one too."""
+        script = r"node_modules\@openai\codex\bin\codex.js"
+        plain = NPM_LAUNCHER.format(script=script)
+        newer = plain.replace("  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n", "").replace(
+            '& "%_prog%"', '& set PATHEXT=%PATHEXT:;.JS;=;% & "%_prog%"')
+        wrappers = {"node flags": plain.replace('"%_prog%"  "', '"%_prog%" --max-old-space-size=4096 "'),
+                    "variables": plain.replace("CALL :find_dp0\r\n", "CALL :find_dp0\r\n@SET NODE_ENV=production\r\n"),
+                    "another program": plain.replace("node.exe", "bun.exe").replace('"_prog=node"', '"_prog=bun"'),
+                    "a step before": plain.replace("endLocal &", "CALL \"%dp0%\\setup.cmd\"\r\nendLocal &")}
+        with tempfile.TemporaryDirectory() as root:
+            npm = Path(root)
+            (npm / "node.exe").write_text("", encoding="utf-8")
+            with patch.object(system, "WINDOWS", True), \
+                    patch.dict(os.environ, {"PATH": root, "PATHEXT": ".exe;.cmd", "COMSPEC": self.COMSPEC}):
+                for text in (plain, newer):
+                    (npm / "codex.cmd").write_text(text, encoding="utf-8", newline="")
+                    self.assertEqual(system.startable(["codex", "go"]), [str(npm / "node.exe"), str(npm / script), "go"])
+                for kind, text in wrappers.items():
+                    (npm / "codex.cmd").write_text(text, encoding="utf-8", newline="")
+                    self.assertEqual(system.startable(["codex", "go"]), f'{self.START} ""{npm / "codex.cmd"}" ^^^"go^^^""', kind)
+
     def test_a_line_break_cmd_exe_would_end_the_line_at_is_refused(self):
         with patch.object(system, "WINDOWS", True), self.assertRaisesRegex(ValueError, "line break"):
             system.startable([self.CODE, "--profile", "two\nlines"])
