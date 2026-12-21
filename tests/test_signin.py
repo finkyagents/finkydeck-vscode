@@ -287,16 +287,18 @@ class SignInTest(Keychain, DeckTest):
     def test_a_stop_while_another_scope_s_request_waits_for_github_keeps_why_the_first_code_ended(self):
         self.addCleanup(tools.STOPPING.clear)
         cfg, asked, answered = {"github_oauth_client_id": CLIENT}, threading.Event(), threading.Event()
+        in_time = []  # whether each request still waited while the deck answered and stopped
         self.addCleanup(answered.set)
 
         def slow(answer):
             asked.set()
-            answered.wait(20)
+            in_time.append(answered.wait(5))
             return answer
         for answer in (STARTED, (200, {"error": "device_flow_disabled"}, {})):
             tools.STOPPING.clear()
             asked.clear()
             answered.clear()
+            in_time.clear()
             refused, flow = [], self.flow(lambda said=answer: slow(said))[0]
 
             def widen(refused=refused):
@@ -316,7 +318,7 @@ class SignInTest(Keychain, DeckTest):
                 self.assertEqual(github.failure(board_signin.FAILED), web.INTERRUPTED)
                 answered.set()  # GitHub's answer comes before the process is gone
                 other.join(10)
-                self.assertEqual((len(refused), web.BOARD_SIGNIN.device), (1, None))
+                self.assertEqual((len(refused), web.BOARD_SIGNIN.device, in_time), (1, None, [True]))
                 self.assertEqual(github.failure(board_signin.FAILED), web.INTERRUPTED)
             github.keep_failure(board_signin.FAILED, "")
 
