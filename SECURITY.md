@@ -101,6 +101,10 @@ files keeps its original content.
   next lists the boards; GitHub keeps the token valid until you revoke the OAuth App or delete the token. A saved copy
   names the sign-in that read it, and the deck answers nothing from one another sign-in read. On Windows the deck cannot
   delete saved copies yet, so the file stays in `boards/` until you delete it or the board is read again.
+- **Why a sign-in failed** is kept, for either sign-in, in a file of its own in the deck's home (`signin-failed.txt` and
+  `board-signin-failed.txt`), private to you, so that Setup still says it after the deck restarts. It is the message Setup
+  shows, cut to 400 characters, with the sign-in's codes, any tokens it got and every secret shape the deck knows
+  redacted. It is deleted when another sign-in starts or is kept, and when you sign out.
 - **Creating the GitHub App** (`deck app create`, or **Create GitHub App** in Setup through `POST /api/app`)
   opens a one-shot page on a random 127.0.0.1 port, which exists only while it waits, ten minutes at most,
   and answers only requests addressed to 127.0.0.1 and that port. It posts the App's manifest to GitHub with a

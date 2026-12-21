@@ -938,15 +938,25 @@ DECK_CALLS = {("GET", "/api/state"): lambda cfg, sent: state_view(cfg), ("POST",
 
 
 class SignIn:
-    """The device flow under way, and why the last one ended without a sign-in."""
+    """The device flow under way, and why the last one ended without a sign-in, which the file `kept` in the deck's
+    home holds, so a restart still says it, and a sign-in kept by another process, such as `deck signin`, drops it."""
     device: github.Device | None = None
-    error = ""
+    kept = github.FAILED
     lock = threading.Lock()
+
+    @property
+    def error(self):
+        return github.failure(self.kept)
+
+    @error.setter
+    def error(self, text):
+        github.keep_failure(self.kept, text)
 
 
 class BoardSignIn(SignIn):
     """The same for the boards of personal accounts, with what the flow under way asks for: whether to cover private
     repositories too."""
+    kept = board_signin.FAILED
     private = False
 
 
@@ -992,18 +1002,24 @@ def keep_signin(pair, client_id):
 def finish_signin(flow, device, kept=keep_signin, at=None):
     """Poll until the code is entered, and keep the tokens unless a sign-out or a newer start replaced this flow.
     However it ends, the code it waited for is no longer shown. `kept` takes the tokens and the client id they came
-    from, and gives what keeps them, called under the lock of `at`, the SignIn under way (SIGNIN)."""
+    from, and gives what keeps them, called under the lock of `at`, the SignIn under way (SIGNIN). Why it failed is
+    written to the deck's home, so it is scrubbed of the code and of any tokens it got."""
     at = at or SIGNIN
     error = "The sign-in stopped on an error the deck did not expect"
+    secret = [device.code, device.user_code]
     try:
-        keep = kept(flow.poll(device, lambda seconds: tools.STOPPING.wait(seconds) or at.device is not device), flow.client_id)
+        pair = flow.poll(device, lambda seconds: tools.STOPPING.wait(seconds) or at.device is not device)
+        secret += [token for token in (pair.access, pair.refresh) if token]
+        keep = kept(pair, flow.client_id)
         with at.lock:
             if at.device is device:
                 keep()
                 at.device = None
         error = ""
-    except (Hold, tools.Stopping) as problem:
-        error = str(problem)
+    except tools.Stopping:  # said once the deck runs again
+        error = "The deck stopped before the code was entered"
+    except Hold as problem:
+        error = github.scrub(str(problem), *secret)
     finally:
         with at.lock:
             if at.device is device:

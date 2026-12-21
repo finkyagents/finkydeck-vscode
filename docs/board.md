@@ -37,7 +37,9 @@ In `config.toml` such a board is named `<owner>/repo:<name>`, as in `[board_stat
 
 The account's GitHub Projects boards join the picker, beside the boards above, once the deck has a token that reaches
 them. **Setup** offers this for a project whose issues repository belongs to a personal account: press
-**Use its Projects board** and pick one of three ways.
+**Use its Projects board** and pick one of three ways. **Keep the issues board** puts the offer away for that account;
+**Use the personal account's Projects board** in the deck's menu still makes it, and the row comes back once you start a
+sign-in there or GitHub ends one.
 
 - **Sign in for this board** with an OAuth App of your own. The first time, VS Code opens GitHub's new OAuth App page
   with its name and addresses filled in: tick **Enable Device Flow**, register it, and paste its Client ID

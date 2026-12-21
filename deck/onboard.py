@@ -91,7 +91,7 @@ class Creation:
             self.done.set()
         slug = self.app["slug"]
         return HTTPStatus.OK, page("Created", (
-            f"<p>{html.escape(self.name)} is created. Its private key is in your login Keychain, and the deck's settings "
+            f"<p>{html.escape(self.name)} is created. Its private key is in {system.secret_store()}, and the deck's settings "
             f"name it. Next:</p><ol><li><a href='{self.settings_page(slug)}'>Open its settings</a>, tick "
             f"<b>Enable Device Flow</b> and save: the deck signs in with it.</li><li><a href='https://github.com/apps/"
             f"{slug}/installations/new'>Install it</a> on your projects' repositories.</li><li>In VS Code, sign in to "
