@@ -228,6 +228,19 @@ class CommandLineTest(DeckTest):
         self.assertEqual((unsure["ok"], unsure.get("warn")), (False, None))
         self.assertIn("Keychain", unsure["detail"])
 
+    def test_on_windows_a_gh_that_does_not_answer_is_a_reason_of_its_own_the_deck_cannot_tell(self):
+        """With Copilot's config.json read and no account stored in it, Credential Manager is never asked: a `gh auth
+        token` that does not answer is then the only reason the deck cannot tell, and the row says it as one."""
+        root = Path(self.temp.name)
+        (root / ".copilot").mkdir()
+        (root / ".copilot" / "config.json").write_text("{}", encoding="utf-8")
+        project = {"pass_env": []}
+        with patch.dict(os.environ, {"PATH": os.environ.get("PATH", ""), "HOME": str(root)}, clear=True), \
+                patch.object(system, "WINDOWS", True), patch("deck.copilot.gh_signed_in", return_value=None):
+            [signin] = cli.copilot_signins([("demo", project)])
+        self.assertEqual((signin["ok"], signin.get("warn")), (True, True))
+        self.assertRegex(signin["detail"], r"^The deck cannot tell: `gh auth token` did not answer, or ")
+
     def test_doctor_says_whether_claude_s_bypass_disclaimer_is_accepted_once_a_project_runs_claude_in_bypass(self):
         root = Path(self.temp.name)
         demo = f'[projects.demo]\npath = {config.toml_value(str(root / "demo"))}\n'

@@ -2,6 +2,7 @@
 reviews, the test sandbox, GitHub tickets, and the Claude and Codex usage windows. Nothing reaches Claude,
 Codex or GitHub: their command lines are faked, and the test sandbox runs for real where macOS allows it."""
 
+import ctypes
 import itertools
 import json
 import os
@@ -17,6 +18,7 @@ import time
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from support import REDACT_CASES, ROOT, WINDOWS, DeckTest, fake_command, inline_threads, private
@@ -792,6 +794,32 @@ class SupervisorTest(AgentEnvironmentTest):
             child.stdout.close()
         self.assertEqual({name: found.get(name) for name in ("PATH", "GH_TOKEN", "EMPTY", "SPACED", "A")},
                          {"PATH": "/bin", "GH_TOKEN": "t", "EMPTY": "", "SPACED": "a b=c", "A": None})
+
+    def test_a_32_bit_deck_reads_the_environment_of_a_64_bit_process(self):
+        """A deck that runs under WOW64, a 32-bit Python on 64-bit Windows, reaches neither a 64-bit process's PEB
+        nor memory past 4 GB with the calls for its own width: it reads them with ntdll's 64-bit calls."""
+        peb, parameters, block = 0x7FF6_0000_1000, 0x7FF6_0000_2000, 0x7FF6_0000_3000
+        text = "Path=C:\\bin\0SystemRoot=C:\\Windows\0=C:=C:\\x\0\0".encode("utf-16-le")
+        memory = {peb + 0x20: parameters.to_bytes(8, sys.byteorder), parameters + 0x80: block.to_bytes(8, sys.byteorder),
+                  parameters + 0x3F0: len(text).to_bytes(8, sys.byteorder), block: text}
+
+        def query64(process, kind, buffer, size, done):
+            ctypes.memmove(buffer, bytes(8) + peb.to_bytes(8, sys.byteorder), 16)
+            return 0
+
+        def read64(process, address, buffer, size, done):
+            ctypes.memmove(buffer, memory[address][:size], size)
+            return 0
+
+        def wow64(process, found):
+            found.contents.value = process == "deck"
+            return 1
+        windows = SimpleNamespace(OpenProcess=lambda *_: 42, CloseHandle=lambda _: 1, GetCurrentProcess=lambda: "deck",
+                                  IsWow64Process=wow64, NtQueryInformationProcess=lambda *_: -1073741820,
+                                  ReadProcessMemory=lambda *_: 0, NtWow64QueryInformationProcess64=query64,
+                                  NtWow64ReadVirtualMemory64=read64)
+        with patch("deck.system.kernel32", lambda: windows):
+            self.assertEqual(system.windows_environment(1234), {"PATH": "C:\\bin", "SYSTEMROOT": "C:\\Windows"})
 
 
 class SignInTest(ToolsTest):
