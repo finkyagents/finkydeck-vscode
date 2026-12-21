@@ -5,8 +5,9 @@ a gap deletes its list, and the Windows run in CI then shows whether anything of
 import sys
 import unittest
 
-COMMANDS = ("the deck starts gh, an agent's status command and a turn's agent by their bare names, and Windows starts "
-            "only an .exe that way, not the .cmd that a test's fake or an npm install is")
+COMMANDS = ("a test's fake agent or gh is, on Windows, a .cmd launcher that runs sh or Python: these tests start it with "
+            "a PATH written for POSIX or without Windows's variables, where its interpreter is not found, or hand it a "
+            "prompt with line breaks, which cmd.exe cannot pass on")
 STOP = "stopping the deck leaves a command it runs on Windows going until the command's timeout"
 ENVIRONMENT = "the deck reads a process's environment with macOS's sysctl"
 PATHS = ("the deck writes a path as POSIX does where Windows reads it otherwise: quoted for a POSIX shell in a fix "
@@ -16,7 +17,6 @@ PRIVATE = "a review's result is kept private by its mode alone, which Windows do
 GAPS = {
     COMMANDS: """
         test_tasks.TasksTest.test_a_run_issue_gives_the_session_its_text_without_gh_on_the_path
-        test_agent_probe.SigninTest.test_a_status_command_that_gives_no_answer_is_written_down_apart_from_the_deck_letting_it_start
         test_cli.CarriedCommandLineTest.test_add_project_or_config_set_before_init_writes_the_roles_of_the_agents_it_finds
         test_cli.CarriedCommandLineTest.test_doctor_init_and_add_project_as_the_extension_runs_them
         test_cli.CarriedCommandLineTest.test_init_writes_the_roles_of_the_agents_it_finds_installed_and_not_signed_out
@@ -29,25 +29,15 @@ GAPS = {
         test_copilot.CopilotSignInTest.test_copilot_is_signed_out_with_no_token_no_stored_account_and_gh_signed_out
         test_copilot.CopilotSignInTest.test_gh_s_sign_in_counts_by_its_exit_code_alone
         test_copilot.CopilotTaskTest.test_a_claude_session_list_that_fails_stops_neither_copilot_s_tasks_nor_holds_claude_s
-        test_copilot.CopilotTaskTest.test_a_copilot_home_relative_to_the_turn_s_folder_is_noted_as_the_absolute_folder_copilot_used
-        test_copilot.CopilotTaskTest.test_a_copilot_turn_gets_only_its_own_project_s_pass_env_as_it_starts_and_as_it_is_answered
         test_copilot.CopilotTaskTest.test_a_deck_home_relative_to_the_deck_s_folder_gives_copilot_the_copy_s_absolute_folder
         test_copilot.CopilotTaskTest.test_a_dev_stage_on_copilot_runs_the_skill_from_the_skills_path_as_a_copy_outside_the_worktree
         test_copilot.CopilotTaskTest.test_a_dev_task_runs_on_copilot_to_a_reviewed_pull_request_with_its_credits_capped
         test_copilot.CopilotTaskTest.test_a_revision_short_of_copilot_s_least_holds_before_its_round_and_retry_starts_it_once_the_cap_is_raised
         test_copilot.CopilotTaskTest.test_a_turn_is_still_followed_after_its_project_moves_its_worker_to_claude
         test_copilot.CopilotTaskTest.test_a_turn_stopped_at_copilot_s_rate_limit_holds_its_task_with_retry_since_nothing_would_wake_it
-        test_copilot.CopilotTaskTest.test_attach_keeps_to_the_copilot_home_the_turns_ran_with_after_the_project_stops_passing_it
-        test_copilot.CopilotTaskTest.test_attach_opens_its_terminal_on_the_copilot_home_the_turns_ran_with
-        test_copilot.CopilotTaskTest.test_attach_opens_on_the_home_of_the_turn_that_named_the_session_not_a_later_one_that_named_none
         test_copilot.CopilotTaskTest.test_the_copy_for_copilot_takes_a_name_no_skill_copilot_finds_before_it_has
         test_copilot.CopilotTaskTest.test_the_copy_of_a_skill_with_a_long_name_takes_one_copilot_accepts
         test_copilot.CopilotTaskTest.test_the_deck_s_loop_runs_a_copilot_task_with_no_claude_neither_trusting_its_folder_nor_reading_its_usage
-        test_copilot.CopilotTurnTest.test_a_first_turn_runs_copilot_p_on_the_role_s_model_effort_and_what_is_left_of_the_cap
-        test_copilot.CopilotTurnTest.test_a_turn_fails_with_copilot_s_error_or_stops_at_a_rate_limit
-        test_copilot.CopilotTurnTest.test_an_answer_resumes_copilot_s_own_session_as_the_first_turn_ran_and_its_credits_count_once
-        test_copilot.CopilotTurnTest.test_attach_resumes_copilot_s_own_session_once_its_turn_is_over
-        test_copilot.CopilotTurnTest.test_every_turn_finds_the_skills_the_deck_delivered_ahead_of_the_owners_own_added_folders
         test_tools.AgentEnvironmentTest.test_a_launched_session_gets_no_github_token_from_the_deck
         test_tools.AgentEnvironmentTest.test_a_project_passes_more_names_but_never_a_github_one
         test_tools.CodexQuotaTest.test_the_app_server_probe_speaks_its_json_rpc

@@ -232,7 +232,7 @@ class LauncherTest(unittest.TestCase):
 
     def test_a_program_that_is_no_launcher_starts_as_it_is(self):
         for windows, found in ((False, "/usr/local/bin/code"), (False, "/opt/x/code.cmd"), (True, r"C:\VS\Code.exe"),
-                               (True, "git")):
+                               (True, "deck-no-such-program")):  # a bare name PATH has no file for
             with patch.object(system, "WINDOWS", windows):
                 self.assertEqual(system.startable([found, "--force", 'a "b" & c']), [found, "--force", 'a "b" & c'])
 
