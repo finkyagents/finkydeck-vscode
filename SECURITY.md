@@ -31,7 +31,7 @@ repository.
   `lint` command, which runs on a dev task's commits before the tests. Both run in the test sandbox below,
   which is a fence against accidents, not a virtual machine; where there is none, neither runs.
 - **The reviewer is optional.** The Codex, Claude or Copilot reviewer, when on, reads the change and returns
-  findings. Codex runs in its read-only sandbox. Claude runs in restricted mode with only Read, Grep and
+  findings. Codex runs in its read-only sandbox, told to ask for no approval no one could give. Claude runs in restricted mode with only Read, Grep and
   Glob, kept to the worktree, with no MCP servers and none of your own or the repository's settings files
   or hooks, in a new session that keeps no transcript. Claude Code's managed settings still apply, and
   their hooks still run: only managed settings can turn those off. A task from an issue gives Claude the
@@ -145,7 +145,11 @@ files keeps its original content.
   deck starts the worker's `claude` and the reviewer's `codex` with only `PATH`, `HOME`, `USER`, `LANG`,
   `TERM`, `TMPDIR` and `SHELL`, that agent's own variables (`CLAUDE_*` and `ANTHROPIC_*` for the worker,
   `CODEX_*` and `OPENAI_*` for the reviewer), and the names in the project's `pass_env`; a Copilot worker
-  or reviewer gets no variables of its own beyond those. Every `GH_*` and
+  or reviewer gets no variables of its own beyond those. On Windows each agent also gets what a program
+  needs to start there and to find your folders: `SystemRoot`, `windir`, `SystemDrive`, `ComSpec`,
+  `PATHEXT`, `TEMP`, `TMP`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`,
+  `ProgramData`, `ProgramFiles`, `ProgramFiles(x86)` and `NUMBER_OF_PROCESSORS`, and every name is matched
+  without regard to case, as Windows reads it. Every `GH_*` and
   `GITHUB_*` variable is left out, even one `pass_env` names, so a `GH_TOKEN` in the deck's environment is
   not handed to an agent. A background session takes its environment from Claude Code's supervisor, one
   process shared by every terminal, so every `claude` command the deck runs gets the names of every

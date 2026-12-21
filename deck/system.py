@@ -100,11 +100,13 @@ def cmd_argument(arg):
 
 
 def startable(args):
-    """What subprocess starts to run `args`, whose first is a program found on PATH. Windows runs a .cmd or .bat
-    launcher, such as VS Code's code.cmd, only through cmd.exe, which reads the line for syntax of its own and would
-    let an argument end the command and start another: so the deck writes that line itself."""
+    """What subprocess starts to run `args`, whose first is a program found on PATH or its bare name. On Windows a bare
+    name is first the file PATH finds for it (resolved). Windows runs a .cmd or .bat launcher, such as VS Code's
+    code.cmd, only through cmd.exe, which reads the line for syntax of its own and would let an argument end the
+    command and start another: so the deck writes that line itself."""
+    args = resolved(args) if WINDOWS else list(args)
     if not (WINDOWS and args[0].lower().endswith(LAUNCHERS)):
-        return list(args)
+        return args
     # A Windows path holds no quote, and inside quotes a space or an = does not end the launcher's name. A % there
     # would still start a variable's name: %cd:~,% names none a folder holds and comes out as nothing, so each % of
     # the path stays. The launcher and the escapes rely on command extensions on and delayed expansion off, which
@@ -112,6 +114,34 @@ def startable(args):
     launcher = args[0].replace("%", "%%cd:~,%")
     line = " ".join([f'"{launcher}"', *map(cmd_argument, args[1:])])
     return f'"{os.environ.get("COMSPEC") or "cmd.exe"}" /d /e:on /v:off /s /c "{line}"'
+
+
+# How an npm launcher ends: the node it found and its package's script, given the launcher's own arguments
+NPM_SCRIPT = re.compile(r'"%~?dp0%?\\([^"%]+\.[cm]?js)"\s+%\*')
+
+
+def resolved(args):
+    """`args` with a bare command name first made the file `program` finds for it: Windows starts only an .exe by its
+    bare name, and npm installs Codex and Copilot as .cmd launchers alone. An npm launcher hands its arguments to node
+    and its package's script and does nothing else, so those start in its place, and no cmd.exe reads a prompt."""
+    name, *rest = args
+    found = None if re.search(r"[\\/:]", name) else program(name)
+    if not found:
+        return [name, *rest]
+    script = npm_script(found) if found.lower().endswith(LAUNCHERS) else None
+    return [*(script or [found]), *rest]
+
+
+def npm_script(launcher):
+    """The node and the script the npm launcher `launcher` starts, the node beside it first as the launcher takes it;
+    None for a launcher of another kind, or with no node to start."""
+    try:
+        found = NPM_SCRIPT.search(Path(launcher).read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
+    beside = Path(launcher).parent / "node.exe"
+    node = str(beside) if beside.is_file() else program("node")
+    return [node, str(Path(launcher).parent / found[1])] if found and node else None
 
 
 def program(name):
@@ -609,7 +639,7 @@ def note(path, text):
 status, pid, held, args = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4:]
 note(pid, str(os.getpid()))
 if sys.platform == "win32":
-    folder, *args = args
+    folder, args = args
     given = {"cwd": folder, "stdin": 0, "stdout": 1, "stderr": 2,
              "startupinfo": subprocess.STARTUPINFO(lpAttributeList={"handle_list": [held]})}
 else:
@@ -629,10 +659,15 @@ def start_detached(args, status, pid, lock, **options):
     holds a lock (lock_now), stays open in that Python and in the command, so lock_held on its file says
     whether either still runs, with no pid that another process may have taken since: open it read-only, as
     the command gets it too. Returns that Python's Popen: its pid leads the session's process group. On Windows
-    they run in a job named after that file instead (start_in_lock_job), which lock_held looks for."""
+    they run in a job named after that file instead (start_in_lock_job), which lock_held looks for, and the waiter
+    is given the one line Windows starts them with (startable)."""
+    command = startable(args)
+    if WINDOWS:
+        command = [command if isinstance(command, str) else subprocess.list2cmdline(command)]
+
     def waiter(held, *folder):
         paths = (str(Path(status).absolute()), str(Path(pid).absolute()), str(held))
-        return [own_python(), "-I", "-S", "-c", NOTE_EXIT, *paths, *folder, *args]
+        return [own_python(), "-I", "-S", "-c", NOTE_EXIT, *paths, *folder, *command]
     if WINDOWS:
         return start_in_lock_job(waiter, lock, **options)
     return start_group(waiter(lock), pass_fds=(lock,), **options)
