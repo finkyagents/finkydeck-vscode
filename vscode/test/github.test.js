@@ -4,6 +4,8 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const Module = require("node:module");
 const model = require("../model");
 
@@ -692,4 +694,197 @@ test("signing out of the board asks first, and Reset sign-in drops its token eve
   const stopped = host({ "POST /api/signin/board": () => { throw new Error("connect ECONNREFUSED"); } });
   await stopped.github.forgetBoard();
   assert.deepEqual(stopped.ran, [["boardSignOut"]]);
+});
+
+// When the App's access is checked again.
+const checks = (/** @type {string[]} */ calls) => calls.filter((c) => c.endsWith("GET /api/signin/access")).length;
+const back = async (/** @type {any} */ github) => { await github.focus(false); await github.focus(true); };
+// A deck that says the App is not installed, until `installed` is called, and a clock the test moves.
+async function notInstalled(/** @type {import("node:test").TestContext} */ t, problem = "not_installed") {
+  let access = checked(row(problem, { url: problem === "not_selected" ? SETTINGS : "" }));
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  answer = () => undefined;
+  const made = host({ "GET /api/signin": live(), "GET /api/signin/access": () => access });
+  await made.github.read();
+  assert.deepEqual([checks(made.calls), made.github.model().rows.map((/** @type {any} */ r) => r.problem)], [1, [problem]]);
+  return { ...made, installed: () => { access = checked(row("")); }, later: (/** @type {number} */ seconds) => { now += seconds * 1000; } };
+}
+
+test("after a row opens GitHub, Setup's refresh or a signin event, the App's access is checked again and its row goes", async (t) => {
+  const again = {
+    focus: async (/** @type {any} */ github) => { await github.open(github.model().rows[0]); await back(github); },
+    refresh: (/** @type {any} */ github) => github.recheck(),
+    event: (/** @type {any} */ github) => github.heard(),
+  };
+  for (const [name, run] of Object.entries(again)) {
+    await t.test(name, async (inner) => {
+      const { github, calls, installed } = await notInstalled(inner);
+      installed();
+      await run(github);
+      assert.deepEqual([checks(calls), github.model().rows], [2, []]);
+      await back(github); // the page was opened once, and no row waits any more
+      assert.equal(checks(calls), 2);
+    });
+  }
+});
+
+test("a page GitHub's row did not open, or a window that never lost the focus, checks nothing", async (t) => {
+  const { github, calls } = await notInstalled(t);
+  t.mock.method(vscode.env, "openExternal", async () => false); // VS Code asked, and the user cancelled
+  await github.open(github.model().rows[0]);
+  await back(github);
+  assert.equal(checks(calls), 1);
+  t.mock.method(vscode.env, "openExternal", async () => true);
+  await github.open(github.model().rows[0]);
+  await github.focus(true);
+  assert.equal(checks(calls), 1);
+  await github.focus(false);
+  await github.focus(true, async () => false); // the deck does not answer: what it said last stays
+  assert.equal(checks(calls), 1);
+  await back(github);
+  assert.equal(checks(calls), 2);
+});
+
+test("while a row waits for the App, focus alone checks again at most once a minute", async (t) => {
+  for (const problem of ["not_installed", "not_visible", "not_selected"]) {
+    await t.test(problem, async (inner) => {
+      const { github, calls, later, installed } = await notInstalled(inner, problem);
+      await back(github);
+      assert.equal(checks(calls), 1);
+      later(61);
+      await back(github);
+      await back(github);
+      assert.equal(checks(calls), 2);
+      later(61);
+      installed();
+      await back(github);
+      assert.deepEqual([checks(calls), github.model().rows], [3, []]);
+      later(61);
+      await back(github);
+      assert.equal(checks(calls), 3);
+    });
+  }
+});
+
+test("a check asked for while one runs waits for it and takes its answer; a new sign-in's is its own", async () => {
+  let release = () => {};
+  let held = false;
+  let signed = true;
+  let access = checked(row("not_installed", { url: "" }));
+  const { github, calls } = host({ "GET /api/signin": () => (signed ? live() : { signed_in: false, app: true, pending: null, error: "" }),
+    "GET /api/signin/access": async () => {
+      const said = access;
+      if (held) await new Promise((done) => { release = () => done(undefined); });
+      return said;
+    } });
+  await github.read();
+  held = true;
+  const both = [github.recheck(), github.check(), github.heard()];
+  await new Promise((done) => setImmediate(done));
+  assert.equal(checks(calls), 2);
+  release();
+  await Promise.all(both);
+  assert.equal(checks(calls), 2);
+  // Signed out and in again while a check runs: its answer is the earlier sign-in's, and is not shown.
+  const early = github.check();
+  await new Promise((done) => setImmediate(done));
+  const old = release;
+  signed = false;
+  await github.read();
+  [signed, held, access] = [true, false, checked(row(""))];
+  await github.read();
+  assert.equal(checks(calls), 4);
+  old();
+  await early;
+  assert.deepEqual(github.model().rows, []);
+});
+
+test("signed out, neither Setup's refresh, a signin event nor focus checks the App's access", async () => {
+  const { github, calls } = host({ "GET /api/signin": { signed_in: false, app: true, pending: null, error: "" } });
+  await github.read();
+  await github.recheck();
+  await github.heard();
+  await back(github);
+  assert.equal(checks(calls), 0);
+});
+
+test("the personal account's offer is absent once put away for that owner, and back once a sign-in there was ends", () => {
+  const shown = (/** @type {any} */ board, /** @type {string[]} */ away) => model.githubModel(SIGNED, personal, {}, NOW, board, away).rows;
+  const [offer] = shown(own(), []);
+  assert.deepEqual(offer.also, { fix: "Keep the issues board", action: "githubKeepIssues" });
+  assert.deepEqual(shown(own(), ["solo"]), []);
+  assert.deepEqual(shown(own({ error: "GitHub gave a token with project" }), ["solo"]), []);
+  assert.deepEqual(shown(own(), ["other"]).map((r) => r.id), ["github-user_board-solo"]);
+  assert.deepEqual(shown(own({ expired: true, error: "GitHub refused it" }), ["solo"]).map((r) => r.fix), ["Sign in again"]);
+  const pending = { user_code: "WDJB-MJHT", verification_uri: "https://github.com/login/device", expires: NOW + 600 };
+  assert.deepEqual(shown(own({ pending }), ["solo"]).map((r) => r.code), ["WDJB-MJHT"]);
+  // Only a row that has the button takes it.
+  const ask = { command: "githubKeepIssues", id: offer.id };
+  assert.deepEqual(model.sidebarMessage(ask, { github: [offer] }), { command: "githubKeepIssues", row: offer });
+  assert.equal(model.sidebarMessage(ask, { github: shown(own({ expired: true }), []) }), null);
+  assert.equal(model.sidebarMessage(ask, { github: [] }), null);
+});
+
+test("the deck's menu keeps offering the account's own board while its row is put away, until signed in for it", () => {
+  const state = { runner: { slots: 1, in_use: 0, limits: {} }, deck: { version: "0.2.0" }, tasks: [], projects: [] };
+  const side = (/** @type {any} */ board, access = personal) => model.sidebarModel({ state, offline: null, url: "http://127.0.0.1:8770", now: NOW, versions: {},
+    github: model.githubModel(SIGNED, access, {}, NOW, board, ["solo"]) }).github.offerBoard;
+  assert.deepEqual([side(own()), side(own({ signed_in: true })), side(null), side(own(), checked(row("")))], [true, undefined, undefined, undefined]);
+});
+
+test("Keep the issues board is remembered for that deck and owner, until a sign-in for the board is started", async () => {
+  let deck = "http://127.0.0.1:8770\n/a";
+  const { github, store } = host({ "GET /api/signin": live(), "GET /api/signin/access": personal, "GET /api/signin/board": own(),
+                                   "POST /api/signin/board": own({ error: "GitHub gave a token with project" }) }, () => deck);
+  const ids = () => github.model().rows.map((/** @type {any} */ r) => r.id);
+  await github.read();
+  await github.keepIssues(github.model().rows[0]);
+  assert.deepEqual(ids(), []);
+  assert.equal(JSON.stringify(store).includes("solo"), true);
+  await github.check();
+  assert.deepEqual(ids(), []);
+  deck = "http://127.0.0.1:8770\n/b";
+  await github.read();
+  assert.deepEqual(ids(), ["github-user_board-solo"]);
+  deck = "http://127.0.0.1:8770\n/a";
+  await github.read();
+  assert.deepEqual(ids(), []);
+  pick = (items) => items[0]; // from the deck's menu
+  answer = () => undefined;
+  await github.board();
+  assert.deepEqual(ids(), ["github-user_board-solo"]); // so that why it failed is shown
+  pick = () => undefined;
+});
+
+test("each text about a kept token names the store of the platform it is on", async (t) => {
+  assert.deepEqual(["win32", "darwin"].map((platform) => model.tokenStore(platform)), ["Credential Manager", "the Keychain"]);
+  const real = /** @type {PropertyDescriptor} */ (Object.getOwnPropertyDescriptor(process, "platform"));
+  t.after(() => Object.defineProperty(process, "platform", real));
+  for (const [platform, named, other] of [["win32", "Credential Manager", "Keychain"], ["darwin", "Keychain", "Credential Manager"]]) {
+    Object.defineProperty(process, "platform", { ...real, value: platform });
+    /** @type {string[]} */
+    const said = [];
+    boxes.length = 0;
+    const { github } = host({ "GET /api/signin": live(), "GET /api/signin/access": personal, "GET /api/signin/board": own() });
+    await github.read();
+    warn = (_message, options) => { said.push(options.detail); return undefined; };
+    answer = (_message, options, ...choices) => { said.push(options.detail); return choices.at(-1); };
+    pick = (items) => items[1];
+    typed = undefined;
+    await github.signOut();
+    await github.boardSignOut();
+    await github.board();
+    said.push(boxes[0].prompt);
+    assert.equal(said.filter((text) => text.includes(named)).length, 3, platform);
+    assert.ok(!said.some((text) => text.includes(other)), platform);
+  }
+  warn = answer = pick = () => undefined;
+  // No other text of the extension names either: model.tokenStore is the one place.
+  const folder = path.join(__dirname, "..");
+  for (const file of [...fs.readdirSync(folder), ...fs.readdirSync(path.join(folder, "media")).map((name) => path.join("media", name))]) {
+    if (!file.endsWith(".js")) continue;
+    const code = fs.readFileSync(path.join(folder, file), "utf8").split("\n").map((line) => line.replace(/(^|\s)\/\/.*$/, ""));
+    assert.deepEqual(code.filter((line) => /keychain|credential manager/i.test(line)).length, file === "model.js" ? 1 : 0, file);
+  }
 });

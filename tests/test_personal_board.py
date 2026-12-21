@@ -139,7 +139,7 @@ class PersonalTest(Keychain, ApiTest):
         self.addCleanup(patcher.stop)
         self.addCleanup(setattr, board_signin.TOKEN, "ended", "")
         for name in ("SIGNIN", "BOARD_SIGNIN"):  # the sign-ins under way are the process's own
-            patcher = patch.object(web, name, web.SignIn())
+            patcher = patch.object(web, name, type(getattr(web, name))())
             patcher.start()
             self.addCleanup(patcher.stop)
         self.fake.github = self.github = PersonalGitHub()
@@ -561,6 +561,31 @@ class SignInTest(PersonalTest):
             for private in (False, False, True):
                 web.start_board_signin(self.cfg, {"private": private})
         self.assertEqual([double.seen[0]["body"]["scope"] for double in flows], ["project", "project repo"])
+
+    def test_why_a_sign_in_was_not_kept_outlives_a_restart_until_another_starts_or_a_token_is_kept(self):
+        call = self.api()
+        call.server.cfg["github_oauth_client_id"] = CLIENT
+        self.github.scopes[TOKEN] = ("project", "repo")
+        granted = (200, {"access_token": TOKEN, "expires_in": 28800, "refresh_token": REFRESH}, {})
+        flows = [github.DeviceFlow(CLIENT, BASE, handlers=(Double(*answers),)) for answers in ((STARTED, granted), (STARTED,))]
+        with patch("deck.board_signin.flow", lambda _: flows.pop(0)):
+            call("/api/signin/board", "POST", {"private": False})
+            for _ in range(100):
+                if call("/api/signin/board")[1]["error"]:
+                    break
+                time.sleep(0.1)
+            web.BOARD_SIGNIN = web.BoardSignIn()  # a restart
+            answer = call("/api/signin/board")[1]
+            self.assertRegex(answer["error"], "^GitHub gave a token with project and repo, not project as you chose")
+            self.assertEqual((answer["signed_in"], answer["expired"], call("/api/signin")[1]["error"]), (False, False, ""))
+            self.assert_unseen(json.dumps(answer), *self.logged)
+            with patch("deck.web.finish_signin"):
+                self.assertEqual(call("/api/signin/board", "POST", {"private": False})[1]["error"], "")
+        web.BOARD_SIGNIN = web.BoardSignIn()
+        self.assertEqual(call("/api/signin/board")[1]["error"], "")
+        web.BOARD_SIGNIN.error = "GitHub's sign-in refused it"
+        self.signed("project")  # by `deck board token`, say
+        self.assertEqual(call("/api/signin/board")[1]["error"], "")
 
     def test_the_command_line_takes_a_token_on_standard_input_and_says_nothing_of_it(self):
         self.github.scopes[CLASSIC] = ("project",)
