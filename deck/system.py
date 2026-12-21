@@ -762,10 +762,18 @@ def kernel32():
              "WaitForSingleObject": (number, (handle, number)), "GenerateConsoleCtrlEvent": (flag, (number, number)),
              "GetProcessTimes": (flag, (handle, *[ctypes.POINTER(ctypes.c_uint64)] * 4)), "CloseHandle": (flag, (handle,)),
              "ReadProcessMemory": (flag, (handle, out, out, ctypes.c_size_t, out)),
-             "NtQueryInformationProcess": (ctypes.c_int32, (handle, flag, out, number, out))}
+             "GetCurrentProcess": (handle, ()), "IsWow64Process": (flag, (handle, ctypes.POINTER(flag))),
+             "NtQueryInformationProcess": (ctypes.c_int32, (handle, flag, out, number, out)),
+             "NtResumeProcess": (ctypes.c_int32, (handle,))}
+    # Only a 32-bit process on 64-bit Windows has these: ntdll's calls that reach a 64-bit process from it
+    wow64 = {"NtWow64QueryInformationProcess64": (ctypes.c_int32, (handle, flag, out, number, out)),
+             "NtWow64ReadVirtualMemory64": (ctypes.c_int32, (handle, ctypes.c_uint64, out, ctypes.c_uint64, out))}
     found = {}
-    for name, (result, arguments) in [*calls.items(), ("NtResumeProcess", (ctypes.c_int32, (handle,)))]:
-        call = getattr(ctypes.WinDLL("ntdll" if name.startswith("Nt") else "kernel32", use_last_error=True), name)
+    for name, (result, arguments) in [*calls.items(), *wow64.items()]:
+        library = ctypes.WinDLL("ntdll" if name.startswith("Nt") else "kernel32", use_last_error=True)
+        if name in wow64 and not hasattr(library, name):
+            continue
+        call = getattr(library, name)
         call.restype, call.argtypes = result, arguments
         found[name] = call
     return SimpleNamespace(**found)
@@ -960,23 +968,24 @@ def windows_environment(pid):
     those at its environment block, NAME=value strings each ended by a NUL. Windows reads a name without regard to
     case, so each comes in upper case, as os.environ gives the deck's own; one that starts with = is a drive's
     working folder, not a variable."""
-    windows, width = kernel32(), ctypes.sizeof(ctypes.c_void_p)
+    windows = kernel32()
     access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ
     with opened(windows.OpenProcess(access, 0, pid) if 0 < pid < 2**32 else None) as process:
         if process is None:
             raise OSError(errno.ESRCH, f"Windows did not open process {pid} (error {last_error()})")
+        query, read_at, width = process_calls(windows, process)
 
         def read(address, size):
             buffer = ctypes.create_string_buffer(size)
-            if not windows.ReadProcessMemory(process, address, ctypes.cast(buffer, ctypes.c_void_p), size, None):
+            if not read_at(process, address, ctypes.cast(buffer, ctypes.c_void_p), size, None):
                 raise OSError(errno.EIO, f"Windows did not read the memory of process {pid} (error {last_error()})")
             return buffer.raw
 
         def pointer(address):
             return int.from_bytes(read(address, width), sys.byteorder)
-        basic = (ctypes.c_void_p * 6)()  # PROCESS_BASIC_INFORMATION: the PEB's address is its second field
-        if windows.NtQueryInformationProcess(process, 0, ctypes.cast(basic, ctypes.c_void_p), ctypes.sizeof(basic), None) \
-                or not basic[1]:
+        # PROCESS_BASIC_INFORMATION, six fields as wide as the process's pointers: the PEB's address is the second
+        basic = ((ctypes.c_uint64 if width == 8 else ctypes.c_uint32) * 6)()
+        if query(process, 0, ctypes.cast(basic, ctypes.c_void_p), ctypes.sizeof(basic), None) or not basic[1]:
             raise OSError(errno.EIO, f"Windows did not say where process {pid} keeps its parameters")
         in_peb, block_at, size_at = PROCESS_PARAMETERS[width]
         parameters = pointer(basic[1] + in_peb)
@@ -990,6 +999,25 @@ def windows_environment(pid):
         if sep and name:
             found[name.upper()] = value
     return found
+
+
+def process_calls(windows, process):
+    """The calls that read `process`: (query its basic information, read its memory, the width of its pointers),
+    the read giving whether it succeeded. A deck that runs under WOW64, a 32-bit Python on 64-bit Windows, reaches
+    neither a 64-bit process's PEB nor memory past 4 GB with the calls for its own width, only with ntdll's 64-bit
+    ones, which report success as 0."""
+    if not (wow64(windows, windows.GetCurrentProcess()) and not wow64(windows, process)):
+        return windows.NtQueryInformationProcess, lambda *args: bool(windows.ReadProcessMemory(*args)), ctypes.sizeof(ctypes.c_void_p)
+    query, read = (getattr(windows, name, None) for name in ("NtWow64QueryInformationProcess64", "NtWow64ReadVirtualMemory64"))
+    if query is None or read is None:
+        raise OSError(errno.ENOSYS, "Windows has no call for a 32-bit deck to read a 64-bit process")
+    return query, lambda *args: read(*args) == 0, 8
+
+
+def wow64(windows, process):
+    """Whether `process` runs under WOW64, a 32-bit process on 64-bit Windows; False when Windows does not say."""
+    found = ctypes.c_int()
+    return bool(windows.IsWow64Process(process, ctypes.pointer(found))) and bool(found.value)
 
 
 def remove_tree(path, seconds=10):

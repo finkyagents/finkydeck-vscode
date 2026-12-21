@@ -226,9 +226,10 @@ def copilot_signin(name, signed):
     label = f"Project {name}: Copilot CLI signed in"
     if signed is None and system.WINDOWS:
         return warn(f"copilot-signin-{name}", label, "copilot login",
-                    "The deck cannot tell: it cannot ask Windows Credential Manager whether it keeps the credential of "
-                    "an account `copilot login` stored without reading it, or Copilot's config.json cannot be read, and "
-                    "gh is not signed in or `gh auth token` did not answer. A turn or review that finds none says so", optional=True)
+                    "The deck cannot tell: `gh auth token` did not answer, or gh is not signed in and either Copilot's "
+                    "config.json cannot be read or it names an account `copilot login` stored, whose credential the deck "
+                    "cannot ask Windows Credential Manager about without reading it. A turn or review that finds none "
+                    "says so", optional=True)
     return check(f"copilot-signin-{name}", label, signed, "copilot login", why.get(signed, ""))
 
 
