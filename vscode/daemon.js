@@ -262,6 +262,16 @@ function create(context, { call, readState, settings, changed, signIn }) {
       await failed(`The deck did not start: pairing with it failed: ${error.message}`, log);
       return false;
     }
+    // serve needs a config.toml, under launchd as when started here: `deck init` writes a commented one, and
+    // leaves one already there alone.
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    const port = model.portOf(settings().url);
+    try {
+      await run(python, ["-m", "deck", "init", ...(port ? ["--port", String(port)] : [])], { cwd: directory, timeout: 30000, env: deckEnv() });
+    } catch (error) {
+      await failed(`\`deck init\` failed: ${String(error.stderr || error.message).trim()}`, log);
+      return false;
+    }
     let exited = null;
     if (managed) {
       // KeepAlive keeps a launchd deck running; Stop unloaded its agent, so load it again. One that
@@ -301,15 +311,6 @@ function create(context, { call, readState, settings, changed, signIn }) {
         }
       }
     } else {
-      fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-      const port = model.portOf(settings().url);
-      // serve needs a config.toml: `deck init` writes a commented one, and leaves one already there alone.
-      try {
-        await run(python, ["-m", "deck", "init", ...(port ? ["--port", String(port)] : [])], { cwd: directory, timeout: 30000, env: deckEnv() });
-      } catch (error) {
-        await failed(`\`deck init\` failed: ${String(error.stderr || error.message).trim()}`, log);
-        return false;
-      }
       const out = fs.openSync(log, "a", 0o600);
       try {
         const child = spawn(python, ["-m", "deck", "serve", ...(port ? ["--port", String(port)] : [])], {
@@ -621,10 +622,19 @@ function create(context, { call, readState, settings, changed, signIn }) {
   // FinkyDeck: Check setup. Returns the report, for the tests.
   async function doctor() {
     await checkSetup();
-    const failing = model.setupRows(setup);
-    if (failing.length) vscode.window.showWarningMessage(`Deck setup: ${failing[0].label}: ${failing[0].fix}. See Setup in the FinkyDeck sidebar.`);
+    const failing = model.setupRows(setup, { deck: model.deckStatus(last.state, last.offline) });
+    if (failing.length) vscode.window.showWarningMessage(model.setupNotice(failing));
     else vscode.window.showInformationMessage("Deck setup: everything the deck needs is in place.");
     return setup;
+  }
+
+  // The deck newly signed in to GitHub: Setup is checked again when its latest check holds a row the sign-in fixes,
+  // so the row goes without a terminal. A check under way when the sign-in came may have read the labels before it,
+  // and then asked about the sign-in after it, so its rows name no sign-in as their fix: it is always checked again.
+  async function signedIn() {
+    const overtaken = checking;
+    if (overtaken) await overtaken;
+    return overtaken || model.setupWantsSignIn(setup) ? checkSetup() : null;
   }
 
   // Setup's Trust folder: a terminal in the folder running claude, so you accept its trust prompt
@@ -770,7 +780,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     add("finkydeck.addProject", addProject);
   }
 
-  return { update, register, info, pair, revoke, boardToken, boardSignOut, probe, stop, start, trustFolder, createLabels, configGet, configSet, configRemoveProject, reloadConfig, running: () => Boolean(last.state),
+  return { update, register, info, signedIn, pair, revoke, boardToken, boardSignOut, probe, stop, start, trustFolder, createLabels, configGet, configSet, configRemoveProject, reloadConfig, running: () => Boolean(last.state),
            started: () => (last.state && last.state.deck ? last.state.deck.started : null) };
 }
 

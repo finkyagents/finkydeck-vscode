@@ -215,20 +215,39 @@ class PreflightTest(ProjectTest):
         tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
         self.assertEqual(self.tick()[0]["reason"], f"add_dirs: {gone} is not a folder")
 
-    def test_labels_that_cannot_be_read_fail_the_check_and_hold_the_start_with_its_fix(self):
+    def test_labels_unread_for_lack_of_a_sign_in_offer_the_sign_in_and_hold_the_start_with_it(self):
         with patch("deck.github.client", lambda: github.Client(github.DeviceToken(""), handlers=(FakeAPI(self.fake),))), \
                 patch("deck.system.keychain_read", return_value=None):
             unread, = self.failing()  # the Keychain keeps no sign-in
-        self.assertEqual((unread["label"], unread["fix"], unread["detail"]),
-                         (preflight.unread("acme/widgets"), system.deck_line("signin"),
-                          f"FinkyDeck is not signed in to GitHub; sign in with: {system.deck_line('signin')}"))
+            tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
+            task = self.tick()[0]
+        # The command line stays the fix doctor prints in a terminal; the action is what Setup offers instead.
+        self.assertEqual((unread["label"], unread["fix"], unread["detail"], unread["action"]),
+                         (preflight.unread("acme/widgets"), system.deck_line("signin"), "FinkyDeck is not signed in to GitHub",
+                          {"kind": "signin"}))
+        self.assertEqual(task["reason"], f"{preflight.unread('acme/widgets')} Fix it with Sign in to GitHub under Setup in the "
+                                         f"sidebar (or `{system.deck_line('signin')}`), then Retry.")
+
+    def test_labels_github_refuses_to_a_signed_in_deck_offer_check_setup_again_with_githubs_words(self):
         tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")
-        with patch.object(self.fake, "api_answer", return_value=(401, {"message": "Bad credentials"})):
+        with patch.object(self.fake, "api_answer", return_value=(401, {"message": "Bad credentials"})), \
+                patch("deck.github.status", return_value={"signed_in": True}):
             unread, = self.failing()
             task = self.tick()[0]
-        self.assertEqual(unread["fix"], system.deck_line("signin"))
+        self.assertEqual((unread["fix"], unread["action"]), (system.deck_line("doctor"), {"kind": "recheck"}))
         self.assertEqual(unread["detail"], "GitHub refused GET /repos/acme/widgets/labels (401): Bad credentials")
-        self.assertEqual(task["reason"], f"{preflight.unread('acme/widgets')} Fix it with `{system.deck_line('signin')}`, then Retry.")
+        self.assertEqual(task["reason"], f"{preflight.unread('acme/widgets')} Fix it with Check setup under Setup in the "
+                                         f"sidebar (or `{system.deck_line('doctor')}`), then Retry.")
+
+    def test_doctor_in_a_terminal_still_prints_the_sign_in_command_line(self):
+        with patch("deck.github.client", lambda: github.Client(github.DeviceToken(""), handlers=(FakeAPI(self.fake),))), \
+                patch("deck.system.keychain_read", return_value=None):
+            failing = self.failing()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit), \
+                patch("deck.__main__.doctor", lambda: {"ok": False, "checks": failing}):
+            cli.doctor_command(SimpleNamespace(json=False))
+        self.assertIn(f"FIX  {preflight.unread('acme/widgets')} - {system.deck_line('signin')}", out.getvalue())
 
     def test_the_loop_reads_labels_for_the_pass_and_a_start_under_the_lock_reads_none(self):
         tasks.add(self.cfg, "widgets", "dev", "Make a.txt", "Create a.txt")

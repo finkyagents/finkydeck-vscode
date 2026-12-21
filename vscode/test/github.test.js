@@ -210,7 +210,7 @@ test("the sidebar joins the GitHub rows to Setup while the deck runs, and opens 
 });
 
 // The host side, github.js, against a stand-in deck: `answers` by "METHOD route", each a value or a function of the deck.
-function host(/** @type {Record<string, any>} */ answers, deck = () => "http://127.0.0.1:8770\n/home", runs = {}) {
+function host(/** @type {Record<string, any>} */ answers, deck = () => "http://127.0.0.1:8770\n/home", runs = {}, signedIn = () => {}) {
   const store = /** @type {Record<string, any>} */ ({});
   const context = /** @type {any} */ ({ globalState: { get: (/** @type {string} */ key, /** @type {any} */ fallback) => store[key] ?? fallback,
                                                          update: async (/** @type {string} */ key, /** @type {any} */ value) => { store[key] = value; } } });
@@ -226,7 +226,7 @@ function host(/** @type {Record<string, any>} */ answers, deck = () => "http://1
   const ran = []; // the deck commands run, with what each was given
   const run = (/** @type {string} */ name) => async (/** @type {any} */ given = undefined) => { ran.push(given === undefined || typeof given === "function" ? [name] : [name, given]); };
   const commands = { configSet: run("configSet"), reloadConfig: run("reloadConfig"), boardToken: run("boardToken"), boardSignOut: run("boardSignOut"), ...runs };
-  return { github: githubHost.create(context, { call, here: async () => deck(), changed: () => {}, deck, commands }), calls, store, ran };
+  return { github: githubHost.create(context, { call, here: async () => deck(), changed: () => {}, deck, commands, signedIn }), calls, store, ran };
 }
 
 test("Sign in shows the code, then copies it and opens GitHub's verification page", async () => {
@@ -291,6 +291,20 @@ test("while no event stream runs, each read of the deck's state reads the sign-i
   const read = calls.length;
   await github.polled({ cameUp: false, live: true });
   assert.equal(calls.length, read);
+});
+
+test("the deck newly signed in tells the window once, so Setup is checked again with no terminal", async () => {
+  let signed = false;
+  let told = 0;
+  const { github } = host({ "GET /api/signin": () => (signed ? SIGNED : { signed_in: false, app: true, pending: null, error: "" }),
+                            "GET /api/signin/access": checked() }, undefined, {}, () => { told += 1; });
+  await github.read();
+  assert.equal(told, 0);
+  signed = true;
+  await github.read();
+  assert.equal(told, 1);
+  await github.read();
+  assert.equal(told, 1);
 });
 
 test("opening the install page for an organization records a request only when the user says they sent one", async () => {
