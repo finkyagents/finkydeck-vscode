@@ -297,7 +297,7 @@ class SignInTest(Keychain, DeckTest):
             tools.STOPPING.clear()
             asked.clear()
             answered.clear()
-            refused = []
+            refused, flow = [], self.flow(lambda said=answer: slow(said))[0]
 
             def widen(refused=refused):
                 try:
@@ -305,7 +305,7 @@ class SignInTest(Keychain, DeckTest):
                 except tools.Hold as problem:
                     refused.append(str(problem))
             with self.subTest(answer=answer), patch.object(web, "BOARD_SIGNIN", web.BoardSignIn()), \
-                    patch("deck.board_signin.flow", lambda _, made=self.flow(lambda said=answer: slow(said))[0]: made):
+                    patch("deck.board_signin.flow", return_value=flow):
                 web.BOARD_SIGNIN.device = waiting()
                 other = threading.Thread(target=widen, daemon=True)
                 other.start()
