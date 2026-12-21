@@ -937,25 +937,32 @@ DECK_CALLS = {("GET", "/api/state"): lambda cfg, sent: state_view(cfg), ("POST",
               ("POST", "/api/resume"): lambda cfg, sent: pause(False), ("POST", "/api/shutdown"): shutdown}
 
 
+UNREAD = object()  # in place of a sign-in's mark, when the store that keeps it cannot be read
+
+
 class SignIn:
     """The device flow under way, and why the last one ended without a sign-in, which the file `kept` in the deck's
     home holds, so a restart still says it, and a sign-in kept by another process, such as `deck signin`, drops it.
     `unkept` is what that file should say when it could not be written or removed: the deck says it while it runs, or
     until the sign-in kept is no longer `before`, the one of that time, as another process then dropped the reason.
+    A store that cannot be read shows no change: `before` is then the sign-in found once it can be.
     `lock` guards the flow and is never held while GitHub is asked for a code. `starting`, taken before it, is: whoever
     starts a flow, or ends one so that none may follow from a start under way, waits for that start."""
     device: github.Device | None = None
     kept = github.FAILED
     unkept: str | None = None
-    before: str | None = None
+    before: object = None
     starting = threading.Lock()
     lock = threading.Lock()
     mark = staticmethod(github.signed_mark)
 
     @property
     def error(self):
-        if self.unkept and self.signed() != self.before:
-            self.unkept = ""
+        if self.unkept and (now := self.signed()) is not UNREAD:
+            if self.before is UNREAD:
+                self.before = now
+            elif now != self.before:
+                self.unkept = ""
         return github.failure(self.kept) if self.unkept is None else self.unkept
 
     @error.setter
@@ -964,11 +971,11 @@ class SignIn:
         self.before = self.signed() if self.unkept else None
 
     def signed(self):
-        """The mark of the sign-in kept now; None too when it cannot be read, as a reason must be kept all the same."""
+        """The mark of the sign-in kept now, None when there is none, or UNREAD when the store cannot be read."""
         try:
             return self.mark()
         except Hold:
-            return None
+            return UNREAD
 
     def start(self, flow, *scope):
         """Start `flow`, for an OAuth App with its scope, with `starting` held, and answer its device. When GitHub gives
