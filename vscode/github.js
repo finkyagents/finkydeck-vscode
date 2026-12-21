@@ -129,20 +129,22 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
 
   // The window lost the focus or got it. Back from a page a row opened it checks once, and while a row waits for the App,
   // at most once in CHECK_AGAIN. A check that began before the window was back may have asked GitHub before the App was
-  // installed, so the way back from a page waits for it and checks after it. `answers` says whether the deck does: with
-  // none to ask, what it said last stays.
+  // installed, so the way back from a page waits for it and checks after it; one that began since, running or ended, is
+  // the check it wants. `answers` says whether the deck does: with none to ask, what it said last stays.
   /** @param {boolean} focused @param {() => Promise<boolean>} [answers] */
   async function focus(focused, answers = async () => true) {
     const back = focused && away;
     away = !focused;
-    const early = last.of === deck() ? last.running : null;
+    const early = last;
     if (!back || !(await answers()) || !signedInHere()) return;
     const opened = openedOf === deck();
     if (opened) openedOf = "";
-    if (opened && early && last.running === early) {
-      await early;
-      await recheck();
-    } else if (opened || (waits() && (last.of !== deck() || Date.now() - last.at >= CHECK_AGAIN))) await check();
+    const known = () => last.of === deck(); // whether the latest check was this deck's
+    if (opened) {
+      if (last === early && known()) await last.running;
+      if (last !== early && known() && (last.running || access)) await last.running;
+      else await recheck();
+    } else if (waits() && (!known() || Date.now() - last.at >= CHECK_AGAIN)) await check();
   }
 
   // The offer of a personal account's own Projects board, put away with Keep the issues board, for this deck and that
@@ -227,14 +229,16 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
     const scope = await vscode.window.showQuickPick(wider ? choices.reverse() : choices,
       { title: "What should the sign-in cover?", placeHolder: "The deck uses it for your Projects boards only", ignoreFocusOut: true });
     if (!scope || deck() !== key) return;
+    await offerAgain(key); // a start GitHub refuses too: the deck keeps why, for the row to say
+    if (deck() !== key) return;
     let answer;
     try {
       answer = await call("POST", "/api/signin/board", { private: scope.private });
     } catch (error) {
+      changed();
       vscode.window.showErrorMessage(`The board's sign-in did not start: ${model.redact(error.message)}`);
       return;
     }
-    await offerAgain(key);
     if (mine(key)) own = answer;
     changed();
     await showCode(model.boardCode(answer, Date.now() / 1000), "to sign the deck in for your Projects boards");

@@ -940,35 +940,59 @@ DECK_CALLS = {("GET", "/api/state"): lambda cfg, sent: state_view(cfg), ("POST",
 class SignIn:
     """The device flow under way, and why the last one ended without a sign-in, which the file `kept` in the deck's
     home holds, so a restart still says it, and a sign-in kept by another process, such as `deck signin`, drops it.
-    `unkept` is what that file should say when it could not be written or removed: the deck says it while it runs."""
+    `unkept` is what that file should say when it could not be written or removed: the deck says it while it runs, or
+    until the sign-in kept is no longer `before`, the one of that time, as another process then dropped the reason.
+    `lock` guards the flow and is never held while GitHub is asked for a code. `starting`, taken before it, is: whoever
+    starts a flow, or ends one so that none may follow from a start under way, waits for that start."""
     device: github.Device | None = None
     kept = github.FAILED
     unkept: str | None = None
+    before: str | None = None
+    starting = threading.Lock()
     lock = threading.Lock()
+    mark = staticmethod(github.signed_mark)
 
     @property
     def error(self):
+        if self.unkept and self.signed() != self.before:
+            self.unkept = ""
         return github.failure(self.kept) if self.unkept is None else self.unkept
 
     @error.setter
     def error(self, text):
         self.unkept = None if github.keep_failure(self.kept, text) else text
+        self.before = self.signed() if self.unkept else None
+
+    def signed(self):
+        """The mark of the sign-in kept now; None too when it cannot be read, as a reason must be kept all the same."""
+        try:
+            return self.mark()
+        except Hold:
+            return None
 
     def start(self, flow, *scope):
-        """Start `flow`, for an OAuth App with its scope, with the lock held. When GitHub gives no code, why is kept as
-        for a flow that failed later, and an earlier flow whose code still waits goes on."""
+        """Start `flow`, for an OAuth App with its scope, with `starting` held, and answer its device. When GitHub gives
+        no code, why is kept as for a flow that failed later, and an earlier flow whose code still waits goes on. An
+        answer that comes once the deck stops changes nothing: interrupt says how the earlier flow ended."""
         try:
-            self.device, self.error = flow.start(*scope), ""
+            device = flow.start(*scope)
         except Hold as problem:
-            if pending(self.device) is None:
-                self.device = None
-            self.error = str(problem)
+            with self.lock:
+                if not tools.STOPPING.is_set():
+                    if pending(self.device) is None:
+                        self.device = None
+                    self.error = str(problem)
             events.bump("signin")
             raise
+        with self.lock:
+            if tools.STOPPING.is_set():
+                raise Hold("The deck is stopping")
+            self.device, self.error = device, ""
+        return device
 
     def interrupt(self):
-        """Keep that the deck's stop ended a sign-in under way, whose thread may not get to run again. A start that
-        waits for GitHub holds the lock, and the stop does not wait for it: no one has seen its code."""
+        """Keep that the deck's stop ended a sign-in under way, whose thread may not get to run again. The lock may be
+        held while a sign-in is kept, which the stop does not wait long for."""
         if not self.lock.acquire(timeout=2):
             return
         try:
@@ -982,6 +1006,7 @@ class BoardSignIn(SignIn):
     """The same for the boards of personal accounts, with what the flow under way asks for: whether to cover private
     repositories too."""
     kept = board_signin.FAILED
+    mark = staticmethod(board_signin.mark)
     private = False
 
 
@@ -1008,11 +1033,10 @@ def start_signin(cfg, sent):
     """POST /api/signin: start GitHub's device flow, unless one waits for its code already. A thread of the deck's
     polls GitHub until the code is entered or lapses, then keeps the tokens in the Keychain."""
     not_stopping()
-    with SIGNIN.lock:
-        if SIGNIN.device is None or SIGNIN.device.expires <= time.time():
+    with SIGNIN.starting:
+        if pending(SIGNIN.device) is None:
             flow = github.DeviceFlow(cfg["github_app_client_id"])
-            SIGNIN.start(flow)
-            threading.Thread(target=finish_signin, args=(flow, SIGNIN.device), daemon=True).start()
+            threading.Thread(target=finish_signin, args=(flow, SIGNIN.start(flow)), daemon=True).start()
     events.bump("signin")
     return signin_view(cfg)
 
@@ -1055,7 +1079,7 @@ def finish_signin(flow, device, kept=keep_signin, at=None):
 
 def signout(cfg, sent):
     """POST /api/signout: drop the tokens from the Keychain, and forget a sign-in that waits for its code."""
-    with SIGNIN.lock:
+    with SIGNIN.starting, SIGNIN.lock:
         SIGNIN.device, SIGNIN.error = None, ""
     github.sign_out()
     board.relist()
@@ -1082,15 +1106,16 @@ def start_board_signin(cfg, sent):
     private, changed = sent.get("private", False), sent.get("changed", False)
     if type(private) is not bool or type(changed) is not bool:
         raise Hold("private and changed are true or false")
-    with BOARD_SIGNIN.lock:
+    with BOARD_SIGNIN.starting:
         if changed:
-            BOARD_SIGNIN.device, BOARD_SIGNIN.error, board_signin.TOKEN.ended = None, "", ""
+            with BOARD_SIGNIN.lock:
+                BOARD_SIGNIN.device, BOARD_SIGNIN.error, board_signin.TOKEN.ended = None, "", ""
             board.signin_changed()
         elif pending(BOARD_SIGNIN.device) is None or BOARD_SIGNIN.private != private:
             flow = board_signin.flow(cfg["github_oauth_client_id"])
-            BOARD_SIGNIN.start(flow, board_signin.scope(private))
+            device = BOARD_SIGNIN.start(flow, board_signin.scope(private))
             BOARD_SIGNIN.private = private
-            threading.Thread(target=finish_signin, args=(flow, BOARD_SIGNIN.device, keep_board_signin(private), BOARD_SIGNIN),
+            threading.Thread(target=finish_signin, args=(flow, device, keep_board_signin(private), BOARD_SIGNIN),
                              daemon=True).start()
     events.bump("signin")
     return board_signin_view(cfg)
@@ -1109,7 +1134,7 @@ def keep_board_signin(private):
 
 def board_signout(cfg, sent):
     """POST /api/signout/board: drop the board sign-in from the Keychain, and the boards read with it."""
-    with BOARD_SIGNIN.lock:
+    with BOARD_SIGNIN.starting, BOARD_SIGNIN.lock:
         BOARD_SIGNIN.device, BOARD_SIGNIN.error = None, ""
         board_signin.sign_out()
     board.signin_changed()
@@ -1165,11 +1190,11 @@ def create_app(cfg, sent):
 
 def onboarded(cfg, creation, server):
     """Serve the page until it ends; a created App's settings are taken at once, and Setup reads the sign-in again.
-    A sign-in under way is the old App's: it stops, and the new App is taken, under the lock a sign-in starts under,
-    so the next sign-in is the new App's. The loop never takes that lock under tasks.LOCK, so the order is safe."""
+    A sign-in under way is the old App's: it stops, and the new App is taken, under the locks a sign-in starts under,
+    so the next sign-in is the new App's. The loop never takes those locks under tasks.LOCK, so the order is safe."""
     onboard.serve(creation, server, tools.STOPPING.is_set)
     if creation.app is not None:
-        with SIGNIN.lock, tasks.LOCK:
+        with SIGNIN.starting, SIGNIN.lock, tasks.LOCK:
             SIGNIN.device, SIGNIN.error = None, ""
             reload(cfg)
 

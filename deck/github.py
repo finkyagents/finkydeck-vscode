@@ -432,6 +432,13 @@ def stored(service=KEYCHAIN, kind: type = Pair, again=SIGN_IN):
     return pair
 
 
+def signed_mark():
+    """What tells the App's sign-in kept now from any other, or None when there is none: a digest of its token, so that
+    no token is held for it. A refresh changes it too."""
+    pair = stored()
+    return pair and hashlib.sha256(pair.access.encode()).hexdigest()
+
+
 def fresh(pair):
     return pair.expires is None or pair.expires - time.time() > MARGIN
 
