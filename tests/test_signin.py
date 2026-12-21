@@ -348,6 +348,28 @@ class SignInTest(Keychain, DeckTest):
             self.assertIsNone(web.SIGNIN.device)
             self.assertRegex(web.SIGNIN.error, "^Could not reach GitHub to sign in")
 
+    def test_a_reason_the_home_did_not_take_outlives_a_keychain_that_cannot_be_read_for_a_while(self):
+        locked = patch("deck.system.keychain_read", side_effect=OSError("locked"))
+        sign_ins = (("SIGNIN", web.SignIn, web.signin_view, lambda token: github.sign_in(github.Pair(token, None, None, None))),
+                    ("BOARD_SIGNIN", web.BoardSignIn, lambda: web.board_signin_view({}),
+                     lambda token: board_signin.keep(board_signin.Kept(token, None, None, None, ["project"], CLIENT))))
+        for name, kind, view, keep in sign_ins:
+            for signed in (False, True):
+                for unread_at_first in (False, True):  # whether the Keychain could be read as the sign-in failed
+                    with self.subTest(name=name, signed=signed, unread_at_first=unread_at_first), \
+                            patch.object(web, name, kind()), patch("sys.stderr", io.StringIO()):
+                        self.keychain.clear()
+                        if signed:
+                            keep(NEW)
+                        with patch("deck.config.write_private", side_effect=OSError("disk full")), \
+                                locked if unread_at_first else contextlib.nullcontext():
+                            getattr(web, name).error = "GitHub's sign-in refused it"
+                        with locked, self.assertRaisesRegex(tools.Hold, "locked"):
+                            view()
+                        self.assertEqual([view()["error"], view()["error"]], ["GitHub's sign-in refused it"] * 2)
+                        keep(ACCESS)
+                        self.assertEqual((view()["signed_in"], view()["error"]), (True, ""))
+
     def test_a_token_github_refuses_early_is_refreshed_on_the_next_call(self):
         github.sign_in(github.Pair(ACCESS, time.time() + 28800, REFRESH, time.time() + 3600))
         api = Double((401, {"message": "Bad credentials"}, {}), (200, {}, {}))
