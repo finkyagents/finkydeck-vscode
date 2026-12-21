@@ -139,7 +139,12 @@ def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None
     args = [str(arg) for arg in args]
     shown = redact(shown or " ".join(args[:3]))  # the command's own arguments can hold a secret
     try:
-        done = spawn(system.startable(args), cwd, timeout, env, pass_fds=pass_fds, **({} if raw else {"text": True, "encoding": "utf-8"}))
+        command = system.startable(args)
+    except ValueError:  # it would quote the argument: a prompt, say, which is not to be shown
+        raise Hold(f"`{shown}` cannot start: Windows runs it through cmd.exe, which cannot pass on an argument with a "
+                   "line break. Install it as a program, or with npm's own launcher, which the deck starts with node") from None
+    try:
+        done = spawn(command, cwd, timeout, env, pass_fds=pass_fds, **({} if raw else {"text": True, "encoding": "utf-8"}))
     except subprocess.TimeoutExpired as error:
         raise Hold(f"`{shown}` gave no answer in {timeout} seconds") from error
     if done.returncode:

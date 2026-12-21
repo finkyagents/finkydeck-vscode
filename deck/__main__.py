@@ -130,9 +130,11 @@ def skill_checks(cfg, name):
             for kind, skill in project["workflows"].items() if skill]
 
 
-def warn(name, label, fix, detail=""):
-    """A check that warns and passes: one Setup in the sidebar shows from its own GitHub rows instead."""
-    return {"id": name, "label": label, "ok": True, "warn": True, "fix": fix, "detail": detail}
+def warn(name, label, fix, detail="", optional=False):
+    """A check that warns and passes: one Setup in the sidebar shows from its own GitHub rows instead. An `optional`
+    one Setup lists as an offer, apart from the rows the deck needs fixed."""
+    return {"id": name, "label": label, "ok": True, "warn": True, "fix": fix, "detail": detail,
+            **({"optional": True} if optional else {})}
 
 
 # What an installation lacks that keeps a board from the App, from github.access: what it lacks, and the fix.
@@ -226,7 +228,7 @@ def copilot_signin(name, signed):
         return warn(f"copilot-signin-{name}", label, "copilot login",
                     "The deck cannot tell: it cannot ask Windows Credential Manager whether it keeps the credential of "
                     "an account `copilot login` stored without reading it, or Copilot's config.json cannot be read, and "
-                    "gh showed no sign-in. A turn or review that finds none says so")
+                    "gh is not signed in or `gh auth token` did not answer. A turn or review that finds none says so", optional=True)
     return check(f"copilot-signin-{name}", label, signed, "copilot login", why.get(signed, ""))
 
 
@@ -241,7 +243,7 @@ def bypass_checks(cfg):
     if tools.bypass_accepted():
         return [check("claude-bypass", label, True)]
     return [warn("claude-bypass", label, tools.BYPASS_ACCEPT, "run it once in a terminal and accept the disclaimer: "
-                 f"until then Claude Code starts no background session in bypassPermissions ({tools.BYPASS_SETTING})")]
+                 f"until then Claude Code starts no background session in bypassPermissions ({tools.BYPASS_SETTING})", optional=True)]
 
 
 def agent_checks(cfg):

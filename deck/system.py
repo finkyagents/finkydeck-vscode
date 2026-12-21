@@ -116,8 +116,14 @@ def startable(args):
     return f'"{os.environ.get("COMSPEC") or "cmd.exe"}" /d /e:on /v:off /s /c "{line}"'
 
 
-# How an npm launcher ends: the node it found and its package's script, given the launcher's own arguments
-NPM_SCRIPT = re.compile(r'"%~?dp0%?\\([^"%]+\.[cm]?js)"\s+%\*')
+# The whole of npm's launcher for a package's script run by node alone, as npm writes it, older and newer: one that
+# also sets a variable, gives node a flag, starts another program or runs a step of its own does not match.
+NPM_LAUNCHER = re.compile(
+    r'@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\n\n'
+    r'IF EXIST "%dp0%\\node\.exe" \(\n  SET "_prog=%dp0%\\node\.exe"\n\) ELSE \(\n  SET "_prog=node"\n'
+    r'(?:  SET PATHEXT=%PATHEXT:;\.JS;=;%\n)?\)\n\n'
+    r'endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & (?:set PATHEXT=%PATHEXT:;\.JS;=;% & )?'
+    r'"%_prog%" +"%dp0%\\([^"%\n]+\.[cm]?js)" %\*\n?', re.IGNORECASE)
 
 
 def resolved(args):
@@ -134,11 +140,12 @@ def resolved(args):
 
 def npm_script(launcher):
     """The node and the script the npm launcher `launcher` starts, the node beside it first as the launcher takes it;
-    None for a launcher of another kind, or with no node to start."""
+    None for a launcher of another kind, which runs as it is, or with no node to start."""
     try:
-        found = NPM_SCRIPT.search(Path(launcher).read_text(encoding="utf-8", errors="replace"))
+        text = Path(launcher).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
+    found = NPM_LAUNCHER.fullmatch(text.replace("\r\n", "\n"))
     beside = Path(launcher).parent / "node.exe"
     node = str(beside) if beside.is_file() else program("node")
     return [node, str(Path(launcher).parent / found[1])] if found and node else None
@@ -583,8 +590,11 @@ def began_at(pid):
 
 
 def environment(pid):
-    """The environment a process of ours was started with, read from the kernel (sysctl KERN_PROCARGS2).
-    An OSError when it cannot be read: no such process, or one that is not ours."""
+    """The environment a process of ours was started with, read from the kernel (sysctl KERN_PROCARGS2), on Windows
+    from the process itself (windows_environment). An OSError when it cannot be read: no such process, or one that
+    is not ours."""
+    if WINDOWS:
+        return windows_environment(pid)
     libc = ctypes.CDLL(None, use_errno=True)
     size = ctypes.c_size_t(1 << 20)  # ARG_MAX on macOS
     buffer = ctypes.create_string_buffer(size.value)
@@ -750,7 +760,9 @@ def kernel32():
              "QueryInformationJobObject": (flag, (handle, flag, out, number, out)),
              "IsProcessInJob": (flag, (handle, handle, ctypes.POINTER(flag))), "OpenProcess": (handle, (number, flag, number)),
              "WaitForSingleObject": (number, (handle, number)), "GenerateConsoleCtrlEvent": (flag, (number, number)),
-             "GetProcessTimes": (flag, (handle, *[ctypes.POINTER(ctypes.c_uint64)] * 4)), "CloseHandle": (flag, (handle,))}
+             "GetProcessTimes": (flag, (handle, *[ctypes.POINTER(ctypes.c_uint64)] * 4)), "CloseHandle": (flag, (handle,)),
+             "ReadProcessMemory": (flag, (handle, out, out, ctypes.c_size_t, out)),
+             "NtQueryInformationProcess": (ctypes.c_int32, (handle, flag, out, number, out))}
     found = {}
     for name, (result, arguments) in [*calls.items(), ("NtResumeProcess", (ctypes.c_int32, (handle,)))]:
         call = getattr(ctypes.WinDLL("ntdll" if name.startswith("Nt") else "kernel32", use_last_error=True), name)
@@ -935,6 +947,49 @@ def windows_began_at(pid):
         if process is None or not windows.GetProcessTimes(process, *map(ctypes.pointer, times)):
             return None
     return times[0].value // 10**7 - EPOCH
+
+
+PROCESS_VM_READ = 0x10
+# Where a process keeps its environment, by the width of a pointer: its parameters' address in its PEB, then the
+# environment block's address and its size in bytes in those parameters (RTL_USER_PROCESS_PARAMETERS)
+PROCESS_PARAMETERS = {8: (0x20, 0x80, 0x3F0), 4: (0x10, 0x48, 0x290)}
+
+
+def windows_environment(pid):
+    """The environment process `pid` was started with, read from its memory: its PEB points at its parameters, and
+    those at its environment block, NAME=value strings each ended by a NUL. Windows reads a name without regard to
+    case, so each comes in upper case, as os.environ gives the deck's own; one that starts with = is a drive's
+    working folder, not a variable."""
+    windows, width = kernel32(), ctypes.sizeof(ctypes.c_void_p)
+    access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ
+    with opened(windows.OpenProcess(access, 0, pid) if 0 < pid < 2**32 else None) as process:
+        if process is None:
+            raise OSError(errno.ESRCH, f"Windows did not open process {pid} (error {last_error()})")
+
+        def read(address, size):
+            buffer = ctypes.create_string_buffer(size)
+            if not windows.ReadProcessMemory(process, address, ctypes.cast(buffer, ctypes.c_void_p), size, None):
+                raise OSError(errno.EIO, f"Windows did not read the memory of process {pid} (error {last_error()})")
+            return buffer.raw
+
+        def pointer(address):
+            return int.from_bytes(read(address, width), sys.byteorder)
+        basic = (ctypes.c_void_p * 6)()  # PROCESS_BASIC_INFORMATION: the PEB's address is its second field
+        if windows.NtQueryInformationProcess(process, 0, ctypes.cast(basic, ctypes.c_void_p), ctypes.sizeof(basic), None) \
+                or not basic[1]:
+            raise OSError(errno.EIO, f"Windows did not say where process {pid} keeps its parameters")
+        in_peb, block_at, size_at = PROCESS_PARAMETERS[width]
+        parameters = pointer(basic[1] + in_peb)
+        block, size = pointer(parameters + block_at), pointer(parameters + size_at)
+        raw = read(block, size) if block and size else b""
+    found = {}
+    for entry in raw[:len(raw) // 2 * 2].decode("utf-16-le", "surrogatepass").split("\0"):
+        if not entry:
+            break
+        name, sep, value = entry.partition("=")
+        if sep and name:
+            found[name.upper()] = value
+    return found
 
 
 def remove_tree(path, seconds=10):
