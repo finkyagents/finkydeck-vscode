@@ -217,6 +217,8 @@ class CommandLineTest(DeckTest):
         with patch.object(system, "WINDOWS", True):
             unsure, signed_out = cli.copilot_signin("demo", None), cli.copilot_signin("demo", False)
         self.assertEqual((unsure["ok"], unsure.get("warn"), unsure["fix"]), (True, True, "copilot login"))
+        self.assertIn("cannot tell", unsure["detail"])
+        self.assertIn("config.json cannot be read", unsure["detail"])
         self.assertIn("Credential Manager", unsure["detail"])
         self.assertNotIn("Keychain", unsure["label"] + unsure["detail"])
         self.assertFalse(signed_out["ok"])
@@ -329,8 +331,10 @@ class CommandLineTest(DeckTest):
         environment = {"PATH": f"{bin_}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": str(root)}
         with patch.dict(os.environ, environment, clear=True), patch.dict(tools._signed_in, clear=True):
             signin = {item["id"]: item for item in cli.doctor()["checks"]}["copilot-signin-demo"]
-        # Not shown as signed in: Setup lists it, saying the deck cannot tell.
-        self.assertEqual((signin["ok"], signin["fix"]), (False, "copilot login"))
+        # Not shown as signed in: Setup lists it, saying the deck cannot tell; on Windows, where the deck cannot ask
+        # Credential Manager either, as a warning.
+        self.assertEqual((signin["ok"], signin.get("warn"), signin["fix"]), (True, True, "copilot login") if WINDOWS
+                         else (False, None, "copilot login"))
         self.assertIn("cannot tell", signin["detail"])
 
     def test_example_config_matches_init(self):
