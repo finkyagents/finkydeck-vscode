@@ -3391,6 +3391,33 @@ class TasksTest(ProjectTest):
     def test_reject_stops_a_session_that_retry_queued_for_its_wake(self):
         self.rejected_before_its_wake(retried=True)
 
+    def test_reject_keeps_the_worktree_while_a_session_held_before_its_wake_cannot_be_stopped(self):
+        _limit, home = self.rate_limited_job()
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+
+        def stop(session, pass_env=()):
+            raise tools.Hold(f"`claude stop {session}` failed")
+
+        def lists(state):
+            return patch("deck.tools.sessions", lambda *_: [{"id": "id0", "state": state}])
+        with patch.object(Path, "home", lambda: home), patch("deck.tools.stop", stop), \
+                patch.dict(tools._admission, self.windows(3, None, time.time() + 60)):
+            self.fake.versions["claude"] = "2.0.1"
+            tools._versions.clear()
+            task, = self.tick("blocked")
+            for state in ("held", "queued"):
+                with self.subTest(state), lists("working"):
+                    self.assertEqual((task["state"], task["unwoken"]), (state, True))
+                    with self.assertRaisesRegex(tools.Hold, "Could not stop the session id0, which still works"):
+                        tasks.reject(self.cfg, task)
+                    self.assertEqual((task["state"], tasks.work(task).exists()), (state, True))
+                if state == "held":
+                    tasks.retry(self.cfg, task)
+            with lists("stopped"):  # it ended by itself: a stop that fails is no reason to keep the worktree
+                tasks.reject(self.cfg, task)
+        self.assertEqual((task["state"], tasks.work(task).exists()), ("rejected", False))
+
     def test_a_reading_with_only_a_weekly_window_wakes_a_rate_limited_session(self):
         # A subscription with no 5-hour limit reports only its weekly window.
         _limit, home = self.rate_limited_job()

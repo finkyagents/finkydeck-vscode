@@ -1009,8 +1009,9 @@ class VersionTest(ToolsTest):
         self.assertFalse(tools.older("copilot", ""))
 
     # Absolute folders with what PowerShell reads as syntax: a variable, an escape, and each quote it takes for ' or ".
-    ODD_HOME = str(Path(Path.cwd().anchor, "agents", "$HOME `n 100% o'neil \u2018a\u2019 \u201cb\u201d"))
-    ODD_BIN = str(Path(Path.cwd().anchor, "agents", "$(1+1) `t bin"))
+    # And what cmd.exe fills in, even inside double quotes: %NAME%, and !NAME! where it was started with /v:on.
+    ODD_HOME = str(Path(Path.cwd().anchor, "agents", "$HOME `n 100% !NAME! o'neil \u2018a\u2019 \u201cb\u201d"))
+    ODD_BIN = str(Path(Path.cwd().anchor, "agents", "$(1+1) `t !PATH! bin"))
 
     def test_an_agent_is_updated_by_what_installed_it(self):
         links = r"C:\Users\me\AppData\Local\Microsoft\WinGet\Links"
@@ -1078,12 +1079,23 @@ class VersionTest(ToolsTest):
                 command = system.update_command("codex", str(program.relative_to(home)))
         self.assertNotIn("CODEX_INSTALL_DIR", command)
 
+    def test_codex_s_installer_is_told_the_whole_folder_of_a_command_on_another_windows_drive(self):
+        root = Path(os.path.realpath(self.temp.name))
+        # D:tools is a folder of the one the deck last had on D:, which only Windows knows. Path.absolute() leaves
+        # such a path as it is on Python 3.11, so what Windows answers is given here for every Python.
+        named, real = str(Path("D:tools/codex.exe")), os.path.abspath
+        with patch.object(system, "WINDOWS", True), \
+                patch("deck.system.os.path.abspath",
+                      lambda path: str(root / "work/tools/codex.exe") if str(path) == named else real(path)):
+            command = system.codex_installer(str(root / "home"), named)
+        self.assertIn(f"Set-Item Env:CODEX_INSTALL_DIR {system.powershell_text(str(root / 'work/tools'))}; ", command)
+
     def test_the_windows_command_keeps_a_path_out_of_reach_of_the_shell_it_is_pasted_into(self):
         with patch.object(system, "WINDOWS", True):
             command = system.codex_installer(self.ODD_HOME, str(Path(self.ODD_BIN, "codex")))
         said = command.split('"')
         self.assertEqual(len(said), 3)
-        self.assertNotRegex(said[1], "[$`%\u2018-\u201e]")
+        self.assertNotRegex(said[1], "[$`%!\u2018-\u201e]")
 
     @unittest.skipUnless(shutil.which("powershell") or shutil.which("pwsh"), "needs PowerShell")
     def test_powershell_hands_codex_s_installer_a_path_with_its_own_syntax_unchanged(self):
