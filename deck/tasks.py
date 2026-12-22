@@ -3386,7 +3386,10 @@ def reject(cfg, task):
     require(task, "queued", "working", "linting", "testing", "reviewing", "ready", "held", "answered")
     halt_stray(cfg, task)
     # A session held before its wake was never stopped, and you may have attached to it since and told it to go on.
-    if task.get("session_id") and (task["state"] == "working" or task.get("unwoken")):
+    # While it still works, its worktree stays.
+    if task.get("session_id") and task.get("unwoken"):
+        halt(cfg, task)
+    elif task.get("session_id") and task["state"] == "working":
         with contextlib.suppress(Hold):
             worker(task).stop(task["session_id"], passed_env(cfg))
     finish(cfg, task, "rejected")

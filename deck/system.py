@@ -63,8 +63,8 @@ OWN_UPDATE = {"claude": "claude update", "copilot": "copilot update"}
 # Codex's own installer keeps each release in <CODEX_HOME>/packages/standalone, and links the command to it.
 CODEX_STANDALONE = re.compile(r"(.+)[\\/]packages[\\/]standalone[\\/]")
 # What a command pasted into PowerShell or cmd.exe cannot hold inside its double quotes as it is: what starts a variable
-# or an escape there, and every character PowerShell takes for a quote.
-PASTED_SYNTAX = re.compile("[$`%'\u2018-\u201b\u201c-\u201e]")
+# or an escape there, "!" in a cmd.exe started with /v:on among them, and every character PowerShell takes for a quote.
+PASTED_SYNTAX = re.compile("[$`%!'\u2018-\u201b\u201c-\u201e]")
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")  # the folders a login service's PATH ends with
 
 
@@ -88,7 +88,10 @@ def update_command(name, path):
 def codex_installer(home, path):
     """Codex's own installer, which updates the copy it keeps in `home` and starts from `path`. It is told that home,
     and the folder of the command, where a terminal that sets neither would have it install another copy instead."""
-    path = Path(path).absolute()  # a relative PATH entry is one from the deck's folder, not from the terminal's
+    # A relative PATH entry is one from the deck's folder, not from the terminal's. Windows itself is asked for its own:
+    # Path.absolute() leaves D:tools, from the folder last used on that drive, as it is on Python 3.11. Elsewhere abspath
+    # would drop a ".." after a link, and so name another folder.
+    path = Path(os.path.abspath(path)) if WINDOWS else Path(path).absolute()  # noqa: PTH100 -- resolve follows links
     bin_ = (Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local", "Programs/OpenAI/Codex/bin") if WINDOWS
             else Path.home() / ".local/bin")
     named = [("CODEX_HOME", home, Path.home() / ".codex")]
