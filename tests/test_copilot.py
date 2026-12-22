@@ -22,11 +22,17 @@ OWN = "3c688d3c-5087-4907-abb4-5954d325c53e"
 # The fake copilot: names its arguments, the DECK_PASS_ variables it was given, the home it keeps its sessions in and the
 # folders it looks for added skills in (COPILOT_SKILLS_DIRS, a comma-separated list), starts a session (or resumes the one --session-id names), calls a
 # tool, waits for its gate file, then ends as the gate's text says: "" done, "limit" at a rate limit, "fail"
-# on a model that is not there. Its AI credits so far are counted across the session's turns, as Copilot's are.
+# on a model that is not there. With a file "refused" beside the gate it knows no option of the name in it, and
+# --version prints what the file "version" there holds. Its AI credits so far are counted across the session's turns, as Copilot's are.
 FAKE = textwrap.dedent("""\
     import json, os, pathlib, sys, time
     gate = pathlib.Path(GATE)
     args = sys.argv[1:]
+    if args == ["--version"]:
+        print(f"GitHub Copilot CLI {gate.with_name('version').read_text(encoding='utf-8')}.")
+        sys.exit()
+    if (refused := gate.with_name("refused")).exists():
+        sys.exit(f"error: unknown option '{refused.read_text(encoding='utf-8')}'")
     resumed = next((arg.partition("=")[2] for arg in args if arg.startswith("--session-id=")), "")
     prompt = next(arg.partition("=")[2] for arg in args if arg.startswith("--prompt="))
     own = resumed or OWN
@@ -52,6 +58,8 @@ FAKE = textwrap.dedent("""\
     say("result", sessionId=own, exitCode=code, usage={"premiumRequests": 1})
     sys.exit(code)
     """)
+
+READ_VERSION = tools.version  # the deck's own, which FakeTools stands in for
 
 
 def as_kept(mode):
@@ -646,6 +654,32 @@ class CopilotTaskTest(ProjectTest):
                          [["DECK_PASS_DEMO"], ["DECK_PASS_DEMO"]])
         self.copilot.gate.write_text("", encoding="utf-8")
         self.pass_until(number, lambda task: task["state"] == "answered")
+
+    def test_a_copilot_older_than_the_deck_needs_holds_its_task_before_a_worktree_is_made_and_retry_starts_it_once_updated(self):
+        version = self.copilot.gate.with_name("version")
+        version.write_text("1.0.90", encoding="utf-8")
+        with patch("deck.tools.version", READ_VERSION):
+            number = tasks.add(self.cfg, "demo", "command", "Say hello", "Say hello")["id"]
+            task = self.pass_until(number, lambda task: task["state"] != "queued")
+            self.assertEqual((task["state"], task["held_from"], tasks.work(task).exists()), ("held", "queued", False))
+            self.assertEqual(task["reason"], f"`copilot` is 1.0.90, older than {tools.LEAST['copilot']}, the least the deck needs. "
+                                             "Update it with `copilot update`, then Retry.")
+            version.write_text(tools.LEAST["copilot"], encoding="utf-8")
+            tasks.retry(self.cfg, task)
+            task = self.pass_until(number, lambda task: task["state"] != "queued")
+        self.assertEqual((task["state"], tasks.work(task).exists()), ("working", True))
+
+    def test_a_turn_that_ends_on_an_option_copilot_does_not_know_holds_its_task_naming_it_and_the_update(self):
+        refused = self.copilot.gate.with_name("refused")
+        refused.write_text("--assisted-approval", encoding="utf-8")
+        number = tasks.add(self.cfg, "demo", "command", "Say hello", "Say hello")["id"]
+        task = self.pass_until(number, lambda task: task["state"] not in ("queued", "working"))
+        self.assertEqual((task["state"], task["reason"]),
+                         ("held", "Copilot does not know --assisted-approval: update it with `copilot update`"))
+        # A turn that ran and then failed, whatever its output quotes, is no refused option.
+        path = turns.session_folder(task["session_id"])
+        (path / "1.jsonl").write_text('{"type": "session.start", "data": {}}\n', encoding="utf-8")
+        self.assertEqual(workers.named("copilot").refused(task["session_id"]), "")
 
     def test_copilot_s_sign_in_is_read_with_its_own_project_s_pass_env_before_it_starts(self):
         self.cfg["projects"]["other"] = self.cfg["projects"]["demo"] | {"pass_env": ["COPILOT_GITHUB_TOKEN"],

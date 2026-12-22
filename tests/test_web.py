@@ -971,6 +971,23 @@ class AgentTest(ApiTest):
         task, = self.pass_()
         self.assertEqual((task["state"], len(self.fake.launched)), ("working", 1))
 
+    def test_an_agent_too_old_holds_the_task_or_the_review_that_needs_it_until_it_is_updated(self):
+        self.fake.versions["claude"] = "2.0.1"
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.pass_()
+        self.assertEqual((task["state"], task["held_from"], self.fake.launched), ("held", "queued", []))
+        self.assertIn("`claude` is 2.0.1, older than", task["reason"])
+        self.fake.versions["claude"] = tools.LEAST["claude"]
+        tasks.retry(self.cfg, task)
+        task, = self.pass_()
+        self.assertEqual(task["state"], "working")
+        self.edit(task, "one\n")
+        self.tick("done")  # the report: tests
+        self.fake.versions["codex"] = "0.1.0"
+        task, = self.tick("done")  # tests: Codex
+        self.assertEqual((task["state"], task["held_from"], self.fake.reviews), ("held", "reviewing", []))
+        self.assertIn("`codex` is 0.1.0, older than", task["reason"])
+
     def test_a_merge_that_waits_for_the_required_checks_says_so_on_the_card_and_the_page(self):
         call = self.api()
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")

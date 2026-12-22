@@ -1077,6 +1077,14 @@ test("Setup lists each failing check with its fix, and nothing once all pass", (
   assert.equal(running.setup.length, 2);
 });
 
+test("Setup shows an agent too old for the deck with its update command as text to copy, not a button or a deck line", () => {
+  const old = { id: "agent-copilot", label: "Agent copilot: installed, 1.0.90, signed in; can work and review", ok: false,
+                fix: "winget upgrade GitHub.Copilot", detail: "`copilot` is 1.0.90, older than 1.0.104, the least the deck needs" };
+  const [row] = model.setupRows({ report: { ok: false, checks: [old] } }, { deck: "running" });
+  assert.deepEqual([row.id, row.label, row.fix, row.detail, row.action, row.optional],
+                   [old.id, old.label, old.fix, old.detail, undefined, undefined]);
+});
+
 test("Setup shows a warning doctor marks optional as an optional row with its fix and why, and no other warning", () => {
   const copilot = { id: "copilot-signin-demo", label: "Project demo: Copilot CLI signed in", ok: true, warn: true, fix: "copilot login",
                     detail: "The deck cannot tell: it cannot ask Windows Credential Manager", optional: true };

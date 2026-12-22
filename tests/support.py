@@ -122,7 +122,7 @@ class DeckTest(unittest.TestCase):
         tokens.pair(TOKEN, "test")
 
     def fake_tools(self):
-        """Stand FakeTools in for deck.tools' launch, run, stop, start_review, start_tests and signed_in, and for the GitHub
+        """Stand FakeTools in for deck.tools' launch, run, stop, start_review, start_tests, signed_in and version, and for the GitHub
         client of the deck's issue and label calls, while the test runs."""
         from deck import github, tools  # here, not at the top: the config, redaction and token tests need none of it
 
@@ -130,11 +130,14 @@ class DeckTest(unittest.TestCase):
         client = github.Client(Mock(cached=True, token=Mock(return_value=github.Token("fake-token", None))), handlers=(FakeAPI(fake),))
         for name, stand_in in (("tools.launch", fake.launch), ("tools.run", fake.run), ("tools.stop", fake.stop),
                                ("tools.start_review", fake.start_review), ("tools.start_tests", fake.start_tests),
-                               ("tools.signed_in", fake.signed_in),
+                               ("tools.signed_in", fake.signed_in), ("tools.version", fake.version),
                                ("github.client", lambda: client)):
             patcher = patch(f"deck.{name}", stand_in)
             patcher.start()
             self.addCleanup(patcher.stop)
+        read = patch.dict(tools._versions, clear=True)  # the versions an earlier test's agents said
+        read.start()
+        self.addCleanup(read.stop)
         return fake
 
 
@@ -302,6 +305,7 @@ class FakeTools:
         self.may_bypass = False  # the account may merge past the base branch's rules, as an administrator may
         self.passes_before_auto = False  # the last required check passes after the deck read the pull request, before auto-merge
         self.login = "me"  # whom the token GitHub is called with belongs to
+        self.versions = {}  # agent -> the version its command line says; unread when not here
         self.repo_labels = [value for key, value in config.DEFAULTS["labels"].items() if key != "section"]  # the repository's
 
     def launch(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=()):
@@ -316,6 +320,9 @@ class FakeTools:
     def signed_in(self, agent, pass_env=(), fresh=False):
         self.asked_signin.append(agent)
         return agent not in self.signed_out and not (fresh and agent in self.signed_out_since)
+
+    def version(self, agent, pass_env=()):
+        return self.versions.get(agent, "")
 
     def start_review(self, cwd, result, prompt, model, effort="", timeout=None, pass_env=()):
         self.review_args.append((model, effort))

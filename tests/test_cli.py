@@ -192,7 +192,7 @@ class CommandLineTest(DeckTest):
         # Copilot's install is on its agent row alone; its sign-in on a row for each project that runs it.
         self.assertNotIn("tool-copilot", checks)
         self.assertEqual(checks["agent-copilot"]["label"],
-                         "Agent copilot: installed, sign-in read for each project that runs it; can work and review")
+                         "Agent copilot: installed, version unknown, sign-in read for each project that runs it; can work and review")
         signin = checks["copilot-signin-demo"]
         self.assertEqual((signin["ok"], signin["fix"], signin["label"]), (False, "copilot login", "Project demo: Copilot CLI signed in"))
         self.assertIn("gh is not signed in", signin["detail"])
@@ -266,7 +266,7 @@ class CommandLineTest(DeckTest):
         bin_.mkdir()
 
         def program(name, code):  # prints a token, as a status command may, and exits with `code`
-            fake_command(bin_ / name, f"#!/bin/sh\necho {token}\necho {token} >&2\nexit {code}\n")
+            fake_command(bin_ / name, f"#!/bin/sh\necho {token}\necho {token} >&2\n[ \"$1\" = --version ] && echo 9.9.9 && exit 0\nexit {code}\n")
 
         def doctor(*args):
             done = subprocess.run([sys.executable, "-m", "deck", "doctor", *args], cwd=ROOT, capture_output=True,
@@ -285,18 +285,50 @@ class CommandLineTest(DeckTest):
         claude, codex, copilot = rows["agent-claude"], rows["agent-codex"], rows["agent-copilot"]
         # The worker the deck runs is signed out: a warning with its fix, which leaves doctor passing as it was.
         self.assertEqual((claude["ok"], claude.get("warn"), claude["fix"]), (True, True, "claude auth login"))
-        self.assertEqual(claude["label"], "Agent claude: installed, signed out; can work and review")
+        self.assertEqual(claude["label"], "Agent claude: installed, 9.9.9, signed out; can work and review")
         self.assertIn("worker", claude["detail"])
         self.assertEqual((codex["ok"], codex.get("warn"), codex["fix"]), (True, None, ""))
-        self.assertEqual(codex["label"], "Agent codex: installed, signed in; can review")
+        self.assertEqual(codex["label"], "Agent codex: installed, 9.9.9, signed in; can review")
         # An agent no role runs is reported, with nothing to fix.
         self.assertEqual((copilot["ok"], copilot.get("warn"), copilot["fix"]), (True, None, ""))
         self.assertEqual(copilot["label"], "Agent copilot: not installed; can work and review")
-        self.assertIn("WARN Agent claude: installed, signed out; can work and review - claude auth login", doctor())
+        self.assertIn("WARN Agent claude: installed, 9.9.9, signed out; can work and review - claude auth login", doctor())
         # A reviewer that is not installed warns with its install command.
         (bin_ / "codex").unlink()
         codex = {item["id"]: item for item in json.loads(doctor("--json"))["checks"]}["agent-codex"]
         self.assertEqual((codex["ok"], codex.get("warn"), codex["fix"]), (True, True, system.INSTALL["codex"]))
+
+    def test_doctor_fails_an_agent_too_old_for_a_role_warns_for_one_no_role_uses_and_for_a_version_it_cannot_read(self):
+        bin_, least = Path(self.temp.name) / "bin", tools.LEAST["copilot"]
+        bin_.mkdir()
+
+        def row(printed, uses=("project demo's worker",)):
+            fake_command(bin_ / "copilot", f"#!/bin/sh\necho '{printed}'\n")
+            with patch.dict(os.environ, {"PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}"}):
+                return cli.agent_check("copilot", tools.agents(("copilot",))["copilot"], list(uses))
+
+        old = row("GitHub Copilot CLI 1.0.90.")
+        self.assertEqual((old["ok"], old.get("warn"), old["fix"]), (False, None, "copilot update"))
+        self.assertIn("installed, 1.0.90, ", old["label"])
+        self.assertIn(f"`copilot` is 1.0.90, older than {least}, the least the deck needs", old["detail"])
+        self.assertIn("project demo's worker", old["detail"])
+        unused = row("GitHub Copilot CLI 1.0.90.", uses=())
+        self.assertEqual((unused["ok"], unused.get("warn"), unused["fix"]), (True, True, "copilot update"))
+        for version in (least, "1.0.1000", "2.0.0"):
+            new = row(f"GitHub Copilot CLI {version}.")
+            self.assertEqual((new["ok"], new.get("warn"), new["fix"]), (True, None, ""), version)
+            self.assertIn(f"installed, {version}, ", new["label"])
+        unknown = row("")
+        self.assertEqual((unknown["ok"], unknown.get("warn")), (True, True))
+        self.assertIn("version unknown", unknown["label"])
+        self.assertIn("copilot --version", unknown["fix"])
+
+    def test_the_fix_of_an_agent_too_old_is_the_update_command_of_what_installed_it_on_macos_and_windows(self):
+        for path, fix in (("/opt/homebrew/Caskroom/copilot-cli/1.0.90/copilot", "brew upgrade copilot-cli"),
+                          (r"C:\Users\me\AppData\Local\Microsoft\WinGet\Links\copilot.exe", "winget upgrade GitHub.Copilot")):
+            with patch("deck.system.os.path.realpath", lambda path: path):
+                row = cli.agent_check("copilot", {"path": path, "signed_in": None, "version": "1.0.90"}, ["the deck's worker"])
+            self.assertEqual((row["ok"], row["fix"]), (False, fix))
 
     def test_doctor_reads_each_copilot_project_s_sign_in_with_that_project_s_own_pass_env(self):
         root = Path(self.temp.name)

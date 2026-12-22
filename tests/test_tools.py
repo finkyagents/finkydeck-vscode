@@ -888,6 +888,92 @@ class SignInTest(ToolsTest):
         self.assertEqual(len(asked), 2)
 
 
+class VersionTest(ToolsTest):
+    def setUp(self):
+        super().setUp()
+        for patcher in (patch.dict(tools._versions, clear=True), patch("deck.system.program", lambda name: f"/bin/{name}")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def says(self, *replies):
+        """A spawn that answers each `--version` with the next (exit code, output), noting what it ran."""
+        asked, replies = [], list(replies)
+
+        def spawn(args, cwd=None, timeout=60, env=None, **output):
+            asked.append((args, env))
+            code, printed = replies.pop(0)
+            if isinstance(code, BaseException):
+                raise code
+            return subprocess.CompletedProcess(args, code, printed, "")
+        return asked, patch("deck.tools.spawn", spawn)
+
+    def test_each_agent_s_version_is_read_from_its_own_words_in_its_own_environment(self):
+        for name, printed, version in (("claude", "2.1.355 (Claude Code)\n", "2.1.355"), ("codex", "codex-cli 0.171.0\n", "0.171.0"),
+                                       ("copilot", "GitHub Copilot CLI 1.0.120.\nRun 'copilot update' to check for updates.\n", "1.0.120")):
+            asked, spawn = self.says((0, printed))
+            with spawn, patch.dict(os.environ, {"PATH": "/bin", "PROXY": "p", "GH_TOKEN": "gho_x"}, clear=True), \
+                    patch("deck.system.startable", list):
+                self.assertEqual(tools.version(name, ("PROXY",)), version)
+            self.assertEqual(asked, [([name, "--version"], {"PATH": "/bin", "PROXY": "p"})])
+
+    def test_a_version_that_cannot_be_read_is_empty_and_holds_nothing(self):
+        for reply in ((0, ""), (0, "a token, no version"), (1, "1.0.1"), (OSError("no such file"), ""),
+                      (subprocess.TimeoutExpired("copilot", 10), "")):
+            tools._versions.clear()
+            asked, spawn = self.says(reply)
+            with self.subTest(reply), spawn:
+                self.assertEqual(tools.outdated("copilot"), "")
+                self.assertEqual(tools.outdated("copilot"), "")  # read once: a slow agent does not slow each pass
+            self.assertEqual(len(asked), 1)
+
+    def test_an_old_version_is_read_again_each_time_and_one_new_enough_once(self):
+        least = tools.LEAST["copilot"]
+        asked, spawn = self.says((0, "1.0.90"), (0, "1.0.90"), (0, least))
+        with spawn, patch("deck.system.update_command", lambda name, path: f"update {name} at {path}"):
+            for _ in range(2):
+                self.assertEqual(tools.outdated("copilot"), f"`copilot` is 1.0.90, older than {least}, the least the deck needs. "
+                                                            "Update it with `update copilot at /bin/copilot`, then Retry.")
+            self.assertEqual([tools.outdated("copilot") for _ in range(3)], ["", "", ""])
+        self.assertEqual(len(asked), 3)
+        asked, spawn = self.says()
+        with spawn:
+            self.assertEqual(tools.outdated("aider"), "")  # the deck passes it nothing
+        self.assertEqual(asked, [])
+
+    def test_versions_compare_as_numbers(self):
+        self.assertTrue(tools.older("copilot", "1.0.90"))
+        self.assertFalse(tools.older("copilot", "1.0.1000"))
+        self.assertFalse(tools.older("copilot", ""))
+
+    def test_an_agent_is_updated_by_what_installed_it(self):
+        links = r"C:\Users\me\AppData\Local\Microsoft\WinGet\Links"
+        for name, path, command in (
+                ("claude", "/opt/homebrew/Caskroom/claude-code@latest/2.1.9/claude", "brew upgrade claude-code@latest"),
+                ("codex", "/opt/homebrew/Caskroom/codex/0.100.0/bin/codex", "brew upgrade codex"),
+                ("copilot", "/opt/homebrew/Cellar/copilot-cli/1.0.9/bin/copilot", "brew upgrade copilot-cli"),
+                ("copilot", rf"{links}\copilot.exe", "winget upgrade GitHub.Copilot"),
+                ("claude", rf"{links}\claude.exe", "winget upgrade Anthropic.ClaudeCode"),
+                ("claude", "/opt/agents/bin/claude", "claude update"),
+                ("copilot", "/opt/homebrew/lib/node_modules/@github/copilot/npm-loader.js", "copilot update"),
+                ("codex", "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js", "npm install -g @openai/codex@latest"),
+                ("codex", "/opt/agents/bin/codex", system.INSTALL["codex"]), ("copilot", None, "copilot update")):
+            with self.subTest(name=name, path=path), patch("deck.system.os.path.realpath", lambda path: path):
+                self.assertEqual(system.update_command(name, path), command)
+
+    def test_a_command_that_ends_on_an_option_the_deck_passed_says_to_update_the_agent(self):
+        failed = "error: unknown option '--effort'"
+        for args, said, held in (
+                (["claude", "--bg", "--effort=high", "hello"], failed, r"^Claude does not know --effort: update it with `claude update`$"),
+                (["codex", "exec", "--ephemeral", "x"], "error: unexpected argument '--ephemeral' found\n\nUsage: codex exec",
+                 r"^Codex does not know --ephemeral: update it with `.+`$"),
+                # An option the deck did not pass is one a command of the agent's own refused, and gh is no agent.
+                (["codex", "exec", "x"], failed, r"^`codex exec x` failed: error: unknown option"),
+                (["gh", "api", "--effort"], failed, r"^`gh api --effort` failed: error: unknown option")):
+            _, spawn = self.says((1, said))
+            with self.subTest(args), spawn, self.assertRaisesRegex(tools.Hold, held):
+                tools.run(args)
+
+
 def pairs(args):
     """Each argument of a command line with the one after it."""
     return [list(pair) for pair in itertools.pairwise(args)]
