@@ -264,6 +264,73 @@ class TasksTest(ProjectTest):
         self.assertEqual(task["state"], "merged")
         self.assertFalse(tasks.work(task).exists())
 
+    def job(self, task, number, **changes):
+        job = self.claude_own / "jobs" / f"{number:08x}"
+        tmp = job / "tmp"
+        tmp.mkdir(parents=True)
+        (tmp / "cache").write_bytes(b"data")
+        state = {"sessionId": "current", "cwd": str(tasks.work(task)), "name": f"deck-{task['id']}-123", "state": "done"}
+        (job / "state.json").write_text(json.dumps(state | changes), encoding="utf-8")
+        (job / "timeline.jsonl").touch()
+        return tmp
+
+    def merge_with_jobs(self, task):
+        # Run the background cleanup before inspecting the files.
+        with patch.object(tasks.threading.Thread, "start", tasks.threading.Thread.run):
+            tasks.finish(self.cfg, task, "merged")
+        self.assertEqual(task["state"], "merged")
+
+    def test_merge_removes_only_idle_job_scratch_for_this_tasks_sessions(self):
+        task = tasks.add(self.cfg, "demo", "dev", "A", "B")
+        task.update(branch="deck/1", session_uuid="current", earlier=["old"])
+        remove = [self.job(task, 1), self.job(task, 2, state="stopped", sessionId="old")]
+        keep = [self.job(task, n, **changes) for n, changes in enumerate((
+            {"state": "working"}, {"state": "blocked"}, {"state": "running"}, {"status": "busy"},
+            {"inFlight": {"tasks": 1}}, {"inFlight": {"queued": 1}}, {"sessionId": "elsewhere"},
+            {"cwd": str(self.repo)}, {"name": "deck-11-123"}, {"sessionId": None},
+        ), 3)]
+        broken = self.job(task, 20)
+        (broken.parent / "state.json").write_bytes(b"{")
+        self.merge_with_jobs(task)
+        for tmp in remove:
+            self.assertFalse(tmp.exists())
+            self.assertTrue((tmp.parent / "state.json").exists())
+            self.assertTrue((tmp.parent / "timeline.jsonl").exists())
+        for tmp in [*keep, broken]:
+            self.assertTrue((tmp / "cache").exists())
+
+    def test_rejection_keeps_job_scratch(self):
+        task = tasks.add(self.cfg, "demo", "dev", "A", "B")
+        task.update(session_uuid="current")
+        tmp = self.job(task, 1)
+        with patch.object(tasks.threading.Thread, "start", tasks.threading.Thread.run):
+            tasks.finish(self.cfg, task, "rejected")
+        self.assertTrue(tmp.exists())
+
+    @unittest.skipIf(WINDOWS, "creating symbolic links needs Developer Mode")
+    def test_job_cleanup_never_follows_links(self):
+        task = tasks.add(self.cfg, "demo", "dev", "A", "B")
+        task.update(branch="deck/1", session_uuid="current")
+        outside = self.repo / "keep"
+        outside.mkdir()
+        (outside / "file").touch()
+        tmp = self.job(task, 1)
+        (tmp / "link").symlink_to(outside)
+        link = self.job(task, 2)
+        shutil.rmtree(link)
+        link.symlink_to(outside)
+        job = self.job(task, 3).parent
+        job.rename(outside / "job")
+        job.symlink_to(outside / "job")
+        state = self.job(task, 4)
+        (state.parent / "state.json").rename(outside / "state")
+        (state.parent / "state.json").symlink_to(outside / "state")
+        self.merge_with_jobs(task)
+        self.assertFalse(tmp.exists())
+        self.assertTrue((outside / "file").exists())
+        self.assertTrue((outside / "job/tmp/cache").exists())
+        self.assertTrue(state.exists())
+
     def test_a_public_project_pushes_nothing_private(self):
         self.public()
         task = tasks.add(self.cfg, "demo", "dev", "#5 Build the parser for REF-A5", "Work GitHub issue #5.", issue=5)
