@@ -105,12 +105,13 @@ The deck needs at least these versions, the oldest that take everything it passe
 
 `deck doctor` and Setup read each agent's `--version`. An older one fails its row when a role runs it and warns when
 none does, and the fix is what updates it: `brew upgrade` or `winget upgrade` when one of those installed it, else
-`claude update`, `copilot update`, or npm or Codex's installer again. A version that cannot be read is a warning.
+`claude update`, `copilot update`, or npm or Codex's installer again, told where it put Codex when that is not its
+default. A version that cannot be read is a warning.
 A prerelease counts as older than its release. Setup lists each installed agent with its version, one that passes too.
 The deck reads it too, once after it starts and again when the agent's file changes, or after ten minutes when it
 said none. It holds a task before it starts an agent that is too old, naming the same command: update the agent,
 then **Retry**. A session stopped at a usage limit is held the same way before the deck wakes it, and Retry wakes that
-session; an answer to a session is refused until the update, and the session stays as it was. A turn that still ends on an option its agent does not know
+session once a slot is free; an answer to a session is refused until the update, and the session stays as it was. A turn that still ends on an option its agent does not know
 holds its task with that option and the update command.
 
 A reviewer on `claude` runs one `claude -p` for each review, on the role's model and effort, in a new

@@ -120,7 +120,7 @@ def role_for(cfg, task):
     """The role whose agent the task's next stage starts, if the loop can tell before it starts it: the worker
     for queued work and for the revision round a finished test run or review starts, the reviewer for a review
     that is not running and has left no result."""
-    if task["state"] == "queued" and not task.get("collect"):  # collecting a report runs tests first, then the review
+    if task["state"] == "queued" and not tasks.goes_on(task):  # collecting a report runs tests first, then the review
         return "worker"
     if task["state"] == "linting":
         return None  # a failed lint run comes to you; a passed one starts the tests, or a review that holds itself
@@ -441,6 +441,8 @@ def notes(task):
     found += fix_notes(task)
     if task.get("collect"):
         found.append("Collects the report its stopped session wrote, once a slot is free")
+    if task["state"] == "queued" and task.get("unwoken"):
+        found.append("Wakes its session, which stopped at a usage limit, once a slot is free")
     if task.get("overran"):
         found.append(f"Stopped at the {task['overran']}-minute limit after it wrote its report; its work went on")
     if task.get("unblocked"):

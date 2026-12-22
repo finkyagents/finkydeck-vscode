@@ -20,6 +20,7 @@ import os
 import plistlib
 import re
 import select
+import shlex
 import shutil
 import signal
 import stat
@@ -59,8 +60,8 @@ WINDOWS_INSTALL = {"python": "winget install Python.Python.3.12", "claude": "win
 INSTALL = WINDOWS_INSTALL if WINDOWS else MACOS_INSTALL
 # What updates an agent that neither Homebrew nor winget installed. Codex has no entry: an old one takes `update` for a prompt.
 OWN_UPDATE = {"claude": "claude update", "copilot": "copilot update"}
-# Codex's own installer outside Windows, which also updates the copy it installed.
-CODEX_INSTALLER = "curl -fsSL https://chatgpt.com/codex/install.sh | sh"
+# Codex's own installer keeps each release in <CODEX_HOME>/packages/standalone, and links the command to it.
+CODEX_STANDALONE = re.compile(r"(.+)[\\/]packages[\\/]standalone[\\/]")
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")  # the folders a login service's PATH ends with
 
 
@@ -77,18 +78,50 @@ def update_command(name, path):
     npm = "node_modules" in leads or (leads.lower().endswith(LAUNCHERS) and npm_script(leads))
     if npm:
         return "npm install -g @openai/codex@latest"
-    # Its installer keeps each release in <CODEX_HOME>/packages/standalone, and links the command to it.
-    return CODEX_INSTALLER if not WINDOWS and "/packages/standalone/" in leads else INSTALL[name]
+    own = CODEX_STANDALONE.match(leads)
+    return codex_installer(own[1], path) if own else INSTALL[name]
+
+
+def codex_installer(home, path):
+    """Codex's own installer, which updates the copy it keeps in `home` and starts from `path`. It is told that home,
+    and the folder of the command, where a terminal that sets neither would have it install another copy instead."""
+    bin_ = (Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local", "Programs/OpenAI/Codex/bin") if WINDOWS
+            else Path.home() / ".local/bin")
+    named = [("CODEX_HOME", home, Path.home() / ".codex")]
+    if not CODEX_STANDALONE.match(path):  # started from the installer's own folder, the command's is not known
+        named.append(("CODEX_INSTALL_DIR", str(Path(path).parent), bin_))
+    given = [(name, value) for name, value, default in named
+             if os.environ.get(name) or os.path.normcase(os.path.realpath(value)) != os.path.normcase(os.path.realpath(default))]
+    if not WINDOWS:
+        return " ".join(["curl -fsSL https://chatgpt.com/codex/install.sh |", *(f"{name}={shlex.quote(value)}" for name, value in given), "sh"])
+    # Set-Item, not $env:, which PowerShell would fill in inside the double quotes before it starts the inner one.
+    sets = "".join("Set-Item Env:{} '{}'; ".format(name, value.replace("'", "''")) for name, value in given)
+    return WINDOWS_INSTALL["codex"].replace('-c "', f'-c "{sets}')
+
+
+def native_programs(script, name):
+    """The native programs called `name` that the npm package of `script` may start: in the package for each system,
+    which npm puts inside the package or beside it, as node looks for it, or in the package itself, as older ones had it."""
+    package = re.match(r"(.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+)[\\/]", script)
+    if not package:
+        return []
+    root = Path(package[1])
+    scoped = root.relative_to(next(folder for folder in root.parents if folder.name == "node_modules")).as_posix()
+    homes = [root, *(home for folder in (root, *root.parents) for home in folder.glob(f"node_modules/{scoped}-*"))]
+    return sorted({str(file) for home in homes for file in (*home.glob(f"{name}*"), *home.glob(f"vendor/*/*/{name}*"))
+                   if file.name.lower() in (name, f"{name}.exe")})
 
 
 def copy_at(path):
     """What tells the program at `path` from another put in its place: the file it leads to, and for an npm launcher
-    its package's script too, each with its id, size and times. None for no path."""
+    its package's script too, and the native programs an npm package's script may start, each with its id, size and
+    times. None for no path."""
     if not path:
         return None
     script = npm_script(path) if path.lower().endswith(LAUNCHERS) else None
+    files = [path, *(script or [])[1:]]
     seen = []
-    for file in (path, *(script or [])[1:]):
+    for file in (*files, *native_programs(os.path.realpath(files[-1]), Path(path).stem)):
         leads = os.path.realpath(file)
         try:
             found = Path(leads).stat()

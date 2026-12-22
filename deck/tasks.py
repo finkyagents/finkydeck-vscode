@@ -44,7 +44,8 @@ def uses_slot(task):
     and spends no quota, so it holds none; once they answer it runs again, and for a while more
     sessions may run than there are slots. A Codex review held for Codex's own usage window runs
     nothing yet, so it holds none either. A session stopped at a usage limit keeps its slot: the deck
-    wakes it once the limit resets, before any queued work starts in its place."""
+    wakes it once the limit resets, before any queued work starts in its place. One held before its wake gave
+    its slot up, so Retry queues it for another (move)."""
     return task["state"] in ACTIVE and not task.get("waiting") and not task.get("review_hold")
 
 # research and dev run the deck's own brief, Codex review and Accept. A spec runs the project's spec
@@ -2666,7 +2667,7 @@ def first_starts(cfg, hold=None):
     found = load_all()
     if (config.HOME / "paused").exists() or sum(map(uses_slot, found)) >= cfg["max_parallel"]:
         return []
-    return list(dict.fromkeys(task["project"] for task in found if task["state"] == "queued" and not task.get("collect")
+    return list(dict.fromkeys(task["project"] for task in found if task["state"] == "queued" and not goes_on(task)
                               and task["project"] in cfg["projects"] and not work(task).exists()
                               and not held_back(cfg, task, hold)))
 
@@ -2720,23 +2721,32 @@ def move(cfg, task, run):
         step(cfg, task, run["listing"])
         if resuming and uses_slot(task):
             run["slots"] -= 1
-    elif (run["slots"] > 0 and not run["paused"] and (task.get("collect") or not held_back(cfg, task, run["hold"]))
+    elif (run["slots"] > 0 and not run["paused"] and (goes_on(task) or not held_back(cfg, task, run["hold"]))
           and labels_read(cfg, task, run)):
         # Collecting a stopped session's report runs tests and Codex, never Claude, so a Claude
-        # usage hold does not keep it waiting. The slot is taken before the work starts, so work
-        # that fails to start still uses it in this pass.
+        # usage hold does not keep it waiting, nor a session that waits for its wake, which reads the
+        # usage itself. The slot is taken before the work starts, so work that fails to start still
+        # uses it in this pass.
         run["slots"] -= 1
-        if task.pop("collect", None):
+        if task.pop("unwoken", None):
+            task["state"] = "working"  # the next pass, whose listing has its session, wakes it
+        elif task.pop("collect", None):
             collect_report(cfg, task)
         else:
             need_worker(cfg, task)
             start(cfg, task, task.pop("note", ""), run["labels"])
 
 
+def goes_on(task):
+    """Whether a queued task goes on with the session it has once a slot is free, to collect its report or to wake
+    it, and starts no worker."""
+    return bool(task.get("collect") or task.get("unwoken"))
+
+
 def labels_read(cfg, task, run):
-    """Whether the pass may start a queued task: one it collects, or that has its worktree, or whose project's
+    """Whether the pass may start a queued task: one that goes on with its session, or that has its worktree, or whose project's
     labels it read. Any other waits for a pass that reads them, so no GitHub call runs under LOCK."""
-    return bool(task.get("collect")) or work(task).exists() or preflight.surveyed(cfg, task["project"], run["labels"])
+    return goes_on(task) or work(task).exists() or preflight.surveyed(cfg, task["project"], run["labels"])
 
 
 def orphaned(task):
@@ -3406,8 +3416,8 @@ def retry(cfg, task):
         task["state"] = task["held_from"]
     elif task.pop("owner_push", None):
         task["state"] = "ready"  # held for the owner to push the branch: Accept, again, needs no session
-    elif task.pop("unwoken", None):
-        task["state"] = "working"  # its session still waits at the usage limit: the next pass wakes that one
+    elif task.get("unwoken"):
+        task["state"] = "queued"  # its session still waits at the usage limit: woken once a slot is free (move)
     elif task.get("held_from") == "reviewing":
         begin_review(cfg, task)
     elif task.get("held_from") == "working" and reported(task) and not task.get("uncollected"):
