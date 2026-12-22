@@ -8,7 +8,6 @@ import unittest
 COMMANDS = ("a test's fake agent or gh is, on Windows, a .cmd launcher that runs sh or Python: these tests start it with "
             "a PATH written for POSIX or without Windows's variables, where its interpreter is not found, or hand it a "
             "prompt with line breaks, which cmd.exe cannot pass on")
-STOP = "stopping the deck leaves a command it runs on Windows going until the command's timeout"
 PATHS = ("the deck writes a path as POSIX does where Windows reads it otherwise: quoted for a POSIX shell in a fix "
          "doctor shows, and after a slash in the permission rule that keeps an added folder read-only")
 PRIVATE = "a review's result is kept private by its mode alone, which Windows does not read"
@@ -42,10 +41,6 @@ GAPS = {
         test_tools.CodexQuotaTest.test_the_app_server_probe_speaks_its_json_rpc
         test_tools.SupervisorTest.test_a_launched_session_gets_no_github_token_from_the_deck
         test_tools.SupervisorTest.test_a_project_passes_more_names_but_never_a_github_one
-    """,
-    STOP: """
-        test_tools.CommandTest.test_stopping_the_deck_ends_its_commands_and_writes_no_result
-        test_windows.CommandEndTest.test_stopping_the_deck_ends_the_command_and_the_child_it_started
     """,
     PATHS: """
         test_preflight.PreflightTest.test_an_untrusted_add_dirs_folder_and_a_missing_label_each_give_one_failed_check_naming_its_fix

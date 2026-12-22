@@ -446,7 +446,8 @@ class CommandTest(ToolsTest):
             return True
         return False
 
-    def test_stopping_the_deck_ends_its_commands_and_writes_no_result(self):
+    @unittest.skipIf(sys.platform == "win32", "a POSIX shell's pid; test_windows checks Windows' Job Objects")
+    def test_stopping_the_deck_ends_its_commands(self):
         marker = Path(self.temp.name) / "grandchild"
         ended = []
         runner = threading.Thread(target=lambda: ended.append(self.assert_stops(lambda: tools.run(
@@ -462,7 +463,11 @@ class CommandTest(ToolsTest):
         self.assertEqual(ended, [True])
         with self.assertRaises(ProcessLookupError):  # what the command started is gone too
             os.kill(int(marker.read_text(encoding="utf-8")), 0)
-        self.assertTrue(self.assert_stops(lambda: tools.run(["true"])))  # and nothing new starts
+
+    def test_a_stopping_deck_starts_no_command_and_writes_no_result(self):
+        self.addCleanup(tools.STOPPING.clear)
+        tools.stop_children()
+        self.assertTrue(self.assert_stops(lambda: tools.run(["true"])))
         # A review or a test run cut short writes nothing, so the deck runs it again after a start.
         review = Path(self.temp.name) / "review-1.json"
         with inline_threads(), patch("deck.tools.run", lambda *args, **kw: (_ for _ in ()).throw(tools.Stopping("stopped"))):

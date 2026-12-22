@@ -27,12 +27,12 @@ const DECK = { started: "2026-12-09T08:01:02.1234567Z", command: "C:\\Python312\
  * Windows of one deck home, each its own daemon.js, as VS Code windows are.
  * @param {import("node:test").TestContext} t @param {number} count
  * @param {{ starts?: (home: string) => void, powershell?: (pid: number) => Promise<string | { stdout: string, stderr: string }>,
- *           serve?: (home: string, child: EventEmitter) => void, unanswered?: boolean, managed?: boolean,
+ *           serve?: (home: string, child: EventEmitter) => void, unanswered?: boolean, managed?: boolean, kept?: string,
  *           doctor?: (args: string[]) => Promise<string>, path?: string[] }} [given]
  *   starts: what a deck started again leaves behind; powershell: what the lookup of a pid prints; serve: Start runs,
  *   and this is what the deck it spawns does; unanswered: no one answers an error notice that offers a button;
- *   managed: the deck was last seen started by launchd; doctor: what `deck doctor --json` prints, when it does;
- *   path: the finkydeck.path setting
+ *   managed: the deck was last seen started by launchd; kept: the Python an earlier version found; doctor: what
+ *   `deck doctor --json` prints, when it does; path: the finkydeck.path setting
  */
 function windows(t, count, given = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-daemon-"));
@@ -56,6 +56,8 @@ function windows(t, count, given = {}) {
   const ran = []; // the deck commands Python ran
   /** @type {[string, NodeJS.ProcessEnv][]} */
   const envs = []; // the environment of each, and of the deck Start spawned, by its command
+  /** @type {{ command: string, args: string[], options: any }[]} */
+  const started = []; // every process started, and how
   const vscode = {
     ProgressLocation: { Notification: 15 },
     workspace: { getConfiguration: () => ({ get: (/** @type {string} */ key) => configured[key] || "" }) },
@@ -84,6 +86,7 @@ function windows(t, count, given = {}) {
   const real = require("child_process");
   const childProcess = { ...real, execFile: (/** @type {string} */ command, /** @type {string[]} */ args, /** @type {any} */ options,
                                             /** @type {(error: Error | null, out?: object) => void} */ done) => {
+    started.push({ command, args, options });
     if (command === PYTHON && args[0] === "-m") {
       ran.push(args);
       envs.push([args[2], options.env]);
@@ -91,11 +94,12 @@ function windows(t, count, given = {}) {
     if (command === PYTHON && args[2] === "doctor" && given.doctor) {
       return given.doctor(args).then((stdout) => done(null, { stdout, stderr: "" }), done);
     }
-    if (command === PYTHON) return done(null, { stdout: args[0] === "-c" ? `3 12\r\n${PYTHON}\r\n` : "{}", stderr: "" });
+    if (command === PYTHON || command === given.kept) return done(null, { stdout: args[0] === "-c" ? `3 12\r\n${PYTHON}\r\n` : "{}", stderr: "" });
     if (command !== "powershell.exe") return done(Object.assign(new Error(`${command} is not here`), { code: "ENOENT" }));
     powershell(Number(/ProcessId=([0-9]+)/.exec(args[3])[1]))
       .then((shown) => done(null, typeof shown === "string" ? { stdout: shown, stderr: "" } : shown), done);
-  }, spawn: (/** @type {string} */ _command, /** @type {string[]} */ args, /** @type {any} */ options) => {
+  }, spawn: (/** @type {string} */ command, /** @type {string[]} */ args, /** @type {any} */ options) => {
+    started.push({ command, args, options });
     envs.push([args[2], options.env]);
     const child = Object.assign(new EventEmitter(), { unref() {} });
     setImmediate(() => given.serve && given.serve(home, child));
@@ -118,18 +122,38 @@ function windows(t, count, given = {}) {
                    settings: () => ({ home, url: "http://127.0.0.1:8770" }) };
   const decks = Array.from({ length: count }, () => {
     commands.push({});
-    const context = { extensionPath: home, extension: { packageJSON: { version: "0.3.0" } }, subscriptions: [], globalState: { get: (/** @type {string} */ key) => (given.managed && key.startsWith("finkydeck.managed:") ? true : undefined),
-                                                                       update: async () => {} } };
+    const context = { extensionPath: home, extension: { packageJSON: { version: "0.3.0" } }, subscriptions: [],
+                      globalState: { get: (/** @type {string} */ key) => (given.managed && key.startsWith("finkydeck.managed:") ? true
+                                                                       : key.startsWith("finkydeck.pythonFound:") ? given.kept : undefined),
+                                     update: async () => {} } };
     const deck = create(/** @type {any} */ (context), wiring);
     deck.register(async () => {});
     return { ...deck, commands: commands[commands.length - 1] };
   });
-  return { home, notices, live, signals, decks, commands: ran, envs };
+  return { home, notices, live, signals, decks, commands: ran, envs, started };
 }
 
 async function settle() {
   for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve));
 }
+
+test("no process is started with a window: not the deck, a deck command, nor the Python looked for", async (t) => {
+  const { notices, decks: [deck], started } = windows(t, 1, { serve: (_home, child) => child.emit("exit", 1, null) });
+  assert.equal(await deck.start(), false);
+  assert.ok(notices.some((notice) => notice.startsWith("The deck did not start: it exited")), notices.join("\n"));
+  await settle(); // the Setup check Start began
+  const python = started.filter(({ command }) => command === PYTHON).map(({ args }) => (args[0] === "-c" ? "probe" : args[2]));
+  assert.deepEqual([...new Set(python)].sort(), ["doctor", "init", "probe", "serve"]);
+  for (const { command, args, options } of started) assert.equal(options.windowsHide, true, `${command} ${args.join(" ")}`);
+  const serve = started.find(({ args }) => args[2] === "serve");
+  assert.equal(serve && serve.options.detached, true); // it still outlives VS Code
+});
+
+test("a Python kept from before runs the deck under the path it gives for itself now", async (t) => {
+  const { decks: [deck], started } = windows(t, 1, { serve: () => {}, kept: "C:\\venv\\Scripts\\python.exe" });
+  await deck.configSet({}, () => true);
+  assert.deepEqual(started.map(({ command }) => command), ["C:\\venv\\Scripts\\python.exe", PYTHON]);
+});
 
 /** @param {import("node:test").TestContext} t @param {any[]} decks */
 async function goesDown(t, decks, pid = GONE) {

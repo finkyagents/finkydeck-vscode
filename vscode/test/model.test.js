@@ -1118,10 +1118,11 @@ function localPython() {
 
 test("the probe prints the interpreter's path as UTF-8 whatever its stdout's own encoding", { skip: !localPython() && "no Python on PATH" }, () => {
   // Python on Windows writes to a pipe in the ANSI code page; cp1252 stands in for it here, under a user's
-  // folder whose name is not ASCII.
+  // folder whose name is not ASCII. Both names of the interpreter are set, as the probe prints the one under a virtual
+  // environment on Windows.
   const where = "C:\\Users\\Jos\u00e9\\AppData\\Local\\Programs\\Python\\Python313\\python.exe";
   const env = { ...process.env, PYTHONIOENCODING: "cp1252", PYTHONUTF8: "0" };
-  const printed = execFileSync(localPython(), ["-c", `import sys;sys.executable=${JSON.stringify(where)};${model.PYTHON_PROBE}`],
+  const printed = execFileSync(localPython(), ["-c", `import sys;sys.executable=sys._base_executable=${JSON.stringify(where)};${model.PYTHON_PROBE}`],
                                { env, encoding: "utf8", timeout: 10000 });
   assert.equal(model.parsePythonProbe(printed).executable, where);
 });

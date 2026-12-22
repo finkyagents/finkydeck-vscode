@@ -193,8 +193,8 @@ def gh_signed_in(env, deadline):
     if (left := deadline - time.monotonic()) <= 0:
         return None
     try:
-        done = subprocess.run(system.startable(["gh", "auth", "token"]), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=left, check=False)
+        done = system.run(system.startable(["gh", "auth", "token"]), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, timeout=left, check=False)
     except FileNotFoundError:
         return False
     except (OSError, subprocess.TimeoutExpired):
