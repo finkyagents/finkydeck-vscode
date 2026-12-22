@@ -334,6 +334,7 @@ test("on Windows a file belongs to the project whose folder holds it, in any cas
   assert.equal(model.projectFor("D:\\src\\fund\\x.ts", projects, "win32"), null);
   assert.equal(model.checkoutPath("c:\\src\\fund\\app\\login.ts", "C:\\src\\fund", "win32"), "app/login.ts");
   assert.equal(model.checkoutPath("C:\\src\\fund\\.claude\\worktrees\\deck-14\\app\\login.ts", "C:\\src\\fund\\", "win32"), "app/login.ts");
+  assert.equal(model.checkoutPath("C:\\src\\fund\\.Claude\\WorkTrees\\deck-14\\App\\Login.ts", "C:\\src\\fund", "win32"), "App/Login.ts");
   assert.equal(model.checkoutPath("C:\\src\\fund", "C:\\src\\fund", "win32"), ".");
 });
 
@@ -343,6 +344,7 @@ test("a file in a deck worktree is named as the new task's own checkout has it",
   assert.equal(model.checkoutPath("/src/fund/.claude/worktrees/deck-14", "/src/fund"), ".");
   assert.equal(model.checkoutPath("/src/fund/.claude/settings.json", "/src/fund"), ".claude/settings.json");
   assert.equal(model.checkoutPath("/src/fund", "/src/fund"), ".");
+  assert.equal(model.checkoutPath("/src/fund/.Claude/worktrees/deck-14/x.ts", "/src/fund", "darwin"), ".Claude/worktrees/deck-14/x.ts");
 });
 
 test("a task from the editor names the file and the selected lines, with their text when short", () => {
@@ -887,13 +889,13 @@ test("worktree paths stay inside the worktree, as the deck's file route checks t
   }
 });
 
-test("on Windows a worktree path has no drive letter and no backslash", () => {
+test("on Windows a worktree path has no drive letter, no colon and no backslash", () => {
   for (const good of ["a.py", "src/a.py", "./src/a.py"]) assert.ok(model.worktreePath(good, "win32"), good);
-  for (const bad of ["C:\\Windows\\x", "C:/Windows/x", "c:x", "\\x", "\\\\server\\share\\x", "a\\..\\b", "a/..\\..\\b", "a\\b", "/x", "../x"]) {
+  for (const bad of ["C:\\Windows\\x", "C:/Windows/x", "c:x", "src/c:x", "src/x.py:12", "src:s/x.py", "\\x", "\\\\server\\share\\x", "a\\..\\b", "a/..\\..\\b", "a\\b", "/x", "../x"]) {
     assert.equal(model.worktreePath(bad, "win32"), null, bad);
   }
   // On macOS a backslash and a colon are characters a file's name may hold.
-  for (const name of ["a\\b", "c:x"]) assert.equal(model.worktreePath(name, "darwin"), name);
+  for (const name of ["a\\b", "c:x", "src/x.py:12"]) assert.equal(model.worktreePath(name, "darwin"), name);
 });
 
 test("a full local path is one from / on macOS, and one on a drive on Windows, never a network share", () => {
@@ -927,6 +929,7 @@ test("on Windows a finding's full path is matched to the worktree in any case an
   }
   assert.deepEqual(at("c:/users/a/proj/.worktrees/deck-1/Src/X.py"), { path: "Src/X.py", line: 3 });  // the name as the reviewer gave it
   for (const file of ["C:\\Windows\\x", `${root}-evil\\x.py`, `${root}\\..\\x.py`, root, "..\\x.py", "\\x.py", "C:x.py",
+                      "src/x.py:12", "src\\x.py:s", `${root}\\src\\x.py:12`,
                       "D:\\Users\\a\\proj\\.worktrees\\deck-1\\x.py", "\\\\server\\share\\x.py"]) {
     assert.equal(at(file), null, file);
   }
