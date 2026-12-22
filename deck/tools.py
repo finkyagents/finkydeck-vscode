@@ -102,13 +102,15 @@ def reap(path, grace=5):
     # ps shows the start to the second, and the deck noted it just after the command began.
     ours = [pid for pid, began in rows
             if pid > 1 and (start := system.began_at(pid)) is not None and -1 <= began - start <= 3]
-    for pid in ours:
-        system.end_group(pid, signal.SIGTERM)
-    deadline = time.monotonic() + grace
-    while any(system.alive(pid) for pid in ours) and time.monotonic() < deadline:
-        time.sleep(0.1)
-    for pid in ours:
-        system.end_group(pid, system.KILL)
+    with contextlib.ExitStack() as held:
+        for pid in ours:
+            held.enter_context(system.held_group(pid))
+            system.end_group(pid, signal.SIGTERM)
+        deadline = time.monotonic() + grace
+        while any(system.alive(pid) for pid in ours) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        for pid in ours:
+            system.end_group(pid, system.KILL)
     path.unlink(missing_ok=True)
     return ours
 

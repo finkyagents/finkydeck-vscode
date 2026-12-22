@@ -26,6 +26,7 @@ import stat
 import subprocess
 import sys
 import time
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -628,16 +629,18 @@ def start_group(args, **options):
     """subprocess.Popen(args, **options), with the command leading a new session and so a process group
     of its own, which end_group can end with whatever the command started. On Windows the command leads a
     new process group on a console of its own with no window, where `ask` reaches it, and runs only once it is in a
-    Job Object of its own (run_in_job), which holds whatever it starts."""
+    Job Object of its own (run_in_job), which holds whatever it starts and is found for as long as the Popen lives."""
     if not WINDOWS:
         return subprocess.Popen(args, start_new_session=True, **options)
     child = subprocess.Popen(args, creationflags=CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED | CREATE_NO_WINDOW, **options)
     try:
-        run_in_job(child.pid)
+        job = run_in_job(child.pid)
     except OSError:
         child.kill()
         child.wait()
         raise
+    # Closed with the Popen, which keeps Windows from giving its pid, and so the job's name, to another process
+    weakref.finalize(child, kernel32().CloseHandle, job)
     return child
 
 
@@ -724,10 +727,18 @@ def end_group(pid, sig):
         os.killpg(pid, sig)
 
 
+@contextlib.contextmanager
+def held_group(pid):
+    """Keep the job of the group `pid` leads found by its name while the block runs, on Windows, for a command another
+    deck started: once its leader has ended nothing else does, and what it started may still run."""
+    with opened(kernel32().OpenJobObjectW(JOB_OBJECT_QUERY, 0, job_name(pid)) if WINDOWS else None):
+        yield
+
+
 def group_alive(pid):
     """Whether the process group `pid` leads still has a process in it that is ours to signal. Its id is not
     given to another process while any member runs, even once its leader has ended. On Windows: whether its
-    job still holds a process, which keeps the job and its name."""
+    job still holds a process, for as long as the job is found by its name."""
     if WINDOWS:
         return job_alive(job_name(pid))
     try:
@@ -738,11 +749,13 @@ def group_alive(pid):
 
 
 # Windows has no process groups to signal. A command the deck starts runs in a Job Object named after its pid,
-# which whatever it starts joins too, so a deck that restarted finds it by that name. A process in a job keeps
-# the job and its name until it ends, and no job is ever ended on close.
+# which whatever it starts joins too. A job is found by its name only while a process has a handle on it, whatever
+# still runs in it, so the deck that started the command holds one, and the command another, by which a deck that
+# restarted finds it. No job is ever ended on close.
 KILL = getattr(signal, "SIGKILL", 9)  # Windows has no SIGKILL: end_group ends the job for it
 CREATE_SUSPENDED, CREATE_NEW_PROCESS_GROUP = 0x4, 0x200
 DETACHED_PROCESS, CREATE_NO_WINDOW = 0x8, 0x8000000
+PROCESS_DUP_HANDLE = 0x40
 PROCESS_TERMINATE, PROCESS_SET_QUOTA, PROCESS_SUSPEND_RESUME, PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZE = \
     0x1, 0x100, 0x800, 0x1000, 0x100000
 JOB_OBJECT_QUERY, JOB_OBJECT_TERMINATE, JOB_ACCOUNTING = 0x4, 0x8, 1
@@ -767,6 +780,7 @@ def kernel32():
              "QueryInformationJobObject": (flag, (handle, flag, out, number, out)),
              "IsProcessInJob": (flag, (handle, handle, ctypes.POINTER(flag))), "OpenProcess": (handle, (number, flag, number)),
              "WaitForSingleObject": (number, (handle, number)),
+             "DuplicateHandle": (flag, (handle, handle, handle, out, number, flag, number)),
              "GetProcessTimes": (flag, (handle, *[ctypes.POINTER(ctypes.c_uint64)] * 4)), "CloseHandle": (flag, (handle,)),
              "ReadProcessMemory": (flag, (handle, out, out, ctypes.c_size_t, out)),
              "GetCurrentProcess": (handle, ()), "IsWow64Process": (flag, (handle, ctypes.POINTER(flag))),
@@ -806,10 +820,19 @@ def job_name(pid):
 
 def run_in_job(pid):
     """Put the suspended process `pid` in a new Job Object named after it, then let it run, so that nothing it
-    starts is outside the job. A job by that name that still runs what an earlier process with the pid started
-    is never joined."""
+    starts is outside the job. The process holds a handle on the job until it ends, good only to look at it. A job by
+    that name that still runs what an earlier process with the pid started is never joined. Returns a handle on the
+    job, the caller's to close."""
+    windows = kernel32()
     with new_job(job_name(pid)) as job:
+        with opened(windows.OpenProcess(PROCESS_DUP_HANDLE, 0, pid)) as process:
+            if process is None or not windows.DuplicateHandle(windows.GetCurrentProcess(), job, process, None,
+                                                              JOB_OBJECT_QUERY, 0, 0):
+                raise no_job()
         resume_in(job, pid)
+        if not (kept := windows.OpenJobObjectW(JOB_OBJECT_QUERY, 0, job_name(pid))):
+            raise no_job()
+        return kept
 
 
 @contextlib.contextmanager
