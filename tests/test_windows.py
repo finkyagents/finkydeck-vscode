@@ -25,6 +25,7 @@ from unittest.mock import patch
 from support import fake_command
 from windows_gaps import skip_gaps
 
+from deck import __main__ as cli
 from deck import config, github, redact, system, tokens, tools, turns
 
 load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
@@ -303,6 +304,35 @@ class LauncherTest(unittest.TestCase):
             with patch.object(system, "WINDOWS", True), patch("os.stat", stat_), \
                     patch.dict(os.environ, {"PATH": f"{blocked};{listed}", "PATHEXT": ".exe;.cmd"}):
                 self.assertEqual(system.program("code"), str(listed / "code.cmd"))
+
+    def test_an_agent_npm_installed_is_the_copy_the_deck_starts_and_npm_updates_it(self):
+        """npm puts a shell script `codex` beside its codex.cmd, which Python 3.12.0's shutil.which takes."""
+        with tempfile.TemporaryDirectory() as npm:
+            folder = Path(npm)
+            script = r"node_modules\@openai\codex\bin\codex.js"
+            (folder / "codex").write_text("#!/bin/sh\n", encoding="utf-8")
+            (folder / "codex").chmod(0o755)
+            (folder / "codex.cmd").write_text(NPM_LAUNCHER.format(script=script), encoding="utf-8", newline="")
+            (folder / "node.exe").write_text("", encoding="utf-8")
+            with patch.object(system, "WINDOWS", True), patch.dict(os.environ, {"PATH": npm, "PATHEXT": ".exe;.cmd"}), \
+                    patch("shutil.which", lambda name: str(folder / name)), \
+                    patch("deck.tools.exit_says", return_value=True), patch("deck.tools.version", return_value="0.100.0"):
+                found = tools.agents(("codex",))["codex"]
+                self.assertEqual(found["path"], str(folder / "codex.cmd"))
+                row = cli.agent_check("codex", found, ["the deck's reviewer"])
+            self.assertEqual((row["ok"], row["fix"]), (False, "npm install -g @openai/codex@latest"))
+
+    def test_a_new_copy_of_an_npm_package_is_another_copy_behind_the_same_launcher(self):
+        with tempfile.TemporaryDirectory() as npm:
+            folder = Path(npm)
+            (folder / "codex.cmd").write_text(NPM_LAUNCHER.format(script="codex.js"), encoding="utf-8", newline="")
+            (folder / "node.exe").write_text("", encoding="utf-8")
+            (folder / "codex.js").write_text("new", encoding="utf-8")
+            with patch.object(system, "WINDOWS", True):
+                first = system.copy_at(str(folder / "codex.cmd"))
+                self.assertEqual(system.copy_at(str(folder / "codex.cmd")), first)
+                (folder / "codex.js").write_text("older", encoding="utf-8")
+                self.assertNotEqual(system.copy_at(str(folder / "codex.cmd")), first)
 
     def test_a_bare_name_starts_the_file_path_finds_and_an_npm_launcher_starts_its_script_with_node(self):
         """npm installs Codex and Copilot as .cmd launchers alone, which Windows does not start by a bare name. The

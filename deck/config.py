@@ -218,7 +218,7 @@ SCHEMA = (
             "The repository its dev tickets come from, when not its own; set, the project is treated as public", "Git",
             pattern=r"(?:[A-Za-z0-9-]+/[A-Za-z0-9._-]+)?", example="owner/repo"),
     Setting("bot.app_id", "project", "str", "", "The id of the GitHub App whose bot opens the project's pull requests, "
-            "its private key in the login Keychain; empty: you open them", "GitHub", pattern=r"(?:[1-9][0-9]{0,19})?",
+            "its private key kept beside the deck's GitHub sign-in; empty: you open them", "GitHub", pattern=r"(?:[1-9][0-9]{0,19})?",
             example="123456"),
     Setting("bot.installation_id", "project", "str", "", "The id of that App's installation on the project's repository",
             "GitHub", pattern=r"(?:[1-9][0-9]{0,19})?", example="12345678"),

@@ -103,13 +103,14 @@ function shellProgram(program, shell) {
 // `--resume` looks in the session store that holds the session, and the folders those turns loaded the
 // stage's skill from, a comma-separated list, which the terminal's cwd, the worktree, reads as the turns did.
 // Each is taken on its own, so a list the terminal cannot take still leaves it the home that reopens the session.
-function attachTerminal(id, cwd, env) {
+/** @param {any} id @param {string | undefined} cwd @param {any} [env] @param {string} [platform] */
+function attachTerminal(id, cwd, env, platform = process.platform) {
   const plain = (text, most) => typeof text === "string" && text.length > 0 && text.length <= most &&
     ![...text].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
   const keys = env && typeof env === "object" ? Object.keys(env) : [];
   const known = keys.every((key) => key === "COPILOT_HOME" || key === "COPILOT_SKILLS_DIRS");
   const taken = {
-    ...(known && plain(env?.COPILOT_HOME, 4096) && env.COPILOT_HOME.startsWith("/") ? { COPILOT_HOME: env.COPILOT_HOME } : {}),
+    ...(known && plain(env?.COPILOT_HOME, 4096) && localPath(env.COPILOT_HOME, platform) ? { COPILOT_HOME: env.COPILOT_HOME } : {}),
     ...(known && plain(env?.COPILOT_SKILLS_DIRS, 32768) ? { COPILOT_SKILLS_DIRS: env.COPILOT_SKILLS_DIRS } : {}),
   };
   return { name: `Deck #${id}`, cwd, hideFromUser: true, ...(Object.keys(taken).length ? { env: taken } : {}) };
@@ -372,7 +373,8 @@ const PYTHON_PROBE = "import sys;sys.stdout.reconfigure(encoding='utf-8');print(
 const PYTHON_MIN = [3, 11];
 
 // What PYTHON_PROBE printed, or null for anything else: the path must be absolute, a POSIX one, one on a
-// Windows drive or one on a network share (\\server\share\...). `ok` once it is PYTHON_MIN or newer.
+// Windows drive or, unlike localPath, one on a network share (\\server\share\...), where a Python may well be
+// installed. `ok` once it is PYTHON_MIN or newer.
 function parsePythonProbe(text) {
   const found = /^\s*(\d+) (\d+)\r?\n((?:\/|[A-Za-z]:\\|\\\\[^\\\r\n]+\\[^\\\r\n]+\\)[^\r\n]*?)\s*$/.exec(String(text || ""));
   if (!found) return null;
@@ -432,6 +434,7 @@ function setupFix(action, detail, deck) {
     const writes = "Start writes a config.toml with every setting commented, then starts the deck.";
     return deck === "stopped" ? { ...START_FIRST, detail: writes } : { fix: "", detail: `${UNANSWERED}, so Start is not offered. Once it is: ${writes}` };
   }
+  // In either system's form, not this platform's: doctor ran on this machine, and trustFolder checks the folder exists.
   if (action.kind === "trust" && typeof action.folder === "string" && /^(?:\/|[A-Za-z]:[\\/])/.test(action.folder) && !action.folder.includes("\0")) {
     return { action: "trustFolder", fix: "Trust folder", folder: action.folder };
   }
@@ -479,14 +482,15 @@ function deckStatus(state, offline) {
 }
 
 // `deck doctor --json`'s report as the sidebar's Setup checklist: one row per failing check, with its fix, and one
-// per passing check doctor marks optional, a warning Setup lists as an offer.
+// per passing check doctor marks optional, a warning Setup lists as an offer, or gives an agent's version. Such an
+// agent with nothing to fix is `passing`, and comes after the rest.
 // `missing` is set when no Python 3.11 or newer was found, so doctor could not run. A row whose fix is a
 // command of the extension names it in `action`, a SIDEBAR_COMMANDS entry, and its fix is that button's name.
 // `deck` is deckStatus's word for the deck, which decides whether a fix that asks it, or Start, can be offered.
 /** @param {{ report?: any, missing?: boolean, platform?: string, error?: string } | null} setup
  *  @param {{ deck?: string }} [options]
  *  @returns {{ id: string, label: string, fix: string, detail: string, action?: string, folder?: string,
- *              project?: string, repo?: string, labels?: string[], optional?: boolean }[]} */
+ *              project?: string, repo?: string, labels?: string[], optional?: boolean, passing?: boolean }[]} */
 function setupRows(setup, { deck = "stopped" } = {}) {
   if (!setup) return [];
   /** @type {any[]} */
@@ -501,9 +505,11 @@ function setupRows(setup, { deck = "stopped" } = {}) {
     failing = [{ id: "doctor", label: "Setup check did not run", fix: "Check setup", detail: setup.error }];
   } else {
     const checks = setup.report && Array.isArray(setup.report.checks) ? setup.report.checks : [];
-    failing = checks.filter((c) => c && typeof c.label === "string" && (!c.ok || c.optional === true));
+    failing = checks.filter((c) => c && typeof c.label === "string" && (!c.ok || c.optional === true || typeof c.version === "string"));
   }
-  return failing.map((c) => (c.ok ? { ...setupRow(c, deck), optional: true } : setupRow(c, deck)));
+  const rows = failing.map((c) => (!c.ok ? setupRow(c, deck)
+    : { ...setupRow(c, deck), optional: true, ...(c.warn ? {} : { passing: true }) }));
+  return [...rows.filter((row) => !row.passing), ...rows.filter((row) => row.passing)];
 }
 
 const OWN_FIXES = { projects: { action: "addProject", fix: "Add workspace folder as project" }, doctor: { action: "doctor", fix: "Check setup" } };
@@ -794,23 +800,44 @@ function trimSlash(p) {
   return String(p || "").replace(/\/+$/, "") || "/";
 }
 
+// Whether a path is a full one on this machine: from / on macOS, on a drive on Windows. A network share
+// (\\server\share) is another machine's, and opening it would sign this one in there.
+/** @param {unknown} value @param {string} platform @returns {boolean} */
+function localPath(value, platform = process.platform) {
+  return typeof value === "string" && (platform === "win32" ? /^[A-Za-z]:[\\/]/ : /^\//).test(value);
+}
+
+// A full path's place below a folder, with forward slashes: "" for the folder itself, null outside it.
+// Windows takes either slash and any case, and the place keeps the case it was given in.
+/** @param {unknown} file @param {unknown} folder @param {string} platform @returns {string | null} */
+function below(file, folder, platform) {
+  const windows = platform === "win32";
+  const plain = (/** @type {unknown} */ p) => trimSlash(windows ? String(p || "").replace(/\\/g, "/") : p);
+  const same = (/** @type {string} */ a, /** @type {string} */ b) => (windows ? a.toLowerCase() === b.toLowerCase() : a === b);
+  const target = plain(file), root = plain(folder);
+  if (same(target, root)) return "";
+  const start = root === "/" ? root : `${root}/`;
+  return same(target.slice(0, start.length), start) ? target.slice(start.length) : null;
+}
+
 // The deck project a file or folder belongs to: the one whose path holds it, the deepest when paths nest.
-function projectFor(file, projects) {
-  const target = trimSlash(file);
+function projectFor(file, projects, platform = process.platform) {
   let found = null;
+  let nearest = Infinity;  // the length of the file's place in the project found: the shortest is the deepest project's
   for (const project of projects || []) {
-    const root = trimSlash(project.path);
-    const inside = target === root || target.startsWith(root === "/" ? "/" : root + "/");
-    if (inside && (!found || root.length > trimSlash(found.path).length)) found = project;
+    const place = below(file, project.path, platform);
+    if (place !== null && place.length < nearest) [found, nearest] = [project, place.length];
   }
   return found;
 }
 
 // A file's path as a new task's agent finds it in its own worktree: relative to the project, or to the
 // deck worktree (.claude/worktrees/<name>/) holding it, which is another task's checkout of the same project.
-function checkoutPath(file, root) {
-  const relative = trimSlash(file) === trimSlash(root) ? "" : trimSlash(file).slice(trimSlash(root).length + 1);
-  return relative.replace(/^\.claude\/worktrees\/[^/]+(\/|$)/, "") || ".";
+// Windows may give those folders' names in another case.
+function checkoutPath(file, root, platform = process.platform) {
+  const relative = below(file, root, platform) || "";
+  const checkout = platform === "win32" ? /^\.claude\/worktrees\/[^/]+(\/|$)/i : /^\.claude\/worktrees\/[^/]+(\/|$)/;
+  return relative.replace(checkout, "") || ".";
 }
 
 const SELECTION_LIMIT = 4000;
@@ -889,6 +916,12 @@ function githubRequestKey(install, owner) {
   return app && typeof owner === "string" && owner ? `${app[1]}/${owner}`.toLowerCase() : "";
 }
 
+/** @param {string} platform process.platform @returns {string} where the deck keeps its GitHub tokens there, as every text names it */
+const tokenStore = (platform) => (platform === "win32" ? "Credential Manager" : "the Keychain");
+
+// The problems that installing the App, or choosing its repositories, on GitHub ends.
+const INSTALL_PROBLEMS = new Set(["not_installed", "not_visible", "not_selected"]);
+
 /** @type {Record<string, (row: any, install: string) => { label: string, detail: string, fix: string, url?: string, action?: string }>} */
 const GITHUB_PROBLEMS = {
   // The App's name is the user's to set (github_app_slug): with none, the row opens Settings and proposes one.
@@ -934,7 +967,8 @@ const boardCode = (own, now) => codeRow(own || {}, now, "github-board-code", " f
 
 // A personal account's own Projects boards take a sign-in of their own (GET /api/signin/board, `own`). The row is an
 // offer, as the issues of the account's repositories make a board without it, until GitHub ends a sign-in there was.
-function ownBoardRow(r, own, now) {
+// An offer the user put away for that owner (`putAway`) is not made again.
+function ownBoardRow(r, own, now, putAway) {
   if (!own || typeof own !== "object") return null;
   const code = boardCode(own, now);
   if (code) return code;
@@ -950,7 +984,9 @@ function ownBoardRow(r, own, now) {
     return { ...row, label: `The sign-in for ${r.owner}'s Projects boards ended`, fix: "Sign in again",
              detail: `${why}Fix: sign in again, or paste a token. Until then the board is made of the repository's issues.` };
   }
+  if (putAway.includes(r.owner.toLowerCase())) return null;
   return { ...row, optional: true, label: `${r.project}: ${r.owner} is a personal account`, fix: "Use its Projects board",
+           also: { fix: "Keep the issues board", action: "githubKeepIssues" },
            detail: `${why}A GitHub App cannot reach a Projects board that a personal account owns, so its board is made of the ` +
                    "repository's issues. To use the account's own Projects boards, sign in for them, paste a token, or move the board to an organization." };
 }
@@ -992,10 +1028,12 @@ function noAppRows(first) {
  * deck's sign-in has been read, when nothing can say whether a sign-in could start.
  * @param {any} signin GET /api/signin @param {any} access GET /api/signin/access
  * @param {Record<string, number>} requested @param {number} now @param {any} [own] GET /api/signin/board
- * @returns {{ signedIn: boolean, app: boolean, known: boolean, ownBoard?: boolean, rows: { id: string, label: string, detail: string, fix: string,
- *             action?: string, url?: string, code?: string, optional?: boolean, problem?: string, owner?: string, account?: string }[] }}
+ * @param {string[]} [putAway] the owners, in lower case, whose offer of a Projects board the user put away on this deck
+ * @returns {{ signedIn: boolean, app: boolean, known: boolean, ownBoard?: boolean, offerBoard?: boolean, rows: { id: string, label: string, detail: string, fix: string,
+ *             action?: string, url?: string, code?: string, optional?: boolean, problem?: string, owner?: string, account?: string,
+ *             also?: { fix: string, action: string } }[] }}
  */
-function githubModel(signin, access, requested, now, own) {
+function githubModel(signin, access, requested, now, own, putAway = []) {
   if (!signin || typeof signin !== "object") return { signedIn: false, app: true, known: false, rows: [] };
   const [signedIn, app] = [Boolean(signin.signed_in), signin.app !== false];
   const first = signInRow(signin, access, now);
@@ -1006,7 +1044,7 @@ function githubModel(signin, access, requested, now, own) {
   const projects = signin.signed_in && !expired && access && Array.isArray(access.projects) ? access.projects : [];
   for (const r of projects) {
     if (r && r.problem === "user_board" && typeof r.owner === "string") {
-      const board = ownBoardRow(r, own, now);
+      const board = ownBoardRow(r, own, now, putAway);
       if (board && !rows.some((shown) => shown.id === board.id)) rows.push(board);
       continue;
     }
@@ -1022,7 +1060,8 @@ function githubModel(signin, access, requested, now, own) {
     rows.push({ ...shown, id: `github-${problem}-${of}`.replace(/[^A-Za-z0-9_-]/g, "-"), url,
                 ...(url ? { action: "githubOpen" } : shown.action ? {} : { fix: "" }), problem, owner: r.owner, account: String(r.account || "") });
   }
-  return { signedIn, app, known: true, ...(own && own.signed_in ? { ownBoard: true } : {}), rows };
+  const offerBoard = Boolean(own) && !own.signed_in && projects.some((r) => r && r.problem === "user_board");
+  return { signedIn, app, known: true, ...(own && own.signed_in ? { ownBoard: true } : {}), ...(offerBoard ? { offerBoard } : {}), rows };
 }
 
 /**
@@ -1102,7 +1141,7 @@ function sidebarModel(input) {
   return {
     deck: { ...deck, setup: [...deck.setup, ...signedIn.rows] },
     github: { signedIn: signedIn.signedIn, app: signedIn.app !== false, known: Boolean(signedIn.known),
-              ...(signedIn.ownBoard ? { ownBoard: true } : {}) },
+              ...(signedIn.ownBoard ? { ownBoard: true } : {}), ...(signedIn.offerBoard ? { offerBoard: true } : {}) },
     sections: state ? taskSections(state.tasks).map((section) => ({ ...section, tasks: section.tasks.map(taskCard) })) : [],
     needs: state ? needsCount(state) : 0,
     boards: choices,
@@ -1115,7 +1154,7 @@ function sidebarModel(input) {
 const SIDEBAR_COMMANDS = new Set(["ready", "start", "stop", "restart", "forceStop", "showLog", "doctor", "addProject", "reinstall", "openSettings",
   "pause", "resume", "refresh", "newTask", "openBoard", "pickBoard", "openTask", "act", "attach", "openPullRequest", "openWorktree",
   "trustFolder", "createLabels", "githubSignIn", "githubSignOut", "githubCheck", "githubOpen", "githubCreateApp",
-  "githubBoard", "githubBoardSignOut"]);
+  "githubBoard", "githubBoardSignOut", "githubKeepIssues"]);
 const TASK_COMMANDS = new Set(["openTask", "act", "attach", "openPullRequest", "openWorktree"]);
 
 // A message from the sidebar's webview, checked: a task it names must be in the state the extension
@@ -1127,6 +1166,10 @@ function sidebarMessage(message, known) {
   const { command } = message;
   if (command === "githubOpen") {
     const row = (known.github || []).find((r) => r.id === message.id && githubLink(r.url));
+    return row ? { command, row } : null;
+  }
+  if (command === "githubKeepIssues") {
+    const row = (known.github || []).find((r) => r.id === message.id && r.also && r.also.action === command);
     return row ? { command, row } : null;
   }
   if (command === "trustFolder" || command === "createLabels") {
@@ -1725,25 +1768,30 @@ function linkedPulls(task) {
 }
 
 // A path inside a worktree, as the deck's file route takes it (tasks.parts_of): relative, no '..',
-// no empty or '.' parts, no NUL. Returns the path with './' prefixes dropped, or null.
-function worktreePath(value) {
+// no empty or '.' parts, no NUL. It is git's path, with forward slashes on every system, so on Windows a
+// backslash, which would split a part there, and a colon, which names a drive or a file's other stream
+// (system.path_in), are refused too. Returns the path with './' prefixes dropped, or null.
+function worktreePath(value, platform = process.platform) {
   if (typeof value !== "string" || !value || value.length > 4096 || value.includes("\0") || value.startsWith("/")) return null;
+  if (platform === "win32" && /[:\\]/.test(value)) return null;
   const parts = value.split("/").filter((part, n) => !(part === "." && n === 0));
   if (!parts.length || parts.some((part) => !part || part === "." || part === "..")) return null;
   return parts.join("/");
 }
 
 // Where a Codex finding points, as a worktree path and a 1-based line, or null. Codex may name the
-// file from the worktree's top or by its full path inside the worktree.
-function findingPlace(finding, worktree) {
+// file from the worktree's top or by its full path inside the worktree, on Windows with either slash.
+function findingPlace(finding, worktree, platform = process.platform) {
   if (!finding || typeof finding.file !== "string") return null;
   let file = finding.file.trim();
-  const root = typeof worktree === "string" ? trimSlash(worktree) : "";
-  if (file.startsWith("/")) {
-    if (!root || root === "/" || !file.startsWith(root + "/")) return null;
-    file = file.slice(root.length + 1);
+  if (localPath(file, platform)) {
+    // A whole disk is no worktree.
+    if (!localPath(worktree, platform) || /^([A-Za-z]:)?[\\/]+$/.test(worktree)) return null;
+    file = below(file, worktree, platform) || "";
+  } else if (platform === "win32") {
+    file = file.replace(/\\/g, "/");
   }
-  const where = worktreePath(file);
+  const where = worktreePath(file, platform);
   if (!where) return null;
   const line = Number.isInteger(finding.line) && finding.line > 0 ? finding.line : 1;
   return { path: where, line };
@@ -2082,8 +2130,8 @@ module.exports = {
   pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, deckStatus, setupRows, setupNotice, setupWantsSignIn, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf, windowsProcessQuery, parseWindowsProcess, restartDecision, restartAllowed, recentRestarts, parseRestarts,
   RESTARTS, RESTART_MINUTES,
-  KINDS, kindChoices, taskForm, specPrompt, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
-  taskCard, boardChoices, boardSource, boardHidden, boardProblems, heardReads, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, githubModel, boardCode, githubRequestKey, githubRequested,
+  KINDS, kindChoices, taskForm, specPrompt, localPath, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
+  taskCard, boardChoices, boardSource, boardHidden, boardProblems, heardReads, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, INSTALL_PROBLEMS, tokenStore, githubModel, boardCode, githubRequestKey, githubRequested,
   RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, boardFilter, boardView, epicOf, epicOptions, boardBadges, createRepos, boardCreate,
   READINESS, readinessOf, BOARD_COMMANDS, boardMessage, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, laneTickets, takeoverConfirm,
   TASK_ACTIONS, validTaskId, taskTabs, taskPage, worktreePath, findingPlace, FILE_SCHEME, filePath, parseFilePath, fileRoute,

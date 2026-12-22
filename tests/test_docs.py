@@ -77,6 +77,12 @@ class SettingsDocTest(unittest.TestCase):
             with self.subTest(key=item.key):
                 self.assertIn(f"`{item.key}`", text)
 
+    def test_each_agent_s_least_version_is_the_one_the_deck_checks(self):
+        from deck import tools, workers
+
+        rows = re.findall(r"^\| ([^|`]+) \| `(\d+\.\d+\.\d+)` \|", read("docs/settings.md"), re.MULTILINE)
+        self.assertEqual(dict(rows), {workers.label(name): least for name, least in tools.LEAST.items()})
+
     def test_a_windows_path_written_by_hand_is_shown_in_a_form_toml_reads(self):
         text = " ".join(section(read("docs/settings.md"), "Changing `config.toml`").split())
         self.assertIn("single quotes", text)

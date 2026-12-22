@@ -137,12 +137,19 @@ function create(context, { call, readState, settings, changed, signIn }) {
   const boardToken = (token, still = stays) => pairCommand(signin.boardToken, { token }, still);
   const boardSignOut = (still = stays) => pairCommand(signin.boardSignOut, {}, still);
 
-  // `deck doctor --json`, shown as the sidebar's Setup checklist.
+  // `deck doctor --json`, shown as the sidebar's Setup checklist. The App's access is left out: github.js asks the
+  // running deck for it, for rows of its own, and one refresh should not have GitHub asked twice. A checkout from before
+  // --no-access refuses it, and is asked for the report without it.
+  const doctorReport = () => deckCommand(["doctor", "--json", "--no-access"]).catch((error) => {
+    if (!/unrecognized arguments: --no-access/.test(String(error.stderr))) throw error;
+    return deckCommand(["doctor", "--json"]);
+  });
+
   function checkSetup() {
     if (!checking) {
       checking = (async () => {
         try {
-          const { stdout } = await deckCommand(["doctor", "--json"]);
+          const { stdout } = await doctorReport();
           setup = { report: JSON.parse(stdout) };
         } catch (error) {
           setup = error.code === "NO_PYTHON" ? { missing: true, platform: process.platform } : { error: model.redact(String(error.stderr || error.message).trim()).slice(0, 400) };
@@ -645,7 +652,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
   // yourself. The deck never writes Claude Code's trust record.
   function trustFolder(check) {
     if (!fs.existsSync(check.folder)) {
-      vscode.window.showErrorMessage(`${check.folder} is not a folder on this Mac.`);
+      vscode.window.showErrorMessage(`${check.folder} is not a folder on this computer.`);
       return;
     }
     const terminal = vscode.window.createTerminal({ name: "Trust folder for Claude Code", cwd: check.folder,
@@ -722,7 +729,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     }
     if (!folder) return null;
     if (folder.scheme !== "file") {
-      vscode.window.showErrorMessage("Only a folder on this Mac can be a deck project.");
+      vscode.window.showErrorMessage("Only a folder on this computer can be a deck project.");
       return null;
     }
     const name = await vscode.window.showInputBox({ title: "Add as a deck project", prompt: `The project name for ${folder.fsPath}`,

@@ -107,7 +107,7 @@ function create(context, { call, state, refresh, openTask, startDeck }) {
     const editor = vscode.window.activeTextEditor;
     const target = uri instanceof vscode.Uri ? uri : editor && editor.document.uri;
     if (!target || target.scheme !== "file") {
-      vscode.window.showErrorMessage("New task from selection works on a file saved on this Mac.");
+      vscode.window.showErrorMessage("New task from selection works on a file saved on this computer.");
       return;
     }
     // Inside a project, the path as the new task's own worktree has it; outside every project, in full.

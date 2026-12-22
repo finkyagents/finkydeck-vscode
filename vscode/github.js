@@ -1,5 +1,5 @@
 // The deck's GitHub sign-in from the sidebar's Setup. The deck runs GitHub's device flow and keeps the tokens in
-// the Keychain; this window only asks it to start, shows the code it is given, opens GitHub's page for it, and
+// the system's store of secrets (model.tokenStore); this window only asks it to start, shows the code it is given, opens GitHub's page for it, and
 // reads the sign-in again on the deck's `signin` event. Once signed in, it asks the deck whether the App reaches
 // each project's repository, and model.githubModel turns each problem into one Setup row with its fix.
 // What it read belongs to the deck it read it from, by URL and home: another deck's is not shown.
@@ -12,6 +12,8 @@ const vscode = require("vscode");
 const model = require("./model");
 
 const REQUESTED = "finkydeck.githubRequested"; // model.githubRequestKey -> when the user said they asked the owners for that App
+const PUT_AWAY = "finkydeck.githubBoardPutAway"; // each deck and owner whose offer of a Projects board the user put away
+const CHECK_AGAIN = 60000; // the least between a check and the next one that focus alone asks for
 const CHECK_TIMEOUT = 90000; // the check reads every installation and a repository per project
 
 const NEW_OAUTH_APP = "https://github.com/settings/applications/new?" +
@@ -35,6 +37,10 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
   let of = ""; // the deck these were read from
   let reading = /** @type {Promise<void> | null} */ (null);
   let readingOf = "";
+  let last = { of: "", at: 0, running: /** @type {Promise<void> | null} */ (null) }; // the latest check: its deck, when it began, and itself until it ends
+  let ended = 0; // how many checks have ended with an answer taken
+  let openedOf = ""; // the deck a row opened a GitHub page for, until the window is back from it
+  let away = false; // whether the window lost the focus
 
   // Whether an answer from `key`'s deck is still the window's to keep. What was read from an earlier deck is
   // dropped then, so the first answer from a new one starts afresh.
@@ -56,6 +62,7 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
       if (!mine(key)) return;
       const was = Boolean(signin && signin.signed_in);
       signin = answer;
+      if (was !== Boolean(signin && signin.signed_in)) last.running = null; // a check under way is the earlier sign-in's
       if (!signin || !signin.signed_in) access = access && access.expired ? access : null;
       changed();
       if (signin && signin.signed_in && !was) signedIn();
@@ -77,15 +84,27 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
     changed();
   }
 
-  async function check() {
+  // One check at a time: one asked for while another runs waits for it and shows its answer.
+  function check() {
     const key = deck();
+    if (last.running && last.of === key) return last.running;
+    const running = checkNow(key, () => last.running === running).finally(() => {
+      if (last.running !== running) return;
+      ended += 1;
+      last.running = null;
+    });
+    last = { of: key, at: Date.now(), running };
+    return running;
+  }
+
+  async function checkNow(key, latest) {
     let answer;
     try {
       answer = await call("GET", "/api/signin/access", undefined, { timeout: CHECK_TIMEOUT });
     } catch (error) {
       answer = { signed_in: true, expired: false, error: model.redact(error.message), projects: [] };
     }
-    if (!mine(key)) return;
+    if (!latest() || !mine(key)) return;
     access = answer;
     // An owner who may install the App, or an installation that appeared, ends the wait for an owner's approval.
     const asked = context.globalState.get(REQUESTED, {});
@@ -93,6 +112,55 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
     if (Object.keys(kept).length !== Object.keys(asked).length) await context.globalState.update(REQUESTED, kept);
     changed();
     await readOwn();
+  }
+
+  // Installing the App on GitHub tells the deck nothing, so its access is checked again when it may have changed:
+  // on Setup's refresh (recheck), on the deck's signin event (heard), and as the window gets the focus back (focus).
+  const signedInHere = () => of === deck() && Boolean(signin && signin.signed_in);
+  const recheck = async () => { if (signedInHere()) await check(); };
+
+  async function heard() {
+    const before = ended;
+    await read();
+    if (ended === before) await recheck(); // the read may have run the check itself, or waited for one
+  }
+
+  const waits = () => Boolean(access && Array.isArray(access.projects) && access.projects.some((r) => r && model.INSTALL_PROBLEMS.has(r.problem)));
+
+  // The window lost the focus or got it. Back from a page a row opened it checks once, and while a row waits for the App,
+  // at most once in CHECK_AGAIN. A check that began before the window was back may have asked GitHub before the App was
+  // installed, so the way back from a page waits for it and checks after it; one that began since, running or ended, is
+  // the check it wants. `answers` says whether the deck does: with none to ask, what it said last stays.
+  /** @param {boolean} focused @param {() => Promise<boolean>} [answers] */
+  async function focus(focused, answers = async () => true) {
+    const back = focused && away;
+    away = !focused;
+    const early = last;
+    if (!back || !(await answers()) || !signedInHere()) return;
+    const opened = openedOf === deck();
+    if (opened) openedOf = "";
+    const known = () => last.of === deck(); // whether the latest check was this deck's
+    if (opened) {
+      if (last === early && known()) await last.running;
+      if (last !== early && known() && (last.running || access)) await last.running;
+      else await recheck();
+    } else if (waits() && (!known() || Date.now() - last.at >= CHECK_AGAIN)) await check();
+  }
+
+  // The offer of a personal account's own Projects board, put away with Keep the issues board, for this deck and that
+  // owner. A sign-in for the board, started from the deck's menu, brings it back, so Setup can say why one failed.
+  const awayOf = (key, owner) => `${key}\n${String(owner).toLowerCase()}`;
+  const putAway = () => Object.keys(context.globalState.get(PUT_AWAY, {})).filter((one) => one.startsWith(`${deck()}\n`)).map((one) => one.slice(deck().length + 1));
+
+  async function keepIssues(row) {
+    await context.globalState.update(PUT_AWAY, { ...context.globalState.get(PUT_AWAY, {}), [awayOf(deck(), row.owner)]: true });
+    changed();
+  }
+
+  async function offerAgain(key) {
+    const kept = Object.entries(context.globalState.get(PUT_AWAY, {}));
+    const others = kept.filter(([one]) => !one.startsWith(`${key}\n`));
+    if (others.length !== kept.length) await context.globalState.update(PUT_AWAY, Object.fromEntries(others));
   }
 
   // With no App set the deck can only refuse a sign-in, so Sign in creates the App first.
@@ -111,7 +179,7 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
       vscode.window.showErrorMessage(`GitHub sign-in did not start: ${error.message}`);
       return;
     }
-    if (mine(key)) [signin, access] = [answer, null];
+    if (mine(key)) [signin, access, last.running] = [answer, null, null];
     changed();
     await showCode(model.githubModel(answer, null, {}, Date.now() / 1000).rows.find((r) => r.code), "to sign the deck in");
   }
@@ -161,10 +229,13 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
     const scope = await vscode.window.showQuickPick(wider ? choices.reverse() : choices,
       { title: "What should the sign-in cover?", placeHolder: "The deck uses it for your Projects boards only", ignoreFocusOut: true });
     if (!scope || deck() !== key) return;
+    await offerAgain(key); // a start GitHub refuses too: the deck keeps why, for the row to say
+    if (deck() !== key) return;
     let answer;
     try {
       answer = await call("POST", "/api/signin/board", { private: scope.private });
     } catch (error) {
+      changed();
       vscode.window.showErrorMessage(`The board's sign-in did not start: ${model.redact(error.message)}`);
       return;
     }
@@ -200,7 +271,7 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
       "GitHub opens its new classic token page with the project scope ticked. Tick repo too only to show issues of private repositories: it also gives " +
       "write access to the code of all your repositories. The deck refuses a token with any other scope.", NEW_TOKEN, "I have a token"))) return;
     const token = await vscode.window.showInputBox({ title: "A classic token for your Projects boards", password: true, ignoreFocusOut: true,
-      prompt: "The deck keeps it in the Keychain, and VS Code keeps it nowhere" });
+      prompt: `The deck keeps it in ${model.tokenStore(process.platform)}, and VS Code keeps it nowhere` });
     if (!token || deck() !== key) return;
     const to = await reach();
     try {
@@ -209,6 +280,7 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
       vscode.window.showErrorMessage(`The token was not kept: ${model.redact(error.message)}`);
       return;
     }
+    await offerAgain(key);
     await told(key, to);
   }
 
@@ -235,7 +307,7 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
   async function boardSignOut() {
     const label = "Sign out";
     const answer = await vscode.window.showWarningMessage("Sign the deck out of your personal account's Projects boards?",
-      { modal: true, detail: "The deck drops the board's token from the Keychain. The boards made of your repositories' issues stay." }, label);
+      { modal: true, detail: `The deck drops the board's token from ${model.tokenStore(process.platform)}. The boards made of your repositories' issues stay.` }, label);
     if (answer !== label) return;
     const key = deck();
     try {
@@ -261,7 +333,7 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
   }
 
   // The deck opens a one-shot page on 127.0.0.1 that posts the App's manifest to GitHub and takes the App back; it
-  // keeps the App's key in the Keychain and names it in Settings, and its signin event then shows the sign-in row.
+  // keeps the App's key beside its tokens and names it in Settings, and its signin event then shows the sign-in row.
   // An App already set is replaced only once the user says so in the modal: an App the deck learns of later, while
   // the organization is asked for, is not, and the deck refuses to replace it. A window moved to another deck meanwhile
   // asks nothing of either.
@@ -291,12 +363,12 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
   async function signOut() {
     const label = "Sign out";
     const answer = await vscode.window.showWarningMessage("Sign the deck out of GitHub?",
-      { modal: true, detail: "The deck drops its GitHub tokens from the Keychain. Its GitHub calls fail until you sign in again." }, label);
+      { modal: true, detail: `The deck drops its GitHub tokens from ${model.tokenStore(process.platform)}. Its GitHub calls fail until you sign in again.` }, label);
     if (answer !== label) return;
     const key = deck();
     try {
       const out = await call("POST", "/api/signout");
-      if (mine(key)) [signin, access] = [out, null];
+      if (mine(key)) [signin, access, last.running] = [out, null, null];
     } catch (error) {
       vscode.window.showErrorMessage(`The deck was not signed out of GitHub: ${error.message}`);
     }
@@ -307,8 +379,9 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
   // page for an organization the user cannot see an installation on, they are asked whether they sent one; only
   // a yes is remembered, for the row to say the install waits for the organization's approval.
   async function open(row) {
+    const from = deck();
     if (row.code) await vscode.env.clipboard.writeText(row.code);
-    await vscode.env.openExternal(vscode.Uri.parse(row.url));
+    if (await vscode.env.openExternal(vscode.Uri.parse(row.url))) openedOf = from;
     changed();
     // The row opened its App's install page, which names the App the request is for.
     const key = model.githubRequestKey(row.url, row.owner);
@@ -323,7 +396,7 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
   }
 
   const pending = () => Boolean(of === deck() && ((signin && signin.pending) || (own && own.pending)));
-  const shown = () => (of === deck() ? model.githubModel(signin, access, context.globalState.get(REQUESTED, {}), Date.now() / 1000, own)
+  const shown = () => (of === deck() ? model.githubModel(signin, access, context.globalState.get(REQUESTED, {}), Date.now() / 1000, own, putAway())
                                      : model.githubModel(null, null, {}, 0));
 
   // What a read of the deck's state reads of the sign-in too: all of it when the deck comes up, while a code waits
@@ -333,8 +406,7 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
   }
 
   return {
-    read, signIn, signOut, createApp, open, polled, pending, board, boardSignOut, forgetBoard,
-    check: async () => { await check(); },
+    read, signIn, signOut, createApp, open, polled, pending, board, boardSignOut, forgetBoard, check, recheck, heard, focus, keepIssues,
     model: shown,
   };
 }

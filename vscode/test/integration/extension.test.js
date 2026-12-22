@@ -4,7 +4,6 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
-const os = require("node:os");
 const path = require("node:path");
 const vscode = require("vscode");
 
@@ -22,7 +21,7 @@ const state = {
   tasks: [task],
   deck: { pid: 4242, started: 1, path: "/src/finkydeck", version: "0.2.0", managed: false },
   others: [],
-  projects: [{ name: "fund", path: fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-fund-"))),
+  projects: [{ name: "fund", path: fs.realpathSync(fs.mkdtempSync(path.join(path.dirname(process.env.FINKYDECK_HOME), "fund-"))),
                workflows: { spec: "spec-phase" }, repo: "o/r" }],
 };
 // What GET /api/task/1 adds for the task page, and one changed file with both of its sides.

@@ -34,6 +34,16 @@ for (const file of FILES) {
   });
 }
 
+// The extension runs on Windows too, so what it says of the machine names no Mac.
+const EVERY = [...fs.readdirSync(ROOT), ...fs.readdirSync(path.join(ROOT, 'media')).map((name) => `media/${name}`)]
+  .filter((name) => name.endsWith('.js'));
+
+for (const file of EVERY) {
+  test(`${file} says "this computer", never "this Mac"`, () => {
+    assert.deepEqual(strings(file, fs.readFileSync(path.join(ROOT, file), 'utf8')).filter(([, text]) => /this Mac/i.test(text)), []);
+  });
+}
+
 test('the scan finds a program name in text a person reads, and not a key compared in code', () => {
   assert.deepEqual(['Reading claude logs', 'codex', 'claudeCommand', 'Codex'].map(NAMED), [true, false, false, true]);
 });

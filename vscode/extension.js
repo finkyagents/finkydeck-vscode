@@ -156,7 +156,8 @@ function unsupported(context, message) {
 function activate(context) {
   // A test run alone may name another system, to check what the extension does there.
   const test = context.extensionMode === vscode.ExtensionMode.Test;
-  const refused = model.refusal({ platform: (test && process.env.FINKYDECK_TEST_PLATFORM) || process.platform, remote: vscode.env.remoteName });
+  const platform = (test && process.env.FINKYDECK_TEST_PLATFORM) || process.platform;
+  const refused = model.refusal({ platform, remote: vscode.env.remoteName });
   if (refused) return unsupported(context, refused);
   // The latest read of /api/state, or why there is none: "stopped" or "unanswering", and the error.
   const current = { state: /** @type {any} */ (null), offline: /** @type {string | null} */ ("stopped"), problem: "" };
@@ -200,7 +201,7 @@ function activate(context) {
 
   function heard(topics) {
     const reads = model.heardReads(topics);
-    if (reads.github) github.read();
+    if (reads.github) github.heard();
     if (reads.boards) board.list(true);
     if (reads.state) refresh();
     for (const key of reads.board) board.boardChanged(key);
@@ -240,6 +241,11 @@ function activate(context) {
         return deck.createLabels(message.check);
       case "githubOpen":
         return github.open(message.row);
+      case "githubKeepIssues":
+        return github.keepIssues(message.row);
+      case "doctor": // Setup's refresh: the App's rows are GitHub's to change, so they are read again too
+        if (current.state) github.recheck();
+        return vscode.commands.executeCommand("finkydeck.doctor");
       default:
         return vscode.commands.executeCommand(`finkydeck.${message.command}`);
     }
@@ -359,7 +365,7 @@ function activate(context) {
     }
     if (!terminal) {
       terminal = vscode.window.createTerminal({
-        ...model.attachTerminal(id, cwd && fs.existsSync(cwd) ? cwd : undefined, now.attach_env), iconPath: new vscode.ThemeIcon("layers"),
+        ...model.attachTerminal(id, cwd && fs.existsSync(cwd) ? cwd : undefined, now.attach_env, platform), iconPath: new vscode.ThemeIcon("layers"),
       });
       terminals.set(key, { terminal, line });
       terminal.sendText(line);
@@ -373,8 +379,8 @@ function activate(context) {
 
   // The worktree as a folder of its own, in a new window: only on request, after saying what it lets in.
   async function openWorktree(task) {
-    if (!task || typeof task.worktree !== "string" || !task.worktree.startsWith("/")) {
-      vscode.window.showInformationMessage("That task has no worktree on this Mac.");
+    if (!task || !model.localPath(task.worktree, platform)) {
+      vscode.window.showInformationMessage("That task has no worktree on this computer.");
       return;
     }
     const label = "Open in new window";
@@ -500,7 +506,10 @@ function activate(context) {
     vscode.window.onDidCloseTerminal((closed) => {
       for (const [key, open] of terminals) if (open.terminal === closed) terminals.delete(key);
     }),
-    vscode.window.onDidChangeWindowState((state) => state.focused && refresh()),
+    vscode.window.onDidChangeWindowState((state) => {
+      const read = state.focused ? refresh() : undefined;
+      github.focus(state.focused, async () => { await read; return Boolean(current.state); });
+    }),
     context.secrets.onDidChange((event) => {
       if (event.key.startsWith(`${signin.KEY}:`)) {
         signIn.forget();

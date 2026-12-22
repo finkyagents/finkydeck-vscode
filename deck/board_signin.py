@@ -11,6 +11,7 @@ from typing import NamedTuple
 from . import github, system, tools
 
 KEYCHAIN = "finkydeck.github-board"  # the service of its Keychain items, one for each deck home
+FAILED = "board-signin-failed.txt"  # in the deck's home: why the last sign-in for the board ended without one
 SIGN_IN = f"sign in for the board with: {system.deck_line('board signin')}"
 SCOPES = {False: ["project"], True: ["project", "repo"]}  # by whether it covers private repositories
 
@@ -106,12 +107,14 @@ def keep(kept):
     with github.locked():
         TOKEN.keep(kept._replace(mark=secrets.token_hex(8)))
         TOKEN.ended = ""
+        github.keep_failure(FAILED, "")
 
 
 def sign_out():
     with github.locked():
         TOKEN.drop()
         TOKEN.ended = ""
+        github.keep_failure(FAILED, "")
 
 
 def status():

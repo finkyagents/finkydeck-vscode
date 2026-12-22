@@ -28,7 +28,7 @@ const DECK = { started: "2026-12-09T08:01:02.1234567Z", command: "C:\\Python312\
  * @param {import("node:test").TestContext} t @param {number} count
  * @param {{ starts?: (home: string) => void, powershell?: (pid: number) => Promise<string | { stdout: string, stderr: string }>,
  *           serve?: (home: string, child: EventEmitter) => void, unanswered?: boolean, managed?: boolean, kept?: string,
- *           doctor?: () => Promise<string> }} [given]
+ *           doctor?: (args: string[]) => Promise<string> }} [given]
  *   starts: what a deck started again leaves behind; powershell: what the lookup of a pid prints; serve: Start runs,
  *   and this is what the deck it spawns does; unanswered: no one answers an error notice that offers a button;
  *   managed: the deck was last seen started by launchd; kept: the Python an earlier version found; doctor: what `deck doctor --json` prints, when it does
@@ -86,7 +86,7 @@ function windows(t, count, given = {}) {
     started.push({ command, args, options });
     if (command === PYTHON && args[0] === "-m") ran.push(args);
     if (command === PYTHON && args[2] === "doctor" && given.doctor) {
-      return given.doctor().then((stdout) => done(null, { stdout, stderr: "" }), done);
+      return given.doctor(args).then((stdout) => done(null, { stdout, stderr: "" }), done);
     }
     if (command === PYTHON || command === given.kept) return done(null, { stdout: args[0] === "-c" ? `3 12\r\n${PYTHON}\r\n` : "{}", stderr: "" });
     if (command !== "powershell.exe") return done(Object.assign(new Error(`${command} is not here`), { code: "ENOENT" }));
@@ -115,9 +115,10 @@ function windows(t, count, given = {}) {
                    settings: () => ({ home, url: "http://127.0.0.1:8770" }) };
   const decks = Array.from({ length: count }, () => {
     commands.push({});
-    const context = { extensionPath: home, subscriptions: [], globalState: { get: (/** @type {string} */ key) => (given.managed && key.startsWith("finkydeck.managed:") ? true
+    const context = { extensionPath: home, extension: { packageJSON: { version: "0.3.0" } }, subscriptions: [],
+                      globalState: { get: (/** @type {string} */ key) => (given.managed && key.startsWith("finkydeck.managed:") ? true
                                                                        : key.startsWith("finkydeck.pythonFound:") ? given.kept : undefined),
-                                                                       update: async () => {} } };
+                                     update: async () => {} } };
     const deck = create(/** @type {any} */ (context), wiring);
     deck.register(async () => {});
     return { ...deck, commands: commands[commands.length - 1] };
@@ -326,6 +327,24 @@ test("Start writes a missing config.toml before it loads a launchd deck's agent,
   assert.equal(await deck.start(), false); // there is no launchctl here
   assert.deepEqual(commands, [["-m", "deck", "init", "--port", "8770"]]);
   assert.ok(notices.some((notice) => notice.startsWith("launchctl could not load")), notices.join("\n"));
+});
+
+test("a checkout whose doctor does not know --no-access still has its whole report shown, and any other failure is said", async (t) => {
+  const report = { ok: false, checks: [{ id: "config", label: "Settings", ok: false, fix: "fix it" }] };
+  const usage = "usage: deck [-h] {serve,doctor} ...\ndeck: error: unrecognized arguments: --no-access\n";
+  const { decks: [deck], commands } = windows(t, 1, { doctor: async (args) => {
+    if (args.includes("--no-access")) throw Object.assign(new Error("Command failed"), { code: 2, stderr: usage });
+    return JSON.stringify(report);
+  } });
+  deck.update(null, "stopped");
+  await settle();
+  assert.deepEqual(deck.info().setup, { report });
+  assert.deepEqual(commands, [["-m", "deck", "doctor", "--json", "--no-access"], ["-m", "deck", "doctor", "--json"]]);
+
+  const broken = windows(t, 1, { doctor: async () => { throw Object.assign(new Error("Command failed"), { stderr: "Traceback" }); } });
+  broken.decks[0].update(null, "stopped");
+  await settle();
+  assert.deepEqual([broken.decks[0].info().setup, broken.commands.length], [{ error: "Traceback" }, 1]);
 });
 
 test("a sign-in while a Setup check runs is followed by a fresh check, so a row read before the sign-in goes", async (t) => {
