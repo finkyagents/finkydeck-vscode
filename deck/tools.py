@@ -151,6 +151,10 @@ def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None
         detail = done.stderr or done.stdout or ""
         if isinstance(detail, bytes):  # raw
             detail = detail.decode(errors="replace")
+        # Only an option the deck passed: what an agent ran, or read, may have refused one of its own.
+        refused = unknown_option(args[0], detail)
+        if refused and refused[0] in {arg.partition("=")[0] for arg in args}:
+            raise Hold(refused[1])
         # What gh, git and claude print on failure ends up in the task, the sidebar and deck.log: redacted
         # before it is cut, so a cut never leaves half a secret that no longer matches.
         detail = redact(detail.strip())[-400:]
@@ -293,16 +297,78 @@ def exit_says(agent, env, timeout=20):
 
 
 def agents(names, pass_env=()):
-    """Each agent command line of `names`, as {name: {"path", "signed_in"}}: where it is on PATH, None when it is
-    not, and what its status command's exit code says (exit_says), None for one not installed. The status commands
-    run at once, so this waits as long as the slowest."""
+    """Each agent command line of `names`, as {name: {"path", "signed_in", "version"}}: where it is on PATH, None when
+    it is not, what its status command's exit code says (exit_says), None for one not installed, and its version, ""
+    when unread. The commands run at once, so this waits as long as the slowest."""
     paths = {name: shutil.which(str(name)) for name in names}
+    with concurrent.futures.ThreadPoolExecutor(2 * len(paths) or 1) as pool:
+        said = {name: pool.submit(exit_says, name, agent_env(name, pass_env)) for name in paths if paths[name]}
+        versions = {name: pool.submit(version, name, pass_env) for name in said}
+    return {name: {"path": paths[name], "signed_in": said[name].result() if name in said else None,
+                   "version": versions[name].result() if name in said else ""} for name in paths}
 
-    def read(name):
-        return exit_says(name, agent_env(name, pass_env)) if paths[name] else None
-    with concurrent.futures.ThreadPoolExecutor(max(len(paths), 1)) as pool:
-        said = dict(zip(paths, pool.map(read, paths), strict=True))
-    return {name: {"path": paths[name], "signed_in": said[name]} for name in paths}
+
+# The oldest release of each agent's command line that takes everything the deck passes it, with what came last:
+LEAST = {"claude": "2.1.257",  # `--bg --resume` that goes on under the session's own id (wake); --restricted is 2.1.248's
+         "codex": "0.122.0",  # `exec` with --ignore-user-config and --ignore-rules
+         "copilot": "1.0.104"}  # --assisted-approval, outside Copilot's experimental mode
+VERSION = re.compile(r"(?<![\w.])(\d+\.\d+\.\d+)")
+VERSION_SECONDS = 10  # how long `--version` is given
+_versions: dict[str, tuple[str | None, str]] = {}  # agent -> where it was and the version it said, since the deck started
+
+
+def version(agent, pass_env=()):
+    """The version `agent --version` says, in the environment a session of it gets; "" when it says none."""
+    try:
+        done = spawn(system.startable([agent, "--version"]), timeout=VERSION_SECONDS, env=agent_env(agent, pass_env),
+                     text=True, encoding="utf-8", errors="replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    found = VERSION.search(done.stdout) if done.returncode == 0 else None
+    return found[1] if found else ""
+
+
+def older(agent, said):
+    """Whether `said`, a version of `agent` or "" unread, is older than the least the deck needs."""
+    def numbers(text):
+        return [int(part) for part in text.split(".")]
+    return bool(said) and agent in LEAST and numbers(said) < numbers(LEAST[agent])
+
+
+def too_old(agent, said):
+    return f"`{agent}` is {said}, older than {LEAST[agent]}, the least the deck needs"
+
+
+def outdated(agent, pass_env=()):
+    """The hold of a task whose agent is older than the deck needs, naming the command that updates it; "" for any
+    other, one whose version cannot be read among them. A version is read once while the agent stays where it is, but
+    an old one each time, so an update shows on the next call."""
+    if agent not in LEAST:
+        return ""
+    where = system.program(agent)
+    kept, said = _versions.get(agent, (None, ""))
+    if agent not in _versions or kept != where or older(agent, said):
+        said = version(agent, pass_env)
+        _versions[agent] = (where, said)
+    if not older(agent, said):
+        return ""
+    return f"{too_old(agent, said)}. Update it with `{system.update_command(agent, where)}`, then Retry."
+
+
+# How an agent's option parser refuses an option, at the start of a line: Claude Code's and Copilot's, then Codex's.
+UNKNOWN_OPTION = re.compile(r"^(?:[\w.-]+: )?(?:unknown option|unrecognized option|unexpected argument):? ['\"`]?(--?[A-Za-z][\w-]*)",
+                            re.MULTILINE | re.IGNORECASE)
+
+
+def unknown_option(agent, output):
+    """The option the agent's `output` says it does not know, and the hold that names it and the agent's update; None
+    when it says no such thing."""
+    from . import workers  # here, not at the top: deck.workers imports this module
+    found = UNKNOWN_OPTION.search(output) if agent in LEAST else None
+    if not found:
+        return None
+    update = system.update_command(agent, system.program(agent))
+    return found[1], f"{workers.label(agent)} does not know {found[1]}: update it with `{update}`"
 
 
 def sign_in_fix(agent):

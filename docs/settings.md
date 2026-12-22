@@ -89,11 +89,26 @@ the worker to another agent, it is the stage's or the worker role's model, else,
 `model` its user `settings.json` saves, which a review would otherwise skip; `ANTHROPIC_MODEL` reaches
 both, so with it set the deck then names no model.
 
-`deck doctor` reports each agent on a row of its own: installed or not, signed in or out by its status
+`deck doctor` reports each agent on a row of its own: installed or not, its version, signed in or out by its status
 command's exit code alone (`claude auth status`, `codex login status`), whose output is never read, and
 the roles it can take. An agent that a role of the deck or of a project runs warns while it is missing or
 signed out, naming the command that installs it or signs it in; it does not fail, since the deck runs
 without it. Copilot's row says whether it is installed; its sign-in is on a row for each project that runs it.
+
+The deck needs at least these versions, the oldest that take everything it passes them:
+
+| Agent | Least version | What needs it |
+| --- | --- | --- |
+| Claude | `2.1.257` | `claude --bg --resume` going on under the session's own id |
+| Codex | `0.122.0` | `codex exec --ignore-user-config --ignore-rules` |
+| Copilot | `1.0.104` | `--assisted-approval`, for `permission_mode = "auto"` |
+
+`deck doctor` and Setup read each agent's `--version`. An older one fails its row when a role runs it and warns when
+none does, and the fix is what updates it: `brew upgrade` or `winget upgrade` when one of those installed it, else
+`claude update`, `copilot update`, or npm or Codex's installer again. A version that cannot be read is a warning.
+The deck reads it too, once after it starts, and holds a task before it starts an agent that is too old, naming
+the same command: update the agent, then **Retry**. A turn that still ends on an option its agent does not know
+holds its task with that option and the update command.
 
 A reviewer on `claude` runs one `claude -p` for each review, on the role's model and effort, in a new
 session that keeps no transcript: it sees the diff, the task and the repository's own instructions, never

@@ -1260,22 +1260,21 @@ def stand_in(cfg, task, role, agent):
     return f" The deck runs `{agent}` as this project's {role} in place of `{named}`, which it cannot run yet."
 
 
-def signed_out(cfg, task, role, agent):
-    """The hold of a task whose `role` is about to start `agent` while it is signed out, or None. The sign-in
-    is read again here rather than trusted from an earlier read: the owner may have signed out since. It is read
+def cannot_start(cfg, task, role, agent):
+    """The hold of a task whose `role` is about to start `agent` while it is older than the deck needs or signed out,
+    or None. The sign-in is read again here rather than trusted from an earlier read: the owner may have signed out since. It is read
     with the environment the agent starts with: every project's pass_env for Claude, the task's project's own for
     another, as its turns and reviews get."""
     pass_env = passed_env(cfg) if agent == "claude" else sorted(cfg["projects"][task["project"]]["pass_env"])
-    if tools.signed_in(agent, pass_env, fresh=True):
-        return None
-    return tools.sign_in_fix(agent) + stand_in(cfg, task, role, agent)
+    why = tools.outdated(agent, pass_env) or ("" if tools.signed_in(agent, pass_env, fresh=True) else tools.sign_in_fix(agent))
+    return why + stand_in(cfg, task, role, agent) if why else None
 
 
 def need_worker(cfg, task):
-    """Hold a task whose worker is about to start while it is signed out, once the task has used its cap, or
+    """Hold a task whose worker is about to start while it is too old or signed out, once the task has used its cap, or
     when less is left of it than the worker takes for a session, before the stage moves it on."""
     agent = workers.of(cfg, task["project"])
-    if why := (signed_out(cfg, task, "worker", agent.name) or over_cap(cfg, task, agent)
+    if why := (cannot_start(cfg, task, "worker", agent.name) or over_cap(cfg, task, agent)
                or agent.short(budget(cfg, task, agent))):
         raise Hold(why)
 
@@ -2131,7 +2130,7 @@ def begin_review(cfg, task):
     reviewer, settings = reviewers.chosen(project)
     settings = worker_model(cfg, task, reviewer.name, settings)
     task["reviewer"] = reviewer.name
-    if why := signed_out(cfg, task, "reviewer", reviewer.name):
+    if why := cannot_start(cfg, task, "reviewer", reviewer.name):
         # Held as a review that has not started, whichever stage began it: Retry begins it again.
         task.update(held_from="reviewing", state="held", reason=why)
         return
@@ -2501,6 +2500,11 @@ def back_at_work(task):
         task.pop("wakes", None)
 
 
+def refused(task, now):
+    """What the worker says of a failed session whose agent does not know an option (Worker.refused), or ""."""
+    return worker(task).refused(task["session_id"]) if now.word == "failed" else ""
+
+
 def follow_session(cfg, task, session, now):
     """Collect a session that finished its turn, hold one that failed or stopped, and stop one that ran
     past stage_minutes."""
@@ -2508,9 +2512,10 @@ def follow_session(cfg, task, session, now):
         finish_turn(cfg, task)
     elif now.word in ("failed", "stopped") and task.get("resolving"):
         # Ended: nothing writes to the worktree any more, so it can go back to the pull request's head.
-        unresolved(cfg, task, f"The resolve session {now.word}" + (f": {now.detail}" if now.detail else "") + ".")
+        why = now.detail or refused(task, now)
+        unresolved(cfg, task, f"The resolve session {now.word}" + (f": {why}" if why else "") + ".")
     elif now.word in ("failed", "stopped"):
-        raise Hold(f"The background session {now.word}")
+        raise Hold(refused(task, now) or f"The background session {now.word}")
     elif time.time() - task["launched"] - task.get("waited", 0) > cfg["stage_minutes"] * 60:
         # Time spent waiting for the owner does not count against stage_minutes.
         worker(task).stop(session["id"], passed_env(cfg))

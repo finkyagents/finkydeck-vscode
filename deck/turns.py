@@ -165,6 +165,12 @@ class Turns(Worker):
         reason = reason if word == "failed" else ""  # what a waiting or limited turn says is not a log line
         return "\n".join(filter(None, (read_text(last_turn(session_id, ".log")).rstrip("\n"), reason)))
 
+    def refused(self, session_id):
+        # An agent reads its options before it says its first event, so a turn with an event was refused none.
+        said = last_turn(session_id, ".jsonl")
+        found = None if events(said, True) else tools.unknown_option(self.name, f"{read_text(last_turn(session_id, '.log'))}\n{read_text(said)}")
+        return found[1] if found else ""
+
     def answer(self, cwd, session_uuid, session_id, words=None, pass_env=()):
         """Start the session's next turn on `words`, or on "continue" with none, in the agent's own session,
         run as its first turn was. Refused while a turn runs: two turns never work in one worktree at once."""

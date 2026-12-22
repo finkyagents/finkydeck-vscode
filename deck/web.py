@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parents[1]  # the checkout the deck runs from
 LABEL = "local.finkydeck"  # the LaunchAgent `deck install` writes
 NEEDED = ("git",)  # the command lines serve cannot start without
 # The agent command lines a task's stages run, each with the command that installs it. The deck starts
-# without them; a task whose next stage needs one that is missing or signed out is held, naming the fix
+# without them; a task whose next stage needs one that is missing, too old or signed out is held, naming the fix
 # (unavailable, hold_missing).
 AGENTS = {name: system.INSTALL[name] for name in ("claude", "codex")}
 BODY_LIMIT = 1_000_000  # the largest JSON body the API reads
@@ -152,13 +152,15 @@ def agent_for(cfg, task, role=None):
 
 def unavailable(cfg):
     """Why each agent command line a task's next stage needs cannot start, by its name: it is not on the deck's
-    PATH, or it is signed out. Only the agents some task needs now are looked for, so the deck runs with none
+    PATH, it is older than the deck needs, or it is signed out. Only the agents some task needs now are looked for, so the deck runs with none
     of them, and a held task needs none."""
     why = {}
     for name in sorted({agent_for(cfg, task) for task in tasks.load_all()} - {None}):
         if not shutil.which(str(name)):
             install = f" with `{AGENTS[name]}`" if name in AGENTS else ""
             why[name] = f"`{name}` is not on the deck's PATH. Install it{install}, then Retry."
+        elif old := tools.outdated(name, tasks.passed_env(cfg)):
+            why[name] = old
         elif not tools.signed_in(name, tasks.passed_env(cfg)):
             why[name] = tools.sign_in_fix(name)
     return why

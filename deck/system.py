@@ -57,7 +57,23 @@ WINDOWS_INSTALL = {"python": "winget install Python.Python.3.12", "claude": "win
                    "copilot": "winget install GitHub.Copilot",
                    "git": "winget install Git.Git"}
 INSTALL = WINDOWS_INSTALL if WINDOWS else MACOS_INSTALL
+# What updates an agent that neither Homebrew nor winget installed. Codex has no entry: an old one takes `update` for a prompt.
+OWN_UPDATE = {"claude": "claude update", "copilot": "copilot update"}
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")  # the folders a login service's PATH ends with
+
+
+def update_command(name, path):
+    """What updates the agent `name` found at `path`: the package manager that keeps it there, by the folder the path
+    leads to, else its own command or npm; for a Codex of its own installer, or any not found, what installs it."""
+    leads = os.path.realpath(path) if path else ""
+    if brewed := re.search(r"/(?:Caskroom|Cellar)/([^/]+)/", leads):
+        return f"brew upgrade {brewed[1]}"
+    if "winget" in f"{path} {leads}".lower() and name in OWN_UPDATE:
+        return WINDOWS_INSTALL[name].replace("winget install", "winget upgrade")
+    if name in OWN_UPDATE:
+        return OWN_UPDATE[name]
+    npm = "node_modules" in leads or (leads.lower().endswith(LAUNCHERS) and npm_script(leads))
+    return "npm install -g @openai/codex@latest" if npm else INSTALL[name]
 
 
 def deck_line(args):
