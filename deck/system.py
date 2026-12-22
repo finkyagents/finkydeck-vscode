@@ -337,10 +337,10 @@ def close_folder(folder):
 
 
 @contextlib.contextmanager
-def held_folder(path):
+def held_folder(path, dir_fd=None):
     """The folder at `path` held open as a descriptor while the block runs, so it is still that one whatever is put at
     `path` meanwhile, or on Windows so that nothing can be."""
-    held = open_folder(path)
+    held = open_folder(path, dir_fd=dir_fd)
     try:
         yield held
     finally:
@@ -1105,6 +1105,22 @@ def wow64(windows, process):
     """Whether `process` runs under WOW64, a 32-bit process on 64-bit Windows; False when Windows does not say."""
     found = ctypes.c_int()
     return bool(windows.IsWow64Process(process, ctypes.pointer(found))) and bool(found.value)
+
+
+def remove_job_tmp(folder):
+    """Remove only tmp under the open job folder. Keep the parent fixed even if the job is renamed. An OSError when
+    there is no tmp, when it is a link, or when something in it cannot be removed."""
+    if WINDOWS:
+        # A nonempty job held open cannot become a junction. Hold state.json while removing its sibling.
+        with os.fdopen(read_in("state.json", folder), "rb"):
+            path = Path(path_in(folder, "tmp"))
+            refuse_link(path)
+            # A checkout or a package cache leaves read-only files. No wait for a file still in use: the job is idle.
+            remove_tree(path, seconds=0)
+    elif shutil.rmtree.avoids_symlink_attacks:
+        shutil.rmtree("tmp", dir_fd=folder)
+    else:
+        raise OSError(errno.ENOSYS, "This Python removes no folder without following links")
 
 
 def remove_tree(path, seconds=10):
