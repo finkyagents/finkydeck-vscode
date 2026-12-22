@@ -3307,6 +3307,117 @@ class TasksTest(ProjectTest):
             self.assertNotIn(key, task)
         self.assertIn("waited", task)  # the time it stood at the limit does not count against stage_minutes
 
+    def test_a_session_at_its_limit_is_not_stopped_to_wake_it_with_a_claude_too_old_and_retry_wakes_that_session(self):
+        _limit, home = self.rate_limited_job()
+        woke = []
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+        room = self.windows(3, None, time.time() + 60)
+        with patch.object(Path, "home", lambda: home), patch.dict(tools._admission, room), \
+                patch("deck.tools.wake", lambda *args, **passed: woke.append(args)):
+            self.fake.versions["claude"] = "2.0.1"
+            tools._versions.clear()  # as a restart of the deck does
+            task, = self.tick("blocked")
+            self.assertEqual((task["state"], task["held_from"], woke, self.fake.stopped), ("held", "working", [], []))
+            self.assertIn("`claude` is 2.0.1, older than", task["reason"])
+            tasks.work(task).joinpath(tasks.REPORT).write_text("# Half a report\n", encoding="utf-8")
+            tasks.retry(self.cfg, task)  # not updated yet: held again, the session still as it was
+            self.tick("blocked")  # takes a slot again
+            task, = self.tick("blocked")
+            self.assertEqual((task["state"], woke), ("held", []))
+            self.fake.versions["claude"] = tools.LEAST["claude"]
+            tasks.retry(self.cfg, task)
+            self.tick("blocked")
+            task, = self.tick("blocked")
+        self.assertEqual((task["state"], woke, len(self.fake.launched)), ("working", [(tasks.work(task), "uuid-0", "id0")], 1))
+        self.assertNotIn("unwoken", task)
+
+    def test_retry_of_a_session_held_before_its_wake_waits_for_a_free_slot(self):
+        self.cfg["max_parallel"] = 1
+        _limit, home = self.rate_limited_job()
+        woke = []
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+        room = self.windows(3, None, time.time() + 60)
+        with patch.object(Path, "home", lambda: home), patch.dict(tools._admission, room), \
+                patch("deck.tools.wake", lambda *args, **passed: woke.append(args)):
+            self.fake.versions["claude"] = "2.0.1"
+            tools._versions.clear()
+            self.tick("blocked")
+            self.fake.versions["claude"] = tools.LEAST["claude"]
+            tasks.add(self.cfg, "demo", "dev", "Another", "Create b.txt")
+            held, other = self.tick("working")
+            self.assertEqual((held["state"], other["state"]), ("held", "working"))
+            tasks.retry(self.cfg, held)
+            for _ in range(2):
+                held, other = self.tick("working")
+                self.assertEqual((held["state"], other["state"], woke), ("queued", "working", []))
+                self.assertEqual(sum(map(tasks.uses_slot, (held, other))), 1)
+            # It waits for a slot, not for the worker a new session would start.
+            self.assertIsNone(web.role_for(self.cfg, held))
+            self.assertIn("Wakes its session, which stopped at a usage limit, once a slot is free", web.notes(held))
+            tasks.reject(self.cfg, other)  # frees the slot
+            # Claude's hold on new work is not one on a session it already started.
+            held, _ = self.tick("blocked", hold="Claude 5h window 95%")
+            self.assertEqual((held["state"], tasks.uses_slot(held)), ("working", True))
+            held, _ = self.tick("blocked")
+        self.assertEqual((held["state"], woke, len(self.fake.launched)), ("working", [(tasks.work(held), "uuid-0", "id0")], 2))
+
+    def rejected_before_its_wake(self, retried):
+        """Hold a session at its limit for a Claude too old to wake it, reject its task, queued again first if
+        `retried`, and check that the session was stopped while its worktree was still there."""
+        _limit, home = self.rate_limited_job()
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+        there = []
+        with patch.object(Path, "home", lambda: home), \
+                patch.dict(tools._admission, self.windows(3, None, time.time() + 60)), \
+                patch("deck.tools.stop", lambda session, *_: there.append((session, tasks.work(task).exists()))):
+            self.fake.versions["claude"] = "2.0.1"
+            tools._versions.clear()
+            task, = self.tick("blocked")
+            self.assertEqual((task["state"], task["unwoken"]), ("held", True))
+            if retried:
+                tasks.retry(self.cfg, task)
+                self.assertEqual(task["state"], "queued")
+            self.assertEqual(there, [])
+            tasks.reject(self.cfg, task)
+        self.assertEqual(there, [("id0", True)])
+        self.assertEqual((task["state"], tasks.work(task).exists()), ("rejected", False))
+
+    def test_reject_stops_a_session_held_before_its_wake(self):
+        self.rejected_before_its_wake(retried=False)
+
+    def test_reject_stops_a_session_that_retry_queued_for_its_wake(self):
+        self.rejected_before_its_wake(retried=True)
+
+    def test_reject_keeps_the_worktree_while_a_session_held_before_its_wake_cannot_be_stopped(self):
+        _limit, home = self.rate_limited_job()
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+
+        def stop(session, pass_env=()):
+            raise tools.Hold(f"`claude stop {session}` failed")
+
+        def lists(state):
+            return patch("deck.tools.sessions", lambda *_: [{"id": "id0", "state": state}])
+        with patch.object(Path, "home", lambda: home), patch("deck.tools.stop", stop), \
+                patch.dict(tools._admission, self.windows(3, None, time.time() + 60)):
+            self.fake.versions["claude"] = "2.0.1"
+            tools._versions.clear()
+            task, = self.tick("blocked")
+            for state in ("held", "queued"):
+                with self.subTest(state), lists("working"):
+                    self.assertEqual((task["state"], task["unwoken"]), (state, True))
+                    with self.assertRaisesRegex(tools.Hold, "Could not stop the session id0, which still works"):
+                        tasks.reject(self.cfg, task)
+                    self.assertEqual((task["state"], tasks.work(task).exists()), (state, True))
+                if state == "held":
+                    tasks.retry(self.cfg, task)
+            with lists("stopped"):  # it ended by itself: a stop that fails is no reason to keep the worktree
+                tasks.reject(self.cfg, task)
+        self.assertEqual((task["state"], tasks.work(task).exists()), ("rejected", False))
+
     def test_a_reading_with_only_a_weekly_window_wakes_a_rate_limited_session(self):
         # A subscription with no 5-hour limit reports only its weekly window.
         _limit, home = self.rate_limited_job()

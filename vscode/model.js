@@ -480,14 +480,15 @@ function deckStatus(state, offline) {
 }
 
 // `deck doctor --json`'s report as the sidebar's Setup checklist: one row per failing check, with its fix, and one
-// per passing check doctor marks optional, a warning Setup lists as an offer.
+// per passing check doctor marks optional, a warning Setup lists as an offer, or gives an agent's version. Such an
+// agent with nothing to fix is `passing`, and comes after the rest.
 // `missing` is set when no Python 3.11 or newer was found, so doctor could not run. A row whose fix is a
 // command of the extension names it in `action`, a SIDEBAR_COMMANDS entry, and its fix is that button's name.
 // `deck` is deckStatus's word for the deck, which decides whether a fix that asks it, or Start, can be offered.
 /** @param {{ report?: any, missing?: boolean, platform?: string, error?: string } | null} setup
  *  @param {{ deck?: string }} [options]
  *  @returns {{ id: string, label: string, fix: string, detail: string, action?: string, folder?: string,
- *              project?: string, repo?: string, labels?: string[], optional?: boolean }[]} */
+ *              project?: string, repo?: string, labels?: string[], optional?: boolean, passing?: boolean }[]} */
 function setupRows(setup, { deck = "stopped" } = {}) {
   if (!setup) return [];
   /** @type {any[]} */
@@ -502,9 +503,11 @@ function setupRows(setup, { deck = "stopped" } = {}) {
     failing = [{ id: "doctor", label: "Setup check did not run", fix: "Check setup", detail: setup.error }];
   } else {
     const checks = setup.report && Array.isArray(setup.report.checks) ? setup.report.checks : [];
-    failing = checks.filter((c) => c && typeof c.label === "string" && (!c.ok || c.optional === true));
+    failing = checks.filter((c) => c && typeof c.label === "string" && (!c.ok || c.optional === true || typeof c.version === "string"));
   }
-  return failing.map((c) => (c.ok ? { ...setupRow(c, deck), optional: true } : setupRow(c, deck)));
+  const rows = failing.map((c) => (!c.ok ? setupRow(c, deck)
+    : { ...setupRow(c, deck), optional: true, ...(c.warn ? {} : { passing: true }) }));
+  return [...rows.filter((row) => !row.passing), ...rows.filter((row) => row.passing)];
 }
 
 const OWN_FIXES = { projects: { action: "addProject", fix: "Add workspace folder as project" }, doctor: { action: "doctor", fix: "Check setup" } };

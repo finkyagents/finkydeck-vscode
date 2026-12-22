@@ -90,6 +90,11 @@ class Worker(Protocol):
     def logs(self, session_id, pass_env=()):
         """The session's log, as text."""
 
+    def refused(self, session_id):
+        """Why a failed session's last turn never began, when its agent does not know an option the deck passed; ""
+        for any other failure."""
+        return ""
+
     def usage(self, session_uuid):
         """The tokens it used, {model: {input, cache_write, cache_read, output}}; None when unknown."""
 

@@ -44,7 +44,8 @@ def uses_slot(task):
     and spends no quota, so it holds none; once they answer it runs again, and for a while more
     sessions may run than there are slots. A Codex review held for Codex's own usage window runs
     nothing yet, so it holds none either. A session stopped at a usage limit keeps its slot: the deck
-    wakes it once the limit resets, before any queued work starts in its place."""
+    wakes it once the limit resets, before any queued work starts in its place. One held before its wake gave
+    its slot up, so Retry queues it for another (move)."""
     return task["state"] in ACTIVE and not task.get("waiting") and not task.get("review_hold")
 
 # research and dev run the deck's own brief, Codex review and Accept. A spec runs the project's spec
@@ -1260,22 +1261,21 @@ def stand_in(cfg, task, role, agent):
     return f" The deck runs `{agent}` as this project's {role} in place of `{named}`, which it cannot run yet."
 
 
-def signed_out(cfg, task, role, agent):
-    """The hold of a task whose `role` is about to start `agent` while it is signed out, or None. The sign-in
-    is read again here rather than trusted from an earlier read: the owner may have signed out since. It is read
+def cannot_start(cfg, task, role, agent):
+    """The hold of a task whose `role` is about to start `agent` while it is older than the deck needs or signed out,
+    or None. The sign-in is read again here rather than trusted from an earlier read: the owner may have signed out since. It is read
     with the environment the agent starts with: every project's pass_env for Claude, the task's project's own for
     another, as its turns and reviews get."""
     pass_env = passed_env(cfg) if agent == "claude" else sorted(cfg["projects"][task["project"]]["pass_env"])
-    if tools.signed_in(agent, pass_env, fresh=True):
-        return None
-    return tools.sign_in_fix(agent) + stand_in(cfg, task, role, agent)
+    why = tools.outdated(agent, pass_env) or ("" if tools.signed_in(agent, pass_env, fresh=True) else tools.sign_in_fix(agent))
+    return why + stand_in(cfg, task, role, agent) if why else None
 
 
 def need_worker(cfg, task):
-    """Hold a task whose worker is about to start while it is signed out, once the task has used its cap, or
+    """Hold a task whose worker is about to start while it is too old or signed out, once the task has used its cap, or
     when less is left of it than the worker takes for a session, before the stage moves it on."""
     agent = workers.of(cfg, task["project"])
-    if why := (signed_out(cfg, task, "worker", agent.name) or over_cap(cfg, task, agent)
+    if why := (cannot_start(cfg, task, "worker", agent.name) or over_cap(cfg, task, agent)
                or agent.short(budget(cfg, task, agent))):
         raise Hold(why)
 
@@ -1322,7 +1322,7 @@ def start(cfg, task, note="", labels=None):
         raise Hold(unchecked) from error
     task.update(state="working", launched=time.time(), since=since, session_id=session_id, worker=agent.name, model=model, effort=effort)
     for key in ("reason", "waiting", "waiting_since", "waited", "asked", "asked_card", "heard", "session_uuid", "held_from", "overran", "uncollected",
-                "rate_limited", "limited_since", "woken", "wakes"):
+                "rate_limited", "limited_since", "woken", "wakes", "unwoken"):
         task.pop(key, None)
 
 
@@ -1904,6 +1904,8 @@ def answer(cfg, task, words):
         raise Hold("Say what to answer")
     if len(words) > NOTE_MOST:
         raise Hold(f"Say it in at most {NOTE_MOST:,} characters")
+    if old := tools.outdated(agent.name, env_of(cfg, task, agent), then="answer again"):
+        raise Hold(old)
     agent.answer(work(task), task.get("session_uuid") or task["session_id"], task["session_id"], words, env_of(cfg, task, agent))
     if task["state"] == "answered":
         working_again(task)
@@ -2131,7 +2133,7 @@ def begin_review(cfg, task):
     reviewer, settings = reviewers.chosen(project)
     settings = worker_model(cfg, task, reviewer.name, settings)
     task["reviewer"] = reviewer.name
-    if why := signed_out(cfg, task, "reviewer", reviewer.name):
+    if why := cannot_start(cfg, task, "reviewer", reviewer.name):
         # Held as a review that has not started, whichever stage began it: Retry begins it again.
         task.update(held_from="reviewing", state="held", reason=why)
         return
@@ -2372,6 +2374,9 @@ def wake_rate_limited(cfg, task):
     agent = worker(task)
     if not agent.capabilities.quota or not agent.has_room(since):
         return
+    if old := tools.outdated(agent.name, env_of(cfg, task, agent)):
+        task["unwoken"] = True  # a wake first stops the session, which is still as it was: Retry wakes it (retry)
+        raise Hold(old)
     try:
         agent.answer(work(task), task["session_uuid"], task["session_id"], pass_env=env_of(cfg, task, agent))
     except tools.Copied as error:
@@ -2501,6 +2506,11 @@ def back_at_work(task):
         task.pop("wakes", None)
 
 
+def refused(task, now):
+    """What the worker says of a failed session whose agent does not know an option (Worker.refused), or ""."""
+    return worker(task).refused(task["session_id"]) if now.word == "failed" else ""
+
+
 def follow_session(cfg, task, session, now):
     """Collect a session that finished its turn, hold one that failed or stopped, and stop one that ran
     past stage_minutes."""
@@ -2508,9 +2518,10 @@ def follow_session(cfg, task, session, now):
         finish_turn(cfg, task)
     elif now.word in ("failed", "stopped") and task.get("resolving"):
         # Ended: nothing writes to the worktree any more, so it can go back to the pull request's head.
-        unresolved(cfg, task, f"The resolve session {now.word}" + (f": {now.detail}" if now.detail else "") + ".")
+        why = now.detail or refused(task, now)
+        unresolved(cfg, task, f"The resolve session {now.word}" + (f": {why}" if why else "") + ".")
     elif now.word in ("failed", "stopped"):
-        raise Hold(f"The background session {now.word}")
+        raise Hold(refused(task, now) or f"The background session {now.word}")
     elif time.time() - task["launched"] - task.get("waited", 0) > cfg["stage_minutes"] * 60:
         # Time spent waiting for the owner does not count against stage_minutes.
         worker(task).stop(session["id"], passed_env(cfg))
@@ -2656,7 +2667,7 @@ def first_starts(cfg, hold=None):
     found = load_all()
     if (config.HOME / "paused").exists() or sum(map(uses_slot, found)) >= cfg["max_parallel"]:
         return []
-    return list(dict.fromkeys(task["project"] for task in found if task["state"] == "queued" and not task.get("collect")
+    return list(dict.fromkeys(task["project"] for task in found if task["state"] == "queued" and not goes_on(task)
                               and task["project"] in cfg["projects"] and not work(task).exists()
                               and not held_back(cfg, task, hold)))
 
@@ -2710,23 +2721,32 @@ def move(cfg, task, run):
         step(cfg, task, run["listing"])
         if resuming and uses_slot(task):
             run["slots"] -= 1
-    elif (run["slots"] > 0 and not run["paused"] and (task.get("collect") or not held_back(cfg, task, run["hold"]))
+    elif (run["slots"] > 0 and not run["paused"] and (goes_on(task) or not held_back(cfg, task, run["hold"]))
           and labels_read(cfg, task, run)):
         # Collecting a stopped session's report runs tests and Codex, never Claude, so a Claude
-        # usage hold does not keep it waiting. The slot is taken before the work starts, so work
-        # that fails to start still uses it in this pass.
+        # usage hold does not keep it waiting, nor a session that waits for its wake, which reads the
+        # usage itself. The slot is taken before the work starts, so work that fails to start still
+        # uses it in this pass.
         run["slots"] -= 1
-        if task.pop("collect", None):
+        if task.pop("unwoken", None):
+            task["state"] = "working"  # the next pass, whose listing has its session, wakes it
+        elif task.pop("collect", None):
             collect_report(cfg, task)
         else:
             need_worker(cfg, task)
             start(cfg, task, task.pop("note", ""), run["labels"])
 
 
+def goes_on(task):
+    """Whether a queued task goes on with the session it has once a slot is free, to collect its report or to wake
+    it, and starts no worker."""
+    return bool(task.get("collect") or task.get("unwoken"))
+
+
 def labels_read(cfg, task, run):
-    """Whether the pass may start a queued task: one it collects, or that has its worktree, or whose project's
+    """Whether the pass may start a queued task: one that goes on with its session, or that has its worktree, or whose project's
     labels it read. Any other waits for a pass that reads them, so no GitHub call runs under LOCK."""
-    return bool(task.get("collect")) or work(task).exists() or preflight.surveyed(cfg, task["project"], run["labels"])
+    return goes_on(task) or work(task).exists() or preflight.surveyed(cfg, task["project"], run["labels"])
 
 
 def orphaned(task):
@@ -3365,7 +3385,11 @@ def reject(cfg, task):
     """Stop the work and remove the worktree. The branch stays, so nothing committed is lost."""
     require(task, "queued", "working", "linting", "testing", "reviewing", "ready", "held", "answered")
     halt_stray(cfg, task)
-    if task.get("session_id") and task["state"] == "working":
+    # A session held before its wake was never stopped, and you may have attached to it since and told it to go on.
+    # While it still works, its worktree stays.
+    if task.get("session_id") and task.get("unwoken"):
+        halt(cfg, task)
+    elif task.get("session_id") and task["state"] == "working":
         with contextlib.suppress(Hold):
             worker(task).stop(task["session_id"], passed_env(cfg))
     finish(cfg, task, "rejected")
@@ -3396,6 +3420,8 @@ def retry(cfg, task):
         task["state"] = task["held_from"]
     elif task.pop("owner_push", None):
         task["state"] = "ready"  # held for the owner to push the branch: Accept, again, needs no session
+    elif task.get("unwoken"):
+        task["state"] = "queued"  # its session still waits at the usage limit: woken once a slot is free (move)
     elif task.get("held_from") == "reviewing":
         begin_review(cfg, task)
     elif task.get("held_from") == "working" and reported(task) and not task.get("uncollected"):

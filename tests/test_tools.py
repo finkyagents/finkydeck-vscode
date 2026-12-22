@@ -2,6 +2,7 @@
 reviews, the test sandbox, GitHub tickets, and the Claude and Codex usage windows. Nothing reaches Claude,
 Codex or GitHub: their command lines are faked, and the test sandbox runs for real where macOS allows it."""
 
+import contextlib
 import ctypes
 import itertools
 import json
@@ -886,6 +887,244 @@ class SignInTest(ToolsTest):
             self.assertTrue(tools.signed_in("codex"))
             self.assertFalse(tools.signed_in("codex", fresh=True))  # signed out since: a start reads it again
         self.assertEqual(len(asked), 2)
+
+
+class VersionTest(ToolsTest):
+    def setUp(self):
+        super().setUp()
+        for patcher in (patch.dict(tools._versions, clear=True), patch("deck.system.program", lambda name: f"/bin/{name}")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def says(self, *replies):
+        """A spawn that answers each `--version` with the next (exit code, output), noting what it ran."""
+        asked, replies = [], list(replies)
+
+        def spawn(args, cwd=None, timeout=60, env=None, **output):
+            asked.append((args, env))
+            code, printed = replies.pop(0)
+            if isinstance(code, BaseException):
+                raise code
+            return subprocess.CompletedProcess(args, code, printed, "")
+        return asked, patch("deck.tools.spawn", spawn)
+
+    def test_each_agent_s_version_is_read_from_its_own_words_in_its_own_environment(self):
+        for name, printed, version in (("claude", "2.1.355 (Claude Code)\n", "2.1.355"), ("codex", "codex-cli 0.171.0\n", "0.171.0"),
+                                       ("copilot", "GitHub Copilot CLI 1.0.120.\nRun 'copilot update' to check for updates.\n", "1.0.120"),
+                                       ("codex", "codex-cli 0.122.0-alpha.1\n", "0.122.0-alpha.1"),
+                                       ("copilot", "GitHub Copilot CLI 1.0.104-0.\n", "1.0.104-0")):
+            asked, spawn = self.says((0, printed))
+            with spawn, patch.dict(os.environ, {"PATH": "/bin", "PROXY": "p", "GH_TOKEN": "gho_x"}, clear=True), \
+                    patch("deck.system.startable", list):
+                self.assertEqual(tools.version(name, ("PROXY",)), version)
+            self.assertEqual(asked, [([name, "--version"], {"PATH": "/bin", "PROXY": "p"})])
+
+    def test_a_version_that_cannot_be_read_is_empty_and_holds_nothing(self):
+        for reply in ((0, ""), (0, "a token, no version"), (1, "1.0.1"), (OSError("no such file"), ""),
+                      (subprocess.TimeoutExpired("copilot", 10), "")):
+            tools._versions.clear()
+            asked, spawn = self.says(reply)
+            with self.subTest(reply), spawn:
+                self.assertEqual(tools.outdated("copilot"), "")
+                self.assertEqual(tools.outdated("copilot"), "")  # read once: a slow agent does not slow each pass
+            self.assertEqual(len(asked), 1)
+
+    def test_an_old_version_is_read_again_each_time_and_one_new_enough_once(self):
+        least = tools.LEAST["copilot"]
+        asked, spawn = self.says((0, "1.0.90"), (0, "1.0.90"), (0, least))
+        with spawn, patch("deck.system.update_command", lambda name, path: f"update {name} at {path}"):
+            for _ in range(2):
+                self.assertEqual(tools.outdated("copilot"), f"`copilot` is 1.0.90, older than {least}, the least the deck needs. "
+                                                            "Update it with `update copilot at /bin/copilot`, then Retry.")
+            self.assertEqual([tools.outdated("copilot") for _ in range(3)], ["", "", ""])
+        self.assertEqual(len(asked), 3)
+        asked, spawn = self.says()
+        with spawn:
+            self.assertEqual(tools.outdated("aider"), "")  # the deck passes it nothing
+        self.assertEqual(asked, [])
+
+    def test_another_copy_put_at_the_agent_s_path_is_read_again(self):
+        folder = Path(self.temp.name) / "agent"
+        folder.mkdir()
+        real, link = folder / "real", folder / "copilot"
+        real.write_text("new", encoding="utf-8")
+        try:
+            link.symlink_to(real)
+        except OSError:  # Windows without the right to make one
+            link = real
+        asked, spawn = self.says((0, tools.LEAST["copilot"]), (0, "1.0.90"))
+        with spawn, patch("deck.system.program", lambda name: str(link)):
+            self.assertEqual([tools.outdated("copilot") for _ in range(2)], ["", ""])
+            self.assertEqual(len(asked), 1)
+            other = folder / "other"
+            other.write_text("old", encoding="utf-8")  # of the same size
+            kept = real.stat()
+            os.utime(other, ns=(kept.st_atime_ns, kept.st_mtime_ns))  # and time, as npm gives every file
+            other.replace(real)
+            self.assertIn("`copilot` is 1.0.90, older than", tools.outdated("copilot"))
+
+    def test_another_native_program_behind_an_npm_package_s_script_is_read_again(self):
+        # npm puts the package for the system inside the agent's own or beside it, and older ones held the program themselves.
+        for place in ("@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex",
+                      "@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/codex/codex.exe",
+                      "@openai/codex/vendor/aarch64-apple-darwin/codex/codex"):
+            with self.subTest(place), tempfile.TemporaryDirectory() as npm:
+                tools._versions.clear()
+                modules, link = Path(npm) / "lib" / "node_modules", Path(npm) / "codex"
+                script, native = modules / "@openai/codex/bin/codex.js", modules / place
+                for file in (script, native):
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_text("new", encoding="utf-8")
+                try:
+                    link.symlink_to(script)
+                except OSError:  # Windows without the right to make one
+                    link = script
+                asked, spawn = self.says((0, tools.LEAST["codex"]), (0, "0.100.0"))
+                with spawn, patch("deck.system.program", lambda name, link=link: str(link)):
+                    self.assertEqual([tools.outdated("codex") for _ in range(2)], ["", ""])
+                    self.assertEqual(len(asked), 1)
+                    native.write_text("older", encoding="utf-8")
+                    self.assertIn("`codex` is 0.100.0, older than", tools.outdated("codex"))
+
+    def test_a_version_that_could_not_be_read_is_asked_for_again_after_a_while(self):
+        asked, spawn = self.says((subprocess.TimeoutExpired("copilot", 10), ""), (0, "1.0.90"))
+        with spawn:
+            self.assertEqual([tools.outdated("copilot") for _ in range(2)], ["", ""])
+            self.assertEqual(len(asked), 1)
+            later = time.time() + tools.UNREAD_SECONDS + 1
+            with patch("deck.tools.time.time", lambda: later):
+                self.assertIn("`copilot` is 1.0.90, older than", tools.outdated("copilot"))
+
+    def test_a_prerelease_of_the_least_version_is_older_than_it(self):
+        for agent, least in tools.LEAST.items():
+            release = [int(part) for part in least.split(".")]
+            above = f"{release[0]}.{release[1]}.{release[2] + 1}-alpha.1"
+            with self.subTest(agent):
+                self.assertEqual([tools.older(agent, said) for said in (f"{least}-alpha.1", f"{least}-0", least, above)],
+                                 [True, True, False, False])
+
+    def test_versions_compare_as_numbers(self):
+        self.assertTrue(tools.older("copilot", "1.0.90"))
+        self.assertFalse(tools.older("copilot", "1.0.1000"))
+        self.assertFalse(tools.older("copilot", ""))
+
+    # Absolute folders with what PowerShell reads as syntax: a variable, an escape, and each quote it takes for ' or ".
+    # And what cmd.exe fills in, even inside double quotes: %NAME%, and !NAME! where it was started with /v:on.
+    ODD_HOME = str(Path(Path.cwd().anchor, "agents", "$HOME `n 100% !NAME! o'neil \u2018a\u2019 \u201cb\u201d"))
+    ODD_BIN = str(Path(Path.cwd().anchor, "agents", "$(1+1) `t !PATH! bin"))
+
+    def test_an_agent_is_updated_by_what_installed_it(self):
+        links = r"C:\Users\me\AppData\Local\Microsoft\WinGet\Links"
+        for name, path, command in (
+                ("claude", "/opt/homebrew/Caskroom/claude-code@latest/2.1.9/claude", "brew upgrade claude-code@latest"),
+                ("codex", "/opt/homebrew/Caskroom/codex/0.100.0/bin/codex", "brew upgrade codex"),
+                ("copilot", "/opt/homebrew/Cellar/copilot-cli/1.0.9/bin/copilot", "brew upgrade copilot-cli"),
+                ("copilot", rf"{links}\copilot.exe", "winget upgrade GitHub.Copilot"),
+                ("claude", rf"{links}\claude.exe", "winget upgrade Anthropic.ClaudeCode"),
+                ("claude", "/opt/agents/bin/claude", "claude update"),
+                ("copilot", "/opt/homebrew/lib/node_modules/@github/copilot/npm-loader.js", "copilot update"),
+                ("codex", "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js", "npm install -g @openai/codex@latest"),
+                # Codex's own installer keeps it under CODEX_HOME, wherever that is
+                ("codex", "/opt/agents/.codex/packages/standalone/releases/0.100.0-aarch64-apple-darwin/bin/codex",
+                 """powershell -ExecutionPolicy ByPass -c "Set-Item Env:CODEX_HOME '/opt/agents/.codex'; irm https://chatgpt.com/codex/install.ps1 | iex\""""
+                 if system.WINDOWS else "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_HOME=/opt/agents/.codex sh"),
+                ("codex", "/opt/agents/bin/codex", system.INSTALL["codex"]), ("copilot", None, "copilot update")):
+            with self.subTest(name=name, path=path), patch("deck.system.os.path.realpath", lambda path: path):
+                self.assertEqual(system.update_command(name, path), command)
+
+    def test_codex_s_installer_is_told_the_home_and_the_folder_it_installed_to_where_they_are_not_its_defaults(self):
+        root = Path(os.path.realpath(self.temp.name))
+        plain, odd = root / ".codex", root / "agent's codex"
+        release = "packages/standalone/releases/0.100.0/bin/codex"
+        sh, ps = "curl -fsSL https://chatgpt.com/codex/install.sh | ", "irm https://chatgpt.com/codex/install.ps1 | iex"
+        unix, windows = root / ".local/bin", root / "Local/Programs/OpenAI/Codex/bin"
+        for on_windows, bin_, home, extra, command in (
+                (False, unix, plain, {}, f"{sh}sh"),
+                (False, unix, odd, {}, f"{sh}CODEX_HOME={shlex.quote(str(odd))} sh"),
+                (False, root / "tools", odd, {}, f"{sh}CODEX_HOME={shlex.quote(str(odd))} CODEX_INSTALL_DIR={shlex.quote(str(root / 'tools'))} sh"),
+                # A variable set for good would send the installer elsewhere than the default the copy is in.
+                (False, unix, plain, {"CODEX_HOME": str(odd)}, f"{sh}CODEX_HOME={shlex.quote(str(plain))} sh"),
+                # Started from the installer's own folder: where its link is cannot be told.
+                (False, odd / "packages/standalone/current/bin", odd, {}, f"{sh}CODEX_HOME={shlex.quote(str(odd))} sh"),
+                (True, windows, plain, {}, f'powershell -ExecutionPolicy ByPass -c "{ps}"'),
+                (True, root / "tools", odd, {}, f"powershell -ExecutionPolicy ByPass -c \"Set-Item Env:CODEX_HOME ('{root}{os.sep}agent'+[char]39+'s codex'); "
+                                                f"Set-Item Env:CODEX_INSTALL_DIR '{root / 'tools'}'; {ps}\"")):
+            real = os.path.realpath
+            leads = {str(bin_ / "codex"): str(home / release)}
+            environment = {"HOME": str(root), "USERPROFILE": str(root), "LOCALAPPDATA": str(root / "Local"), **extra}
+            with self.subTest(windows=on_windows, bin=bin_, home=home), patch.dict(os.environ, environment, clear=True), \
+                    patch.object(system, "WINDOWS", on_windows), \
+                    patch("deck.system.os.path.realpath", lambda path, leads=leads, real=real: leads.get(str(path)) or real(path)):
+                self.assertEqual(system.update_command("codex", str(bin_ / "codex")), command)
+
+    def test_codex_s_installer_is_told_the_whole_folder_of_a_command_found_through_a_relative_path_entry(self):
+        root = Path(os.path.realpath(self.temp.name))
+        home = root / "home"
+        program = home / "packages/standalone/releases/0.100.0/bin/codex"
+        program.parent.mkdir(parents=True)
+        program.write_text("", encoding="utf-8")
+        (root / "real").mkdir()
+        try:
+            (root / "tools").symlink_to(root / "real", target_is_directory=True)
+            (root / "real/codex").symlink_to(program)
+        except OSError as error:
+            self.skipTest(f"no symbolic links here: {error}")
+        with patch.object(system, "WINDOWS", False):
+            with contextlib.chdir(root):
+                command = system.update_command("codex", str(Path("tools/codex")))
+            # The folder as PATH has it, not the one it leads to.
+            self.assertIn(f"CODEX_INSTALL_DIR={shlex.quote(str(root / 'tools'))} ", command)
+            # Found inside the installer's own folder, from that folder: where its link is cannot be told.
+            with contextlib.chdir(home):
+                command = system.update_command("codex", str(program.relative_to(home)))
+        self.assertNotIn("CODEX_INSTALL_DIR", command)
+
+    def test_codex_s_installer_is_told_the_whole_folder_of_a_command_on_another_windows_drive(self):
+        root = Path(os.path.realpath(self.temp.name))
+        # D:tools is a folder of the one the deck last had on D:, which only Windows knows. Path.absolute() leaves
+        # such a path as it is on Python 3.11, so what Windows answers is given here for every Python.
+        named, real = str(Path("D:tools/codex.exe")), os.path.abspath
+        with patch.object(system, "WINDOWS", True), \
+                patch("deck.system.os.path.abspath",
+                      lambda path: str(root / "work/tools/codex.exe") if str(path) == named else real(path)):
+            command = system.codex_installer(str(root / "home"), named)
+        self.assertIn(f"Set-Item Env:CODEX_INSTALL_DIR {system.powershell_text(str(root / 'work/tools'))}; ", command)
+
+    def test_the_windows_command_keeps_a_path_out_of_reach_of_the_shell_it_is_pasted_into(self):
+        with patch.object(system, "WINDOWS", True):
+            command = system.codex_installer(self.ODD_HOME, str(Path(self.ODD_BIN, "codex")))
+        said = command.split('"')
+        self.assertEqual(len(said), 3)
+        self.assertNotRegex(said[1], "[$`%!\u2018-\u201e]")
+
+    @unittest.skipUnless(shutil.which("powershell") or shutil.which("pwsh"), "needs PowerShell")
+    def test_powershell_hands_codex_s_installer_a_path_with_its_own_syntax_unchanged(self):
+        shell = "powershell" if shutil.which("powershell") else "pwsh"
+        with patch.object(system, "WINDOWS", True):
+            command = system.codex_installer(self.ODD_HOME, str(Path(self.ODD_BIN, "codex")))
+        for name, path in (("CODEX_HOME", self.ODD_HOME), ("CODEX_INSTALL_DIR", self.ODD_BIN)):
+            # In place of the installer, what prints the variable it would read, as bytes no console's encoding changes.
+            shown = command.replace("irm https://chatgpt.com/codex/install.ps1 | iex",
+                                    f"[Text.Encoding]::UTF8.GetBytes((Get-Item Env:{name}).Value) -join ','")
+            self.assertNotEqual(shown, command)
+            ran = subprocess.run([shell, "-NoProfile", "-Command", shown.replace("powershell", f"{shell} -NoProfile", 1)],
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+            with self.subTest(name):
+                self.assertRegex(ran.stdout.strip(), r"^\d+(,\d+)*$", ran.stderr)
+                self.assertEqual(bytes(map(int, ran.stdout.strip().split(","))).decode("utf-8"), path)
+
+    def test_a_command_that_ends_on_an_option_the_deck_passed_says_to_update_the_agent(self):
+        failed = "error: unknown option '--effort'"
+        for args, said, held in (
+                (["claude", "--bg", "--effort=high", "hello"], failed, r"^Claude does not know --effort: update it with `claude update`$"),
+                (["codex", "exec", "--ephemeral", "x"], "error: unexpected argument '--ephemeral' found\n\nUsage: codex exec",
+                 r"^Codex does not know --ephemeral: update it with `.+`$"),
+                # An option the deck did not pass is one a command of the agent's own refused, and gh is no agent.
+                (["codex", "exec", "x"], failed, r"^`codex exec x` failed: error: unknown option"),
+                (["gh", "api", "--effort"], failed, r"^`gh api --effort` failed: error: unknown option")):
+            _, spawn = self.says((1, said))
+            with self.subTest(args), spawn, self.assertRaisesRegex(tools.Hold, held):
+                tools.run(args)
 
 
 def pairs(args):
