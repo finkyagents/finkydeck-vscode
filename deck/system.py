@@ -62,6 +62,9 @@ INSTALL = WINDOWS_INSTALL if WINDOWS else MACOS_INSTALL
 OWN_UPDATE = {"claude": "claude update", "copilot": "copilot update"}
 # Codex's own installer keeps each release in <CODEX_HOME>/packages/standalone, and links the command to it.
 CODEX_STANDALONE = re.compile(r"(.+)[\\/]packages[\\/]standalone[\\/]")
+# What a command pasted into PowerShell or cmd.exe cannot hold inside its double quotes as it is: what starts a variable
+# or an escape there, and every character PowerShell takes for a quote.
+PASTED_SYNTAX = re.compile("[$`%'\u2018-\u201b\u201c-\u201e]")
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")  # the folders a login service's PATH ends with
 
 
@@ -85,18 +88,26 @@ def update_command(name, path):
 def codex_installer(home, path):
     """Codex's own installer, which updates the copy it keeps in `home` and starts from `path`. It is told that home,
     and the folder of the command, where a terminal that sets neither would have it install another copy instead."""
+    path = Path(path).absolute()  # a relative PATH entry is one from the deck's folder, not from the terminal's
     bin_ = (Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local", "Programs/OpenAI/Codex/bin") if WINDOWS
             else Path.home() / ".local/bin")
     named = [("CODEX_HOME", home, Path.home() / ".codex")]
-    if not CODEX_STANDALONE.match(path):  # started from the installer's own folder, the command's is not known
-        named.append(("CODEX_INSTALL_DIR", str(Path(path).parent), bin_))
+    if not CODEX_STANDALONE.match(str(path)):  # started from the installer's own folder, the command's is not known
+        named.append(("CODEX_INSTALL_DIR", str(path.parent), bin_))
     given = [(name, value) for name, value, default in named
              if os.environ.get(name) or os.path.normcase(os.path.realpath(value)) != os.path.normcase(os.path.realpath(default))]
     if not WINDOWS:
         return " ".join(["curl -fsSL https://chatgpt.com/codex/install.sh |", *(f"{name}={shlex.quote(value)}" for name, value in given), "sh"])
     # Set-Item, not $env:, which PowerShell would fill in inside the double quotes before it starts the inner one.
-    sets = "".join("Set-Item Env:{} '{}'; ".format(name, value.replace("'", "''")) for name, value in given)
+    sets = "".join(f"Set-Item Env:{name} {powershell_text(value)}; " for name, value in given)
     return WINDOWS_INSTALL["codex"].replace('-c "', f'-c "{sets}')
+
+
+def powershell_text(value):
+    """`value` as PowerShell code to put inside the double quotes of a command a person pastes into a terminal: a
+    character the terminal's own shell would read is named by its number, so only the inner PowerShell sees it."""
+    text = PASTED_SYNTAX.sub(lambda found: f"'+[char]{ord(found[0])}+'", value)
+    return f"'{text}'" if text == value else f"('{text}')"
 
 
 def native_programs(script, name):
