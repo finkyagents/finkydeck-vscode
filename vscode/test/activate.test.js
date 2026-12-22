@@ -17,13 +17,18 @@ const DEFAULTS = { url: "http://127.0.0.1:8770", home: "", pollSeconds: 30, noti
                    startTimeoutSeconds: 15, boardPollSeconds: 60, doneShown: 5, laneDoneShown: 5, python: "", deckDirectory: "" };
 
 // A vscode module in which every member the test doesn't give a value is a callable stand-in that notes its
-// name when called and returns another stand-in. `used` lists each call by name, in order.
-function fakeVscode({ remoteName, settings }) {
+// name when called and returns another stand-in. `used` lists each call by name, in order. `answer` is the
+// button a warning is answered with, and `opened` holds each folder opened.
+function fakeVscode({ remoteName, settings, answer = undefined }) {
   /** @type {string[]} */
   const used = [];
   /** @type {string[]} */
   const commands = [];
-  const shown = { warning: /** @type {string[]} */ ([]), error: /** @type {string[]} */ ([]) };
+  const shown = { warning: /** @type {string[]} */ ([]), error: /** @type {string[]} */ ([]), info: /** @type {string[]} */ ([]) };
+  /** @type {Record<string, (...args: any[]) => any>} */
+  const handlers = {};
+  /** @type {any[][]} */
+  const opened = [];
   const disposable = () => ({ dispose() {} });
   /** @type {Record<string, any>} */
   const given = {
@@ -34,15 +39,26 @@ function fakeVscode({ remoteName, settings }) {
       used.push("workspace.getConfiguration");
       return { get: (/** @type {string} */ key) => (section === "finkydeck" ? settings[key] : undefined), update: async () => {} };
     },
-    "commands.registerCommand": (/** @type {string} */ name) => {
+    "commands.registerCommand": (/** @type {string} */ name, /** @type {(...args: any[]) => any} */ run) => {
       used.push("commands.registerCommand");
       commands.push(name);
+      handlers[name] = run;
       return disposable();
     },
     "window.showWarningMessage": async (/** @type {string} */ message) => {
       used.push("window.showWarningMessage");
       shown.warning.push(message);
+      return answer;
+    },
+    "window.showInformationMessage": async (/** @type {string} */ message) => {
+      used.push("window.showInformationMessage");
+      shown.info.push(message);
       return undefined;
+    },
+    "Uri.file": (/** @type {string} */ file) => ({ scheme: "file", file }),
+    "commands.executeCommand": async (/** @type {string} */ name, /** @type {any[]} */ ...args) => {
+      used.push("commands.executeCommand");
+      if (name === "vscode.openFolder") opened.push(args);
     },
     "window.showErrorMessage": async (/** @type {string} */ message) => {
       used.push("window.showErrorMessage");
@@ -68,13 +84,13 @@ function fakeVscode({ remoteName, settings }) {
       },
     });
   }
-  return { vscode: stand(""), used, commands, shown };
+  return { vscode: stand(""), used, commands, shown, handlers, opened };
 }
 
 // activate() on a fresh copy of the extension's modules, with `vscode` the fake and no network. Returns
 // what it answered, and stops whatever it started.
-/** @param {ReturnType<typeof fakeVscode>} fake @param {import("node:test").TestContext} t */
-async function activate(fake, t) {
+/** @param {ReturnType<typeof fakeVscode>} fake @param {import("node:test").TestContext} t @param {string} platform */
+async function activate(fake, t, platform = "darwin") {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-activate-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   /** @type {string[]} */
@@ -107,8 +123,8 @@ async function activate(fake, t) {
     // As a stopped deck answers: nothing else follows, no pairing either.
     throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
   });
-  // On macOS whatever runs the test: a test run alone reads FINKYDECK_TEST_PLATFORM.
-  process.env.FINKYDECK_TEST_PLATFORM = "darwin";
+  // On that platform whatever runs the test: a test run alone reads FINKYDECK_TEST_PLATFORM.
+  process.env.FINKYDECK_TEST_PLATFORM = platform;
   process.env.FINKYDECK_HOME = home;
   delete process.env.FINKYDECK_TEST_TOKEN;
   // Each activation loads extension.js and its modules again, so none keeps state from an earlier one.
@@ -170,5 +186,39 @@ for (const url of [null, 8770, ["http://127.0.0.1:8770"], { host: "127.0.0.1" }]
     assert.deepEqual(ran, []);
     assert.deepEqual(fake.shown.error, [model.URL_REFUSED]);
     assert.deepEqual(fetched, []);
+  });
+}
+
+const OPEN = "Open in new window";
+
+for (const [platform, worktree] of [["win32", "C:\\Users\\a\\proj\\.worktrees\\deck-1"], ["darwin", "/Users/a/proj/.worktrees/deck-1"]]) {
+  test(`on ${platform} a task's worktree opens in a new window, once the warning is accepted`, async (t) => {
+    const fake = fakeVscode({ remoteName: undefined, settings: DEFAULTS, answer: OPEN });
+    await activate(fake, t, platform);
+    await fake.handlers["finkydeck.openWorktree"]({ id: 1, worktree });
+    await new Promise(setImmediate);
+    assert.equal(fake.shown.warning.length, 1);
+    assert.ok(fake.shown.warning[0].includes(worktree) && fake.shown.warning[0].includes("Restricted Mode"), fake.shown.warning[0]);
+    assert.deepEqual(fake.opened, [[{ scheme: "file", file: worktree }, { forceNewWindow: true }]]);
+  });
+
+  test(`on ${platform} a worktree stays closed when the warning is dismissed`, async (t) => {
+    const fake = fakeVscode({ remoteName: undefined, settings: DEFAULTS });
+    await activate(fake, t, platform);
+    await fake.handlers["finkydeck.openWorktree"]({ id: 1, worktree });
+    await new Promise(setImmediate);
+    assert.equal(fake.shown.warning.length, 1);
+    assert.deepEqual(fake.opened, []);
+  });
+}
+
+for (const [platform, worktree] of [["win32", "\\\\server\\share\\x"], ["win32", "proj\\deck-1"], ["win32", "/proj/deck-1"], ["darwin", "proj/deck-1"]]) {
+  test(`on ${platform} a worktree at ${worktree} is not offered to open`, async (t) => {
+    const fake = fakeVscode({ remoteName: undefined, settings: DEFAULTS, answer: OPEN });
+    await activate(fake, t, platform);
+    await fake.handlers["finkydeck.openWorktree"]({ id: 1, worktree });
+    await new Promise(setImmediate);
+    assert.deepEqual(fake.shown.info, ["That task has no worktree on this computer."]);
+    assert.deepEqual([fake.shown.warning, fake.opened], [[], []]);
   });
 }
