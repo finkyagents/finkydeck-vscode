@@ -458,12 +458,14 @@ newer among `python3.14` … `python3.11` on `PATH`, Homebrew's `python3`, uv's 
 `python3`.
 
 VS Code opened from the Dock, or reopened at login, has a short `PATH` without the folders your shell profile
-adds. So on macOS and Linux the extension starts the deck with VS Code's `PATH` and, after it, the folders of
-`finkydeck.path`, then `~/.local/bin`, Homebrew's `/opt/homebrew/bin` and `/opt/homebrew/sbin` on macOS, and
+adds. On macOS, then, the extension starts the deck with VS Code's `PATH` and, after it, the folders of
+`finkydeck.path`, then `~/.local/bin`, Homebrew's `/opt/homebrew/bin` and `/opt/homebrew/sbin`, and
 `/usr/local/bin`. Each is added once, and only when it exists. The extension does not run your shell to ask for
 its `PATH`: name a folder that a version manager such as nvm or asdf uses in `finkydeck.path`, then restart the
 deck. Windows gives VS Code your own `PATH`, which the deck gets as it is. A deck the LaunchAgent starts has the
-`PATH` that `deck install` wrote.
+`PATH` that `deck install` wrote, whatever `finkydeck.path` says. To change it, run
+`launchctl bootout gui/$(id -u)/local.finkydeck`, then `python3 -m deck install`, in a terminal that finds the
+missing command.
 
 ## Kept as constants
 

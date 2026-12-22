@@ -1184,6 +1184,11 @@ def runs_as_service(label):
     return os.environ.get("XPC_SERVICE_NAME") == label
 
 
+def unload_command(label):
+    """What the user runs in a shell to unload the login service `label`, for a message."""
+    return f"launchctl bootout gui/$(id -u)/{label}"
+
+
 def stop_service(label, timeout=30):
     """Unload the login service `label`, which stops its process. The unload runs in a session of its own, so
     it is not among the commands the deck ends as it stops. Returns whether launchctl did it in `timeout`

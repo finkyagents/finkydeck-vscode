@@ -138,7 +138,7 @@
         },
         "finkydeck.path": {
           "type": "array", "items": { "type": "string" }, "default": [], "scope": "application",
-          "description": "More folders the deck looks for its commands in (claude, codex, copilot, git), such as ~/.asdf/shims. Each is a full path or starts with ~/. On macOS and Linux, Start adds them after VS Code's own PATH, followed by ~/.local/bin, Homebrew's folders on macOS and /usr/local/bin, each only when it exists. Applies when the deck next starts. Not used on Windows, nor by a deck the LaunchAgent starts."
+          "description": "More folders the deck looks for its commands in (claude, codex, copilot, git), such as ~/.asdf/shims. Each is a full path or starts with ~/. On macOS, Start adds them after VS Code's own PATH, followed by ~/.local/bin, Homebrew's folders and /usr/local/bin, each only when it exists. Applies when the deck next starts. Not used on Windows, nor by a deck the LaunchAgent starts."
         },
         "finkydeck.pollSeconds": {
           "type": "number", "default": 15, "minimum": 5,

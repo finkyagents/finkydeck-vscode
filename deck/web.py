@@ -1448,9 +1448,12 @@ def serving(cfg, port):
     # itself is not printed: it can be long, and say more about this Mac than the log needs.
     missing = [name for name in NEEDED if not shutil.which(name)]
     if missing:
-        raise Hold(f"The deck runs {', '.join(NEEDED)}, and cannot find {', '.join(missing)} on its PATH. Start it "
-                   f"from a terminal where `which {missing[0]}` finds it, or put that folder on the PATH it starts with: in VS "
-                   "Code on macOS, with finkydeck.path.")
+        said = f"The deck runs {', '.join(NEEDED)}, and cannot find {', '.join(missing)} on its PATH. "
+        if DECK["managed"]:  # a restart loads the same plist, and so the same PATH
+            raise Hold(f"{said}Its LaunchAgent keeps the PATH `deck install` wrote. In a terminal where `which {missing[0]}` "
+                       f"finds it, run `{system.unload_command(LABEL)}`, then `python3 -m deck install`.")
+        raise Hold(f"{said}Start it from a terminal where `which {missing[0]}` finds it, or put that folder on the PATH "
+                   "it starts with: in VS Code on macOS, with finkydeck.path.")
     for problem in skill_problems(cfg):
         print(problem, file=sys.stderr, flush=True)
     board.configure(cfg)

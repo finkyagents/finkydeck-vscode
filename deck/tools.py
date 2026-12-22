@@ -150,7 +150,7 @@ def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None
     except FileNotFoundError as error:
         if error.filename not in (None, args[0]):  # `cwd` is gone, not the command; Windows names neither
             raise
-        raise Hold(cannot_start(args[0], env)) from error
+        raise Hold(cannot_start(args[0], cwd, env)) from error
     if done.returncode:
         detail = done.stderr or done.stdout or ""
         if isinstance(detail, bytes):  # raw
@@ -166,10 +166,14 @@ def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None
     return done.stdout
 
 
-def cannot_start(name: str, env=None):
-    """Why the system found no command `name` to start with `env`, or with the deck's environment."""
-    path = os.pathsep.join(os.get_exec_path(env))
-    if Path(name).name != name or shutil.which(name, path=path):
+def cannot_start(name: str, cwd=None, env=None):
+    """Why the system found no command `name` to start in the folder `cwd` with `env`, or with the deck's own."""
+    folders = os.get_exec_path(env)
+    path = os.pathsep.join(folders)
+    # A relative or empty entry names a folder from where the command runs; on Windows, from where the deck does.
+    start = Path() if system.WINDOWS else Path(cwd or "")
+    searched = os.pathsep.join(str(start / folder) for folder in folders)
+    if Path(name).name != name or shutil.which(name, path=searched):
         return redact(f"`{name}` cannot start: it, or the program its first line names, is not there. Install it again")
     return redact(f"`{name}` is not on the deck's PATH, which is {path}. Install it, or restart the deck with its folder on that PATH")
 
