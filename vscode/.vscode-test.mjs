@@ -14,12 +14,16 @@ import os from "node:os";
 import path from "node:path";
 import { defineConfig } from "@vscode/test-cli";
 
+// Only the runner outlives both VS Code processes and can remove their profiles once files are closed.
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-vscode-"));
+process.once("exit", () => fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }));
+
 // A throwaway home and profile, with the settings every run shares.
 function profile(name, settings = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), `finkydeck-vscode-${name}-`));
+  const root = path.join(scratch, name);
   const home = path.join(root, "home");
   const userData = path.join(root, "user-data");
-  fs.mkdirSync(home);
+  fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(path.join(userData, "User"), { recursive: true });
   fs.writeFileSync(path.join(userData, "User", "settings.json"), JSON.stringify({
     "finkydeck.url": "http://127.0.0.1:9",
@@ -46,7 +50,7 @@ async function recorder(calls) {
 }
 
 const mac = profile("macos");
-const calls = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-vscode-calls-")), "calls.log");
+const calls = path.join(scratch, "calls.log");
 const recording = await recorder(calls);
 // The shortest poll, so a poll that should not have been scheduled comes within the test's wait.
 const other = profile("other", { "finkydeck.url": recording, "finkydeck.pollSeconds": 5 });
