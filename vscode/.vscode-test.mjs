@@ -16,7 +16,14 @@ import { defineConfig } from "@vscode/test-cli";
 
 // Only the runner outlives both VS Code processes and can remove their profiles once files are closed.
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-vscode-"));
-process.once("exit", () => fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }));
+process.once("exit", () => {
+  // An error thrown here would end a run whose tests passed with exit code 1: a file Windows still holds is left.
+  try {
+    fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 3 });
+  } catch {
+    // left for the system's own cleanup of its temporary folder
+  }
+});
 
 // A throwaway home and profile, with the settings every run shares.
 function profile(name, settings = {}) {
