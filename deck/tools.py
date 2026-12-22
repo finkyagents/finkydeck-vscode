@@ -807,6 +807,36 @@ def job_state(session_id):
     return state if isinstance(state, dict) else {}
 
 
+def idle_job(state, sessions, cwd, task_id):
+    """A finished turn can still have background work queued. Leave those files for the worker."""
+    if not isinstance(state, dict) or state.get("state") not in ("done", "stopped"):
+        return False
+    pending = state.get("inFlight")
+    if pending is not None and (not isinstance(pending, dict) or pending.get("tasks") or pending.get("queued")):
+        return False
+    return (state.get("status") not in ("busy", "waiting") and state.get("sessionId") in sessions
+            and state.get("cwd") == str(cwd) and re.fullmatch(rf"deck-{task_id}-[0-9]+", str(state.get("name"))) is not None)
+
+
+def clean_jobs(home, sessions, cwd, task_id):
+    """Earlier rounds keep their transcript UUIDs, not the short job ids. Match those UUIDs in the
+    job records and remove only the temporary directory alongside each matching record."""
+    try:
+        with system.held_folder(home / "jobs") as jobs:
+            for name in system.names_in(jobs):
+                if not re.fullmatch("[0-9a-f]{8}", name):
+                    continue
+                try:
+                    with system.held_folder(name, dir_fd=jobs) as job:
+                        raw = system.plain_file("state.json", 1024 * 1024, job)
+                        if raw and idle_job(json.loads(raw), sessions, cwd, task_id):
+                            system.remove_job_tmp(job)
+                except (OSError, ValueError, RecursionError):
+                    continue  # An unreadable job or a file still in use must not prevent cleaning the others.
+    except OSError:
+        return  # Claude Code may already have removed the jobs.
+
+
 def waiting_on(session_id, previews=True):
     """What a waiting session is asking, from its background job's state.
 

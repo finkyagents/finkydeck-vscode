@@ -58,6 +58,10 @@ the worker your note and any failed tests or findings from this round. The next 
 back to you. You can send it back again. Reject removes the worktree and keeps the branch, so nothing
 committed is lost.
 
+After a merge, the deck removes temporary files from finished Claude Code jobs for that task,
+including earlier rounds. It keeps job records and transcripts and skips jobs that still have work
+in progress or queued. Save anything you want to keep outside the job's temporary folder before merging.
+
 While a pull request's checks run, the deck reads them each minute, and otherwise every five minutes. When
 they fail on a head commit it has not tried before, and the task's branch is on that commit, it starts
 **Fix checks** itself, up to `fix_checks_rounds` rounds a pull request; after that the button is yours.
