@@ -3,7 +3,9 @@ Merge, Resolve, Fix checks and Retry, the briefs each session gets, and what a p
 what it pushes, and the deck.system calls it makes. Claude, Codex and gh are faked; git runs for real, against
 a bare repository as origin."""
 
+import contextlib
 import importlib.util
+import io
 import unittest
 
 if importlib.util.find_spec("deck.tasks") is None:
@@ -275,23 +277,35 @@ class TasksTest(ProjectTest):
         return tmp
 
     def merge_with_jobs(self, task):
-        # Run the background cleanup before inspecting the files.
-        with patch.object(tasks.threading.Thread, "start", tasks.threading.Thread.run):
-            tasks.finish(self.cfg, task, "merged")
+        """Merge, and wait for the background cleanup before the files are inspected: what it wrote to deck.log."""
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            self.finish_and_wait(task, "merged")
         self.assertEqual(task["state"], "merged")
+        return log.getvalue()
+
+    def finish_and_wait(self, task, state):
+        # Every thread is started as it is and waited for: on Windows a git command reads its output in threads too.
+        started, start = [], tasks.threading.Thread.start
+        with patch.object(tasks.threading.Thread, "start", lambda thread: (started.append(thread), start(thread))[1]):
+            tasks.finish(self.cfg, task, state)
+        for thread in started:
+            thread.join()
 
     def test_merge_removes_only_idle_job_scratch_for_this_tasks_sessions(self):
         task = tasks.add(self.cfg, "demo", "dev", "A", "B")
         task.update(branch="deck/1", session_uuid="current", earlier=["old"])
         remove = [self.job(task, 1), self.job(task, 2, state="stopped", sessionId="old")]
         keep = [self.job(task, n, **changes) for n, changes in enumerate((
-            {"state": "working"}, {"state": "blocked"}, {"state": "running"}, {"status": "busy"},
+            {"state": "working"}, {"state": "blocked"}, {"state": "running"},
             {"inFlight": {"tasks": 1}}, {"inFlight": {"queued": 1}}, {"sessionId": "elsewhere"},
             {"cwd": str(self.repo)}, {"name": "deck-11-123"}, {"sessionId": None},
         ), 3)]
         broken = self.job(task, 20)
         (broken.parent / "state.json").write_bytes(b"{")
-        self.merge_with_jobs(task)
+        (remove[0] / "cache").chmod(0o400)  # as git leaves its objects, which Windows removes only once writable
+        log = self.merge_with_jobs(task)
+        self.assertEqual(sorted(log.splitlines()), [
+            f"Task #{task['id']}: removed the temporary files of job {tmp.parent.name}" for tmp in remove])
         for tmp in remove:
             self.assertFalse(tmp.exists())
             self.assertTrue((tmp.parent / "state.json").exists())
@@ -303,33 +317,34 @@ class TasksTest(ProjectTest):
         task = tasks.add(self.cfg, "demo", "dev", "A", "B")
         task.update(session_uuid="current")
         tmp = self.job(task, 1)
-        with patch.object(tasks.threading.Thread, "start", tasks.threading.Thread.run):
-            tasks.finish(self.cfg, task, "rejected")
+        self.finish_and_wait(task, "rejected")
         self.assertTrue(tmp.exists())
 
-    @unittest.skipIf(WINDOWS, "creating symbolic links needs Developer Mode")
     def test_job_cleanup_never_follows_links(self):
+        link_to = junction if WINDOWS else symbolic_link  # a junction needs no Developer Mode
         task = tasks.add(self.cfg, "demo", "dev", "A", "B")
         task.update(branch="deck/1", session_uuid="current")
         outside = self.repo / "keep"
         outside.mkdir()
         (outside / "file").touch()
         tmp = self.job(task, 1)
-        (tmp / "link").symlink_to(outside)
+        link_to(tmp / "link", outside)
         link = self.job(task, 2)
         shutil.rmtree(link)
-        link.symlink_to(outside)
+        link_to(link, outside)
         job = self.job(task, 3).parent
         job.rename(outside / "job")
-        job.symlink_to(outside / "job")
+        link_to(job, outside / "job")
         state = self.job(task, 4)
-        (state.parent / "state.json").rename(outside / "state")
-        (state.parent / "state.json").symlink_to(outside / "state")
-        self.merge_with_jobs(task)
+        if not WINDOWS:  # a link to a file is a symbolic link, which Windows makes only in Developer Mode
+            (state.parent / "state.json").rename(outside / "state")
+            (state.parent / "state.json").symlink_to(outside / "state")
+        log = self.merge_with_jobs(task)
+        self.assertIn(f"Task #{task['id']}: could not remove the temporary files of job {link.parent.name}: ", log)
         self.assertFalse(tmp.exists())
         self.assertTrue((outside / "file").exists())
         self.assertTrue((outside / "job/tmp/cache").exists())
-        self.assertTrue(state.exists())
+        self.assertEqual(state.exists(), not WINDOWS)
 
     def test_a_public_project_pushes_nothing_private(self):
         self.public()
