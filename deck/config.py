@@ -509,8 +509,8 @@ def remote_repo(path, remote="origin", push=False):
     """The GitHub repository of a project's remote (where it pushes, with push), read from git with no
     network call; "" when there is no such remote or it is not on github.com."""
     try:
-        done = subprocess.run(["git", "-C", str(path), "remote", "get-url", *(["--push"] if push else []), remote], capture_output=True,
-                              text=True, timeout=10, stdin=subprocess.DEVNULL)
+        done = system.run(["git", "-C", str(path), "remote", "get-url", *(["--push"] if push else []), remote], capture_output=True,
+                          text=True, timeout=10, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return github_repo(done.stdout) if done.returncode == 0 else ""
@@ -523,8 +523,8 @@ def push_address(path, remote="origin"):
     added. Accept pushes to an address that is not a GitHub repository's only when it is that first read, as it cannot
     tell which repository such an address, an SSH host alias say, reaches."""
     try:
-        done = subprocess.run(["git", "-C", str(path), "remote", "get-url", "--push", "--all", remote], capture_output=True,
-                              text=True, timeout=10, stdin=subprocess.DEVNULL)
+        done = system.run(["git", "-C", str(path), "remote", "get-url", "--push", "--all", remote], capture_output=True,
+                          text=True, timeout=10, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         return ""
     urls = done.stdout.splitlines() if done.returncode == 0 else []
@@ -1033,8 +1033,8 @@ def add_project(folder, name=None, roles=dict):
     if not given.is_dir():
         raise ValueError(f"{given} is not a folder")
     try:
-        done = subprocess.run(["git", "-C", str(given), "rev-parse", "--show-toplevel"], capture_output=True,
-                              text=True, timeout=10, stdin=subprocess.DEVNULL)
+        done = system.run(["git", "-C", str(given), "rev-parse", "--show-toplevel"], capture_output=True,
+                          text=True, timeout=10, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise ValueError(f"Could not run git in {given}: {error}") from None
     if done.returncode != 0 or not done.stdout.strip():

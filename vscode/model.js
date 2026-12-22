@@ -366,8 +366,10 @@ function pythonCandidates(setting, platform, home, env = {}) {
 }
 
 // Run as `<python> -c PYTHON_PROBE`: its major and minor version, then the interpreter's own path. In UTF-8,
-// which the extension reads, since Python on Windows otherwise writes to a pipe in the ANSI code page.
-const PYTHON_PROBE = "import sys;sys.stdout.reconfigure(encoding='utf-8');print(*sys.version_info[:2]);print(sys.executable)";
+// which the extension reads, since Python on Windows otherwise writes to a pipe in the ANSI code page. There a virtual
+// environment's python.exe starts the interpreter under it in a console window that no flag of ours hides, so it is
+// that interpreter's path: the deck needs no packages.
+const PYTHON_PROBE = "import sys;sys.stdout.reconfigure(encoding='utf-8');print(*sys.version_info[:2]);print(sys.platform=='win32' and getattr(sys,'_base_executable',None) or sys.executable)";
 const PYTHON_MIN = [3, 11];
 
 // What PYTHON_PROBE printed, or null for anything else: the path must be absolute, a POSIX one, one on a

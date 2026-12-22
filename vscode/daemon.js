@@ -15,7 +15,9 @@ const model = require("./model");
 const runtime = require("./runtime");
 const signin = require("./signin");
 
-const run = promisify(execFile);
+// Every process here starts with windowsHide: VS Code has no console, so on Windows each would open a window of its own.
+const runFile = promisify(execFile);
+const run = (/** @type {string} */ command, /** @type {string[]} */ args, options = {}) => runFile(command, args, { ...options, windowsHide: true });
 const LABEL = "local.finkydeck"; // the LaunchAgent `python3 -m deck install` writes
 const MANAGED = "finkydeck.managed"; // + home and url: whether that deck, last seen, was started by launchd
 const PYTHON = "finkydeck.pythonFound"; // + the finkydeck.python setting: the Python 3.11+ found for it
@@ -97,7 +99,8 @@ function create(context, { call, readState, settings, changed, signIn }) {
       }
     };
     const kept = context.globalState.get(key);
-    if (typeof kept === "string" && kept && (await tryOne(kept))) return kept;
+    const known = typeof kept === "string" && kept ? await tryOne(kept) : null;
+    if (known) return known;
     const windows = { LOCALAPPDATA: process.env.LOCALAPPDATA, ProgramFiles: process.env.ProgramFiles };
     for (const { command, args } of model.pythonCandidates(python, process.platform, os.homedir(), windows)) {
       const found = await tryOne(command, args);
@@ -320,8 +323,9 @@ function create(context, { call, readState, settings, changed, signIn }) {
     } else {
       const out = fs.openSync(log, "a", 0o600);
       try {
+        // Detached, the deck has no console on Windows; what it starts gets one with no window (deck/system.py).
         const child = spawn(python, ["-m", "deck", "serve", ...(port ? ["--port", String(port)] : [])], {
-          cwd: directory, detached: true, stdio: ["ignore", out, out], env: deckEnv(),
+          cwd: directory, detached: true, stdio: ["ignore", out, out], env: deckEnv(), windowsHide: true,
         });
         child.on("error", (error) => { exited = error.message; });
         child.on("exit", (code, signal) => { exited = `it exited with ${signal || `code ${code}`}`; });
@@ -571,7 +575,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
   /** @returns {Promise<{ started: string, command: string } | null>} */
   async function processOf(pid) {
     if (WINDOWS) {
-      const shown = await run("powershell.exe", model.windowsProcessQuery(pid), { timeout: 20000, windowsHide: true });
+      const shown = await run("powershell.exe", model.windowsProcessQuery(pid), { timeout: 20000 });
       return model.parseWindowsProcess(shown.stdout, shown.stderr);
     }
     try {
