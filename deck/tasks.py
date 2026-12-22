@@ -3461,8 +3461,17 @@ def clean_merged_jobs(task):
     sessions = tuple(uid for uid in [*task.get("earlier", []), task.get("session_uuid")] if isinstance(uid, str) and uid)
     if sessions and task.get("worker", "claude") == "claude":
         with contextlib.suppress(RuntimeError, OSError):
-            threading.Thread(target=tools.clean_jobs, args=(own_claude(), sessions, work(task), task["id"]),
+            threading.Thread(target=log_cleaning, args=(own_claude(), sessions, work(task), task["id"]),
                              daemon=True).start()
+
+
+def log_cleaning(home, sessions, cwd, task_id):
+    """Removes a merged task's temporary job files, and says in deck.log which went and which could not: nothing
+    tries a failed removal again."""
+    for name, error in tools.clean_jobs(home, sessions, cwd, task_id):
+        done = f"could not remove the temporary files of job {name}: {redact.redact(str(error))}" if error \
+            else f"removed the temporary files of job {name}"
+        print(f"Task #{task_id}: {done}", file=sys.stderr, flush=True)
 
 
 def finish(cfg, task, state, force=True):

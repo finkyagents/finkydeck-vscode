@@ -1108,15 +1108,19 @@ def wow64(windows, process):
 
 
 def remove_job_tmp(folder):
-    """Remove only tmp under the open job folder. Keep the parent fixed even if the job is renamed."""
+    """Remove only tmp under the open job folder. Keep the parent fixed even if the job is renamed. An OSError when
+    there is no tmp, when it is a link, or when something in it cannot be removed."""
     if WINDOWS:
         # A nonempty job held open cannot become a junction. Hold state.json while removing its sibling.
         with os.fdopen(read_in("state.json", folder), "rb"):
             path = Path(path_in(folder, "tmp"))
             refuse_link(path)
-            shutil.rmtree(path)
+            # A checkout or a package cache leaves read-only files. No wait for a file still in use: the job is idle.
+            remove_tree(path, seconds=0)
     elif shutil.rmtree.avoids_symlink_attacks:
         shutil.rmtree("tmp", dir_fd=folder)
+    else:
+        raise OSError(errno.ENOSYS, "This Python removes no folder without following links")
 
 
 def remove_tree(path, seconds=10):

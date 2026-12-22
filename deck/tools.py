@@ -814,13 +814,16 @@ def idle_job(state, sessions, cwd, task_id):
     pending = state.get("inFlight")
     if pending is not None and (not isinstance(pending, dict) or pending.get("tasks") or pending.get("queued")):
         return False
-    return (state.get("status") not in ("busy", "waiting") and state.get("sessionId") in sessions
-            and state.get("cwd") == str(cwd) and re.fullmatch(rf"deck-{task_id}-[0-9]+", str(state.get("name"))) is not None)
+    return (state.get("sessionId") in sessions and state.get("cwd") == str(cwd)
+            and re.fullmatch(rf"deck-{task_id}-[0-9]+", str(state.get("name"))) is not None)
 
 
 def clean_jobs(home, sessions, cwd, task_id):
     """Earlier rounds keep their transcript UUIDs, not the short job ids. Match those UUIDs in the
-    job records and remove only the temporary directory alongside each matching record."""
+    job records and remove only the temporary directory alongside each matching record.
+
+    Yields each job tried as it is done, (its name, None), or the OSError that left files behind in place of None:
+    a removal cut short has still said what it removed."""
     try:
         with system.held_folder(home / "jobs") as jobs:
             for name in system.names_in(jobs):
@@ -830,11 +833,23 @@ def clean_jobs(home, sessions, cwd, task_id):
                     with system.held_folder(name, dir_fd=jobs) as job:
                         raw = system.plain_file("state.json", 1024 * 1024, job)
                         if raw and idle_job(json.loads(raw), sessions, cwd, task_id):
-                            system.remove_job_tmp(job)
+                            yield name, removed_tmp(job)
                 except (OSError, ValueError, RecursionError):
-                    continue  # An unreadable job or a file still in use must not prevent cleaning the others.
+                    continue  # An unreadable job must not prevent cleaning the others.
     except OSError:
         return  # Claude Code may already have removed the jobs.
+
+
+def removed_tmp(job):
+    """Remove the temporary directory of the job open as `job`: None, or the OSError that stopped it. A job that
+    has none is done."""
+    try:
+        system.remove_job_tmp(job)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        return error
+    return None
 
 
 def waiting_on(session_id, previews=True):
