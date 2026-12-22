@@ -24,7 +24,7 @@ from unittest.mock import Mock, patch
 from support import NOW, WINDOWS, FakeGitHub, ProjectTest, private
 from windows_gaps import skip_gaps
 
-from deck import board, config, events, tasks, tools, web
+from deck import board, config, events, github, tasks, tools, web
 
 load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
@@ -231,8 +231,8 @@ class BoardTest(ProjectTest):
         self.assertEqual(board.boards(self.cfg)["boards"], [])
         self.github.fail.clear()
         self.assertEqual(board.boards(self.cfg)["boards"], [])  # kept for board_list_minutes
-        device, flow = object(), Mock(client_id="Iv1.app")
-        flow.poll.return_value = "pair"
+        device, flow = github.Device("a-code", "ABCD-1234", "https://github.com/login/device", 0, 0), Mock(client_id="Iv1.app")
+        flow.poll.return_value = github.Pair("a-token", None, None, None)
         with patch.object(web, "SIGNIN", web.SignIn()), patch("deck.github.sign_in"), patch("deck.events.bump"):
             web.SIGNIN.device = device
             web.finish_signin(flow, device)

@@ -13,6 +13,7 @@ const childProcess = require("node:child_process");
 const model = require("../model");
 
 const EXTENSION = path.join(__dirname, "..", "extension.js");
+const PYTHON = "/test/python3";
 const DEFAULTS = { url: "http://127.0.0.1:8770", home: "", pollSeconds: 30, notify: false, claudeCommand: "echo",
                    startTimeoutSeconds: 15, boardPollSeconds: 60, doneShown: 5, laneDoneShown: 5, python: "", deckDirectory: "" };
 
@@ -24,25 +25,31 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
   const used = [];
   /** @type {string[]} */
   const commands = [];
-  const shown = { warning: /** @type {string[]} */ ([]), error: /** @type {string[]} */ ([]), info: /** @type {string[]} */ ([]) };
   /** @type {Record<string, (...args: any[]) => any>} */
-  const handlers = {};
+  const handlers = {}; // what each command runs
+  /** @type {((state: { focused: boolean }) => void)[]} */
+  const windows = []; // what listens to the window's focus
+  const shown = { warning: /** @type {string[]} */ ([]), error: /** @type {string[]} */ ([]), info: /** @type {string[]} */ ([]) };
   /** @type {any[][]} */
   const opened = [];
   const disposable = () => ({ dispose() {} });
   /** @type {Record<string, any>} */
   const given = {
     "env.remoteName": remoteName,
+    "window.onDidChangeWindowState": (/** @type {(state: { focused: boolean }) => void} */ listener) => {
+      windows.push(listener);
+      return disposable();
+    },
     ExtensionMode: { Production: 1, Development: 2, Test: 3 },
     StatusBarAlignment: { Left: 1, Right: 2 },
     "workspace.getConfiguration": (/** @type {string} */ section) => {
       used.push("workspace.getConfiguration");
       return { get: (/** @type {string} */ key) => (section === "finkydeck" ? settings[key] : undefined), update: async () => {} };
     },
-    "commands.registerCommand": (/** @type {string} */ name, /** @type {(...args: any[]) => any} */ run) => {
+    "commands.registerCommand": (/** @type {string} */ name, /** @type {(...args: any[]) => any} */ handler) => {
       used.push("commands.registerCommand");
       commands.push(name);
-      handlers[name] = run;
+      handlers[name] = handler;
       return disposable();
     },
     "window.showWarningMessage": async (/** @type {string} */ message) => {
@@ -59,6 +66,7 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
     "commands.executeCommand": async (/** @type {string} */ name, /** @type {any[]} */ ...args) => {
       used.push("commands.executeCommand");
       if (name === "vscode.openFolder") opened.push(args);
+      return handlers[name] ? handlers[name](...args) : undefined;
     },
     "window.showErrorMessage": async (/** @type {string} */ message) => {
       used.push("window.showErrorMessage");
@@ -84,13 +92,13 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
       },
     });
   }
-  return { vscode: stand(""), used, commands, shown, handlers, opened };
+  return { vscode: stand(""), used, commands, shown, handlers, opened, windows };
 }
 
 // activate() on a fresh copy of the extension's modules, with `vscode` the fake and no network. Returns
-// what it answered, and stops whatever it started.
-/** @param {ReturnType<typeof fakeVscode>} fake @param {import("node:test").TestContext} t @param {string} platform */
-async function activate(fake, t, platform = "darwin") {
+// what it answered, and stops whatever it started. With `deck`, a deck that answers takes each path asked of it.
+/** @param {ReturnType<typeof fakeVscode>} fake @param {import("node:test").TestContext} t @param {string} [platform] @param {(route: string) => Response} [deck] */
+async function activate(fake, t, platform = "darwin", deck = undefined) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-activate-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   /** @type {string[]} */
@@ -108,6 +116,11 @@ async function activate(fake, t, platform = "darwin") {
     ...childProcess,
     execFile: (/** @type {string} */ file, /** @type {any} */ args, /** @type {any[]} */ ...rest) => {
       const done = [args, ...rest].find((item) => typeof item === "function");
+      if (file === PYTHON) { // a Python that is there, for the test that has the deck's doctor run
+        ran.push([file, ...args].join(" "));
+        process.nextTick(done, null, { stdout: args[0] === "-c" ? `3 12\n${PYTHON}\n` : JSON.stringify({ ok: true, checks: [] }), stderr: "" });
+        return;
+      }
       const error = refuse(file, args);
       if (done) process.nextTick(done, error);
     },
@@ -120,24 +133,27 @@ async function activate(fake, t, platform = "darwin") {
   };
   globalThis.fetch = /** @type {any} */ (async (/** @type {any} */ url) => {
     fetched.push(String(url));
+    if (deck) return deck(new URL(String(url)).pathname);
     // As a stopped deck answers: nothing else follows, no pairing either.
     throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
   });
   // On that platform whatever runs the test: a test run alone reads FINKYDECK_TEST_PLATFORM.
   process.env.FINKYDECK_TEST_PLATFORM = platform;
   process.env.FINKYDECK_HOME = home;
-  delete process.env.FINKYDECK_TEST_TOKEN;
+  if (deck) process.env.FINKYDECK_TEST_TOKEN = "t".repeat(43);
+  else delete process.env.FINKYDECK_TEST_TOKEN;
   // Each activation loads extension.js and its modules again, so none keeps state from an earlier one.
   const own = (/** @type {string} */ file) => path.dirname(file) === path.dirname(EXTENSION);
   for (const file of Object.keys(require.cache)) if (own(file)) delete require.cache[file];
   const context = {
     subscriptions: /** @type {{ dispose(): any }[]} */ ([]),
     extensionMode: 3,
+    extension: { packageJSON: { version: "0.3.0" } },
     extensionPath: path.dirname(EXTENSION),
     extensionUri: { fsPath: path.dirname(EXTENSION) },
     globalStorageUri: { fsPath: path.join(home, "storage") },
     secrets: { get: async () => undefined, store: async () => {}, delete: async () => {}, onDidChange: () => ({ dispose() {} }) },
-    globalState: { get: () => undefined, update: async () => {}, keys: () => [] },
+    globalState: { get: (/** @type {string} */ _key, /** @type {any} */ fallback) => fallback, update: async () => {}, keys: () => [] },
     workspaceState: { get: () => undefined, update: async () => {}, keys: () => [] },
   };
   t.after(() => {
@@ -175,6 +191,41 @@ test("in a local window on macOS, activation starts the deck's commands, which t
   assert.ok(fake.used.includes("window.createStatusBarItem"));
   assert.deepEqual(fake.shown.warning, []);
   assert.ok(fetched.every((url) => url.startsWith("http://127.0.0.1:8770/")), fetched.join("\n"));
+});
+
+test("the deck's signin event, Setup's refresh and the way back from GitHub each check the App's access again", async (t) => {
+  const encoder = new TextEncoder();
+  let stream = /** @type {any} */ (null);
+  const state = { tasks: [], projects: [], runner: { slots: 1, in_use: 0, limits: {}, windows: [] }, deck: { version: "0.3.0", started: 1, pid: 1 } };
+  const access = { signed_in: true, expired: false, error: "", install: "https://github.com/apps/acme-finkydeck/installations/new",
+                   projects: [{ project: "widgets", repo: "me/widgets", owner: "me", account: "User", problem: "not_installed", url: "" }] };
+  /** @type {Record<string, any>} */
+  const answers = { "/api/state": state, "/api/boards": { boards: [], problems: [] }, "/api/signin/access": access,
+                    "/api/signin": { signed_in: true, app: true, expires: null, refresh_expires: null, pending: null, error: "" } };
+  const fake = fakeVscode({ remoteName: undefined, settings: { ...DEFAULTS, python: PYTHON, deckDirectory: path.join(__dirname, "..", "..") } });
+  const { answer, fetched, ran } = await activate(fake, t, "darwin", (route) => (route === "/api/events"
+    ? new Response(new ReadableStream({ start(controller) { stream = controller; } }), { headers: { "content-type": "text/event-stream" } })
+    : Response.json(answers[route] || {})));
+  const checks = () => fetched.filter((url) => url.endsWith("/api/signin/access")).length;
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 400)); // past the stream's debounce
+  await settled(); // the stream's first catch-up
+  const steps = {
+    event: () => stream.enqueue(encoder.encode("event: signin\ndata: 1\n\n")),
+    refresh: () => answer.sidebarMessage({ command: "doctor" }),
+    focus: async () => {
+      await answer.sidebarMessage({ command: "githubOpen", id: answer.githubRows()[0].id });
+      for (const focused of [false, true]) for (const listener of fake.windows) listener({ focused });
+    },
+  };
+  for (const [name, step] of Object.entries(steps)) {
+    const before = checks();
+    await step();
+    await settled();
+    assert.equal(checks(), before + 1, name);
+  }
+  // Setup's refresh runs doctor too, which leaves the App's access to the one check above.
+  assert.deepEqual(ran.filter((line) => line.includes(" doctor ")), [`${PYTHON} -m deck doctor --json --no-access`]);
+  stream.close();
 });
 
 for (const url of [null, 8770, ["http://127.0.0.1:8770"], { host: "127.0.0.1" }]) {

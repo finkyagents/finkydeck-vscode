@@ -63,7 +63,7 @@ class AppTokenTest(unittest.TestCase):
         self.assertEqual(read.call_count, 3)  # the key is read for each signing, and kept by none
 
     def test_a_missing_or_wrong_key_holds_before_any_call_and_names_no_key(self):
-        for pem, said in ((None, "holds no private key"), ("not a key", "not an RSA private key"),
+        for pem, said in ((None, "There is no private key"), ("not a key", "not an RSA private key"),
                           (self.pem[:300], "not an RSA private key")):
             provider, double = self.provider(minted(MINTED, 3600))
             with self.subTest(said=said), patch("deck.system.keychain_read", return_value=pem):

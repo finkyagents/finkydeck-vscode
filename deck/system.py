@@ -1133,6 +1133,11 @@ def install_service(label, args, cwd, environment, log):
     return path
 
 
+def secret_store():
+    """Where the user's secrets are kept on this system, as every text the deck shows names it."""
+    return "Credential Manager" if WINDOWS else "the Keychain"
+
+
 KEYCHAIN_MISSING = 44  # what `security` exits with when the Keychain has no such item
 KEYCHAIN_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")  # `security -i` splits its line on spaces
 # `security -i` reads each line into 4096 bytes. A longer one is cut: the cut secret is stored, and the rest runs as a

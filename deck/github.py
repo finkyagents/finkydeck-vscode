@@ -20,7 +20,9 @@ import functools
 import hashlib
 import http.client
 import json
+import os
 import re
+import sys
 import threading
 import time
 import urllib.error
@@ -39,6 +41,7 @@ DETAIL_MOST = 400  # of an error's text, as tools.run keeps of a command's outpu
 NOT_JSON = object()
 LOGIN = "https://github.com"  # where the device flow's calls go
 KEYCHAIN = "finkydeck.github"  # the service of the Keychain items holding the tokens, one item for each deck home
+FAILED = "signin-failed.txt"  # in the deck's home: why the last sign-in ended without one (keep_failure)
 LOCK = "github.lock"  # in the deck's home: held while the tokens are written, replaced or dropped
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 SIGN_IN = f"sign in with: {system.deck_line('signin')}"
@@ -124,9 +127,11 @@ def checked_base(base):
     return base.rstrip("/")
 
 
-def scrub(text, token):
-    """text with the token in it hidden, whatever its shape, and every other secret redact knows of."""
-    return redact(text.replace(token, mark("github")))[:DETAIL_MOST]
+def scrub(text, *tokens):
+    """text with each token in it hidden, whatever its shape, and every other secret redact knows of."""
+    for token in tokens:
+        text = text.replace(token, mark("github"))
+    return redact(text)[:DETAIL_MOST]
 
 
 def said(payload, raw):
@@ -344,9 +349,10 @@ class DeviceFlow:
             with error:
                 return error.code, error.read()
 
-    def post(self, path, fields):
-        """GitHub's JSON answer to `fields`; an OAuth error in it is a Denied. The code or token sent is redacted."""
-        secret = fields.get("device_code") or fields.get("refresh_token") or "\0"
+    def post(self, path, fields, *shown):
+        """GitHub's JSON answer to `fields`; an OAuth error in it is a Denied. The code or token sent is redacted, and
+        so is `shown`, the code the user enters: before the text is cut, as part of a code would not be found after."""
+        secrets = [secret for secret in (fields.get("device_code"), fields.get("refresh_token"), *shown) if secret]
         data = urllib.parse.urlencode({"client_id": self.client_id} | fields).encode()
         request = urllib.request.Request(self.base + path, data=data, method="POST",  # noqa: S310 checked_base: HTTPS
                                          headers={"Accept": "application/json", "User-Agent": HEADERS["User-Agent"]})
@@ -354,11 +360,11 @@ class DeviceFlow:
             status, raw = self.answer(request)
         except (OSError, http.client.HTTPException) as error:  # an error's body cut short too
             reason = error.reason if isinstance(error, urllib.error.URLError) else error
-            raise tools.Hold(scrub(f"Could not reach GitHub to sign in: {reason}", secret)) from None
+            raise tools.Hold(scrub(f"Could not reach GitHub to sign in: {reason}", *secrets)) from None
         got = parsed(raw)
         if isinstance(got, dict) and got.get("error"):
             said = f"GitHub's sign-in refused it: {got['error']}: {got.get('error_description') or ''}"
-            raise Denied(scrub(said, secret), str(got["error"]))
+            raise Denied(scrub(said, *secrets), str(got["error"]))
         if status >= 300 or not isinstance(got, dict):
             raise tools.Hold(f"GitHub's sign-in answered {path} with {status} and no JSON object")
         return got
@@ -381,7 +387,7 @@ class DeviceFlow:
                 raise tools.Stopping("The deck is stopping")
             try:
                 return self.pair(self.post("/login/oauth/access_token", {"device_code": device.code,
-                                                                         "grant_type": DEVICE_GRANT}))
+                                                                         "grant_type": DEVICE_GRANT}, device.user_code))
             except Denied as denied:
                 if denied.code not in ("authorization_pending", "slow_down"):
                     raise
@@ -422,8 +428,15 @@ def stored(service=KEYCHAIN, kind: type = Pair, again=SIGN_IN):
     except (ValueError, TypeError):
         pair = None
     if pair is None or not usable(pair.access) or (pair.refresh is not None and not usable(pair.refresh)):
-        raise tools.Hold(f"The Keychain's {service} item is not the deck's: {again}")
+        raise tools.Hold(f"The {service} item in {system.secret_store()} is not the deck's: {again}")
     return pair
+
+
+def signed_mark():
+    """What tells the App's sign-in kept now from any other, or None when there is none: a digest of its token, so that
+    no token is held for it. A refresh changes it too."""
+    pair = stored()
+    return pair and hashlib.sha256(pair.access.encode()).hexdigest()
 
 
 def fresh(pair):
@@ -442,6 +455,7 @@ def sign_in(pair, app=None):
         if app is not None and named_app() != app:
             raise tools.Hold(f"The deck's GitHub App changed while you signed in, so sign in again: {SIGN_IN}")
         keychain(system.keychain_write, json.dumps(pair._asdict()))
+        keep_failure(FAILED, "")
 
 
 def named_app():
@@ -455,6 +469,33 @@ def named_app():
 def sign_out():
     with locked():
         keychain(system.keychain_delete)
+        keep_failure(FAILED, "")
+
+
+def failure(name):
+    """Why the last sign-in ended without one, as keep_failure kept it in the file `name`; "" when nothing is kept."""
+    try:
+        with os.fdopen(system.open_no_follow(config.HOME / name, os.O_RDONLY), "rb") as file:
+            return file.read(4 * DETAIL_MOST).decode(errors="replace")  # a character is four bytes at most
+    except OSError:
+        return ""
+
+
+def keep_failure(name, text):
+    """Keep why a sign-in ended without one, so that a deck that restarts still says it, or with no text drop what was
+    kept. Whoever calls has scrubbed the text of the sign-in's code and tokens. A file that cannot be written or
+    removed is logged, and the answer False: neither a sign-in nor its end fails for it."""
+    path = config.HOME / name
+    try:
+        if text:
+            config.make_home()
+            config.write_private(path, text.encode(errors="replace").decode(), replace=True)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as error:
+        print(f"Why the last GitHub sign-in ended was not kept or dropped: {error}", file=sys.stderr, flush=True)
+        return False
+    return True
 
 
 def status():
@@ -668,8 +709,8 @@ class AppKey:
         try:  # issued a minute back, as GitHub's clock may be behind ours; GitHub takes ten minutes at most
             return Token(rs256.jwt(pem, {"iat": now - 60, "exp": now + JWT_SECONDS, "iss": int(self.app_id)}), now + JWT_SECONDS)
         except ValueError:
-            raise tools.Hold(f"The Keychain's key for GitHub App {self.app_id} is not an RSA private key of 2048 bits "
-                             f"or more in PEM; {STORE_KEY.format(self.app_id)}") from None
+            raise tools.Hold(f"The key for GitHub App {self.app_id} in {system.secret_store()} is not an RSA private key of "
+                             f"2048 bits or more in PEM; {STORE_KEY.format(self.app_id)}") from None
 
     def refused(self, token):
         """Nothing to do: the next call signs a new JWT."""
@@ -682,7 +723,7 @@ def keychain_key(app_id):
     except OSError as error:
         raise tools.Hold(str(error)) from None
     if pem is None:
-        raise tools.Hold(f"The Keychain holds no private key for GitHub App {app_id}; {STORE_KEY.format(app_id)}")
+        raise tools.Hold(f"There is no private key for GitHub App {app_id} in {system.secret_store()}; {STORE_KEY.format(app_id)}")
     return pem
 
 

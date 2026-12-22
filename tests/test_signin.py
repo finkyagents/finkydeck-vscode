@@ -3,11 +3,13 @@ Keychain kept in memory: start and poll, sign in, restart, refresh, two refreshe
 sign-in per deck home, sign-out reaching a client, `deck signin` and `deck signout`, the API's sign-in calls, and no
 token in state, logs, answers or files."""
 
+import ast
 import contextlib
 import http.client
 import io
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -15,14 +17,14 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from support import ROOT, DeckTest, command_line
 from test_github import BASE as API
 from test_github import Double
 from test_web import ApiTest
 
-from deck import config, events, github, system, tools, web
+from deck import board_signin, config, events, github, system, tools, web
 
 cli = command_line()
 
@@ -63,7 +65,7 @@ class Keychain(unittest.TestCase):
 
     def fake_keychain(self):
         self.keychain = {}
-        for name, stand_in in (("keychain_read", lambda *key: self.keychain.get(key)),
+        for name, stand_in in (("keychain_read", lambda *key, **_: self.keychain.get(key)),
                                ("keychain_write", lambda service, account, secret: self.keychain.update(
                                    {(service, account): secret})),
                                ("keychain_delete", lambda *key: self.keychain.pop(key, None))):
@@ -189,6 +191,185 @@ class SignInTest(Keychain, DeckTest):
             self.assertRegex(web.SIGNIN.error, "^Could not reach GitHub to sign in")
             self.assertIsNone(web.signin_view()["pending"])
 
+    def test_a_failed_sign_in_s_reason_outlives_a_restart_without_code_or_token_until_one_starts_or_is_kept(self):
+        self.write_config(f'github_app_client_id = "{CLIENT}"\n')
+        said = f"{DEVICE} for ABCD-1234 gave {ACCESS} and {REFRESH} \ud800"
+
+        def failing(pair, client_id):
+            raise tools.Hold(f"{pair.access} {pair.refresh}: {said}")
+        for answer, kept in ((SIGNED, failing), ((200, {"error": "access_denied", "error_description": said}, {}), web.keep_signin)):
+            with patch.object(web, "SIGNIN", web.SignIn()):
+                web.SIGNIN.device = device = waiting()
+                web.finish_signin(self.flow(answer)[0], device, kept)
+            with patch.object(web, "SIGNIN", web.SignIn()):  # a restart
+                self.assertRegex(web.signin_view()["error"], "redacted")
+            file, = config.HOME.glob("signin*")
+            self.assertTrue(system.user_alone(file) if system.WINDOWS else file.stat().st_mode & 0o777 == 0o600)
+            for secret in (DEVICE, "ABCD-1234", ACCESS, REFRESH):
+                self.assertNotIn(secret, file.read_text(encoding="utf-8"))
+        starting, _ = self.flow(STARTED)
+        with patch.object(web, "SIGNIN", web.SignIn()), patch("deck.github.DeviceFlow", lambda _: starting), \
+                patch("deck.web.finish_signin"):
+            self.assertEqual(web.start_signin({"github_app_client_id": CLIENT}, {})["error"], "")
+        with patch.object(web, "SIGNIN", web.SignIn()):
+            self.assertEqual(web.signin_view()["error"], "")
+            web.SIGNIN.error = "GitHub's sign-in refused it"
+            github.sign_in(github.Pair(ACCESS, None, None, None), CLIENT)  # by `deck signin`, say
+            self.assertEqual(web.signin_view()["error"], "")
+
+    def test_a_sign_in_the_deck_s_stop_cut_short_says_so_after_the_restart(self):
+        with patch.object(web, "SIGNIN", web.SignIn()):
+            web.SIGNIN.device = device = waiting()
+            with patch.object(tools.STOPPING, "wait", return_value=True):
+                web.finish_signin(self.flow()[0], device)
+        with patch.object(web, "SIGNIN", web.SignIn()):
+            self.assertEqual(web.signin_view()["error"], "The deck stopped before the code was entered")
+
+    def test_a_home_that_takes_no_file_ends_the_sign_in_all_the_same(self):
+        with patch.object(web, "SIGNIN", web.SignIn()), patch("deck.config.write_private", side_effect=OSError("disk full")), \
+                patch("sys.stderr", io.StringIO()) as said:
+            web.SIGNIN.device = device = waiting()
+            revision = events.REVS.get("signin", 0)
+            web.finish_signin(github.DeviceFlow(CLIENT, BASE, handlers=(Cut(),)), device)
+            self.assertEqual((web.SIGNIN.device, events.REVS["signin"]), (None, revision + 1))
+            # While the deck runs it still says why, and no longer once the next sign-in starts.
+            self.assertRegex(web.signin_view()["error"], "^Could not reach GitHub to sign in")
+            starting, _ = self.flow(STARTED)
+            with patch("deck.github.DeviceFlow", lambda _: starting), patch("deck.web.finish_signin"):
+                self.assertEqual(web.start_signin({"github_app_client_id": CLIENT}, {})["error"], "")
+        self.assertIn("disk full", said.getvalue())
+
+    def test_a_sign_in_github_gives_no_code_for_keeps_why_and_still_refuses_the_call(self):
+        cfg = {"github_app_client_id": CLIENT, "github_oauth_client_id": CLIENT}
+        for name, kind, start, view, flow in (
+                ("SIGNIN", web.SignIn, web.start_signin, web.signin_view, "deck.github.DeviceFlow"),
+                ("BOARD_SIGNIN", web.BoardSignIn, web.start_board_signin, web.board_signin_view, "deck.board_signin.flow")):
+            for made, said in ((self.flow((200, {"error": "device_flow_disabled"}, {}))[0], "device_flow_disabled"),
+                               (github.DeviceFlow(CLIENT, BASE, handlers=(Cut(),)), "Could not reach GitHub")):
+                with self.subTest(name=name, said=said), patch.object(web, name, kind()), patch(flow, return_value=made):
+                    getattr(web, name).error = "an older reason"
+                    revision = events.REVS.get("signin", 0)
+                    with self.assertRaisesRegex(tools.Hold, said):
+                        start(cfg, {})
+                    self.assertEqual(events.REVS.get("signin", 0), revision + 1)
+                    setattr(web, name, kind())  # a restart
+                    self.assertRegex(view(cfg)["error"], said)
+
+    def test_a_denial_that_echoes_the_code_across_the_cut_keeps_no_part_of_it(self):
+        for code in ("ABCD-1234", DEVICE):
+            for before in range(github.DETAIL_MOST - 80, github.DETAIL_MOST):
+                said = "x" * before + code
+                answer = (200, {"error": "access_denied", "error_description": said}, {})
+                with patch.object(web, "SIGNIN", web.SignIn()):
+                    web.SIGNIN.device = device = waiting()
+                    web.finish_signin(self.flow(answer)[0], device)
+                kept = github.failure(github.FAILED)
+                self.assertIn("access_denied", kept)
+                self.assertNotIn(code[:4], kept, before)
+
+    def test_a_deck_that_stops_keeps_why_a_sign_in_ended_without_waiting_for_its_thread(self):
+        self.addCleanup(tools.STOPPING.clear)
+        self.addCleanup(events.reopen)
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        cfg, server = config.load({}), MagicMock(server_port=0)
+        server.__enter__.return_value = server
+        said = io.StringIO()
+        with patch.object(web, "SIGNIN", web.SignIn()), patch.object(web, "BOARD_SIGNIN", web.BoardSignIn()), \
+                patch("deck.web.DeckServer", return_value=server), patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), \
+                patch("deck.web.loop"), patch("deck.web.limits_loop"), patch("deck.board.board_loop"), patch("deck.keep.loop"), \
+                patch("deck.tools.reap", return_value=[]), patch("deck.web.signal.signal"), contextlib.redirect_stdout(said):
+            web.SIGNIN.device = web.BOARD_SIGNIN.device = waiting()  # each one's thread never gets to run again
+            web.serving(cfg, 0)
+        with patch.object(web, "SIGNIN", web.SignIn()), patch.object(web, "BOARD_SIGNIN", web.BoardSignIn()):  # a restart
+            self.assertEqual({view["error"] for view in (web.signin_view(), web.board_signin_view(cfg))},
+                             {"The deck stopped before the code was entered"})
+
+    def test_a_stop_while_another_scope_s_request_waits_for_github_keeps_why_the_first_code_ended(self):
+        self.addCleanup(tools.STOPPING.clear)
+        cfg, asked, answered = {"github_oauth_client_id": CLIENT}, threading.Event(), threading.Event()
+        in_time = []  # whether each request still waited while the deck answered and stopped
+        self.addCleanup(answered.set)
+
+        def slow(answer):
+            asked.set()
+            in_time.append(answered.wait(5))
+            return answer
+        for answer in (STARTED, (200, {"error": "device_flow_disabled"}, {})):
+            tools.STOPPING.clear()
+            asked.clear()
+            answered.clear()
+            in_time.clear()
+            refused, flow = [], self.flow(lambda said=answer: slow(said))[0]
+
+            def widen(refused=refused):
+                try:
+                    web.start_board_signin(cfg, {"private": True})
+                except tools.Hold as problem:
+                    refused.append(str(problem))
+            with self.subTest(answer=answer), patch.object(web, "BOARD_SIGNIN", web.BoardSignIn()), \
+                    patch("deck.board_signin.flow", return_value=flow):
+                web.BOARD_SIGNIN.device = waiting()
+                other = threading.Thread(target=widen, daemon=True)
+                other.start()
+                self.assertTrue(asked.wait(10))
+                self.assertEqual(web.board_signin_view(cfg)["pending"]["user_code"], "ABCD-1234")  # still answered
+                tools.STOPPING.set()
+                web.BOARD_SIGNIN.interrupt()
+                self.assertEqual(github.failure(board_signin.FAILED), web.INTERRUPTED)
+                answered.set()  # GitHub's answer comes before the process is gone
+                other.join(10)
+                self.assertEqual((len(refused), web.BOARD_SIGNIN.device, in_time), (1, None, [True]))
+                self.assertEqual(github.failure(board_signin.FAILED), web.INTERRUPTED)
+            github.keep_failure(board_signin.FAILED, "")
+
+    def test_a_reason_the_home_did_not_take_goes_once_another_process_keeps_a_sign_in(self):
+        sign_ins = (("SIGNIN", web.SignIn, web.signin_view, lambda: github.sign_in(github.Pair(ACCESS, None, None, None))),
+                    ("BOARD_SIGNIN", web.BoardSignIn, lambda: web.board_signin_view({}),
+                     lambda: board_signin.keep(board_signin.Kept(ACCESS, None, None, None, ["project"], CLIENT))))
+        for name, kind, view, keep in sign_ins:
+            for before in (False, True):  # signed in already, or not
+                with self.subTest(name=name, before=before), patch.object(web, name, kind()), patch("sys.stderr", io.StringIO()):
+                    self.keychain.clear()
+                    if before:
+                        github.sign_in(github.Pair(NEW, None, None, None))
+                        board_signin.keep(board_signin.Kept(NEW, None, None, None, ["project"], CLIENT))
+                    with patch("deck.config.write_private", side_effect=OSError("disk full")):
+                        getattr(web, name).error = "GitHub's sign-in refused it"
+                    self.assertEqual([view()["error"], view()["error"]], ["GitHub's sign-in refused it"] * 2)
+                    keep()
+                    self.assertEqual((view()["signed_in"], view()["error"]), (True, ""))
+
+    def test_a_reason_is_said_while_the_keychain_cannot_be_read_as_the_home_takes_no_file(self):
+        with patch.object(web, "SIGNIN", web.SignIn()), patch("sys.stderr", io.StringIO()), \
+                patch("deck.config.write_private", side_effect=OSError("disk full")), \
+                patch("deck.system.keychain_read", side_effect=OSError("locked")):
+            web.SIGNIN.device = device = waiting()
+            web.finish_signin(github.DeviceFlow(CLIENT, BASE, handlers=(Cut(),)), device)
+            self.assertIsNone(web.SIGNIN.device)
+            self.assertRegex(web.SIGNIN.error, "^Could not reach GitHub to sign in")
+
+    def test_a_reason_the_home_did_not_take_outlives_a_keychain_that_cannot_be_read_for_a_while(self):
+        locked = patch("deck.system.keychain_read", side_effect=OSError("locked"))
+        sign_ins = (("SIGNIN", web.SignIn, web.signin_view, lambda token: github.sign_in(github.Pair(token, None, None, None))),
+                    ("BOARD_SIGNIN", web.BoardSignIn, lambda: web.board_signin_view({}),
+                     lambda token: board_signin.keep(board_signin.Kept(token, None, None, None, ["project"], CLIENT))))
+        for name, kind, view, keep in sign_ins:
+            for signed in (False, True):
+                for unread_at_first in (False, True):  # whether the Keychain could be read as the sign-in failed
+                    with self.subTest(name=name, signed=signed, unread_at_first=unread_at_first), \
+                            patch.object(web, name, kind()), patch("sys.stderr", io.StringIO()):
+                        self.keychain.clear()
+                        if signed:
+                            keep(NEW)
+                        with patch("deck.config.write_private", side_effect=OSError("disk full")), \
+                                locked if unread_at_first else contextlib.nullcontext():
+                            getattr(web, name).error = "GitHub's sign-in refused it"
+                        with locked, self.assertRaisesRegex(tools.Hold, "locked"):
+                            view()
+                        self.assertEqual([view()["error"], view()["error"]], ["GitHub's sign-in refused it"] * 2)
+                        keep(ACCESS)
+                        self.assertEqual((view()["signed_in"], view()["error"]), (True, ""))
+
     def test_a_token_github_refuses_early_is_refreshed_on_the_next_call(self):
         github.sign_in(github.Pair(ACCESS, time.time() + 28800, REFRESH, time.time() + 3600))
         api = Double((401, {"message": "Bad credentials"}, {}), (200, {}, {}))
@@ -265,6 +446,55 @@ class SignInTest(Keychain, DeckTest):
         self.assertEqual(self.keychain, {})
         for secret in (ACCESS, REFRESH, DEVICE):
             self.assertNotIn(secret, said.getvalue())
+
+
+class StoreNameTest(Keychain, DeckTest):
+    """The deck's texts about what it keeps name Credential Manager on Windows and the Keychain on macOS."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake_keychain()
+
+    def texts(self):
+        """What the sign-in's commands, their help and their refusals say."""
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            for line in (["signin", "-h"], ["board", "-h"], ["app", "-h"], ["-h"]):
+                with contextlib.suppress(SystemExit):
+                    cli.parser().parse_args(line)
+            cli.signout_command(None)
+            cli.board_command(cli.parser().parse_args(["board", "signout"]))
+            with patch("deck.board_signin.pasted", lambda _: board_signin.Kept(ACCESS, None, None, None, ["project"], "")), \
+                    patch("sys.stdin", io.StringIO("")):
+                cli.board_command(cli.parser().parse_args(["board", "token"]))
+            with patch("deck.github.store_app_key"), patch("sys.stdin", io.StringIO("")):
+                cli.app_key_command(cli.parser().parse_args(["app-key", "7"]))
+        found = [" ".join(said.getvalue().split())]
+        self.keychain[github.item()] = "{}"
+        for refused in (github.stored, lambda: github.keychain_key("7")):
+            with self.assertRaises(tools.Hold) as caught:
+                refused()
+            found.append(str(caught.exception))
+        return found
+
+    def test_each_text_names_the_store_of_the_platform_it_is_on(self):
+        for windows, named, other in ((True, "Credential Manager", "Keychain"), (False, "Keychain", "Credential Manager")):
+            with self.subTest(windows=windows), patch.object(system, "WINDOWS", windows), \
+                    patch("deck.config.write_private"), patch("deck.github.locked", contextlib.nullcontext):
+                for text in self.texts():
+                    self.assertIn(named, text)
+                    self.assertNotIn(other, text)
+
+    def test_no_text_outside_the_one_place_names_a_store(self):
+        for file in Path(ROOT, "deck").glob("*.py"):
+            tree = ast.parse(file.read_text(encoding="utf-8"))
+            docs = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
+            named = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                     and id(node) not in docs and re.search("Keychain|Credential Manager", node.value)]
+            if file.name == "system.py":  # the one place, and what `security` or Windows itself refused
+                continue
+            # Copilot keeps its own sign-in, which this deck only looks for.
+            self.assertEqual([text for text in named if "Copilot" not in text and "Library/" not in text], [], file.name)
 
 
 @patch.object(system, "WINDOWS", False)  # the macOS path, through `security`

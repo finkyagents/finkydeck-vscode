@@ -201,7 +201,7 @@ function activate(context) {
 
   function heard(topics) {
     const reads = model.heardReads(topics);
-    if (reads.github) github.read();
+    if (reads.github) github.heard();
     if (reads.boards) board.list(true);
     if (reads.state) refresh();
     for (const key of reads.board) board.boardChanged(key);
@@ -241,6 +241,11 @@ function activate(context) {
         return deck.createLabels(message.check);
       case "githubOpen":
         return github.open(message.row);
+      case "githubKeepIssues":
+        return github.keepIssues(message.row);
+      case "doctor": // Setup's refresh: the App's rows are GitHub's to change, so they are read again too
+        if (current.state) github.recheck();
+        return vscode.commands.executeCommand("finkydeck.doctor");
       default:
         return vscode.commands.executeCommand(`finkydeck.${message.command}`);
     }
@@ -501,7 +506,10 @@ function activate(context) {
     vscode.window.onDidCloseTerminal((closed) => {
       for (const [key, open] of terminals) if (open.terminal === closed) terminals.delete(key);
     }),
-    vscode.window.onDidChangeWindowState((state) => state.focused && refresh()),
+    vscode.window.onDidChangeWindowState((state) => {
+      const read = state.focused ? refresh() : undefined;
+      github.focus(state.focused, async () => { await read; return Boolean(current.state); });
+    }),
     context.secrets.onDidChange((event) => {
       if (event.key.startsWith(`${signin.KEY}:`)) {
         signIn.forget();
