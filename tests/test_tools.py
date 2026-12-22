@@ -2,6 +2,7 @@
 reviews, the test sandbox, GitHub tickets, and the Claude and Codex usage windows. Nothing reaches Claude,
 Codex or GitHub: their command lines are faked, and the test sandbox runs for real where macOS allows it."""
 
+import contextlib
 import ctypes
 import itertools
 import json
@@ -1007,6 +1008,10 @@ class VersionTest(ToolsTest):
         self.assertFalse(tools.older("copilot", "1.0.1000"))
         self.assertFalse(tools.older("copilot", ""))
 
+    # Absolute folders with what PowerShell reads as syntax: a variable, an escape, and each quote it takes for ' or ".
+    ODD_HOME = str(Path(Path.cwd().anchor, "agents", "$HOME `n 100% o'neil \u2018a\u2019 \u201cb\u201d"))
+    ODD_BIN = str(Path(Path.cwd().anchor, "agents", "$(1+1) `t bin"))
+
     def test_an_agent_is_updated_by_what_installed_it(self):
         links = r"C:\Users\me\AppData\Local\Microsoft\WinGet\Links"
         for name, path, command in (
@@ -1032,7 +1037,6 @@ class VersionTest(ToolsTest):
         release = "packages/standalone/releases/0.100.0/bin/codex"
         sh, ps = "curl -fsSL https://chatgpt.com/codex/install.sh | ", "irm https://chatgpt.com/codex/install.ps1 | iex"
         unix, windows = root / ".local/bin", root / "Local/Programs/OpenAI/Codex/bin"
-        quoted = str(odd).replace("'", "''")
         for on_windows, bin_, home, extra, command in (
                 (False, unix, plain, {}, f"{sh}sh"),
                 (False, unix, odd, {}, f"{sh}CODEX_HOME={shlex.quote(str(odd))} sh"),
@@ -1042,7 +1046,7 @@ class VersionTest(ToolsTest):
                 # Started from the installer's own folder: where its link is cannot be told.
                 (False, odd / "packages/standalone/current/bin", odd, {}, f"{sh}CODEX_HOME={shlex.quote(str(odd))} sh"),
                 (True, windows, plain, {}, f'powershell -ExecutionPolicy ByPass -c "{ps}"'),
-                (True, root / "tools", odd, {}, f"powershell -ExecutionPolicy ByPass -c \"Set-Item Env:CODEX_HOME '{quoted}'; "
+                (True, root / "tools", odd, {}, f"powershell -ExecutionPolicy ByPass -c \"Set-Item Env:CODEX_HOME ('{root}{os.sep}agent'+[char]39+'s codex'); "
                                                 f"Set-Item Env:CODEX_INSTALL_DIR '{root / 'tools'}'; {ps}\"")):
             real = os.path.realpath
             leads = {str(bin_ / "codex"): str(home / release)}
@@ -1051,6 +1055,51 @@ class VersionTest(ToolsTest):
                     patch.object(system, "WINDOWS", on_windows), \
                     patch("deck.system.os.path.realpath", lambda path, leads=leads, real=real: leads.get(str(path)) or real(path)):
                 self.assertEqual(system.update_command("codex", str(bin_ / "codex")), command)
+
+    def test_codex_s_installer_is_told_the_whole_folder_of_a_command_found_through_a_relative_path_entry(self):
+        root = Path(os.path.realpath(self.temp.name))
+        home = root / "home"
+        program = home / "packages/standalone/releases/0.100.0/bin/codex"
+        program.parent.mkdir(parents=True)
+        program.write_text("", encoding="utf-8")
+        (root / "real").mkdir()
+        try:
+            (root / "tools").symlink_to(root / "real", target_is_directory=True)
+            (root / "real/codex").symlink_to(program)
+        except OSError as error:
+            self.skipTest(f"no symbolic links here: {error}")
+        with patch.object(system, "WINDOWS", False):
+            with contextlib.chdir(root):
+                command = system.update_command("codex", str(Path("tools/codex")))
+            # The folder as PATH has it, not the one it leads to.
+            self.assertIn(f"CODEX_INSTALL_DIR={shlex.quote(str(root / 'tools'))} ", command)
+            # Found inside the installer's own folder, from that folder: where its link is cannot be told.
+            with contextlib.chdir(home):
+                command = system.update_command("codex", str(program.relative_to(home)))
+        self.assertNotIn("CODEX_INSTALL_DIR", command)
+
+    def test_the_windows_command_keeps_a_path_out_of_reach_of_the_shell_it_is_pasted_into(self):
+        with patch.object(system, "WINDOWS", True):
+            command = system.codex_installer(self.ODD_HOME, str(Path(self.ODD_BIN, "codex")))
+        said = command.split('"')
+        self.assertEqual(len(said), 3)
+        self.assertNotRegex(said[1], "[$`%\u2018-\u201e]")
+
+    @unittest.skipUnless(shutil.which("powershell") or shutil.which("pwsh"), "needs PowerShell")
+    def test_powershell_hands_codex_s_installer_a_path_with_its_own_syntax_unchanged(self):
+        shell = "powershell" if shutil.which("powershell") else "pwsh"
+        with patch.object(system, "WINDOWS", True):
+            command = system.codex_installer(self.ODD_HOME, str(Path(self.ODD_BIN, "codex")))
+        for name, path in (("CODEX_HOME", self.ODD_HOME), ("CODEX_INSTALL_DIR", self.ODD_BIN)):
+            # In place of the installer, what prints the variable it would read, as bytes no console's encoding changes.
+            shown = command.replace("irm https://chatgpt.com/codex/install.ps1 | iex",
+                                    f"[Text.Encoding]::UTF8.GetBytes((Get-Item Env:{name}).Value) -join ','")
+            self.assertNotEqual(shown, command)
+            ran = subprocess.run([shell, "-NoProfile", "-Command", shown.replace("powershell", f"{shell} -NoProfile", 1)],
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+            with self.subTest(name):
+                self.assertRegex(ran.stdout.strip(), r"^\d+(,\d+)*$", ran.stderr)
+                self.assertEqual(bytes(map(int, ran.stdout.strip().split(","))).decode("utf-8"), path)
 
     def test_a_command_that_ends_on_an_option_the_deck_passed_says_to_update_the_agent(self):
         failed = "error: unknown option '--effort'"

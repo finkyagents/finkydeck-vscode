@@ -3363,6 +3363,34 @@ class TasksTest(ProjectTest):
             held, _ = self.tick("blocked")
         self.assertEqual((held["state"], woke, len(self.fake.launched)), ("working", [(tasks.work(held), "uuid-0", "id0")], 2))
 
+    def rejected_before_its_wake(self, retried):
+        """Hold a session at its limit for a Claude too old to wake it, reject its task, queued again first if
+        `retried`, and check that the session was stopped while its worktree was still there."""
+        _limit, home = self.rate_limited_job()
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+        there = []
+        with patch.object(Path, "home", lambda: home), \
+                patch.dict(tools._admission, self.windows(3, None, time.time() + 60)), \
+                patch("deck.tools.stop", lambda session, *_: there.append((session, tasks.work(task).exists()))):
+            self.fake.versions["claude"] = "2.0.1"
+            tools._versions.clear()
+            task, = self.tick("blocked")
+            self.assertEqual((task["state"], task["unwoken"]), ("held", True))
+            if retried:
+                tasks.retry(self.cfg, task)
+                self.assertEqual(task["state"], "queued")
+            self.assertEqual(there, [])
+            tasks.reject(self.cfg, task)
+        self.assertEqual(there, [("id0", True)])
+        self.assertEqual((task["state"], tasks.work(task).exists()), ("rejected", False))
+
+    def test_reject_stops_a_session_held_before_its_wake(self):
+        self.rejected_before_its_wake(retried=False)
+
+    def test_reject_stops_a_session_that_retry_queued_for_its_wake(self):
+        self.rejected_before_its_wake(retried=True)
+
     def test_a_reading_with_only_a_weekly_window_wakes_a_rate_limited_session(self):
         # A subscription with no 5-hour limit reports only its weekly window.
         _limit, home = self.rate_limited_job()
