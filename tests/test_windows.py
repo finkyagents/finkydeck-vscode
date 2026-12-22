@@ -862,20 +862,23 @@ class NoWindowFlagTest(unittest.TestCase):
             self.assertEqual(shown.splitlines()[1], found)
 
 
-# Prints what a command sees of its console: whether that has a window to be seen, and how many processes share it.
+# Prints what a command sees of its console: whether that has a window, and how many processes share it. Whether the
+# window is visible would not tell: Windows Terminal shows a console in a window of its own, and the command is given
+# the handle of another, which is never shown. A console started with no window gives no handle at all.
 SEEN = """import ctypes, json
-kernel32, user32 = ctypes.WinDLL("kernel32"), ctypes.WinDLL("user32")
-kernel32.GetConsoleWindow.restype, user32.IsWindowVisible.argtypes = ctypes.c_void_p, (ctypes.c_void_p,)
-window = kernel32.GetConsoleWindow()
-print(json.dumps({"visible": bool(window and user32.IsWindowVisible(window)),
+kernel32 = ctypes.WinDLL("kernel32")
+kernel32.GetConsoleWindow.restype = ctypes.c_void_p
+print(json.dumps({"window": bool(kernel32.GetConsoleWindow()),
                   "sharing": kernel32.GetConsoleProcessList((ctypes.c_uint32 * 8)(), 8)}), flush=True)"""
-# A deck with no console, as the extension starts it, running SEEN each way it starts a command.
+# A deck with no console, as the extension starts it, running SEEN each way it starts a command, and once with no flag,
+# which opens a window: SEEN must tell the two apart, whichever program shows consoles on this Windows.
 NO_CONSOLE = """import json, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from deck import system, tools
 folder, command = Path(sys.argv[2]), [sys.executable, "-I", "-c", sys.argv[3]]
-seen = {"run": tools.run(command), "direct": system.run(command, capture_output=True, text=True, timeout=30).stdout}
+seen = {"run": tools.run(command), "direct": system.run(command, capture_output=True, text=True, timeout=30).stdout,
+        "no flag": subprocess.run(command, capture_output=True, text=True, timeout=30).stdout}
 with (folder / "1.lock").open("xb") as record, (folder / "1.out").open("wb") as out:
     system.lock_now(record.fileno())
     system.start_detached(command, folder / "1.exit", folder / "1.pid", record.fileno(), cwd=folder,
@@ -889,12 +892,13 @@ class NoWindowOnWindowsTest(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
-    def test_a_deck_with_no_console_starts_commands_and_a_turn_with_no_window_to_be_seen(self):
+    def test_a_deck_with_no_console_starts_commands_and_a_turn_with_no_window(self):
         done = subprocess.run([system.own_python(), "-c", NO_CONSOLE, str(ROOT), str(self.folder), SEEN], capture_output=True, text=True,
                               encoding="utf-8", timeout=120, check=False, creationflags=system.DETACHED_PROCESS)
         self.assertEqual(done.returncode, 0, done.stderr)
         seen = json.loads(done.stdout)
-        self.assertEqual({name: found["visible"] for name, found in seen.items()}, {"run": False, "direct": False, "turn": False})
+        self.assertEqual({name: found["window"] for name, found in seen.items()},
+                         {"run": False, "direct": False, "no flag": True, "turn": False})
         self.assertGreaterEqual(seen["turn"]["sharing"], 2)  # the waiter is on the agent's console: one Ctrl+Break reaches both
 
     def test_a_command_with_no_window_still_ends_when_asked(self):
