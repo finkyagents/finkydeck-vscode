@@ -103,13 +103,14 @@ function shellProgram(program, shell) {
 // `--resume` looks in the session store that holds the session, and the folders those turns loaded the
 // stage's skill from, a comma-separated list, which the terminal's cwd, the worktree, reads as the turns did.
 // Each is taken on its own, so a list the terminal cannot take still leaves it the home that reopens the session.
-function attachTerminal(id, cwd, env) {
+/** @param {any} id @param {string | undefined} cwd @param {any} [env] @param {string} [platform] */
+function attachTerminal(id, cwd, env, platform = process.platform) {
   const plain = (text, most) => typeof text === "string" && text.length > 0 && text.length <= most &&
     ![...text].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
   const keys = env && typeof env === "object" ? Object.keys(env) : [];
   const known = keys.every((key) => key === "COPILOT_HOME" || key === "COPILOT_SKILLS_DIRS");
   const taken = {
-    ...(known && plain(env?.COPILOT_HOME, 4096) && env.COPILOT_HOME.startsWith("/") ? { COPILOT_HOME: env.COPILOT_HOME } : {}),
+    ...(known && plain(env?.COPILOT_HOME, 4096) && localPath(env.COPILOT_HOME, platform) ? { COPILOT_HOME: env.COPILOT_HOME } : {}),
     ...(known && plain(env?.COPILOT_SKILLS_DIRS, 32768) ? { COPILOT_SKILLS_DIRS: env.COPILOT_SKILLS_DIRS } : {}),
   };
   return { name: `Deck #${id}`, cwd, hideFromUser: true, ...(Object.keys(taken).length ? { env: taken } : {}) };
@@ -370,7 +371,8 @@ const PYTHON_PROBE = "import sys;sys.stdout.reconfigure(encoding='utf-8');print(
 const PYTHON_MIN = [3, 11];
 
 // What PYTHON_PROBE printed, or null for anything else: the path must be absolute, a POSIX one, one on a
-// Windows drive or one on a network share (\\server\share\...). `ok` once it is PYTHON_MIN or newer.
+// Windows drive or, unlike localPath, one on a network share (\\server\share\...), where a Python may well be
+// installed. `ok` once it is PYTHON_MIN or newer.
 function parsePythonProbe(text) {
   const found = /^\s*(\d+) (\d+)\r?\n((?:\/|[A-Za-z]:\\|\\\\[^\\\r\n]+\\[^\\\r\n]+\\)[^\r\n]*?)\s*$/.exec(String(text || ""));
   if (!found) return null;
@@ -430,6 +432,7 @@ function setupFix(action, detail, deck) {
     const writes = "Start writes a config.toml with every setting commented, then starts the deck.";
     return deck === "stopped" ? { ...START_FIRST, detail: writes } : { fix: "", detail: `${UNANSWERED}, so Start is not offered. Once it is: ${writes}` };
   }
+  // In either system's form, not this platform's: doctor ran on this machine, and trustFolder checks the folder exists.
   if (action.kind === "trust" && typeof action.folder === "string" && /^(?:\/|[A-Za-z]:[\\/])/.test(action.folder) && !action.folder.includes("\0")) {
     return { action: "trustFolder", fix: "Trust folder", folder: action.folder };
   }
@@ -792,23 +795,44 @@ function trimSlash(p) {
   return String(p || "").replace(/\/+$/, "") || "/";
 }
 
+// Whether a path is a full one on this machine: from / on macOS, on a drive on Windows. A network share
+// (\\server\share) is another machine's, and opening it would sign this one in there.
+/** @param {unknown} value @param {string} platform @returns {boolean} */
+function localPath(value, platform = process.platform) {
+  return typeof value === "string" && (platform === "win32" ? /^[A-Za-z]:[\\/]/ : /^\//).test(value);
+}
+
+// A full path's place below a folder, with forward slashes: "" for the folder itself, null outside it.
+// Windows takes either slash and any case, and the place keeps the case it was given in.
+/** @param {unknown} file @param {unknown} folder @param {string} platform @returns {string | null} */
+function below(file, folder, platform) {
+  const windows = platform === "win32";
+  const plain = (/** @type {unknown} */ p) => trimSlash(windows ? String(p || "").replace(/\\/g, "/") : p);
+  const same = (/** @type {string} */ a, /** @type {string} */ b) => (windows ? a.toLowerCase() === b.toLowerCase() : a === b);
+  const target = plain(file), root = plain(folder);
+  if (same(target, root)) return "";
+  const start = root === "/" ? root : `${root}/`;
+  return same(target.slice(0, start.length), start) ? target.slice(start.length) : null;
+}
+
 // The deck project a file or folder belongs to: the one whose path holds it, the deepest when paths nest.
-function projectFor(file, projects) {
-  const target = trimSlash(file);
+function projectFor(file, projects, platform = process.platform) {
   let found = null;
+  let nearest = Infinity;  // the length of the file's place in the project found: the shortest is the deepest project's
   for (const project of projects || []) {
-    const root = trimSlash(project.path);
-    const inside = target === root || target.startsWith(root === "/" ? "/" : root + "/");
-    if (inside && (!found || root.length > trimSlash(found.path).length)) found = project;
+    const place = below(file, project.path, platform);
+    if (place !== null && place.length < nearest) [found, nearest] = [project, place.length];
   }
   return found;
 }
 
 // A file's path as a new task's agent finds it in its own worktree: relative to the project, or to the
 // deck worktree (.claude/worktrees/<name>/) holding it, which is another task's checkout of the same project.
-function checkoutPath(file, root) {
-  const relative = trimSlash(file) === trimSlash(root) ? "" : trimSlash(file).slice(trimSlash(root).length + 1);
-  return relative.replace(/^\.claude\/worktrees\/[^/]+(\/|$)/, "") || ".";
+// Windows may give those folders' names in another case.
+function checkoutPath(file, root, platform = process.platform) {
+  const relative = below(file, root, platform) || "";
+  const checkout = platform === "win32" ? /^\.claude\/worktrees\/[^/]+(\/|$)/i : /^\.claude\/worktrees\/[^/]+(\/|$)/;
+  return relative.replace(checkout, "") || ".";
 }
 
 const SELECTION_LIMIT = 4000;
@@ -1739,25 +1763,30 @@ function linkedPulls(task) {
 }
 
 // A path inside a worktree, as the deck's file route takes it (tasks.parts_of): relative, no '..',
-// no empty or '.' parts, no NUL. Returns the path with './' prefixes dropped, or null.
-function worktreePath(value) {
+// no empty or '.' parts, no NUL. It is git's path, with forward slashes on every system, so on Windows a
+// backslash, which would split a part there, and a colon, which names a drive or a file's other stream
+// (system.path_in), are refused too. Returns the path with './' prefixes dropped, or null.
+function worktreePath(value, platform = process.platform) {
   if (typeof value !== "string" || !value || value.length > 4096 || value.includes("\0") || value.startsWith("/")) return null;
+  if (platform === "win32" && /[:\\]/.test(value)) return null;
   const parts = value.split("/").filter((part, n) => !(part === "." && n === 0));
   if (!parts.length || parts.some((part) => !part || part === "." || part === "..")) return null;
   return parts.join("/");
 }
 
 // Where a Codex finding points, as a worktree path and a 1-based line, or null. Codex may name the
-// file from the worktree's top or by its full path inside the worktree.
-function findingPlace(finding, worktree) {
+// file from the worktree's top or by its full path inside the worktree, on Windows with either slash.
+function findingPlace(finding, worktree, platform = process.platform) {
   if (!finding || typeof finding.file !== "string") return null;
   let file = finding.file.trim();
-  const root = typeof worktree === "string" ? trimSlash(worktree) : "";
-  if (file.startsWith("/")) {
-    if (!root || root === "/" || !file.startsWith(root + "/")) return null;
-    file = file.slice(root.length + 1);
+  if (localPath(file, platform)) {
+    // A whole disk is no worktree.
+    if (!localPath(worktree, platform) || /^([A-Za-z]:)?[\\/]+$/.test(worktree)) return null;
+    file = below(file, worktree, platform) || "";
+  } else if (platform === "win32") {
+    file = file.replace(/\\/g, "/");
   }
-  const where = worktreePath(file);
+  const where = worktreePath(file, platform);
   if (!where) return null;
   const line = Number.isInteger(finding.line) && finding.line > 0 ? finding.line : 1;
   return { path: where, line };
@@ -2096,7 +2125,7 @@ module.exports = {
   pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, deckStatus, setupRows, setupNotice, setupWantsSignIn, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf, windowsProcessQuery, parseWindowsProcess, restartDecision, restartAllowed, recentRestarts, parseRestarts,
   RESTARTS, RESTART_MINUTES,
-  KINDS, kindChoices, taskForm, specPrompt, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
+  KINDS, kindChoices, taskForm, specPrompt, localPath, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
   taskCard, boardChoices, boardSource, boardHidden, boardProblems, heardReads, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, INSTALL_PROBLEMS, tokenStore, githubModel, boardCode, githubRequestKey, githubRequested,
   RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, boardFilter, boardView, epicOf, epicOptions, boardBadges, createRepos, boardCreate,
   READINESS, readinessOf, BOARD_COMMANDS, boardMessage, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, laneTickets, takeoverConfirm,

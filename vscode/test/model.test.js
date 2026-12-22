@@ -326,12 +326,25 @@ test("a file belongs to the deepest project whose path holds it", () => {
   assert.equal(model.projectFor("/elsewhere/x.ts", projects), null);
 });
 
+test("on Windows a file belongs to the project whose folder holds it, in any case and with either slash", () => {
+  const projects = [{ name: "fund", path: "C:\\src\\fund" }, { name: "deck", path: "C:\\src\\fund\\tools\\deck\\" }];
+  assert.equal(model.projectFor("c:\\src\\fund\\app\\login.ts", projects, "win32").name, "fund");
+  assert.equal(model.projectFor("C:/SRC/fund/tools/deck/web.py", projects, "win32").name, "deck");
+  assert.equal(model.projectFor("C:\\src\\fundraiser\\x.ts", projects, "win32"), null);
+  assert.equal(model.projectFor("D:\\src\\fund\\x.ts", projects, "win32"), null);
+  assert.equal(model.checkoutPath("c:\\src\\fund\\app\\login.ts", "C:\\src\\fund", "win32"), "app/login.ts");
+  assert.equal(model.checkoutPath("C:\\src\\fund\\.claude\\worktrees\\deck-14\\app\\login.ts", "C:\\src\\fund\\", "win32"), "app/login.ts");
+  assert.equal(model.checkoutPath("C:\\src\\fund\\.Claude\\WorkTrees\\deck-14\\App\\Login.ts", "C:\\src\\fund", "win32"), "App/Login.ts");
+  assert.equal(model.checkoutPath("C:\\src\\fund", "C:\\src\\fund", "win32"), ".");
+});
+
 test("a file in a deck worktree is named as the new task's own checkout has it", () => {
   assert.equal(model.checkoutPath("/src/fund/app/login.ts", "/src/fund"), "app/login.ts");
   assert.equal(model.checkoutPath("/src/fund/.claude/worktrees/deck-14/app/login.ts", "/src/fund/"), "app/login.ts");
   assert.equal(model.checkoutPath("/src/fund/.claude/worktrees/deck-14", "/src/fund"), ".");
   assert.equal(model.checkoutPath("/src/fund/.claude/settings.json", "/src/fund"), ".claude/settings.json");
   assert.equal(model.checkoutPath("/src/fund", "/src/fund"), ".");
+  assert.equal(model.checkoutPath("/src/fund/.Claude/worktrees/deck-14/x.ts", "/src/fund", "darwin"), ".Claude/worktrees/deck-14/x.ts");
 });
 
 test("a task from the editor names the file and the selected lines, with their text when short", () => {
@@ -876,14 +889,52 @@ test("worktree paths stay inside the worktree, as the deck's file route checks t
   }
 });
 
+test("on Windows a worktree path has no drive letter, no colon and no backslash", () => {
+  for (const good of ["a.py", "src/a.py", "./src/a.py"]) assert.ok(model.worktreePath(good, "win32"), good);
+  for (const bad of ["C:\\Windows\\x", "C:/Windows/x", "c:x", "src/c:x", "src/x.py:12", "src:s/x.py", "\\x", "\\\\server\\share\\x", "a\\..\\b", "a/..\\..\\b", "a\\b", "/x", "../x"]) {
+    assert.equal(model.worktreePath(bad, "win32"), null, bad);
+  }
+  // On macOS a backslash and a colon are characters a file's name may hold.
+  for (const name of ["a\\b", "c:x", "src/x.py:12"]) assert.equal(model.worktreePath(name, "darwin"), name);
+});
+
+test("a full local path is one from / on macOS, and one on a drive on Windows, never a network share", () => {
+  for (const good of ["C:\\Users\\a\\proj", "c:/Users/a", "D:\\"]) {
+    assert.equal(model.localPath(good, "win32"), true, good);
+    assert.equal(model.localPath(good, "darwin"), false, good);
+  }
+  for (const bad of ["\\\\server\\share\\x", "//server/share/x", "\\\\?\\C:\\x", "/Users/a", "\\x", "C:", "C:x", "a\\b", "", null, 7]) {
+    assert.equal(model.localPath(bad, "win32"), false, String(bad));
+  }
+  assert.equal(model.localPath("/Users/a", "darwin"), true);
+  for (const bad of ["a/b", "~/a", "", undefined]) assert.equal(model.localPath(bad, "darwin"), false, String(bad));
+});
+
 test("a finding's file:line points into the worktree, or nowhere", () => {
   const root = "/src/fund/.claude/worktrees/t14";
-  assert.deepEqual(model.findingPlace({ file: "deck/web.py", line: 12 }, root), { path: "deck/web.py", line: 12 });
-  assert.deepEqual(model.findingPlace({ file: `${root}/deck/web.py`, line: null }, root), { path: "deck/web.py", line: 1 });
-  assert.equal(model.findingPlace({ file: "/etc/passwd", line: 1 }, root), null);
-  assert.equal(model.findingPlace({ file: `${root}-evil/x.py`, line: 1 }, root), null);
-  assert.equal(model.findingPlace({ file: "../x.py", line: 1 }, root), null);
-  assert.equal(model.findingPlace({ file: null, line: 3 }, root), null);
+  assert.deepEqual(model.findingPlace({ file: "deck/web.py", line: 12 }, root, "darwin"), { path: "deck/web.py", line: 12 });
+  assert.deepEqual(model.findingPlace({ file: `${root}/deck/web.py`, line: null }, root, "darwin"), { path: "deck/web.py", line: 1 });
+  assert.equal(model.findingPlace({ file: "/etc/passwd", line: 1 }, root, "darwin"), null);
+  assert.equal(model.findingPlace({ file: `${root}-evil/x.py`, line: 1 }, root, "darwin"), null);
+  assert.equal(model.findingPlace({ file: "../x.py", line: 1 }, root, "darwin"), null);
+  assert.equal(model.findingPlace({ file: null, line: 3 }, root, "darwin"), null);
+});
+
+test("on Windows a finding's full path is matched to the worktree in any case and with either slash", () => {
+  const root = "C:\\Users\\a\\proj\\.worktrees\\deck-1";
+  const at = (file, worktree = root) => model.findingPlace({ file, line: 3 }, worktree, "win32");
+  for (const file of ["c:/Users/a/proj/.worktrees/deck-1/src/x.py", `${root}\\src\\x.py`, "C:\\USERS\\A\\proj/.worktrees\\Deck-1/src/x.py",
+                      "src/x.py", "src\\x.py", ".\\src\\x.py"]) {
+    assert.deepEqual(at(file), { path: "src/x.py", line: 3 }, file);
+  }
+  assert.deepEqual(at("c:/users/a/proj/.worktrees/deck-1/Src/X.py"), { path: "Src/X.py", line: 3 });  // the name as the reviewer gave it
+  for (const file of ["C:\\Windows\\x", `${root}-evil\\x.py`, `${root}\\..\\x.py`, root, "..\\x.py", "\\x.py", "C:x.py",
+                      "src/x.py:12", "src\\x.py:s", `${root}\\src\\x.py:12`,
+                      "D:\\Users\\a\\proj\\.worktrees\\deck-1\\x.py", "\\\\server\\share\\x.py"]) {
+    assert.equal(at(file), null, file);
+  }
+  assert.equal(at("C:\\x.py", "C:\\"), null);
+  assert.equal(at("\\\\server\\share\\x.py", "\\\\server\\share"), null);
 });
 
 test("diff documents name a task, a side and a worktree path, and nothing else", () => {
@@ -1567,30 +1618,39 @@ test("the Attach terminal is created hidden, so no environment activation is typ
 });
 
 test("the Attach terminal is given the Copilot home the deck's turns ran with, and nothing else of the task's", () => {
-  assert.deepEqual(model.attachTerminal(7, "/w", { COPILOT_HOME: "/srv/work/.copilot" }),
+  assert.deepEqual(model.attachTerminal(7, "/w", { COPILOT_HOME: "/srv/work/.copilot" }, "darwin"),
                    { name: "Deck #7", cwd: "/w", hideFromUser: true, env: { COPILOT_HOME: "/srv/work/.copilot" } });
   for (const env of [undefined, null, {}, "COPILOT_HOME=/x", { COPILOT_HOME: "relative" }, { COPILOT_HOME: 5 },
                      { COPILOT_HOME: "/x\nid" }, { COPILOT_GITHUB_TOKEN: "gho_x" }, { COPILOT_HOME: "/x", PATH: "/tmp" }]) {
-    assert.deepEqual(model.attachTerminal(7, "/w", env), { name: "Deck #7", cwd: "/w", hideFromUser: true }, JSON.stringify(env));
+    assert.deepEqual(model.attachTerminal(7, "/w", env, "darwin"), { name: "Deck #7", cwd: "/w", hideFromUser: true }, JSON.stringify(env));
+  }
+});
+
+test("on Windows the Attach terminal is given a Copilot home on a drive, and none on a network share", () => {
+  const home = "C:\\Users\\a\\.copilot";
+  assert.deepEqual(model.attachTerminal(7, "C:\\w", { COPILOT_HOME: home }, "win32"),
+                   { name: "Deck #7", cwd: "C:\\w", hideFromUser: true, env: { COPILOT_HOME: home } });
+  for (const bad of ["\\\\server\\share\\.copilot", "/srv/.copilot", ".copilot", "C:\\x\nid"]) {
+    assert.deepEqual(model.attachTerminal(7, "C:\\w", { COPILOT_HOME: bad }, "win32"), { name: "Deck #7", cwd: "C:\\w", hideFromUser: true }, bad);
   }
 });
 
 test("the Attach terminal is given the skill folders the deck's turns ran with, beside their Copilot home", () => {
   const skills = "/srv/deck/tasks/7/deck-skills/.claude/skills,~/mine";
-  assert.deepEqual(model.attachTerminal(7, "/w", { COPILOT_HOME: "/srv/work/.copilot", COPILOT_SKILLS_DIRS: skills }),
+  assert.deepEqual(model.attachTerminal(7, "/w", { COPILOT_HOME: "/srv/work/.copilot", COPILOT_SKILLS_DIRS: skills }, "darwin"),
                    { name: "Deck #7", cwd: "/w", hideFromUser: true,
                      env: { COPILOT_HOME: "/srv/work/.copilot", COPILOT_SKILLS_DIRS: skills } });
-  assert.deepEqual(model.attachTerminal(7, "/w", { COPILOT_HOME: "/x", COPILOT_SKILLS_DIRS: "/y", PATH: "/tmp" }),
+  assert.deepEqual(model.attachTerminal(7, "/w", { COPILOT_HOME: "/x", COPILOT_SKILLS_DIRS: "/y", PATH: "/tmp" }, "darwin"),
                    { name: "Deck #7", cwd: "/w", hideFromUser: true }, "a key the deck never sends");
 });
 
 test("a skill folder list the Attach terminal cannot take leaves it the Copilot home that reopens the session", () => {
   for (const skills of ["/x\nid", 5, "", "/" + "a".repeat(32768)]) {
-    assert.deepEqual(model.attachTerminal(7, "/w", { COPILOT_HOME: "/srv/work/.copilot", COPILOT_SKILLS_DIRS: skills }),
+    assert.deepEqual(model.attachTerminal(7, "/w", { COPILOT_HOME: "/srv/work/.copilot", COPILOT_SKILLS_DIRS: skills }, "darwin"),
                      { name: "Deck #7", cwd: "/w", hideFromUser: true, env: { COPILOT_HOME: "/srv/work/.copilot" } },
                      JSON.stringify(skills));
   }
-  assert.deepEqual(model.attachTerminal(7, "/w", { COPILOT_HOME: "relative", COPILOT_SKILLS_DIRS: "/y" }),
+  assert.deepEqual(model.attachTerminal(7, "/w", { COPILOT_HOME: "relative", COPILOT_SKILLS_DIRS: "/y" }, "darwin"),
                    { name: "Deck #7", cwd: "/w", hideFromUser: true, env: { COPILOT_SKILLS_DIRS: "/y" } });
 });
 

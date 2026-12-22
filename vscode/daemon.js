@@ -648,7 +648,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
   // yourself. The deck never writes Claude Code's trust record.
   function trustFolder(check) {
     if (!fs.existsSync(check.folder)) {
-      vscode.window.showErrorMessage(`${check.folder} is not a folder on this Mac.`);
+      vscode.window.showErrorMessage(`${check.folder} is not a folder on this computer.`);
       return;
     }
     const terminal = vscode.window.createTerminal({ name: "Trust folder for Claude Code", cwd: check.folder,
@@ -725,7 +725,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     }
     if (!folder) return null;
     if (folder.scheme !== "file") {
-      vscode.window.showErrorMessage("Only a folder on this Mac can be a deck project.");
+      vscode.window.showErrorMessage("Only a folder on this computer can be a deck project.");
       return null;
     }
     const name = await vscode.window.showInputBox({ title: "Add as a deck project", prompt: `The project name for ${folder.fsPath}`,
