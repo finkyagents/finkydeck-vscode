@@ -126,6 +126,11 @@ class VsixTest(DeckTest):
         for key in ("finkydeck.url", "finkydeck.home", "finkydeck.claudeCommand", "finkydeck.deckDirectory", "finkydeck.python",
                     "finkydeck.path"):
             self.assertEqual(properties[key]["scope"], "application", key)
+        # The extension starts no deck on Linux, so neither text on this setting promises it there.
+        guide = (Path(__file__).resolve().parents[1] / "docs" / "settings.md").read_text(encoding="utf-8")
+        for text in (properties["finkydeck.path"]["description"], guide.partition("## The extension")[2]):
+            self.assertIn("On macOS", text)
+            self.assertNotIn("Linux", text)
 
     def test_it_installs_into_the_default_profile_and_each_of_your_own(self):
         storage = Path(self.temp.name) / "storage.json"

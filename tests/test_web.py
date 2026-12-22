@@ -1346,9 +1346,20 @@ class ServeTest(ApiTest):
             web.serve(self.cfg, 0)
         self.assertIn("The deck runs git, and cannot find git on its PATH", str(refused.exception))
         self.assertIn("`which git`", str(refused.exception))
+        self.assertIn("finkydeck.path", str(refused.exception))
         self.assertFalse((config.HOME / "deck.pid").exists())
         self.assertEqual(web.NEEDED, ("git",))  # its GitHub calls go as the App's sign-in, so gh is never run
         self.assertEqual(sorted(web.AGENTS), ["claude", "codex"])  # what tasks need, held without; serve starts
+
+    def test_a_deck_the_login_service_starts_without_git_says_to_install_the_service_again(self):
+        # A restart loads the same plist, with the same PATH, and never reads finkydeck.path.
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        with patch("deck.web.shutil.which", lambda name: None), patch.dict(web.DECK, {"managed": True}), \
+                self.assertRaises(tools.Hold) as refused:
+            web.serve(self.cfg, 0)
+        self.assertIn("cannot find git on its PATH", str(refused.exception))
+        self.assertIn("`launchctl bootout gui/$(id -u)/local.finkydeck`, then `python3 -m deck install`", str(refused.exception))
+        self.assertNotIn("finkydeck.path", str(refused.exception))
 
     def test_serve_logs_each_workflows_skill_claude_cannot_find_before_it_listens(self):
         config.HOME.mkdir(parents=True, exist_ok=True)

@@ -122,6 +122,24 @@ class MissingCommandTest(ToolsTest):
         self.assertIn("`agent` cannot start", str(held.exception))
         self.assertNotIn("is not on the deck's PATH", str(held.exception))
 
+    @unittest.skipIf(WINDOWS, "Windows looks for a command from the deck's own folder")
+    def test_a_relative_folder_on_the_path_is_searched_from_the_folder_the_command_runs_in(self):
+        deck, project = self.repo / "deck", self.repo / "project"
+        for folder in (deck / "bin", project):
+            folder.mkdir(parents=True)
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(deck)
+        off, broken = "`agent` is not on the deck's PATH", "`agent` cannot start"
+        for path, where, said in (("bin", deck / "bin", off), ("/none:", deck, off), ("", deck, off),
+                                  ("bin", project / "bin", broken), ("/none:", project, broken), ("", project, broken)):
+            with self.subTest(path=path, where=where.name, said=said), patch.dict(os.environ, {"PATH": path}):
+                where.mkdir(exist_ok=True)
+                fake_command(where / "agent", "#!/no/such/node\n")
+                with self.assertRaises(tools.Hold) as held:
+                    tools.run(["agent", "stop"], cwd=project)
+                (where / "agent").unlink()
+                self.assertIn(said, str(held.exception))
+
     def test_a_folder_that_is_gone_is_not_a_missing_command(self):
         with self.assertRaises(OSError):
             tools.run([sys.executable, "-c", ""], cwd=self.repo / "gone")
