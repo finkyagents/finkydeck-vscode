@@ -1,6 +1,7 @@
 """The deck on Windows: here with Windows's own calls faked, and on Windows itself with its real links,
 junctions and locks."""
 
+import ast
 import contextlib
 import ctypes
 import errno
@@ -676,9 +677,6 @@ class FakeKernel:
         found.contents.value = self.open[process] in self.jobs[self.open[job]]
         return 1
 
-    def GenerateConsoleCtrlEvent(self, event, group):
-        return self.calls.append(("ctrl-break" if event == 1 else event, group)) or 1
-
     def QueryInformationJobObject(self, job, kind, info, size, returned):
         info.contents.ActiveProcesses = len(self.jobs[self.open[job]])
         return 1
@@ -704,7 +702,8 @@ class WindowsGroupTest(unittest.TestCase):
         # 40 leads its job; 60's leader ended, and the pid is another process's now, outside the job.
         self.kernel = FakeKernel({system.job_name(40): {40, 41}, system.job_name(60): {61}},
                                  {pid: began for pid in (40, 41, 60, 61, 70)})
-        for name, value in (("WINDOWS", True), ("kernel32", lambda: self.kernel),
+        self.asked = []
+        for name, value in (("WINDOWS", True), ("kernel32", lambda: self.kernel), ("ask", self.asked.append),
                             ("last_error", lambda: self.kernel.error)):
             faked = patch.object(system, name, value)
             faked.start()
@@ -714,10 +713,10 @@ class WindowsGroupTest(unittest.TestCase):
         """What was asked of Windows, but for the jobs it was asked to open."""
         return [call for call in self.kernel.calls if call[0] != "open"]
 
-    def test_a_stop_breaks_into_the_group_only_while_its_leader_runs_in_the_job_named_after_it(self):
-        for pid in (40, 60, 50, 0, -1):  # 50: no such job; 0 would reach every process on the console, the deck's own
+    def test_a_stop_asks_the_group_on_its_own_console_only_while_its_leader_runs_in_the_job_named_after_it(self):
+        for pid in (40, 60, 50, 0, -1):  # 50: no such job; 0 would reach every process on a console
             system.end_group(pid, signal.SIGTERM)
-        self.assertEqual(self.called(), [("ctrl-break", 40)])
+        self.assertEqual((self.asked, self.called()), ([40], []))
         self.assertEqual(self.kernel.open, {})
 
     def test_a_kill_ends_the_whole_job_even_once_its_leader_is_gone(self):
@@ -743,7 +742,7 @@ class WindowsGroupTest(unittest.TestCase):
                 pass
         with patch("subprocess.Popen", Popen):
             system.start_group(["agent"], cwd="here")
-            self.assertEqual(started, [{"creationflags": 0x204, "cwd": "here"}])  # suspended, in a new group
+            self.assertEqual(started, [{"creationflags": 0x8000204, "cwd": "here"}])  # suspended, in a new group, no window
             self.assertEqual(self.kernel.calls, [("create", system.job_name(70)), ("assign", system.job_name(70), 70),
                                                  ("resume", 70)])
             # A job by that name still runs what an earlier leader with the pid started: never joined.
@@ -758,6 +757,119 @@ class WindowsGroupTest(unittest.TestCase):
             self.assertEqual([system.alive(40), system.alive(99), system.alive(0)], [True, False, False])
         self.assertEqual((system.began_at(40), system.began_at(99)), (1_765_000_000, None))
         self.assertEqual(self.kernel.open, {})
+
+
+# What starts a process from Python.
+STARTS = re.compile(r"subprocess\.(run|Popen|call|check_call|check_output|getoutput|getstatusoutput)"
+                    r"|os\.(system|popen|startfile|posix_spawn\w*|(exec|spawn)[lv]\w*)|webbrowser\.\w+")
+# The places in the deck that start one without the flag that gives it no window, each with its reason. A name in
+# capitals is a script the deck runs in a Python of its own.
+MACOS_ONLY = "runs on macOS only"
+NO_FLAG = {
+    "system.ask": "has no console at all, so that it can take the one of the group it asks to end",
+    "system.NOTE_EXIT": "the agent shares its waiter's console, which has no window, so a Ctrl+Break reaches both",
+    "system.IN_FOLDER": MACOS_ONLY, "system.began_at": MACOS_ONLY, "system.install_service": MACOS_ONLY,
+    "system.security": MACOS_ONLY, "system.keychain_has": MACOS_ONLY,
+    "__main__.app_command": "opens the user's browser, which has no console",
+}
+
+
+def started_in(module, tree):
+    """(place, call) for each call under `tree` that starts a process: the place is the top-level function or class it
+    is in, or the constant whose text is a script with the call."""
+    for node in tree.body:
+        place = f"{module}.{getattr(node, 'name', '')}"
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            place = f"{module}.{ast.unparse(node.targets[0])}"
+            try:
+                node = ast.parse(node.value.value)
+            except SyntaxError:
+                continue
+        for call in ast.walk(node):
+            if isinstance(call, ast.Call) and STARTS.fullmatch(ast.unparse(call.func)):
+                yield place, call
+
+
+class NoWindowFlagTest(unittest.TestCase):
+    """The deck has no console on Windows, where a console program started by one without gets a window of its own."""
+
+    def test_each_place_the_deck_starts_a_process_gives_it_no_window_or_is_listed_with_its_reason(self):
+        without = set()
+        for file in sorted((ROOT / "deck").glob("*.py")):
+            tree = ast.parse(file.read_text(encoding="utf-8"))
+            imported = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+            self.assertFalse(imported & {"subprocess", "os", "webbrowser"}, f"{file.name}: a start this test cannot see")
+            for place, call in started_in(file.stem, tree):
+                given = {option.arg: ast.unparse(option.value) for option in call.keywords}
+                # start_new_session: Python refuses it on Windows, so that call is made elsewhere only
+                if "CREATE_NO_WINDOW" not in given.get("creationflags", "") and "start_new_session" not in given:
+                    without.add(place)
+        self.assertEqual(without, set(NO_FLAG))
+
+    def test_a_command_run_to_its_end_gets_the_flag_on_windows_and_none_elsewhere(self):
+        for windows, flags in ((True, 0x8000000), (False, 0)):
+            with patch.object(system, "WINDOWS", windows), patch("subprocess.run", return_value="ended") as run:
+                self.assertEqual(system.run(["git", "status"], timeout=5), "ended")
+            run.assert_called_once_with(["git", "status"], creationflags=flags, timeout=5)
+
+    def test_the_extension_starts_the_deck_on_the_python_under_a_virtual_environment_on_windows_alone(self):
+        # A virtual environment's python.exe starts that Python without passing on that its window is to be hidden.
+        model = (ROOT / "vscode" / "model.js").read_text(encoding="utf-8")
+        probe = json.loads(re.search(r'^const PYTHON_PROBE = (".*");$', model, re.MULTILINE)[1])
+        for platform, base, found in (("win32", "/base/python", "/base/python"), ("win32", None, "/venv/python"),
+                                      ("darwin", "/base/python", "/venv/python")):
+            faked = f"import sys; sys.platform = {platform!r}; sys._base_executable = {base!r}; sys.executable = '/venv/python'\n"
+            shown = subprocess.run([sys.executable, "-I", "-c", faked + probe], capture_output=True, text=True,
+                                   encoding="utf-8", check=True).stdout
+            self.assertEqual(shown.splitlines()[1], found)
+
+
+# Prints what a command sees of its console: whether that has a window to be seen, and how many processes share it.
+SEEN = """import ctypes, json
+kernel32, user32 = ctypes.WinDLL("kernel32"), ctypes.WinDLL("user32")
+kernel32.GetConsoleWindow.restype, user32.IsWindowVisible.argtypes = ctypes.c_void_p, (ctypes.c_void_p,)
+window = kernel32.GetConsoleWindow()
+print(json.dumps({"visible": bool(window and user32.IsWindowVisible(window)),
+                  "sharing": kernel32.GetConsoleProcessList((ctypes.c_uint32 * 8)(), 8)}), flush=True)"""
+# A deck with no console, as the extension starts it, running SEEN each way it starts a command.
+NO_CONSOLE = """import json, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from deck import system, tools
+folder, command = Path(sys.argv[2]), [sys.executable, "-I", "-c", sys.argv[3]]
+seen = {"run": tools.run(command), "direct": system.run(command, capture_output=True, text=True, timeout=30).stdout}
+with (folder / "1.lock").open("xb") as record, (folder / "1.out").open("wb") as out:
+    system.lock_now(record.fileno())
+    system.start_detached(command, folder / "1.exit", folder / "1.pid", record.fileno(), cwd=folder,
+                          stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT).wait(30)
+seen["turn"] = (folder / "1.out").read_text(encoding="utf-8")
+print(json.dumps({name: json.loads(text) for name, text in seen.items()}))"""
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows's own consoles")
+class NoWindowOnWindowsTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+
+    def test_a_deck_with_no_console_starts_commands_and_a_turn_with_no_window_to_be_seen(self):
+        done = subprocess.run([system.own_python(), "-c", NO_CONSOLE, str(ROOT), str(self.folder), SEEN], capture_output=True, text=True,
+                              encoding="utf-8", timeout=120, check=False, creationflags=system.DETACHED_PROCESS)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        seen = json.loads(done.stdout)
+        self.assertEqual({name: found["visible"] for name, found in seen.items()}, {"run": False, "direct": False, "turn": False})
+        self.assertGreaterEqual(seen["turn"]["sharing"], 2)  # the waiter is on the agent's console: one Ctrl+Break reaches both
+
+    def test_a_command_with_no_window_still_ends_when_asked(self):
+        ready = self.folder / "ready"
+        script = f"import pathlib, time; pathlib.Path({str(ready)!r}).touch(); time.sleep(60)"
+        child = system.start_group([system.own_python(), "-I", "-c", script], stdin=subprocess.DEVNULL)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        deadline = time.monotonic() + 10
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        system.ask(child.pid)
+        self.assertEqual(child.wait(10) & 0xFFFFFFFF, 0xC000013A)  # STATUS_CONTROL_C_EXIT
 
 
 ASK = system.ask  # as it is, before a test fakes it
