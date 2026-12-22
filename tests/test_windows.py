@@ -642,6 +642,7 @@ class FakeKernel:
     def __init__(self, jobs, running):
         self.jobs, self.running = jobs, running
         self.open, self.calls, self.error, self.next = {}, [], 0, 100
+        self.named = set(jobs)  # the jobs a process holds a handle on, which are found by name once the deck holds none
 
     def give(self, key):  # a handle to a job, by its name, or to a process, by its pid
         self.next += 1
@@ -650,7 +651,18 @@ class FakeKernel:
 
     def OpenJobObjectW(self, access, inherit, name):
         self.calls.append(("open", access, inherit))
-        return self.give(name) if name in self.jobs else None
+        if name not in self.jobs or not (name in self.named or name in self.open.values()):
+            return None
+        if inherit:  # for a command to inherit
+            self.named.add(name)
+        return self.give(name)
+
+    def GetCurrentProcess(self):
+        return -1
+
+    def DuplicateHandle(self, source, handle, process, given, access, inherit, options):
+        self.calls.append(("hold", self.open[handle], self.open[process], access, inherit, options))
+        return self.named.add(self.open[handle]) or 1
 
     def CreateJobObjectW(self, attributes, name):
         self.calls.append(("create", name))
@@ -743,14 +755,40 @@ class WindowsGroupTest(unittest.TestCase):
         with patch("subprocess.Popen", Popen):
             system.start_group(["agent"], cwd="here")
             self.assertEqual(started, [{"creationflags": 0x8000204, "cwd": "here"}])  # suspended, in a new group, no window
-            self.assertEqual(self.kernel.calls, [("create", system.job_name(70)), ("assign", system.job_name(70), 70),
-                                                 ("resume", 70)])
+            # The command holds the job too, only to look at it, before it runs: a deck that restarted finds it by name.
+            job = system.job_name(70)
+            self.assertEqual(self.called(), [("create", job), ("hold", job, 70, system.JOB_OBJECT_QUERY, 0, 0),
+                                             ("assign", job, 70), ("resume", 70)])
             # A job by that name still runs what an earlier leader with the pid started: never joined.
             with self.assertRaises(OSError):
                 system.start_group(["agent"])
         self.assertEqual(started[-1], "killed")
-        self.assertEqual(len(self.kernel.calls), 4)
+        self.assertEqual(self.called()[4:], [("create", system.job_name(70))])
         self.assertEqual(self.kernel.open, {})
+
+    def test_a_command_s_job_is_found_for_as_long_as_the_deck_has_the_command_even_once_its_leader_ended(self):
+        class Popen:
+            pid = 70
+
+            def __init__(self, args, **options):
+                pass
+        job = system.job_name(70)
+        with patch("subprocess.Popen", Popen):
+            child = system.start_group(["agent"])
+        self.kernel.jobs[job] = {71}  # the leader ended, its handle with it, and left a child
+        self.kernel.named.discard(job)
+        self.assertTrue(system.group_alive(70))
+        system.end_group(70, system.KILL)
+        self.assertIn(("terminate", job), self.kernel.calls)
+        del child
+        self.assertEqual(self.kernel.open, {})
+
+    def test_a_group_held_is_still_found_once_its_leader_has_ended(self):
+        job = system.job_name(40)
+        with system.held_group(40), system.held_group(50):  # 50: no such job
+            self.kernel.named.discard(job)
+            system.end_group(40, system.KILL)
+        self.assertEqual((self.called(), self.kernel.open), ([("terminate", job)], {}))
 
     def test_whether_a_process_runs_and_when_it_began_are_asked_of_windows_never_of_os_kill(self):
         with patch("os.kill", side_effect=AssertionError("os.kill ends the process on Windows, whatever the signal")):
@@ -1779,9 +1817,11 @@ class CommandEndTest(unittest.TestCase):
         self.assertFalse(system.alive(pid))
 
     def test_a_timeout_ends_the_command_and_the_child_it_started(self):
+        began = time.monotonic()
         with self.assertRaises(tools.Hold):
             tools.run(self.command(), timeout=3)
         self.assert_ended(self.child())
+        self.assertLess(time.monotonic() - began, 30)  # not the 60 s the command itself takes
 
     def test_stopping_the_deck_ends_the_command_and_the_child_it_started(self):
         ended = []
@@ -1802,9 +1842,24 @@ class CommandEndTest(unittest.TestCase):
     def test_shutting_the_app_server_down_ends_a_child_that_outlives_it(self):
         server = system.start_group(self.command("stubborn"), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         self.addCleanup(system.end_group, server.pid, system.KILL)
-        child = self.child()
+        child, began = self.child(), time.monotonic()
         tools.end_app_server(server, [])
         self.assertIsNotNone(server.returncode)
+        self.assert_ended(child)
+        self.assertLess(time.monotonic() - began, 30)  # not the 60 s the command itself takes
+
+    @unittest.skipUnless(sys.platform == "win32", "test_tools checks reap on a POSIX process group")
+    def test_reap_ends_what_a_deck_that_was_killed_left_running_a_child_that_ignores_being_asked_too(self):
+        listed = Path(self.marker).with_name("children.json")
+        deck = ("import json, sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); from deck import tools; "
+                "tools.CHILDREN_FILE = Path(sys.argv[2]); tools.run(json.loads(sys.argv[3]))")
+        killed = subprocess.Popen([system.own_python(), "-c", deck, str(ROOT), str(listed), json.dumps(self.command("stubborn"))])
+        self.addCleanup(killed.wait)
+        self.addCleanup(killed.kill)
+        child = self.child()
+        killed.kill()
+        killed.wait(10)
+        self.assertEqual(len(tools.reap(listed, grace=2)), 1)
         self.assert_ended(child)
 
 
