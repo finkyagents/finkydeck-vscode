@@ -3322,13 +3322,46 @@ class TasksTest(ProjectTest):
             self.assertIn("`claude` is 2.0.1, older than", task["reason"])
             tasks.work(task).joinpath(tasks.REPORT).write_text("# Half a report\n", encoding="utf-8")
             tasks.retry(self.cfg, task)  # not updated yet: held again, the session still as it was
+            self.tick("blocked")  # takes a slot again
             task, = self.tick("blocked")
             self.assertEqual((task["state"], woke), ("held", []))
             self.fake.versions["claude"] = tools.LEAST["claude"]
             tasks.retry(self.cfg, task)
+            self.tick("blocked")
             task, = self.tick("blocked")
         self.assertEqual((task["state"], woke, len(self.fake.launched)), ("working", [(tasks.work(task), "uuid-0", "id0")], 1))
         self.assertNotIn("unwoken", task)
+
+    def test_retry_of_a_session_held_before_its_wake_waits_for_a_free_slot(self):
+        self.cfg["max_parallel"] = 1
+        _limit, home = self.rate_limited_job()
+        woke = []
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+        room = self.windows(3, None, time.time() + 60)
+        with patch.object(Path, "home", lambda: home), patch.dict(tools._admission, room), \
+                patch("deck.tools.wake", lambda *args, **passed: woke.append(args)):
+            self.fake.versions["claude"] = "2.0.1"
+            tools._versions.clear()
+            self.tick("blocked")
+            self.fake.versions["claude"] = tools.LEAST["claude"]
+            tasks.add(self.cfg, "demo", "dev", "Another", "Create b.txt")
+            held, other = self.tick("working")
+            self.assertEqual((held["state"], other["state"]), ("held", "working"))
+            tasks.retry(self.cfg, held)
+            for _ in range(2):
+                held, other = self.tick("working")
+                self.assertEqual((held["state"], other["state"], woke), ("queued", "working", []))
+                self.assertEqual(sum(map(tasks.uses_slot, (held, other))), 1)
+            # It waits for a slot, not for the worker a new session would start.
+            self.assertIsNone(web.role_for(self.cfg, held))
+            self.assertIn("Wakes its session, which stopped at a usage limit, once a slot is free", web.notes(held))
+            tasks.reject(self.cfg, other)  # frees the slot
+            # Claude's hold on new work is not one on a session it already started.
+            held, _ = self.tick("blocked", hold="Claude 5h window 95%")
+            self.assertEqual((held["state"], tasks.uses_slot(held)), ("working", True))
+            held, _ = self.tick("blocked")
+        self.assertEqual((held["state"], woke, len(self.fake.launched)), ("working", [(tasks.work(held), "uuid-0", "id0")], 2))
 
     def test_a_reading_with_only_a_weekly_window_wakes_a_rate_limited_session(self):
         # A subscription with no 5-hour limit reports only its weekly window.

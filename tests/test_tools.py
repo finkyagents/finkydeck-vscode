@@ -962,6 +962,29 @@ class VersionTest(ToolsTest):
             other.replace(real)
             self.assertIn("`copilot` is 1.0.90, older than", tools.outdated("copilot"))
 
+    def test_another_native_program_behind_an_npm_package_s_script_is_read_again(self):
+        # npm puts the package for the system inside the agent's own or beside it, and older ones held the program themselves.
+        for place in ("@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex",
+                      "@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/codex/codex.exe",
+                      "@openai/codex/vendor/aarch64-apple-darwin/codex/codex"):
+            with self.subTest(place), tempfile.TemporaryDirectory() as npm:
+                tools._versions.clear()
+                modules, link = Path(npm) / "lib" / "node_modules", Path(npm) / "codex"
+                script, native = modules / "@openai/codex/bin/codex.js", modules / place
+                for file in (script, native):
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_text("new", encoding="utf-8")
+                try:
+                    link.symlink_to(script)
+                except OSError:  # Windows without the right to make one
+                    link = script
+                asked, spawn = self.says((0, tools.LEAST["codex"]), (0, "0.100.0"))
+                with spawn, patch("deck.system.program", lambda name, link=link: str(link)):
+                    self.assertEqual([tools.outdated("codex") for _ in range(2)], ["", ""])
+                    self.assertEqual(len(asked), 1)
+                    native.write_text("older", encoding="utf-8")
+                    self.assertIn("`codex` is 0.100.0, older than", tools.outdated("codex"))
+
     def test_a_version_that_could_not_be_read_is_asked_for_again_after_a_while(self):
         asked, spawn = self.says((subprocess.TimeoutExpired("copilot", 10), ""), (0, "1.0.90"))
         with spawn:
@@ -997,10 +1020,37 @@ class VersionTest(ToolsTest):
                 ("codex", "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js", "npm install -g @openai/codex@latest"),
                 # Codex's own installer keeps it under CODEX_HOME, wherever that is
                 ("codex", "/opt/agents/.codex/packages/standalone/releases/0.100.0-aarch64-apple-darwin/bin/codex",
-                 system.INSTALL["codex"] if system.WINDOWS else "curl -fsSL https://chatgpt.com/codex/install.sh | sh"),
+                 """powershell -ExecutionPolicy ByPass -c "Set-Item Env:CODEX_HOME '/opt/agents/.codex'; irm https://chatgpt.com/codex/install.ps1 | iex\""""
+                 if system.WINDOWS else "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_HOME=/opt/agents/.codex sh"),
                 ("codex", "/opt/agents/bin/codex", system.INSTALL["codex"]), ("copilot", None, "copilot update")):
             with self.subTest(name=name, path=path), patch("deck.system.os.path.realpath", lambda path: path):
                 self.assertEqual(system.update_command(name, path), command)
+
+    def test_codex_s_installer_is_told_the_home_and_the_folder_it_installed_to_where_they_are_not_its_defaults(self):
+        root = Path(os.path.realpath(self.temp.name))
+        plain, odd = root / ".codex", root / "agent's codex"
+        release = "packages/standalone/releases/0.100.0/bin/codex"
+        sh, ps = "curl -fsSL https://chatgpt.com/codex/install.sh | ", "irm https://chatgpt.com/codex/install.ps1 | iex"
+        unix, windows = root / ".local/bin", root / "Local/Programs/OpenAI/Codex/bin"
+        quoted = str(odd).replace("'", "''")
+        for on_windows, bin_, home, extra, command in (
+                (False, unix, plain, {}, f"{sh}sh"),
+                (False, unix, odd, {}, f"{sh}CODEX_HOME={shlex.quote(str(odd))} sh"),
+                (False, root / "tools", odd, {}, f"{sh}CODEX_HOME={shlex.quote(str(odd))} CODEX_INSTALL_DIR={shlex.quote(str(root / 'tools'))} sh"),
+                # A variable set for good would send the installer elsewhere than the default the copy is in.
+                (False, unix, plain, {"CODEX_HOME": str(odd)}, f"{sh}CODEX_HOME={shlex.quote(str(plain))} sh"),
+                # Started from the installer's own folder: where its link is cannot be told.
+                (False, odd / "packages/standalone/current/bin", odd, {}, f"{sh}CODEX_HOME={shlex.quote(str(odd))} sh"),
+                (True, windows, plain, {}, f'powershell -ExecutionPolicy ByPass -c "{ps}"'),
+                (True, root / "tools", odd, {}, f"powershell -ExecutionPolicy ByPass -c \"Set-Item Env:CODEX_HOME '{quoted}'; "
+                                                f"Set-Item Env:CODEX_INSTALL_DIR '{root / 'tools'}'; {ps}\"")):
+            real = os.path.realpath
+            leads = {str(bin_ / "codex"): str(home / release)}
+            environment = {"HOME": str(root), "USERPROFILE": str(root), "LOCALAPPDATA": str(root / "Local"), **extra}
+            with self.subTest(windows=on_windows, bin=bin_, home=home), patch.dict(os.environ, environment, clear=True), \
+                    patch.object(system, "WINDOWS", on_windows), \
+                    patch("deck.system.os.path.realpath", lambda path, leads=leads, real=real: leads.get(str(path)) or real(path)):
+                self.assertEqual(system.update_command("codex", str(bin_ / "codex")), command)
 
     def test_a_command_that_ends_on_an_option_the_deck_passed_says_to_update_the_agent(self):
         failed = "error: unknown option '--effort'"
