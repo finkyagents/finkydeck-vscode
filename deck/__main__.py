@@ -130,9 +130,11 @@ def skill_checks(cfg, name):
             for kind, skill in project["workflows"].items() if skill]
 
 
-def warn(name, label, fix, detail=""):
-    """A check that warns and passes: one Setup in the sidebar shows from its own GitHub rows instead."""
-    return {"id": name, "label": label, "ok": True, "warn": True, "fix": fix, "detail": detail}
+def warn(name, label, fix, detail="", optional=False):
+    """A check that warns and passes: one Setup in the sidebar shows from its own GitHub rows instead. An `optional`
+    one Setup lists as an offer, apart from the rows the deck needs fixed."""
+    return {"id": name, "label": label, "ok": True, "warn": True, "fix": fix, "detail": detail,
+            **({"optional": True} if optional else {})}
 
 
 # What an installation lacks that keeps a board from the App, from github.access: what it lacks, and the fix.
@@ -215,13 +217,34 @@ def copilot_signins(on_it):
 
 def copilot_signin(name, signed):
     """The project's row for what deck.copilot.signed_in said. One the deck cannot read fails here, unlike at a
-    start: doctor does not call signed in what it could not see."""
+    start: doctor does not call signed in what it could not see. On Windows it warns instead, since Credential
+    Manager tells whether it keeps Copilot's credential only by handing it over, which the deck does not ask for."""
     why = {False: "Copilot has no token in its environment and no account `copilot login` stored with its credential, "
                   "and gh is not signed in",
            None: "The deck cannot tell: Copilot's config.json cannot be read, the Keychain cannot be asked for its "
                  "credential or Copilot keeps it as plain text, or `gh auth token` did not answer"}
-    return check(f"copilot-signin-{name}", f"Project {name}: Copilot CLI signed in", signed, "copilot login",
-                 why.get(signed, ""))
+    label = f"Project {name}: Copilot CLI signed in"
+    if signed is None and system.WINDOWS:
+        return warn(f"copilot-signin-{name}", label, "copilot login",
+                    "The deck cannot tell: `gh auth token` did not answer, or gh is not signed in and either Copilot's "
+                    "config.json cannot be read or it names an account `copilot login` stored, whose credential the deck "
+                    "cannot ask Windows Credential Manager about without reading it. A turn or review that finds none "
+                    "says so", optional=True)
+    return check(f"copilot-signin-{name}", label, signed, "copilot login", why.get(signed, ""))
+
+
+def bypass_checks(cfg):
+    """Whether Claude Code records that you accepted its bypassPermissions disclaimer, once a project runs Claude's
+    background sessions in that mode: until you do, `claude --bg` refuses them. It warns and passes while not."""
+    on_it = [name for name, project in cfg["projects"].items()
+             if project["permission_mode"] == "bypassPermissions" and workers.of(cfg, name).name == "claude"]
+    if not on_it:
+        return []
+    label = f"Claude Code's bypassPermissions disclaimer accepted, for the sessions of {', '.join(on_it)}"
+    if tools.bypass_accepted():
+        return [check("claude-bypass", label, True)]
+    return [warn("claude-bypass", label, tools.BYPASS_ACCEPT, "run it once in a terminal and accept the disclaimer: "
+                 f"until then Claude Code starts no background session in bypassPermissions ({tools.BYPASS_SETTING})", optional=True)]
 
 
 def agent_checks(cfg):
@@ -285,7 +308,7 @@ def doctor(access=True):
             checks.append(check("config", f"Settings in {path}", False, f"fix {path}", str(error)))
     checks += agent_checks(cfg)
     if cfg is not None:
-        checks += github_signin(cfg, access) + copilot_checks(cfg)
+        checks += github_signin(cfg, access) + copilot_checks(cfg) + bypass_checks(cfg)
     if cfg is not None and not cfg["projects"]:
         checks.append(check("projects", "At least one project", False,
                             f"FinkyDeck: Add workspace folder as project, or {system.deck_line('add-project <path>')}"))

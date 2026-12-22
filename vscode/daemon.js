@@ -629,8 +629,8 @@ function create(context, { call, readState, settings, changed, signIn }) {
   // FinkyDeck: Check setup. Returns the report, for the tests.
   async function doctor() {
     await checkSetup();
-    const failing = model.setupRows(setup, { deck: model.deckStatus(last.state, last.offline) });
-    if (failing.length) vscode.window.showWarningMessage(model.setupNotice(failing));
+    const notice = model.setupNotice(model.setupRows(setup, { deck: model.deckStatus(last.state, last.offline) }));
+    if (notice) vscode.window.showWarningMessage(notice);
     else vscode.window.showInformationMessage("Deck setup: everything the deck needs is in place.");
     return setup;
   }

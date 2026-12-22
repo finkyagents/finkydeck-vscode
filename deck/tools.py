@@ -139,7 +139,12 @@ def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None
     args = [str(arg) for arg in args]
     shown = redact(shown or " ".join(args[:3]))  # the command's own arguments can hold a secret
     try:
-        done = spawn(system.startable(args), cwd, timeout, env, pass_fds=pass_fds, **({} if raw else {"text": True, "encoding": "utf-8"}))
+        command = system.startable(args)
+    except ValueError:  # it would quote the argument: a prompt, say, which is not to be shown
+        raise Hold(f"`{shown}` cannot start: Windows runs it through cmd.exe, which cannot pass on an argument with a "
+                   "line break. Install it as a program, or with npm's own launcher, which the deck starts with node") from None
+    try:
+        done = spawn(command, cwd, timeout, env, pass_fds=pass_fds, **({} if raw else {"text": True, "encoding": "utf-8"}))
     except subprocess.TimeoutExpired as error:
         raise Hold(f"`{shown}` gave no answer in {timeout} seconds") from error
     if done.returncode:
@@ -203,6 +208,11 @@ def credential_env(token, environ=None):
 # each claude command the deck runs is given every project's pass_env: whichever starts the supervisor
 # starts it the same way.
 AGENT_BASE = ("PATH", "HOME", "USER", "LANG", "TERM", "TMPDIR", "SHELL")
+# And on Windows what a program needs there: Bun and Node stop at start-up without SystemRoot, and an agent finds
+# its settings and sign-in through the user's folders. ProgramFiles(x86) is no name pass_env takes.
+WINDOWS_BASE = ("SystemRoot", "windir", "SystemDrive", "ComSpec", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE",
+                "HOMEPATH", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)",
+                "NUMBER_OF_PROCESSORS")
 AGENT_OWN = {"claude": ("CLAUDE_", "ANTHROPIC_"), "codex": ("CODEX_", "OPENAI_")}
 # Never passed, even when pass_env names one: gh and git take a token from these, so an agent could push
 # or call GitHub's API as you. The match ignores case, as one tool or another may.
@@ -211,11 +221,17 @@ GITHUB_ENV = ("GH_", "GITHUB_")
 
 def agent_env(agent, pass_env=(), environ=None):
     """The environment `agent` is started with, from the deck's own (`environ`): an agent not in AGENT_OWN
-    gets none of the deck's variables beyond the ones every agent gets and `pass_env`."""
+    gets none of the deck's variables beyond the ones every agent gets and `pass_env`. Windows reads a variable's
+    name without regard to case, and Python gives each in upper case, so there names are matched in upper case."""
     environ = os.environ if environ is None else environ
-    named = {*AGENT_BASE, *pass_env}
-    return {key: value for key, value in environ.items()
-            if (key in named or key.startswith(AGENT_OWN.get(agent, ()))) and not key.upper().startswith(GITHUB_ENV)}
+    named, own = {*AGENT_BASE, *(WINDOWS_BASE if system.WINDOWS else ()), *pass_env}, AGENT_OWN.get(agent, ())
+    if system.WINDOWS:
+        named = {name.upper() for name in named}
+
+    def kept(key):
+        key = key.upper() if system.WINDOWS else key
+        return key in named or key.startswith(own)
+    return {key: value for key, value in environ.items() if kept(key) and not key.upper().startswith(GITHUB_ENV)}
 
 
 # Each agent command line's status command, which exits 1 when it is signed out, and the command that signs
@@ -254,7 +270,7 @@ def signed_in(agent, pass_env=(), fresh=False):
 def status_says(agent, env):
     """What `agent`'s status command says of its sign-in: False signed out, True signed in, None unread."""
     try:
-        done = spawn(AGENT_LOGIN[agent][0], timeout=20, env=env, text=True, encoding="utf-8")
+        done = spawn(system.startable(AGENT_LOGIN[agent][0]), timeout=20, env=env, text=True, encoding="utf-8")
     except (OSError, subprocess.TimeoutExpired):
         return None
     if done.returncode == 1 and SIGNED_OUT[agent].search(f"{done.stdout}\n{done.stderr}"):
@@ -269,7 +285,7 @@ def exit_says(agent, env, timeout=20):
     if agent not in AGENT_LOGIN:
         return None
     try:
-        done = subprocess.run(AGENT_LOGIN[agent][0], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        done = subprocess.run(system.startable(AGENT_LOGIN[agent][0]), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -442,10 +458,29 @@ def launch(cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="
     environment is agent_env's, with `pass_env`, once check_supervisor finds Claude Code's supervisor holds it."""
     check_supervisor(pass_env)
     dirs = [arg for folder in add_dirs for arg in ("--add-dir", str(folder))]
-    return started(run(["claude", "--bg", *dirs, *(["--settings", str(settings)] if settings else []),
-                        "--name", name, "--permission-mode", mode,
-                        *(["--model", model] if model else []), *(["--effort", effort] if effort else []), prompt], cwd,
-                       env=agent_env("claude", pass_env)))
+    try:
+        return started(run(["claude", "--bg", *dirs, *(["--settings", str(settings)] if settings else []),
+                            "--name", name, "--permission-mode", mode,
+                            *(["--model", model] if model else []), *(["--effort", effort] if effort else []), prompt],
+                           cwd, env=agent_env("claude", pass_env)))
+    except Hold as error:
+        if BYPASS_REFUSED.search(str(error)):
+            raise Hold(BYPASS_HOLD) from error
+        raise
+
+
+# Claude Code starts no background session in bypassPermissions until its disclaimer has been accepted once, in an
+# interactive session, which its user settings then record.
+BYPASS_ACCEPT = "claude --dangerously-skip-permissions"
+BYPASS_SETTING = "skipDangerousModePermissionPrompt"
+BYPASS_REFUSED = re.compile(r"--bg with bypassPermissions requires accepting the disclaimer")
+BYPASS_HOLD = (f"Claude Code starts no background session in bypassPermissions until you accept its disclaimer once: "
+               f"run `{BYPASS_ACCEPT}` in a terminal, accept it and quit, then Retry")
+
+
+def bypass_accepted():
+    """Whether Claude Code's user settings record that you accepted its bypassPermissions disclaimer."""
+    return claude_settings().get(BYPASS_SETTING) is True
 
 
 def claude_home():
@@ -461,11 +496,17 @@ def claude_model(pass_env=()):
     environment Claude is started with."""
     if agent_env("claude", pass_env).get("ANTHROPIC_MODEL"):
         return ""
-    try:
-        saved = json.loads((claude_home() / "settings.json").read_text(encoding="utf-8")).get("model")
-    except (OSError, ValueError, AttributeError):
-        return ""
+    saved = claude_settings().get("model")
     return saved if isinstance(saved, str) else ""
+
+
+def claude_settings():
+    """Claude Code's user settings, settings.json; {} when there are none or they cannot be read."""
+    try:
+        found = json.loads((claude_home() / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
 
 
 def copilot_home():
@@ -806,9 +847,10 @@ def start_review(cwd, result, prompt, model, effort="", timeout=1800, pass_env=(
     # runs it again instead of reading an empty file.
     partial = result.with_suffix(".partial")
     partial.unlink(missing_ok=True)
-    # The user config is ignored, so model and reasoning effort travel on the command line.
-    args = ["codex", "exec", "--ignore-user-config", "--ignore-rules", "-s", "read-only", "--ephemeral",
-            "--output-schema", SCHEMA, "-o", partial, *(["-m", model] if model else []),
+    # The user config is ignored, so model and reasoning effort travel on the command line. No one is there to
+    # approve a command, so Codex is told to ask for none, and stays in its read-only sandbox.
+    args = ["codex", "exec", "--ignore-user-config", "--ignore-rules", "-s", "read-only", "-c", 'approval_policy="never"',
+            "--ephemeral", "--output-schema", SCHEMA, "-o", partial, *(["-m", model] if model else []),
             *(["-c", f"model_reasoning_effort={json.dumps(effort)}"] if effort else []), prompt]
 
     def work():
@@ -1337,7 +1379,7 @@ def app_server_limits(timeout=15, pass_env=()):
     with CHILDREN_LOCK:
         if STOPPING.is_set():
             raise Stopping("The deck is stopping")
-        child = system.start_group(["codex", "app-server"], cwd=tempfile.gettempdir(), stdin=subprocess.PIPE,
+        child = system.start_group(system.startable(["codex", "app-server"]), cwd=tempfile.gettempdir(), stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=agent_env("codex", pass_env))
         CHILDREN[child] = time.time()
         list_children()
