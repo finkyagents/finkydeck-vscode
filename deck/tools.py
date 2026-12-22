@@ -285,8 +285,8 @@ def exit_says(agent, env, timeout=20):
     if agent not in AGENT_LOGIN:
         return None
     try:
-        done = subprocess.run(system.startable(AGENT_LOGIN[agent][0]), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=timeout, check=False)
+        done = system.run(system.startable(AGENT_LOGIN[agent][0]), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return {0: True, 1: False}.get(done.returncode)

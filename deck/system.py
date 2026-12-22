@@ -617,14 +617,21 @@ def environment(pid):
     return found
 
 
+def run(args, **options):
+    """subprocess.run(args, **options), with no window on Windows. A deck the extension started has no console there, and
+    Windows opens a window for a console program that such a process starts. So the deck starts each command here, in
+    start_group or in start_in_lock_job, on a console with no window, which what the command starts shares."""
+    return subprocess.run(args, creationflags=CREATE_NO_WINDOW if WINDOWS else 0, **options)
+
+
 def start_group(args, **options):
     """subprocess.Popen(args, **options), with the command leading a new session and so a process group
     of its own, which end_group can end with whatever the command started. On Windows the command leads a
-    new console process group, which a Ctrl+Break reaches, and runs only once it is in a Job Object of its
-    own (run_in_job), which holds whatever it starts."""
+    new process group on a console of its own with no window, where `ask` reaches it, and runs only once it is in a
+    Job Object of its own (run_in_job), which holds whatever it starts."""
     if not WINDOWS:
         return subprocess.Popen(args, start_new_session=True, **options)
-    child = subprocess.Popen(args, creationflags=CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED, **options)
+    child = subprocess.Popen(args, creationflags=CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED | CREATE_NO_WINDOW, **options)
     try:
         run_in_job(child.pid)
     except OSError:
@@ -696,7 +703,7 @@ def end_detached(job, pid, sig):
     waiter and the command, only while the waiter still runs in it."""
     if WINDOWS:
         if job is not None:
-            end_in_job(job, pid, sig, ask)
+            end_in_job(job, pid, sig)
     elif pid is not None:
         end_group(pid, sig)
 
@@ -734,7 +741,7 @@ def group_alive(pid):
 # which whatever it starts joins too, so a deck that restarted finds it by that name. A process in a job keeps
 # the job and its name until it ends, and no job is ever ended on close.
 KILL = getattr(signal, "SIGKILL", 9)  # Windows has no SIGKILL: end_group ends the job for it
-CREATE_SUSPENDED, CREATE_NEW_PROCESS_GROUP, CTRL_BREAK_EVENT = 0x4, 0x200, 1
+CREATE_SUSPENDED, CREATE_NEW_PROCESS_GROUP = 0x4, 0x200
 DETACHED_PROCESS, CREATE_NO_WINDOW = 0x8, 0x8000000
 PROCESS_TERMINATE, PROCESS_SET_QUOTA, PROCESS_SUSPEND_RESUME, PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZE = \
     0x1, 0x100, 0x800, 0x1000, 0x100000
@@ -759,7 +766,7 @@ def kernel32():
              "AssignProcessToJobObject": (flag, (handle, handle)), "TerminateJobObject": (flag, (handle, number)),
              "QueryInformationJobObject": (flag, (handle, flag, out, number, out)),
              "IsProcessInJob": (flag, (handle, handle, ctypes.POINTER(flag))), "OpenProcess": (handle, (number, flag, number)),
-             "WaitForSingleObject": (number, (handle, number)), "GenerateConsoleCtrlEvent": (flag, (number, number)),
+             "WaitForSingleObject": (number, (handle, number)),
              "GetProcessTimes": (flag, (handle, *[ctypes.POINTER(ctypes.c_uint64)] * 4)), "CloseHandle": (flag, (handle,)),
              "ReadProcessMemory": (flag, (handle, out, out, ctypes.c_size_t, out)),
              "GetCurrentProcess": (handle, ()), "IsWow64Process": (flag, (handle, ctypes.POINTER(flag))),
@@ -829,17 +836,17 @@ def resume_in(job, pid):
 
 
 def end_job(pid, sig):
-    """end_group on Windows. Never a Ctrl+Break to group 0, which is every process on the deck's console."""
+    """end_group on Windows. Never a Ctrl+Break to group 0, which is every process on a console."""
     if pid <= 0:
         return
     windows = kernel32()
     with opened(windows.OpenJobObjectW(JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE, 0, job_name(pid))) as job:
         if job is not None:
-            end_in_job(job, pid, sig, lambda group: windows.GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, group))
+            end_in_job(job, pid, sig)
 
 
-def end_in_job(job, pid, sig, send):
-    """End `job` on KILL; on any other signal have `send` reach the group `pid` leads, and never a pid that is no
+def end_in_job(job, pid, sig):
+    """End `job` on KILL; on any other signal `ask` the group `pid` leads, and never a pid that is no
     longer the one in the job: a console may send a Ctrl+Break to every process on it. The process is held open
     meanwhile, so that Windows gives its pid to no other."""
     windows = kernel32()
@@ -849,7 +856,7 @@ def end_in_job(job, pid, sig, send):
     inside = ctypes.c_int(0)
     with opened(windows.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid or 0)) as process:
         if process and windows.IsProcessInJob(process, job, ctypes.pointer(inside)) and inside.value:
-            send(pid)
+            ask(pid)
 
 
 def job_alive(name):
@@ -888,8 +895,8 @@ def start_in_lock_job(waiter, lock, cwd=None, **options):
     with new_job(name) as job, opened(kernel32().OpenJobObjectW(JOB_OBJECT_QUERY, 1, name)) as kept:
         if kept is None:
             raise no_job()
-        flags = CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED | CREATE_NO_WINDOW
-        child = subprocess.Popen(waiter(kept, str(folder)), cwd=Path(own_python()).parent, creationflags=flags,
+        child = subprocess.Popen(waiter(kept, str(folder)), cwd=Path(own_python()).parent,
+                                 creationflags=CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED | CREATE_NO_WINDOW,
                                  **inheriting(kept), **options)
         try:
             resume_in(job, child.pid)

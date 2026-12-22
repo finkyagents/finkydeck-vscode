@@ -81,7 +81,7 @@ def check(name, label, ok, fix="", detail="", action=None):
 def command(args, timeout=20):
     """A command's exit code and its output, both streams; (None, why) when it could not run."""
     try:
-        done = subprocess.run(args, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        done = system.run(args, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as error:
         return None, str(error)
     return done.returncode, done.stdout + done.stderr
