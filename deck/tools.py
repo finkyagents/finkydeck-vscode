@@ -170,10 +170,12 @@ def cannot_start(name: str, cwd=None, env=None):
     """Why the system found no command `name` to start in the folder `cwd` with `env`, or with the deck's own."""
     folders = os.get_exec_path(env)
     path = os.pathsep.join(folders)
-    # A relative or empty entry names a folder from where the command runs; on Windows, from where the deck does.
-    start = Path() if system.WINDOWS else Path(cwd or "")
-    searched = os.pathsep.join(str(start / folder) for folder in folders)
-    if Path(name).name != name or shutil.which(name, path=searched):
+    if system.WINDOWS:  # a relative or empty entry names a folder from where the deck runs
+        found = shutil.which(name, path=os.pathsep.join(str(Path(folder)) for folder in folders))
+    else:  # from where the command runs, whose path may hold a colon: so no PATH is made of these, each file is asked for
+        start = Path(cwd or "").absolute()
+        found = any(shutil.which(str(start / folder / name)) for folder in folders)
+    if Path(name).name != name or found:
         return redact(f"`{name}` cannot start: it, or the program its first line names, is not there. Install it again")
     return redact(f"`{name}` is not on the deck's PATH, which is {path}. Install it, or restart the deck with its folder on that PATH")
 

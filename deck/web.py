@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socketserver
@@ -1450,8 +1451,12 @@ def serving(cfg, port):
     if missing:
         said = f"The deck runs {', '.join(NEEDED)}, and cannot find {', '.join(missing)} on its PATH. "
         if DECK["managed"]:  # a restart loads the same plist, and so the same PATH
+            # A terminal's own python3 may find no deck, or read another home, so the commands name this deck's. The
+            # first changes nothing: one that fails leaves the service loaded.
+            deck = f"FINKYDECK_HOME={shlex.quote(str(config.HOME))} {shlex.quote(sys.executable)} -m deck"
             raise Hold(f"{said}Its LaunchAgent keeps the PATH `deck install` wrote. In a terminal where `which {missing[0]}` "
-                       f"finds it, run `{system.unload_command(LABEL)}`, then `python3 -m deck install`.")
+                       f"finds it, run `cd {shlex.quote(str(ROOT))}`, then `{deck} doctor`. Only once that says ok to "
+                       f"`{missing[0]} on PATH`, run `{system.unload_command(LABEL)}`, then `{deck} install`.")
         raise Hold(f"{said}Start it from a terminal where `which {missing[0]}` finds it, or put that folder on the PATH "
                    "it starts with: in VS Code on macOS, with finkydeck.path.")
     for problem in skill_problems(cfg):

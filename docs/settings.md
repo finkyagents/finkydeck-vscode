@@ -463,9 +463,29 @@ adds. On macOS, then, the extension starts the deck with VS Code's `PATH` and, a
 `/usr/local/bin`. Each is added once, and only when it exists. The extension does not run your shell to ask for
 its `PATH`: name a folder that a version manager such as nvm or asdf uses in `finkydeck.path`, then restart the
 deck. Windows gives VS Code your own `PATH`, which the deck gets as it is. A deck the LaunchAgent starts has the
-`PATH` that `deck install` wrote, whatever `finkydeck.path` says. To change it, run
-`launchctl bootout gui/$(id -u)/local.finkydeck`, then `python3 -m deck install`, in a terminal that finds the
-missing command.
+`PATH` that `deck install` wrote, whatever `finkydeck.path` says; the next section changes it.
+
+### The LaunchAgent's PATH
+
+`deck install` writes the `PATH` of a deck that starts at login from the terminal it runs in. To change it, open a
+terminal that finds the missing command, and check there that the LaunchAgent's own deck runs, with the folder,
+Python and deck home its file names:
+
+```sh
+plist=~/Library/LaunchAgents/local.finkydeck.plist
+cd "$(plutil -extract WorkingDirectory raw "$plist")"
+export FINKYDECK_HOME="$(plutil -extract EnvironmentVariables.FINKYDECK_HOME raw "$plist")"
+python="$(plutil -extract ProgramArguments.0 raw "$plist")"
+"$python" -m deck doctor
+```
+
+This changes nothing. Only once doctor runs and finds the command, unload the LaunchAgent and install it again, in
+the same terminal:
+
+```sh
+launchctl bootout "gui/$(id -u)/local.finkydeck"
+"$python" -m deck install
+```
 
 ## Kept as constants
 
