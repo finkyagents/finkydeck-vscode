@@ -365,6 +365,29 @@ function pythonCandidates(setting, platform, home, env = {}) {
     });
 }
 
+const LAUNCHD_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"; // what launchd gives an app
+
+// The PATH the deck starts with, from the app's own: VS Code opened from the Dock, or at login, has launchd's, without
+// the folders a shell profile adds and the agents are installed in. Those `extra` names (finkydeck.path) come
+// first, then the usual ones, each once and only when `exists` says it is a folder. All go after the entries already
+// there, so none hides a command the app finds today. Windows gives an app the user's own PATH, so there it is
+// left as it is. The user's shell is not asked for its PATH: a profile can be slow, or wait for an answer.
+/** @param {string | undefined} own @param {string} platform @param {string} home @param {unknown} extra
+ *  @param {(folder: string) => boolean} exists @returns {string | undefined} */
+function deckPath(own, platform, home, extra, exists) {
+  if (platform === "win32") return own;
+  const plain = (/** @type {string} */ folder) => folder.replace(/(?<=.)\/+$/, "");
+  const start = own || LAUNCHD_PATH;
+  const named = (Array.isArray(extra) ? extra : []).filter((folder) => typeof folder === "string")
+    .map((folder) => (home ? folder.replace(/^~(?=$|\/)/, () => plain(home)) : folder))
+    .filter((folder) => folder.startsWith("/") && !folder.includes(":"));
+  const usual = [...(home ? [`${plain(home)}/.local/bin`] : []),
+                 ...(platform === "darwin" ? ["/opt/homebrew/bin", "/opt/homebrew/sbin"] : []), "/usr/local/bin"];
+  const there = new Set(start.split(":").map(plain));
+  const added = [...new Set([...named, ...usual].map(plain))].filter((folder) => !there.has(folder) && exists(folder));
+  return [start, ...added].join(":");
+}
+
 // Run as `<python> -c PYTHON_PROBE`: its major and minor version, then the interpreter's own path. In UTF-8,
 // which the extension reads, since Python on Windows otherwise writes to a pipe in the ANSI code page. There a virtual
 // environment's python.exe starts the interpreter under it in a console window that no flag of ours hides, so it is
@@ -2127,7 +2150,7 @@ module.exports = {
   REDACTION_KINDS, redact,
   taskSections, icon, validSession, attachLine, shellKind, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
   offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, forceStopWarning, COMMAND_ACTIONS, parsePid,
-  pythonCandidates, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, deckStatus, setupRows, setupNotice, setupWantsSignIn, labelsCommand, plistWorkingDirectory,
+  pythonCandidates, deckPath, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, deckStatus, setupRows, setupNotice, setupWantsSignIn, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf, windowsProcessQuery, parseWindowsProcess, restartDecision, restartAllowed, recentRestarts, parseRestarts,
   RESTARTS, RESTART_MINUTES,
   KINDS, kindChoices, taskForm, specPrompt, localPath, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,

@@ -81,7 +81,11 @@ function create(context, { call, readState, settings, changed, signIn }) {
   }
 
   function deckEnv() {
-    return { ...process.env, FINKYDECK_HOME: where().home, PYTHONDONTWRITEBYTECODE: "1" };
+    const env = { ...process.env, FINKYDECK_HOME: where().home, PYTHONDONTWRITEBYTECODE: "1" };
+    // Windows may spell the variable Path, and a PATH beside it would be a second one.
+    if (WINDOWS) return env;
+    const extra = vscode.workspace.getConfiguration("finkydeck").get("path");
+    return { ...env, PATH: model.deckPath(process.env.PATH, process.platform, os.homedir(), extra, isFolder) };
   }
 
   // The first Python 3.11 or newer among model.pythonCandidates, as its own full path (for the py
@@ -793,6 +797,14 @@ function create(context, { call, readState, settings, changed, signIn }) {
 
   return { update, register, info, signedIn, pair, revoke, boardToken, boardSignOut, probe, stop, start, trustFolder, createLabels, configGet, configSet, configRemoveProject, reloadConfig, running: () => Boolean(last.state),
            started: () => (last.state && last.state.deck ? last.state.deck.started : null) };
+}
+
+function isFolder(folder) {
+  try {
+    return fs.statSync(folder).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 function expand(value) {

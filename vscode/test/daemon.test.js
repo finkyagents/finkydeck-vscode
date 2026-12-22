@@ -28,10 +28,11 @@ const DECK = { started: "2026-12-09T08:01:02.1234567Z", command: "C:\\Python312\
  * @param {import("node:test").TestContext} t @param {number} count
  * @param {{ starts?: (home: string) => void, powershell?: (pid: number) => Promise<string | { stdout: string, stderr: string }>,
  *           serve?: (home: string, child: EventEmitter) => void, unanswered?: boolean, managed?: boolean, kept?: string,
- *           doctor?: (args: string[]) => Promise<string> }} [given]
+ *           doctor?: (args: string[]) => Promise<string>, path?: string[] }} [given]
  *   starts: what a deck started again leaves behind; powershell: what the lookup of a pid prints; serve: Start runs,
  *   and this is what the deck it spawns does; unanswered: no one answers an error notice that offers a button;
- *   managed: the deck was last seen started by launchd; kept: the Python an earlier version found; doctor: what `deck doctor --json` prints, when it does
+ *   managed: the deck was last seen started by launchd; kept: the Python an earlier version found; doctor: what
+ *   `deck doctor --json` prints, when it does; path: the finkydeck.path setting
  */
 function windows(t, count, given = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-daemon-"));
@@ -41,8 +42,8 @@ function windows(t, count, given = {}) {
   t.after(() => fs.rmSync(checkout, { recursive: true, force: true }));
   fs.mkdirSync(path.join(checkout, "deck"));
   fs.writeFileSync(path.join(checkout, "deck", "__main__.py"), "");
-  /** @type {Record<string, string>} */
-  const configured = given.serve || given.doctor ? { deckDirectory: checkout, python: PYTHON } : {};
+  /** @type {Record<string, string | string[]>} */
+  const configured = given.serve || given.doctor ? { deckDirectory: checkout, python: PYTHON, path: given.path || [] } : {};
   /** @type {string[]} */
   const notices = [];
   /** @type {Set<number>} */
@@ -53,6 +54,8 @@ function windows(t, count, given = {}) {
   const commands = [];
   /** @type {string[][]} */
   const ran = []; // the deck commands Python ran
+  /** @type {[string, NodeJS.ProcessEnv][]} */
+  const envs = []; // the environment of each, and of the deck Start spawned, by its command
   /** @type {{ command: string, args: string[], options: any }[]} */
   const started = []; // every process started, and how
   const vscode = {
@@ -84,7 +87,10 @@ function windows(t, count, given = {}) {
   const childProcess = { ...real, execFile: (/** @type {string} */ command, /** @type {string[]} */ args, /** @type {any} */ options,
                                             /** @type {(error: Error | null, out?: object) => void} */ done) => {
     started.push({ command, args, options });
-    if (command === PYTHON && args[0] === "-m") ran.push(args);
+    if (command === PYTHON && args[0] === "-m") {
+      ran.push(args);
+      envs.push([args[2], options.env]);
+    }
     if (command === PYTHON && args[2] === "doctor" && given.doctor) {
       return given.doctor(args).then((stdout) => done(null, { stdout, stderr: "" }), done);
     }
@@ -94,6 +100,7 @@ function windows(t, count, given = {}) {
       .then((shown) => done(null, typeof shown === "string" ? { stdout: shown, stderr: "" } : shown), done);
   }, spawn: (/** @type {string} */ command, /** @type {string[]} */ args, /** @type {any} */ options) => {
     started.push({ command, args, options });
+    envs.push([args[2], options.env]);
     const child = Object.assign(new EventEmitter(), { unref() {} });
     setImmediate(() => given.serve && given.serve(home, child));
     return child;
@@ -123,7 +130,7 @@ function windows(t, count, given = {}) {
     deck.register(async () => {});
     return { ...deck, commands: commands[commands.length - 1] };
   });
-  return { home, notices, live, signals, decks, commands: ran, started };
+  return { home, notices, live, signals, decks, commands: ran, envs, started };
 }
 
 async function settle() {
@@ -378,4 +385,40 @@ test("a sign-in while a Setup check runs is followed by a fresh check, whatever 
   assert.equal(doctors.length, 2);
   doctors[1](JSON.stringify({ ok: true, checks: [] }));
   assert.deepEqual(await signedIn, { report: { ok: true, checks: [] } });
+});
+
+// Start and Check setup in a window of `platform` whose own PATH is `own`: the PATH each deck command got.
+/** @param {import("node:test").TestContext} t @param {string} platform @param {string} own */
+async function pathsGiven(t, platform, own) {
+  const before = process.env.PATH;
+  Object.defineProperty(process, "platform", { value: platform });
+  t.after(() => {
+    Object.defineProperty(process, "platform", { value: "win32" });
+    process.env.PATH = before;
+  });
+  const { decks: [deck], envs } = windows(t, 1, { path: ["~/tools"], doctor: async () => JSON.stringify({ ok: true, checks: [] }),
+                                                 serve: (_home, child) => child.emit("exit", 1, null) });
+  const there = ["/opt/me/tools", "/opt/me/.local/bin", "/opt/homebrew/bin"];
+  const stat = fs.statSync;
+  t.mock.method(os, "homedir", () => "/opt/me");
+  t.mock.method(fs, "statSync", (/** @type {string} */ file, /** @type {any} */ ...rest) => {
+    if (there.includes(file)) return { isDirectory: () => true };
+    if (file === "/opt/homebrew/sbin") return { isDirectory: () => false }; // a file by that name is no folder of tools
+    if (file === "/usr/local/bin") throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    return stat(file, ...rest);
+  });
+  process.env.PATH = own;
+  assert.equal(await deck.start(), false); // the deck it spawned exits at once
+  await settle();
+  return envs.map(([name, env]) => [name, env.PATH]);
+}
+
+test("the deck, and the check of its setup, get the app's PATH with the tool folders after it", async (t) => {
+  const path = "/usr/bin:/bin:/opt/me/tools:/opt/me/.local/bin:/opt/homebrew/bin";
+  assert.deepEqual(await pathsGiven(t, "darwin", "/usr/bin:/bin"), [["init", path], ["serve", path], ["doctor", path]]);
+});
+
+test("on Windows the deck gets the app's PATH as it is", async (t) => {
+  const path = "C:\\Windows;C:\\bin";
+  assert.deepEqual(await pathsGiven(t, "win32", path), [["init", path], ["serve", path], ["doctor", path]]);
 });

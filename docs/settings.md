@@ -435,7 +435,7 @@ long each time, up to an hour, and wakes nothing while the queue is paused.
 
 ## The extension
 
-User settings only, for the first five: a repository's `.vscode/settings.json` cannot change which deck
+User settings only, for the first six: a repository's `.vscode/settings.json` cannot change which deck
 gets the sign-in token, which deck home it pairs with, or what Start and the terminal run.
 
 | Setting | Default | What it does |
@@ -445,6 +445,7 @@ gets the sign-in token, which deck home it pairs with, or what Start and the ter
 | `finkydeck.claudeCommand` | `claude` | What the attach terminal runs for Claude Code, as `<command> attach <id>`. A worker that runs a turn per command opens with its own resume command, once its turn has ended |
 | `finkydeck.deckDirectory` | empty: the deck the extension carries | A checkout of this repository for Start to run, for development |
 | `finkydeck.python` | empty: the first Python 3.11 or newer found | The Python that runs the deck |
+| `finkydeck.path` | empty | More folders the deck looks for its commands in, as a list: each a full path or one that starts with `~/`. See below |
 | `finkydeck.pollSeconds` | `15` | How often the extension reads the deck while it has no live event stream |
 | `finkydeck.notify` | on | Show a notice when a task newly needs you |
 | `finkydeck.startTimeoutSeconds` | `15` | How long Start waits for the deck to answer, and Stop for it to let go of its port |
@@ -455,6 +456,36 @@ gets the sign-in token, which deck home it pairs with, or what Start and the ter
 With `finkydeck.python` empty, or naming a Python older than 3.11, the extension takes the first 3.11 or
 newer among `python3.14` … `python3.11` on `PATH`, Homebrew's `python3`, uv's `~/.local/bin/python3`, and
 `python3`.
+
+VS Code opened from the Dock, or reopened at login, has a short `PATH` without the folders your shell profile
+adds. On macOS, then, the extension starts the deck with VS Code's `PATH` and, after it, the folders of
+`finkydeck.path`, then `~/.local/bin`, Homebrew's `/opt/homebrew/bin` and `/opt/homebrew/sbin`, and
+`/usr/local/bin`. Each is added once, and only when it exists. The extension does not run your shell to ask for
+its `PATH`: name a folder that a version manager such as nvm or asdf uses in `finkydeck.path`, then restart the
+deck. Windows gives VS Code your own `PATH`, which the deck gets as it is. A deck the LaunchAgent starts has the
+`PATH` that `deck install` wrote, whatever `finkydeck.path` says; the next section changes it.
+
+### The LaunchAgent's PATH
+
+`deck install` writes the `PATH` of a deck that starts at login from the terminal it runs in. To change it, open a
+terminal that finds the missing command, and check there that the LaunchAgent's own deck runs, with the folder,
+Python and deck home its file names:
+
+```sh
+plist=~/Library/LaunchAgents/local.finkydeck.plist
+cd "$(plutil -extract WorkingDirectory raw "$plist")"
+export FINKYDECK_HOME="$(plutil -extract EnvironmentVariables.FINKYDECK_HOME raw "$plist")"
+python="$(plutil -extract ProgramArguments.0 raw "$plist")"
+"$python" -m deck doctor
+```
+
+This changes nothing. Only once doctor runs and finds the command, unload the LaunchAgent and install it again, in
+the same terminal:
+
+```sh
+launchctl bootout "gui/$(id -u)/local.finkydeck"
+"$python" -m deck install
+```
 
 ## Kept as constants
 

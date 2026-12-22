@@ -1042,6 +1042,32 @@ test("Python is looked for in the setting, versioned names, Homebrew, uv's folde
   assert.ok(model.PYTHON_PROBE.includes("sys.version_info[:2]"));
 });
 
+test("the deck's PATH gains the tool folders that exist, after the ones it had, each once", () => {
+  const all = () => true;
+  const launchd = "/usr/bin:/bin:/usr/sbin:/sbin";
+  assert.equal(model.deckPath(launchd, "darwin", "/opt/me/", [], all),
+               `${launchd}:/opt/me/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin`);
+  assert.equal(model.deckPath(launchd, "linux", "/opt/me", [], all), `${launchd}:/opt/me/.local/bin:/usr/local/bin`);
+  assert.equal(model.deckPath(launchd, "darwin", "/opt/me", [], (folder) => folder === "/opt/homebrew/bin"), `${launchd}:/opt/homebrew/bin`);
+  // One that has them is left as it is, in its own order, a slash at the end or an empty entry included.
+  const full = "/opt/homebrew/bin/:/usr/local/bin::/opt/homebrew/sbin:/opt/me/.local/bin:/usr/bin";
+  assert.equal(model.deckPath(full, "darwin", "/opt/me", [], all), full);
+  // With no PATH at all, the system's folders are still searched first.
+  for (const none of [undefined, ""]) assert.equal(model.deckPath(none, "linux", "", [], all), `${launchd}:/usr/local/bin`);
+  for (const path of ["C:\\Windows;C:\\bin", undefined]) assert.equal(model.deckPath(path, "win32", "C:\\Users\\me", ["/x"], all), path);
+});
+
+test("the folders finkydeck.path names come after the PATH's own and before the usual ones", () => {
+  const added = (/** @type {any} */ extra, /** @type {(folder: string) => boolean} */ exists = () => true) => model.deckPath("/usr/bin:/usr/local/bin", "linux", "/opt/me", extra, exists);
+  assert.equal(added(["~/.asdf/shims/", "/opt/node/bin", "/opt/node/bin", "/usr/bin"]),
+               "/usr/bin:/usr/local/bin:/opt/me/.asdf/shims:/opt/node/bin:/opt/me/.local/bin");
+  assert.equal(added(["/gone"], (folder) => folder !== "/gone"), "/usr/bin:/usr/local/bin:/opt/me/.local/bin");
+  // A relative folder would depend on where a command runs, and a colon would name two.
+  for (const bad of [["bin", "./bin", "~other/bin", "/a:/b", "", 7, null], "/opt/bin", undefined, null]) {
+    assert.equal(added(bad), "/usr/bin:/usr/local/bin:/opt/me/.local/bin", String(bad));
+  }
+});
+
 test("on Windows, Python is looked for through the py launcher, python.exe on PATH, then python.org's install folders", () => {
   const home = "C:\\Users\\me\\";
   const found = model.pythonCandidates("D:\\py\\python.exe", "win32", home, { LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local", ProgramFiles: "C:\\Program Files" });
