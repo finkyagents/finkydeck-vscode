@@ -306,6 +306,10 @@ class CommandLineTest(DeckTest):
         (bin_ / "codex").unlink()
         codex = {item["id"]: item for item in json.loads(doctor("--json"))["checks"]}["agent-codex"]
         self.assertEqual((codex["ok"], codex.get("warn"), codex["fix"]), (True, True, system.INSTALL["codex"]))
+        (bin_ / "claude").unlink()  # as does the worker's
+        claude = {item["id"]: item for item in json.loads(doctor("--json"))["checks"]}["agent-claude"]
+        self.assertEqual((claude["ok"], claude.get("warn"), claude["fix"]), (True, True, system.INSTALL["claude"]))
+        self.assertIn("Agent claude: not installed", claude["label"])
 
     def test_doctor_fails_an_agent_too_old_for_a_role_warns_for_one_no_role_uses_and_for_a_version_it_cannot_read(self):
         bin_, least = Path(self.temp.name) / "bin", tools.LEAST["copilot"]

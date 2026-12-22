@@ -123,7 +123,8 @@ class VsixTest(DeckTest):
         self.assertLessEqual(runtime | {"package.json"}, set(vsix.SHIPPED))
         properties = json.loads((self.source / "package.json").read_text(encoding="utf-8"))["contributes"]["configuration"]["properties"]
         # Settings that choose the server, the token or the command run stay out of workspace settings.
-        for key in ("finkydeck.url", "finkydeck.home", "finkydeck.claudeCommand", "finkydeck.deckDirectory", "finkydeck.python"):
+        for key in ("finkydeck.url", "finkydeck.home", "finkydeck.claudeCommand", "finkydeck.deckDirectory", "finkydeck.python",
+                    "finkydeck.path"):
             self.assertEqual(properties[key]["scope"], "application", key)
 
     def test_it_installs_into_the_default_profile_and_each_of_your_own(self):

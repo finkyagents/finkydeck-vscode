@@ -68,6 +68,9 @@ def absent(name):
     def fail(*args, **kwargs):
         raise FileNotFoundError(2, "No such file or directory", name)
     return fail
+
+
+RUN, STOP, SESSIONS = tools.run, tools.stop, tools.sessions  # the deck's own, which each test's stand-ins replace
 PORT = 8770  # the port the handler believes it answers on, which a request's Host header must name
 
 
@@ -970,6 +973,24 @@ class AgentTest(ApiTest):
         tasks.retry(self.cfg, task)
         task, = self.pass_()
         self.assertEqual((task["state"], len(self.fake.launched)), ("working", 1))
+
+    def test_retry_of_a_task_whose_session_cannot_be_stopped_without_claude_says_so_and_keeps_it_held(self):
+        call = self.api()
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")  # with its report, so Retry stops the session and collects it
+        task.update(state="held", held_from="working", reason="It ran too long")
+        tasks.save(task)
+        empty = Path(self.temp.name) / "empty"
+        empty.mkdir()
+        with patch("deck.tools.run", RUN), patch("deck.tools.stop", STOP), patch("deck.tools.sessions", SESSIONS), \
+                patch.dict(os.environ, {"PATH": str(empty)}), contextlib.redirect_stderr(io.StringIO()) as log:
+            code, said = call("/api/task/1/retry", "POST")
+        self.assertEqual((code, log.getvalue()), (409, ""))
+        self.assertIn("`claude` is not on the deck's PATH", said["error"])
+        self.assertIn(str(empty), said["error"])
+        task, = tasks.load_all()
+        self.assertEqual((task["state"], task["reason"]), ("held", "It ran too long"))
 
     def test_an_agent_too_old_holds_the_task_or_the_review_that_needs_it_until_it_is_updated(self):
         self.fake.versions["claude"] = "2.0.1"
