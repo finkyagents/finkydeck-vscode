@@ -870,6 +870,19 @@ class TasksTest(ProjectTest):
             task, = self.tick("done")
         return task
 
+    def test_accept_pushes_the_branch_as_it_is_now_after_it_moved_past_its_test_run_and_review(self):
+        task = self.ready_task()
+        checked = task["head"]
+        (tasks.work(task) / "a.txt").write_text("two\n", encoding="utf-8")
+        self.git_in(task, "commit", "-qam", "A change after the round")
+        moved = self.git_in(task, "rev-parse", "HEAD").stdout.strip()
+        tasks.accept(self.cfg, task)
+        pushed = tools.git("ls-remote", "origin", f"refs/heads/{task['branch']}", cwd=self.repo).split()[0]
+        self.assertEqual((task["state"], pushed, task["pr_head"]), ("pr_open", moved, moved))
+        # The round's own record still names what was checked, so the two can be told apart.
+        self.assertEqual((task["head"], task["reviewed"]["head"]), (checked, checked))
+        self.assertNotEqual(checked, moved)
+
     def test_a_finished_task_never_asks_for_the_answer_its_session_waited_on(self):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         task, = self.tick()
