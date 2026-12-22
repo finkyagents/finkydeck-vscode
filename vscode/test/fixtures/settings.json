@@ -756,7 +756,7 @@
    "key": "bot.app_id",
    "scope": "project",
    "type": "str",
-   "help": "The id of the GitHub App whose bot opens the project's pull requests, its private key in the login Keychain; empty: you open them",
+   "help": "The id of the GitHub App whose bot opens the project's pull requests, its private key kept beside the deck's GitHub sign-in; empty: you open them",
    "group": "GitHub",
    "apply": "live",
    "pattern": "(?:[1-9][0-9]{0,19})?",

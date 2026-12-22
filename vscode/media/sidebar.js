@@ -24,6 +24,7 @@
       items.push({ separator: true });
       items.push(...(github.signedIn
         ? [{ label: "Check GitHub access", icon: "github", run: () => send("githubCheck") },
+           ...(github.offerBoard ? [{ label: "Use the personal account's Projects board", icon: "project", run: () => send("githubBoard") }] : []),
            { label: "Sign out of GitHub", icon: "sign-out", run: () => send("githubSignOut") },
            ...(github.ownBoard ? [{ label: "Sign out of the personal account's board", icon: "sign-out", run: () => send("githubBoardSignOut") }] : [])]
         : !github.known ? [] // until the deck's sign-in is read, no one can say whether a sign-in could start
@@ -108,7 +109,8 @@
       el("span", { text: check.label }),
       el("div", { class: "check-fix" }, check.code ? el("code", { class: "device-code", text: check.code }) : null, check.action
         ? button(check.fix || "Fix", () => send(check.action, { id: check.id }), { kind: "secondary" })
-        : check.fix ? el("code", { text: check.fix }) : null),
+        : check.fix ? el("code", { text: check.fix }) : null,
+        check.also ? button(check.also.fix, () => send(check.also.action, { id: check.id }), { kind: "secondary" }) : null),
       check.detail ? el("p", { class: "check-detail", text: check.detail }) : null));
     return section("setup", "Setup", { count: needed || undefined, tone: "bad",
       tools: [button("Check setup again", () => send("doctor"), { kind: "icon", icon: "refresh" })],

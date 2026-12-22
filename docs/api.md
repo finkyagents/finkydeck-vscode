@@ -43,13 +43,13 @@ At most 4 labels are paired at once; `python3 -m deck pair --list` names them.
 ## Signing in to GitHub
 
 The deck signs in to GitHub with the device flow of the GitHub App that `github_app_client_id` names, and
-keeps the tokens in your login Keychain. No answer carries a token or the device code. With no client id
+keeps the tokens in your login Keychain, or on Windows in Credential Manager. No answer carries a token or the device code. With no client id
 set, `POST /api/signin` answers 409, and a reload of `config.toml` that sets or clears it raises the `signin`
 event.
 
 | Call | What it does |
 |---|---|
-| `GET /api/signin` | `{signed_in, expires, refresh_expires, app, pending, error}`: whether the Keychain holds a sign-in and when its access and refresh tokens lapse (epoch seconds, `null` when they do not), whether `github_app_client_id` is set (never the id itself), the `{user_code, verification_uri, expires}` to show while a sign-in waits, and why the last one ended without one |
+| `GET /api/signin` | `{signed_in, expires, refresh_expires, app, pending, error}`: whether the Keychain holds a sign-in and when its access and refresh tokens lapse (epoch seconds, `null` when they do not), whether `github_app_client_id` is set (never the id itself), the `{user_code, verification_uri, expires}` to show while a sign-in waits, and why the last one ended without one, kept in the deck's home until another starts or is kept |
 | `POST /api/signin` | Start a sign-in, or show the one that waits. Show the `pending.user_code` and open its `verification_uri`; the deck polls GitHub until the code is entered or lapses, then raises the `signin` event |
 | `POST /api/signout` | Drop the tokens from the Keychain and stop a sign-in that waits |
 | `POST /api/app` `{org?, name?, replace?}` | Open a one-shot page on 127.0.0.1 that creates your account's GitHub App, or `org`'s, from a manifest, and answer `{url, expires}`: open `url` in a browser. Once GitHub sends the App back, its private key goes to the login Keychain, `github_app_id`, `github_app_client_id` and `github_app_slug` are set, and the deck raises the `signin` event; the page then links to the App's settings, where you tick Enable Device Flow, and to its install page. With an App set already, by `github_app_client_id` or by `github_app_id` alone, it answers 409 unless `replace` is `true`. A newer call stops the page an earlier one opened |
@@ -112,7 +112,7 @@ The same deck, from a checkout of this repository, with a Python 3.11 or newer:
 | `python3 -m deck serve` | Run the API and the task loop in this terminal |
 | `python3 -m deck install` | Start the deck at login, as a macOS LaunchAgent; refused on Windows, where the extension keeps the deck running while VS Code is open |
 | `python3 -m deck init` | Write a commented `config.toml` if there is none, with the roles of the agents it finds installed and not signed out |
-| `python3 -m deck doctor` | Check what the deck needs: Python, `git`, `config.toml`, the GitHub App's client id and sign-in (warnings for now), and once signed in a warning for each installation that lacks write access to its organization's Projects or its Issue fields permission, with the page it is granted on, and for each personal account whether the deck is signed in for its Projects boards, each agent: installed, signed in and the roles it can take (a warning while a role runs one missing or signed out), and each project: its checkout, its GitHub remote, whether Claude Code trusts its folders, and whether its issues repository has the deck's labels |
+| `python3 -m deck doctor [--json] [--no-access]` | Check what the deck needs: Python, `git`, `config.toml`, the GitHub App's client id and sign-in (warnings for now), and once signed in a warning for each installation that lacks write access to its organization's Projects or its Issue fields permission, with the page it is granted on, and for each personal account whether the deck is signed in for its Projects boards, each agent: installed, signed in and the roles it can take (a warning while a role runs one missing or signed out), and each project: its checkout, its GitHub remote, whether Claude Code trusts its folders, and whether its issues repository has the deck's labels. `--no-access` leaves out what GitHub says of the installations and personal accounts, which Setup reads from `GET /api/signin/access` |
 | `python3 -m deck labels <project>` | Create the labels the deck sets that the project's issues repository lacks, and only those; `--repo` and `--label` hold it to the repository and labels a confirm showed |
 | `python3 -m deck add-project <path>` | Add a git checkout as a project |
 | `python3 -m deck config get\|set\|remove-project` | Read or change `config.toml`, as the Settings tab does |

@@ -887,6 +887,12 @@ function githubRequestKey(install, owner) {
   return app && typeof owner === "string" && owner ? `${app[1]}/${owner}`.toLowerCase() : "";
 }
 
+/** @param {string} platform process.platform @returns {string} where the deck keeps its GitHub tokens there, as every text names it */
+const tokenStore = (platform) => (platform === "win32" ? "Credential Manager" : "the Keychain");
+
+// The problems that installing the App, or choosing its repositories, on GitHub ends.
+const INSTALL_PROBLEMS = new Set(["not_installed", "not_visible", "not_selected"]);
+
 /** @type {Record<string, (row: any, install: string) => { label: string, detail: string, fix: string, url?: string, action?: string }>} */
 const GITHUB_PROBLEMS = {
   // The App's name is the user's to set (github_app_slug): with none, the row opens Settings and proposes one.
@@ -932,7 +938,8 @@ const boardCode = (own, now) => codeRow(own || {}, now, "github-board-code", " f
 
 // A personal account's own Projects boards take a sign-in of their own (GET /api/signin/board, `own`). The row is an
 // offer, as the issues of the account's repositories make a board without it, until GitHub ends a sign-in there was.
-function ownBoardRow(r, own, now) {
+// An offer the user put away for that owner (`putAway`) is not made again.
+function ownBoardRow(r, own, now, putAway) {
   if (!own || typeof own !== "object") return null;
   const code = boardCode(own, now);
   if (code) return code;
@@ -948,7 +955,9 @@ function ownBoardRow(r, own, now) {
     return { ...row, label: `The sign-in for ${r.owner}'s Projects boards ended`, fix: "Sign in again",
              detail: `${why}Fix: sign in again, or paste a token. Until then the board is made of the repository's issues.` };
   }
+  if (putAway.includes(r.owner.toLowerCase())) return null;
   return { ...row, optional: true, label: `${r.project}: ${r.owner} is a personal account`, fix: "Use its Projects board",
+           also: { fix: "Keep the issues board", action: "githubKeepIssues" },
            detail: `${why}A GitHub App cannot reach a Projects board that a personal account owns, so its board is made of the ` +
                    "repository's issues. To use the account's own Projects boards, sign in for them, paste a token, or move the board to an organization." };
 }
@@ -990,10 +999,12 @@ function noAppRows(first) {
  * deck's sign-in has been read, when nothing can say whether a sign-in could start.
  * @param {any} signin GET /api/signin @param {any} access GET /api/signin/access
  * @param {Record<string, number>} requested @param {number} now @param {any} [own] GET /api/signin/board
- * @returns {{ signedIn: boolean, app: boolean, known: boolean, ownBoard?: boolean, rows: { id: string, label: string, detail: string, fix: string,
- *             action?: string, url?: string, code?: string, optional?: boolean, problem?: string, owner?: string, account?: string }[] }}
+ * @param {string[]} [putAway] the owners, in lower case, whose offer of a Projects board the user put away on this deck
+ * @returns {{ signedIn: boolean, app: boolean, known: boolean, ownBoard?: boolean, offerBoard?: boolean, rows: { id: string, label: string, detail: string, fix: string,
+ *             action?: string, url?: string, code?: string, optional?: boolean, problem?: string, owner?: string, account?: string,
+ *             also?: { fix: string, action: string } }[] }}
  */
-function githubModel(signin, access, requested, now, own) {
+function githubModel(signin, access, requested, now, own, putAway = []) {
   if (!signin || typeof signin !== "object") return { signedIn: false, app: true, known: false, rows: [] };
   const [signedIn, app] = [Boolean(signin.signed_in), signin.app !== false];
   const first = signInRow(signin, access, now);
@@ -1004,7 +1015,7 @@ function githubModel(signin, access, requested, now, own) {
   const projects = signin.signed_in && !expired && access && Array.isArray(access.projects) ? access.projects : [];
   for (const r of projects) {
     if (r && r.problem === "user_board" && typeof r.owner === "string") {
-      const board = ownBoardRow(r, own, now);
+      const board = ownBoardRow(r, own, now, putAway);
       if (board && !rows.some((shown) => shown.id === board.id)) rows.push(board);
       continue;
     }
@@ -1020,7 +1031,8 @@ function githubModel(signin, access, requested, now, own) {
     rows.push({ ...shown, id: `github-${problem}-${of}`.replace(/[^A-Za-z0-9_-]/g, "-"), url,
                 ...(url ? { action: "githubOpen" } : shown.action ? {} : { fix: "" }), problem, owner: r.owner, account: String(r.account || "") });
   }
-  return { signedIn, app, known: true, ...(own && own.signed_in ? { ownBoard: true } : {}), rows };
+  const offerBoard = Boolean(own) && !own.signed_in && projects.some((r) => r && r.problem === "user_board");
+  return { signedIn, app, known: true, ...(own && own.signed_in ? { ownBoard: true } : {}), ...(offerBoard ? { offerBoard } : {}), rows };
 }
 
 /**
@@ -1100,7 +1112,7 @@ function sidebarModel(input) {
   return {
     deck: { ...deck, setup: [...deck.setup, ...signedIn.rows] },
     github: { signedIn: signedIn.signedIn, app: signedIn.app !== false, known: Boolean(signedIn.known),
-              ...(signedIn.ownBoard ? { ownBoard: true } : {}) },
+              ...(signedIn.ownBoard ? { ownBoard: true } : {}), ...(signedIn.offerBoard ? { offerBoard: true } : {}) },
     sections: state ? taskSections(state.tasks).map((section) => ({ ...section, tasks: section.tasks.map(taskCard) })) : [],
     needs: state ? needsCount(state) : 0,
     boards: choices,
@@ -1113,7 +1125,7 @@ function sidebarModel(input) {
 const SIDEBAR_COMMANDS = new Set(["ready", "start", "stop", "restart", "forceStop", "showLog", "doctor", "addProject", "reinstall", "openSettings",
   "pause", "resume", "refresh", "newTask", "openBoard", "pickBoard", "openTask", "act", "attach", "openPullRequest", "openWorktree",
   "trustFolder", "createLabels", "githubSignIn", "githubSignOut", "githubCheck", "githubOpen", "githubCreateApp",
-  "githubBoard", "githubBoardSignOut"]);
+  "githubBoard", "githubBoardSignOut", "githubKeepIssues"]);
 const TASK_COMMANDS = new Set(["openTask", "act", "attach", "openPullRequest", "openWorktree"]);
 
 // A message from the sidebar's webview, checked: a task it names must be in the state the extension
@@ -1125,6 +1137,10 @@ function sidebarMessage(message, known) {
   const { command } = message;
   if (command === "githubOpen") {
     const row = (known.github || []).find((r) => r.id === message.id && githubLink(r.url));
+    return row ? { command, row } : null;
+  }
+  if (command === "githubKeepIssues") {
+    const row = (known.github || []).find((r) => r.id === message.id && r.also && r.also.action === command);
     return row ? { command, row } : null;
   }
   if (command === "trustFolder" || command === "createLabels") {
@@ -2081,7 +2097,7 @@ module.exports = {
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf, windowsProcessQuery, parseWindowsProcess, restartDecision, restartAllowed, recentRestarts, parseRestarts,
   RESTARTS, RESTART_MINUTES,
   KINDS, kindChoices, taskForm, specPrompt, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
-  taskCard, boardChoices, boardSource, boardHidden, boardProblems, heardReads, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, githubModel, boardCode, githubRequestKey, githubRequested,
+  taskCard, boardChoices, boardSource, boardHidden, boardProblems, heardReads, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, INSTALL_PROBLEMS, tokenStore, githubModel, boardCode, githubRequestKey, githubRequested,
   RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, boardFilter, boardView, epicOf, epicOptions, boardBadges, createRepos, boardCreate,
   READINESS, readinessOf, BOARD_COMMANDS, boardMessage, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, laneTickets, takeoverConfirm,
   TASK_ACTIONS, validTaskId, taskTabs, taskPage, worktreePath, findingPlace, FILE_SCHEME, filePath, parseFilePath, fileRoute,

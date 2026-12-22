@@ -166,6 +166,14 @@ class CommandLineTest(DeckTest):
         with patch("deck.github.status", return_value={"signed_in": False}), patch("deck.web.access_view") as access:
             cli.github_signin(cfg)
         access.assert_not_called()
+        # Setup in VS Code checks the App's access through the deck's API, so the doctor it runs does not check it too.
+        self.write_config('github_app_client_id = "Iv1.abc"\n')
+        for args, calls in ((["--json", "--no-access"], 0), (["--json"], 1)):
+            with patch("deck.github.status", return_value={"signed_in": True}), contextlib.redirect_stdout(io.StringIO()) as said, \
+                    patch("deck.web.access_view", return_value=answer) as access:
+                cli.doctor_command(cli.parser().parse_args(["doctor", *args]))
+            self.assertEqual(access.call_count, calls, args)
+            self.assertIn("github-signin", [item["id"] for item in json.loads(said.getvalue())["checks"]])
 
     def test_doctor_checks_copilot_for_a_project_on_it_and_never_shows_a_token(self):
         root = Path(self.temp.name)

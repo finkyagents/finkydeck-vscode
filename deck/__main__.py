@@ -145,11 +145,11 @@ GRANTS = {"no_projects": ("write access to the organization's Projects",
 OWN_BOARD = "Project {project}: {owner} is a personal account, and no GitHub App can reach its Projects boards"
 
 
-def github_signin(cfg):
+def github_signin(cfg, access=True):
     """The GitHub App's client id and the sign-in, as checks that warn while missing: Setup in the sidebar offers each
     as a step of its own, with the App's access to each project, so a failing check would show it twice. Reads
     whether the Keychain holds a sign-in, never a token. Signed in, each installation that lacks a permission the
-    App asks for warns too, with the page it is granted on."""
+    App asks for warns too, with the page it is granted on, unless `access` is false."""
     app, signin = "GitHub App client id (github_app_client_id)", "Signed in to GitHub with the App"
     if not cfg["github_app_client_id"]:
         return [warn("github-app", "No GitHub App yet: create your account's GitHub App, which names its client id "
@@ -161,7 +161,7 @@ def github_signin(cfg):
         return [check("github-app", app, True), warn("github-signin", signin, system.deck_line("signin"), str(problem))]
     if not signed:
         return [check("github-app", app, True), warn("github-signin", signin, system.deck_line("signin"))]
-    return [check("github-app", app, True), check("github-signin", signin, True), *grant_checks(cfg)]
+    return [check("github-app", app, True), check("github-signin", signin, True), *(grant_checks(cfg) if access else [])]
 
 
 def grant_checks(cfg):
@@ -283,12 +283,13 @@ def agent_check(name, found, uses):
     return row | {"warn": True, "fix": fix} if fix and uses else row
 
 
-def doctor():
+def doctor(access=True):
     """What the deck needs and whether it has it, each with how to fix it: Python, the commands it runs,
     config.toml, each agent command line (agent_checks), the GitHub App's client id and sign-in, and each
     project's checkout, GitHub remote and setup: Claude Code trusts its folders, its issues repository has the deck's labels (preflight)
     and Claude Code can find each skill it names under workflows. A setting whose value risks something, such
-    as bypassPermissions, is a warning that passes. Shows no secret."""
+    as bypassPermissions, is a warning that passes. Shows no secret. Without `access` GitHub is not asked what the App
+    reaches."""
     version = ".".join(map(str, sys.version_info[:3]))
     checks = [check("python", f"Python {version} ({sys.executable})", sys.version_info >= (3, 11),
                     system.INSTALL["python"])]
@@ -307,7 +308,7 @@ def doctor():
             checks.append(check("config", f"Settings in {path}", False, f"fix {path}", str(error)))
     checks += agent_checks(cfg)
     if cfg is not None:
-        checks += github_signin(cfg) + copilot_checks(cfg) + bypass_checks(cfg)
+        checks += github_signin(cfg, access) + copilot_checks(cfg) + bypass_checks(cfg)
     if cfg is not None and not cfg["projects"]:
         checks.append(check("projects", "At least one project", False,
                             f"FinkyDeck: Add workspace folder as project, or {system.deck_line('add-project <path>')}"))
@@ -443,7 +444,7 @@ def config_command(args):
 def parser():
     """The command line's actions and their arguments."""
     deck = argparse.ArgumentParser(prog="deck", description=__doc__)
-    sub = deck.add_subparsers(dest="action", required=True)
+    sub, store = deck.add_subparsers(dest="action", required=True), system.secret_store()
     sub.add_parser("serve", help="run the API the VS Code extension reads, and the task loop").add_argument("--port", type=int)
     sub.add_parser("install", help="start the deck at login (macOS LaunchAgent)")
     sub.add_parser("list", help="print every task's id, state and title")
@@ -453,8 +454,10 @@ def parser():
                       help="make Start run this checkout, with this Python, instead of the deck the extension carries")
     code.add_argument("--package-only", action="store_true", help="only write the .vsix, to share it")
     sub.add_parser("reap", help="end the reviews and test runs a deck that was killed left running")
-    sub.add_parser("doctor", help="check what the deck needs: Python, commands, config, the GitHub sign-in and projects"
-                   ).add_argument("--json", action="store_true")
+    checkup = sub.add_parser("doctor", help="check what the deck needs: Python, commands, config, the GitHub sign-in and projects")
+    checkup.add_argument("--json", action="store_true")
+    checkup.add_argument("--no-access", action="store_true",
+                         help="do not ask GitHub what the App reaches, which Setup in VS Code reads from the running deck")
     labels = sub.add_parser("labels", help="create the labels the deck sets that a project's issues repository lacks")
     labels.add_argument("project")
     labels.add_argument("--repo", help="the issues repository a confirm showed: nothing is created if it is another now")
@@ -481,23 +484,23 @@ def parser():
     paired.add_argument("--unless-revoked", action="store_true",
                         help="refuse a label --revoke dropped (the extension pairing by itself); without it the mark is cleared")
     paired.add_argument("--json", action="store_true")
-    sub.add_parser("signin", help="sign in to GitHub in a browser with the FinkyDeck App; the tokens go to the Keychain"
+    sub.add_parser("signin", help=f"sign in to GitHub in a browser with the FinkyDeck App; the tokens go to {store}"
                    ).add_argument("--status", action="store_true", help="say whether you are signed in, and until when")
-    sub.add_parser("signout", help="drop the GitHub sign-in from the Keychain")
+    sub.add_parser("signout", help=f"drop the GitHub sign-in from {store}")
     own = sub.add_parser("board", help="the sign-in for the Projects boards of a personal account, which no GitHub App reaches"
                          ).add_subparsers(dest="board_action", required=True)
     own.add_parser("signin", help="sign in with your own OAuth App, which github_oauth_client_id names").add_argument(
         "--private", action="store_true", help="cover private repositories too: GitHub's repo scope, which also lets "
         "the token write the code of all your repositories")
     for name, what in (("token", "keep a classic token with the project scope alone, or project and repo, read on standard input"),
-                       ("signout", "drop the board sign-in from the Keychain")):
+                       ("signout", f"drop the board sign-in from {store}")):
         own.add_parser(name, help=what).add_argument("--json", action="store_true")
     app = sub.add_parser("app", help="the account's own GitHub App").add_subparsers(dest="app_action", required=True)
-    create = app.add_parser("create", help="create it on GitHub from a manifest, in a browser; its key goes to the Keychain")
+    create = app.add_parser("create", help=f"create it on GitHub from a manifest, in a browser; its key goes to {store}")
     create.add_argument("--org", default="", help="the organization to create it for; your own account by default")
     create.add_argument("--name", default="", help="its name on GitHub; FinkyDeck and the organization by default")
     create.add_argument("--replace", action="store_true", help="create one in place of the App github_app_client_id or github_app_id names")
-    key = sub.add_parser("app-key", help="keep a GitHub App's private key, read as PEM on standard input, in the Keychain")
+    key = sub.add_parser("app-key", help=f"keep a GitHub App's private key, read as PEM on standard input, in {store}")
     key.add_argument("app_id", type=int, help="the App's id, which a project's bot.app_id names")
     flows = sub.add_parser("workflows", help="the stage skills a folder of skills holds").add_subparsers(
         dest="workflows_action", required=True)
@@ -514,7 +517,7 @@ def parser():
 
 
 def doctor_command(args):
-    report = doctor()
+    report = doctor(access=not args.no_access)
     if args.json:
         print(json.dumps(report))
         return
@@ -598,14 +601,15 @@ def signin_command(args):
         return
     flow = github.DeviceFlow(config.load()["github_app_client_id"])
     device = flow.start()
+    github.keep_failure(github.FAILED, "")
     print(f"Open {device.uri} and enter the code {device.user_code}. Waiting for GitHub...", flush=True)
     github.sign_in(flow.poll(device), flow.client_id)
-    print("Signed in to GitHub. The tokens are in your login Keychain.")
+    print(f"Signed in to GitHub. The tokens are in {system.secret_store()}.")
 
 
 def signout_command(_args):
     github.sign_out()
-    print("Signed out: the Keychain no longer holds FinkyDeck's GitHub tokens. GitHub lists the App's authorization "
+    print(f"Signed out: FinkyDeck's GitHub tokens are no longer in {system.secret_store()}. GitHub lists the App's authorization "
           "under Settings > Applications until you revoke it there.")
 
 
@@ -615,6 +619,7 @@ def board_command(args):
     if args.board_action == "signin":
         flow = board_signin.flow(config.load()["github_oauth_client_id"])
         device = flow.start(board_signin.scope(args.private))
+        github.keep_failure(board_signin.FAILED, "")
         print(f"Open {device.uri} and enter the code {device.user_code}. Waiting for GitHub...", flush=True)
         board_signin.keep(board_signin.approved(flow.poll(device), flow.client_id, args.private))
     elif args.board_action == "token":
@@ -626,16 +631,16 @@ def board_command(args):
         print(json.dumps({"ok": True, "private": signed["private"]}))
     elif signed["signed_in"]:
         print(f"Signed in for the Projects boards of personal accounts, {'public and private' if signed['private'] else 'public'} "
-              "repositories. The token is in your login Keychain; a running deck lists the boards when it next reads its list.")
+              f"repositories. The token is in {system.secret_store()}; a running deck lists the boards when it next reads its list.")
     else:
-        print("Signed out: the Keychain no longer holds the board token. GitHub keeps it valid until you revoke your OAuth "
+        print(f"Signed out: the board token is no longer in {system.secret_store()}. GitHub keeps it valid until you revoke your OAuth "
               "App under Settings > Applications, or delete the classic token.")
 
 
 def app_key_command(args):
     """deck app-key: the key from standard input, never from an argument that ps shows, to the Keychain."""
     github.store_app_key(args.app_id, sys.stdin.read())
-    print(f"The private key of GitHub App {args.app_id} is in your login Keychain. Delete the .pem file you read it from.")
+    print(f"The private key of GitHub App {args.app_id} is in {system.secret_store()}. Delete the .pem file you read it from.")
 
 
 def app_command(cfg, args):
@@ -650,7 +655,7 @@ def app_command(cfg, args):
     if creation.app is None:
         raise tools.Hold(creation.error or "The GitHub App was not created")
     slug = creation.app["slug"]
-    print(f"Created GitHub App {slug} (id {creation.app['id']}); its private key is in your login Keychain. Next: tick "
+    print(f"Created GitHub App {slug} (id {creation.app['id']}); its private key is in {system.secret_store()}. Next: tick "
           f"Enable Device Flow at {creation.settings_page(slug)}, install it at https://github.com/apps/{slug}/"
           f"installations/new, then sign in. A running deck takes the App on FinkyDeck: Settings, or its next start.")
 

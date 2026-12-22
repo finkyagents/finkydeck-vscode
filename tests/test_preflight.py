@@ -245,8 +245,8 @@ class PreflightTest(ProjectTest):
             failing = self.failing()
         out = io.StringIO()
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit), \
-                patch("deck.__main__.doctor", lambda: {"ok": False, "checks": failing}):
-            cli.doctor_command(SimpleNamespace(json=False))
+                patch("deck.__main__.doctor", lambda **_: {"ok": False, "checks": failing}):
+            cli.doctor_command(SimpleNamespace(json=False, no_access=False))
         self.assertIn(f"FIX  {preflight.unread('acme/widgets')} - {system.deck_line('signin')}", out.getvalue())
 
     def test_the_loop_reads_labels_for_the_pass_and_a_start_under_the_lock_reads_none(self):
