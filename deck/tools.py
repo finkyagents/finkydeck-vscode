@@ -5,7 +5,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import signal
 import subprocess
 import tempfile
@@ -300,7 +299,7 @@ def agents(names, pass_env=()):
     """Each agent command line of `names`, as {name: {"path", "signed_in", "version"}}: where it is on PATH, None when
     it is not, what its status command's exit code says (exit_says), None for one not installed, and its version, ""
     when unread. The commands run at once, so this waits as long as the slowest."""
-    paths = {name: shutil.which(str(name)) for name in names}
+    paths = {name: system.program(str(name)) for name in names}  # the file its commands start, so a fix is for that copy
     with concurrent.futures.ThreadPoolExecutor(2 * len(paths) or 1) as pool:
         said = {name: pool.submit(exit_says, name, agent_env(name, pass_env)) for name in paths if paths[name]}
         versions = {name: pool.submit(version, name, pass_env) for name in said}
@@ -312,9 +311,10 @@ def agents(names, pass_env=()):
 LEAST = {"claude": "2.1.257",  # `--bg --resume` that goes on under the session's own id (wake); --restricted is 2.1.248's
          "codex": "0.122.0",  # `exec` with --ignore-user-config and --ignore-rules
          "copilot": "1.0.104"}  # --assisted-approval, outside Copilot's experimental mode
-VERSION = re.compile(r"(?<![\w.])(\d+\.\d+\.\d+)")
+VERSION = re.compile(r"(?<![\w.])(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)")  # with a prerelease's suffix
 VERSION_SECONDS = 10  # how long `--version` is given
-_versions: dict[str, tuple[str | None, str]] = {}  # agent -> where it was and the version it said, since the deck started
+UNREAD_SECONDS = 600  # how long an agent that said no version is not asked again
+_versions: dict[str, tuple[Any, str, float]] = {}  # agent -> its copy (system.copy_at), the version it said, and when
 
 
 def version(agent, pass_env=()):
@@ -329,30 +329,35 @@ def version(agent, pass_env=()):
 
 
 def older(agent, said):
-    """Whether `said`, a version of `agent` or "" unread, is older than the least the deck needs."""
-    def numbers(text):
-        return [int(part) for part in text.split(".")]
-    return bool(said) and agent in LEAST and numbers(said) < numbers(LEAST[agent])
+    """Whether `said`, a version of `agent` or "" unread, is older than the least the deck needs. A prerelease comes
+    before the release it leads to."""
+    def order(text):
+        release, _, early = text.partition("-")
+        return [int(part) for part in release.split(".")], not early
+    return bool(said) and agent in LEAST and order(said) < order(LEAST[agent])
 
 
 def too_old(agent, said):
     return f"`{agent}` is {said}, older than {LEAST[agent]}, the least the deck needs"
 
 
-def outdated(agent, pass_env=()):
-    """The hold of a task whose agent is older than the deck needs, naming the command that updates it; "" for any
-    other, one whose version cannot be read among them. A version is read once while the agent stays where it is, but
-    an old one each time, so an update shows on the next call."""
+def outdated(agent, pass_env=(), then="Retry"):
+    """The hold of a task whose agent is older than the deck needs, naming the command that updates it and what to do
+    `then`; "" for any other, one whose version cannot be read among them. A version is read once while the agent is
+    the same copy, but an old one each time, so an update shows on the next call, and an unread one again after
+    UNREAD_SECONDS."""
     if agent not in LEAST:
         return ""
     where = system.program(agent)
-    kept, said = _versions.get(agent, (None, ""))
-    if agent not in _versions or kept != where or older(agent, said):
+    copy = system.copy_at(where)
+    kept, said, at = _versions.get(agent, (None, "", 0.0))
+    stale = older(agent, said) if said else time.time() - at >= UNREAD_SECONDS
+    if agent not in _versions or kept != copy or stale:
         said = version(agent, pass_env)
-        _versions[agent] = (where, said)
+        _versions[agent] = (copy, said, time.time())
     if not older(agent, said):
         return ""
-    return f"{too_old(agent, said)}. Update it with `{system.update_command(agent, where)}`, then Retry."
+    return f"{too_old(agent, said)}. Update it with `{system.update_command(agent, where)}`, then {then}."
 
 
 # How an agent's option parser refuses an option, at the start of a line: Claude Code's and Copilot's, then Codex's.

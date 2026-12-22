@@ -146,7 +146,7 @@ names: the host GitHub redirects an Actions log to, and a project's git remote w
 | git, as you set it up | A project's SSH remote, or one not on GitHub | git's fetches and the branch Accept pushes, with your own git credentials. A push address not on GitHub must be the one the deck first read for that checkout and remote in this run: at its start, or when you add the project. |
 | Your browser | `github.com` | **Create the App**: a deck page at `127.0.0.1` has your browser send the App's manifest to GitHub. |
 | The worker and reviewer | Their own services | Claude Code, Codex and Copilot CLI run as you, with their own sign-ins: the brief, the issue and what they read in the worktree go to Anthropic, OpenAI or GitHub under each agent's own settings. That includes the end of each failed job's log, which **Fix checks** puts in its brief, and for Claude Code the files it reads in a project's `add_dirs` folders. |
-| You, running doctor's fix for a missing Codex on Windows | `chatgpt.com` | The download of Codex's own installer. The deck only names that command; it never runs it. |
+| You, running doctor's fix for a missing Codex on Windows, or an old one its installer put there | `chatgpt.com` | The download of Codex's own installer. The deck only names that command; it never runs it. |
 | A project's `prepare` command | What it reaches | It runs with the network open. The tests reach only this machine. |
 
 The extension's `.vsix` carries no npm package, and the deck runs on Python's standard library alone.

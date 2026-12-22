@@ -59,12 +59,14 @@ WINDOWS_INSTALL = {"python": "winget install Python.Python.3.12", "claude": "win
 INSTALL = WINDOWS_INSTALL if WINDOWS else MACOS_INSTALL
 # What updates an agent that neither Homebrew nor winget installed. Codex has no entry: an old one takes `update` for a prompt.
 OWN_UPDATE = {"claude": "claude update", "copilot": "copilot update"}
+# Codex's own installer outside Windows, which also updates the copy it installed.
+CODEX_INSTALLER = "curl -fsSL https://chatgpt.com/codex/install.sh | sh"
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")  # the folders a login service's PATH ends with
 
 
 def update_command(name, path):
     """What updates the agent `name` found at `path`: the package manager that keeps it there, by the folder the path
-    leads to, else its own command or npm; for a Codex of its own installer, or any not found, what installs it."""
+    leads to, else its own command, npm or Codex's own installer; for any other Codex, or one not found, what installs it."""
     leads = os.path.realpath(path) if path else ""
     if brewed := re.search(r"/(?:Caskroom|Cellar)/([^/]+)/", leads):
         return f"brew upgrade {brewed[1]}"
@@ -73,7 +75,29 @@ def update_command(name, path):
     if name in OWN_UPDATE:
         return OWN_UPDATE[name]
     npm = "node_modules" in leads or (leads.lower().endswith(LAUNCHERS) and npm_script(leads))
-    return "npm install -g @openai/codex@latest" if npm else INSTALL[name]
+    if npm:
+        return "npm install -g @openai/codex@latest"
+    # Its installer keeps each release in <CODEX_HOME>/packages/standalone, and links the command to it.
+    return CODEX_INSTALLER if not WINDOWS and "/packages/standalone/" in leads else INSTALL[name]
+
+
+def copy_at(path):
+    """What tells the program at `path` from another put in its place: the file it leads to, and for an npm launcher
+    its package's script too, each with its id, size and times. None for no path."""
+    if not path:
+        return None
+    script = npm_script(path) if path.lower().endswith(LAUNCHERS) else None
+    seen = []
+    for file in (path, *(script or [])[1:]):
+        leads = os.path.realpath(file)
+        try:
+            found = Path(leads).stat()
+        except OSError:
+            seen.append((leads,))
+        else:
+            # npm gives every file one old modification time, so the id and the change time tell its copies apart.
+            seen.append((leads, found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns))
+    return tuple(seen)
 
 
 def deck_line(args):

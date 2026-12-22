@@ -1321,7 +1321,7 @@ def start(cfg, task, note="", labels=None):
         raise Hold(unchecked) from error
     task.update(state="working", launched=time.time(), since=since, session_id=session_id, worker=agent.name, model=model, effort=effort)
     for key in ("reason", "waiting", "waiting_since", "waited", "asked", "asked_card", "heard", "session_uuid", "held_from", "overran", "uncollected",
-                "rate_limited", "limited_since", "woken", "wakes"):
+                "rate_limited", "limited_since", "woken", "wakes", "unwoken"):
         task.pop(key, None)
 
 
@@ -1903,6 +1903,8 @@ def answer(cfg, task, words):
         raise Hold("Say what to answer")
     if len(words) > NOTE_MOST:
         raise Hold(f"Say it in at most {NOTE_MOST:,} characters")
+    if old := tools.outdated(agent.name, env_of(cfg, task, agent), then="answer again"):
+        raise Hold(old)
     agent.answer(work(task), task.get("session_uuid") or task["session_id"], task["session_id"], words, env_of(cfg, task, agent))
     if task["state"] == "answered":
         working_again(task)
@@ -2371,6 +2373,9 @@ def wake_rate_limited(cfg, task):
     agent = worker(task)
     if not agent.capabilities.quota or not agent.has_room(since):
         return
+    if old := tools.outdated(agent.name, env_of(cfg, task, agent)):
+        task["unwoken"] = True  # a wake first stops the session, which is still as it was: Retry wakes it (retry)
+        raise Hold(old)
     try:
         agent.answer(work(task), task["session_uuid"], task["session_id"], pass_env=env_of(cfg, task, agent))
     except tools.Copied as error:
@@ -3401,6 +3406,8 @@ def retry(cfg, task):
         task["state"] = task["held_from"]
     elif task.pop("owner_push", None):
         task["state"] = "ready"  # held for the owner to push the branch: Accept, again, needs no session
+    elif task.pop("unwoken", None):
+        task["state"] = "working"  # its session still waits at the usage limit: the next pass wakes that one
     elif task.get("held_from") == "reviewing":
         begin_review(cfg, task)
     elif task.get("held_from") == "working" and reported(task) and not task.get("uncollected"):

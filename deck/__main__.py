@@ -252,6 +252,7 @@ def agent_checks(cfg):
     it is signed in, and the roles it can take. One that a role of the deck or of a project runs warns while it is
     missing or signed out, with its fix, and passes: the deck runs with no agent and holds only the tasks that need one.
     It fails while it is older than the deck needs, which only warns for one no role runs, as an unread version does.
+    The row of an installed one has its `version`, "" unread, which Setup in VS Code shows whether or not it passes.
     Copilot has no status command; its sign-in is read for each project that runs it (copilot_checks)."""
     found = tools.agents(tuple(config.AGENTS), tasks.passed_env(cfg) if cfg else ())
     uses = role_uses(cfg)
@@ -288,6 +289,8 @@ def agent_check(name, found, uses):
         fix = f"run `{name} --version` to see why it says no version" if found["path"] and not version else ""
     row = check(f"agent-{name}", f"Agent {name}: {state}; {can}", not (old and uses), fix,
                 "; ".join(filter(None, (tools.too_old(name, version) if old else "", ", ".join(uses)))))
+    if found["path"]:
+        row["version"] = version
     return row | {"warn": True, "fix": fix} if row["ok"] and fix else row
 
 
