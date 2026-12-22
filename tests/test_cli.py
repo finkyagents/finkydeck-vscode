@@ -13,6 +13,8 @@ import io
 import json
 import os
 import plistlib
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -512,6 +514,33 @@ class InstallTest(DeckTest):
             "KeepAlive": True, "EnvironmentVariables": {}, "StandardOutPath": "/logs/deck.log",
             "StandardErrorPath": "/logs/deck.log"})  # the second, refused install rewrote it
         self.assertEqual(ran[0], ["launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)])
+
+
+class ReinstallGuideTest(DeckTest):
+    @unittest.skipUnless(sys.platform == "darwin", "the login service is a launchd job")
+    def test_the_guide_checks_the_services_own_deck_before_it_unloads_it_and_installs_with_the_same(self):
+        home = Path(self.temp.name).resolve() / "user home"
+        bin_, work, agents = home / "bin", home / "the deck", home / "Library" / "LaunchAgents"
+        for folder in (bin_, work, agents):
+            folder.mkdir(parents=True)
+        ran = home / "ran"
+        fake_command(bin_ / "launchctl", f'#!/bin/sh\necho "launchctl $*" >> {shlex.quote(str(ran))}\n')
+        python = fake_command(bin_ / "the python", f'#!/bin/sh\necho "$PWD|$FINKYDECK_HOME|$*" >> {shlex.quote(str(ran))}\n')
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with patch("pathlib.Path.home", lambda: home), patch("deck.system.subprocess.run", lambda *args, **options: done):
+            system.install_service(web.LABEL, [python, "-m", "deck", "serve"], work, {"FINKYDECK_HOME": "/deck home"}, ran)
+        guide = (ROOT / "docs" / "settings.md").read_text(encoding="utf-8").partition("### The LaunchAgent's PATH")[2]
+        blocks = re.findall(r"```sh\n(.*?)```", guide, re.DOTALL)
+        self.assertEqual(len(blocks), 2)
+        subprocess.run(["/bin/zsh", "-f", "-c", "".join(blocks)], check=True, timeout=30,
+                       env={"HOME": str(home), "PATH": f"{bin_}:/usr/bin:/bin"})
+        self.assertEqual(ran.read_text(encoding="utf-8").splitlines(), [
+            f"{work}|/deck home|-m deck doctor", f"launchctl bootout gui/{os.getuid()}/{web.LABEL}",
+            f"{work}|/deck home|-m deck install"])
+        # The extension's README leads there, in place of commands that name neither the folder, Python nor home.
+        readme = (ROOT / "vscode" / "README.md").read_text(encoding="utf-8")
+        self.assertIn("docs/settings.md#the-launchagents-path", readme)
+        self.assertNotIn("then `python3 -m deck install`", readme)
 
 
 class TasksCommandTest(ProjectTest):

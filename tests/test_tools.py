@@ -140,6 +140,15 @@ class MissingCommandTest(ToolsTest):
                 (where / "agent").unlink()
                 self.assertIn(said, str(held.exception))
 
+    @unittest.skipIf(WINDOWS, "a folder's name holds no colon on Windows")
+    def test_a_colon_in_the_folder_a_command_runs_in_does_not_hide_a_relative_folder_on_the_path(self):
+        project = self.repo / "project:copy"
+        (project / "bin").mkdir(parents=True)
+        fake_command(project / "bin" / "agent", "#!/no/such/node\n")
+        with patch.dict(os.environ, {"PATH": "bin"}), self.assertRaises(tools.Hold) as held:
+            tools.run(["agent", "stop"], cwd=project)
+        self.assertIn("`agent` cannot start", str(held.exception))
+
     def test_a_folder_that_is_gone_is_not_a_missing_command(self):
         with self.assertRaises(OSError):
             tools.run([sys.executable, "-c", ""], cwd=self.repo / "gone")

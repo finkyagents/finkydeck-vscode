@@ -15,6 +15,8 @@ import http.client
 import io
 import json
 import os
+import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -1354,12 +1356,21 @@ class ServeTest(ApiTest):
     def test_a_deck_the_login_service_starts_without_git_says_to_install_the_service_again(self):
         # A restart loads the same plist, with the same PATH, and never reads finkydeck.path.
         config.HOME.mkdir(parents=True, exist_ok=True)
+        home, python = Path(self.temp.name) / "deck home", "/opt/my python/bin/python3"
+        home.mkdir()
         with patch("deck.web.shutil.which", lambda name: None), patch.dict(web.DECK, {"managed": True}), \
+                patch.object(config, "HOME", home), patch.object(sys, "executable", python), \
                 self.assertRaises(tools.Hold) as refused:
             web.serve(self.cfg, 0)
-        self.assertIn("cannot find git on its PATH", str(refused.exception))
-        self.assertIn("`launchctl bootout gui/$(id -u)/local.finkydeck`, then `python3 -m deck install`", str(refused.exception))
-        self.assertNotIn("finkydeck.path", str(refused.exception))
+        said = str(refused.exception)
+        self.assertIn("cannot find git on its PATH", said)
+        self.assertNotIn("finkydeck.path", said)
+        # A terminal's own python3 may find no deck, or another home: each command names the service's, and the one
+        # that changes nothing comes before the service is unloaded.
+        deck = f"FINKYDECK_HOME={shlex.quote(str(home))} {shlex.quote(python)} -m deck"
+        self.assertEqual(re.findall("`(.*?)`", said)[-5:], [
+            f"cd {shlex.quote(str(web.ROOT))}", f"{deck} doctor", "git on PATH", "launchctl bootout gui/$(id -u)/local.finkydeck",
+            f"{deck} install"])
 
     def test_serve_logs_each_workflows_skill_claude_cannot_find_before_it_listens(self):
         config.HOME.mkdir(parents=True, exist_ok=True)
