@@ -3307,6 +3307,29 @@ class TasksTest(ProjectTest):
             self.assertNotIn(key, task)
         self.assertIn("waited", task)  # the time it stood at the limit does not count against stage_minutes
 
+    def test_a_session_at_its_limit_is_not_stopped_to_wake_it_with_a_claude_too_old_and_retry_wakes_that_session(self):
+        _limit, home = self.rate_limited_job()
+        woke = []
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+        room = self.windows(3, None, time.time() + 60)
+        with patch.object(Path, "home", lambda: home), patch.dict(tools._admission, room), \
+                patch("deck.tools.wake", lambda *args, **passed: woke.append(args)):
+            self.fake.versions["claude"] = "2.0.1"
+            tools._versions.clear()  # as a restart of the deck does
+            task, = self.tick("blocked")
+            self.assertEqual((task["state"], task["held_from"], woke, self.fake.stopped), ("held", "working", [], []))
+            self.assertIn("`claude` is 2.0.1, older than", task["reason"])
+            tasks.work(task).joinpath(tasks.REPORT).write_text("# Half a report\n", encoding="utf-8")
+            tasks.retry(self.cfg, task)  # not updated yet: held again, the session still as it was
+            task, = self.tick("blocked")
+            self.assertEqual((task["state"], woke), ("held", []))
+            self.fake.versions["claude"] = tools.LEAST["claude"]
+            tasks.retry(self.cfg, task)
+            task, = self.tick("blocked")
+        self.assertEqual((task["state"], woke, len(self.fake.launched)), ("working", [(tasks.work(task), "uuid-0", "id0")], 1))
+        self.assertNotIn("unwoken", task)
+
     def test_a_reading_with_only_a_weekly_window_wakes_a_rate_limited_session(self):
         # A subscription with no 5-hour limit reports only its weekly window.
         _limit, home = self.rate_limited_job()

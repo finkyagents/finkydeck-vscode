@@ -669,6 +669,23 @@ class CopilotTaskTest(ProjectTest):
             task = self.pass_until(number, lambda task: task["state"] != "queued")
         self.assertEqual((task["state"], tasks.work(task).exists()), ("working", True))
 
+    def test_an_answer_is_refused_while_copilot_is_too_old_and_runs_in_the_same_session_once_updated(self):
+        version = self.copilot.gate.with_name("version")
+        version.write_text(tools.LEAST["copilot"], encoding="utf-8")
+        self.copilot.gate.write_text("", encoding="utf-8")
+        number = tasks.add(self.cfg, "demo", "command", "Say hello", "Say hello")["id"]
+        task = self.pass_until(number, lambda task: task["state"] == "answered")
+        version.write_text("1.0.90", encoding="utf-8")
+        tools._versions.clear()  # as a restart of the deck does
+        with patch("deck.tools.version", READ_VERSION):
+            with self.assertRaisesRegex(tools.Hold, "`copilot` is 1.0.90, older than .*`copilot update`, then answer again"):
+                tasks.answer(self.cfg, task, "Say it again")
+            self.assertEqual((tasks.get(number)["state"], turns.last(turns.session_folder(task["session_id"]))), ("answered", 1))
+            version.write_text(tools.LEAST["copilot"], encoding="utf-8")
+            tasks.answer(self.cfg, task, "Say it again")
+        self.assertEqual((tasks.get(number)["session_id"], turns.last(turns.session_folder(task["session_id"]))), (task["session_id"], 2))
+        self.pass_until(number, lambda task: task["state"] == "answered")
+
     def test_a_turn_that_ends_on_an_option_copilot_does_not_know_holds_its_task_naming_it_and_the_update(self):
         refused = self.copilot.gate.with_name("refused")
         refused.write_text("--assisted-approval", encoding="utf-8")

@@ -292,6 +292,7 @@ class CommandLineTest(DeckTest):
         # An agent no role runs is reported, with nothing to fix.
         self.assertEqual((copilot["ok"], copilot.get("warn"), copilot["fix"]), (True, None, ""))
         self.assertEqual(copilot["label"], "Agent copilot: not installed; can work and review")
+        self.assertNotIn("version", copilot)
         self.assertIn("WARN Agent claude: installed, 9.9.9, signed out; can work and review - claude auth login", doctor())
         # A reviewer that is not installed warns with its install command.
         (bin_ / "codex").unlink()
@@ -310,16 +311,17 @@ class CommandLineTest(DeckTest):
         old = row("GitHub Copilot CLI 1.0.90.")
         self.assertEqual((old["ok"], old.get("warn"), old["fix"]), (False, None, "copilot update"))
         self.assertIn("installed, 1.0.90, ", old["label"])
+        self.assertEqual(old["version"], "1.0.90")
         self.assertIn(f"`copilot` is 1.0.90, older than {least}, the least the deck needs", old["detail"])
         self.assertIn("project demo's worker", old["detail"])
         unused = row("GitHub Copilot CLI 1.0.90.", uses=())
         self.assertEqual((unused["ok"], unused.get("warn"), unused["fix"]), (True, True, "copilot update"))
         for version in (least, "1.0.1000", "2.0.0"):
             new = row(f"GitHub Copilot CLI {version}.")
-            self.assertEqual((new["ok"], new.get("warn"), new["fix"]), (True, None, ""), version)
+            self.assertEqual((new["ok"], new.get("warn"), new["fix"], new["version"]), (True, None, "", version))
             self.assertIn(f"installed, {version}, ", new["label"])
         unknown = row("")
-        self.assertEqual((unknown["ok"], unknown.get("warn")), (True, True))
+        self.assertEqual((unknown["ok"], unknown.get("warn"), unknown["version"]), (True, True, ""))
         self.assertIn("version unknown", unknown["label"])
         self.assertIn("copilot --version", unknown["fix"])
 

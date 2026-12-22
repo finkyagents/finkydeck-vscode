@@ -909,7 +909,9 @@ class VersionTest(ToolsTest):
 
     def test_each_agent_s_version_is_read_from_its_own_words_in_its_own_environment(self):
         for name, printed, version in (("claude", "2.1.355 (Claude Code)\n", "2.1.355"), ("codex", "codex-cli 0.171.0\n", "0.171.0"),
-                                       ("copilot", "GitHub Copilot CLI 1.0.120.\nRun 'copilot update' to check for updates.\n", "1.0.120")):
+                                       ("copilot", "GitHub Copilot CLI 1.0.120.\nRun 'copilot update' to check for updates.\n", "1.0.120"),
+                                       ("codex", "codex-cli 0.122.0-alpha.1\n", "0.122.0-alpha.1"),
+                                       ("copilot", "GitHub Copilot CLI 1.0.104-0.\n", "1.0.104-0")):
             asked, spawn = self.says((0, printed))
             with spawn, patch.dict(os.environ, {"PATH": "/bin", "PROXY": "p", "GH_TOKEN": "gho_x"}, clear=True), \
                     patch("deck.system.startable", list):
@@ -940,6 +942,43 @@ class VersionTest(ToolsTest):
             self.assertEqual(tools.outdated("aider"), "")  # the deck passes it nothing
         self.assertEqual(asked, [])
 
+    def test_another_copy_put_at_the_agent_s_path_is_read_again(self):
+        folder = Path(self.temp.name) / "agent"
+        folder.mkdir()
+        real, link = folder / "real", folder / "copilot"
+        real.write_text("new", encoding="utf-8")
+        try:
+            link.symlink_to(real)
+        except OSError:  # Windows without the right to make one
+            link = real
+        asked, spawn = self.says((0, tools.LEAST["copilot"]), (0, "1.0.90"))
+        with spawn, patch("deck.system.program", lambda name: str(link)):
+            self.assertEqual([tools.outdated("copilot") for _ in range(2)], ["", ""])
+            self.assertEqual(len(asked), 1)
+            other = folder / "other"
+            other.write_text("old", encoding="utf-8")  # of the same size
+            kept = real.stat()
+            os.utime(other, ns=(kept.st_atime_ns, kept.st_mtime_ns))  # and time, as npm gives every file
+            other.replace(real)
+            self.assertIn("`copilot` is 1.0.90, older than", tools.outdated("copilot"))
+
+    def test_a_version_that_could_not_be_read_is_asked_for_again_after_a_while(self):
+        asked, spawn = self.says((subprocess.TimeoutExpired("copilot", 10), ""), (0, "1.0.90"))
+        with spawn:
+            self.assertEqual([tools.outdated("copilot") for _ in range(2)], ["", ""])
+            self.assertEqual(len(asked), 1)
+            later = time.time() + tools.UNREAD_SECONDS + 1
+            with patch("deck.tools.time.time", lambda: later):
+                self.assertIn("`copilot` is 1.0.90, older than", tools.outdated("copilot"))
+
+    def test_a_prerelease_of_the_least_version_is_older_than_it(self):
+        for agent, least in tools.LEAST.items():
+            release = [int(part) for part in least.split(".")]
+            above = f"{release[0]}.{release[1]}.{release[2] + 1}-alpha.1"
+            with self.subTest(agent):
+                self.assertEqual([tools.older(agent, said) for said in (f"{least}-alpha.1", f"{least}-0", least, above)],
+                                 [True, True, False, False])
+
     def test_versions_compare_as_numbers(self):
         self.assertTrue(tools.older("copilot", "1.0.90"))
         self.assertFalse(tools.older("copilot", "1.0.1000"))
@@ -956,6 +995,9 @@ class VersionTest(ToolsTest):
                 ("claude", "/opt/agents/bin/claude", "claude update"),
                 ("copilot", "/opt/homebrew/lib/node_modules/@github/copilot/npm-loader.js", "copilot update"),
                 ("codex", "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js", "npm install -g @openai/codex@latest"),
+                # Codex's own installer keeps it under CODEX_HOME, wherever that is
+                ("codex", "/opt/agents/.codex/packages/standalone/releases/0.100.0-aarch64-apple-darwin/bin/codex",
+                 system.INSTALL["codex"] if system.WINDOWS else "curl -fsSL https://chatgpt.com/codex/install.sh | sh"),
                 ("codex", "/opt/agents/bin/codex", system.INSTALL["codex"]), ("copilot", None, "copilot update")):
             with self.subTest(name=name, path=path), patch("deck.system.os.path.realpath", lambda path: path):
                 self.assertEqual(system.update_command(name, path), command)

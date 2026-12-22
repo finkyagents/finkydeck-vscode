@@ -1085,6 +1085,21 @@ test("Setup shows an agent too old for the deck with its update command as text 
                    [old.id, old.label, old.fix, old.detail, undefined, undefined]);
 });
 
+test("Setup shows each installed agent's version: too old for a role is an error, unread is a warning, and one that passes counts as neither", () => {
+  const agent = (name, version, rest) => ({ id: `agent-${name}`, label: `Agent ${name}: installed, ${version || "version unknown"}, signed in`,
+                                            fix: "", detail: "", version, ...rest });
+  const claude = agent("claude", "2.1.300", { ok: true });
+  const codex = agent("codex", "", { ok: true, warn: true, fix: "run `codex --version` to see why it says no version" });
+  const copilot = agent("copilot", "1.0.90", { ok: false, fix: "copilot update" });
+  const shown = (...checks) => model.setupRows({ report: { checks } });
+  const rows = shown(claude, codex, copilot);
+  assert.deepEqual(rows.map((r) => [r.label, r.fix, r.optional, r.passing]), [
+    [codex.label, codex.fix, true, undefined], [copilot.label, "copilot update", undefined, undefined], [claude.label, "", true, true]]);
+  assert.equal(model.setupNotice(rows), `Deck setup: ${copilot.label}. See Setup in the FinkyDeck sidebar.`);
+  assert.equal(model.setupNotice(shown(claude, codex)), "");
+  assert.deepEqual(shown({ id: "agent-codex", label: "Agent codex: not installed; can review", ok: true, fix: "" }), []);
+});
+
 test("Setup shows a warning doctor marks optional as an optional row with its fix and why, and no other warning", () => {
   const copilot = { id: "copilot-signin-demo", label: "Project demo: Copilot CLI signed in", ok: true, warn: true, fix: "copilot login",
                     detail: "The deck cannot tell: it cannot ask Windows Credential Manager", optional: true };
