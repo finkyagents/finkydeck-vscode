@@ -1449,7 +1449,8 @@ def serving(cfg, port):
     missing = [name for name in NEEDED if not shutil.which(name)]
     if missing:
         raise Hold(f"The deck runs {', '.join(NEEDED)}, and cannot find {', '.join(missing)} on its PATH. Start it "
-                   f"from a terminal where `which {missing[0]}` finds it, or put that folder on the PATH it starts with.")
+                   f"from a terminal where `which {missing[0]}` finds it, or put that folder on the PATH it starts with: in VS "
+                   "Code on macOS, with finkydeck.path.")
     for problem in skill_problems(cfg):
         print(problem, file=sys.stderr, flush=True)
     board.configure(cfg)

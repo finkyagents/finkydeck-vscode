@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -146,6 +147,10 @@ def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None
         done = spawn(command, cwd, timeout, env, pass_fds=pass_fds, **({} if raw else {"text": True, "encoding": "utf-8"}))
     except subprocess.TimeoutExpired as error:
         raise Hold(f"`{shown}` gave no answer in {timeout} seconds") from error
+    except FileNotFoundError as error:
+        if error.filename not in (None, args[0]):  # `cwd` is gone, not the command; Windows names neither
+            raise
+        raise Hold(cannot_start(args[0], env)) from error
     if done.returncode:
         detail = done.stderr or done.stdout or ""
         if isinstance(detail, bytes):  # raw
@@ -159,6 +164,14 @@ def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None
         detail = redact(detail.strip())[-400:]
         raise Hold(f"`{shown}` failed: {detail}")
     return done.stdout
+
+
+def cannot_start(name: str, env=None):
+    """Why the system found no command `name` to start with `env`, or with the deck's environment."""
+    path = os.pathsep.join(os.get_exec_path(env))
+    if Path(name).name != name or shutil.which(name, path=path):
+        return redact(f"`{name}` cannot start: it, or the program its first line names, is not there. Install it again")
+    return redact(f"`{name}` is not on the deck's PATH, which is {path}. Install it, or restart the deck with its folder on that PATH")
 
 
 def git(*args, cwd, timeout=60):

@@ -136,6 +136,10 @@
           "type": "string", "default": "", "scope": "application",
           "description": "The Python that runs the deck; it must be 3.11 or newer. Empty, or too old, means the first 3.11+ among python3.14 … python3.11 on PATH, Homebrew's python3, uv's ~/.local/bin/python3 and python3. `python3 -m deck vscode --checkout` fills in the Python it ran with."
         },
+        "finkydeck.path": {
+          "type": "array", "items": { "type": "string" }, "default": [], "scope": "application",
+          "description": "More folders the deck looks for its commands in (claude, codex, copilot, git), such as ~/.asdf/shims. Each is a full path or starts with ~/. On macOS and Linux, Start adds them after VS Code's own PATH, followed by ~/.local/bin, Homebrew's folders on macOS and /usr/local/bin, each only when it exists. Applies when the deck next starts. Not used on Windows, nor by a deck the LaunchAgent starts."
+        },
         "finkydeck.pollSeconds": {
           "type": "number", "default": 15, "minimum": 5,
           "description": "How often to read the deck's tasks."
