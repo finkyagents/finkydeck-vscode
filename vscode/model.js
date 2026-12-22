@@ -828,9 +828,11 @@ function projectFor(file, projects, platform = process.platform) {
 
 // A file's path as a new task's agent finds it in its own worktree: relative to the project, or to the
 // deck worktree (.claude/worktrees/<name>/) holding it, which is another task's checkout of the same project.
+// Windows may give those folders' names in another case.
 function checkoutPath(file, root, platform = process.platform) {
   const relative = below(file, root, platform) || "";
-  return relative.replace(/^\.claude\/worktrees\/[^/]+(\/|$)/, "") || ".";
+  const checkout = platform === "win32" ? /^\.claude\/worktrees\/[^/]+(\/|$)/i : /^\.claude\/worktrees\/[^/]+(\/|$)/;
+  return relative.replace(checkout, "") || ".";
 }
 
 const SELECTION_LIMIT = 4000;
@@ -1746,11 +1748,11 @@ function linkedPulls(task) {
 
 // A path inside a worktree, as the deck's file route takes it (tasks.parts_of): relative, no '..',
 // no empty or '.' parts, no NUL. It is git's path, with forward slashes on every system, so on Windows a
-// backslash, which would split a part there, and a drive letter are refused too. Returns the path with './'
-// prefixes dropped, or null.
+// backslash, which would split a part there, and a colon, which names a drive or a file's other stream
+// (system.path_in), are refused too. Returns the path with './' prefixes dropped, or null.
 function worktreePath(value, platform = process.platform) {
   if (typeof value !== "string" || !value || value.length > 4096 || value.includes("\0") || value.startsWith("/")) return null;
-  if (platform === "win32" && /^[A-Za-z]:|\\/.test(value)) return null;
+  if (platform === "win32" && /[:\\]/.test(value)) return null;
   const parts = value.split("/").filter((part, n) => !(part === "." && n === 0));
   if (!parts.length || parts.some((part) => !part || part === "." || part === "..")) return null;
   return parts.join("/");
