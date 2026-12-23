@@ -3746,6 +3746,28 @@ class TasksTest(ProjectTest):
         self.assertEqual((task["state"], task["round"], task["lint_fixes"], len(self.fake.launched)), ("ready", 3, 2, 3))
         self.assertEqual((self.fake.prepares, self.fake.reviews), ([], []))
 
+    def test_a_lint_round_never_recreates_a_missing_worktree_over_the_tasks_commits(self):
+        self.lint_project()
+        self.fake.lint_runs = [1]
+        self.committed()
+        task, = self.tick("done")
+        self.assertEqual(task["state"], "linting")
+        self.git_in(task, "worktree", "remove", "--force", str(tasks.work(task)))
+        def tip():
+            return tools.git("rev-parse", task["branch"], cwd=self.repo).strip()
+        task, = self.tick()
+        for _ in ("the failed lint run", "a Retry"):
+            self.assertEqual((task["state"], task["reason"], tip()), ("held", "This task has no worktree", task["head"]))
+            self.assertFalse(tasks.work(task).exists())
+            tasks.retry(self.cfg, task)
+            task, = self.tick()
+        self.assertEqual(len(self.fake.launched), 1)
+        tools.git("worktree", "add", tasks.work(task), task["branch"], cwd=self.repo)
+        tasks.retry(self.cfg, task)
+        task, = self.tick()
+        self.assertEqual((task["state"], task["round"], task["lint_fixes"], tip()), ("working", 2, 1, task["head"]))
+        self.assertIn("a.txt:1: E501", self.fake.launched[-1]["prompt"])
+
     def after_two_lint_rounds(self):
         """A dev task in its third round's session, its first two rounds sent back by failed lint runs."""
         self.cfg["review_rounds"] = 3
@@ -3841,6 +3863,23 @@ class TasksTest(ProjectTest):
                     (self.assertIn if kind == "dev" else self.assertNotIn)(sentence, text)
                     self.assertEqual("ruff check" in text, kind == "dev")
 
+    def test_the_brief_says_where_a_failed_lint_run_goes(self):
+        self.lint_project()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt") | {"branch": "deck/1"}
+        runs = "The deck runs `ruff check .` on your commits when you finish, and a failure "
+        back, owner = runs + "comes back to you", runs + "goes to the owner: run it once before you finish."
+        for rounds, changed, words in ((2, {}, back + ", at most 2 times more: run it once before you finish."),
+                                       (2, {"round": 2, "lint_fixes": 1}, back + ", at most 1 time more: run it once before you finish."),
+                                       (2, {"round": 3, "lint_fixes": 2}, owner),
+                                       (0, {}, owner),
+                                       (2, {"round": 2, "sent_back": {"round": 2, "text": ""}}, owner)):
+            with self.subTest(rounds=rounds, changed=changed):
+                self.assertIn(words, tasks.brief(self.cfg | {"lint_rounds": rounds}, task | changed))
+        with patch("deck.system.has_sandbox", return_value=False):
+            text = tasks.brief(self.cfg, task)
+        self.assertIn("Run `ruff check .` once before you finish: the deck cannot run it on this system.", text)
+        self.assertNotIn("The deck runs `ruff check .`", text)
+
     def test_a_project_with_no_lint_command_goes_from_the_session_to_the_tests(self):
         self.committed()
         task, = self.tick("done")
@@ -3864,6 +3903,8 @@ class TasksTest(ProjectTest):
         self.lint_project()
         tasks.fix(self.cfg, task)
         task, = self.tick()
+        self.assertIn("The deck runs `ruff check .` on your commits when you finish, and a failure comes back to you",
+                      self.fake.launched[-1]["prompt"])
         self.edit(task, "one\nfixed\n")
         task, = self.tick("done")
         self.assertEqual((task["state"], task["round"], tasks.lint_file(task).name), ("linting", 2, "lint-2.json"))
@@ -3878,6 +3919,8 @@ class TasksTest(ProjectTest):
         self.lint_project()
         tasks.resolve(self.cfg, task)
         task, = self.tick()
+        self.assertIn("The deck runs `ruff check .` on your commits when you finish, and a failure comes back to you",
+                      self.fake.launched[-1]["prompt"])
         main = tools.git("rev-parse", "origin/main", cwd=self.repo).strip()
         self.git_in(task, "merge", "origin/main", check=False)
         (tasks.work(task) / "a.txt").write_text("main\none\n", encoding="utf-8")
