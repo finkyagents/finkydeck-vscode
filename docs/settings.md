@@ -7,8 +7,8 @@ FinkyDeck has two kinds of settings:
 - **The extension's settings** are VS Code settings named `finkydeck.*`. They say where the deck is and
   how the extension starts and reads it.
 
-[`config.example.toml`](../config.example.toml) lists every deck setting with its default and a one-line
-help. It is generated from the deck's own schema, so it never drifts from the code.
+Each version's [`config.example.toml`](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/config.example.toml)
+lists every deck setting it has, with its default and a one-line help. It is generated from the deck's own schema, so it never drifts from the code.
 
 ## Changing `config.toml`
 
@@ -254,7 +254,7 @@ Each project is a `[projects.<name>]` table. **FinkyDeck: Add workspace folder a
 | `permission_mode` | `auto` | The permission mode of the worker's background sessions. `bypassPermissions` lets a session run any command with no prompt: the Settings tab warns under it, and `doctor` lists it as a warning that does not fail. Claude Code starts no background session in it until you have accepted its disclaimer once, by running `claude --dangerously-skip-permissions` in a terminal; `doctor` warns, and Setup lists it as optional, until its settings record that, and a task it refuses holds with that command |
 | `sandbox_read` | `[]` | More folders under your home that the tests may read |
 | `add_dirs` | `[]` | More folders the worker's sessions may read. Needs `settings`: see below |
-| `pass_env` | `[]` | More environment variables, by name, that the worker's sessions and the reviewer get from the deck's environment, such as `NODE_OPTIONS` or `HTTPS_PROXY`. `GH_*` and `GITHUB_*` names are never passed. Claude Code's one supervisor gives every background session its environment, so a Claude session gets the names of every project's `pass_env`; a Copilot turn gets its own project's: see [SECURITY.md](../SECURITY.md#secrets) |
+| `pass_env` | `[]` | More environment variables, by name, that the worker's sessions and the reviewer get from the deck's environment, such as `NODE_OPTIONS` or `HTTPS_PROXY`. `GH_*` and `GITHUB_*` names are never passed. Claude Code's one supervisor gives every background session its environment, so a Claude session gets the names of every project's `pass_env`; a Copilot turn gets its own project's: see [SECURITY.md](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/SECURITY.md#secrets) |
 | `settings` | empty | A worker settings file that the sessions load: a JSON object, inside the deck's home and outside every repository, project and task folder |
 | `remote` | `origin` | The git remote tasks fetch from and push to |
 | `merge_method` | `squash` | How Merge merges a pull request: `squash`, `merge` or `rebase` |
