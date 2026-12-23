@@ -19,7 +19,7 @@ KEY = "solo/repo:notes"
 class IssueBoardTest(ProjectTest):
     def setUp(self):
         super().setUp()
-        for kept in (board.CACHE, board.WATCHED, board.GONE, board.LISTED, board.VIEWER, board.PERSONAL, keep.FAILED):
+        for kept in (board.CACHE, board.WATCHED, board.GONE, board.LISTED, board.VIEWER, board.PERSONAL, keep.FAILED, web.STATUS):
             patcher = patch.dict(kept)
             patcher.start()
             self.addCleanup(patcher.stop)

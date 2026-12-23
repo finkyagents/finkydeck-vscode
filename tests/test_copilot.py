@@ -542,7 +542,7 @@ class CopilotLogTest(DeckTest):
         self.assertEqual(len(line), len("● bash()") + copilot.LINE_MOST)
 
     def test_claude_s_log_is_what_claude_prints(self):
-        with patch("deck.workers.shutil.which", return_value="/bin/claude"), patch("deck.tools.logs", return_value="● Read a.py\n\n"):
+        with patch("deck.system.program", return_value="/bin/claude"), patch("deck.tools.logs", return_value="● Read a.py\n\n"):
             self.assertEqual(workers.named("claude").logs("id0"), "● Read a.py\n\n")
 
 
