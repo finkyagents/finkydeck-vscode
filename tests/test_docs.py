@@ -21,8 +21,9 @@ ROOT = Path(__file__).resolve().parent.parent
 DOCS = ["README.md", "vscode/README.md", "SECURITY.md", "CONTRIBUTING.md",
         *sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "docs").glob("*.md"))]
 PLATFORM = "macOS and Windows (public preview)"
-# An inline link or image: its destination, then a title in quotes or parentheses, or none.
-LINK = re.compile(r"""\[[^\]]*\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)""")
+# An inline link or image: its destination, which spaces may precede, then a title in quotes or parentheses, or
+# none. A backslash escapes a character of the title, its closing mark included.
+LINK = re.compile(r"""\[[^\]]*\]\(\s*([^)\s]+)(?:\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?\s*\)""")
 IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
 HTML_TARGET = re.compile(r"""\b(?:href|src)=["']([^"']+)["']""")
 DEFINITION = re.compile(r"^ {0,3}\[[^\]]+\]: *(\S+)", re.MULTILINE)
