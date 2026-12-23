@@ -139,6 +139,14 @@ class GuidesTest(unittest.TestCase):
                 self.assertEqual(found, ["../SECURITY.md"])
                 self.assertIsNone(within("index.md", found[0]))
 
+    def test_an_escaped_title_or_a_space_before_the_destination_cannot_hide_a_link(self):
+        for inside in (r'''../SECURITY.md "Security \"policy\""''', "../SECURITY.md 'The deck\\'s policy'",
+                       r"../SECURITY.md (Security \(policy\))", " ../SECURITY.md", "\n  ../SECURITY.md"):
+            with self.subTest(inside=inside):
+                found = targets(f"[Security]({inside})")
+                self.assertEqual(found, ["../SECURITY.md"])
+                self.assertIsNone(within("index.md", found[0]))
+
     def test_the_quickstart_states_the_platforms_and_whose_instructions_it_links(self):
         start = " ".join(section(read("docs/index.md"), "New to FinkyDeck").split())
         self.assertIn("macOS or Windows", start)
