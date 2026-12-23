@@ -2486,14 +2486,21 @@ def agents_in_use(cfg) -> list[str]:
     return list(dict.fromkeys(used))
 
 
+def need_reading(cfg, task, limit):
+    """Raise Hold for a session stopped at a usage limit whose agent no project names any more: the deck no longer
+    reads its usage, so it would never be woken."""
+    name = worker(task).name
+    if name not in agents_in_use(cfg):
+        raise Hold(f"{workers.label(name)} stopped at a usage limit: {limit.strip().rstrip('.') or 'it gave no message'}. "
+                   "No project names it any more, so the deck does not read when it resets: Retry goes on with the project's worker.")
+
+
 def stopped_at_limit(cfg, task, limit):
     """The session stopped at a usage limit, not waiting on you: Claude Code never retries it by itself. An
-    agent whose usage the deck cannot read, or no longer reads since no project names it, would never be
-    woken, so its task is held for Retry."""
+    agent whose usage the deck cannot read, or no longer reads (need_reading), would never be woken, so its
+    task is held for Retry."""
+    need_reading(cfg, task, limit)
     agent = worker(task)
-    if agent.name not in agents_in_use(cfg):
-        raise Hold(f"{workers.label(agent.name)} stopped at a usage limit: {limit.strip().rstrip('.') or 'it gave no message'}. "
-                   "No project names it any more, so the deck does not read when it resets: Retry goes on with the project's worker.")
     if not agent.capabilities.quota:
         raise Hold(f"{agent.name} stopped at a usage limit: {limit.strip() or 'it gave no message'} "
                    "The deck cannot read when it resets: Retry once it has.")
@@ -2737,7 +2744,10 @@ def move(cfg, task, run):
     if task["project"] not in cfg["projects"]:
         orphaned(task)
     elif task["state"] == "working" and (task["launched"] >= run["listed_at"] or worker(task).name in run["unread"]):
-        pass  # launched after the listing was read, or its agent's sessions were not: the next pass follows it
+        # Launched after the listing was read, or its agent's sessions were not: the next pass follows it. One last
+        # seen at a usage limit does not wait for a listing an agent no project names, uninstalled say, may never give.
+        if task.get("rate_limited"):
+            need_reading(cfg, task, task["rate_limited"])
     elif (task.get("review_hold") and task["state"] == "reviewing" and run["slots"] <= 0
           and reviewers.enabled(cfg["projects"][task["project"]])):
         # A held review holds no slot, so queued work may have taken them all. It starts

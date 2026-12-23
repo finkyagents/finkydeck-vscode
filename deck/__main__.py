@@ -293,7 +293,7 @@ def agent_check(name, found, uses):
     if found["path"]:
         row["version"] = version
     elif uses:  # apart from `detail`, which the sidebar shows
-        row["searched"] = [redact.redact(folder) for folder in os.get_exec_path()]
+        row["searched"] = [redact.redact(folder) for folder in system.path_folders()]
     return row | {"warn": True, "fix": fix} if row["ok"] and fix else row
 
 
@@ -540,8 +540,8 @@ def doctor_command(args):
         print(mark + item["label"] + (f" - {item['fix']}" if item["fix"] else ""))
         if (not item["ok"] or item.get("warn")) and item["detail"]:
             print(f"     {item['detail']}")
-        if item.get("searched"):
-            print(f"     looked in {os.pathsep.join(item['searched'])}")
+        for folder in item.get("searched", ()):  # a line each: on Windows a folder's name may hold a semicolon
+            print(f"     looked in {folder}")
     sys.exit(0 if report["ok"] else 1)
 
 

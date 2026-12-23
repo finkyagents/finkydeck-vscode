@@ -239,6 +239,15 @@ def npm_script(launcher):
     return [node, str(Path(launcher).parent / found[1])] if found and node else None
 
 
+def path_folders():
+    """The folders PATH lists, as `program` searches them."""
+    if not WINDOWS:
+        return os.get_exec_path()
+    # Windows reads a quoted entry of PATH as one folder, a semicolon in it too, and drops the quotes
+    entries = re.findall(r'(?:[^;"]|"[^"]*"?)+', os.environ.get("PATH", ""))
+    return [folder for folder in (entry.replace('"', "") for entry in entries) if folder]
+
+
 def program(name):
     """The file that starts the command `name` from a folder PATH lists, or None. On Windows only an ending of PATHEXT
     the deck can start counts, so VS Code's shell script `code` beside its code.cmd does not, which Python 3.12.0's
@@ -247,9 +256,7 @@ def program(name):
         return shutil.which(name)
     endings = [ending for ending in (os.environ.get("PATHEXT") or ".com;.exe;.bat;.cmd").split(";")
                if ending.lower() in (".com", ".exe", *LAUNCHERS)]
-    # Windows reads a quoted entry of PATH as one folder, a semicolon in it too, and drops the quotes
-    folders = (entry.replace('"', "") for entry in re.findall(r'(?:[^;"]|"[^"]*"?)+', os.environ.get("PATH", "")))
-    for folder in filter(None, folders):
+    for folder in path_folders():
         for ending in endings:
             found = str(Path(folder) / f"{name}{ending}")
             if os.path.isfile(found):  # noqa: PTH113 -- Path.is_file before 3.14 raises on a folder it may not look into

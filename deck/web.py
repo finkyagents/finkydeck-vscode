@@ -124,7 +124,8 @@ def absent_agents(cfg):
 
 
 def look_for_agents(cfg):
-    """absent_agents, kept for the state the API serves, with where the deck looked for each in deck.log."""
+    """absent_agents, kept for the state the API serves, with where the deck looked for each in deck.log.
+    Called under tasks.LOCK, so a reload never has its answer replaced by a look at the roles from before it."""
     absent = absent_agents(cfg)
     for name in absent:
         tools.log_searched(name, os.pathsep.join(os.get_exec_path()))
@@ -224,10 +225,11 @@ def loop(cfg):
     while True:
         before = json.dumps(STATUS, sort_keys=True, default=str)
         try:
-            missing, absent, why = missing_agents(), look_for_agents(cfg), unavailable(cfg)
+            missing, why = missing_agents(), unavailable(cfg)
             with tasks.LOCK:
                 if SHUTTING.is_set():
                     return
+                absent = look_for_agents(cfg)
                 hold_missing(cfg, why)
             # With no Claude there is no Claude session list to read: a task working in one is left as it is,
             # not held as gone, and followed again once Claude is back. A turn-based agent's sessions are files.
@@ -615,6 +617,12 @@ def missing_view(cfg):
     """The agents in use that are not installed, each with its product's name and what installs it, for Setup."""
     return [{"name": name, "label": workers.PRODUCTS[name], "install": system.INSTALL[name]}
             for name in tasks.agents_in_use(cfg) if name in STATUS["missing"]]
+
+
+def searched_view(cfg, sent):
+    """GET /api/searched: the folders this deck looks for commands in, which Check setup shows. Kept out of the state,
+    as the sidebar never shows them."""
+    return {"folders": [redact.redact(folder) for folder in system.path_folders()]}
 
 
 def state_view(cfg):
@@ -1014,7 +1022,7 @@ def shutdown(cfg, sent):
     return {"stopping": True, "pid": os.getpid(), "managed": DECK["managed"]}
 
 
-DECK_CALLS = {("GET", "/api/state"): lambda cfg, sent: state_view(cfg), ("POST", "/api/task"): new_task,
+DECK_CALLS = {("GET", "/api/state"): lambda cfg, sent: state_view(cfg), ("GET", "/api/searched"): searched_view, ("POST", "/api/task"): new_task,
               ("POST", "/api/config/reload"): reload_call, ("POST", "/api/pause"): lambda cfg, sent: pause(True),
               ("POST", "/api/resume"): lambda cfg, sent: pause(False), ("POST", "/api/shutdown"): shutdown}
 
@@ -1538,7 +1546,8 @@ def serving(cfg, port):
                    "it starts with: in VS Code on macOS, with finkydeck.path.")
     for problem in skill_problems(cfg):
         print(problem, file=sys.stderr, flush=True)
-    look_for_agents(cfg)  # before the first state is read
+    with tasks.LOCK:
+        look_for_agents(cfg)  # before the first state is read
     board.configure(cfg)
     with DeckServer(("127.0.0.1", port if port is not None else cfg["port"]), Handler) as server:
         server.cfg = cfg

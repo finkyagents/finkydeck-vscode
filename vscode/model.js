@@ -565,13 +565,16 @@ function setupNotice(rows) {
   return `Deck setup: ${first.label.replace(/\.$/, "")}. ${first.action && first.fix ? `Fix it with ${first.fix} ${where}` : "See Setup in the FinkyDeck sidebar."}`;
 }
 
-// The agents a role runs that the latest Setup check did not find, each with the folders it searched. The sidebar
-// never shows those, dozens at times: Check setup's notice offers them.
+// The agents a role runs that were not found, each with the folders searched: those the running deck misses (its
+// runner.missing), in its own `folders`, then any other the latest Setup check did not find, in the check's, whose PATH
+// may differ. The sidebar never shows the folders, dozens at times: Check setup's notice offers them.
 /** @returns {{ label: string, fix: string, folders: string[] }[]} */
-function searchedFor(setup) {
+function searchedFor(setup, missing = [], folders = []) {
+  const absent = missingRows(missing);
   const checks = setup && setup.report && Array.isArray(setup.report.checks) ? setup.report.checks : [];
-  return checks.filter((c) => c && typeof c.label === "string" && Array.isArray(c.searched))
-    .map((c) => ({ label: c.label, fix: String(c.fix || ""), folders: c.searched.map(String) }));
+  return [...absent.map((row) => ({ label: row.label, fix: row.fix, folders })),
+          ...checks.filter((c) => c && typeof c.label === "string" && Array.isArray(c.searched) && !absent.some((row) => row.id === c.id))
+            .map((c) => ({ label: c.label, fix: String(c.fix || ""), folders: c.searched.map(String) }))];
 }
 
 // Whether the latest Setup check holds a check a GitHub sign-in fixes, so a sign-in is followed by a fresh check.
