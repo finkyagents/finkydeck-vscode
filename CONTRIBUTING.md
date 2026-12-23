@@ -151,6 +151,9 @@ Change those addresses in the commit that changes the version: `tests/test_docs.
 tag, and checks each file and heading against your checkout, since the tag is made only when the release is
 published.
 
+The one exception is the link in the notice at the top of [docs/index.md](docs/index.md), which names the latest
+release already published. Move it, and `PUBLISHED` in `tests/test_docs.py`, once a release is out.
+
 [docs/index.md](docs/index.md) links every guide, so a new page adds itself there. Its notice about `main` sits
 between `<!-- development-notice:start -->` and `<!-- development-notice:end -->`. A site that shows a published
 version leaves out both lines and all between them, so keep the notice whole and the lines as they are.
