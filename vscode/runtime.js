@@ -19,7 +19,8 @@ const RETRY_MS = 3000; // how long a held folder is tried again: a virus scanner
 const RETRY_EVERY = 200;
 const LEFTOVER = /^\.(tmp|old|current)-/; // what a copy or a link swap cut short leaves behind
 const LEFTOVER_MS = 10 * 60 * 1000;
-const CLAIM = "starting"; // <root>/starting: which window's Start has the copies now (claim)
+const CLAIMS = "starts"; // <root>/starts: which Start has the copies now (claim)
+const REUSED_MS = 60 * 1000; // a process that began this long after a claim was written is not the one it names
 
 // The version runtime/deck/VERSION names.
 function bundledVersion(bundled) {
@@ -83,7 +84,7 @@ async function move(from, to, retryMs) {
   }
 }
 
-// Delete a scratch folder. What is held stays, and a later start removes it as a leftover.
+// Delete a scratch file or folder. What is held stays, and a later start removes it as a leftover.
 function discard(folder) {
   try {
     fs.rmSync(folder, { recursive: true, force: true });
@@ -193,64 +194,101 @@ function pointCurrent(root, name, platform) {
   return current;
 }
 
-// What a claim holds, and whether the window that made it is gone: its process has ended, or it is too old to be a
-// Start's, as its pid may be another program's by now. Null when there is no claim.
-function claimed(file) {
+// The number of the last claim in `folder`, 0 before the first.
+function lastClaim(folder) {
+  return Math.max(0, ...fs.readdirSync(folder).filter((name) => /^[0-9]+$/.test(name)).map(Number));
+}
+
+// Whether the claim in `file` is over: given back, which leaves it empty, or its process has ended. That process is the
+// last one it names: the window that made it, or the deck the window started. `startedAt` tells when the one that has
+// its pid now began, in ms, or NaN when that is not known, and it counts as the claim's then.
+async function over(file, startedAt) {
   try {
-    const text = fs.readFileSync(file, "utf8"), pid = Number.parseInt(text, 10);
-    let gone = Date.now() - fs.statSync(file).mtimeMs > LEFTOVER_MS;
-    if (!gone && pid && pid !== process.pid) {
+    const text = fs.readFileSync(file, "utf8"), pid = Number.parseInt(text.trimEnd().split("\n").pop(), 10);
+    if (!pid) return true;
+    const latest = fs.statSync(file).mtimeMs + REUSED_MS;
+    let gone = false;
+    if (pid !== process.pid) {
       try {
         process.kill(pid, 0);
       } catch (error) {
         gone = error.code === "ESRCH";
       }
     }
-    return { text, gone };
+    if (!gone && Date.now() > latest) gone = await startedAt(pid) > latest;
+    return gone && fs.readFileSync(file, "utf8") === text; // a window may have named its deck, then ended, since the first read
   } catch {
-    return null;
+    return false; // Windows refuses the read for a moment, or a later claim removed it: look again
   }
 }
 
-// Take the copies under <root> for one Start, from before it picks one until its deck runs or has failed: a Start in
-// another window would replace or remove the copy this one is about to run. Waits up to `waitMs` for that one.
-// Returns what gives them back, or null when the other Start still has them.
-/** @param {string} root @param {number} waitMs @returns {Promise<(() => void) | null>} */
-async function claim(root, waitMs) {
-  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  const file = path.join(root, CLAIM);
-  const mine = `${process.pid} ${crypto.randomBytes(8).toString("hex")}\n`;
-  for (const until = Date.now() + waitMs; ;) {
-    try {
-      fs.writeFileSync(file, mine, { flag: "wx", mode: 0o600 });
-      return () => {
-        const now = claimed(file);
-        if (now && now.text === mine) discard(file);
-      };
-    } catch (error) {
-      const seen = claimed(file);
-      if (seen && seen.gone && dropClaim(root, file, seen.text)) continue;
-      if (seen && Date.now() >= until) return null;
-      // Windows refuses a claim that is just being removed. Any other refusal is no other window's doing.
-      if (!seen && error.code !== "EEXIST" && (!HELD.includes(error.code) || Date.now() >= until)) throw error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, RETRY_EVERY));
-  }
-}
-
-// Remove the claim of a window that is gone. It is moved aside first: when another window did the same and has made
-// its own claim since, that one is put back.
-function dropClaim(root, file, text) {
-  const aside = path.join(root, scratchName("old", CLAIM));
+// Make `temp` the claim numbered `number`, unless there is one. A claim that comes late, after others were made and
+// removed, finds a later one: it is not the last, and goes again.
+function makeClaim(folder, temp, number, until) {
+  const file = path.join(folder, String(number));
   try {
-    fs.renameSync(file, aside);
-    if (fs.readFileSync(aside, "utf8") !== text) fs.copyFileSync(aside, file, fs.constants.COPYFILE_EXCL);
-  } catch {
-    return false; // another window has it
-  } finally {
-    discard(aside);
+    fs.linkSync(temp, file); // whole at once, and refused when it is there
+  } catch (error) {
+    if (error.code === "EEXIST" || (HELD.includes(error.code) && Date.now() < until)) return null;
+    throw error;
   }
-  return true;
+  if (lastClaim(folder) === number) return file;
+  discard(file);
+  return null;
+}
+
+// Take the copies under <root> for one Start, from before it picks one until its deck runs or has ended: a Start in
+// another window would replace or remove the copy this one is about to run. Waits up to `waitMs` for that one.
+// Claims are numbered, and the last one counts. One that is over is never removed to make room: the next number is
+// made, which one window alone can do, so no window ever takes away a claim that another has just made. Returns null
+// when another Start still has the copies, else `release`, which gives them back, and `hand`, which makes the claim
+// that of the deck with that pid: it lasts until that process ends, though this window closes.
+/** @param {string} root @param {number} waitMs @param {(pid: number) => Promise<number>} [startedAt]
+ *  @returns {Promise<{ release: () => void, hand: (pid: number) => void } | null>} */
+async function claim(root, waitMs, startedAt = async () => NaN) {
+  const folder = path.join(root, CLAIMS);
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const temp = path.join(folder, scratchName("tmp", "claim"));
+  fs.writeFileSync(temp, `${process.pid}\n`, { flag: "wx", mode: 0o600 });
+  try {
+    for (const until = Date.now() + waitMs; ;) {
+      const last = lastClaim(folder);
+      const file = !last || await over(path.join(folder, String(last)), startedAt) ? makeClaim(folder, temp, last + 1, until) : null;
+      if (file) {
+        tidyClaims(folder, last);
+        return { release: () => write(() => fs.truncateSync(file)), hand: (pid) => write(() => fs.appendFileSync(file, `${pid}\n`)) };
+      }
+      if (Date.now() >= until) return null;
+      await new Promise((resolve) => setTimeout(resolve, RETRY_EVERY));
+    }
+  } finally {
+    discard(temp);
+  }
+}
+
+// Change this window's own claim. One that cannot be changed stays this window's until it closes.
+function write(change) {
+  try {
+    change();
+  } catch {
+    // held
+  }
+}
+
+// Remove the claims before `last`, which stays: a window that lists them as this one's is made still sees a late one.
+function tidyClaims(folder, last) {
+  for (const name of fs.readdirSync(folder)) {
+    const file = path.join(folder, name);
+    if (/^[0-9]+$/.test(name) ? Number(name) < last : LEFTOVER.test(name) && olderThan(file, LEFTOVER_MS)) discard(file);
+  }
+}
+
+function olderThan(file, ms) {
+  try {
+    return Date.now() - fs.statSync(file).mtimeMs > ms;
+  } catch {
+    return false;
+  }
 }
 
 // The carried deck's copy under <root>, made unless it is there already (place), and its folder. With `start`, the

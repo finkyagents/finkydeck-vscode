@@ -551,9 +551,14 @@ def public(project):
 
 def anchored(named):
     """A configured folder or file as an absolute path, or as it is with a ~ in front. A relative one is taken from
-    CODE, whatever folder the deck runs in: a deck started there took it from there, and serves from its home. Links in
-    it are not followed: a session may have put one where its worktree was, which tasks.open_work must see."""
-    return named if named.startswith("~") or Path(named).is_absolute() else os.path.normpath(CODE / named)
+    CODE, whatever folder the deck runs in: a deck started there took it from there, and serves from its home. A `..`
+    leads where the system takes it, out of the folder a link before it leads to. Links after the last one are not
+    followed: a session may have put one where its worktree was, which tasks.open_work must see."""
+    if named.startswith("~") or Path(named).is_absolute():
+        return named
+    steps = Path(named).parts
+    up = len(steps) - steps[::-1].index("..") if ".." in steps else 0
+    return str(Path(os.path.realpath(CODE.joinpath(*steps[:up]))).joinpath(*steps[up:]))
 
 
 def read():
