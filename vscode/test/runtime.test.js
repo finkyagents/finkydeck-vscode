@@ -209,6 +209,32 @@ test("when no copy can be put in place, the error names the folder and what hold
   assert.deepEqual(fs.readdirSync(root).sort(), ["0.6.0", "current"]);
 });
 
+test("one Start at a time has the copies: another waits for it, and takes over from a window that is gone", async (t) => {
+  const root = runtimeRoot(t);
+  const first = await runtime.claim(root, 0);
+  assert.ok(first);
+  assert.equal(await runtime.claim(root, 0), null);
+  const waiting = runtime.claim(root, 5000);
+  first();
+  const second = await waiting;
+  assert.ok(second);
+  first(); // given back once already: the claim is another Start's now
+  assert.equal(await runtime.claim(root, 0), null);
+  second();
+  assert.deepEqual(fs.readdirSync(root), []);
+  const file = path.join(root, "starting");
+  fs.writeFileSync(file, "999999999 a-window-that-crashed\n"); // a pid no process has
+  const third = await runtime.claim(root, 0);
+  assert.ok(third);
+  fs.utimesSync(file, 0, 0); // too old for a Start, whatever has its pid now
+  const fourth = await runtime.claim(root, 0);
+  assert.ok(fourth);
+  third();
+  assert.deepEqual(fs.readdirSync(root), ["starting"]);
+  fourth();
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
 // On Windows itself the folder cannot be renamed while that process runs; elsewhere it can. Both start the new copy.
 test("a rebuilt copy is started though another process has its working folder inside the old one", async (t) => {
   const root = runtimeRoot(t);

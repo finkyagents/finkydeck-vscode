@@ -4058,6 +4058,10 @@ class WorktreeLinkTest(ProjectTest):
                                 with self.assertRaises(tools.Hold) as refused:
                                     read()
                                 self.assertEqual(str(refused.exception), self.THROUGH)
+                            # nor does a record that names its worktree from the folder of the deck's code follow it
+                            relative = self.task | {"worktree": os.path.relpath(self.task["worktree"], self.repo.parent)}
+                            with patch("deck.config.CODE", self.repo.parent), self.assertRaisesRegex(tools.Hold, "through a link"):
+                                tasks.read_work(self.cfg, relative, "docs/a.txt")
                     finally:
                         place.unlink()
                         self.moved.rename(place)

@@ -28,22 +28,30 @@ const DECK = { started: "2026-12-09T08:01:02.1234567Z", command: "C:\\Python312\
  * @param {import("node:test").TestContext} t @param {number} count
  * @param {{ starts?: (home: string) => void, powershell?: (pid: number) => Promise<string | { stdout: string, stderr: string }>,
  *           serve?: (home: string, child: EventEmitter) => void, unanswered?: boolean, managed?: boolean, kept?: string,
- *           doctor?: (args: string[]) => Promise<string>, path?: string[] }} [given]
+ *           doctor?: (args: string[]) => Promise<string>, path?: string[], carried?: string, named?: string,
+ *           state?: () => object | null }} [given]
  *   starts: what a deck started again leaves behind; powershell: what the lookup of a pid prints; serve: Start runs,
  *   and this is what the deck it spawns does; unanswered: no one answers an error notice that offers a button;
  *   managed: the deck was last seen started by launchd; kept: the Python an earlier version found; doctor: what
- *   `deck doctor --json` prints, when it does; path: the finkydeck.path setting
+ *   `deck doctor --json` prints, when it does; path: the finkydeck.path setting; carried: the extension carries a deck 0.6.0 whose
+ *   __main__.py holds this, and runs that one; named: what the home's and the checkout's names hold; state: what the
+ *   deck answers, once it does
  */
 function windows(t, count, given = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-daemon-"));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), `finkydeck-daemon-${given.named || ""}`));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   // The checkout Start runs the deck from, and the Python it runs it with.
-  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-checkout-"));
+  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), `finkydeck-checkout-${given.named || ""}`));
   t.after(() => fs.rmSync(checkout, { recursive: true, force: true }));
+  const extension = given.carried === undefined ? home : fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-extension-"));
+  if (given.carried !== undefined) {
+    t.after(() => fs.rmSync(extension, { recursive: true, force: true }));
+    copyOf(path.join(extension, "runtime"), given.carried);
+  }
   fs.mkdirSync(path.join(checkout, "deck"));
   fs.writeFileSync(path.join(checkout, "deck", "__main__.py"), "");
   /** @type {Record<string, string | string[]>} */
-  const configured = given.serve || given.doctor ? { deckDirectory: checkout, python: PYTHON, path: given.path || [] } : {};
+  const configured = given.serve || given.doctor ? { deckDirectory: given.carried === undefined ? checkout : "", python: PYTHON, path: given.path || [] } : {};
   /** @type {string[]} */
   const notices = [];
   /** @type {Set<number>} */
@@ -125,11 +133,15 @@ function windows(t, count, given = {}) {
   });
   delete require.cache[require.resolve("../daemon")]; // loaded again, so it takes these stand-ins
   const { create } = require("../daemon");
-  const wiring = { call: async () => ({}), readState: async () => { throw DOWN; }, changed: () => {}, signIn: () => ({ ensure: async () => {} }),
+  const wiring = { call: async () => ({}), readState: async () => {
+    const state = given.state && given.state();
+    if (state) return state;
+    throw DOWN;
+  }, changed: () => {}, signIn: () => ({ ensure: async () => {} }),
                    settings: () => ({ home, url: "http://127.0.0.1:8770" }) };
   const decks = Array.from({ length: count }, () => {
     commands.push({});
-    const context = { extensionPath: home, extension: { packageJSON: { version: "0.3.0" } }, subscriptions: [],
+    const context = { extensionPath: extension, extension: { packageJSON: { version: "0.3.0" } }, subscriptions: [],
                       globalState: { get: (/** @type {string} */ key) => (given.managed && key.startsWith("finkydeck.managed:") ? true
                                                                        : key.startsWith("finkydeck.pythonFound:") ? given.kept : undefined),
                                      update: async () => {} } };
@@ -138,6 +150,14 @@ function windows(t, count, given = {}) {
     return { ...deck, commands: commands[commands.length - 1] };
   });
   return { home, checkout, notices, live, signals, decks, commands: ran, envs, started, terminals };
+}
+
+// A deck 0.6.0 in `folder`, whose __main__.py holds `text`.
+/** @param {string} folder @param {string} text */
+function copyOf(folder, text) {
+  fs.mkdirSync(path.join(folder, "deck"), { recursive: true });
+  fs.writeFileSync(path.join(folder, "deck", "VERSION"), "0.6.0\n");
+  fs.writeFileSync(path.join(folder, "deck", "__main__.py"), text);
 }
 
 async function settle() {
@@ -451,9 +471,106 @@ for (const platform of ["darwin", "win32"]) {
     for (const { cwd, env } of given) {
       assert.deepEqual([cwd, env.FINKYDECK_HOME, env.PYTHONPATH, env.PYTHONSAFEPATH], [home, home, checkout, "1"]);
     }
-    process.env.PYTHONPATH = "/opt/me/lib"; // your own folders stay, after the deck's
+    // Your own goes beside it, for the deck to put back: an empty or relative folder there would name one in the home.
+    const yours = ["", ".", "/opt/me/lib"].join(path.delimiter);
+    process.env.PYTHONPATH = yours;
     await deck.configGet();
-    assert.equal(started[started.length - 1].options.env.PYTHONPATH, `${checkout}${path.delimiter}/opt/me/lib`);
+    const { env } = started[started.length - 1].options;
+    assert.deepEqual([env.PYTHONPATH, env.FINKYDECK_PYTHONPATH], [checkout, yours]);
+  });
+}
+
+test("Reinstall opens its terminal in a home that is not there yet, having made it", async (t) => {
+  const { home, decks: [deck], terminals } = windows(t, 1, { serve: () => {} });
+  fs.rmSync(home, { recursive: true });
+  await deck.commands["finkydeck.reinstall"]();
+  assert.deepEqual(terminals.map(({ cwd }) => cwd), [home]);
+  assert.ok(fs.statSync(home).isDirectory());
+});
+
+// The folder a deck command finds its code in, as Python reads PYTHONPATH.
+/** @param {any} options */
+function codeOf({ cwd, env }) {
+  const folders = env.PYTHONPATH.split(path.delimiter);
+  assert.equal(folders.length, 1, env.PYTHONPATH);
+  return path.resolve(cwd, folders[0]);
+}
+
+test("a home or a checkout whose name holds what separates the folders of a PYTHONPATH still has its code found", async (t) => {
+  const named = `a${path.delimiter}b-`;
+  const exits = (/** @type {string} */ _home, /** @type {EventEmitter} */ child) => child.emit("exit", 1, null);
+  const bundled = windows(t, 1, { named, carried: "new\n", serve: exits });
+  assert.equal(await bundled.decks[0].start(), false);
+  await settle();
+  const deck = bundled.started.filter(({ args }) => args[1] === "deck");
+  assert.ok(deck.length);
+  for (const { options } of deck) {
+    assert.deepEqual([options.cwd, codeOf(options)], [bundled.home, path.join(bundled.home, "runtime", "0.6.0")]);
+  }
+  const checkout = windows(t, 1, { named, serve: exits });
+  await checkout.decks[0].configGet();
+  const { cwd, env } = checkout.started[checkout.started.length - 1].options;
+  // No PYTHONPATH can name it, so Python runs in it, where -m finds the code.
+  assert.deepEqual([cwd, env.FINKYDECK_HOME, env.PYTHONSAFEPATH], [checkout.checkout, checkout.home, process.env.PYTHONSAFEPATH]);
+});
+
+// A home whose runtime/0.6.0 is an older build, and which a program holds, as Windows refuses to rename it then.
+/** @param {import("node:test").TestContext} t @param {string} home */
+function heldCopy(t, home) {
+  const held = path.join(home, "runtime", "0.6.0");
+  copyOf(held, "old\n");
+  const rename = fs.renameSync;
+  t.mock.method(fs, "renameSync", (/** @type {string} */ from, /** @type {string} */ to) => {
+    if (from === held) throw Object.assign(new Error("EBUSY: resource busy or locked, rename"), { code: "EBUSY" });
+    return rename(from, to);
+  });
+  return held;
+}
+
+const mainOf = (/** @type {string} */ folder) => fs.readFileSync(path.join(folder, "deck", "__main__.py"), "utf8");
+
+/** @param {import("node:test").TestContext} t @param {Promise<any>} done */
+async function ticking(t, done) {
+  let over = false;
+  done.finally(() => { over = true; });
+  for (let wait = 0; wait < 200 && !over; wait++) {
+    await settle();
+    t.mock.timers.tick(100);
+  }
+  return done;
+}
+
+test("Start runs the rebuilt deck the extension carries from beside the old copy, while a program holds that", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let up = false;
+  const { home, decks: [deck], started } = windows(t, 1, { carried: "new\n", serve: () => { up = true; }, state: () => (up ? { deck: {} } : null) });
+  const held = heldCopy(t, home);
+  assert.equal(await ticking(t, deck.start()), true);
+  const ran = started.filter(({ args }) => ["init", "serve"].includes(args[2]));
+  assert.deepEqual(ran.map(({ args }) => args[2]), ["init", "serve"]);
+  for (const { options } of ran) {
+    assert.match(path.basename(codeOf(options)), /^0\.6\.0-[0-9a-f]{8}$/);
+    assert.equal(mainOf(codeOf(options)), "new\n");
+  }
+  assert.equal(mainOf(held), "old\n");
+});
+
+for (const runs of [true, false]) {
+  test(`two windows that Start at once beside a held copy run one copy, which stays (the first deck ${runs ? "runs" : "exits"})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    let up = false;
+    const { home, notices, decks, started } = windows(t, 2, { carried: "new\n", state: () => (up ? { deck: {} } : null), serve: (_home, child) => {
+      if (runs) up = true;
+      else child.emit("exit", 1, null);
+    } });
+    heldCopy(t, home);
+    assert.deepEqual(await ticking(t, Promise.all(decks.map((deck) => deck.start()))), [runs, runs]);
+    const served = started.filter(({ args }) => args[2] === "serve").map(({ options }) => codeOf(options));
+    assert.equal(served.length, runs ? 1 : 2);
+    assert.equal(notices.includes("The deck is already running."), runs);
+    assert.equal(new Set(served).size, 1);
+    assert.equal(mainOf(served[0]), "new\n");
+    assert.deepEqual(fs.readdirSync(path.join(home, "runtime")).sort(), ["0.6.0", path.basename(served[0]), "current"].sort());
   });
 }
 

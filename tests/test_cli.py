@@ -35,7 +35,7 @@ from support import (
 )
 from windows_gaps import skip_gaps
 
-from deck import config, github, system, tasks, tools, web
+from deck import config, events, github, system, tasks, tools, web
 
 load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
@@ -450,25 +450,60 @@ class CommandLineTest(DeckTest):
         self.assertEqual(served, [config.HOME])
 
     def test_a_deck_found_by_its_path_passes_that_path_on_to_no_command_it_starts(self):
-        mine = str(Path(self.temp.name) / "lib")
-        for given, left in ((str(ROOT), None), (os.pathsep.join([str(ROOT), mine]), mine)):
-            with self.subTest(given=given), patch.dict(os.environ, {"PYTHONPATH": given, "PYTHONSAFEPATH": "1"}):
+        mine = os.pathsep.join(["", ".", str(Path(self.temp.name) / "lib")])
+        for given, left in (({}, None), ({"FINKYDECK_PYTHONPATH": mine}, mine)):
+            with self.subTest(given=given), patch.dict(os.environ, {"PYTHONPATH": str(ROOT), "PYTHONSAFEPATH": "1", **given}):
                 self.deck("list")
-                self.assertEqual((os.environ.get("PYTHONPATH"), os.environ.get("PYTHONSAFEPATH")), (left, None))
-        # A PYTHONPATH that does not start with this deck is yours, and stays as it is.
+                self.assertEqual([os.environ.get(name) for name in ("PYTHONPATH", "PYTHONSAFEPATH", "FINKYDECK_PYTHONPATH")],
+                                 [left, None, None])
+        # A PYTHONPATH that is not this deck's folder is yours, and stays as it is.
         with patch.dict(os.environ, {"PYTHONPATH": mine, "PYTHONSAFEPATH": "1"}):
             self.deck("list")
             self.assertEqual((os.environ["PYTHONPATH"], os.environ["PYTHONSAFEPATH"]), (mine, "1"))
 
     def test_the_deck_runs_in_its_home_by_the_path_of_its_code_and_loads_nothing_from_that_home(self):
-        config.make_home()
-        (config.HOME / "json.py").write_text("raise SystemExit('loaded from the home')\n", encoding="utf-8")
-        env = {**os.environ, "FINKYDECK_HOME": str(config.HOME), "PYTHONPATH": str(ROOT), "PYTHONSAFEPATH": "1",
-               "PYTHONDONTWRITEBYTECODE": "1"}
-        done = subprocess.run([sys.executable, "-m", "deck", "config", "get", "--json"], cwd=config.HOME, env=env,
-                              capture_output=True, text=True, encoding="utf-8", timeout=60)
-        self.assertEqual((done.returncode, done.stderr), (0, ""))
-        self.assertEqual(json.loads(done.stdout)["path"], str(config.HOME / "config.toml"))
+        home = config.HOME.with_name(f"deck{os.pathsep}home")  # a folder's name may hold what separates a PYTHONPATH's
+        code = home / "runtime" / "0.6.0"
+        shutil.copytree(ROOT / "deck", code / "deck", ignore=shutil.ignore_patterns("__pycache__"))
+        (home / "json.py").write_text("raise SystemExit('loaded from the home')\n", encoding="utf-8")
+        for yours in ("", os.pathsep, ".", os.pathsep.join(["lib", "", "."])):
+            env = {**os.environ, "FINKYDECK_HOME": str(home), "PYTHONPATH": str(Path("runtime", "0.6.0")), "PYTHONSAFEPATH": "1",
+                   "FINKYDECK_PYTHONPATH": yours, "PYTHONDONTWRITEBYTECODE": "1"}
+            with self.subTest(yours=yours):
+                done = subprocess.run([sys.executable, "-m", "deck", "config", "get", "--json"], cwd=home, env=env,
+                                      capture_output=True, text=True, encoding="utf-8", timeout=60)
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
+                self.assertEqual(json.loads(done.stdout)["path"], str(home / "config.toml"))
+
+    def test_a_relative_checkout_is_the_same_one_once_the_deck_serves_from_its_home_and_reads_its_config_again(self):
+        code = Path(self.temp.name).resolve() / "code"
+        code.mkdir()
+        checkout = git_checkout(code.with_name("widgets"))
+        subprocess.run(["git", "-C", checkout, "remote", "add", "origin", "https://github.com/acme/widgets.git"], check=True)
+        text = '[projects.demo]\npath = "../widgets"\nsandbox_read = ["../kit", "~/kit"]\n'
+        text += f'settings = "../{config.HOME.name}/settings/demo.json"\n'
+        self.write_config(text)
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(code)  # as `python -m deck serve` is started
+        seen = []
+
+        def serve(cfg, _port):
+            seen.append(dict(cfg["projects"]["demo"]))
+            self.write_config(text + 'base = "origin/dev"\n')
+            web.reload(cfg)
+            seen.append(cfg["projects"]["demo"])
+        with patch("deck.config.CODE", code), patch("deck.web.serve", serve), patch.dict(events.REVS):
+            self.deck("serve")
+            self.assertEqual(Path.cwd().resolve(), config.HOME)
+            worktree = "../widgets/.claude/worktrees/deck-1"  # as a task's record names it
+            self.assertEqual(tasks.work({"id": 1, "worktree": worktree}), checkout / ".claude" / "worktrees" / "deck-1")
+            with self.assertRaisesRegex(ValueError, "already the project demo"):
+                config.add_project(checkout, "again")
+        for project in seen:
+            self.assertEqual((project["path"], project["repo"]), (checkout, "acme/widgets"))
+            self.assertEqual(project["sandbox_read"], [str(code.with_name("kit")), "~/kit"])
+            self.assertEqual(project["settings"], str(config.HOME / "settings" / "demo.json"))
+        self.assertEqual([project["base"] for project in seen], ["origin/main", "origin/dev"])
 
 
 NO_SERVICE = "Windows has no login service: there `deck install` is refused before it looks for any command"
