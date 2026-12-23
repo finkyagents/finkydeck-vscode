@@ -3,6 +3,7 @@ Claude, Codex and Copilot are faked and every transcript is made up; git runs fo
 
 import json
 import os
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -145,6 +146,65 @@ class AttemptsTest(ProjectTest):
             {"role": "explore", "ran": [ran("gpt-small")], "sessions": 1}]})
         self.assertEqual(copilot.ran_in(events[:1])["main"], [])  # what was selected is not what ran
 
+    def test_copilot_s_usage_events_alone_name_each_call_s_model_and_effort(self):
+        def usage(model, effort, **more):
+            return {"type": "assistant.usage", "data": {"model": model, "reasoningEffort": effort} | more.pop("data", {})} | more
+        events = [usage("gpt-ran", "high"), {"type": "assistant.message", "data": {"content": "x"}},
+                  usage("gpt-small", "low", agentId="a1"), usage("gpt-small", "low", data={"initiator": "sub-agent"}),
+                  usage("gpt-ran", "low"), {"type": "assistant.message", "data": {"model": "gpt-ran", "content": "x"}},
+                  {"type": "assistant.message", "data": {"model": "gpt-other", "content": "x"}}]
+        # A model only a message names is still evidence, with no effort.
+        self.assertEqual(copilot.ran_in(events)["main"], [ran("gpt-ran", "high"), ran("gpt-ran", "low"), ran("gpt-other")])
+
+    def test_a_failed_review_keeps_its_own_evidence_across_a_retry(self):
+        outputs = {"claude": json.dumps({"is_error": True, "modelUsage": {OPUS: {}}}),
+                   "copilot": json.dumps({"type": "assistant.message", "data": {"model": OPUS, "content": "x"}})}
+        for number, (agent, output) in enumerate(outputs.items()):
+            with self.subTest(agent):
+                result = Path(self.temp.name) / f"review-{number}.json"
+                failed = [sys.executable, "-c", f"print({output!r}); raise SystemExit(1)"]
+                real = tools.run
+                with inline_threads(), patch("deck.tools.run", lambda args, *rest, failed=failed, **more: real(failed, *rest, **more)), \
+                        patch.object(reviewers, "trusted_folder", lambda *_: None):
+                    reviewers.REVIEWERS[agent].start(self.repo, result, "Review it", {})
+                self.assertIn("failed", result.with_suffix(".error").read_text(encoding="utf-8"))
+                self.assertEqual(json.loads(result.with_suffix(".ran").read_text(encoding="utf-8"))["main"], [ran(OPUS)])
+        # A command that ran out of time gives what it had printed, and its message never holds it.
+        slow = [sys.executable, "-c", "import time; print('so far', flush=True); time.sleep(60)"]
+        with self.assertRaises(tools.Hold) as held:
+            tools.run(slow, timeout=5)
+        self.assertEqual((held.exception.printed.strip(), "so far" in str(held.exception).split("`")[-1]), ("so far", False))
+
+    def test_a_review_names_the_setting_its_borrowed_model_came_from(self):
+        task = {"project": "demo", "kind": "dev", "round": 2, "worker": "claude"}
+        self.project |= {"models": {}, "worker": {"agent": "claude"}, "reviewer": {"agent": "claude"}}
+
+        def source():
+            return tasks.worker_model(self.cfg, task, "claude", self.project["reviewer"])[1]
+        with patch("deck.tools.claude_model", lambda *_: "fable"):
+            self.assertEqual(source(), "Claude Code's user settings")
+            self.project["worker"] = {"agent": "claude", "model": "haiku"}
+            self.assertEqual(source(), "worker.model")
+            self.project["models"] = {"dev": "opus"}
+            self.assertEqual(source(), "models.dev")
+        task["worker_ran"] = {"agent": "claude", "model": OPUS}
+        self.assertEqual(source(), "the worker's model")
+        self.project["reviewer"] = {"agent": "claude", "model": "sonnet"}
+        self.assertEqual(source(), "reviewer.model")
+
+    def test_an_older_task_keeps_its_worker_s_request_until_a_worker_attempt_replaces_it(self):
+        old = {"state": "ready", "round": 1, "model": "opus", "effort": "high", "launched": 5.0, "worker": "claude"}
+        attempts.begin(old, "reviewer", "codex", "review", ("", ""), ("", ""))
+        old["usage"] = {"uuid-0": {OPUS: {"input": 9, "cache_read": 0, "cache_write": 0, "output": 1}}}
+        self.assertIn(f"Recorded tokens, from the worker transcripts available, helpers included: {OPUS} 9 in (0 cached), 1 out",
+                      web.notes(old | {"kind": "dev", "project": "demo"}))
+        self.assertIn("Requested opus at high effort; what it ran on was not recorded", attempts.glance(old))
+        review, legacy = attempts.view(old)
+        self.assertEqual((legacy["at"], legacy["title"], legacy["facts"]), (5.0, "Session from before attempts were kept, Claude", [
+            ["Requested", "opus at high effort"], ["Observed", "unknown"]]))
+        attempts.begin(old, "worker", "claude", "revise", ("sonnet", "models.revise"), ("", ""))
+        self.assertEqual((len(attempts.view(old)), attempts.glance(old)[0][:8]), (2, "Revision"))
+
     def test_a_transcript_s_odd_names_are_left_out(self):
         self.transcript(0, reply("sk-ant-" + "api03-" + "a" * 40), reply(["x"]), reply("--flag"), reply(OPUS, "Say hi"))
         self.assertEqual(tools.session_ran("uuid-0"), {"main": [ran(OPUS)], "helpers": []})
@@ -152,8 +212,7 @@ class AttemptsTest(ProjectTest):
 
     def test_an_older_record_and_the_details_a_later_attempt_may_carry_are_shown(self):
         old = {"id": 1, "state": "ready", "round": 1, "model": "opus", "review": {"verdict": "APPROVED", "summary": "Fine.", "round": 1}}
-        self.assertEqual((attempts.view(old), attempts.glance(old)), ([], [
-            "Requested opus at its default effort; what it ran on was not recorded"]))
+        self.assertEqual(attempts.glance(old), ["Requested opus at its default effort; what it ran on was not recorded"])
         details = {"profile": "Critical", "override": "set on this task", "escalation": {
             "by": "automatic", "reason": "two failed test runs", "usage": "1.2M tokens",
             "previous": {"model": "sonnet", "effort": "medium"}, "requested": {"model": "opus", "effort": "high"}}}

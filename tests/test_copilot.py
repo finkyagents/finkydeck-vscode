@@ -582,6 +582,17 @@ class CopilotTaskTest(ProjectTest):
         self.assertEqual((task["state"], len(self.fake.reviews), self.fake.launched), ("ready", 1, []))
         self.assertEqual(json.loads(tasks.review_file(task).read_text(encoding="utf-8"))["verdict"], "APPROVED")
 
+    def test_a_worker_rejected_before_it_is_listed_keeps_what_its_turn_shows_it_ran_on(self):
+        number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")["id"]
+        tasks.tick(self.cfg, [], None)
+        task = tasks.get(number)
+        self.assertEqual((task["state"], task.get("session_uuid")), ("working", None))
+        FakeCopilot.args(number, task["session_id"], 1)  # the turn has begun
+        with open(turns.session_folder(task["session_id"]) / "1.jsonl", "a", encoding="utf-8") as file:
+            file.write(json.dumps({"type": "assistant.usage", "data": {"model": "gpt-6-luna", "reasoningEffort": "low"}}) + "\n")
+        tasks.reject(self.cfg, task)
+        self.assertEqual(tasks.get(number)["attempts"][-1]["observed"]["main"], [{"model": "gpt-6-luna", "effort": "low"}])
+
     def test_a_dev_stage_on_copilot_runs_the_skill_from_the_skills_path_as_a_copy_outside_the_worktree(self):
         skills = Path(self.temp.name).resolve() / "dev-skills"
         source = self.skill(skills, "build-it", "Write the tests first.\n")
