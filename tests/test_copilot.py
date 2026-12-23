@@ -522,6 +522,13 @@ class CopilotLogTest(DeckTest):
                 self.assertEqual(copilot.telling({"path": path}), line)
         self.assertEqual(copilot.telling("*** Begin Patch\n*** Update File: a\u2028b\n*** End Patch\n"), "a⟨U+2028⟩b")
 
+    def test_a_path_of_nothing_but_separators_is_shown_and_an_empty_one_is_passed_over(self):
+        for path, line in (("\n", "● view(↵)"), ("\t", "● view(⇥)"), (" ", "● view( )"), ("", "● view")):
+            with self.subTest(path=path):
+                call = {"type": "tool.execution_start", "data": {"toolName": "view", "arguments": {"path": path}}}
+                self.assertEqual(self.worker.shown([call]), [line])
+        self.assertEqual(copilot.telling({"command": "", "path": "\n"}), "↵")
+
     def test_a_patch_with_windows_line_ends_names_its_files(self):
         patch_text = "*** Begin Patch\r\n*** Update File: a.py\r\n*** Move to: b.py\r\n@@\r\n*** Add File: c.py\r\n+1\r\n"
         self.assertEqual(copilot.telling(patch_text), "a.py → b.py, c.py")
