@@ -46,7 +46,7 @@ class AgentNames(unittest.TestCase):
         self.assertEqual(web.status(on | {"state": "ready", "review": revise}),
                          ("warn", "Yours to judge: Copilot still asks for changes"))
         self.assertEqual(tasks.state_label(on | {"state": "answered"}), "Copilot replied")
-        self.assertIn("Runs on Copilot's default model at high effort", web.notes(on | {"state": "working", "effort": "high"}))
+        self.assertIn("Requested Copilot's default model at high effort; what it ran on was not recorded", web.notes(on | {"state": "working", "effort": "high"}))
 
     def test_the_brief_and_a_revision_note_name_the_projects_reviewer(self):
         self.assertIn("a review command: Copilot reviews the branch once you finish", tasks.built_in({"reviewer": {"agent": "copilot"}}))
