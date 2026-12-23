@@ -321,6 +321,7 @@ class LauncherTest(unittest.TestCase):
             (folder / "codex").chmod(0o755)
             (folder / "codex.cmd").write_text(NPM_LAUNCHER.format(script=script), encoding="utf-8", newline="")
             (folder / "node.exe").write_text("", encoding="utf-8")
+            package_script(folder, script)
             with patch.object(system, "WINDOWS", True), patch.dict(os.environ, {"PATH": npm, "PATHEXT": ".exe;.cmd"}), \
                     patch("shutil.which", lambda name: str(folder / name)), \
                     patch("deck.tools.exit_says", return_value=True), patch("deck.tools.version", return_value="0.100.0"):
@@ -459,7 +460,8 @@ class AgentCopyTest(unittest.TestCase):
 
     def test_a_copy_found_through_a_relative_folder_of_path_is_named_from_the_deck_s_folder(self):
         """A turn's waiter runs in another folder than the deck, from where a relative name leads elsewhere."""
-        exe, node, npm = self.put("winget", "copilot.EXE"), self.put("node", "node.EXE"), self.npm()
+        exe, node = self.put("winget", "copilot.EXE"), self.put("node", "node.EXE")
+        self.npm()
         with contextlib.chdir(self.root):
             here = Path.cwd()
             for folders, starts in ((("winget",), [exe]),

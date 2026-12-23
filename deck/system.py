@@ -229,12 +229,12 @@ def resolved(args):
 
 def npm_script(launcher):
     """The node and the script the npm launcher `launcher` starts, the node beside it first as the launcher takes it;
-    None for a launcher of another kind, which runs as it is, or with no node to start. A node that is a launcher
+    None for a launcher of another kind, which runs as it is, or with no script or node to start. A node that is a launcher
     itself does not count: cmd.exe would read the prompt after all."""
     script = npm_target(launcher)
     beside = Path(launcher).parent / "node.exe"
     node = str(beside) if beside.is_file() else next((file for file in programs("node") if not file.lower().endswith(LAUNCHERS)), None)
-    return [node, script] if script and node else None
+    return [node, script] if script and node and os.path.isfile(script) else None  # noqa: PTH113 -- as in programs
 
 
 def npm_target(launcher):
@@ -252,7 +252,9 @@ def refuses_prompt(path):
     launcher whose script the deck starts with node can."""
     if not (WINDOWS and path.lower().endswith(LAUNCHERS)) or npm_script(path):
         return ""
-    if npm_target(path):
+    if script := npm_target(path):
+        if not os.path.isfile(script):  # noqa: PTH113 -- as in programs
+            return f"npm's launcher starts a script that is not there, {script}"
         return "npm's launcher needs node, and there is no node.exe beside it or on the deck's PATH"
     return "Windows runs this launcher through cmd.exe, which cannot pass on a prompt with a line break"
 
@@ -290,12 +292,13 @@ def program(name):
 def programs(name):
     """Every file on Windows that starts the command `name` from a folder PATH lists, in its order. Only an ending of
     PATHEXT the deck can start counts, so VS Code's shell script `code` beside its code.cmd does not, which Python
-    3.12.0's shutil.which takes; nor does a file in the working folder, which shutil.which looks in first."""
+    3.12.0's shutil.which takes; nor does a file in the working folder, which shutil.which looks in first. Each file is
+    named in full: a turn's waiter runs in another folder, from where a relative entry of PATH leads elsewhere."""
     endings = [ending for ending in (os.environ.get("PATHEXT") or ".com;.exe;.bat;.cmd").split(";")
                if ending.lower() in (".com", ".exe", *LAUNCHERS)]
     for folder in path_folders():
         for ending in endings:
-            found = str(Path(folder) / f"{name}{ending}")
+            found = os.path.abspath(Path(folder) / f"{name}{ending}")  # noqa: PTH100 -- resolve follows links
             if os.path.isfile(found):  # noqa: PTH113 -- Path.is_file before 3.14 raises on a folder it may not look into
                 yield found
 
