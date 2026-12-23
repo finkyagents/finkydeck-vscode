@@ -76,6 +76,15 @@ def escalated(how):
         how.get("reason"), how.get("usage") and f"usage {how['usage']}")))
 
 
+def unrecorded(task):
+    """The request of a task's last session, as an attempt, when its worker started before attempts were kept and none
+    has started since; else None."""
+    if latest(task, "worker") or not (task.get("model") or task.get("effort")):
+        return None
+    return {"role": "worker", "agent": workers.named(task.get("worker", "")).name, "at": task.get("launched"),
+            "model": task.get("model", ""), "effort": task.get("effort", "")}
+
+
 def facts(task, attempt):
     """What to show of an attempt, as [label, text] pairs."""
     if attempt.get("skipped"):
@@ -92,16 +101,21 @@ def facts(task, attempt):
 def view(task):
     """The attempts for the task's page, newest first."""
     kept = ("role", "agent", "stage", "round", "at", "model", "effort", "source", "observed", "skipped")
-    return [{key: item.get(key) for key in kept} | {"title": title(item), "facts": facts(task, item)}
-            for item in reversed(task.get("attempts") or [])]
+    found = [{key: item.get(key) for key in kept} | {"title": title(item), "facts": facts(task, item)}
+             for item in reversed(task.get("attempts") or [])]
+    if last := unrecorded(task):
+        found.append({key: last.get(key) for key in kept} | {
+            "title": f"Session from before attempts were kept, {workers.label(last['agent'])}",
+            "facts": [["Requested", redact.redact(requested(last))], ["Observed", "unknown"]]})
+    return found
 
 
 def glance(task):
-    """A line for each role's latest attempt. A task from before attempts were kept has only its last launch's request."""
+    """A line for each role's latest attempt, and the request of a worker that started before attempts were kept."""
     found = []
     for attempt in filter(None, (latest(task, role) for role in LIVE)):
         said = f"skipped, {attempt['skipped']}" if attempt.get("skipped") else f"requested {requested(attempt)}; observed {observed(task, attempt)}"
         found.append(f"{title(attempt)}: {said}")
-    if not task.get("attempts") and (task.get("model") or task.get("effort")):
-        found.append(f"Requested {requested(task | {'agent': workers.named(task.get('worker', '')).name})}; what it ran on was not recorded")
+    if last := unrecorded(task):
+        found.insert(0, f"Requested {requested(last)}; what it ran on was not recorded")
     return found

@@ -1871,14 +1871,21 @@ def worker_model(cfg, task, reviewer, settings):
     """The reviewer role's `settings`, with the model the task's worker ran when the reviewer is on the worker's own
     agent and names no model of its own, so the review is as capable as the work: the one it ran outside a revision
     round (finish_turn), which a reload of the config since cannot change, while that round's worker was on the
-    reviewer's agent; else the stage's or worker role's model as on the first round (profile), else the one Claude
-    Code's user settings save, which a Claude review's --restricted would skip."""
-    if settings.get("model") or reviewer != worker(task).name:
-        return settings
+    reviewer's agent; else the stage's or worker role's model as on the first round (asked_for), else the one Claude
+    Code's user settings save, which a Claude review's --restricted would skip. With them, where that model comes
+    from: "" when none is named."""
+    if settings.get("model"):
+        return settings, "reviewer.model"
+    if reviewer != worker(task).name:
+        return settings, ""
     ran = task.get("worker_ran") or {}
-    model = ((ran.get("agent") == reviewer and ran.get("model")) or profile(cfg, task | {"round": 1})[0]
-             or (tools.claude_model(passed_env(cfg)) if reviewer == "claude" else ""))
-    return settings | {"model": model} if model else settings
+    if ran.get("agent") == reviewer and ran.get("model"):
+        model, source = ran["model"], "the worker's model"
+    else:
+        model, source = asked_for(cfg, task | {"round": 1})[0]
+        if not model and reviewer == "claude":
+            model, source = tools.claude_model(passed_env(cfg)), f"{workers.label(reviewer)}'s user settings"
+    return (settings | {"model": model}, source) if model else (settings, "")
 
 
 def observe(task):
@@ -1888,6 +1895,15 @@ def observe(task):
     if attempt and task.get("session_uuid") and attempt.get("session") == task.get("session_id"):
         with contextlib.suppress(OSError, ValueError):
             attempts.note(attempt, worker(task).ran(task["session_uuid"]))
+
+
+def find_uuid(cfg, task):
+    """A session stopped before any listing has no session_uuid yet, which its evidence is read by: take it from its
+    agent's list, when that can be read."""
+    if not task.get("session_uuid"):
+        with contextlib.suppress(Hold, OSError, ValueError):
+            listed_now = worker(task).sessions(passed_env(cfg))
+            task["session_uuid"] = next((item.get("sessionId") for item in listed_now if item.get("id") == task["session_id"]), None)
 
 
 def count_usage(task):
@@ -2241,8 +2257,7 @@ def begin_review(cfg, task):
         task.pop("review_hold", None)
         return
     reviewer, settings = reviewers.chosen(project)
-    source = "reviewer.model" if settings.get("model") else "the worker's model"
-    settings = worker_model(cfg, task, reviewer.name, settings)
+    settings, source = worker_model(cfg, task, reviewer.name, settings)
     task["reviewer"] = reviewer.name
     if why := cannot_start(cfg, task, "reviewer", reviewer.name):
         # Held as a review that has not started, whichever stage began it: Retry begins it again.
@@ -3561,6 +3576,7 @@ def reject(cfg, task):
     elif task.get("session_id") and task["state"] == "working":
         with contextlib.suppress(Hold):
             worker(task).stop(task["session_id"], passed_env(cfg))
+        find_uuid(cfg, task)
         observe(task)
     finish(cfg, task, "rejected")
     save(task)

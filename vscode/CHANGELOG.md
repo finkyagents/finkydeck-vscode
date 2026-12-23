@@ -7,7 +7,8 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 - A task's page has an **Attempts** tab: for each session and review, the model and effort the deck requested, the
   setting they came from, and what the agent's own records show it ran on, with its helpers apart. What the records do
   not show reads `unknown`, as for every Codex review. The page's header has the latest session and review, and says
-  that its token totals count every session and helper. A task from before this keeps only its last request.
+  that its token totals are what the worker transcripts available record, helpers included. A task from before this keeps
+  only its last request.
 
 ## 0.3.0 (preview)
 

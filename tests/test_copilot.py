@@ -588,7 +588,7 @@ class CopilotTaskTest(ProjectTest):
         task = tasks.get(number)
         self.assertEqual((task["state"], task.get("session_uuid")), ("working", None))
         FakeCopilot.args(number, task["session_id"], 1)  # the turn has begun
-        with open(turns.session_folder(task["session_id"]) / "1.jsonl", "a", encoding="utf-8") as file:
+        with (turns.session_folder(task["session_id"]) / "1.jsonl").open("a", encoding="utf-8") as file:
             file.write(json.dumps({"type": "assistant.usage", "data": {"model": "gpt-6-luna", "reasoningEffort": "low"}}) + "\n")
         tasks.reject(self.cfg, task)
         self.assertEqual(tasks.get(number)["attempts"][-1]["observed"]["main"], [{"model": "gpt-6-luna", "effort": "low"}])

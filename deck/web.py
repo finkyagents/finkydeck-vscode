@@ -513,7 +513,7 @@ def notes(task):
     found += attempts.glance(task)
     tokens = token_totals(task)
     if tokens:
-        found.append("Tokens, all sessions and their helpers: " + "; ".join(
+        found.append("Recorded tokens, from the worker transcripts available, helpers included: " + "; ".join(
             f"{model} {short(sum(counts.values()) - counts['output'])} in ({short(counts['cache_read'])} cached), "
             f"{short(counts['output'])} out" for model, counts in tokens.items()))
     return found

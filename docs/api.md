@@ -83,14 +83,15 @@ event.
 ### Attempts
 
 `attempts` in `GET /api/task/<id>` has an entry for each session and review the deck started for the task, newest
-first, and one for each review it skipped. It is empty for a task from before the deck kept them. An entry keeps what
-it was started with, whatever the settings say later:
+first, and one for each review it skipped. An entry keeps what it was started with, whatever the settings say later.
+A task whose worker started before the deck kept them, and has started none since, also lists that session's request,
+with no `source`, `stage` or `round`:
 
 | Field | What it holds |
 |---|---|
 | `role`, `agent`, `stage`, `round`, `at` | `worker` or `reviewer`, the agent, what it was for (the task's kind, `tickets`, `revise`, `fix`, `resolve`, `review` or `recheck`), the round and when it started |
 | `model`, `effort` | What the deck asked for; empty is the agent's own default |
-| `source` | `{model, effort}`: the setting each came from, such as `models.dev`; `the worker's model` when a reviewer on the worker's agent names none |
+| `source` | `{model, effort}`: the setting each came from, such as `models.dev`. A reviewer on the worker's agent that names no model takes `the worker's model`, the worker's setting or `Claude's user settings` |
 | `observed` | What it was seen to run on, or `null` when nothing shows it: `main`, a `{model, effort}` for each change within the session, and `helpers`, `{role, ran, sessions}` for the subagents. An effort the agent did not report is empty |
 | `skipped` | Why a round got no review, else `null` |
 | `title`, `facts` | The same in words: a heading, and `[label, text]` pairs, which the task page shows |
@@ -100,11 +101,11 @@ What each agent shows of an attempt, read once it ends:
 | Attempt | Model | Effort |
 |---|---|---|
 | Claude Code session | Its own replies in the transcript | The same replies, when they name one |
-| Copilot session or review | Its own messages in the turn's events | Its usage events, when it prints them |
+| Copilot session or review | Its usage events, else its own messages in the turn's events | Its usage events, when it prints them |
 | Claude Code review | The one model whose tokens the result counts; unknown when it counts several | Unknown |
 | Codex review | Unknown: `codex exec` does not report it | Unknown |
 
-An approval does not make an unknown model known, and the deck never fills one in from what it asked for.
+A review that fails or runs out of time keeps what its output showed. An approval does not make an unknown model known, and the deck never fills one in from what it asked for.
 
 ## The board
 

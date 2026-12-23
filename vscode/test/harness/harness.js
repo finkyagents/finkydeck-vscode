@@ -356,7 +356,7 @@
       "Lines against the base after round 2: +48/\u22123 src · +91/\u22120 tests · +0/\u22120 test data · +4/\u22121 other",
       "Unblocked: #42, #48", "<b>A note</b> stays text", "Revision, round 2, Claude: requested sonnet at medium effort; observed claude-sonnet-5-5 at medium effort",
       "Recheck, round 2, Codex: requested gpt-6.2-sol at low effort; observed unknown",
-      "Tokens, all sessions and their helpers: claude-opus-5-5 1.2M in (1.1M cached), 42k out; claude-sonnet-5-5 310k in (280k cached), 9k out; claude-opus-5-4 80k in (60k cached), 3k out"], tickets_task: 52,
+      "Recorded tokens, from the worker transcripts available, helpers included: claude-opus-5-5 1.2M in (1.1M cached), 42k out; claude-sonnet-5-5 310k in (280k cached), 9k out; claude-opus-5-4 80k in (60k cached), 3k out"], tickets_task: 52,
     attempts: [
       {"title": "Review, round 3", "at": 1796727000, "facts": [["Skipped", "a Resolve or Fix checks round is not reviewed"]]},
       {"title": "Check fix, round 3, Claude", "at": 1796726000, "facts": [["Requested", "opus at high effort"], ["Source", "model from models.dev, effort from worker.effort"], ["Observed", "unknown"], ["Profile", "Critical"], ["Escalation", "automatic, from sonnet at medium effort to opus at high effort; two failed test runs; usage 1.2M tokens"]]},

@@ -89,8 +89,14 @@ class Claude:
         def work():
             words = prompt + issue_of(issue) + diff_of(git, commits, "Claude")
             # Named in a failure's message as "claude -p": its last argument is the whole prompt and diff.
-            out = tools.run([*args, words], cwd, timeout=timeout, shown="claude -p", env=env)
-            tools.note_ran(result, counted(out))
+            out = ""
+            try:
+                out = tools.run([*args, words], cwd, timeout=timeout, shown="claude -p", env=env)
+            except tools.Hold as error:
+                out = error.printed
+                raise
+            finally:  # a review that failed may still say what it ran on
+                tools.note_ran(result, counted(out))
             return structured(out)
 
         tools.review_in_thread(result, work)
@@ -198,9 +204,15 @@ class Copilot:
                     "--disallow-temp-dir", "--no-ask-user", "--no-experimental", *options]
             left = max(1, round(ends - time.monotonic()))
             # Named in a failure's message as "copilot -p": its first arguments are the whole prompt and diff.
-            out = tools.run(args, cwd, timeout=left, shown="copilot -p", env=env)
-            lines.extend(out.splitlines())
-            tools.note_ran(result, copilot.ran_in(turns.objects(lines)))
+            out = ""
+            try:
+                out = tools.run(args, cwd, timeout=left, shown="copilot -p", env=env)
+            except tools.Hold as error:
+                out = error.printed
+                raise
+            finally:  # a turn that failed may still say what it ran on
+                lines.extend(out.splitlines())
+                tools.note_ran(result, copilot.ran_in(turns.objects(lines)))
             return reply_of(out)
 
         def work():

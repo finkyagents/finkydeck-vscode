@@ -164,7 +164,7 @@ class AttemptsTest(ProjectTest):
                 result = Path(self.temp.name) / f"review-{number}.json"
                 failed = [sys.executable, "-c", f"print({output!r}); raise SystemExit(1)"]
                 real = tools.run
-                with inline_threads(), patch("deck.tools.run", lambda args, *rest, failed=failed, **more: real(failed, *rest, **more)), \
+                with inline_threads(), patch("deck.tools.run", lambda args, *rest, failed=failed, real=real, **more: real(failed, *rest, **more)), \
                         patch.object(reviewers, "trusted_folder", lambda *_: None):
                     reviewers.REVIEWERS[agent].start(self.repo, result, "Review it", {})
                 self.assertIn("failed", result.with_suffix(".error").read_text(encoding="utf-8"))
@@ -182,7 +182,7 @@ class AttemptsTest(ProjectTest):
         def source():
             return tasks.worker_model(self.cfg, task, "claude", self.project["reviewer"])[1]
         with patch("deck.tools.claude_model", lambda *_: "fable"):
-            self.assertEqual(source(), "Claude Code's user settings")
+            self.assertEqual(source(), "Claude's user settings")
             self.project["worker"] = {"agent": "claude", "model": "haiku"}
             self.assertEqual(source(), "worker.model")
             self.project["models"] = {"dev": "opus"}
@@ -199,7 +199,7 @@ class AttemptsTest(ProjectTest):
         self.assertIn(f"Recorded tokens, from the worker transcripts available, helpers included: {OPUS} 9 in (0 cached), 1 out",
                       web.notes(old | {"kind": "dev", "project": "demo"}))
         self.assertIn("Requested opus at high effort; what it ran on was not recorded", attempts.glance(old))
-        review, legacy = attempts.view(old)
+        _, legacy = attempts.view(old)
         self.assertEqual((legacy["at"], legacy["title"], legacy["facts"]), (5.0, "Session from before attempts were kept, Claude", [
             ["Requested", "opus at high effort"], ["Observed", "unknown"]]))
         attempts.begin(old, "worker", "claude", "revise", ("sonnet", "models.revise"), ("", ""))

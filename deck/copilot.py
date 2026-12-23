@@ -8,8 +8,9 @@ A turn's standard output is one JSON event per line (--output-format=json). The 
                             or the patch itself for apply_patch
   session.usage_checkpoint  data.totalNanoAiu: the AI credits the session has used so far, over all its turns,
                             in nano AIU (10^9 to a credit)
-  assistant.message         data.model too: the model that wrote it; agentId names the helper it is from, if one
-  assistant.usage           data.model and data.reasoningEffort: the effort a model was called at
+  assistant.message         data.model too, when given: the model that wrote it; agentId names the helper it is from
+  assistant.usage           one for each model call: data.model and data.reasoningEffort, with agentId or
+                            data.initiator "sub-agent" on a helper's
   subagent.completed        data.agentName and data.model: a helper and what it ran on
   session.error             data.message: why a model call failed, such as a rate limit
   result                    sessionId and exitCode, last
@@ -153,12 +154,14 @@ class Copilot(turns.Turns):
 
 
 def ran_in(events):
-    """What Copilot's events show the session ran on, {main, helpers}: the main agent's own messages name its model.
-    What session.start selected is only what was asked for."""
+    """What Copilot's events show the session ran on, {main, helpers}: the main agent's own calls, in order, each with
+    its effort, and a model that only its messages name, with none. What session.start selected is only what was asked
+    for."""
     named = [(event.get("type"), event["data"], event.get("agentId")) for event in events if isinstance(event.get("data"), dict)]
-    efforts = {str(data.get("model")): data.get("reasoningEffort") for kind, data, helper in named if kind == "assistant.usage" and not helper}
-    return {"main": tools.ran_on((data.get("model"), efforts.get(str(data.get("model"))))
-                                 for kind, data, helper in named if kind == "assistant.message" and not helper),
+    main = [(kind, data) for kind, data, helper in named if not helper and data.get("initiator") != "sub-agent"]
+    called = {str(data.get("model")) for kind, data in main if kind == "assistant.usage"}
+    return {"main": tools.ran_on((data.get("model"), data.get("reasoningEffort")) for kind, data in main
+                                 if kind == "assistant.usage" or (kind == "assistant.message" and str(data.get("model")) not in called)),
             "helpers": tools.helpers_on((data.get("agentName"), [(data.get("model"), "")])
                                         for kind, data, _ in named if kind == "subagent.completed")}
 

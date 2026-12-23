@@ -32,6 +32,11 @@ USAGE = ["claude", "-p", "--restricted", "--strict-mcp-config", "--mcp-config", 
 class Hold(Exception):
     """The task, or the whole queue, needs the owner's attention."""
 
+    def __init__(self, *args, printed=""):
+        super().__init__(*args)
+        # What a command that failed had written to its standard output, for the caller alone: no message holds it.
+        self.printed = printed if isinstance(printed, str) else ""
+
 
 class Stopping(Exception):
     """The deck is stopping. Not a Hold, so nothing is parked for it; the work runs again after a start."""
@@ -157,7 +162,7 @@ def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None
     try:
         done = spawn(command, cwd, timeout, env, pass_fds=pass_fds, **({} if raw else {"text": True, "encoding": "utf-8"}))
     except subprocess.TimeoutExpired as error:
-        raise Hold(f"`{shown}` gave no answer in {timeout} seconds") from error
+        raise Hold(f"`{shown}` gave no answer in {timeout} seconds", printed=error.output) from error
     except FileNotFoundError as error:
         if error.filename not in (None, args[0]):  # `cwd` is gone, not the command; Windows names neither
             raise
@@ -173,7 +178,7 @@ def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None
         # What gh, git and claude print on failure ends up in the task, the sidebar and deck.log: redacted
         # before it is cut, so a cut never leaves half a secret that no longer matches.
         detail = redact(detail.strip())[-400:]
-        raise Hold(f"`{shown}` failed: {detail}")
+        raise Hold(f"`{shown}` failed: {detail}", printed=done.stdout)
     return done.stdout
 
 
