@@ -148,7 +148,7 @@ def telling(arguments):
     if isinstance(arguments, str):
         text = ", ".join(" → ".join(filter(None, names)) for names in PATCHED.findall(arguments))
     elif isinstance(arguments, dict):
-        text = next((value for key in TELLING if isinstance(value := arguments.get(key), str) and value.strip()), "")
+        text = next((value for key in TELLING if isinstance(value := arguments.get(key), str) and value), "")
     else:
         text = ""
     # Redacted before it is cut: what is left of a secret cut short no longer reads as one.
