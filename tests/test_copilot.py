@@ -505,10 +505,22 @@ class CopilotLogTest(DeckTest):
             self.assertEqual(self.worker.logs(self.SESSION), f"{self.heading(1, 'running')}\n● Reading.")
 
     def test_a_command_keeps_its_spaces_and_shows_its_line_breaks_and_tabs(self):
-        for command, line in (("printf 'a  b'", "printf 'a  b'"), ("cd /tmp\nrm -r x\n", "cd /tmp↵rm -r x"),
-                              ("cd a\r\nls", "cd a↵ls"), ("printf 'a\tb\\n'", "printf 'a⇥b\\n'")):
+        for command, line in (("printf 'a  b'", "printf 'a  b'"), ("cd /tmp\nrm -r x\n", "cd /tmp↵rm -r x↵"),
+                              ("cd a\r\nls", "cd a⟨U+000D⟩↵ls"), ("printf 'a\tb\\n'", "printf 'a⇥b\\n'")):
             with self.subTest(command=command):
                 self.assertEqual(copilot.telling({"command": command}), line)
+
+    def test_paths_that_differ_only_in_their_separators_read_differently(self):
+        shown = {"notes": "notes", "notes\n": "notes↵", "\nnotes": "↵notes", "notes\r": "notes⟨U+000D⟩",
+                 "a\nb": "a↵b", "a\u2028b": "a⟨U+2028⟩b", "a\u2029b": "a⟨U+2029⟩b", "a\x85b": "a⟨U+0085⟩b",
+                 "a\x0bb": "a⟨U+000B⟩b", "a\x0cb": "a⟨U+000C⟩b", "a\x1eb": "a⟨U+001E⟩b", "a\u00a0b": "a⟨U+00A0⟩b",
+                 "a b": "a b", "a\tb": "a⇥b",
+                 # The signs themselves, when a path holds them.
+                 "a↵b": "a⟨U+21B5⟩b", "a⇥b": "a⟨U+21E5⟩b", "a⟨U+2028⟩b": "a⟨U+27E8⟩U+2028⟩b"}
+        for path, line in shown.items():
+            with self.subTest(path=path):
+                self.assertEqual(copilot.telling({"path": path}), line)
+        self.assertEqual(copilot.telling("*** Begin Patch\n*** Update File: a\u2028b\n*** End Patch\n"), "a⟨U+2028⟩b")
 
     def test_a_patch_with_windows_line_ends_names_its_files(self):
         patch_text = "*** Begin Patch\r\n*** Update File: a.py\r\n*** Move to: b.py\r\n@@\r\n*** Add File: c.py\r\n+1\r\n"
