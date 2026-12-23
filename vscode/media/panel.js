@@ -155,6 +155,7 @@
       if (!log || log.loading) return [...out, el("p", { class: "note" }, "Reading the session log…")];
       if (log.error) return [...out, el("p", { class: "callout error", role: "alert" }, log.error)];
       if (log.cut) out.push(el("p", { class: "note" }, `The first ${log.cut.toLocaleString()} characters are left out.`));
+      if (!String(log.text || "").trim()) return [...out, el("p", { class: "note" }, "This turn has written no output yet.")];
       return [...out, pre(log.text, { class: "output" })];
     },
     brief(task) {

@@ -47,7 +47,7 @@ STOP_SECONDS = 5  # how long a stopped turn is given to end when asked, then aga
 
 class Turns(Worker):
     """A worker whose agent runs a turn per command. Subclasses give `name`, `command`, `resume`, `reopen`, and
-    what the events say in `own_session`, `ended`, `said` and `used`."""
+    what the events say in `own_session`, `ended`, `said`, `shown` and `used`."""
 
     capabilities = Capabilities(detached=True, live_questions=False, quota=False)
     # Whether `used` reads the agent's running total for its own session, which each later turn carries on
@@ -79,6 +79,10 @@ class Turns(Worker):
     def said(self, events):
         """The agent's last words to the owner in a turn's events."""
         return ""
+
+    def shown(self, events):
+        """What the agent said and did in a turn's events, in order, as the entries of the session's log."""
+        return []
 
     def used(self, events):
         """What a turn's events say it used, in the agent's own unit; 0 when they say nothing."""
@@ -129,8 +133,10 @@ class Turns(Worker):
         """What the session's last turn is doing, running or how it ended, and the detail `ended` gave."""
         path = session_folder(session_id)
         number = last(path)
-        if not number:
-            return "failed", "The session has no turn"
+        return self.turn_reading(path, number) if number else ("failed", "The session has no turn")
+
+    def turn_reading(self, path, number):
+        """What the turn `number` of the session in `path` is doing, as `reading` says it."""
         if exit_status(path, number) is None and system.lock_held(path / f"{number}.json", system.open_to_move):
             return "running", ""
         if (path / f"{number}.stopped").exists():
@@ -161,9 +167,23 @@ class Turns(Worker):
         return words, 0.0
 
     def logs(self, session_id, pass_env=()):
-        word, reason = self.reading(session_id)
-        reason = reason if word == "failed" else ""  # what a waiting or limited turn says is not a log line
-        return "\n".join(filter(None, (read_text(last_turn(session_id, ".log")).rstrip("\n"), reason)))
+        path = session_folder(session_id)
+        numbers = [number for number in range(1, last(path) + 1) if (path / f"{number}.json").exists()]
+        if not numbers:
+            return self.reading(session_id)[1]
+        return "\n\n".join(self.turn_log(path, number, place) for place, number in enumerate(numbers, 1))
+
+    def turn_log(self, path, number, place):
+        """One turn of the session's log, its `place`th: when it began and how it ended, the owner's words it took,
+        what the agent said and did, its standard error, and why it failed."""
+        word, reason = self.turn_reading(path, number)  # before the events, so one that still ran has a last line left out
+        record, running = read_record(path, number), word == "running"
+        wrote = [*self.shown(events(path / f"{number}.jsonl", not running)), read_text(path / f"{number}.log").rstrip("\n"),
+                 reason if word == "failed" else ""]  # what a waiting or limited turn says is not a log line
+        nothing = "This turn has written no output yet" if running else "This turn wrote no output"
+        told = f"You: {record['told']}" if isinstance(record.get("told"), str) else ""
+        return "\n".join(filter(None, (f"── Turn {place}, began {clock(record.get('began'))}, {word} ──", told,
+                                       *(wrote if any(wrote) else [nothing]))))
 
     def refused(self, session_id):
         # An agent reads its options before it says its first event, so a turn with an event was refused none.
@@ -335,6 +355,13 @@ def read_record(path, number):
         if isinstance(record := json.loads(read_text(path / f"{number}.json")), dict):
             return record
     return {}
+
+
+def clock(began):
+    """When a turn began, by this machine's clock."""
+    with contextlib.suppress(TypeError, ValueError, OverflowError, OSError):  # a record that does not say, or says no time
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(began)))
+    return "at an unknown time"
 
 
 def exit_status(path, number):

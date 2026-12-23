@@ -4,6 +4,8 @@ by its id. Importing this module adds it to workers.WORKERS.
 A turn's standard output is one JSON event per line (--output-format=json). The events the deck reads:
   session.start             data.sessionId: the session's own id; a resumed turn prints session.resume, with none
   assistant.message         data.content: what Copilot said, empty while it only calls tools
+  tool.execution_start      data.toolName and data.arguments: a tool call as it starts; the arguments are an object,
+                            or the patch itself for apply_patch
   session.usage_checkpoint  data.totalNanoAiu: the AI credits the session has used so far, over all its turns,
                             in nano AIU (10^9 to a credit)
   session.error             data.message: why a model call failed, such as a rate limit
@@ -18,7 +20,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import system, tools, turns, workers
+from . import redact, system, tools, turns, workers
 
 NANO = 10**9  # nano AIU to an AI credit
 LEAST_CREDITS = 30  # the smallest --max-ai-credits Copilot takes
@@ -34,6 +36,11 @@ SKILLS_DIRS = "COPILOT_SKILLS_DIRS"  # the folders, a comma-separated list, Copi
 NAME_MOST = 64  # the most characters a skill's name may have
 KEYCHAIN = "copilot-cli"  # the Keychain service `copilot login` keeps each account's credential under, as host:login
 SECONDS = 20  # the most one look for Copilot's sign-in takes, its Keychain and gh calls together
+# The arguments that say what a tool call ran or changed, the most telling first. A call with none of them is shown
+# by its tool's name alone.
+TELLING = ("command", "pattern", "path", "query", "url", "skill", "intent", "description")
+PATCHED = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.MULTILINE)  # a file apply_patch's patch changes
+LINE_MOST = 200  # the most characters of a tool call's argument that the log shows
 # A JSON string, kept whole, or a comment, dropped: Copilot takes comments anywhere in its JSON files.
 COMMENTS = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.DOTALL)
 
@@ -114,11 +121,37 @@ class Copilot(turns.Turns):
         return next((content for event in reversed(events) if event.get("type") == "assistant.message"
                      and isinstance(content := (event.get("data") or {}).get("content"), str) and content.strip()), "")
 
+    def shown(self, events):
+        entries = []
+        for event in events:
+            data = event.get("data")
+            if not isinstance(data, dict):
+                continue
+            if event.get("type") == "assistant.message" and isinstance(content := data.get("content"), str) and content.strip():
+                entries.append(f"● {content.strip()}")
+            elif event.get("type") == "tool.execution_start" and isinstance(tool := data.get("toolName"), str):
+                told = telling(data.get("arguments"))
+                entries.append(f"● {tool}({told})" if told else f"● {tool}")
+        return entries
+
     def used(self, events):
         """The AI credits the session had used by the turn's last checkpoint."""
         totals = [total for event in events if event.get("type") == "session.usage_checkpoint"
                   and isinstance(total := (event.get("data") or {}).get("totalNanoAiu"), int) and not isinstance(total, bool)]
         return max(totals, default=0) / NANO
+
+
+def telling(arguments):
+    """What a tool call ran or changed, from its arguments, on one short line; "" when they do not say."""
+    if isinstance(arguments, str):
+        text = ", ".join(PATCHED.findall(arguments))
+    elif isinstance(arguments, dict):
+        text = next((value for key in TELLING if isinstance(value := arguments.get(key), str) and value.strip()), "")
+    else:
+        text = ""
+    # Redacted before it is cut: what is left of a secret cut short no longer reads as one.
+    line = " ".join(redact.redact(text).split())
+    return line if len(line) <= LINE_MOST else f"{line[:LINE_MOST - 1]}…"
 
 
 def skill_folders(env, cwd):
