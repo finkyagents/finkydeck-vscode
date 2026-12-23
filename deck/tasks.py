@@ -950,17 +950,27 @@ def job_of(cfg, task, again, skill=None):
         job = research_job(project, task, again)
     else:
         job = dev_job(project, again)
-    return head, job + checks_told(project, task)
+    return head, job + checks_told(cfg, task)
 
 
-def checks_told(project, task):
+def lint_told(cfg, task):
+    """The brief's sentence on the project's lint command, and where a failure of this round's run goes; "" when the
+    deck lints no such task."""
+    command = cfg["projects"][task["project"]]["lint"]
+    if task["kind"] != "dev" or not command:
+        return ""
+    if not system.has_sandbox():
+        return f" Run `{command}` once before you finish: the deck cannot run it on this system."
+    left = cfg["lint_rounds"] - task.get("lint_fixes", 0)
+    goes = f"comes back to you, at most {left} time{'s' * (left != 1)} more" if lint_revises(cfg, task) else "goes to the owner"
+    return f" The deck runs `{command}` on your commits when you finish, and a failure {goes}: run it once before you finish."
+
+
+def checks_told(cfg, task):
     """The brief's sentences on the commands the deck runs on a dev task's commits; "" for any other task."""
     if task["kind"] != "dev":
         return ""
-    told = ""
-    if project["lint"]:
-        told += (f" The deck runs `{project['lint']}` on your commits when you finish, and a failure comes back to you: "
-                 "run it once before you finish.")
+    project, told = cfg["projects"][task["project"]], lint_told(cfg, task)
     if project["test"]:
         # The deck runs the command itself after every round, so a session that also runs it over and
         # over, or twice at once, only makes a slow suite slower for every other task.
@@ -1076,7 +1086,7 @@ no later one: do not fetch, pull or rebase. Resolve every conflict so that both 
 this branch's change for the task below, and what {base} changed since. Change nothing that is not part of
 resolving the merge. Nobody reviews the merge after you, so read each resolved file through once more and
 leave no conflict marker in it. If a conflict needs a choice only the owner can make, ask with
-AskUserQuestion; the deck shows it in VS Code. Commit the merge with git's own merge message.{tests}
+AskUserQuestion; the deck shows it in VS Code. Commit the merge with git's own merge message.{tests}{lint_told(cfg, task)}
 
 The task the branch was made for, for context only. Its work is done; do not redo it.
 
@@ -1133,7 +1143,7 @@ to see it pass. Do not skip, weaken or delete a check or a test to make it pass,
 only when the workflow itself is what is wrong. When a check fails for a reason no change to this branch
 can fix (a service was down, a secret is missing, the check is flaky), change nothing for it and say so in
 the report; when that is true of every check, commit nothing. Nobody reviews the fix after you: GitHub runs
-the checks again when the deck pushes it.{tests}
+the checks again when the deck pushes it.{tests}{lint_told(cfg, task)}
 
 The task the branch was made for, for context only. Its work is done; do not redo it.
 
@@ -1307,9 +1317,9 @@ def start(cfg, task, note="", labels=None):
     checks pass. `labels` are the label checks the runner read before it took LOCK (preflight.survey)."""
     project = cfg["projects"][task["project"]]
     add_dirs, settings = access(cfg, project)
-    if sent_back(task):
-        # The queue can wait long enough for the worktree to disappear. Recreating it from
-        # the base would reset the branch whose commits the owner asked us to revise.
+    if sent_back(task) or task.get("lint_fixes"):
+        # The worktree can disappear while the task is queued, linted or held. Recreating it from
+        # the base would reset the branch whose commits this round is to revise.
         system.close_folder(open_work(cfg, task))
     elif not work(task).exists():
         preflight.require(cfg, task["project"], labels)
