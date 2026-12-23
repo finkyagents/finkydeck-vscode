@@ -4085,6 +4085,22 @@ class WorktreeLinkTest(ProjectTest):
             hop.mkdir()  # a folder of the project's own there leads back to the worktree
             self.assertEqual(tasks.read_work(self.cfg, relative, "docs/a.txt"), "mine\n")
 
+    def test_a_record_from_the_code_folder_that_leaves_the_project_by_dots_is_refused(self):
+        sibling = self.repo.parent / "sibling"
+        (sibling / "docs").mkdir(parents=True)
+        (sibling / "docs" / "a.txt").write_bytes(b"not the project's\n")
+        outside = self.task | {"worktree": str(Path(self.repo.name, "..", sibling.name))}
+        with patch("deck.config.CODE", self.repo.parent), self.assertRaisesRegex(tools.Hold, "not inside its project"):
+            tasks.read_work(self.cfg, outside, "docs/a.txt")
+
+    def test_a_record_from_a_code_folder_inside_the_project_opens_its_worktree(self):
+        code = self.tree.parent.resolve()
+        with patch("deck.config.CODE", code):
+            below = self.task | {"worktree": self.tree.name}
+            self.assertEqual(tasks.read_work(self.cfg, below, "docs/a.txt"), "mine\n")
+            by_dots = self.task | {"worktree": str(Path("..", code.name, self.tree.name))}
+            self.assertEqual(tasks.read_work(self.cfg, by_dots, "docs/a.txt"), "mine\n")
+
     def test_a_link_at_a_files_parent_is_refused(self):
         elsewhere = self.moved
         elsewhere.mkdir()

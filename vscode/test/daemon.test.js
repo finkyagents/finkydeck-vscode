@@ -643,7 +643,7 @@ for (const stays of [false, true]) {
     const append = fs.appendFileSync;
     let refused = true;
     t.mock.method(fs, "appendFileSync", (/** @type {any[]} */ ...args) => {
-      if (refused) throw Object.assign(new Error("EBUSY: resource busy or locked, open"), { code: "EBUSY" });
+      if (refused && String(args[1]).startsWith(`${CHILD}`)) throw Object.assign(new Error("EBUSY: resource busy or locked, open"), { code: "EBUSY" });
       return /** @type {Function} */ (append)(...args);
     });
     const served = () => started.filter(({ args }) => args[2] === "serve").length;
@@ -660,6 +660,50 @@ for (const stays of [false, true]) {
     assert.equal(served(), 2);
   });
 }
+
+test("the claim outlasts the window from before the deck is started, and no deck starts when it cannot", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let kept = "", atSpawn = "";
+  const { home, notices, decks: [deck], started } = windows(t, 1, { carried: "new\n",
+    serve: (_home, child) => { atSpawn = kept; child.emit("exit", 1, null); } });
+  const append = fs.appendFileSync;
+  let refused = false;
+  t.mock.method(fs, "appendFileSync", (/** @type {any[]} */ ...args) => {
+    if (refused) throw Object.assign(new Error("EBUSY: resource busy or locked, open"), { code: "EBUSY" });
+    if (!String(args[1]).startsWith(`${CHILD}`)) kept = String(args[1]);
+    return /** @type {Function} */ (append)(...args);
+  });
+  const served = () => started.filter(({ args }) => args[2] === "serve").length;
+  assert.equal(await ticking(t, deck.start()), false);
+  const [pid, , until] = atSpawn.split(" ").map(Number);
+  assert.equal(pid, process.pid);
+  assert.ok(until > Date.now(), atSpawn);
+  refused = true;
+  assert.equal(await ticking(t, deck.start()), false);
+  assert.equal(served(), 1);
+  const starts = path.join(home, "runtime", "starts");
+  assert.ok(notices.some((notice) => notice.includes("could not be written") && notice.includes(starts)), notices.join("\n"));
+});
+
+test("a lookup of a deck that has ended does not make the next process with its pid the claim's", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  /** @type {((shown: string) => void)[]} */
+  const lookups = [];
+  /** @type {EventEmitter[]} */
+  const children = [];
+  let reused = "";
+  const { live, decks, started } = windows(t, 2, { carried: "new\n",
+    serve: (_home, child) => { children.push(child); live.add(CHILD); },
+    powershell: (pid) => (pid !== CHILD ? Promise.resolve("") : reused ? Promise.resolve(reused) : new Promise((resolve) => lookups.push(resolve))) });
+  const served = () => started.filter(({ args }) => args[2] === "serve").length;
+  assert.equal(await ticking(t, decks[0].start()), false);
+  children[0].emit("exit", 1, null); // and another process has its pid
+  reused = JSON.stringify({ ...DECK, started: new Date().toISOString() });
+  lookups[0](reused);
+  await settle();
+  await ticking(t, decks[1].start());
+  assert.equal(served(), 2);
+});
 
 test("a Start whose settings change from a checkout to the carried deck meanwhile makes no copy without the claim", async (t) => {
   const { home, checkout, configured, notices, decks: [deck], started } = windows(t, 1, { carried: "new\n", serve: (_home, child) => child.emit("exit", 1, null) });

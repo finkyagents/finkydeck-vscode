@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { spawn } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 const runtime = require("../runtime");
 
 function carried(t, version, text = "print('deck')\n") {
@@ -248,6 +248,29 @@ test("a claim lasts as long as the deck it was handed to, and no longer than the
   assert.ok(next);
   next.hand(GONE);
   assert.ok(await runtime.claim(root, 0));
+});
+
+test("a claim kept for a deck about to start outlasts its window, for as long as it was kept", async (t) => {
+  for (const [ms, over] of [[60 * 1000, false], [0, true]]) {
+    const root = runtimeRoot(t);
+    const window = `require(${JSON.stringify(require.resolve("../runtime"))}).claim(${JSON.stringify(root)}, 0)
+      .then((claim) => claim.keep(${ms})).then((kept) => process.exit(kept ? 0 : 1));`;
+    assert.equal(spawnSync(process.execPath, ["-e", window]).status, 0);
+    assert.equal(Boolean(await runtime.claim(root, 0)), over);
+  }
+});
+
+test("a lookup that answers after the deck ended names no process as that deck's", async (t) => {
+  const root = runtimeRoot(t);
+  let ended = false;
+  /** @type {(began: number) => void} */
+  let answer = () => {};
+  const claim = await runtime.claim(root, 0, (pid) => (pid === process.pid ? Promise.resolve(NaN) : new Promise((resolve) => { answer = resolve; })));
+  assert.equal(await claim?.hand(process.ppid, () => ended), true);
+  ended = true;
+  answer(Date.now()); // of whatever has the pid by now
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(claims(root), [`${process.pid}\n${process.ppid}`]);
 });
 
 // A claim an hour old, whose pid a process has that began when `began` says.
