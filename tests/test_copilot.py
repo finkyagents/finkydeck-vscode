@@ -435,6 +435,87 @@ class CopilotCommandTest(DeckTest):
         self.assertEqual(worker.own_session([]), "")
 
 
+class CopilotLogTest(DeckTest):
+    """The session's log, read from the files of its turns: what Copilot said and ran, a turn at a time."""
+
+    SESSION = "deck-7-1700000000"
+    BEGAN = 1700000000
+
+    def setUp(self):
+        super().setUp()
+        self.worker = copilot.Copilot()
+
+    def turn(self, number, *events, code=0, err="", cut="", **record):
+        """A turn's files as the deck and Copilot leave them; code=None for one that has not ended."""
+        path = turns.session_folder(self.SESSION)
+        path.mkdir(parents=True, exist_ok=True)
+        files = {".json": json.dumps({"began": self.BEGAN + number, "agent": "copilot", **record}),
+                 ".jsonl": "".join(json.dumps(event) + "\n" for event in events) + cut, ".log": err}
+        if code is not None:
+            files[".exit"] = str(code)
+        for suffix, text in files.items():
+            (path / f"{number}{suffix}").write_text(text, encoding="utf-8")
+
+    def heading(self, number, ended):
+        began = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.BEGAN + number))
+        return f"── Turn {number}, began {began}, {ended} ──"
+
+    @staticmethod
+    def said(content, **data):
+        return {"type": "assistant.message", "data": {"content": content, "toolRequests": [], **data}}
+
+    @staticmethod
+    def ran(tool, arguments):
+        return {"type": "tool.execution_start", "data": {"toolCallId": "call_1", "toolName": tool, "arguments": arguments}}
+
+    def test_a_clean_turn_s_messages_and_tool_calls_are_read_in_order_past_events_the_deck_does_not_know(self):
+        patch_text = "*** Begin Patch\n*** Update File: a.py\n@@\n-1\n+2\n*** Add File: b.py\n+3\n*** End Patch\n"
+        self.turn(1, {"type": "session.start", "data": {"sessionId": OWN}}, self.said("I'll look first.\nThen edit."),
+                  self.said("", toolRequests=[{"name": "view"}]), self.ran("view", {"path": "src/a.py", "view_range": [1, 8]}),
+                  {"type": "tool.execution_complete", "data": {"success": True, "result": {"content": "the file's text"}}},
+                  {"type": "assistant.message_delta", "data": {"deltaContent": "Do"}}, {"type": "assistant.message", "data": "odd"},
+                  self.ran("rg", {"pattern": "def a", "paths": "src"}), self.ran("apply_patch", patch_text),
+                  self.ran("bash", {"command": "python3 -m unittest \\\n  tests.a", "description": "Run the tests"}),
+                  self.ran("list_bash", {}), self.ran("other", {"payload": "unread"}), self.said("Done."),
+                  {"type": "result", "sessionId": OWN, "exitCode": 0})
+        self.assertEqual(self.worker.logs(self.SESSION), "\n".join([
+            self.heading(1, "done"), "● I'll look first.", "Then edit.", "● view(src/a.py)", "● rg(def a)", "● apply_patch(a.py, b.py)",
+            "● bash(python3 -m unittest \\ tests.a)", "● list_bash", "● other", "● Done."]))
+
+    def test_every_turn_comes_oldest_first_under_its_heading_with_the_owner_s_words_and_its_errors(self):
+        self.turn(1, self.said("Which colour?"))
+        self.turn(3, self.said("Blue it is."), {"type": "session.error", "data": {"message": "No such model."}},  # 2 could not start
+                  code=1, err="a warning\n", told="Use blue")
+        self.turn(4, {"type": "session.error", "data": {"message": "You've hit your rate limit."}}, code=1)
+        self.turn(5, self.said("On it."), code=None)
+        (turns.session_folder(self.SESSION) / "5.stopped").touch()
+        headings = [self.heading(number, ended).replace(f"Turn {number}", f"Turn {shown}") for shown, number, ended in
+                    ((1, 1, "done"), (2, 3, "failed"), (3, 4, "limited"), (4, 5, "stopped"))]
+        self.assertEqual(self.worker.logs(self.SESSION), "\n\n".join([
+            f"{headings[0]}\n● Which colour?", f"{headings[1]}\nYou: Use blue\n● Blue it is.\na warning\nNo such model.",
+            f"{headings[2]}\nThis turn wrote no output", f"{headings[3]}\n● On it."]))
+
+    def test_a_running_turn_shows_its_whole_lines_so_far_and_says_when_there_are_none(self):
+        with patch("deck.system.lock_held", return_value=True):
+            self.turn(1, {"type": "session.start", "data": {"sessionId": OWN}}, code=None)
+            self.assertEqual(self.worker.logs(self.SESSION),
+                             f"{self.heading(1, 'running')}\nThis turn has written no output yet")
+            self.turn(1, self.said("Reading."), code=None, cut=json.dumps(self.said("Half")))
+            self.assertEqual(self.worker.logs(self.SESSION), f"{self.heading(1, 'running')}\n● Reading.")
+
+    def test_a_long_command_is_cut_only_once_its_secrets_are_out(self):
+        token = "ghp_" + "a1B2" * 9
+        self.turn(1, self.ran("bash", {"command": "x" * (copilot.LINE_MOST - 12) + " " + token + " y" * 200}))
+        line = self.worker.logs(self.SESSION).split("\n")[1]
+        self.assertNotIn("ghp_", line)  # its first few characters alone would no longer read as a token
+        self.assertTrue(line.endswith("…)"))
+        self.assertEqual(len(line), len("● bash()") + copilot.LINE_MOST)
+
+    def test_claude_s_log_is_what_claude_prints(self):
+        with patch("deck.workers.shutil.which", return_value="/bin/claude"), patch("deck.tools.logs", return_value="● Read a.py\n\n"):
+            self.assertEqual(workers.named("claude").logs("id0"), "● Read a.py\n\n")
+
+
 class CopilotTaskTest(ProjectTest):
     """A dev task whose project's worker is Copilot, run by the deck's own loop to a reviewed pull request."""
 
