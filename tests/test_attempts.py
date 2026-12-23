@@ -3,7 +3,9 @@ Claude, Codex and Copilot are faked and every transcript is made up; git runs fo
 
 import json
 import os
+import signal
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -174,6 +176,43 @@ class AttemptsTest(ProjectTest):
         with self.assertRaises(tools.Hold) as held:
             tools.run(slow, timeout=5)
         self.assertEqual((held.exception.printed.strip(), "so far" in str(held.exception).split("`")[-1]), ("so far", False))
+
+    def test_copilot_s_message_is_counted_unless_the_usage_event_beside_it_is_of_the_same_call(self):
+        def usage(model, effort, **data):
+            return {"type": "assistant.usage", "data": {"model": model, "reasoningEffort": effort} | data}
+
+        def message(model):
+            return {"type": "assistant.message", "data": {"model": model, "content": "x"}}
+
+        # A later turn goes back to an earlier model, and only its message names it.
+        events = [usage("gpt-ran", "high"), message("gpt-ran"), usage("gpt-small", "low"), message("gpt-small"),
+                  message("gpt-ran")]
+        self.assertEqual(copilot.ran_in(events)["main"], [ran("gpt-ran", "high"), ran("gpt-small", "low"), ran("gpt-ran")])
+        # A call's message may come before its usage event: one call, not two.
+        events = [message("gpt-ran"), usage("gpt-ran", "high"), message("gpt-small"), usage("gpt-small", "low")]
+        self.assertEqual(copilot.ran_in(events)["main"], [ran("gpt-ran", "high"), ran("gpt-small", "low")])
+
+    def test_copilot_s_helper_named_only_by_its_parent_call_is_not_the_main_agent(self):
+        helper = {"model": "gpt-small", "parentToolCallId": "call-1"}
+        events = [{"type": "assistant.usage", "data": {"model": "gpt-ran", "reasoningEffort": "high"}},
+                  {"type": "assistant.usage", "data": helper | {"reasoningEffort": "low"}},
+                  {"type": "assistant.message", "data": helper | {"content": "x"}}]
+        self.assertEqual(copilot.ran_in(events)["main"], [ran("gpt-ran", "high")])
+
+    @unittest.skipIf(sys.platform == "win32", "a POSIX session and SIGKILL; Windows gives no output of a cut-off read")
+    def test_a_command_that_timed_out_keeps_what_it_printed_while_another_still_holds_its_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            escaped = Path(temp) / "escaped"
+            script = ("import subprocess, time; print('so far \\u017c', flush=True); "
+                      "child = subprocess.Popen(['sleep', '60'], start_new_session=True); "
+                      f"open({str(escaped)!r}, 'w').write(str(child.pid)); time.sleep(60)")
+            try:
+                with self.assertRaises(tools.Hold) as held:
+                    tools.run([sys.executable, "-X", "utf8", "-c", script], timeout=3)
+                self.assertEqual(held.exception.printed, "so far \u017c\n")
+            finally:
+                if escaped.exists():
+                    os.kill(int(escaped.read_text(encoding="utf-8")), signal.SIGKILL)
 
     def test_a_review_names_the_setting_its_borrowed_model_came_from(self):
         task = {"project": "demo", "kind": "dev", "round": 2, "worker": "claude"}
