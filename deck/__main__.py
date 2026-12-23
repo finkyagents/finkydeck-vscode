@@ -54,6 +54,20 @@ def working_directory(root=None):
     return root
 
 
+def forget_code_path():
+    """Drop the PYTHONPATH entry, and the PYTHONSAFEPATH, that VS Code starts the deck with so that it finds its code
+    from any folder. They are for this process alone: a project's own Python, in an agent's session or a test run,
+    would find the deck's modules through them. The folders of a PYTHONPATH of yours come after that entry, and stay."""
+    first, _, yours = os.environ.get("PYTHONPATH", "").partition(os.pathsep)
+    if not first or Path(first).resolve() != Path(__file__).resolve().parents[1]:
+        return
+    os.environ.pop("PYTHONSAFEPATH", None)
+    if yours:
+        os.environ["PYTHONPATH"] = yours
+    else:
+        del os.environ["PYTHONPATH"]
+
+
 def install():
     """Keep the deck and its loop running whenever you are logged in. Its PATH holds the folders of the
     commands it needs and of each agent command line found, so a task that needs an agent finds it. Each
@@ -685,6 +699,7 @@ TOKEN_MOST = 4096  # characters read of a pasted token: GitHub's are far shorter
 
 
 def main():
+    forget_code_path()
     args = parser().parse_args()
     if args.action == "workflows":  # it reads a folder of skills alone, so it makes no deck home
         return workflows_command(args)
@@ -695,6 +710,7 @@ def main():
         return WITHOUT_CONFIG[args.action](args)
     cfg = config.load()
     if args.action == "serve":
+        os.chdir(config.HOME)  # launchd, or your terminal, started it in the folder of its code: see tools.folder_of
         web.serve(cfg, args.port)
     elif args.action == "install":
         install()

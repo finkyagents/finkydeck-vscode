@@ -19,7 +19,8 @@ from typing import NamedTuple
 
 from . import redact, system
 
-HOME = Path(os.environ.get("FINKYDECK_HOME", Path.home() / ".finkydeck"))
+# Absolute, as the deck, and the commands it gives no folder of their own, run in it.
+HOME = Path(os.environ.get("FINKYDECK_HOME", Path.home() / ".finkydeck")).absolute()
 
 
 class Setting(NamedTuple):
