@@ -354,6 +354,19 @@ class TurnTest(DeckTest):
         self.assertEqual(turns.last(config.HOME / "tasks/7/turns" / session_id), 1)
         self.assertEqual(self.settle(worker, "waiting")[1], workers.State("waiting", "an answer"))
 
+    def test_a_turn_whose_prompt_its_launcher_cannot_take_names_the_launcher_and_no_word_of_the_prompt(self):
+        path, found = config.HOME / "tasks/7/turns/deck-7-1700000000", r"C:\Code\copilotCli\copilot.bat"
+
+        def refused(args, *_, **__):  # as Windows's one line is written, before anything starts
+            return system.cmd_argument(args[1])
+        with patch("deck.system.start_detached", refused), patch("deck.system.program", return_value=found), \
+                patch("deck.system.refuses_prompt", return_value="cmd.exe cannot pass it on"), \
+                self.assertRaises(tools.Hold) as held:
+            turns.start_turn(path, ["copilot", "--prompt=The secret\nplan"], self.work, ENV, "copilot")
+        for words in ("could not start", found, "cmd.exe cannot pass it on", system.INSTALL["copilot"]):
+            self.assertIn(words, str(held.exception))
+        self.assertNotRegex(str(held.exception), "secret|plan")
+
     def test_a_next_turn_runs_as_the_first_turn_that_started_did_after_one_that_could_not(self):
         with patch("deck.system.start_detached", side_effect=OSError("no such program")), \
                 self.assertRaisesRegex(tools.Hold, "could not start"):

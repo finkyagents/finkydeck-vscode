@@ -1232,6 +1232,7 @@ class ReviewTest(ToolsTest):
         self.assertEqual((spawned, result.exists()), ([], False))
         error = result.with_suffix(".error").read_text(encoding="utf-8")
         self.assertIn("line break", error)
+        self.assertIn(str(bin_ / "codex.cmd"), error)
         self.assertNotIn("secret plan", error)
 
     def test_a_review_that_wrote_nothing_leaves_an_error_and_no_result(self):
