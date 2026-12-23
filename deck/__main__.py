@@ -55,6 +55,22 @@ def working_directory(root=None):
     return root
 
 
+def forget_code_path():
+    """Put back the PYTHONPATH that VS Code was given, kept in FINKYDECK_PYTHONPATH, in place of the one it starts the
+    deck with so that it finds its code from any folder, and drop the PYTHONSAFEPATH beside that. Those two are for this
+    process alone: a project's own Python, in an agent's session or a test run, would find the deck's modules through
+    them. The deck loads nothing from yours, where an empty or relative folder would name one in its home."""
+    yours = os.environ.pop("FINKYDECK_PYTHONPATH", "")
+    code = os.environ.get("PYTHONPATH")
+    if not code or Path(code).resolve() != config.CODE:
+        return
+    os.environ.pop("PYTHONSAFEPATH", None)
+    if yours:
+        os.environ["PYTHONPATH"] = yours
+    else:
+        del os.environ["PYTHONPATH"]
+
+
 def install():
     """Keep the deck and its loop running whenever you are logged in. Its PATH holds the folders of the
     commands it needs and of each agent command line found, so a task that needs an agent finds it. Each
@@ -690,6 +706,7 @@ TOKEN_MOST = 4096  # characters read of a pasted token: GitHub's are far shorter
 
 
 def main():
+    forget_code_path()
     args = parser().parse_args()
     if args.action == "workflows":  # it reads a folder of skills alone, so it makes no deck home
         return workflows_command(args)
@@ -700,6 +717,7 @@ def main():
         return WITHOUT_CONFIG[args.action](args)
     cfg = config.load()
     if args.action == "serve":
+        os.chdir(config.HOME)  # launchd, or your terminal, started it in the folder of its code: see tools.folder_of
         web.serve(cfg, args.port)
     elif args.action == "install":
         install()

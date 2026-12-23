@@ -10,14 +10,17 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const Module = require("node:module");
+const { spawnSync } = require("node:child_process");
 const { EventEmitter } = require("node:events");
 
+const SYSTEM = process.platform;
 // Before daemon.js loads: it reads the platform once.
 Object.defineProperty(process, "platform", { value: "win32" });
 
 const GONE = 999999999; // a pid no process has
 const NEXT = 999999998; // the deck started in its place, which goes down too
 const HUNG = 999999997; // a deck that runs, and no longer answers
+const CHILD = 999999996; // the deck Start spawns, which runs only while a test has it in `live`
 const DOWN = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
 const REVIVING = "The deck stopped without a Stop; starting it again…";
 const PYTHON = "C:\\Python312\\python.exe";
@@ -28,22 +31,32 @@ const DECK = { started: "2026-12-09T08:01:02.1234567Z", command: "C:\\Python312\
  * @param {import("node:test").TestContext} t @param {number} count
  * @param {{ starts?: (home: string) => void, powershell?: (pid: number) => Promise<string | { stdout: string, stderr: string }>,
  *           serve?: (home: string, child: EventEmitter) => void, unanswered?: boolean, managed?: boolean, kept?: string,
- *           doctor?: (args: string[]) => Promise<string>, path?: string[], call?: (method: string, route: string) => Promise<any> }} [given]
+ *           doctor?: (args: string[]) => Promise<string>, path?: string[], carried?: string, named?: string,
+ *           state?: () => object | null, stays?: boolean,
+ *           call?: (method: string, route: string) => Promise<any> }} [given]
  *   starts: what a deck started again leaves behind; powershell: what the lookup of a pid prints; serve: Start runs,
  *   and this is what the deck it spawns does; unanswered: no one answers an error notice that offers a button;
  *   managed: the deck was last seen started by launchd; kept: the Python an earlier version found; doctor: what
- *   `deck doctor --json` prints, when it does; path: the finkydeck.path setting; call: what the running deck answers
+ *   `deck doctor --json` prints, when it does; path: the finkydeck.path setting; carried: the extension carries a deck 0.6.0 whose
+ *   __main__.py holds this, and runs that one; named: what the home's and the checkout's names hold; state: what the
+ *   deck answers, once it does; stays: the deck Start spawned does not end when it is told to;
+ *   call: what the running deck answers
  */
 function windows(t, count, given = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-daemon-"));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), `finkydeck-daemon-${given.named || ""}`));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   // The checkout Start runs the deck from, and the Python it runs it with.
-  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-checkout-"));
+  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), `finkydeck-checkout-${given.named || ""}`));
   t.after(() => fs.rmSync(checkout, { recursive: true, force: true }));
+  const extension = given.carried === undefined ? home : fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-extension-"));
+  if (given.carried !== undefined) {
+    t.after(() => fs.rmSync(extension, { recursive: true, force: true }));
+    copyOf(path.join(extension, "runtime"), given.carried);
+  }
   fs.mkdirSync(path.join(checkout, "deck"));
   fs.writeFileSync(path.join(checkout, "deck", "__main__.py"), "");
   /** @type {Record<string, string | string[]>} */
-  const configured = given.serve || given.doctor ? { deckDirectory: checkout, python: PYTHON, path: given.path || [] } : {};
+  const configured = given.serve || given.doctor ? { deckDirectory: given.carried === undefined ? checkout : "", python: PYTHON, path: given.path || [] } : {};
   /** @type {string[]} */
   const notices = [];
   /** @type {Set<number>} */
@@ -58,7 +71,10 @@ function windows(t, count, given = {}) {
   const envs = []; // the environment of each, and of the deck Start spawned, by its command
   /** @type {{ command: string, args: string[], options: any }[]} */
   const started = []; // every process started, and how
+  /** @type {any[]} */
+  const terminals = []; // the options of every terminal opened
   const vscode = {
+    ThemeIcon: class {},
     ProgressLocation: { Notification: 15 },
     workspace: { getConfiguration: () => ({ get: (/** @type {string} */ key) => configured[key] || "" }) },
     commands: { executeCommand: async () => {}, registerCommand: (/** @type {string} */ name, /** @type {Function} */ fn) => {
@@ -66,6 +82,10 @@ function windows(t, count, given = {}) {
       return { dispose() {} };
     } },
     window: {
+      createTerminal: (/** @type {any} */ options) => {
+        terminals.push(options);
+        return { show() {} };
+      },
       withProgress: async (/** @type {{ title: string }} */ { title }, /** @type {Function} */ task) => {
         notices.push(title);
         return title === REVIVING && !given.serve ? given.starts && given.starts(home) : task();
@@ -103,7 +123,12 @@ function windows(t, count, given = {}) {
   }, spawn: (/** @type {string} */ command, /** @type {string[]} */ args, /** @type {any} */ options) => {
     started.push({ command, args, options });
     envs.push([args[2], options.env]);
-    const child = Object.assign(new EventEmitter(), { unref() {} });
+    const child = Object.assign(new EventEmitter(), { unref() {}, pid: CHILD, kill() {
+      signals.push([CHILD, "SIGTERM"]);
+      if (given.stays) return;
+      live.delete(CHILD);
+      child.emit("exit", null, "SIGTERM");
+    } });
     setImmediate(() => given.serve && given.serve(home, child));
     return child;
   } };
@@ -120,11 +145,15 @@ function windows(t, count, given = {}) {
   });
   delete require.cache[require.resolve("../daemon")]; // loaded again, so it takes these stand-ins
   const { create } = require("../daemon");
-  const wiring = { call: given.call || (async () => ({})), readState: async () => { throw DOWN; }, changed: () => {}, signIn: () => ({ ensure: async () => {} }),
+  const wiring = { call: given.call || (async () => ({})), readState: async () => {
+    const state = given.state && given.state();
+    if (state) return state;
+    throw DOWN;
+  }, changed: () => {}, signIn: () => ({ ensure: async () => {} }),
                    settings: () => ({ home, url: "http://127.0.0.1:8770" }) };
   const decks = Array.from({ length: count }, () => {
     commands.push({});
-    const context = { extensionPath: home, extension: { packageJSON: { version: "0.3.0" } }, subscriptions: [],
+    const context = { extensionPath: extension, extension: { packageJSON: { version: "0.3.0" } }, subscriptions: [],
                       globalState: { get: (/** @type {string} */ key) => (given.managed && key.startsWith("finkydeck.managed:") ? true
                                                                        : key.startsWith("finkydeck.pythonFound:") ? given.kept : undefined),
                                      update: async () => {} } };
@@ -132,7 +161,15 @@ function windows(t, count, given = {}) {
     deck.register(async () => {});
     return { ...deck, commands: commands[commands.length - 1] };
   });
-  return { home, notices, live, signals, decks, commands: ran, envs, started };
+  return { home, checkout, configured, notices, live, signals, decks, commands: ran, envs, started, terminals };
+}
+
+// A deck 0.6.0 in `folder`, whose __main__.py holds `text`.
+/** @param {string} folder @param {string} text */
+function copyOf(folder, text) {
+  fs.mkdirSync(path.join(folder, "deck"), { recursive: true });
+  fs.writeFileSync(path.join(folder, "deck", "VERSION"), "0.6.0\n");
+  fs.writeFileSync(path.join(folder, "deck", "__main__.py"), text);
 }
 
 async function settle() {
@@ -482,4 +519,308 @@ test("the deck, and the check of its setup, get the app's PATH with the tool fol
 test("on Windows the deck gets the app's PATH as it is", async (t) => {
   const path = "C:\\Windows;C:\\bin";
   assert.deepEqual(await pathsGiven(t, "win32", path), [["init", path], ["serve", path], ["doctor", path]]);
+});
+
+for (const platform of ["darwin", "win32"]) {
+  test(`the deck and each deck command run in the deck's home and find the code by its path (${platform})`, async (t) => {
+    const before = process.env.PYTHONPATH;
+    Object.defineProperty(process, "platform", { value: platform });
+    t.after(() => {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      if (before === undefined) delete process.env.PYTHONPATH;
+      else process.env.PYTHONPATH = before;
+    });
+    delete process.env.PYTHONPATH;
+    const { home, checkout, decks: [deck], started, terminals } = windows(t, 1, { serve: (_home, child) => child.emit("exit", 1, null) });
+    assert.equal(await deck.start(), false);
+    await settle();
+    await deck.commands["finkydeck.reinstall"]();
+    const python = started.filter(({ args }) => args[1] === "deck");
+    assert.deepEqual([...new Set(python.map(({ args }) => args[2]))].sort(), ["doctor", "init", "serve"]);
+    const given = [...python.map(({ options }) => options), ...terminals];
+    assert.equal(terminals.length, 1);
+    for (const { cwd, env } of given) {
+      assert.deepEqual([cwd, env.FINKYDECK_HOME, env.PYTHONPATH, env.PYTHONSAFEPATH], [home, home, checkout, "1"]);
+    }
+    // Your own goes beside it, for the deck to put back: an empty or relative folder there would name one in the home.
+    const yours = ["", ".", "/opt/me/lib"].join(path.delimiter);
+    process.env.PYTHONPATH = yours;
+    await deck.configGet();
+    const { env } = started[started.length - 1].options;
+    assert.deepEqual([env.PYTHONPATH, env.FINKYDECK_PYTHONPATH], [checkout, yours]);
+  });
+}
+
+test("Reinstall opens its terminal in a home that is not there yet, having made it", async (t) => {
+  const { home, decks: [deck], terminals } = windows(t, 1, { serve: () => {} });
+  fs.rmSync(home, { recursive: true });
+  await deck.commands["finkydeck.reinstall"]();
+  assert.deepEqual(terminals.map(({ cwd }) => cwd), [home]);
+  assert.ok(fs.statSync(home).isDirectory());
+});
+
+// The folder a deck command finds its code in, as Python reads PYTHONPATH.
+/** @param {any} options */
+function codeOf({ cwd, env }) {
+  const folders = env.PYTHONPATH.split(path.delimiter);
+  assert.equal(folders.length, 1, env.PYTHONPATH);
+  return path.resolve(cwd, folders[0]);
+}
+
+test("a home or a checkout whose name holds what separates the folders of a PYTHONPATH still has its code found", async (t) => {
+  const named = `a${path.delimiter}b-`;
+  const exits = (/** @type {string} */ _home, /** @type {EventEmitter} */ child) => child.emit("exit", 1, null);
+  const bundled = windows(t, 1, { named, carried: "new\n", serve: exits });
+  assert.equal(await bundled.decks[0].start(), false);
+  await settle();
+  const deck = bundled.started.filter(({ args }) => args[1] === "deck");
+  assert.ok(deck.length);
+  for (const { options } of deck) {
+    assert.deepEqual([options.cwd, codeOf(options)], [bundled.home, path.join(bundled.home, "runtime", "0.6.0")]);
+  }
+  const checkout = windows(t, 1, { named, serve: exits });
+  await checkout.decks[0].configGet();
+  const { cwd, env } = checkout.started[checkout.started.length - 1].options;
+  // No PYTHONPATH can name it, so Python runs in it, where -m finds the code.
+  assert.deepEqual([cwd, env.FINKYDECK_HOME], [checkout.checkout, checkout.home]);
+});
+
+test("a checkout that no PYTHONPATH can name is found by Python though VS Code was given PYTHONSAFEPATH", async (t) => {
+  const before = process.env.PYTHONSAFEPATH;
+  t.after(() => {
+    if (before === undefined) delete process.env.PYTHONSAFEPATH;
+    else process.env.PYTHONSAFEPATH = before;
+  });
+  process.env.PYTHONSAFEPATH = "1";
+  const { checkout, decks: [deck], started, terminals } = windows(t, 1, { named: `a${path.delimiter}b-`, serve: () => {} });
+  fs.writeFileSync(path.join(checkout, "deck", "__main__.py"), "print('found')\n");
+  await deck.configGet();
+  const { options } = started[started.length - 1];
+  await deck.commands["finkydeck.reinstall"]();
+  const given = [options, { ...terminals[0], env: { ...process.env, ...terminals[0].env } }];
+  Object.defineProperty(process, "platform", { value: SYSTEM }); // Python runs here for real
+  t.after(() => Object.defineProperty(process, "platform", { value: "win32" }));
+  for (const { cwd, env } of given) {
+    const done = spawnSync(SYSTEM === "win32" ? "python" : "python3", ["-m", "deck"], { cwd, env, encoding: "utf8" });
+    assert.deepEqual([done.stdout.trim(), done.stderr], ["found", ""]);
+  }
+});
+
+// A home whose runtime/0.6.0 is an older build, and which a program holds, as Windows refuses to rename it then.
+/** @param {import("node:test").TestContext} t @param {string} home */
+function heldCopy(t, home) {
+  const held = path.join(home, "runtime", "0.6.0");
+  copyOf(held, "old\n");
+  const rename = fs.renameSync;
+  t.mock.method(fs, "renameSync", (/** @type {string} */ from, /** @type {string} */ to) => {
+    if (from === held) throw Object.assign(new Error("EBUSY: resource busy or locked, rename"), { code: "EBUSY" });
+    return rename(from, to);
+  });
+  return held;
+}
+
+const mainOf = (/** @type {string} */ folder) => fs.readFileSync(path.join(folder, "deck", "__main__.py"), "utf8");
+
+/** @param {import("node:test").TestContext} t @param {Promise<any>} done */
+async function ticking(t, done) {
+  let over = false;
+  done.finally(() => { over = true; });
+  for (let wait = 0; wait < 200 && !over; wait++) {
+    await settle();
+    t.mock.timers.tick(100);
+  }
+  return done;
+}
+
+test("Start runs the rebuilt deck the extension carries from beside the old copy, while a program holds that", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let up = false;
+  const { home, decks: [deck], started } = windows(t, 1, { carried: "new\n", serve: () => { up = true; }, state: () => (up ? { deck: {} } : null) });
+  const held = heldCopy(t, home);
+  assert.equal(await ticking(t, deck.start()), true);
+  const ran = started.filter(({ args }) => ["init", "serve"].includes(args[2]));
+  assert.deepEqual(ran.map(({ args }) => args[2]), ["init", "serve"]);
+  for (const { options } of ran) {
+    assert.match(path.basename(codeOf(options)), /^0\.6\.0-[0-9a-f]{8}$/);
+    assert.equal(mainOf(codeOf(options)), "new\n");
+  }
+  assert.equal(mainOf(held), "old\n");
+});
+
+for (const runs of [true, false]) {
+  test(`two windows that Start at once beside a held copy run one copy, which stays (the first deck ${runs ? "runs" : "exits"})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    let up = false;
+    const { home, notices, decks, started } = windows(t, 2, { carried: "new\n", state: () => (up ? { deck: {} } : null), serve: (_home, child) => {
+      if (runs) up = true;
+      else child.emit("exit", 1, null);
+    } });
+    heldCopy(t, home);
+    assert.deepEqual(await ticking(t, Promise.all(decks.map((deck) => deck.start()))), [runs, runs]);
+    const served = started.filter(({ args }) => args[2] === "serve").map(({ options }) => codeOf(options));
+    assert.equal(served.length, runs ? 1 : 2);
+    assert.equal(notices.includes("The deck is already running."), runs);
+    assert.equal(new Set(served).size, 1);
+    assert.equal(mainOf(served[0]), "new\n");
+    assert.deepEqual(fs.readdirSync(path.join(home, "runtime")).sort(), ["0.6.0", path.basename(served[0]), "current", "starts"].sort());
+  });
+}
+
+test("a deck that did not answer in time keeps its copy from every Start until it has ended", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let up = false;
+  const { home, notices, live, decks, started } = windows(t, 2, { carried: "new\n", serve: () => live.add(CHILD), state: () => (up ? { deck: {} } : null) });
+  const served = () => started.filter(({ args }) => args[2] === "serve").length;
+  assert.equal(await ticking(t, decks[0].start()), false);
+  assert.ok(notices.some((notice) => /did not answer within/.test(notice) && notice.includes(`pid ${CHILD}`)), notices.join("\n"));
+  const copy = path.join(home, "runtime", "0.6.0");
+  fs.writeFileSync(path.join(copy, "deck", "__main__.py"), "in use\n"); // which a Start would replace
+  for (const deck of decks) assert.equal(await ticking(t, deck.start()), false);
+  assert.ok(notices.some((notice) => /an earlier Start.* is not over yet/.test(notice)), notices.join("\n"));
+  assert.deepEqual([served(), mainOf(copy)], [1, "in use\n"]);
+  up = true; // it answers after all: a Start says so at once
+  assert.equal(await decks[1].start(), true);
+  up = false;
+  live.delete(CHILD);
+  await ticking(t, decks[1].start());
+  assert.deepEqual([served(), mainOf(copy)], [2, "new\n"]);
+});
+
+test("a deck that did not answer has its copy kept by its own process alone, not by a later one with its pid", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  let began = DECK.started;
+  const { live, decks, started } = windows(t, 2, { carried: "new\n", serve: () => live.add(CHILD),
+    powershell: async (pid) => (pid === CHILD ? JSON.stringify({ ...DECK, started: began }) : "") });
+  const served = () => started.filter(({ args }) => args[2] === "serve").length;
+  for (const deck of decks) assert.equal(await ticking(t, deck.start()), false);
+  assert.equal(served(), 1);
+  began = "2026-12-09T08:01:03.1234567Z";
+  await ticking(t, decks[1].start());
+  assert.equal(served(), 2);
+});
+
+for (const stays of [false, true]) {
+  test(`a deck whose claim cannot be written is stopped, and its copy kept until it has ended (it ${stays ? "stays" : "ends"})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    const { home, notices, live, signals, decks, started } = windows(t, 2, { carried: "new\n", serve: () => live.add(CHILD), stays });
+    const append = fs.appendFileSync;
+    let refused = true;
+    t.mock.method(fs, "appendFileSync", (/** @type {any[]} */ ...args) => {
+      if (refused && String(args[1]).startsWith(`${CHILD}`)) throw Object.assign(new Error("EBUSY: resource busy or locked, open"), { code: "EBUSY" });
+      return /** @type {Function} */ (append)(...args);
+    });
+    const served = () => started.filter(({ args }) => args[2] === "serve").length;
+    assert.equal(await ticking(t, decks[0].start()), false);
+    assert.deepEqual(signals, [[CHILD, "SIGTERM"]]);
+    assert.ok(notices.some((notice) => notice.includes("could not be written") && notice.includes(path.join(home, "runtime", "starts"))), notices.join("\n"));
+    refused = false;
+    if (stays) {
+      assert.equal(await ticking(t, decks[1].start()), false);
+      assert.equal(served(), 1);
+      live.delete(CHILD);
+    }
+    await ticking(t, decks[1].start());
+    assert.equal(served(), 2);
+  });
+}
+
+test("the claim outlasts the window from before the deck is started, and no deck starts when it cannot", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let kept = "", atSpawn = "";
+  const { home, notices, decks: [deck], started } = windows(t, 1, { carried: "new\n",
+    serve: (_home, child) => { atSpawn = kept; child.emit("exit", 1, null); } });
+  const append = fs.appendFileSync;
+  let refused = false;
+  t.mock.method(fs, "appendFileSync", (/** @type {any[]} */ ...args) => {
+    if (refused) throw Object.assign(new Error("EBUSY: resource busy or locked, open"), { code: "EBUSY" });
+    if (!String(args[1]).startsWith(`${CHILD}`)) kept = String(args[1]);
+    return /** @type {Function} */ (append)(...args);
+  });
+  const served = () => started.filter(({ args }) => args[2] === "serve").length;
+  assert.equal(await ticking(t, deck.start()), false);
+  const [pid, , until] = atSpawn.split(" ").map(Number);
+  assert.equal(pid, process.pid);
+  assert.ok(until > Date.now(), atSpawn);
+  refused = true;
+  assert.equal(await ticking(t, deck.start()), false);
+  assert.equal(served(), 1);
+  const starts = path.join(home, "runtime", "starts");
+  assert.ok(notices.some((notice) => notice.includes("could not be written") && notice.includes(starts)), notices.join("\n"));
+});
+
+test("a lookup of a deck that has ended does not make the next process with its pid the claim's", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  /** @type {((shown: string) => void)[]} */
+  const lookups = [];
+  /** @type {EventEmitter[]} */
+  const children = [];
+  let reused = "";
+  const { live, decks, started } = windows(t, 2, { carried: "new\n",
+    serve: (_home, child) => { children.push(child); live.add(CHILD); },
+    powershell: (pid) => (pid !== CHILD ? Promise.resolve("") : reused ? Promise.resolve(reused) : new Promise((resolve) => lookups.push(resolve))) });
+  const served = () => started.filter(({ args }) => args[2] === "serve").length;
+  assert.equal(await ticking(t, decks[0].start()), false);
+  children[0].emit("exit", 1, null); // and another process has its pid
+  reused = JSON.stringify({ ...DECK, started: new Date().toISOString() });
+  lookups[0](reused);
+  await settle();
+  await ticking(t, decks[1].start());
+  assert.equal(served(), 2);
+});
+
+test("a Start whose settings change from a checkout to the carried deck meanwhile makes no copy without the claim", async (t) => {
+  const { home, checkout, configured, notices, decks: [deck], started } = windows(t, 1, { carried: "new\n", serve: (_home, child) => child.emit("exit", 1, null) });
+  configured.deckDirectory = checkout;
+  const done = deck.start();
+  configured.deckDirectory = "";
+  assert.equal(await done, false);
+  assert.ok(notices.some((notice) => /nothing was changed/.test(notice)), notices.join("\n"));
+  assert.ok(!fs.existsSync(path.join(home, "runtime")));
+  assert.deepEqual(started.filter(({ args }) => args[1] === "deck"), []);
+});
+
+test("Start waits until the old deck's process has ended, not only until its port is free", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { live, decks: [deck], started } = windows(t, 1, { serve: (_home, child) => child.emit("exit", 1, null) });
+  live.add(HUNG);
+  deck.update({ deck: { pid: HUNG } }, null);
+  assert.equal(await deck.stop(), true); // nothing answers at its URL any more
+  const done = deck.start();
+  await settle();
+  t.mock.timers.tick(500);
+  await settle();
+  assert.deepEqual(started.filter(({ args }) => args[1] === "deck"), []);
+  live.delete(HUNG);
+  for (let wait = 0; wait < 3; wait++) {
+    t.mock.timers.tick(500);
+    await settle();
+  }
+  await done;
+  assert.ok(started.some(({ args }) => args[2] === "serve"));
+});
+
+test("Start says so when the old deck does not end, and does not wait for another program that has its pid now", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { live, notices, decks: [deck], started } = windows(t, 1, { serve: (_home, child) => child.emit("exit", 1, null) });
+  live.add(HUNG);
+  deck.update({ deck: { pid: HUNG } }, null);
+  const done = deck.start();
+  for (let wait = 0; wait < 35; wait++) {
+    await settle();
+    t.mock.timers.tick(500);
+  }
+  assert.equal(await done, false);
+  assert.ok(notices.some((notice) => notice.includes(`pid ${HUNG}`) && /still ending/.test(notice)), notices.join("\n"));
+  assert.deepEqual(started.filter(({ args }) => args[1] === "deck"), []);
+
+  const other = windows(t, 1, { serve: (_home, child) => child.emit("exit", 1, null),
+                                powershell: async () => JSON.stringify({ ...DECK, command: "C:\\Windows\\notepad.exe" }) });
+  other.live.add(HUNG);
+  other.decks[0].update({ deck: { pid: HUNG } }, null);
+  const start = other.decks[0].start();
+  await settle();
+  t.mock.timers.tick(500);
+  await settle();
+  await start;
+  assert.ok(other.started.some(({ args }) => args[2] === "serve"));
 });

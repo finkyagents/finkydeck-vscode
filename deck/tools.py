@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, cast
 
-from . import system
+from . import config, system
 from .redact import redact
 
 SCHEMA = Path(__file__).with_name("findings.schema.json")
@@ -43,13 +43,20 @@ CHILDREN_LOCK = threading.Lock()
 CHILDREN_FILE: Path | None = None
 
 
+def folder_of(cwd=None):
+    """The folder a command runs in: `cwd`, or for one given none the deck's home, once there is one. What such a command
+    leaves running, as an agent's supervisor, keeps that folder as its own, and Windows moves or deletes no such folder:
+    it must not be the copy of the deck that the next start replaces."""
+    return cwd or (config.HOME if config.HOME.is_dir() else None)
+
+
 def spawn(args, cwd=None, timeout=60, env=None, **output):
-    """Run a command to its end, as subprocess.run(capture_output=True) does, in a process group of its
-    own, so a timeout or the deck stopping ends the command and whatever it started (stop_children)."""
+    """Run a command to its end, as subprocess.run(capture_output=True) does, in folder_of(cwd) and a process group of
+    its own, so a timeout or the deck stopping ends the command and whatever it started (stop_children)."""
     with CHILDREN_LOCK:
         if STOPPING.is_set():
             raise Stopping("The deck is stopping")
-        child = system.start_group(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        child = system.start_group(args, cwd=folder_of(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, **output)
         CHILDREN[child] = time.time()
         list_children()
@@ -153,7 +160,7 @@ def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None
     except FileNotFoundError as error:
         if error.filename not in (None, args[0]):  # `cwd` is gone, not the command; Windows names neither
             raise
-        raise Hold(cannot_start(args[0], cwd, env)) from error
+        raise Hold(cannot_start(args[0], folder_of(cwd), env)) from error
     if done.returncode:
         detail = done.stderr or done.stdout or ""
         if isinstance(detail, bytes):  # raw
