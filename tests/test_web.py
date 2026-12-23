@@ -1244,6 +1244,16 @@ class UsageTest(ApiTest):
             self.assertEqual(web.reads_usage_of(self.cfg), ["claude"])
             self.assertNotIn("claude", web.missing_agents())
 
+    def test_on_windows_the_log_tells_a_folder_with_a_semicolon_from_two_folders(self):
+        self.roles("claude", "")
+        said = "`claude` is not on the deck's PATH, which is "
+        with patch.object(system, "WINDOWS", True), patch.dict(web.STATUS), patch("deck.tools.SEARCHED", set()), \
+                patch.dict(os.environ, {"PATHEXT": ".exe;.cmd"}), contextlib.redirect_stderr(io.StringIO()) as log:
+            for path in ('"/no/npm;tools";"/no/bin"', "/no/npm;tools;/no/bin", '/no/"npm;tools";/no/bin'):  # the last is the first again
+                os.environ["PATH"] = path
+                self.assertEqual(web.look_for_agents(self.cfg), ["claude"])
+        self.assertEqual(log.getvalue().splitlines(), [f'{said}"/no/npm;tools";/no/bin', f"{said}/no/npm;tools;/no/bin"])
+
     def test_claudes_usage_is_the_queues_reason_only_for_work_it_holds_back(self):
         self.roles("copilot", "claude")
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
