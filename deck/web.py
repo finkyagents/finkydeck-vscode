@@ -119,16 +119,16 @@ def missing_agents():
 
 def role_for(cfg, task):
     """The role whose agent the task's next stage starts, if the loop can tell before it starts it: the worker
-    for queued work and for the revision round a finished test run or review starts, the reviewer for a review
+    for queued work and for the revision round a finished lint run, test run or review starts, the reviewer for a review
     that is not running and has left no result."""
     if task["state"] == "queued" and not tasks.goes_on(task):  # collecting a report runs tests first, then the review
         return "worker"
-    if task["state"] == "linting":
-        return None  # a failed lint run comes to you; a passed one starts the tests, or a review that holds itself
-    if task["state"] == "testing":
-        outcome = None if tools.running(tasks.tests_file(task)) else tasks.test_run(task)
+    if task["state"] in ("linting", "testing"):  # one that passed starts the tests, or a review that holds itself
+        result, again = ((tasks.lint_file, tasks.lint_revises) if task["state"] == "linting"
+                         else (tasks.tests_file, tasks.revises))
+        outcome = None if tools.running(result(task)) else tasks.run_outcome(result(task))
         failed = isinstance(outcome, dict) and outcome.get("passed") is False
-        return "worker" if failed and tasks.revises(cfg, task) else None
+        return "worker" if failed and again(cfg, task) else None
     if task["state"] != "reviewing" or tools.running(tasks.review_file(task)):
         return None
     if not tasks.review_file(task).is_file():
