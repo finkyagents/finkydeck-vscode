@@ -469,7 +469,8 @@ class CopilotLogTest(DeckTest):
         return {"type": "tool.execution_start", "data": {"toolCallId": "call_1", "toolName": tool, "arguments": arguments}}
 
     def test_a_clean_turn_s_messages_and_tool_calls_are_read_in_order_past_events_the_deck_does_not_know(self):
-        patch_text = "*** Begin Patch\n*** Update File: a.py\n@@\n-1\n+2\n*** Add File: b.py\n+3\n*** End Patch\n"
+        patch_text = "*** Begin Patch\n*** Update File: a.py\n@@\n-1\n+2\n*** Add File: b.py\n+3\n"
+        patch_text += "*** Update File: old name.py\n*** Move to: lib/new.py\n@@\n-4\n+5\n*** Delete File: c.py\n*** End Patch\n"
         self.turn(1, {"type": "session.start", "data": {"sessionId": OWN}}, self.said("I'll look first.\nThen edit."),
                   self.said("", toolRequests=[{"name": "view"}]), self.ran("view", {"path": "src/a.py", "view_range": [1, 8]}),
                   {"type": "tool.execution_complete", "data": {"success": True, "result": {"content": "the file's text"}}},
@@ -479,8 +480,8 @@ class CopilotLogTest(DeckTest):
                   self.ran("list_bash", {}), self.ran("other", {"payload": "unread"}), self.said("Done."),
                   {"type": "result", "sessionId": OWN, "exitCode": 0})
         self.assertEqual(self.worker.logs(self.SESSION), "\n".join([
-            self.heading(1, "done"), "● I'll look first.", "Then edit.", "● view(src/a.py)", "● rg(def a)", "● apply_patch(a.py, b.py)",
-            "● bash(python3 -m unittest \\ tests.a)", "● list_bash", "● other", "● Done."]))
+            self.heading(1, "done"), "● I'll look first.", "Then edit.", "● view(src/a.py)", "● rg(def a)",
+            "● apply_patch(a.py, b.py, old name.py → lib/new.py, c.py)", "● bash(python3 -m unittest \\↵  tests.a)", "● list_bash", "● other", "● Done."]))
 
     def test_every_turn_comes_oldest_first_under_its_heading_with_the_owner_s_words_and_its_errors(self):
         self.turn(1, self.said("Which colour?"))
@@ -502,6 +503,16 @@ class CopilotLogTest(DeckTest):
                              f"{self.heading(1, 'running')}\nThis turn has written no output yet")
             self.turn(1, self.said("Reading."), code=None, cut=json.dumps(self.said("Half")))
             self.assertEqual(self.worker.logs(self.SESSION), f"{self.heading(1, 'running')}\n● Reading.")
+
+    def test_a_command_keeps_its_spaces_and_shows_its_line_breaks_and_tabs(self):
+        for command, line in (("printf 'a  b'", "printf 'a  b'"), ("cd /tmp\nrm -r x\n", "cd /tmp↵rm -r x"),
+                              ("cd a\r\nls", "cd a↵ls"), ("printf 'a\tb\\n'", "printf 'a⇥b\\n'")):
+            with self.subTest(command=command):
+                self.assertEqual(copilot.telling({"command": command}), line)
+
+    def test_a_patch_with_windows_line_ends_names_its_files(self):
+        patch_text = "*** Begin Patch\r\n*** Update File: a.py\r\n*** Move to: b.py\r\n@@\r\n*** Add File: c.py\r\n+1\r\n"
+        self.assertEqual(copilot.telling(patch_text), "a.py → b.py, c.py")
 
     def test_a_long_command_is_cut_only_once_its_secrets_are_out(self):
         token = "ghp_" + "a1B2" * 9
