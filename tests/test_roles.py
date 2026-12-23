@@ -46,6 +46,9 @@ class RoleDefaultsTest(ProjectTest):
         self.project["models"]["revise"] = "haiku"
         self.assertEqual((self.worker(), self.worker(round=2)), (("claude-opus-5-5", "max"), ("haiku", "max")))
         self.assertEqual(self.worker("research", round=2), ("haiku", "high"))
+        self.project["efforts"]["revise"] = "low"  # a revision's own effort wins over its stage's and the deck's
+        self.assertEqual((self.worker(), self.worker(round=2)), (("claude-opus-5-5", "max"), ("haiku", "low")))
+        self.assertEqual((self.worker("research"), self.worker("research", round=2)), (("sonnet", "high"), ("haiku", "low")))
         # A later round that merges the base or fixes a check is no revision, so it runs as its stage does.
         for special in ("resolving", "fixing"):
             self.assertEqual(self.worker(round=3, **{special: {"ref": "origin/main"}}), ("claude-opus-5-5", "max"), special)
