@@ -11,9 +11,12 @@ git worktree and branch, and its result waits for you: you decide whether it bec
 
 ## New to FinkyDeck
 
-1. **Install and start it.** Check
-   [what it needs](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/vscode/README.md#requirements), then
-   follow [Get started](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/vscode/README.md#get-started):
+1. **Install and start it.** These guides' version of FinkyDeck needs macOS or Windows, desktop VS Code 1.90 or
+   later, Python 3.11 or later and Git. The links here open the README of release v0.3.0, with that release's
+   instructions: check
+   [what it needs](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/vscode/README.md#requirements), which
+   may name fewer systems, then follow
+   [Get started](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/vscode/README.md#get-started):
    install the extension, start the deck, add your project and finish **Setup**.
 2. **Know what it may do.** The worker runs as you, so read
    [what FinkyDeck trusts](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/SECURITY.md#what-finkydeck-trusts)
