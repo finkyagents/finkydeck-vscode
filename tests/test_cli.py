@@ -505,6 +505,24 @@ class CommandLineTest(DeckTest):
             self.assertEqual(project["settings"], str(config.HOME / "settings" / "demo.json"))
         self.assertEqual([project["base"] for project in seen], ["origin/main", "origin/dev"])
 
+    @unittest.skipIf(WINDOWS, "Windows itself takes `..` out of a path before it looks at any link")
+    def test_a_relative_checkout_past_a_link_is_the_one_the_system_finds_there(self):
+        root = Path(self.temp.name).resolve()
+        code, elsewhere = root / "code", root / "elsewhere"
+        (elsewhere / "deep").mkdir(parents=True)
+        code.mkdir()
+        (code / "link").symlink_to(elsewhere / "deep")
+        for folder, owner in ((code, "wrong"), (elsewhere, "acme")):
+            checkout = git_checkout(folder / "widgets")
+            subprocess.run(["git", "-C", checkout, "remote", "add", "origin", f"https://github.com/{owner}/widgets.git"], check=True)
+        with patch("deck.config.CODE", code):
+            self.write_config('[projects.demo]\npath = "link/../widgets"\nsandbox_read = ["link/../kit", "link/kit"]\n')
+            project = config.load()["projects"]["demo"]
+            self.assertEqual((project["path"], project["repo"]), (elsewhere / "widgets", "acme/widgets"))
+            self.assertEqual(project["sandbox_read"], [str(elsewhere / "kit"), str(code / "link" / "kit")])
+            worktree = "link/../widgets/.claude/worktrees/deck-1"
+            self.assertEqual(tasks.work({"id": 1, "worktree": worktree}), project["path"] / ".claude" / "worktrees" / "deck-1")
+
 
 NO_SERVICE = "Windows has no login service: there `deck install` is refused before it looks for any command"
 

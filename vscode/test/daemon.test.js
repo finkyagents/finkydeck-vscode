@@ -10,14 +10,17 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const Module = require("node:module");
+const { spawnSync } = require("node:child_process");
 const { EventEmitter } = require("node:events");
 
+const SYSTEM = process.platform;
 // Before daemon.js loads: it reads the platform once.
 Object.defineProperty(process, "platform", { value: "win32" });
 
 const GONE = 999999999; // a pid no process has
 const NEXT = 999999998; // the deck started in its place, which goes down too
 const HUNG = 999999997; // a deck that runs, and no longer answers
+const CHILD = 999999996; // the deck Start spawns, which runs only while a test has it in `live`
 const DOWN = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
 const REVIVING = "The deck stopped without a Stop; starting it again…";
 const PYTHON = "C:\\Python312\\python.exe";
@@ -116,7 +119,7 @@ function windows(t, count, given = {}) {
   }, spawn: (/** @type {string} */ command, /** @type {string[]} */ args, /** @type {any} */ options) => {
     started.push({ command, args, options });
     envs.push([args[2], options.env]);
-    const child = Object.assign(new EventEmitter(), { unref() {} });
+    const child = Object.assign(new EventEmitter(), { unref() {}, pid: CHILD });
     setImmediate(() => given.serve && given.serve(home, child));
     return child;
   } };
@@ -149,7 +152,7 @@ function windows(t, count, given = {}) {
     deck.register(async () => {});
     return { ...deck, commands: commands[commands.length - 1] };
   });
-  return { home, checkout, notices, live, signals, decks, commands: ran, envs, started, terminals };
+  return { home, checkout, configured, notices, live, signals, decks, commands: ran, envs, started, terminals };
 }
 
 // A deck 0.6.0 in `folder`, whose __main__.py holds `text`.
@@ -511,7 +514,28 @@ test("a home or a checkout whose name holds what separates the folders of a PYTH
   await checkout.decks[0].configGet();
   const { cwd, env } = checkout.started[checkout.started.length - 1].options;
   // No PYTHONPATH can name it, so Python runs in it, where -m finds the code.
-  assert.deepEqual([cwd, env.FINKYDECK_HOME, env.PYTHONSAFEPATH], [checkout.checkout, checkout.home, process.env.PYTHONSAFEPATH]);
+  assert.deepEqual([cwd, env.FINKYDECK_HOME], [checkout.checkout, checkout.home]);
+});
+
+test("a checkout that no PYTHONPATH can name is found by Python though VS Code was given PYTHONSAFEPATH", async (t) => {
+  const before = process.env.PYTHONSAFEPATH;
+  t.after(() => {
+    if (before === undefined) delete process.env.PYTHONSAFEPATH;
+    else process.env.PYTHONSAFEPATH = before;
+  });
+  process.env.PYTHONSAFEPATH = "1";
+  const { checkout, decks: [deck], started, terminals } = windows(t, 1, { named: `a${path.delimiter}b-`, serve: () => {} });
+  fs.writeFileSync(path.join(checkout, "deck", "__main__.py"), "print('found')\n");
+  await deck.configGet();
+  const { options } = started[started.length - 1];
+  await deck.commands["finkydeck.reinstall"]();
+  const given = [options, { ...terminals[0], env: { ...process.env, ...terminals[0].env } }];
+  Object.defineProperty(process, "platform", { value: SYSTEM }); // Python runs here for real
+  t.after(() => Object.defineProperty(process, "platform", { value: "win32" }));
+  for (const { cwd, env } of given) {
+    const done = spawnSync(SYSTEM === "win32" ? "python" : "python3", ["-m", "deck"], { cwd, env, encoding: "utf8" });
+    assert.deepEqual([done.stdout.trim(), done.stderr], ["found", ""]);
+  }
 });
 
 // A home whose runtime/0.6.0 is an older build, and which a program holds, as Windows refuses to rename it then.
@@ -570,9 +594,40 @@ for (const runs of [true, false]) {
     assert.equal(notices.includes("The deck is already running."), runs);
     assert.equal(new Set(served).size, 1);
     assert.equal(mainOf(served[0]), "new\n");
-    assert.deepEqual(fs.readdirSync(path.join(home, "runtime")).sort(), ["0.6.0", path.basename(served[0]), "current"].sort());
+    assert.deepEqual(fs.readdirSync(path.join(home, "runtime")).sort(), ["0.6.0", path.basename(served[0]), "current", "starts"].sort());
   });
 }
+
+test("a deck that did not answer in time keeps its copy from every Start until it has ended", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let up = false;
+  const { home, notices, live, decks, started } = windows(t, 2, { carried: "new\n", serve: () => live.add(CHILD), state: () => (up ? { deck: {} } : null) });
+  const served = () => started.filter(({ args }) => args[2] === "serve").length;
+  assert.equal(await ticking(t, decks[0].start()), false);
+  assert.ok(notices.some((notice) => /did not answer within/.test(notice) && notice.includes(`pid ${CHILD}`)), notices.join("\n"));
+  const copy = path.join(home, "runtime", "0.6.0");
+  fs.writeFileSync(path.join(copy, "deck", "__main__.py"), "in use\n"); // which a Start would replace
+  for (const deck of decks) assert.equal(await ticking(t, deck.start()), false);
+  assert.ok(notices.some((notice) => /an earlier Start.* is not over yet/.test(notice)), notices.join("\n"));
+  assert.deepEqual([served(), mainOf(copy)], [1, "in use\n"]);
+  up = true; // it answers after all: a Start says so at once
+  assert.equal(await decks[1].start(), true);
+  up = false;
+  live.delete(CHILD);
+  await ticking(t, decks[1].start());
+  assert.deepEqual([served(), mainOf(copy)], [2, "new\n"]);
+});
+
+test("a Start whose settings change from a checkout to the carried deck meanwhile makes no copy without the claim", async (t) => {
+  const { home, checkout, configured, notices, decks: [deck], started } = windows(t, 1, { carried: "new\n", serve: (_home, child) => child.emit("exit", 1, null) });
+  configured.deckDirectory = checkout;
+  const done = deck.start();
+  configured.deckDirectory = "";
+  assert.equal(await done, false);
+  assert.ok(notices.some((notice) => /nothing was changed/.test(notice)), notices.join("\n"));
+  assert.ok(!fs.existsSync(path.join(home, "runtime")));
+  assert.deepEqual(started.filter(({ args }) => args[1] === "deck"), []);
+});
 
 test("Start waits until the old deck's process has ended, not only until its port is free", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });

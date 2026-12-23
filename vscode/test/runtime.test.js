@@ -209,30 +209,112 @@ test("when no copy can be put in place, the error names the folder and what hold
   assert.deepEqual(fs.readdirSync(root).sort(), ["0.6.0", "current"]);
 });
 
-test("one Start at a time has the copies: another waits for it, and takes over from a window that is gone", async (t) => {
+const GONE = 999999999; // a pid no process has
+
+// The claims under <root> that hold a pid: all but those given back.
+const claims = (/** @type {string} */ root) => fs.readdirSync(path.join(root, "starts"))
+  .map((name) => fs.readFileSync(path.join(root, "starts", name), "utf8").trim()).filter(Boolean);
+
+test("one Start at a time has the copies: another waits for it, and none can give back a later one's claim", async (t) => {
   const root = runtimeRoot(t);
   const first = await runtime.claim(root, 0);
   assert.ok(first);
   assert.equal(await runtime.claim(root, 0), null);
   const waiting = runtime.claim(root, 5000);
-  first();
+  first.release();
   const second = await waiting;
   assert.ok(second);
-  first(); // given back once already: the claim is another Start's now
+  first.release();
   assert.equal(await runtime.claim(root, 0), null);
-  second();
-  assert.deepEqual(fs.readdirSync(root), []);
-  const file = path.join(root, "starting");
-  fs.writeFileSync(file, "999999999 a-window-that-crashed\n"); // a pid no process has
-  const third = await runtime.claim(root, 0);
-  assert.ok(third);
-  fs.utimesSync(file, 0, 0); // too old for a Start, whatever has its pid now
-  const fourth = await runtime.claim(root, 0);
-  assert.ok(fourth);
-  third();
-  assert.deepEqual(fs.readdirSync(root), ["starting"]);
-  fourth();
-  assert.deepEqual(fs.readdirSync(root), []);
+  second.release();
+  assert.deepEqual(claims(root), []);
+  for (let turn = 0; turn < 5; turn++) (await runtime.claim(root, 0))?.release();
+  assert.ok(fs.readdirSync(path.join(root, "starts")).length <= 2); // they do not pile up
+});
+
+test("a claim lasts as long as the deck it was handed to, and no longer than the process that made it", async (t) => {
+  const root = runtimeRoot(t);
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  const ended = new Promise((resolve) => child.on("exit", resolve));
+  try {
+    const first = await runtime.claim(root, 0);
+    first?.hand(Number(child.pid));
+    assert.equal(await runtime.claim(root, 0), null);
+  } finally {
+    child.kill();
+    await ended;
+  }
+  const next = await runtime.claim(root, 0);
+  assert.ok(next);
+  next.hand(GONE);
+  assert.ok(await runtime.claim(root, 0));
+});
+
+// A claim an hour old, whose pid a process has that began when `began` says.
+/** @param {string} root @param {number} pid */
+async function oldClaim(root, pid) {
+  (await runtime.claim(root, 0))?.hand(pid);
+  const hour = Date.now() / 1000 - 3600;
+  for (const name of fs.readdirSync(path.join(root, "starts"))) fs.utimesSync(path.join(root, "starts", name), hour, hour);
+}
+
+test("an old claim counts while its own process runs, and not once another process has its pid", async (t) => {
+  const root = runtimeRoot(t);
+  await oldClaim(root, process.pid);
+  for (const began of [Date.now() - 2 * 3600 * 1000, NaN]) assert.equal(await runtime.claim(root, 0, async () => began), null);
+  assert.ok(await runtime.claim(root, 0, async () => Date.now() - 60 * 1000));
+});
+
+test("of the windows that find a claim over at the same time, one takes the copies, and its claim stays", async (t) => {
+  const root = runtimeRoot(t);
+  await oldClaim(root, process.pid);
+  // The second reads the old claim, and before it goes on the first takes over from it.
+  let first = null;
+  assert.equal(await runtime.claim(root, 0, async () => {
+    first ||= await runtime.claim(root, 0, async () => Date.now());
+    return Date.now();
+  }), null);
+  assert.ok(first);
+  assert.equal(await runtime.claim(root, 0), null); // nor does a third find a place in between
+  assert.deepEqual(claims(root).slice(-1), [String(process.pid)]);
+
+  // One that goes on only after several others came and went finds the number it wanted free again: it takes nothing.
+  const late = runtimeRoot(t);
+  await oldClaim(late, process.pid);
+  let last = null;
+  assert.equal(await runtime.claim(late, 0, async () => {
+    if (!last) {
+      const began = async () => Date.now();
+      for (let turn = 0; turn < 3; turn++) (await runtime.claim(late, 0, began))?.release();
+      last = await runtime.claim(late, 0);
+    }
+    return Date.now();
+  }), null);
+  assert.ok(last);
+  assert.equal(await runtime.claim(late, 0), null);
+});
+
+// Real processes, each of which takes over from a window that is gone, ends as one, and so on.
+test("processes that keep taking over from ones that ended never have the copies at the same time", async (t) => {
+  const root = runtimeRoot(t);
+  (await runtime.claim(root, 0))?.hand(GONE);
+  const script = `
+    const fs = require("fs"), runtime = require(${JSON.stringify(require.resolve("../runtime"))});
+    const [root, alone] = process.argv.slice(1);
+    (async () => {
+      for (let turn = 0; turn < 8; turn++) {
+        const claim = await runtime.claim(root, 60000);
+        fs.mkdirSync(alone); // throws when another has the copies too
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        fs.rmdirSync(alone);
+        if (turn % 2) claim.release();
+        else claim.hand(${GONE});
+      }
+    })();`;
+  const codes = await Promise.all(Array.from({ length: 6 }, () => new Promise((resolve) => {
+    spawn(process.execPath, ["-e", script, root, path.join(path.dirname(root), "alone")], { stdio: ["ignore", "ignore", "inherit"] }).on("exit", resolve);
+  })));
+  assert.deepEqual(codes, [0, 0, 0, 0, 0, 0]);
 });
 
 // On Windows itself the folder cannot be renamed while that process runs; elsewhere it can. Both start the new copy.
