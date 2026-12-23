@@ -3752,7 +3752,8 @@ class TasksTest(ProjectTest):
         self.committed()
         task, = self.tick("done")
         self.assertEqual(task["state"], "linting")
-        self.git_in(task, "worktree", "remove", "--force", str(tasks.work(task)))
+        # From the repository: Windows does not delete a folder that is a running process's working directory.
+        tools.git("worktree", "remove", "--force", tasks.work(task), cwd=self.repo)
         def tip():
             return tools.git("rev-parse", task["branch"], cwd=self.repo).strip()
         task, = self.tick()
