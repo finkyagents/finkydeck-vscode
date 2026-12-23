@@ -583,13 +583,19 @@ class CopilotTaskTest(ProjectTest):
         self.assertEqual(json.loads(tasks.review_file(task).read_text(encoding="utf-8"))["verdict"], "APPROVED")
 
     def third_prompt(self, number, refuse):
-        """What Copilot is given on the third start of a task whose first two starts end in `refuse`, each retried."""
-        for _ in range(2):
-            with patch("deck.system.start_detached", refuse):
-                task = self.pass_until(number, lambda task: task["state"] == "held")
-            tasks.retry(self.cfg, task)
-        task = self.pass_until(number, lambda task: task["state"] == "working")
-        return next(arg for arg in FakeCopilot.args(number, task["session_id"], 1) if arg.startswith("--prompt="))
+        """What Copilot is to be given on the third start of a task whose starts all end in `refuse`, each retried. It is
+        read before anything starts: on Windows the fake copilot is a .cmd launcher, which cannot be given a prompt."""
+        given = []
+
+        def start(args, *_, **__):
+            given.append(args[1])
+            refuse(args)
+        with patch("deck.system.start_detached", start):
+            for _ in range(2):
+                tasks.retry(self.cfg, self.pass_until(number, lambda task: task["state"] == "held"))
+            self.pass_until(number, lambda task: task["state"] == "held")
+        self.assertEqual([prompt.partition("=")[0] for prompt in given], ["--prompt"] * 3)
+        return given[2]
 
     def test_a_task_retried_after_turns_that_could_not_start_is_given_its_prompt_once(self):
         def older(args, *_, **__):  # the words an older deck held such a task with
