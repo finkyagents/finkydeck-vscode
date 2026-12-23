@@ -113,7 +113,9 @@
         : check.fix ? el("code", { text: check.fix }) : null,
         check.also ? button(check.also.fix, () => send(check.also.action, { id: check.id }), { kind: "secondary" }) : null),
       check.detail ? el("p", { class: "check-detail", text: check.detail }) : null));
-    const ready = deck.setup.every((check) => check.passing) ? "The deck can run work." : "The deck can run work. This is optional.";
+    const ready = deck.setup.every((check) => check.passing) ? "The deck can run work."
+      : deck.setup.some((check) => check.holds) ? "The deck runs. A task that needs an agent that is not installed is held."
+        : "The deck can run work. This is optional.";
     return section("setup", "Setup", { count: needed || undefined, tone: "bad",
       tools: [button("Check setup again", () => send("doctor"), { kind: "icon", icon: "refresh" })],
       body: [el("p", { class: "muted", text: needed ? "Fix these before the deck can run work." : ready }), el("ul", { class: "checks" }, rows)] });
@@ -123,7 +125,8 @@
     if (deck.status !== "running") return null;
     const rows = (deck.limits || []).flatMap((w) => !w.reported ? [
       el("span", { class: "limit-label", text: w.label }),
-      el("span", { class: "limit-none", text: "usage not reported", title: `${w.agent || "This agent"} reports no usage the deck can read` }),
+      el("span", { class: "limit-none", text: w.note,
+                   title: w.note === "usage not reported" ? `${w.agent || "This agent"} reports no usage the deck can read` : w.why || "The deck has not read it yet" }),
     ] : [
       el("span", { class: "limit-label", text: w.label }),
       meter(w.used, { limit: w.limit, label: `${w.label}: ${w.used}% used`, stale: w.stale }),
@@ -133,7 +136,7 @@
                           (w.stale ? `. Stale: ${w.why}` : "") },
         [w.resets ? `resets ${w.resets}` : "", w.stale ? `${w.resets ? ", " : ""}stale` : ""].join("")),
     ]);
-    const body = rows.length ? [el("div", { class: "limits" }, rows)] : [el("p", { class: "limits-empty", text: "No usage reading yet." })];
+    const body = rows.length ? [el("div", { class: "limits" }, rows)] : [el("p", { class: "limits-empty", text: "No agent in use to read usage for." })];
     if (deck.codexHold) body.push(el("div", { class: "callout", "data-tone": "ask" }, icon("clock"), el("p", {}, el("strong", { text: `${deck.codexWaits}: ` }), deck.codexHold)));
     return section("limits", "Usage limits", { body });
   }

@@ -419,7 +419,9 @@ accepted = "Review"
 
 ## Usage limits and slots
 
-The deck reads the worker's and the reviewer's usage windows (5-hour and 7-day). The sidebar shows each
+The deck reads the usage windows (5-hour and 7-day) of the agents your projects' roles name, and of no
+other: with every project on Copilot, which reports none, it reads nothing and holds nothing. An agent a
+project names that is not installed is listed under **Setup**, with the command that installs it. The sidebar shows each
 as a bar, marked where new work stops (`stop_at_percent`). Each agent's windows gate only its own stage:
 
 - **The worker's windows** gate new worker sessions. While one is that full, no queued task starts; a

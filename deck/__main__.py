@@ -31,6 +31,7 @@ from . import (
     github,
     onboard,
     preflight,
+    redact,
     reviewers,
     tasks,
     tokens,
@@ -288,7 +289,8 @@ def agent_check(name, found, uses):
     else:
         fix = f"run `{name} --version` to see why it says no version" if found["path"] and not version else ""
     row = check(f"agent-{name}", f"Agent {name}: {state}; {can}", not (old and uses), fix,
-                "; ".join(filter(None, (tools.too_old(name, version) if old else "", ", ".join(uses)))))
+                "; ".join(filter(None, (tools.too_old(name, version) if old else "", ", ".join(uses),
+                                        redact.redact(f"looked in {os.environ.get('PATH', '')}") if uses and not found["path"] else ""))))
     if found["path"]:
         row["version"] = version
     return row | {"warn": True, "fix": fix} if row["ok"] and fix else row

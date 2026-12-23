@@ -15,6 +15,7 @@ from . import system, tools
 # How UI text and prompts name each agent, whichever role it takes: the task loop and the web interface
 # name an agent only through these, so a role moved to another agent is named for that agent.
 LABELS = {"claude": "Claude", "codex": "Codex", "copilot": "Copilot"}
+PRODUCTS = {"claude": "Claude Code", "codex": "Codex", "copilot": "Copilot CLI"}  # each as the program you install
 
 
 def label(name):
