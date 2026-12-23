@@ -96,6 +96,13 @@ the roles it can take. An agent that a role of the deck or of a project runs war
 signed out, naming the command that installs it or signs it in; it does not fail, since the deck runs
 without it. For a missing one it also names the folders it searched; in VS Code, **Check setup** offers them, those of the running deck while there is one. Copilot's row says whether it is installed; its sign-in is on a row for each project that runs it.
 
+On Windows a prompt, which has line breaks, reaches only an `.exe` or a launcher npm wrote, whose script the deck
+starts with `node.exe`: any other `.cmd` or `.bat` runs through `cmd.exe`, which cannot pass it on. The deck looks
+through the whole `PATH` for a copy of the agent that can take one, so the `copilot.bat` that VS Code puts first on
+its terminals' `PATH` gives way to the Copilot CLI you installed. With no such copy the agent's row says it was found
+but cannot work, naming the file, the reason and the install command: it fails when a role runs the agent and warns
+when none does. A task is held with the same words before it starts.
+
 The deck needs at least these versions, the oldest that take everything it passes them:
 
 | Agent | Least version | What needs it |
