@@ -508,7 +508,7 @@ class CommandLineTest(DeckTest):
             self.write_config(text + 'base = "origin/dev"\n')
             web.reload(cfg)
             seen.append(cfg["projects"]["demo"])
-        with patch("deck.config.CODE", code), patch("deck.web.serve", serve), patch.dict(events.REVS):
+        with patch("deck.config.CODE", code), patch("deck.web.serve", serve), patch.dict(events.REVS), patch.dict(web.STATUS):
             self.deck("serve")
             self.assertEqual(Path.cwd().resolve(), config.HOME)
             worktree = "../widgets/.claude/worktrees/deck-1"  # as a task's record names it
