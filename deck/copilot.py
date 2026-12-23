@@ -39,7 +39,8 @@ SECONDS = 20  # the most one look for Copilot's sign-in takes, its Keychain and 
 # The arguments that say what a tool call ran or changed, the most telling first. A call with none of them is shown
 # by its tool's name alone.
 TELLING = ("command", "pattern", "path", "query", "url", "skill", "intent", "description")
-PATCHED = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.MULTILINE)  # a file apply_patch's patch changes
+# A file apply_patch's patch changes, and where the patch moves it when it does.
+PATCHED = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\r?(?:\n\*\*\* Move to: (.+?)\r?)?$", re.MULTILINE)
 LINE_MOST = 200  # the most characters of a tool call's argument that the log shows
 # A JSON string, kept whole, or a comment, dropped: Copilot takes comments anywhere in its JSON files.
 COMMENTS = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.DOTALL)
@@ -144,13 +145,14 @@ class Copilot(turns.Turns):
 def telling(arguments):
     """What a tool call ran or changed, from its arguments, on one short line; "" when they do not say."""
     if isinstance(arguments, str):
-        text = ", ".join(PATCHED.findall(arguments))
+        text = ", ".join(" → ".join(filter(None, names)) for names in PATCHED.findall(arguments))
     elif isinstance(arguments, dict):
         text = next((value for key in TELLING if isinstance(value := arguments.get(key), str) and value.strip()), "")
     else:
         text = ""
     # Redacted before it is cut: what is left of a secret cut short no longer reads as one.
-    line = " ".join(redact.redact(text).split())
+    # A line break shows as a sign, so two commands do not read as one, and not as \n, which a command may itself hold.
+    line = "↵".join(redact.redact(text).strip("\r\n").splitlines()).replace("\t", "⇥")
     return line if len(line) <= LINE_MOST else f"{line[:LINE_MOST - 1]}…"
 
 
