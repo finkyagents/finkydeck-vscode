@@ -474,6 +474,59 @@ class TaskCallTest(ApiTest):
         self.assertEqual(call("/api/task/1/reject", "POST", {})[0], 200)
         self.assertEqual(tasks.get(1)["state"], "rejected")
 
+    def test_a_lint_result_is_served_in_the_task_list_and_on_its_page(self):
+        call = self.api()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.assertNotIn("lint", call("/api/state")[1]["tasks"][0])
+        self.assertNotIn("lint", call("/api/task/1")[1])
+        task |= {"state": "ready", "round": 2, "lint": {"passed": False, "round": 2, "seconds": 3, "head": "abc", "skipped": False}}
+        tasks.save(task)
+        kept = {"passed": False, "round": 2, "seconds": 3, "skipped": False}
+        self.assertEqual(call("/api/state")[1]["tasks"][0]["lint"], kept)
+        self.assertEqual(call("/api/task/1")[1]["lint"], kept)  # its run's file is gone: the summary still shows
+        run = {"command": "ruff check .", "passed": False, "code": 1, "seconds": 3, "output": "a.py:1:1 F401"}
+        tasks.lint_file(task).write_text(json.dumps(run), encoding="utf-8")
+        shown = call("/api/task/1")[1]
+        self.assertEqual(shown["lint"], kept | {"command": "ruff check .", "code": 1, "output": "a.py:1:1 F401"})
+        self.assertEqual((shown["findings"], shown["status"]), ([], "Yours to judge: lint failed"))
+
+    def test_a_lint_run_of_this_round_shows_over_the_last_rounds_summary(self):
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task |= {"state": "linting", "round": 2, "lint": {"passed": False, "round": 1, "seconds": 3, "head": "abc", "skipped": False}}
+        run = {"command": "ruff check .", "passed": True, "code": None, "seconds": 0, "output": "", "skipped": "No sandbox."}
+        tasks.lint_file(task).write_text(json.dumps(run), encoding="utf-8")
+        self.assertEqual(web.task_detail(self.cfg, task)["lint"], {
+            "passed": True, "round": 2, "seconds": 0, "skipped": True, "command": "ruff check .", "code": None, "output": ""})
+
+    def test_a_secret_in_a_lint_run_is_served_redacted(self):
+        call = self.api()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        fake = REDACT_CASES["cases"][2]  # a fake GitHub token, in a line
+        run = {"command": f"lint {fake['text']}", "passed": False, "code": 1, "seconds": 3, "output": f"a.py:1\n{fake['text']}\n"}
+        tasks.lint_file(task).write_text(json.dumps(run), encoding="utf-8")
+        shown = call("/api/task/1")[1]["lint"]
+        self.assertEqual((shown["command"], shown["output"]), (f"lint {fake['redacted']}", f"a.py:1\n{fake['redacted']}\n"))
+
+    def test_ready_work_says_whether_its_lint_run_or_its_tests_failed(self):
+        def result(passed, number=2, skipped=False):
+            return {"passed": passed, "round": number, "seconds": 1, "skipped": skipped}
+        approved, revise = ({"verdict": verdict, "reviewer": "codex"} for verdict in ("APPROVED", "REVISE"))
+        for said, tone, kept in (
+                ("Yours to judge: lint failed", "warn", {"lint": result(False)}),
+                ("Yours to judge: tests failed", "warn", {"lint": result(True), "tests": result(False)}),
+                ("Yours to judge: lint and tests failed", "warn", {"lint": result(False), "tests": result(False)}),
+                # A failed lint run starts no tests and no review, so theirs are an earlier round's.
+                ("Yours to judge: lint failed", "warn", {"lint": result(False), "tests": result(False, 1), "review": revise}),
+                ("Ready to accept", "good", {"lint": result(False, 1)}),  # the project lints no more
+                ("Ready to accept", "good", {"lint": result(True)}),
+                ("Ready to accept, lint skipped", "good", {"lint": result(True, skipped=True)}),
+                ("Ready to accept, Codex approved, lint skipped", "good", {"lint": result(True, skipped=True), "review": approved}),
+                ("Yours to judge: tests failed, lint skipped", "warn", {"lint": result(True, skipped=True), "tests": result(False)}),
+                ("Yours to judge: Codex still asks for changes, lint skipped", "warn",
+                 {"lint": result(True, skipped=True), "review": revise})):
+            with self.subTest(said=said, kept=kept):
+                self.assertEqual(web.ready_status({"state": "ready", "round": 2} | kept), (tone, said))
+
     def test_reload_applies_live_settings_and_names_the_ones_that_wait_for_a_restart(self):
         self.write_config(f'max_parallel = 3\n\n[projects.demo]\npath = {config.toml_string(str(self.repo))}\ntest = "make test"\n')
         self.cfg = config.load()
