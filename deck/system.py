@@ -59,6 +59,7 @@ WINDOWS_INSTALL = {"python": "winget install Python.Python.3.12", "claude": "win
                    "copilot": "winget install GitHub.Copilot",
                    "git": "winget install Git.Git"}
 INSTALL = WINDOWS_INSTALL if WINDOWS else MACOS_INSTALL
+AGENTS = ("claude", "codex", "copilot")  # the commands the deck gives a prompt, which has line breaks
 # What updates an agent that neither Homebrew nor winget installed. Codex has no entry: an old one takes `update` for a prompt.
 OWN_UPDATE = {"claude": "claude update", "copilot": "copilot update"}
 # Codex's own installer keeps each release in <CODEX_HOME>/packages/standalone, and links the command to it.
@@ -180,8 +181,8 @@ LAUNCHERS = (".cmd", ".bat")
 def cmd_argument(arg):
     """`arg` quoted as the program a .cmd launcher starts reads it, then escaped twice for cmd.exe: once for the line
     that starts the launcher, and once for the launcher's own line, into which %* puts it as it was given."""
-    if "\n" in arg or "\r" in arg:
-        raise ValueError(f"cmd.exe cannot pass on an argument with a line break: {arg!r}")
+    if "\n" in arg or "\r" in arg:  # not quoted: it may be a prompt, and the words go on a card
+        raise ValueError("cmd.exe cannot pass on an argument with a line break")
     # Backslashes count only before a quote: double those, and escape the quote, as the program's parser reads them
     quoted = '"' + re.sub(r'(\\*)\Z', r"\1\1", re.sub(r'(\\*)"', r'\1\1\\"', arg)) + '"'
     return CMD_SYNTAX.sub(r"^\1", CMD_SYNTAX.sub(r"^\1", quoted))
@@ -228,15 +229,32 @@ def resolved(args):
 
 def npm_script(launcher):
     """The node and the script the npm launcher `launcher` starts, the node beside it first as the launcher takes it;
-    None for a launcher of another kind, which runs as it is, or with no node to start."""
+    None for a launcher of another kind, which runs as it is, or with no node to start. A node that is a launcher
+    itself does not count: cmd.exe would read the prompt after all."""
+    script = npm_target(launcher)
+    beside = Path(launcher).parent / "node.exe"
+    node = str(beside) if beside.is_file() else next((file for file in programs("node") if not file.lower().endswith(LAUNCHERS)), None)
+    return [node, script] if script and node else None
+
+
+def npm_target(launcher):
+    """The script the npm launcher `launcher` hands to node; None for a launcher of another kind."""
     try:
         text = Path(launcher).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
     found = NPM_LAUNCHER.fullmatch(text.replace("\r\n", "\n"))
-    beside = Path(launcher).parent / "node.exe"
-    node = str(beside) if beside.is_file() else program("node")
-    return [node, str(Path(launcher).parent / found[1])] if found and node else None
+    return str(Path(launcher).parent / found[1]) if found else None
+
+
+def refuses_prompt(path):
+    """Why the agent at `path` cannot be given a prompt, which has line breaks; "" when it can, as a program or an npm
+    launcher whose script the deck starts with node can."""
+    if not (WINDOWS and path.lower().endswith(LAUNCHERS)) or npm_script(path):
+        return ""
+    if npm_target(path):
+        return "npm's launcher needs node, and there is no node.exe beside it or on the deck's PATH"
+    return "Windows runs this launcher through cmd.exe, which cannot pass on a prompt with a line break"
 
 
 def path_folders():
@@ -259,19 +277,27 @@ def path_said(folders):
 
 
 def program(name):
-    """The file that starts the command `name` from a folder PATH lists, or None. On Windows only an ending of PATHEXT
-    the deck can start counts, so VS Code's shell script `code` beside its code.cmd does not, which Python 3.12.0's
-    shutil.which takes; nor does a file in the working folder, which shutil.which looks in first."""
+    """The file that starts the command `name` from a folder PATH lists, or None: the first, but for an agent on Windows
+    the first that can be given a prompt, if any can. VS Code puts a copilot.bat of its own before the real copilot on
+    its terminals' PATH, which a deck started from one gets too."""
     if not WINDOWS:
         return shutil.which(name)
+    found = list(programs(name))
+    fit = (file for file in found if name not in AGENTS or not refuses_prompt(file))
+    return next(fit, found[0] if found else None)
+
+
+def programs(name):
+    """Every file on Windows that starts the command `name` from a folder PATH lists, in its order. Only an ending of
+    PATHEXT the deck can start counts, so VS Code's shell script `code` beside its code.cmd does not, which Python
+    3.12.0's shutil.which takes; nor does a file in the working folder, which shutil.which looks in first."""
     endings = [ending for ending in (os.environ.get("PATHEXT") or ".com;.exe;.bat;.cmd").split(";")
                if ending.lower() in (".com", ".exe", *LAUNCHERS)]
     for folder in path_folders():
         for ending in endings:
             found = str(Path(folder) / f"{name}{ending}")
             if os.path.isfile(found):  # noqa: PTH113 -- Path.is_file before 3.14 raises on a folder it may not look into
-                return found
-    return None
+                yield found
 
 
 def open_no_follow(path, flags, mode=0o600, dir_fd=None):
