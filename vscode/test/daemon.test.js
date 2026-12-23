@@ -58,7 +58,10 @@ function windows(t, count, given = {}) {
   const envs = []; // the environment of each, and of the deck Start spawned, by its command
   /** @type {{ command: string, args: string[], options: any }[]} */
   const started = []; // every process started, and how
+  /** @type {any[]} */
+  const terminals = []; // the options of every terminal opened
   const vscode = {
+    ThemeIcon: class {},
     ProgressLocation: { Notification: 15 },
     workspace: { getConfiguration: () => ({ get: (/** @type {string} */ key) => configured[key] || "" }) },
     commands: { executeCommand: async () => {}, registerCommand: (/** @type {string} */ name, /** @type {Function} */ fn) => {
@@ -66,6 +69,10 @@ function windows(t, count, given = {}) {
       return { dispose() {} };
     } },
     window: {
+      createTerminal: (/** @type {any} */ options) => {
+        terminals.push(options);
+        return { show() {} };
+      },
       withProgress: async (/** @type {{ title: string }} */ { title }, /** @type {Function} */ task) => {
         notices.push(title);
         return title === REVIVING && !given.serve ? given.starts && given.starts(home) : task();
@@ -130,7 +137,7 @@ function windows(t, count, given = {}) {
     deck.register(async () => {});
     return { ...deck, commands: commands[commands.length - 1] };
   });
-  return { home, notices, live, signals, decks, commands: ran, envs, started };
+  return { home, checkout, notices, live, signals, decks, commands: ran, envs, started, terminals };
 }
 
 async function settle() {
@@ -421,4 +428,77 @@ test("the deck, and the check of its setup, get the app's PATH with the tool fol
 test("on Windows the deck gets the app's PATH as it is", async (t) => {
   const path = "C:\\Windows;C:\\bin";
   assert.deepEqual(await pathsGiven(t, "win32", path), [["init", path], ["serve", path], ["doctor", path]]);
+});
+
+for (const platform of ["darwin", "win32"]) {
+  test(`the deck and each deck command run in the deck's home and find the code by its path (${platform})`, async (t) => {
+    const before = process.env.PYTHONPATH;
+    Object.defineProperty(process, "platform", { value: platform });
+    t.after(() => {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      if (before === undefined) delete process.env.PYTHONPATH;
+      else process.env.PYTHONPATH = before;
+    });
+    delete process.env.PYTHONPATH;
+    const { home, checkout, decks: [deck], started, terminals } = windows(t, 1, { serve: (_home, child) => child.emit("exit", 1, null) });
+    assert.equal(await deck.start(), false);
+    await settle();
+    await deck.commands["finkydeck.reinstall"]();
+    const python = started.filter(({ args }) => args[1] === "deck");
+    assert.deepEqual([...new Set(python.map(({ args }) => args[2]))].sort(), ["doctor", "init", "serve"]);
+    const given = [...python.map(({ options }) => options), ...terminals];
+    assert.equal(terminals.length, 1);
+    for (const { cwd, env } of given) {
+      assert.deepEqual([cwd, env.FINKYDECK_HOME, env.PYTHONPATH, env.PYTHONSAFEPATH], [home, home, checkout, "1"]);
+    }
+    process.env.PYTHONPATH = "/opt/me/lib"; // your own folders stay, after the deck's
+    await deck.configGet();
+    assert.equal(started[started.length - 1].options.env.PYTHONPATH, `${checkout}${path.delimiter}/opt/me/lib`);
+  });
+}
+
+test("Start waits until the old deck's process has ended, not only until its port is free", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { live, decks: [deck], started } = windows(t, 1, { serve: (_home, child) => child.emit("exit", 1, null) });
+  live.add(HUNG);
+  deck.update({ deck: { pid: HUNG } }, null);
+  assert.equal(await deck.stop(), true); // nothing answers at its URL any more
+  const done = deck.start();
+  await settle();
+  t.mock.timers.tick(500);
+  await settle();
+  assert.deepEqual(started.filter(({ args }) => args[1] === "deck"), []);
+  live.delete(HUNG);
+  for (let wait = 0; wait < 3; wait++) {
+    t.mock.timers.tick(500);
+    await settle();
+  }
+  await done;
+  assert.ok(started.some(({ args }) => args[2] === "serve"));
+});
+
+test("Start says so when the old deck does not end, and does not wait for another program that has its pid now", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { live, notices, decks: [deck], started } = windows(t, 1, { serve: (_home, child) => child.emit("exit", 1, null) });
+  live.add(HUNG);
+  deck.update({ deck: { pid: HUNG } }, null);
+  const done = deck.start();
+  for (let wait = 0; wait < 35; wait++) {
+    await settle();
+    t.mock.timers.tick(500);
+  }
+  assert.equal(await done, false);
+  assert.ok(notices.some((notice) => notice.includes(`pid ${HUNG}`) && /still ending/.test(notice)), notices.join("\n"));
+  assert.deepEqual(started.filter(({ args }) => args[1] === "deck"), []);
+
+  const other = windows(t, 1, { serve: (_home, child) => child.emit("exit", 1, null),
+                                powershell: async () => JSON.stringify({ ...DECK, command: "C:\\Windows\\notepad.exe" }) });
+  other.live.add(HUNG);
+  other.decks[0].update({ deck: { pid: HUNG } }, null);
+  const start = other.decks[0].start();
+  await settle();
+  t.mock.timers.tick(500);
+  await settle();
+  await start;
+  assert.ok(other.started.some(({ args }) => args[2] === "serve"));
 });

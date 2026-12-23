@@ -440,6 +440,36 @@ class CommandLineTest(DeckTest):
         self.assertEqual(cli.working_directory(folder.resolve()), config.HOME / "runtime" / "current")
         self.assertEqual(cli.working_directory(ROOT), ROOT)
 
+    def test_the_deck_serves_from_its_home_whatever_folder_it_was_started_in(self):
+        # On Windows a folder that is a program's working folder cannot be moved: not the copy the deck runs from.
+        self.write_config("")
+        self.addCleanup(os.chdir, Path.cwd())
+        served = []
+        with patch("deck.web.serve", lambda cfg, port: served.append(Path.cwd().resolve())):
+            self.deck("serve")
+        self.assertEqual(served, [config.HOME])
+
+    def test_a_deck_found_by_its_path_passes_that_path_on_to_no_command_it_starts(self):
+        mine = str(Path(self.temp.name) / "lib")
+        for given, left in ((str(ROOT), None), (os.pathsep.join([str(ROOT), mine]), mine)):
+            with self.subTest(given=given), patch.dict(os.environ, {"PYTHONPATH": given, "PYTHONSAFEPATH": "1"}):
+                self.deck("list")
+                self.assertEqual((os.environ.get("PYTHONPATH"), os.environ.get("PYTHONSAFEPATH")), (left, None))
+        # A PYTHONPATH that does not start with this deck is yours, and stays as it is.
+        with patch.dict(os.environ, {"PYTHONPATH": mine, "PYTHONSAFEPATH": "1"}):
+            self.deck("list")
+            self.assertEqual((os.environ["PYTHONPATH"], os.environ["PYTHONSAFEPATH"]), (mine, "1"))
+
+    def test_the_deck_runs_in_its_home_by_the_path_of_its_code_and_loads_nothing_from_that_home(self):
+        config.make_home()
+        (config.HOME / "json.py").write_text("raise SystemExit('loaded from the home')\n", encoding="utf-8")
+        env = {**os.environ, "FINKYDECK_HOME": str(config.HOME), "PYTHONPATH": str(ROOT), "PYTHONSAFEPATH": "1",
+               "PYTHONDONTWRITEBYTECODE": "1"}
+        done = subprocess.run([sys.executable, "-m", "deck", "config", "get", "--json"], cwd=config.HOME, env=env,
+                              capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(json.loads(done.stdout)["path"], str(config.HOME / "config.toml"))
+
 
 NO_SERVICE = "Windows has no login service: there `deck install` is refused before it looks for any command"
 

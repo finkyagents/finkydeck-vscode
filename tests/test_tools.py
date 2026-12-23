@@ -439,6 +439,13 @@ class TicketTest(ToolsTest):
 
 
 class CommandTest(ToolsTest):
+    def test_a_command_given_no_folder_runs_in_the_deck_s_home(self):
+        where = [sys.executable, "-c", "import os; print(os.getcwd())"]
+        config.make_home()
+        self.assertEqual(Path(tools.run(where).strip()).resolve(), config.HOME)
+        self.assertEqual(Path(tools.spawn(where, text=True).stdout.strip()).resolve(), config.HOME)
+        self.assertEqual(Path(tools.run(where, self.repo).strip()).resolve(), self.repo)
+
     def assert_stops(self, command):
         try:
             command()
