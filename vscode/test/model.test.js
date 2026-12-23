@@ -1502,6 +1502,11 @@ test("the folders searched for a missing agent are kept for Check setup and are 
   assert.deepEqual(model.searchedFor({ report }), [{ label: "Agent claude: not installed; can work and review", fix: "brew install --cask claude-code",
                                                    folders: ["/opt/one", "/opt/two"] }]);
   assert.deepEqual([model.searchedFor(null), model.searchedFor({ error: "Traceback" })], [[], []]);
+  // The running deck's word on an agent takes the place of the check's, whose own PATH may differ; the check's others stay.
+  const codex = { id: "agent-codex", label: "Agent codex: not installed", fix: "npm i -g @openai/codex", searched: ["/opt/one"] };
+  assert.deepEqual(model.searchedFor({ report: { checks: [...report.checks, codex] } }, missing, ["/bin"]),
+                   [{ label: "Claude Code is not installed", fix: "brew install --cask claude-code", folders: ["/bin"] },
+                    { label: "Agent codex: not installed", fix: "npm i -g @openai/codex", folders: ["/opt/one"] }]);
 });
 
 test("a deck that sends no labels has its sources shown by its own keys, and no agent named for them", () => {

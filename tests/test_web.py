@@ -1086,6 +1086,70 @@ class UsageTest(ApiTest):
         tasks.retry(self.cfg, task)
         self.assertEqual(tasks.get(1)["state"], "queued")  # for the project's worker now
 
+    def test_a_session_known_to_wait_at_a_limit_is_held_though_its_agent_is_gone_once_no_project_names_it(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+        with patch("deck.tools.rate_limited", return_value="You've hit your limit"):
+            self.tick("blocked")
+        empty = self.folder("copilot")
+        self.loop_pass(empty)  # Claude is still the project's worker: followed again once it is back
+        self.assertEqual(tasks.get(1)["state"], "working")
+        self.roles("copilot", "")
+        self.loop_pass(empty)
+        task = tasks.get(1)
+        self.assertEqual((task["state"], task["held_from"]), ("held", "working"))
+        self.assertIn("Claude stopped at a usage limit: You've hit your limit.", task["reason"])
+        # Retry starts no second session in the worktree while the first cannot be stopped.
+        tasks.retry(self.cfg, task)
+        with patch("deck.tools.run", RUN), patch("deck.tools.stop", STOP), patch("deck.tools.sessions", SESSIONS):
+            task, = self.tick()
+        self.assertEqual((task["state"], len(self.fake.launched)), ("held", 1))
+        self.assertIn("`claude` is not on the deck's PATH", task["reason"])
+
+    def test_a_working_session_not_known_to_wait_is_left_alone_while_its_agent_is_gone(self):
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+        self.roles("copilot", "")
+        self.loop_pass(self.folder("copilot"))
+        self.assertEqual(tasks.get(1)["state"], "working")
+
+    def test_a_reload_while_the_loop_looks_for_agents_keeps_its_own_answer(self):
+        self.roles("copilot", "")
+        demo = self.cfg["projects"]["demo"]
+        fresh = self.cfg | {"projects": {"demo": demo | {"worker": demo["worker"] | {"agent": "claude"}}}}
+        look, reloads = web.absent_agents, []
+
+        def reload():
+            with tasks.LOCK:
+                web.reload(self.cfg)
+
+        def looks(cfg):
+            absent = look(cfg)
+            if not reloads:  # the roles change between the loop's look and what it keeps of it
+                reloads.append(threading.Thread(target=reload))
+                reloads[0].start()
+                reloads[0].join(0.5)
+            return absent
+
+        class Done(Exception):
+            pass
+        with patch.dict(web.STATUS), patch.dict(os.environ, {"PATH": str(self.folder("copilot"))}), \
+                patch("deck.config.load", return_value=fresh), patch("deck.web.absent_agents", looks), \
+                patch("deck.web.time.sleep", loop_sleep(Done, lambda _: reloads[0].join())), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(Done):
+                web.loop(self.cfg)
+            self.assertEqual([row["name"] for row in web.state_view(self.cfg)["runner"]["missing"]], ["claude"])
+
+    def test_the_folders_this_deck_searches_are_served_apart_from_the_state_and_redacted(self):
+        call, secret = self.api(), REDACT_CASES["cases"][2]
+        folders = [str(Path(self.temp.name) / "one"), secret["text"].replace(os.pathsep, "")]
+        with patch.dict(os.environ, {"PATH": os.pathsep.join(folders)}):
+            code, said = call("/api/searched")
+            self.assertEqual((code, said["folders"][0]), (200, folders[0]))
+            self.assertNotIn("ghp_FAKE", json.dumps(said))
+            self.assertNotIn(folders[0], json.dumps(call("/api/state")[1]["runner"]))
+
     def waiting_review(self):
         """A task whose review waits for its reviewer's usage."""
         tools._codex["at"] = 0
