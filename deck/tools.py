@@ -56,6 +56,13 @@ def folder_of(cwd=None):
     return cwd or (config.HOME if config.HOME.is_dir() else None)
 
 
+def read_so_far(data, output):
+    """A cut-off command's output, which subprocess gives as bytes, decoded as `output` asks of the whole."""
+    if data is None or not output.get("text"):
+        return data
+    return data.decode(output.get("encoding") or "utf-8", "replace").replace("\r\n", "\n")
+
+
 def spawn(args, cwd=None, timeout=60, env=None, **output):
     """Run a command to its end, as subprocess.run(capture_output=True) does, in folder_of(cwd) and a process group of
     its own, so a timeout or the deck stopping ends the command and whatever it started (stop_children)."""
@@ -72,12 +79,13 @@ def spawn(args, cwd=None, timeout=60, env=None, **output):
         end_group(child, system.KILL)
         try:
             out, err = child.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as late:
             # Something left the group (a new session) and still holds the pipes: stop reading.
             for pipe in filter(None, (child.stdout, child.stderr)):
                 pipe.close()
             child.wait()
-            out, err = None, None
+            # What was read by now is all there will be. Windows gives none of it.
+            out, err = read_so_far(late.output, output), read_so_far(late.stderr, output)
         raise subprocess.TimeoutExpired(args, timeout, out, err) from None
     finally:
         with CHILDREN_LOCK:

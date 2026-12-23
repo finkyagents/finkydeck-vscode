@@ -101,7 +101,7 @@ What each agent shows of an attempt, read once it ends:
 | Attempt | Model | Effort |
 |---|---|---|
 | Claude Code session | Its own replies in the transcript | The same replies, when they name one |
-| Copilot session or review | Its usage events, else its own messages in the turn's events | Its usage events, when it prints them |
+| Copilot session or review | Its usage events, and its own messages in the turn's events for calls with none | Its usage events, when it prints them |
 | Claude Code review | The one model whose tokens the result counts; unknown when it counts several | Unknown |
 | Codex review | Unknown: `codex exec` does not report it | Unknown |
 
