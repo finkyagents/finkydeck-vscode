@@ -255,7 +255,7 @@ Everything lives in the deck's home, `~/.finkydeck` (or `FINKYDECK_HOME`), creat
 | `boards/` | The boards' last-read rows, mode 0600; a board's copy goes when it leaves the list |
 | `keep_going.json` | The Keep going switches |
 | `deny/<project>.txt` | The deny lists you write (see [public code, private issues](docs/public-private.md)) |
-| `runtime/` | The copies of the deck that VS Code starts. The deck runs in its home, not in there, and is told where its code is through `PYTHONPATH`; with `PYTHONSAFEPATH`, Python loads no module from the home. It passes neither on to what it starts |
+| `runtime/` | The copies of the deck that VS Code starts. The deck runs in its home, not in there, and is told where its code is through `PYTHONPATH`; with `PYTHONSAFEPATH`, Python loads no module from the home. It passes neither on to what it starts, which gets your own `PYTHONPATH` back. `starting` in there names the VS Code process whose Start has the copies, so no other window replaces one it is about to run |
 
 Task worktrees live inside each project at `.claude/worktrees/deck-<id>`, kept out of the project's own
 git status.

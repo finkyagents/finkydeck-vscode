@@ -21,6 +21,7 @@ from . import redact, system
 
 # Absolute, as the deck, and the commands it gives no folder of their own, run in it.
 HOME = Path(os.environ.get("FINKYDECK_HOME", Path.home() / ".finkydeck")).absolute()
+CODE = Path(__file__).resolve().parents[1]  # the folder that holds the deck's code, which `python -m deck` starts in
 
 
 class Setting(NamedTuple):
@@ -548,6 +549,13 @@ def public(project):
     return bool(issues) and pushes != {issues}
 
 
+def anchored(named):
+    """A configured folder or file as an absolute path, or as it is with a ~ in front. A relative one is taken from
+    CODE, whatever folder the deck runs in: a deck started there took it from there, and serves from its home. Links in
+    it are not followed: a session may have put one where its worktree was, which tasks.open_work must see."""
+    return named if named.startswith("~") or Path(named).is_absolute() else os.path.normpath(CODE / named)
+
+
 def read():
     """config.toml, parsed."""
     return tomllib.loads((HOME / "config.toml").read_text(encoding="utf-8"))
@@ -575,7 +583,9 @@ def load(raw=None):
         merged = (PROJECT | {"skills_path": deck.get("skills_path", "")} | project
                   | {table: PROJECT[table] | project.get(table, {}) for table in TOP["project"]}
                   | roles(deck_roles, own_roles(flat)) | {"agents": deep(tables["agents"], project.get("agents", {}))})
-        path = Path(project["path"]).expanduser()
+        path = Path(anchored(project["path"])).expanduser()
+        merged |= {"sandbox_read": [anchored(folder) for folder in merged["sandbox_read"]],
+                   "settings": merged["settings"] and anchored(merged["settings"])}
         projects[name] = merged | {"path": path, "repo": remote_repo(str(path), merged["remote"]),
                                    "push_repo": remote_repo(str(path), merged["remote"], push=True),
                                    "push_address": push_address(str(path), merged["remote"])}
@@ -1051,7 +1061,7 @@ def add_project(folder, name=None, roles=dict):
         if name in projects:
             raise ValueError(f"There is already a project named {name}; pick another with --name")
         for other, project in projects.items():
-            if isinstance(project, dict) and Path(str(project.get("path", ""))).expanduser().resolve() == top:
+            if isinstance(project, dict) and Path(anchored(str(project.get("path", "")))).expanduser().resolve() == top:
                 raise ValueError(f"{top} is already the project {other}")
         added = f"{text.rstrip(chr(10))}\n\n[projects.{name}]\npath = {toml_string(str(top))}\n".lstrip("\n")
         if tomllib.loads(added).get("projects", {}).get(name, {}).get("path") != str(top):

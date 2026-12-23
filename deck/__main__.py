@@ -55,11 +55,13 @@ def working_directory(root=None):
 
 
 def forget_code_path():
-    """Drop the PYTHONPATH entry, and the PYTHONSAFEPATH, that VS Code starts the deck with so that it finds its code
-    from any folder. They are for this process alone: a project's own Python, in an agent's session or a test run,
-    would find the deck's modules through them. The folders of a PYTHONPATH of yours come after that entry, and stay."""
-    first, _, yours = os.environ.get("PYTHONPATH", "").partition(os.pathsep)
-    if not first or Path(first).resolve() != Path(__file__).resolve().parents[1]:
+    """Put back the PYTHONPATH that VS Code was given, kept in FINKYDECK_PYTHONPATH, in place of the one it starts the
+    deck with so that it finds its code from any folder, and drop the PYTHONSAFEPATH beside that. Those two are for this
+    process alone: a project's own Python, in an agent's session or a test run, would find the deck's modules through
+    them. The deck loads nothing from yours, where an empty or relative folder would name one in its home."""
+    yours = os.environ.pop("FINKYDECK_PYTHONPATH", "")
+    code = os.environ.get("PYTHONPATH")
+    if not code or Path(code).resolve() != config.CODE:
         return
     os.environ.pop("PYTHONSAFEPATH", None)
     if yours:

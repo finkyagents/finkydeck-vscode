@@ -20,7 +20,8 @@ help. It is generated from the deck's own schema, so it never drifts from the co
   (`"value": null` goes back to the default); `python3 -m deck config remove-project <name>` drops a project.
 - **By hand:** edit the file. On Windows, write a path in single quotes, `path = 'D:\work\demo'`,
   or with forward slashes, `path = "D:/work/demo"`. Between double quotes TOML reads a backslash as
-  the start of an escape, so `"D:\work\demo"` stops the file from loading.
+  the start of an escape, so `"D:\work\demo"` stops the file from loading. Write a full path, or one from your home with `~/`: a relative
+  `path`, `sandbox_read` or `settings` starts at the folder that holds the deck's code, not at the deck's home.
 
 The tab and `deck config` check each value against the schema before they write it. After it saves, the
 Settings tab asks a running deck to read the file again (`POST /api/config/reload`). `deck config` and an

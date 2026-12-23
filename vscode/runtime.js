@@ -19,6 +19,7 @@ const RETRY_MS = 3000; // how long a held folder is tried again: a virus scanner
 const RETRY_EVERY = 200;
 const LEFTOVER = /^\.(tmp|old|current)-/; // what a copy or a link swap cut short leaves behind
 const LEFTOVER_MS = 10 * 60 * 1000;
+const CLAIM = "starting"; // <root>/starting: which window's Start has the copies now (claim)
 
 // The version runtime/deck/VERSION names.
 function bundledVersion(bundled) {
@@ -192,10 +193,70 @@ function pointCurrent(root, name, platform) {
   return current;
 }
 
+// What a claim holds, and whether the window that made it is gone: its process has ended, or it is too old to be a
+// Start's, as its pid may be another program's by now. Null when there is no claim.
+function claimed(file) {
+  try {
+    const text = fs.readFileSync(file, "utf8"), pid = Number.parseInt(text, 10);
+    let gone = Date.now() - fs.statSync(file).mtimeMs > LEFTOVER_MS;
+    if (!gone && pid && pid !== process.pid) {
+      try {
+        process.kill(pid, 0);
+      } catch (error) {
+        gone = error.code === "ESRCH";
+      }
+    }
+    return { text, gone };
+  } catch {
+    return null;
+  }
+}
+
+// Take the copies under <root> for one Start, from before it picks one until its deck runs or has failed: a Start in
+// another window would replace or remove the copy this one is about to run. Waits up to `waitMs` for that one.
+// Returns what gives them back, or null when the other Start still has them.
+/** @param {string} root @param {number} waitMs @returns {Promise<(() => void) | null>} */
+async function claim(root, waitMs) {
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  const file = path.join(root, CLAIM);
+  const mine = `${process.pid} ${crypto.randomBytes(8).toString("hex")}\n`;
+  for (const until = Date.now() + waitMs; ;) {
+    try {
+      fs.writeFileSync(file, mine, { flag: "wx", mode: 0o600 });
+      return () => {
+        const now = claimed(file);
+        if (now && now.text === mine) discard(file);
+      };
+    } catch (error) {
+      const seen = claimed(file);
+      if (seen && seen.gone && dropClaim(root, file, seen.text)) continue;
+      if (seen && Date.now() >= until) return null;
+      // Windows refuses a claim that is just being removed. Any other refusal is no other window's doing.
+      if (!seen && error.code !== "EEXIST" && (!HELD.includes(error.code) || Date.now() >= until)) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, RETRY_EVERY));
+  }
+}
+
+// Remove the claim of a window that is gone. It is moved aside first: when another window did the same and has made
+// its own claim since, that one is put back.
+function dropClaim(root, file, text) {
+  const aside = path.join(root, scratchName("old", CLAIM));
+  try {
+    fs.renameSync(file, aside);
+    if (fs.readFileSync(aside, "utf8") !== text) fs.copyFileSync(aside, file, fs.constants.COPYFILE_EXCL);
+  } catch {
+    return false; // another window has it
+  } finally {
+    discard(aside);
+  }
+  return true;
+}
+
 // The carried deck's copy under <root>, made unless it is there already (place), and its folder. With `start`, the
 // deck is stopped and about to run: a copy that differs from the carried one (a rebuilt package of the same
 // version) is replaced, runtime/current is pointed at the copy (pointCurrent), and all but the copy and the newest
-// other version are removed, a held one on a later start. Without it, as for doctor, a copy in place is used as
+// other version are removed, a held one on a later start. The caller holds the claim then. Without it, as for doctor, a copy in place is used as
 // it is, since a running deck may be reading it.
 /** @param {{ bundled: string, root: string, start?: boolean, keep?: number, now?: number, platform?: string, retryMs?: number }} options */
 async function prepare({ bundled, root, start = false, keep = 2, now = Date.now(), platform = process.platform, retryMs = RETRY_MS }) {
@@ -221,4 +282,4 @@ async function prepare({ bundled, root, start = false, keep = 2, now = Date.now(
   return { version, directory: path.join(root, name), current };
 }
 
-module.exports = { VERSION, bundledVersion, compareVersions, files, same, toRemove, prepare };
+module.exports = { VERSION, bundledVersion, compareVersions, files, same, toRemove, claim, prepare };

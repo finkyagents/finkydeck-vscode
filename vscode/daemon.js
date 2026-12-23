@@ -87,14 +87,20 @@ function create(context, { call, readState, settings, changed, signIn }) {
   }
 
   // Where `python -m deck` runs, and how it finds the code in `directory`. It runs in the deck's home: Windows
-  // renames no folder that is a program's working folder, and what the deck starts may outlive it. The code
-  // comes from PYTHONPATH, ahead of your own folders there; PYTHONSAFEPATH keeps Python from loading a module out of the
-  // home. The deck drops both before it starts anything (deck/__main__.py).
-  /** @param {string} home @param {string} directory */
+  // renames no folder that is a program's working folder, and what the deck starts may outlive it. The code comes
+  // from PYTHONPATH alone, and PYTHONSAFEPATH keeps Python from loading a module out of the home. Your own PYTHONPATH,
+  // whose empty or relative folders would name some in the home, goes beside them: the deck, which needs none of it,
+  // puts it back before it starts anything (deck/__main__.py). Python splits PYTHONPATH at every delimiter, so a copy
+  // in the home is named from there, whatever the home is called. A checkout with one in its path has no name
+  // to give: Python runs in it and finds the code there, and no Start replaces a checkout.
+  /** @param {string} home @param {string} directory @returns {{ cwd: string, env: Record<string, string> }} */
   function runsIn(home, directory) {
-    const cwd = path.resolve(home);
-    const folders = [path.resolve(directory), process.env.PYTHONPATH].filter(Boolean);
-    return { cwd, env: { FINKYDECK_HOME: cwd, PYTHONPATH: folders.join(path.delimiter), PYTHONSAFEPATH: "1" } };
+    const cwd = path.resolve(home), code = path.resolve(directory);
+    fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
+    const named = code.startsWith(cwd + path.sep) ? path.relative(cwd, code) : code;
+    if (named.includes(path.delimiter)) return { cwd: code, env: { FINKYDECK_HOME: cwd } };
+    const yours = process.env.PYTHONPATH;
+    return { cwd, env: { FINKYDECK_HOME: cwd, PYTHONPATH: named, PYTHONSAFEPATH: "1", ...(yours ? { FINKYDECK_PYTHONPATH: yours } : {}) } };
   }
 
   // The options a deck command is started with. The home and settings are read at once, as the window may move to
@@ -103,7 +109,6 @@ function create(context, { call, readState, settings, changed, signIn }) {
     const { home } = where();
     const base = deckEnv();
     const { cwd, env } = runsIn(home, await deckFolder(start));
-    fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
     return { cwd, env: { ...base, ...env } };
   }
 
@@ -256,7 +261,30 @@ function create(context, { call, readState, settings, changed, signIn }) {
     if (!unattended) await shown;
   }
 
+  // Start the deck, one window at a time: another window's Start may be about to run the copy this one would replace.
+  // Returns whether the deck runs.
   async function start() {
+    const { root, log, mode } = where();
+    const seconds = startSeconds();
+    const release = mode === "bundled" ? await runtime.claim(root, seconds * 1000) : () => {};
+    if (!release) {
+      vscode.window.showErrorMessage("The deck did not start: another window is still starting it. Start again in a moment.");
+      return false;
+    }
+    let started;
+    try {
+      started = await launch(root);
+    } finally {
+      release(); // before a notice that waits for an answer
+    }
+    if (typeof started === "string") await failed(started, log);
+    return started === true;
+  }
+
+  // Start's work: whether the deck runs, or why not, for Start to say with the log's end; false once it is said here.
+  // `root` is the folder of copies it holds the claim of.
+  /** @param {string} root @returns {Promise<boolean | string>} */
+  async function launch(root) {
     const now = await probe();
     if (now.state) {
       vscode.window.showInformationMessage("The deck is already running.");
@@ -284,6 +312,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     if (!(await ended())) return false;
     let options;
     try {
+      if (where().root !== root) throw new Error(MOVED);
       options = await deckOptions(true);
     } catch (error) {
       vscode.window.showErrorMessage(`The deck did not start: ${error.message}`);
@@ -293,8 +322,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     try {
       await signIn().ensure();
     } catch (error) {
-      await failed(`The deck did not start: pairing with it failed: ${error.message}`, log);
-      return false;
+      return `The deck did not start: pairing with it failed: ${error.message}`;
     }
     // serve needs a config.toml, under launchd as when started here: `deck init` writes a commented one, and
     // leaves one already there alone.
@@ -303,8 +331,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     try {
       await run(python, ["-m", "deck", "init", ...(port ? ["--port", String(port)] : [])], { ...options, timeout: 30000 });
     } catch (error) {
-      await failed(`\`deck init\` failed: ${String(error.stderr || error.message).trim()}`, log);
-      return false;
+      return `\`deck init\` failed: ${String(error.stderr || error.message).trim()}`;
     }
     let exited = null;
     if (managed) {
@@ -331,8 +358,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
             await run(python, ["-m", "deck", "install"], { ...options, timeout: 60000 });
             switched = true;
           } catch (error) {
-            await failed(`\`deck install\` failed: ${String(error.stderr || error.message).trim()}`, log);
-            return false;
+            return `\`deck install\` failed: ${String(error.stderr || error.message).trim()}`;
           }
         }
       }
@@ -340,8 +366,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
         try {
           await run("launchctl", ["bootstrap", `gui/${os.userInfo().uid}`, plist], { timeout: 30000 });
         } catch (error) {
-          await failed(`launchctl could not load ${plist}: ${String(error.stderr || error.message).trim()}`, log);
-          return false;
+          return `launchctl could not load ${plist}: ${String(error.stderr || error.message).trim()}`;
         }
       }
     } else {
@@ -362,9 +387,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     const up = await waitFor(async () => exited !== null || Boolean((await probe()).state), seconds);
     checkSetup();
     if (up && exited === null) return true;
-    await failed(exited ? `The deck did not start: ${exited}.` : `The deck did not answer within ${seconds} seconds ` +
-                 "(finkydeck.startTimeoutSeconds).", log);
-    return false;
+    return exited ? `The deck did not start: ${exited}.` : `The deck did not answer within ${seconds} seconds (finkydeck.startTimeoutSeconds).`;
   }
 
   // Whether the deck this window last saw has ended. It lets go of its port before it does, and until then may hold

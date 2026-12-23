@@ -79,7 +79,7 @@ def folder(task):
 
 def work(task):
     # A record that names no worktree keeps it in the task folder.
-    return Path(task["worktree"]) if task.get("worktree") else folder(task) / "work"
+    return Path(config.anchored(task["worktree"])) if task.get("worktree") else folder(task) / "work"
 
 
 def report(task):
