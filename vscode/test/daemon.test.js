@@ -32,13 +32,13 @@ const DECK = { started: "2026-12-09T08:01:02.1234567Z", command: "C:\\Python312\
  * @param {{ starts?: (home: string) => void, powershell?: (pid: number) => Promise<string | { stdout: string, stderr: string }>,
  *           serve?: (home: string, child: EventEmitter) => void, unanswered?: boolean, managed?: boolean, kept?: string,
  *           doctor?: (args: string[]) => Promise<string>, path?: string[], carried?: string, named?: string,
- *           state?: () => object | null }} [given]
+ *           state?: () => object | null, stays?: boolean }} [given]
  *   starts: what a deck started again leaves behind; powershell: what the lookup of a pid prints; serve: Start runs,
  *   and this is what the deck it spawns does; unanswered: no one answers an error notice that offers a button;
  *   managed: the deck was last seen started by launchd; kept: the Python an earlier version found; doctor: what
  *   `deck doctor --json` prints, when it does; path: the finkydeck.path setting; carried: the extension carries a deck 0.6.0 whose
  *   __main__.py holds this, and runs that one; named: what the home's and the checkout's names hold; state: what the
- *   deck answers, once it does
+ *   deck answers, once it does; stays: the deck Start spawned does not end when it is told to
  */
 function windows(t, count, given = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), `finkydeck-daemon-${given.named || ""}`));
@@ -119,7 +119,12 @@ function windows(t, count, given = {}) {
   }, spawn: (/** @type {string} */ command, /** @type {string[]} */ args, /** @type {any} */ options) => {
     started.push({ command, args, options });
     envs.push([args[2], options.env]);
-    const child = Object.assign(new EventEmitter(), { unref() {}, pid: CHILD });
+    const child = Object.assign(new EventEmitter(), { unref() {}, pid: CHILD, kill() {
+      signals.push([CHILD, "SIGTERM"]);
+      if (given.stays) return;
+      live.delete(CHILD);
+      child.emit("exit", null, "SIGTERM");
+    } });
     setImmediate(() => given.serve && given.serve(home, child));
     return child;
   } };
@@ -617,6 +622,44 @@ test("a deck that did not answer in time keeps its copy from every Start until i
   await ticking(t, decks[1].start());
   assert.deepEqual([served(), mainOf(copy)], [2, "new\n"]);
 });
+
+test("a deck that did not answer has its copy kept by its own process alone, not by a later one with its pid", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  let began = DECK.started;
+  const { live, decks, started } = windows(t, 2, { carried: "new\n", serve: () => live.add(CHILD),
+    powershell: async (pid) => (pid === CHILD ? JSON.stringify({ ...DECK, started: began }) : "") });
+  const served = () => started.filter(({ args }) => args[2] === "serve").length;
+  for (const deck of decks) assert.equal(await ticking(t, deck.start()), false);
+  assert.equal(served(), 1);
+  began = "2026-12-09T08:01:03.1234567Z";
+  await ticking(t, decks[1].start());
+  assert.equal(served(), 2);
+});
+
+for (const stays of [false, true]) {
+  test(`a deck whose claim cannot be written is stopped, and its copy kept until it has ended (it ${stays ? "stays" : "ends"})`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    const { home, notices, live, signals, decks, started } = windows(t, 2, { carried: "new\n", serve: () => live.add(CHILD), stays });
+    const append = fs.appendFileSync;
+    let refused = true;
+    t.mock.method(fs, "appendFileSync", (/** @type {any[]} */ ...args) => {
+      if (refused) throw Object.assign(new Error("EBUSY: resource busy or locked, open"), { code: "EBUSY" });
+      return /** @type {Function} */ (append)(...args);
+    });
+    const served = () => started.filter(({ args }) => args[2] === "serve").length;
+    assert.equal(await ticking(t, decks[0].start()), false);
+    assert.deepEqual(signals, [[CHILD, "SIGTERM"]]);
+    assert.ok(notices.some((notice) => notice.includes("could not be written") && notice.includes(path.join(home, "runtime", "starts"))), notices.join("\n"));
+    refused = false;
+    if (stays) {
+      assert.equal(await ticking(t, decks[1].start()), false);
+      assert.equal(served(), 1);
+      live.delete(CHILD);
+    }
+    await ticking(t, decks[1].start());
+    assert.equal(served(), 2);
+  });
+}
 
 test("a Start whose settings change from a checkout to the carried deck meanwhile makes no copy without the claim", async (t) => {
   const { home, checkout, configured, notices, decks: [deck], started } = windows(t, 1, { carried: "new\n", serve: (_home, child) => child.emit("exit", 1, null) });

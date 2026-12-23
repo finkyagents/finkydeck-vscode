@@ -4068,6 +4068,23 @@ class WorktreeLinkTest(ProjectTest):
         self.assertEqual(tasks.report(self.task), "")
         self.assertEqual(tasks.read_work(self.cfg, self.task, "docs/a.txt"), "mine\n")
 
+    @unittest.skipIf(WINDOWS, "Windows itself takes `..` out of a path before it looks at any link")
+    def test_a_link_in_the_project_that_a_record_leaves_again_by_dots_is_refused(self):
+        inside = self.repo / "elsewhere"
+        (inside / "deep").mkdir(parents=True)
+        shutil.copytree(self.tree, inside / self.tree.relative_to(self.repo))  # where the link and `..` lead
+        named = str(Path(self.repo.name, "hop", "..", self.tree.relative_to(self.repo)))
+        relative = self.task | {"worktree": named}
+        hop = self.repo / "hop"
+        with patch("deck.config.CODE", self.repo.parent):
+            hop.symlink_to(inside / "deep")
+            with self.assertRaises(tools.Hold) as refused:
+                tasks.read_work(self.cfg, relative, "docs/a.txt")
+            self.assertEqual(str(refused.exception), self.THROUGH)
+            hop.unlink()
+            hop.mkdir()  # a folder of the project's own there leads back to the worktree
+            self.assertEqual(tasks.read_work(self.cfg, relative, "docs/a.txt"), "mine\n")
+
     def test_a_link_at_a_files_parent_is_refused(self):
         elsewhere = self.moved
         elsewhere.mkdir()

@@ -265,25 +265,95 @@ test("an old claim counts while its own process runs, and not once another proce
   assert.ok(await runtime.claim(root, 0, async () => Date.now() - 60 * 1000));
 });
 
+// Which process has a pid is told by when it began, not by how long ago the claim was written.
+test("a claim whose pid another process got at once is over, for a window and for the deck it was handed to", async (t) => {
+  const began = Date.now() - 3600 * 1000, reused = async () => Date.now() + 10 * 1000;
+  for (const handed of [false, true]) {
+    const root = runtimeRoot(t);
+    const claim = await runtime.claim(root, 0, async () => began);
+    if (handed) {
+      assert.equal(await claim?.hand(process.ppid), true);
+      await new Promise((resolve) => setImmediate(resolve)); // when the deck began is written once it is known
+    }
+    assert.deepEqual(claims(root)[0].split("\n").pop(), `${handed ? process.ppid : process.pid} ${began}`);
+    assert.equal(await runtime.claim(root, 0, async () => began), null);
+    assert.equal(await runtime.claim(root, 0), null); // when it began cannot be told: it counts as the claim's
+    // Even one that began before the claim was written, as after the clock was set back, is another process.
+    assert.ok(await runtime.claim(root, 0, handed ? reused : async () => began - 60 * 1000));
+  }
+  // A claim that does not say when its process began was written while that one ran: a later one is another.
+  const root = runtimeRoot(t);
+  await runtime.claim(root, 0);
+  assert.ok(await runtime.claim(root, 0, reused));
+});
+
+test("a Start that waits for another asks only once when that one's process began", async (t) => {
+  const root = runtimeRoot(t);
+  await (await runtime.claim(root, 0))?.hand(process.ppid);
+  /** @type {number[]} */
+  const asked = [];
+  assert.equal(await runtime.claim(root, 700, async (pid) => {
+    asked.push(pid);
+    return NaN;
+  }), null);
+  assert.deepEqual(asked, [process.pid, process.ppid]);
+});
+
+// Windows as it refuses to write a file that another program reads: `refused` says whether one does now.
+/** @param {import("node:test").TestContext} t @param {"appendFileSync" | "truncateSync"} name @param {() => boolean} refused */
+function refusing(t, name, refused) {
+  const change = /** @type {Function} */ (fs[name]);
+  t.mock.method(fs, name, (/** @type {any[]} */ ...args) => {
+    if (refused()) throw Object.assign(new Error("EBUSY: resource busy or locked, open"), { code: "EBUSY" });
+    return change(...args);
+  });
+}
+
+test("a claim that cannot be handed over at first names the deck soon after, and one that never can says so and stays", async (t) => {
+  const root = runtimeRoot(t);
+  let refusals = 2;
+  refusing(t, "appendFileSync", () => refusals-- > 0);
+  const claim = await runtime.claim(root, 0);
+  assert.equal(await claim?.hand(process.ppid), true);
+  assert.deepEqual(claims(root), [`${process.pid}\n${process.ppid}`]);
+
+  const held = runtimeRoot(t);
+  const stays = await runtime.claim(held, 0);
+  refusals = Infinity;
+  assert.equal(await stays?.hand(GONE), false);
+  assert.deepEqual(claims(held), [String(process.pid)]);
+  assert.equal(await runtime.claim(held, 0), null);
+});
+
+test("a claim that cannot be given back at first is given back once it can be", async (t) => {
+  const root = runtimeRoot(t);
+  let refusals = 2;
+  refusing(t, "truncateSync", () => refusals-- > 0);
+  (await runtime.claim(root, 0))?.release();
+  assert.equal(await runtime.claim(root, 0), null);
+  assert.ok(await runtime.claim(root, 5000));
+});
+
 test("of the windows that find a claim over at the same time, one takes the copies, and its claim stays", async (t) => {
   const root = runtimeRoot(t);
   await oldClaim(root, process.pid);
   // The second reads the old claim, and before it goes on the first takes over from it.
-  let first = null;
+  let first = null, asked = 0;
   assert.equal(await runtime.claim(root, 0, async () => {
-    first ||= await runtime.claim(root, 0, async () => Date.now());
+    if (asked++) first ||= await runtime.claim(root, 0, async () => Date.now()); // the first question is on itself
     return Date.now();
   }), null);
   assert.ok(first);
   assert.equal(await runtime.claim(root, 0), null); // nor does a third find a place in between
-  assert.deepEqual(claims(root).slice(-1), [String(process.pid)]);
+  assert.deepEqual(claims(root).slice(-1).map((text) => text.split(" ")[0]), [String(process.pid)]);
 
   // One that goes on only after several others came and went finds the number it wanted free again: it takes nothing.
   const late = runtimeRoot(t);
   await oldClaim(late, process.pid);
   let last = null;
+  asked = 0;
   assert.equal(await runtime.claim(late, 0, async () => {
-    if (!last) {
+    if (asked++ && !last) {
       const began = async () => Date.now();
       for (let turn = 0; turn < 3; turn++) (await runtime.claim(late, 0, began))?.release();
       last = await runtime.claim(late, 0);
