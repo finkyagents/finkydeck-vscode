@@ -45,6 +45,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
   let checkedStopped = false; // the Setup check runs by itself once, the first time the deck is seen stopped
   let watched = null; // the pid of the deck this window last saw running and was not asked to stop
   let ending = null; // { deck, pid }: the deck last seen running, by managedKey, which Start waits for once it stops
+  let began = NaN; // when this window's own process did (startedAt)
   let reviving = false;
   let unattended = false; // Start runs for revive: its error notices are shown, not waited on
   let refreshView = () => {};
@@ -281,11 +282,15 @@ function create(context, { call, readState, settings, changed, signIn }) {
     return null;
   }
 
-  // When the process that has `pid` now began, in ms, or NaN when that cannot be told: for runtime.claim.
+  // When the process that has `pid` now began, in ms, or NaN when that cannot be told: for runtime.claim. This window's
+  // own is asked for once.
   async function startedAt(pid) {
+    if (pid === process.pid && began) return began;
     try {
       const now = await processOf(pid);
-      return now ? Date.parse(now.started) : NaN;
+      const at = now ? Date.parse(WINDOWS ? now.started : `${now.started} UTC`) : NaN;
+      if (pid === process.pid) began = at;
+      return at;
     } catch {
       return NaN;
     }
@@ -297,26 +302,29 @@ function create(context, { call, readState, settings, changed, signIn }) {
     const at = where();
     const answers = await running(); // first, as a deck that answered only after its Start gave up still has the claim
     if (answers !== null) return answers;
-    const claim = at.mode === "bundled" ? await runtime.claim(at.root, startSeconds() * 1000, startedAt) : { release() {}, hand() {} };
+    const claim = at.mode === "bundled" ? await runtime.claim(at.root, startSeconds() * 1000, startedAt) : { release: async () => true, hand: async () => true };
     if (!claim) {
       vscode.window.showErrorMessage("The deck did not start: an earlier Start, here or in another window, is not over yet. Start again in a moment.");
       return false;
     }
-    /** @type {{ runs: boolean, why?: string, pid?: number | null }} */
+    /** @type {{ runs: boolean, why?: string, pid?: number | null, named?: boolean }} */
     let started = { runs: false };
     try {
       started = await launch(at, claim);
     } finally {
-      if (!started.pid) claim.release(); // before a notice that waits for an answer
+      const { pid, named } = started;
+      if (!pid) claim.release(); // before a notice that waits for an answer
+      else if (!named) waitFor(() => !alive(pid), Infinity).then(claim.release); // the claim names this window, not that deck
     }
     if (started.why) await failed(started.why, at.log);
     return started.runs;
   }
 
   // Start's work, for the deck that `at` (where) named as the claim was taken: whether the deck runs, or why not, for Start to
-  // say with the log's end, unless it is said here. `pid`: a deck that has not answered yet and still runs, whose claim stays.
-  /** @param {ReturnType<typeof where>} at @param {{ hand: (pid: number) => void }} claim
-   *  @returns {Promise<{ runs: boolean, why?: string, pid?: number | null }>} */
+  // say with the log's end, unless it is said here. `pid`: a deck that has not answered yet and still runs, whose claim stays,
+  // and `named`: whether the claim names it.
+  /** @param {ReturnType<typeof where>} at @param {{ hand: (pid: number) => Promise<boolean> }} claim
+   *  @returns {Promise<{ runs: boolean, why?: string, pid?: number | null, named?: boolean }>} */
   async function launch(at, claim) {
     const { home, log, mode } = at;
     const not = (/** @type {string | undefined} */ why = undefined) => ({ runs: false, why });
@@ -356,7 +364,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     } catch (error) {
       return not(`\`deck init\` failed: ${String(error.stderr || error.message).trim()}`);
     }
-    let exited = null, pid = null;
+    let exited = null, pid = null, named = true;
     if (managed) {
       // KeepAlive keeps a launchd deck running; Stop unloaded its agent, so load it again. One that
       // `deck install` wrote from a checkout would start that checkout's deck again, so with the carried
@@ -394,18 +402,27 @@ function create(context, { call, readState, settings, changed, signIn }) {
       }
     } else {
       const out = fs.openSync(log, "a", 0o600);
+      let child;
       try {
         // Detached, the deck has no console on Windows; what it starts gets one with no window (deck/system.py).
-        const child = spawn(python, ["-m", "deck", "serve", ...(port ? ["--port", String(port)] : [])], {
+        child = spawn(python, ["-m", "deck", "serve", ...(port ? ["--port", String(port)] : [])], {
           ...options, detached: true, stdio: ["ignore", out, out], windowsHide: true,
         });
         child.on("error", (error) => { exited = error.message; });
         child.on("exit", (code, signal) => { exited = `it exited with ${signal || `code ${code}`}`; });
         child.unref();
         pid = child.pid || null;
-        if (pid) claim.hand(pid); // from now on it reads the copy, though this window closes
       } finally {
         fs.closeSync(out);
+      }
+      // From now on it reads the copy, though this window closes. One that the claim cannot name must not outlive the window.
+      named = !pid || await claim.hand(pid);
+      if (!named && exited === null && !(await probe()).state) {
+        child.kill();
+        const ends = await waitFor(() => exited !== null, 10);
+        return { ...not(`The deck did not start: its pid could not be written in ${path.join(at.root, "starts")}, so it was stopped` +
+                        (ends ? ". Start again in a moment." : `, but pid ${pid} is still ending. End that process yourself if it stays, then Start again.`)),
+                 pid: ends ? null : pid, named };
       }
     }
     const seconds = startSeconds();
@@ -414,9 +431,9 @@ function create(context, { call, readState, settings, changed, signIn }) {
     if (up && exited === null) return { runs: true };
     if (exited) return not(`The deck did not start: ${exited}.`);
     if (managed) pid = await launchdPid();
-    if (managed && pid) claim.hand(pid);
+    if (managed && pid) named = await claim.hand(pid);
     return { ...not(`The deck did not answer within ${seconds} seconds (finkydeck.startTimeoutSeconds).` +
-                    (pid ? ` It still runs, as pid ${pid}, and may answer later; end that process yourself if it does not, then Start again.` : "")), pid };
+                    (pid ? ` It still runs, as pid ${pid}, and may answer later; end that process yourself if it does not, then Start again.` : "")), pid, named };
   }
 
   // Whether the deck this window last saw has ended. It lets go of its port before it does, and until then may hold
@@ -677,7 +694,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
       return model.parseWindowsProcess(shown.stdout, shown.stderr);
     }
     try {
-      const shown = await run("ps", ["-o", "lstart=,command=", "-p", String(pid)], { timeout: 5000, env: { ...process.env, LC_ALL: "C" } });
+      const shown = await run("ps", ["-o", "lstart=,command=", "-p", String(pid)], { timeout: 5000, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
       return model.parseProcess(shown.stdout);
     } catch {
       return null; // ps exits 1 when there is no such process

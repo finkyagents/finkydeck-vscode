@@ -20,7 +20,11 @@ const RETRY_EVERY = 200;
 const LEFTOVER = /^\.(tmp|old|current)-/; // what a copy or a link swap cut short leaves behind
 const LEFTOVER_MS = 10 * 60 * 1000;
 const CLAIMS = "starts"; // <root>/starts: which Start has the copies now (claim)
-const REUSED_MS = 60 * 1000; // a process that began this long after a claim was written is not the one it names
+const RELEASE_MOST = 60 * 1000; // the longest a claim that cannot be given back waits between two tries
+// How far apart two answers on when one process began may be: Linux tells it from the clock, to the second. Windows
+// keeps the moment itself, and may soon give a pid again.
+const DRIFT_MS = process.platform === "win32" ? 0 : 2000;
+const CLOCK_MS = 2000; // a file's time may be this much behind that of a process that began before it was written
 
 // The version runtime/deck/VERSION names.
 function bundledVersion(bundled) {
@@ -200,13 +204,16 @@ function lastClaim(folder) {
 }
 
 // Whether the claim in `file` is over: given back, which leaves it empty, or its process has ended. That process is the
-// last one it names: the window that made it, or the deck the window started. `startedAt` tells when the one that has
-// its pid now began, in ms, or NaN when that is not known, and it counts as the claim's then.
-async function over(file, startedAt) {
+// one its last whole line names: the window that made it, or the deck the window started. `startedAt` tells when the one that
+// has its pid now began, in ms, or NaN when that is not known, and it counts as the claim's then. It is another one when
+// it began at another time than the line says, or, where the line does not say, after the line was written.
+// `known.text` is what a claim held whose process was last found to be its own: telling that takes a while on Windows.
+/** @param {string} file @param {(pid: number) => Promise<number>} startedAt @param {{ text?: string }} known */
+async function over(file, startedAt, known) {
   try {
-    const text = fs.readFileSync(file, "utf8"), pid = Number.parseInt(text.trimEnd().split("\n").pop(), 10);
+    const text = fs.readFileSync(file, "utf8"), written = fs.statSync(file).mtimeMs;
+    const [pid, began] = text.split("\n").slice(-2)[0].split(" ").map(Number);
     if (!pid) return true;
-    const latest = fs.statSync(file).mtimeMs + REUSED_MS;
     let gone = false;
     if (pid !== process.pid) {
       try {
@@ -215,7 +222,11 @@ async function over(file, startedAt) {
         gone = error.code === "ESRCH";
       }
     }
-    if (!gone && Date.now() > latest) gone = await startedAt(pid) > latest;
+    if (!gone && known.text !== text) {
+      const now = await startedAt(pid);
+      gone = began ? Math.abs(now - began) > DRIFT_MS : now > written + CLOCK_MS;
+      if (!gone) known.text = text;
+    }
     return gone && fs.readFileSync(file, "utf8") === text; // a window may have named its deck, then ended, since the first read
   } catch {
     return false; // Windows refuses the read for a moment, or a later claim removed it: look again
@@ -241,22 +252,22 @@ function makeClaim(folder, temp, number, until) {
 // another window would replace or remove the copy this one is about to run. Waits up to `waitMs` for that one.
 // Claims are numbered, and the last one counts. One that is over is never removed to make room: the next number is
 // made, which one window alone can do, so no window ever takes away a claim that another has just made. Returns null
-// when another Start still has the copies, else `release`, which gives them back, and `hand`, which makes the claim
-// that of the deck with that pid: it lasts until that process ends, though this window closes.
+// when another Start still has the copies, else the claim (held).
 /** @param {string} root @param {number} waitMs @param {(pid: number) => Promise<number>} [startedAt]
- *  @returns {Promise<{ release: () => void, hand: (pid: number) => void } | null>} */
+ *  @returns {Promise<ReturnType<typeof held> | null>} */
 async function claim(root, waitMs, startedAt = async () => NaN) {
   const folder = path.join(root, CLAIMS);
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
   const temp = path.join(folder, scratchName("tmp", "claim"));
-  fs.writeFileSync(temp, `${process.pid}\n`, { flag: "wx", mode: 0o600 });
+  fs.writeFileSync(temp, line(process.pid, await startedAt(process.pid)), { flag: "wx", mode: 0o600 });
   try {
+    const known = {};
     for (const until = Date.now() + waitMs; ;) {
       const last = lastClaim(folder);
-      const file = !last || await over(path.join(folder, String(last)), startedAt) ? makeClaim(folder, temp, last + 1, until) : null;
+      const file = !last || await over(path.join(folder, String(last)), startedAt, known) ? makeClaim(folder, temp, last + 1, until) : null;
       if (file) {
         tidyClaims(folder, last);
-        return { release: () => write(() => fs.truncateSync(file)), hand: (pid) => write(() => fs.appendFileSync(file, `${pid}\n`)) };
+        return held(file, startedAt);
       }
       if (Date.now() >= until) return null;
       await new Promise((resolve) => setTimeout(resolve, RETRY_EVERY));
@@ -266,12 +277,44 @@ async function claim(root, waitMs, startedAt = async () => NaN) {
   }
 }
 
-// Change this window's own claim. One that cannot be changed stays this window's until it closes.
-function write(change) {
-  try {
-    change();
-  } catch {
-    // held
+// What a claim says of its process: its pid, and when it began, where that is known.
+function line(pid, began) {
+  return began ? `${pid} ${began}\n` : `${pid}\n`;
+}
+
+// This window's own claim, in `file`. `release` gives it back. `hand` makes it that of the deck with that pid, so that it
+// lasts until that process ends, though this window closes; it resolves to whether the claim names the deck now, and
+// until it does the claim stays this window's. The pid is written at once, and when the deck began once that is known.
+/** @param {string} file @param {(pid: number) => Promise<number>} startedAt */
+function held(file, startedAt) {
+  let released = false;
+  const add = (/** @type {string} */ text) => fs.appendFileSync(file, text);
+  return {
+    release() {
+      released = true;
+      // Without an end: a claim that stays keeps every Start out for as long as this window is open.
+      return written(() => fs.existsSync(file) && fs.truncateSync(file), Infinity);
+    },
+    async hand(/** @type {number} */ pid) {
+      const named = await written(() => released || add(line(pid, NaN)), RETRY_MS);
+      if (named) startedAt(pid).then((began) => written(() => released || !began || add(line(pid, began)), RETRY_MS));
+      return named;
+    },
+  };
+}
+
+// Make a change to a file, trying again for `retryMs`, less and less often, while that fails: Windows refuses it while a
+// virus scanner, say, reads the file. Whether it was made.
+async function written(change, retryMs) {
+  const until = Date.now() + retryMs;
+  for (let wait = RETRY_EVERY; ; wait = Math.min(2 * wait, RELEASE_MOST)) {
+    try {
+      change();
+      return true;
+    } catch {
+      if (Date.now() >= until) return false;
+    }
+    await new Promise((resolve) => setTimeout(resolve, wait));
   }
 }
 

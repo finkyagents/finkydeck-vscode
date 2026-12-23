@@ -184,13 +184,28 @@ def descend(folder_fd, parts):
     return folder_fd
 
 
+def way_to_work(task, anchor):
+    """The folders to go through from `anchor`, the project's, to the task's worktree. A record that names it from the
+    folder of the deck's code (config.anchored) may leave a folder of the project again by a `..`: work() is where the
+    system ends up then, so what it went through is told from the record, where a link the session put there still shows.
+    Windows takes each `..` out of a path before it follows any link, so there work() goes through none."""
+    named = Path(task.get("worktree") or "")
+    if not task.get("worktree") or named.is_absolute() or system.WINDOWS:
+        return work(task).relative_to(anchor).parts
+    project = os.path.realpath(anchor)
+    for count in range(len(named.parts) + 1):
+        if os.path.realpath(config.CODE.joinpath(*named.parts[:count])) == project:
+            return named.parts[count:]
+    raise ValueError(f"{named} does not pass through {anchor}")
+
+
 def open_work(cfg, task):
     """The worktree, opened from a folder the session cannot replace: its project's folder from the
     deck's configuration, or for a record that names no worktree the task's folder in the deck's home. A session can
     write outside its worktree, and a link put where the worktree was must not lead elsewhere."""
     anchor = cfg["projects"][task["project"]]["path"] if task.get("worktree") else folder(task)
     try:
-        steps = work(task).relative_to(anchor).parts
+        steps = way_to_work(task, anchor)
     except ValueError as error:
         raise Hold("This task's worktree is not inside its project") from error
     try:
