@@ -204,7 +204,8 @@ function lastClaim(folder) {
 }
 
 // Whether the claim in `file` is over: given back, which leaves it empty, or its process has ended. That process is the
-// one its last whole line names: the window that made it, or the deck the window started. `startedAt` tells when the one that
+// one its last whole line names: the window that made it, or the deck the window started. A line may also say until when
+// the claim holds though that process has ended (held.keep). `startedAt` tells when the one that
 // has its pid now began, in ms, or NaN when that is not known, and it counts as the claim's then. It is another one when
 // it began at another time than the line says, or, where the line does not say, after the line was written.
 // `known.text` is what a claim held whose process was last found to be its own: telling that takes a while on Windows.
@@ -212,7 +213,7 @@ function lastClaim(folder) {
 async function over(file, startedAt, known) {
   try {
     const text = fs.readFileSync(file, "utf8"), written = fs.statSync(file).mtimeMs;
-    const [pid, began] = text.split("\n").slice(-2)[0].split(" ").map(Number);
+    const [pid, began, until] = text.split("\n").slice(-2)[0].split(" ").map(Number);
     if (!pid) return true;
     let gone = false;
     if (pid !== process.pid) {
@@ -227,7 +228,7 @@ async function over(file, startedAt, known) {
       gone = began ? Math.abs(now - began) > DRIFT_MS : now > written + CLOCK_MS;
       if (!gone) known.text = text;
     }
-    return gone && fs.readFileSync(file, "utf8") === text; // a window may have named its deck, then ended, since the first read
+    return gone && !(Date.now() < until) && fs.readFileSync(file, "utf8") === text; // a window may have named its deck, then ended, since the first read
   } catch {
     return false; // Windows refuses the read for a moment, or a later claim removed it: look again
   }
@@ -282,22 +283,29 @@ function line(pid, began) {
   return began ? `${pid} ${began}\n` : `${pid}\n`;
 }
 
-// This window's own claim, in `file`. `release` gives it back. `hand` makes it that of the deck with that pid, so that it
+// This window's own claim, in `file`. `release` gives it back. `keep` holds it for `ms` though this window closes,
+// written before a deck is started that may outlive the window; it resolves to whether that is written. `hand` makes it that of the deck with that pid, so that it
 // lasts until that process ends, though this window closes; it resolves to whether the claim names the deck now, and
-// until it does the claim stays this window's. The pid is written at once, and when the deck began once that is known.
+// until it does the claim stays this window's. The pid is written at once, and when the deck began once that is known,
+// unless `ended` says by then that the deck has ended: another process may have its pid.
 /** @param {string} file @param {(pid: number) => Promise<number>} startedAt */
 function held(file, startedAt) {
   let released = false;
   const add = (/** @type {string} */ text) => fs.appendFileSync(file, text);
+  let own = NaN; // when this window's process began
   return {
+    async keep(/** @type {number} */ ms) {
+      if (!own) own = await startedAt(process.pid);
+      return written(() => released || add(`${process.pid} ${own || 0} ${Date.now() + ms}\n`), RETRY_MS);
+    },
     release() {
       released = true;
       // Without an end: a claim that stays keeps every Start out for as long as this window is open.
       return written(() => fs.existsSync(file) && fs.truncateSync(file), Infinity);
     },
-    async hand(/** @type {number} */ pid) {
+    async hand(/** @type {number} */ pid, ended = () => false) {
       const named = await written(() => released || add(line(pid, NaN)), RETRY_MS);
-      if (named) startedAt(pid).then((began) => written(() => released || !began || add(line(pid, began)), RETRY_MS));
+      if (named) startedAt(pid).then((began) => written(() => released || !began || ended() || add(line(pid, began)), RETRY_MS));
       return named;
     },
   };

@@ -302,7 +302,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     const at = where();
     const answers = await running(); // first, as a deck that answered only after its Start gave up still has the claim
     if (answers !== null) return answers;
-    const claim = at.mode === "bundled" ? await runtime.claim(at.root, startSeconds() * 1000, startedAt) : { release: async () => true, hand: async () => true };
+    const claim = at.mode === "bundled" ? await runtime.claim(at.root, startSeconds() * 1000, startedAt) : { release: async () => true, hand: async () => true, keep: async () => true };
     if (!claim) {
       vscode.window.showErrorMessage("The deck did not start: an earlier Start, here or in another window, is not over yet. Start again in a moment.");
       return false;
@@ -323,7 +323,8 @@ function create(context, { call, readState, settings, changed, signIn }) {
   // Start's work, for the deck that `at` (where) named as the claim was taken: whether the deck runs, or why not, for Start to
   // say with the log's end, unless it is said here. `pid`: a deck that has not answered yet and still runs, whose claim stays,
   // and `named`: whether the claim names it.
-  /** @param {ReturnType<typeof where>} at @param {{ hand: (pid: number) => Promise<boolean> }} claim
+  /** @param {ReturnType<typeof where>} at
+   *  @param {{ hand: (pid: number, ended?: () => boolean) => Promise<boolean>, keep: (ms: number) => Promise<boolean> }} claim
    *  @returns {Promise<{ runs: boolean, why?: string, pid?: number | null, named?: boolean }>} */
   async function launch(at, claim) {
     const { home, log, mode } = at;
@@ -363,6 +364,11 @@ function create(context, { call, readState, settings, changed, signIn }) {
       await run(python, ["-m", "deck", "init", ...(port ? ["--port", String(port)] : [])], { ...options, timeout: 30000 });
     } catch (error) {
       return not(`\`deck init\` failed: ${String(error.stderr || error.message).trim()}`);
+    }
+    // The deck, started here or by launchd, outlives a window that closes before the claim names it: until then the
+    // claim holds by itself for as long as Start and its stopping of an unnamed deck may take.
+    if (!(await claim.keep((startSeconds() + 15) * 1000))) {
+      return not(`The deck did not start: its claim could not be written in ${path.join(at.root, "starts")}. Start again in a moment.`);
     }
     let exited = null, pid = null, named = true;
     if (managed) {
@@ -416,7 +422,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
         fs.closeSync(out);
       }
       // From now on it reads the copy, though this window closes. One that the claim cannot name must not outlive the window.
-      named = !pid || await claim.hand(pid);
+      named = !pid || await claim.hand(pid, () => exited !== null);
       if (!named && exited === null && !(await probe()).state) {
         child.kill();
         const ends = await waitFor(() => exited !== null, 10);
