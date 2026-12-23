@@ -4,7 +4,8 @@
 // (?theme=dark|light|hc), gives the page a fake acquireVsCodeApi, and answers the view's messages the way
 // the extension host would: each view's messages pass the same check in the real model.js (loaded before
 // this file, with a `module` shim) that the extension gives them, and the board is laid out with it too.
-// ?variant= picks a made-up state (preview, paused, setup, stopped, polling, empty, restart, github, github-app, github-access, github-board, github-board-ended),
+// ?variant= picks a made-up state (preview, paused, setup, stopped, polling, empty, restart, github, github-app, github-access, github-board, github-board-ended,
+// missing: Claude Code in use but not installed; copilot: nothing but Copilot in use; hold: Claude's window full),
 // ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves.
 // Every message the view sends is kept in window.harness.sent; VS Code's notices and modals show as a box
 // in the corner and are kept in window.harness.notices. Fixtures are made up: nothing here comes from a
@@ -98,6 +99,12 @@
                         hold: { codex: "Codex 5h window 82%, resets soon" }, error: { codex: "codex app-server did not answer in 15 s" },
                         labels: { claude: "Claude", codex: "Codex" }, unreported: { copilot: "Copilot" } } },
   };
+  if (["missing", "copilot", "hold"].includes(variant)) {
+    const none = { claude: [], codex: [], read_at: {}, stale: {}, hold: {}, error: {}, labels: {}, unreported: { copilot: "Copilot" } };
+    Object.assign(state.runner, { queue_reason: "", hold: variant === "hold" ? "session window at 96% used; new work waits at 75%" : null,
+      missing: variant === "missing" ? [{ name: "claude", label: "Claude Code", install: "brew install --cask claude-code" }] : [] },
+      variant === "hold" ? {} : { limits: none });
+  }
   const boardsAnswer = { boards: [{ key: "acme/7", title: "Launch plan", owner: "acme", number: 7 }, { key: "acme/2", title: "Operations", owner: "acme", number: 2 }], problems: [] };
   const setup = variant === "setup" || variant === "stopped"
     ? { report: { checks: [{ id: "gh-scope", label: "gh can read GitHub Projects", ok: false, fix: "gh auth refresh -s project", detail: "gh auth status shows no project scope." },

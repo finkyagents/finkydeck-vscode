@@ -94,7 +94,7 @@ both, so with it set the deck then names no model.
 command's exit code alone (`claude auth status`, `codex login status`), whose output is never read, and
 the roles it can take. An agent that a role of the deck or of a project runs warns while it is missing or
 signed out, naming the command that installs it or signs it in; it does not fail, since the deck runs
-without it. Copilot's row says whether it is installed; its sign-in is on a row for each project that runs it.
+without it. For a missing one it also names the folders it searched; in VS Code, **Check setup** offers them, those of the running deck while there is one. Copilot's row says whether it is installed; its sign-in is on a row for each project that runs it.
 
 The deck needs at least these versions, the oldest that take everything it passes them:
 
@@ -420,7 +420,9 @@ accepted = "Review"
 
 ## Usage limits and slots
 
-The deck reads the worker's and the reviewer's usage windows (5-hour and 7-day). The sidebar shows each
+The deck reads the usage windows (5-hour and 7-day) of the agents your projects' roles name, and of no
+other: with every project on Copilot, which reports none, it reads nothing and holds nothing. An agent a
+project names that is not installed is listed under **Setup**, with the command that installs it. The sidebar shows each
 as a bar, marked where new work stops (`stop_at_percent`). Each agent's windows gate only its own stage:
 
 - **The worker's windows** gate new worker sessions. While one is that full, no queued task starts; a

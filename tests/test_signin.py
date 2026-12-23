@@ -276,6 +276,7 @@ class SignInTest(Keychain, DeckTest):
         said = io.StringIO()
         with patch.object(web, "SIGNIN", web.SignIn()), patch.object(web, "BOARD_SIGNIN", web.BoardSignIn()), \
                 patch("deck.web.DeckServer", return_value=server), patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), \
+                patch("deck.system.program", lambda name: f"/bin/{name}"), \
                 patch("deck.web.loop"), patch("deck.web.limits_loop"), patch("deck.board.board_loop"), patch("deck.keep.loop"), \
                 patch("deck.tools.reap", return_value=[]), patch("deck.web.signal.signal"), contextlib.redirect_stdout(said):
             web.SIGNIN.device = web.BOARD_SIGNIN.device = waiting()  # each one's thread never gets to run again

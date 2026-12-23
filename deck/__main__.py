@@ -31,6 +31,7 @@ from . import (
     github,
     onboard,
     preflight,
+    redact,
     reviewers,
     tasks,
     tokens,
@@ -216,7 +217,7 @@ def copilot_checks(cfg):
     PATH. Its agent row (agent_checks) says whether it is installed."""
     on_it = [(name, project) for name, project in cfg["projects"].items()
              if workers.of(cfg, name).name == "copilot" or reviewers.chosen(project)[0].name == "copilot"]
-    return copilot_signins(on_it) if on_it and shutil.which("copilot") else []
+    return copilot_signins(on_it) if on_it and system.program("copilot") else []
 
 
 def copilot_signins(on_it):
@@ -307,6 +308,8 @@ def agent_check(name, found, uses):
                 "; ".join(filter(None, (tools.too_old(name, version) if old else "", ", ".join(uses)))))
     if found["path"]:
         row["version"] = version
+    elif uses:  # apart from `detail`, which the sidebar shows
+        row["searched"] = [redact.redact(folder) for folder in system.path_folders()]
     return row | {"warn": True, "fix": fix} if row["ok"] and fix else row
 
 
@@ -553,6 +556,8 @@ def doctor_command(args):
         print(mark + item["label"] + (f" - {item['fix']}" if item["fix"] else ""))
         if (not item["ok"] or item.get("warn")) and item["detail"]:
             print(f"     {item['detail']}")
+        for folder in item.get("searched", ()):  # a line each: on Windows a folder's name may hold a semicolon
+            print(f"     looked in {folder}")
     sys.exit(0 if report["ok"] else 1)
 
 
