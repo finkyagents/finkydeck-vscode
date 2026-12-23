@@ -1,7 +1,9 @@
 """The documentation against the code: each deck setting, VS Code setting and API call is described, the
-links between the documents resolve, and both READMEs state the platforms the same way."""
+links between the documents resolve, docs/ can be read on its own, and both READMEs state the platforms the
+same way."""
 
 import json
+import posixpath
 import re
 import shlex
 import struct
@@ -19,9 +21,17 @@ ROOT = Path(__file__).resolve().parent.parent
 DOCS = ["README.md", "vscode/README.md", "SECURITY.md", "CONTRIBUTING.md",
         *sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "docs").glob("*.md"))]
 PLATFORM = "macOS and Windows (public preview)"
-LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+# An inline link or image: its destination, which spaces and one line ending may precede, then a title in quotes
+# or parentheses, or none. A backslash escapes a character of the title, its closing mark included.
+LINK = re.compile(r"""\[[^\]]*\]\([ \t]*(?:\n[ \t]*)?([^)\s]+)(?:\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?\s*\)""")
 IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
+HTML_TARGET = re.compile(r"""\b(?:href|src)=["']([^"']+)["']""")
+DEFINITION = re.compile(r"^ {0,3}\[[^\]]+\]: *(\S+)", re.MULTILINE)
+NOTICE = re.compile(r"^<!-- development-notice:start -->\n(.*?)^<!-- development-notice:end -->\n", re.MULTILINE | re.DOTALL)
 PNG = b"\x89PNG\r\n\x1a\n"
+# The latest release that has its tag, which the development notice links. package.json names the next version
+# before the release creates its tag, so this moves only once that release is published.
+PUBLISHED = "v0.3.0"
 
 
 def read(path):
@@ -31,7 +41,8 @@ def read(path):
 def prose(text):
     """The text outside code blocks and code spans, where a link is a link rather than an example of one."""
     text = re.sub(r"^```.*?^```", "", text, flags=re.MULTILINE | re.DOTALL)
-    text = re.sub(r"^(?: {4}|\t).*$", "", text, flags=re.MULTILINE)
+    # An indented line is code only after a blank line or a heading; after a line of text it continues it.
+    text = re.sub(r"(\A|^(?:#{1,6} .*|[ \t]*)\n)(?:(?: {4}|\t).*(?:\n|\Z))+", r"\1", text, flags=re.MULTILINE)
     return re.sub(r"`[^`\n]*`", "", text)
 
 
@@ -46,7 +57,7 @@ def anchors(text):
 class DocumentsTest(unittest.TestCase):
     def test_each_document_is_there(self):
         for path in (*DOCS[:4], "docs/settings.md", "docs/board.md", "docs/api.md", "docs/public-private.md",
-                     "docs/workflows.md"):
+                     "docs/workflows.md", "docs/index.md"):
             with self.subTest(path=path):
                 self.assertTrue((ROOT / path).is_file())
 
@@ -68,6 +79,133 @@ class DocumentsTest(unittest.TestCase):
                 text = read(path)
                 self.assertIn(PLATFORM, text)
                 self.assertRegex(text, r"Linux and WSL are not supported")
+
+
+def targets(text):
+    """Every address a page points at: inline links and images, reference definitions and HTML attributes."""
+    text = prose(text)
+    return [*LINK.findall(text), *DEFINITION.findall(text), *HTML_TARGET.findall(text)]
+
+
+def there(root, path):
+    """Whether a file or folder is under root with exactly this spelling, on a disk that ignores case too."""
+    for name in path.split("/"):
+        if not root.is_dir() or name not in {entry.name for entry in root.iterdir()}:
+            return False
+        root /= name
+    return True
+
+
+def within(page, path):
+    """Where a relative destination on `page`, a path in docs/, leads, or None when it leaves the folder."""
+    inside = posixpath.normpath(posixpath.join(posixpath.dirname(page), path)) if path else page
+    return None if path.startswith("/") or inside.split("/")[0] == ".." else inside
+
+
+class GuidesTest(unittest.TestCase):
+    """docs/ is published on its own as well as read on GitHub: its pages reach each other inside the folder,
+    and the rest of the repository at the tag of the version package.json names."""
+
+    def setUp(self):
+        self.package = json.loads(read("vscode/package.json"))
+        self.tag = f"v{self.package['version']}"
+        self.pages = sorted((ROOT / "docs").glob("**/*.md"))
+
+    def assert_anchor(self, file, anchor):
+        if anchor:
+            self.assertIn(anchor, anchors(file.read_text(encoding="utf-8")))
+
+    def test_the_index_links_each_guide(self):
+        linked = {target.partition("#")[0] for target in targets(read("docs/index.md"))}
+        guides = {page.relative_to(ROOT / "docs").as_posix() for page in self.pages} - {"index.md"}
+        self.assertLessEqual({"board.md", "workflows.md", "public-private.md", "settings.md", "api.md"}, guides)
+        self.assertLessEqual(guides, linked)
+
+    def test_a_relative_link_stays_in_the_folder(self):
+        docs = ROOT / "docs"
+        for page in self.pages:
+            for target in targets(page.read_text(encoding="utf-8")):
+                if re.match(r"[a-z]+:", target):
+                    continue
+                with self.subTest(page=page.name, target=target):
+                    path, _, anchor = target.partition("#")
+                    inside = within(page.relative_to(docs).as_posix(), path)
+                    self.assertIsNotNone(inside, "it leaves docs/")
+                    self.assertTrue(there(docs, inside), "docs/ holds no file of that name")
+                    self.assert_anchor(docs / inside, anchor)
+
+    def test_a_link_with_a_title_cannot_leave_the_folder(self):
+        for title in ('"Policy"', "'Policy'", "(Policy)"):
+            with self.subTest(title=title):
+                found = targets(f"[Security](../SECURITY.md {title})")
+                self.assertEqual(found, ["../SECURITY.md"])
+                self.assertIsNone(within("index.md", found[0]))
+
+    def test_an_escaped_title_or_a_space_before_the_destination_cannot_hide_a_link(self):
+        for inside in (r'''../SECURITY.md "Security \"policy\""''', "../SECURITY.md 'The deck\\'s policy'",
+                       r"../SECURITY.md (Security \(policy\))", " ../SECURITY.md", "\n  ../SECURITY.md",
+                       "\n    ../SECURITY.md", "\n\t../SECURITY.md"):
+            with self.subTest(inside=inside):
+                found = targets(f"[Security]({inside})")
+                self.assertEqual(found, ["../SECURITY.md"])
+                self.assertIsNone(within("index.md", found[0]))
+
+    def test_a_blank_line_ends_the_paragraph_and_the_link_with_it(self):
+        for inside in ("\n\n../SECURITY.md", "\n \n../SECURITY.md", "\n\n    ../SECURITY.md"):
+            with self.subTest(inside=inside):
+                self.assertEqual(targets(f"[Security]({inside})"), [])
+
+    def test_a_link_in_an_indented_code_block_is_an_example(self):
+        block = "    [Security](../SECURITY.md)\n    [Security](../SECURITY.md)\n"
+        for before in ("", "Text.\n\n", "## Heading\n"):
+            with self.subTest(before=before):
+                self.assertEqual(targets(before + block), [])
+
+    def test_the_quickstart_states_the_platforms_and_whose_instructions_it_links(self):
+        start = " ".join(section(read("docs/index.md"), "New to FinkyDeck").split())
+        self.assertIn("macOS or Windows", start)
+        self.assertIn(f"README of release {self.tag}", start)
+
+    def test_a_version_bump_leaves_the_notice_on_the_published_release(self):
+        self.tag = "v999.0.0"
+        self.test_the_index_opens_with_a_notice_a_site_can_leave_out()
+
+    def test_a_link_to_the_repository_names_this_version_s_tag(self):
+        # Read against this checkout, so an address whose tag is not published yet is checked before it is.
+        repository = f"{vsix.links(self.package)['github']}/"
+        found = set()
+        for page in self.pages:
+            for target in targets(NOTICE.sub("", page.read_text(encoding="utf-8"))):
+                if not target.startswith(repository):
+                    continue
+                with self.subTest(page=page.name, target=target):
+                    address, _, anchor = target.removeprefix(repository).partition("#")
+                    kind, tag, path = address.split("/", 2)
+                    self.assertEqual(tag, self.tag)
+                    self.assertTrue(there(ROOT, path), "the repository holds no such file")
+                    self.assertEqual(kind == "tree", (ROOT / path).is_dir(), "a folder is under tree/, a file is not")
+                    self.assert_anchor(ROOT / path, anchor)
+                    found.add(path)
+        self.assertLessEqual({"SECURITY.md", "config.example.toml"}, found)
+
+    def test_file_names_are_safe_in_an_address(self):
+        for file in (ROOT / "docs").glob("**/*"):
+            with self.subTest(file=file.name):
+                self.assertRegex(file.name, r"\A[a-z0-9-]+(\.[a-z]+)?\Z")
+
+    def test_the_index_opens_with_a_notice_a_site_can_leave_out(self):
+        text = read("docs/index.md")
+        blocks = NOTICE.findall(text)
+        self.assertEqual((len(blocks), text.count("development-notice:")), (1, 2))
+        self.assertRegex(text, r"\A# [^\n]+\n\n<!-- development-notice:start -->\n")
+        lines = blocks[0].strip().splitlines()
+        self.assertTrue(all(line.startswith(">") for line in lines), "the notice is one block quote")
+        said = " ".join(line.removeprefix(">").strip() for line in lines)
+        self.assertIn("If you are reading this on the `main` branch", said)  # true at a release tag as well
+        self.assertIn(f"{vsix.links(self.package)['github']}/tree/{PUBLISHED}/docs", LINK.findall(said))
+        rest = NOTICE.sub("", text)
+        self.assertNotIn("`main`", rest)
+        self.assertRegex(rest, r"\A# [^\n]+\n\n+\w")
 
 
 class SettingsDocTest(unittest.TestCase):

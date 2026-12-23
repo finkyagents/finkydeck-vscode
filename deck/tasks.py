@@ -441,8 +441,14 @@ def redact_task(task):
 
 
 def read(path):
-    """The task saved at `path`. One an older deck saved may say the whole PATH of a command it did not find: left out."""
-    return rewrite(json.loads(path.read_text(encoding="utf-8")), tools.without_path)
+    """The task saved at `path`. One an older deck saved may say the whole PATH of a command it did not find, or the whole
+    prompt of a turn that could not start: left out, so a Retry does not put that prompt into the next one."""
+    task = rewrite(json.loads(path.read_text(encoding="utf-8")), tools.without_path)
+    said = [(task, "reason"), (task, "note"), *((item, "text") for item in task.get("history") or [] if isinstance(item, dict))]
+    for kept, key in said:
+        if key in kept:
+            kept[key] = tools.without_prompt(kept[key])
+    return task
 
 
 def save(task):

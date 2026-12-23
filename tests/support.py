@@ -55,6 +55,19 @@ def inline_threads():
     return patch("deck.tools.threading", fake)
 
 
+FAKES = set()  # the .cmd files fake_command wrote on Windows
+
+
+def takes_fakes(refuses_prompt):
+    """deck.system.refuses_prompt, but for the fakes: on Windows each is a .cmd launcher, which the deck would pass
+    over for a real agent later on PATH and hold a task for. The tests of that write their launchers themselves."""
+    return lambda path: "" if os.path.normcase(path) in FAKES else refuses_prompt(path)
+
+
+if WINDOWS:
+    system.refuses_prompt = takes_fakes(system.refuses_prompt)
+
+
 def fake_command(path, text):
     """Write the fake command `path`, a script run by the interpreter its first line (#!) names. Windows reads no such
     line and starts a script on PATH by its extension: there a .cmd file beside it runs it with that interpreter.
@@ -64,8 +77,9 @@ def fake_command(path, text):
     if WINDOWS:
         interpreter = text.split("\n", 1)[0].removeprefix("#!")
         interpreter = "sh" if interpreter == "/bin/sh" else interpreter
-        path.with_name(f"{path.name}.cmd").write_text(f'@{interpreter} "%~dp0{path.name}" %*\n', encoding="utf-8",
-                                                       newline="\r\n")
+        launcher = path.with_name(f"{path.name}.cmd")
+        launcher.write_text(f'@{interpreter} "%~dp0{path.name}" %*\n', encoding="utf-8", newline="\r\n")
+        FAKES.add(os.path.normcase(launcher))
     return path
 
 

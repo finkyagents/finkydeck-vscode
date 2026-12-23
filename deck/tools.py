@@ -164,9 +164,10 @@ def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None
     shown = redact(shown or " ".join(args[:3]))  # the command's own arguments can hold a secret
     try:
         command = system.startable(args)
-    except ValueError:  # it would quote the argument: a prompt, say, which is not to be shown
-        raise Hold(f"`{shown}` cannot start: Windows runs it through cmd.exe, which cannot pass on an argument with a "
-                   "line break. Install it as a program, or with npm's own launcher, which the deck starts with node") from None
+    except ValueError:
+        raise Hold(f"`{shown}` cannot start: " + (unfit(args[0]) or (
+            "Windows runs it through cmd.exe, which cannot pass on an argument with a line break. Install it as a program, "
+            "or with npm's own launcher, which the deck starts with node"))) from None
     try:
         done = spawn(command, cwd, timeout, env, pass_fds=pass_fds, **({} if raw else {"text": True, "encoding": "utf-8"}))
     except subprocess.TimeoutExpired as error:
@@ -206,6 +207,16 @@ PATH_SAID = re.compile(r"(is not on the deck's PATH), which is .*?(\. Install it
 
 def without_path(text):
     return PATH_SAID.sub(r"\1\2", text) if isinstance(text, str) else text
+
+
+# What an older deck said of a turn it could not start on Windows, with the whole prompt quoted to the end of the text,
+# or to the words a Retry ends its note with. That prompt may hold the same again, from the Retry before.
+PROMPT_SAID = re.compile(r"(The turn could not start: cmd\.exe cannot pass on an argument with a line break): ['\"]--prompt=.*?"
+                         r"( The worktree keeps what it did; continue from there\.)?\Z", re.DOTALL)
+
+
+def without_prompt(text):
+    return PROMPT_SAID.sub(lambda found: found[1] + (found[2] or ""), text) if isinstance(text, str) else text
 
 
 def cannot_start(name: str, cwd=None, env=None):
@@ -362,10 +373,12 @@ def exit_says(agent, env, timeout=20):
 def agents(names, pass_env=()):
     """Each agent command line of `names`, as {name: {"path", "signed_in", "version"}}: where it is on PATH, None when
     it is not, what its status command's exit code says (exit_says), None for one not installed, and its version, ""
-    when unread. The commands run at once, so this waits as long as the slowest."""
+    when unread. The commands run at once, so this waits as long as the slowest. One that cannot be given a prompt is
+    not asked: what it says of itself does not make it work."""
     paths = {name: system.program(str(name)) for name in names}  # the file its commands start, so a fix is for that copy
     with concurrent.futures.ThreadPoolExecutor(2 * len(paths) or 1) as pool:
-        said = {name: pool.submit(exit_says, name, agent_env(name, pass_env)) for name in paths if paths[name]}
+        said = {name: pool.submit(exit_says, name, agent_env(name, pass_env)) for name, path in paths.items()
+                if path and not cannot_work(name, path)}
         versions = {name: pool.submit(version, name, pass_env) for name in said}
     return {name: {"path": paths[name], "signed_in": said[name].result() if name in said else None,
                    "version": versions[name].result() if name in said else ""} for name in paths}
@@ -405,13 +418,28 @@ def too_old(agent, said):
     return f"`{agent}` is {said}, older than {LEAST[agent]}, the least the deck needs"
 
 
+def cannot_work(agent, path):
+    """Why the deck cannot work with the `agent` found at `path`, for Setup and for a task's hold; "" when it can."""
+    why = system.refuses_prompt(path) if path and agent in system.AGENTS else ""
+    return redact(f"`{agent}` was found at {path}, but the deck cannot give it a prompt: {why}") if why else ""
+
+
+def unfit(agent, then="Retry"):
+    """The hold of a task whose agent PATH has no copy of that can be given a prompt, naming the one found, the reason,
+    the command that installs another and what to do `then`; "" for any other."""
+    why = cannot_work(agent, system.program(agent))
+    return f"{why}. Install it with `{system.INSTALL[agent]}`, then {then}." if why else ""
+
+
 def outdated(agent, pass_env=(), then="Retry"):
-    """The hold of a task whose agent is older than the deck needs, naming the command that updates it and what to do
-    `then`; "" for any other, one whose version cannot be read among them. A version is read once while the agent is
-    the same copy, but an old one each time, so an update shows on the next call, and an unread one again after
-    UNREAD_SECONDS."""
+    """The hold of a task whose agent cannot be given a prompt (unfit) or is older than the deck needs, naming the
+    command that installs or updates it and what to do `then`; "" for any other, one whose version cannot be read among
+    them. A version is read once while the agent is the same copy, but an old one each time, so an update shows on the
+    next call, and an unread one again after UNREAD_SECONDS."""
     if agent not in LEAST:
         return ""
+    if why := unfit(agent, then):
+        return why
     where = system.program(agent)
     copy = system.copy_at(where)
     kept, said, at = _versions.get(agent, (None, "", 0.0))

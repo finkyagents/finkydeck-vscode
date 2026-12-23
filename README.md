@@ -172,6 +172,8 @@ The extension's `.vsix` carries no npm package, and the deck runs on Python's st
 
 ## Documentation
 
+Start at [docs/index.md](docs/index.md), which has a path for new users and links every guide.
+
 | Document | What it covers |
 |---|---|
 | [docs/settings.md](docs/settings.md) | Every deck setting in `config.toml`, and the extension's settings |

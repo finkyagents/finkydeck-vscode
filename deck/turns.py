@@ -290,7 +290,8 @@ def start_turn(path, args, cwd, env, agent, **noted):
             finally:
                 system.release_lock(held.fileno())
     except (OSError, ValueError) as error:
-        raise tools.Hold(f"The turn could not start: {error}") from error
+        why = tools.unfit(agent) if isinstance(error, ValueError) else ""
+        raise tools.Hold(f"The turn could not start: {why or error}") from error
     # This deck reaps the waiter as it ends; launchd reaps one that a deck before a restart started.
     threading.Thread(target=child.wait, daemon=True).start()
     return number

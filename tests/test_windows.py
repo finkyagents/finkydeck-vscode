@@ -224,6 +224,13 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\{scr
 """
 
 
+def package_script(folder, script):
+    """Write the script the npm launcher in `folder` starts, `script` as the launcher names it."""
+    path = folder / script  # one name with backslashes off Windows, as the deck reads it there
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("", encoding="utf-8")
+
+
 class LauncherTest(unittest.TestCase):
     """How the deck starts a program it found on PATH: on Windows a .cmd launcher runs through cmd.exe, which reads
     its line for syntax of its own, twice, since the launcher hands its arguments on with %*."""
@@ -314,6 +321,7 @@ class LauncherTest(unittest.TestCase):
             (folder / "codex").chmod(0o755)
             (folder / "codex.cmd").write_text(NPM_LAUNCHER.format(script=script), encoding="utf-8", newline="")
             (folder / "node.exe").write_text("", encoding="utf-8")
+            package_script(folder, script)
             with patch.object(system, "WINDOWS", True), patch.dict(os.environ, {"PATH": npm, "PATHEXT": ".exe;.cmd"}), \
                     patch("shutil.which", lambda name: str(folder / name)), \
                     patch("deck.tools.exit_says", return_value=True), patch("deck.tools.version", return_value="0.100.0"):
@@ -344,6 +352,7 @@ class LauncherTest(unittest.TestCase):
                 folder.mkdir()
             script = r"node_modules\@openai\codex\bin\codex.js"
             (npm / "codex.cmd").write_text(NPM_LAUNCHER.format(script=script), encoding="utf-8", newline="")
+            package_script(npm, script)
             (tools_ / "gh.exe").write_text("", encoding="utf-8")
             (tools_ / "other.cmd").write_text('@"%~dp0other.exe" %*\n', encoding="utf-8")
             (node / "node.exe").write_text("", encoding="utf-8")
@@ -373,6 +382,7 @@ class LauncherTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             npm = Path(root)
             (npm / "node.exe").write_text("", encoding="utf-8")
+            package_script(npm, script)
             with patch.object(system, "WINDOWS", True), \
                     patch.dict(os.environ, {"PATH": root, "PATHEXT": ".exe;.cmd", "COMSPEC": self.COMSPEC}):
                 for text in (plain, newer):
@@ -382,9 +392,10 @@ class LauncherTest(unittest.TestCase):
                     (npm / "codex.cmd").write_text(text, encoding="utf-8", newline="")
                     self.assertEqual(system.startable(["codex", "go"]), f'{self.START} ""{npm / "codex.cmd"}" ^^^"go^^^""', kind)
 
-    def test_a_line_break_cmd_exe_would_end_the_line_at_is_refused(self):
-        with patch.object(system, "WINDOWS", True), self.assertRaisesRegex(ValueError, "line break"):
-            system.startable([self.CODE, "--profile", "two\nlines"])
+    def test_a_line_break_cmd_exe_would_end_the_line_at_is_refused_without_quoting_the_argument(self):
+        with patch.object(system, "WINDOWS", True), self.assertRaisesRegex(ValueError, "line break") as refused:
+            system.startable([self.CODE, "--profile", "secret\nplan"])
+        self.assertNotRegex(str(refused.exception), "secret|plan")
 
     def test_vs_code_keeps_its_profiles_in_each_system_s_own_folder(self):
         with patch.object(system, "WINDOWS", True), patch.dict(os.environ, {"APPDATA": r"C:\Users\a\AppData\Roaming"}):
@@ -393,6 +404,140 @@ class LauncherTest(unittest.TestCase):
         with patch.object(system, "WINDOWS", False), patch.object(sys, "platform", "darwin"):
             self.assertEqual(system.vscode_storage(),
                              Path.home() / "Library" / "Application Support" / "Code" / "User" / "globalStorage" / "storage.json")
+
+
+class AgentCopyTest(unittest.TestCase):
+    """Which copy of an agent the deck starts on Windows when PATH has more than one: a prompt has line breaks, which
+    a launcher run through cmd.exe cannot be given. VS Code puts such a copilot.bat first on its terminals' PATH."""
+
+    PROMPT = f"--prompt=The secret plan\n\n{HOSTILE}\nlast line\n"
+    SCRIPT = r"node_modules\@github\copilot\npm-loader.js"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(system, "WINDOWS", True))
+        self.enterContext(patch.dict(os.environ, {"PATHEXT": ".COM;.EXE;.BAT;.CMD", "COMSPEC": LauncherTest.COMSPEC}))
+        self.bat = self.put("vscode", "copilot.BAT", '@powershell -File "%~dp0copilot.ps1" %*\r\n')
+        self.put("vscode", "copilot", "#!/bin/sh\n")
+
+    def put(self, folder, name, text=""):
+        path = self.root / folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="")
+        return str(path)
+
+    def npm(self):
+        package_script(self.root / "npm", self.SCRIPT)
+        return self.put("npm", "copilot.CMD", NPM_LAUNCHER.format(script=self.SCRIPT))
+
+    def path(self, *folders):
+        return patch.dict(os.environ, {"PATH": ";".join(str(self.root / folder) for folder in folders)})
+
+    def test_a_program_or_an_npm_launcher_later_on_path_starts_in_place_of_a_launcher_that_needs_cmd_exe(self):
+        exe, npm, node = self.put("winget", "copilot.EXE"), self.npm(), self.put("node", "node.EXE")
+        by_node = [node, str(self.root / "npm" / self.SCRIPT)]
+        for folders, found, starts in ((("vscode", "winget", "npm", "node"), exe, [exe]),
+                                       (("vscode", "npm", "winget", "node"), npm, by_node),
+                                       (("npm", "vscode", "winget"), exe, [exe])):  # no node for the npm launcher
+            with self.subTest(folders=folders), self.path(*folders):
+                self.assertEqual(system.program("copilot"), found)
+                self.assertEqual(system.startable(["copilot", self.PROMPT]), [*starts, self.PROMPT])
+                self.assertEqual(tools.unfit("copilot"), "")
+
+    def test_an_npm_launcher_whose_script_is_gone_is_passed_over_and_named_when_there_is_no_other(self):
+        npm, node, exe = self.npm(), self.put("node", "node.EXE"), self.put("winget", "copilot.EXE")
+        script = self.root / "npm" / self.SCRIPT
+        script.unlink()
+        with self.path("npm", "winget", "node"):
+            self.assertEqual(system.startable(["copilot", self.PROMPT]), [exe, self.PROMPT])
+        with self.path("npm", "node"):
+            held = tools.unfit("copilot")
+            for words in (npm, "script that is not there"):
+                self.assertIn(words, held)
+            self.assertNotIn("needs node", held)
+            script.write_text("", encoding="utf-8")
+            self.assertEqual(system.startable(["copilot", self.PROMPT])[0], node)
+
+    def test_a_copy_found_through_a_relative_folder_of_path_is_named_from_the_deck_s_folder(self):
+        """A turn's waiter runs in another folder than the deck, from where a relative name leads elsewhere."""
+        exe, node = self.put("winget", "copilot.EXE"), self.put("node", "node.EXE")
+        self.npm()
+        with contextlib.chdir(self.root):
+            here = Path.cwd()
+            for folders, starts in ((("winget",), [exe]),
+                                    (("npm", "node"), [node, str(self.root / "npm" / self.SCRIPT)])):
+                with self.subTest(folders=folders), patch.dict(os.environ, {"PATH": ";".join(folders)}):
+                    self.assertEqual(system.startable(["copilot", self.PROMPT]),
+                                     [*(str(here / Path(file).relative_to(self.root)) for file in starts), self.PROMPT])
+
+    def test_a_command_given_no_prompt_is_still_the_first_one_on_path(self):
+        first = self.put("vscode", "code.CMD", "@echo off\r\n")
+        self.put("winget", "code.EXE")
+        with self.path("vscode", "winget"):
+            self.assertEqual(system.program("code"), first)
+
+    def test_a_node_that_is_itself_a_launcher_does_not_hide_the_node_after_it(self):
+        self.npm()
+        self.put("shims", "node.CMD", "@echo off\r\n")
+        with self.path("npm", "shims"):
+            self.assertIn("node", tools.unfit("copilot"))
+        node = self.put("node", "node.EXE")
+        with self.path("npm", "shims", "node"):
+            self.assertEqual(system.startable(["copilot", self.PROMPT])[0], node)
+
+    def test_the_version_and_the_sign_in_are_read_from_the_copy_a_turn_starts(self):
+        exe, asked = self.put("winget", "codex.EXE"), []
+        self.put("vscode", "codex.BAT", "@echo off\r\n")
+
+        def ran(args, **_):
+            asked.append(args)
+            return subprocess.CompletedProcess(args, 0, "codex-cli 9.9.9", "")
+        with self.path("vscode", "winget"), patch("deck.tools.spawn", ran), patch("deck.system.run", ran):
+            found = tools.agents(("codex",))["codex"]
+            tools.status_says("codex", {})
+        self.assertEqual(found, {"path": exe, "signed_in": True, "version": "9.9.9"})
+        self.assertEqual({args[0] for args in asked}, {exe})
+
+    def only_a_launcher(self):
+        """Each way PATH may hold no copy that takes a prompt: the copy found, and what its reason names."""
+        npm = self.npm()
+        for folders, found, reason in ((("vscode",), self.bat, "cmd.exe"), (("npm",), npm, "node")):
+            with self.path(*folders):
+                yield found, reason
+
+    def test_setup_names_the_only_launcher_why_it_cannot_work_and_what_installs_one_that_can(self):
+        for found, reason in self.only_a_launcher():
+            with patch("deck.tools.spawn", side_effect=AssertionError("ran")):  # what it would say changes nothing
+                agent = tools.agents(("copilot",))["copilot"]
+            self.assertEqual(agent, {"path": found, "signed_in": None, "version": ""})
+            row = cli.agent_check("copilot", agent, ["the deck's worker"])
+            self.assertEqual((row["ok"], row["fix"], row["version"]), (False, system.INSTALL["copilot"], ""))
+            self.assertEqual(row["label"], "Agent copilot: found, but it cannot work or review")
+            for words in (found, reason, "the deck's worker"):
+                self.assertIn(words, row["detail"])
+            unused = cli.agent_check("copilot", agent, [])
+            self.assertEqual((unused["ok"], unused.get("warn"), unused["fix"]), (True, True, system.INSTALL["copilot"]))
+
+    def test_a_first_config_names_no_agent_that_cannot_be_given_a_prompt(self):
+        with self.path("vscode"), patch.object(config, "HOME", self.root / "home"):
+            self.assertEqual(cli.first_run_roles(), {})
+
+    def test_a_task_is_held_before_it_starts_in_the_words_setup_has(self):
+        for found, reason in self.only_a_launcher():
+            held = tools.outdated("copilot")
+            row = cli.agent_check("copilot", {"path": found, "signed_in": None, "version": ""}, ["the deck's worker"])
+            self.assertTrue(held.startswith(row["detail"].partition("; ")[0]), held)
+            for words in (found, reason, f"`{system.INSTALL['copilot']}`", "then Retry"):
+                self.assertIn(words, held)
+            self.assertIn("then answer again", tools.outdated("copilot", then="answer again"))
+
+    def test_a_command_that_cannot_start_names_the_launcher_and_no_word_of_the_prompt(self):
+        for found, reason in self.only_a_launcher():
+            with patch("deck.tools.spawn", side_effect=AssertionError("ran")), self.assertRaises(tools.Hold) as held:
+                tools.run(["copilot", "-p", self.PROMPT], shown="copilot -p")
+            for words in (found, reason):
+                self.assertIn(words, str(held.exception))
+            self.assertNotRegex(str(held.exception), "secret|plan|pwned|last line")
 
 
 class MacOSFileTest(unittest.TestCase):
@@ -1936,3 +2081,42 @@ class LauncherOnWindowsTest(unittest.TestCase):
         (self.folder / "npmprobe.cmd").write_text(NPM_LAUNCHER.format(script=r"node_modules\probe\probe.js"),
                                                      encoding="utf-8", newline="")
         self.started("npmprobe")
+
+    def turn(self, folders, args):
+        """Start `args` as an agent's turn with only `folders` on PATH before Windows's own; what it was given."""
+        path = ";".join([*(str(folder) for folder in folders), str(Path(os.environ["SYSTEMROOT"], "System32"))])
+        turn = self.folder / "turns" / str(len(list(self.folder.glob("turns/*"))))
+        with patch.dict(os.environ, {"PATH": path}):
+            turns.start_turn(turn, args, self.folder, tools.agent_env("copilot"), "copilot")
+        deadline = time.monotonic() + 30
+        while system.lock_held(turn / "1.json", system.open_to_move) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(turns.exit_status(turn, 1), 0, turns.read_text(turn / "1.log"))
+        return self.heard()
+
+    @unittest.skipUnless(shutil.which("node"), "no node to stand in for an agent's program")
+    def test_a_turn_starts_the_copy_that_takes_a_prompt_of_several_lines_and_refuses_when_there_is_none(self):
+        # A turn's waiter runs in the folder, and Windows may keep it a moment after the turn has ended.
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))).resolve()
+        self.seen = self.folder / "argv.json"
+        prompt, node = f"--prompt=first line\n\n{HOSTILE}\r\nlast line\n", shutil.which("node") or ""
+        bat, exe, npm = (self.folder / name for name in ("bat", "exe", "npm"))
+        script = npm / "node_modules" / "copilot" / "copilot.js"
+        for folder in (bat, exe, script.parent):
+            folder.mkdir(parents=True)
+        (bat / "copilot.bat").write_text("@exit /b 9\n", encoding="utf-8", newline="\r\n")
+        script.write_text(f"require('fs').writeFileSync({json.dumps(str(self.seen))}, JSON.stringify(process.argv.slice(2)));\n",
+                          encoding="utf-8")
+        shutil.copy(node, exe / "copilot.exe")  # node itself, which runs the script its first argument names
+        (npm / "copilot.cmd").write_text(NPM_LAUNCHER.format(script=r"node_modules\copilot\copilot.js"), encoding="utf-8", newline="")
+        self.assertEqual(self.turn((bat, exe), ["copilot", str(script), prompt]), [prompt])
+        self.seen.unlink()
+        (self.folder / "deck").mkdir()  # not the folder the turn runs in
+        with contextlib.chdir(self.folder / "deck"):
+            self.assertEqual(self.turn((bat, Path("..", "exe")), ["copilot", str(script), prompt]), [prompt])
+        self.seen.unlink()
+        self.assertEqual(self.turn((bat, npm, Path(node).parent), ["copilot", prompt]), [prompt])
+        with self.assertRaises(tools.Hold) as held:
+            self.turn((bat,), ["copilot", prompt])
+        self.assertIn(str(bat / "copilot.bat").lower(), str(held.exception).lower())
+        self.assertNotRegex(str(held.exception), "first line|quoted|pwned|last line")

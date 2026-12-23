@@ -593,6 +593,46 @@ class CopilotTaskTest(ProjectTest):
         tasks.reject(self.cfg, task)
         self.assertEqual(tasks.get(number)["attempts"][-1]["observed"]["main"], [{"model": "gpt-6-luna", "effort": "low"}])
 
+    def third_prompt(self, number, refuse):
+        """What Copilot is to be given on the third start of a task whose starts all end in `refuse`, each retried. It is
+        read before anything starts: on Windows the fake copilot is a .cmd launcher, which cannot be given a prompt."""
+        given = []
+
+        def start(args, *_, **__):
+            given.append(args[1])
+            refuse(args)
+        with patch("deck.system.start_detached", start):
+            for _ in range(2):
+                tasks.retry(self.cfg, self.pass_until(number, lambda task: task["state"] == "held"))
+            self.pass_until(number, lambda task: task["state"] == "held")
+        self.assertEqual([prompt.partition("=")[0] for prompt in given], ["--prompt"] * 3)
+        return given[2]
+
+    def test_a_task_retried_after_turns_that_could_not_start_is_given_its_prompt_once(self):
+        def older(args, *_, **__):  # the words an older deck held such a task with
+            raise ValueError(f"cmd.exe cannot pass on an argument with a line break: {args[1]!r}")
+
+        def now(args, *_, **__):
+            return system.cmd_argument(args[1])
+        for refuse in (now, older):
+            with self.subTest(refuse=refuse.__name__):
+                number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create one-of-a-kind.txt")["id"]
+                prompt = self.third_prompt(number, refuse)
+                self.assertEqual((prompt.count("one-of-a-kind.txt"), prompt.count("An earlier attempt")), (1, 1), prompt)
+                self.assertIn("The worktree keeps what it did; continue from there.", prompt)
+
+    def test_a_task_an_older_deck_held_or_queued_again_with_its_prompt_in_the_reason_is_read_without_it(self):
+        told = "The turn could not start: cmd.exe cannot pass on an argument with a line break"
+        ends = " The worktree keeps what it did; continue from there."
+        reason = f"{told}: {('--prompt=The plan. ' + chr(10) + told + ': ' + repr('--prompt=The' + chr(10) + 'plan') + ends)!r}"
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        tasks.save(task | {"reason": reason, "note": f"\nAn earlier attempt at this task stopped: {reason}{ends}",
+                           "last": f"I saw {reason}", "history": [{"at": 1, "text": f"Fix checks did not start: {reason}"}]})
+        task = tasks.get(task["id"])
+        self.assertEqual((task["reason"], task["note"], task["history"][0]["text"]),
+                         (told, f"\nAn earlier attempt at this task stopped: {told}{ends}", f"Fix checks did not start: {told}"))
+        self.assertEqual(task["last"], f"I saw {reason}")  # a session's own words are its own
+
     def test_a_dev_stage_on_copilot_runs_the_skill_from_the_skills_path_as_a_copy_outside_the_worktree(self):
         skills = Path(self.temp.name).resolve() / "dev-skills"
         source = self.skill(skills, "build-it", "Write the tests first.\n")

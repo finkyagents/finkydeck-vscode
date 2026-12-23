@@ -268,7 +268,8 @@ def agent_checks(cfg):
     """A row per agent command line: whether it is installed, its version, whether its status command's exit code says
     it is signed in, and the roles it can take. One that a role of the deck or of a project runs warns while it is
     missing or signed out, with its fix, and passes: the deck runs with no agent and holds only the tasks that need one.
-    It fails while it is older than the deck needs, which only warns for one no role runs, as an unread version does.
+    It fails while it cannot be given a prompt (tools.cannot_work) or is older than the deck needs, which only warns for
+    one no role runs, as an unread version does.
     The row of an installed one has its `version`, "" unread, which Setup in VS Code shows whether or not it passes.
     Copilot has no status command; its sign-in is read for each project that runs it (copilot_checks)."""
     found = tools.agents(tuple(config.AGENTS), tasks.passed_env(cfg) if cfg else ())
@@ -295,17 +296,19 @@ def agent_check(name, found, uses):
     signed = {True: "signed in", False: "signed out", None: "sign-in read for each project that runs it"
               if name not in tools.AGENT_LOGIN else "sign-in unknown"}[found["signed_in"]]
     version = found["version"]
-    state = f"installed, {version or 'version unknown'}, {signed}" if found["path"] else "not installed"
-    can = "can work and review" if name in config.WORKERS else "can review"
+    unfit, does = tools.cannot_work(name, found["path"]), "work and review" if name in config.WORKERS else "review"
+    state = f"installed, {version or 'version unknown'}, {signed}; can {does}" if found["path"] else f"not installed; can {does}"
     old = tools.older(name, version)
-    if old:
+    if unfit:
+        state, fix = f"found, but it cannot {does.replace('and', 'or')}", system.INSTALL[name]
+    elif old:
         fix = system.update_command(name, found["path"])
     elif uses and (not found["path"] or found["signed_in"] is False):
         fix = tools.AGENT_LOGIN[name][1] if found["path"] else system.INSTALL[name]
     else:
         fix = f"run `{name} --version` to see why it says no version" if found["path"] and not version else ""
-    row = check(f"agent-{name}", f"Agent {name}: {state}; {can}", not (old and uses), fix,
-                "; ".join(filter(None, (tools.too_old(name, version) if old else "", ", ".join(uses)))))
+    row = check(f"agent-{name}", f"Agent {name}: {state}", not ((unfit or old) and uses), fix,
+                "; ".join(filter(None, (unfit or (tools.too_old(name, version) if old else ""), ", ".join(uses)))))
     if found["path"]:
         row["version"] = version
     elif uses:  # apart from `detail`, which the sidebar shows
@@ -568,14 +571,15 @@ def labels_command(cfg, args):
 
 
 def first_run_roles():
-    """The roles a new config.toml gets: those of the agents found installed and not signed out (first_roles), or
-    {} once there is a config.toml. Copilot's sign-in is not read here, so it counts once installed. Each command
+    """The roles a new config.toml gets: those of the agents found installed, able to work and not signed out
+    (first_roles), or {} once there is a config.toml. Copilot's sign-in is not read here, so it counts once installed. Each command
     that may write the first config.toml asks, init, add-project and config set, where it writes the file, after
     its request is found good, so whichever runs first writes them and a refused one writes nothing."""
     if (config.HOME / "config.toml").exists():
         return {}
     found = tools.agents(tuple(config.AGENTS))
-    return config.first_roles({name for name, item in found.items() if item["path"] and item["signed_in"] is not False})
+    return config.first_roles({name for name, item in found.items() if item["path"] and item["signed_in"] is not False
+                               and not tools.cannot_work(name, item["path"])})
 
 
 def init_command(args):

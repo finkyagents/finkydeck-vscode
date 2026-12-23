@@ -1287,6 +1287,18 @@ class UsageTest(ApiTest):
             tasks.save(tasks.get(1) | {"collect": True})  # it goes on with the session it has
             self.assertIn("Starts on the next pass", web.queue_reason(self.cfg, tasks.load_all()))
 
+    def test_a_task_waits_held_while_the_only_copy_of_its_agent_cannot_be_given_a_prompt(self):
+        self.roles("copilot", "")
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        with patch("deck.system.refuses_prompt", return_value="it needs cmd.exe"), \
+                patch("deck.tasks.start", side_effect=AssertionError("started")):
+            runner = self.loop_pass(self.folder("copilot"))
+            why = tools.unfit("copilot")
+        self.assertEqual(runner["missing"], [])  # it is found: its row in Setup is doctor's
+        task, = tasks.load_all()
+        self.assertEqual((task["state"], task["held_from"], task["reason"]), ("held", "queued", why))
+        self.assertIn("it needs cmd.exe", why)
+
     def test_the_loop_logs_once_where_it_looked_for_a_missing_agent(self):
         self.roles("claude", "")
         path = self.folder()

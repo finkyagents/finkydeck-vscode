@@ -7,8 +7,8 @@ FinkyDeck has two kinds of settings:
 - **The extension's settings** are VS Code settings named `finkydeck.*`. They say where the deck is and
   how the extension starts and reads it.
 
-[`config.example.toml`](../config.example.toml) lists every deck setting with its default and a one-line
-help. It is generated from the deck's own schema, so it never drifts from the code.
+Each version's [`config.example.toml`](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/config.example.toml)
+lists every deck setting it has, with its default and a one-line help. It is generated from the deck's own schema, so it never drifts from the code.
 
 ## Changing `config.toml`
 
@@ -95,6 +95,13 @@ command's exit code alone (`claude auth status`, `codex login status`), whose ou
 the roles it can take. An agent that a role of the deck or of a project runs warns while it is missing or
 signed out, naming the command that installs it or signs it in; it does not fail, since the deck runs
 without it. For a missing one it also names the folders it searched; in VS Code, **Check setup** offers them, those of the running deck while there is one. Copilot's row says whether it is installed; its sign-in is on a row for each project that runs it.
+
+On Windows a prompt, which has line breaks, reaches only an `.exe` or a launcher npm wrote, whose script the deck
+starts with `node.exe`: any other `.cmd` or `.bat` runs through `cmd.exe`, which cannot pass it on. The deck looks
+through the whole `PATH` for a copy of the agent that can take one, so the `copilot.bat` that VS Code puts first on
+its terminals' `PATH` gives way to the Copilot CLI you installed. With no such copy the agent's row says it was found
+but cannot work, naming the file, the reason and the install command: it fails when a role runs the agent and warns
+when none does. A task is held with the same words before it starts.
 
 The deck needs at least these versions, the oldest that take everything it passes them:
 
@@ -247,7 +254,7 @@ Each project is a `[projects.<name>]` table. **FinkyDeck: Add workspace folder a
 | `permission_mode` | `auto` | The permission mode of the worker's background sessions. `bypassPermissions` lets a session run any command with no prompt: the Settings tab warns under it, and `doctor` lists it as a warning that does not fail. Claude Code starts no background session in it until you have accepted its disclaimer once, by running `claude --dangerously-skip-permissions` in a terminal; `doctor` warns, and Setup lists it as optional, until its settings record that, and a task it refuses holds with that command |
 | `sandbox_read` | `[]` | More folders under your home that the tests may read |
 | `add_dirs` | `[]` | More folders the worker's sessions may read. Needs `settings`: see below |
-| `pass_env` | `[]` | More environment variables, by name, that the worker's sessions and the reviewer get from the deck's environment, such as `NODE_OPTIONS` or `HTTPS_PROXY`. `GH_*` and `GITHUB_*` names are never passed. Claude Code's one supervisor gives every background session its environment, so a Claude session gets the names of every project's `pass_env`; a Copilot turn gets its own project's: see [SECURITY.md](../SECURITY.md#secrets) |
+| `pass_env` | `[]` | More environment variables, by name, that the worker's sessions and the reviewer get from the deck's environment, such as `NODE_OPTIONS` or `HTTPS_PROXY`. `GH_*` and `GITHUB_*` names are never passed. Claude Code's one supervisor gives every background session its environment, so a Claude session gets the names of every project's `pass_env`; a Copilot turn gets its own project's: see [SECURITY.md](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/SECURITY.md#secrets) |
 | `settings` | empty | A worker settings file that the sessions load: a JSON object, inside the deck's home and outside every repository, project and task folder |
 | `remote` | `origin` | The git remote tasks fetch from and push to |
 | `merge_method` | `squash` | How Merge merges a pull request: `squash`, `merge` or `rebase` |
