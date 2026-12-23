@@ -137,8 +137,8 @@ function statusBar(state, offline = "stopped", link = "", now = Date.now() / 100
   const lines = [
     `**${runner.in_use} of ${runner.slots}** slots in use` + (runner.idle ? `, ${runner.idle} waiting on you` : ""),
     runner.paused ? "New work is paused." : "",
-    runner.queue_reason || runner.hold || "",
-    ...limitRows(runner.limits, now).map((w) => !w.reported ? `${w.label}: usage not reported`
+    runner.queue_reason || (runner.hold ? `${holdLabel(runner.limits)}: ${runner.hold}` : ""),
+    ...limitRows(runner.limits, now).map((w) => !w.reported ? `${w.label}: ${w.note}`
       : `${w.label}: ${w.used}% used` + (w.resets ? `, resets ${w.resets}` : "") + (w.stale ? " (stale)" : "")),
     runner.limits && runner.limits.hold && runner.limits.hold.codex ? `${reviewsWait(runner.limits)}: ${runner.limits.hold.codex}` : "",
     runner.error ? `Loop error: ${runner.error}` : "",
@@ -222,19 +222,29 @@ function reviewsWait(limits) {
   return agent ? `${agent} reviews wait` : "Reviews wait";
 }
 
+// The heading over runner.hold, a hold on new work by Claude's usage.
+function holdLabel(limits) {
+  const agent = sourceLabel(limits, "claude");
+  return agent ? `${agent} usage` : "Usage";
+}
+
 /**
  * @typedef {{ id: string, source: string, kind: string, label: string, agent: string, waits: string, used: number | null, limit: number,
- *             resets: string, stale: boolean, over: boolean, readAt: number | null, reported: boolean }} LimitRow
+ *             resets: string, stale: boolean, over: boolean, readAt: number | null, reported: boolean, note: string }} LimitRow
  */
 
-// runner.limits as one row per window, Claude's first: "Claude 5h", 41% of the 75% where work waits.
+// runner.limits as one row per window, Claude's first: "Claude 5h", 41% of the 75% where work waits. An agent
+// the deck labels, one in use, that has no window read yet has one row saying so.
 // Then one row for each agent a role runs on that reports no usage: its usage is not reported, never 0%.
 /** @returns {LimitRow[]} */
 function limitRows(limits, now) {
   if (!limits || typeof limits !== "object") return [];
   /** @type {LimitRow[]} */
   const rows = [];
+  const unread = (source, agent, stale, note) => rows.push({ id: `limit-${source}`, source, kind: "", label: agent || source, agent, waits: "",
+                                                             used: null, limit: 100, resets: "", stale, over: false, readAt: null, reported: false, note });
   for (const source of ["claude", "codex"]) {
+    const before = rows.length;
     const windows = Array.isArray(limits[source]) ? limits[source] : [];
     const stale = Boolean(limits.stale && limits.stale[source]);
     const readAt = limits.read_at && Number.isFinite(limits.read_at[source]) ? limits.read_at[source] : null;
@@ -244,14 +254,14 @@ function limitRows(limits, now) {
       const agent = sourceLabel(limits, source);
       rows.push({ id: `limit-${source}-${w.kind}`, source, kind: w.kind, label: `${agent || source} ${windowName(w.kind, w.model)}`, agent,
                   waits: source === "codex" ? (agent ? `New ${agent} reviews wait` : "New reviews wait") : "New work waits",
-                  used: w.used, limit, resets: resetText(w.resets, now), stale, over: w.used >= limit, readAt, reported: true });
+                  used: w.used, limit, resets: resetText(w.resets, now), stale, over: w.used >= limit, readAt, reported: true, note: "" });
     }
+    if (rows.length === before && sourceLabel(limits, source)) unread(source, sourceLabel(limits, source), stale, "no usage reading");
   }
   const unreported = limits.unreported && typeof limits.unreported === "object" ? limits.unreported : {};
   for (const source of Object.keys(unreported)) {
     const agent = typeof unreported[source] === "string" && unreported[source] ? unreported[source] : sourceLabel(limits, source);
-    rows.push({ id: `limit-${source}`, source, kind: "", label: agent || source, agent, waits: "", used: null, limit: 100, resets: "",
-                stale: false, over: false, readAt: null, reported: false });
+    unread(source, agent, false, "usage not reported");
   }
   return rows;
 }
@@ -555,10 +565,31 @@ function setupNotice(rows) {
   return `Deck setup: ${first.label.replace(/\.$/, "")}. ${first.action && first.fix ? `Fix it with ${first.fix} ${where}` : "See Setup in the FinkyDeck sidebar."}`;
 }
 
+// The agents a role runs that were not found, each with the folders searched: those the running deck misses
+// (`missing`), in its own `folders`, then any other the latest Setup check did not find, in the check's, whose PATH
+// may differ. The sidebar never shows the folders, dozens at times: Check setup's notice offers them.
+/** @returns {{ label: string, fix: string, folders: string[] }[]} */
+function searchedFor(setup, missing = [], folders = []) {
+  const absent = missingRows(missing);
+  const checks = setup && setup.report && Array.isArray(setup.report.checks) ? setup.report.checks : [];
+  return [...absent.map((row) => ({ label: row.label, fix: row.fix, folders })),
+          ...checks.filter((c) => c && typeof c.label === "string" && Array.isArray(c.searched) && !absent.some((row) => row.id === c.id))
+            .map((c) => ({ label: c.label, fix: String(c.fix || ""), folders: c.searched.map(String) }))];
+}
+
 // Whether the latest Setup check holds a check a GitHub sign-in fixes, so a sign-in is followed by a fresh check.
 function setupWantsSignIn(setup) {
   const checks = setup && setup.report && Array.isArray(setup.report.checks) ? setup.report.checks : [];
   return checks.some((c) => c && !c.ok && c.action && c.action.kind === "signin");
+}
+
+// The agents the projects run that the deck does not find installed, as Setup rows. The running deck says so on
+// every read, so its row takes the place of the one an earlier check has for the agent. `holds` marks a row that
+// stops only the tasks that need it.
+/** @returns {{ id: string, label: string, fix: string, detail: string, action?: string, optional?: boolean, passing?: boolean, holds?: boolean }[]} */
+function missingRows(missing) {
+  return (Array.isArray(missing) ? missing : []).filter((a) => a && typeof a.name === "string" && typeof a.label === "string")
+    .map((a) => ({ id: `agent-${a.name}`, label: `${a.label} is not installed`, fix: String(a.install || ""), detail: "", optional: true, holds: true }));
 }
 
 // The deck's own section of the sidebar: whether it runs, its slots, what to update, Setup, the usage
@@ -574,6 +605,8 @@ function deckModel({ state, offline, error, url, now, versions, setup, link }) {
              advice: [], limits: [], others: [] };
   }
   const { runner, deck } = state;
+  const absent = missingRows(runner.missing);
+  const checks = fix.filter((row) => !absent.some((a) => a.id === row.id));
   const how = {
     manual: { label: "Restart by hand", detail: MANUAL_RESTART },
     restart: { label: "Restart to update", command: "restart" },
@@ -585,13 +618,14 @@ function deckModel({ state, offline, error, url, now, versions, setup, link }) {
     ...w, read: w.readAt ? resetText(w.readAt, now) : "",
     why: w.stale ? (runner.limits.error && runner.limits.error[w.source]) || "no fresh reading" : "" }));
   return {
-    status: "running", url, error: "", link: link || "", setup: fix, advice, limits,
+    status: "running", url, error: "", link: link || "", advice, limits,
+    setup: [...checks.filter((row) => !row.passing), ...absent, ...checks.filter((row) => row.passing)],
     pid: deck ? deck.pid : null, version: deck ? deck.version || "" : "", path: deck ? deck.path || "" : "",
     uptime: deck && Number.isFinite(deck.started) ? uptime(now - deck.started) : "", managed: Boolean(deck && deck.managed),
     slots: runner.slots, inUse: runner.in_use, idle: runner.idle || 0, paused: Boolean(runner.paused),
     codexHold: (runner.limits && runner.limits.hold && runner.limits.hold.codex) || "",
     codexWaits: reviewsWait(runner.limits),
-    waits: runner.queue_reason || runner.hold || "", waitsLabel: runner.queue_reason ? "Queue waits" : "Quota",
+    waits: runner.queue_reason || runner.hold || "", waitsLabel: runner.queue_reason ? "Queue waits" : holdLabel(runner.limits),
     loopError: runner.error || "",
     others: (state.others || []).map((o) => ({ id: String(o.id), name: o.name || String(o.id), state: o.state || "", kind: o.kind || "",
                                               folder: String(o.cwd || "").split("/").pop(), cwd: o.cwd || "" })),
@@ -2150,7 +2184,7 @@ module.exports = {
   REDACTION_KINDS, redact,
   taskSections, icon, validSession, attachLine, shellKind, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
   offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, forceStopWarning, COMMAND_ACTIONS, parsePid,
-  pythonCandidates, deckPath, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, deckStatus, setupRows, setupNotice, setupWantsSignIn, labelsCommand, plistWorkingDirectory,
+  pythonCandidates, deckPath, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, deckStatus, setupRows, setupNotice, searchedFor, setupWantsSignIn, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf, windowsProcessQuery, parseWindowsProcess, restartDecision, restartAllowed, recentRestarts, parseRestarts,
   RESTARTS, RESTART_MINUTES,
   KINDS, kindChoices, taskForm, specPrompt, localPath, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,

@@ -542,7 +542,7 @@ class CopilotLogTest(DeckTest):
         self.assertEqual(len(line), len("● bash()") + copilot.LINE_MOST)
 
     def test_claude_s_log_is_what_claude_prints(self):
-        with patch("deck.workers.shutil.which", return_value="/bin/claude"), patch("deck.tools.logs", return_value="● Read a.py\n\n"):
+        with patch("deck.system.program", return_value="/bin/claude"), patch("deck.tools.logs", return_value="● Read a.py\n\n"):
             self.assertEqual(workers.named("claude").logs("id0"), "● Read a.py\n\n")
 
 
@@ -684,7 +684,7 @@ class CopilotTaskTest(ProjectTest):
         reading = tools._admission | {"at": time.time(), "hold": "Claude usage report unavailable" if "claude" in missing else None}
         nap = time.sleep  # the loop's own sleep, patched below, is time.sleep itself
         with contextlib.ExitStack() as stack:
-            stack.enter_context(patch("deck.web.shutil.which", lambda name: None if name in missing else f"/bin/{name}"))
+            stack.enter_context(patch("deck.system.program", lambda name: None if name in missing else f"/bin/{name}"))
             stack.enter_context(patch("deck.tools.sessions", absent if "claude" in missing else broken if failing else lambda *_: []))
             stack.enter_context(patch("deck.tools.admission", lambda *_: reading))
             stack.enter_context(patch("deck.web.time.sleep", sleep))

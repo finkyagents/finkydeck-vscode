@@ -8,6 +8,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -168,8 +169,27 @@ def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None
     return done.stdout
 
 
+SEARCHED: set[tuple[str, str]] = set()  # each command and PATH deck.log has said was searched in vain
+
+
+def log_searched(name, path):
+    """Say in deck.log, once for each command and PATH, where the deck looked for a command it did not find."""
+    if (name, path) not in SEARCHED:
+        SEARCHED.add((name, path))
+        print(redact(f"`{name}` is not on the deck's PATH, which is {path}"), file=sys.stderr, flush=True)
+
+
+# What an older deck said of a command it did not find, with the PATH, which a task it held still keeps.
+PATH_SAID = re.compile(r"(is not on the deck's PATH), which is .*?(\. Install it, or restart the deck with its folder on that PATH)", re.DOTALL)
+
+
+def without_path(text):
+    return PATH_SAID.sub(r"\1\2", text) if isinstance(text, str) else text
+
+
 def cannot_start(name: str, cwd=None, env=None):
-    """Why the system found no command `name` to start in the folder `cwd` with `env`, or with the deck's own."""
+    """Why the system found no command `name` to start in the folder `cwd` with `env`, or with the deck's own.
+    The sidebar and the cards show it, so it leaves out the PATH, dozens of folders long: deck.log says that, once."""
     folders = os.get_exec_path(env)
     path = os.pathsep.join(folders)
     if system.WINDOWS:  # a relative or empty entry names a folder from where the deck runs
@@ -179,7 +199,9 @@ def cannot_start(name: str, cwd=None, env=None):
         found = any(shutil.which(str(start / folder / name)) for folder in folders)
     if Path(name).name != name or found:
         return redact(f"`{name}` cannot start: it, or the program its first line names, is not there. Install it again")
-    return redact(f"`{name}` is not on the deck's PATH, which is {path}. Install it, or restart the deck with its folder on that PATH")
+    log_searched(name, path)
+    install = f" with `{system.INSTALL[name]}`" if name in system.INSTALL else ""
+    return redact(f"`{name}` is not on the deck's PATH. Install it{install}, or restart the deck with its folder on that PATH")
 
 
 def git(*args, cwd, timeout=60):

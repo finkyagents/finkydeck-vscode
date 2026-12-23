@@ -28,11 +28,11 @@ const DECK = { started: "2026-12-09T08:01:02.1234567Z", command: "C:\\Python312\
  * @param {import("node:test").TestContext} t @param {number} count
  * @param {{ starts?: (home: string) => void, powershell?: (pid: number) => Promise<string | { stdout: string, stderr: string }>,
  *           serve?: (home: string, child: EventEmitter) => void, unanswered?: boolean, managed?: boolean, kept?: string,
- *           doctor?: (args: string[]) => Promise<string>, path?: string[] }} [given]
+ *           doctor?: (args: string[]) => Promise<string>, path?: string[], call?: (method: string, route: string) => Promise<any> }} [given]
  *   starts: what a deck started again leaves behind; powershell: what the lookup of a pid prints; serve: Start runs,
  *   and this is what the deck it spawns does; unanswered: no one answers an error notice that offers a button;
  *   managed: the deck was last seen started by launchd; kept: the Python an earlier version found; doctor: what
- *   `deck doctor --json` prints, when it does; path: the finkydeck.path setting
+ *   `deck doctor --json` prints, when it does; path: the finkydeck.path setting; call: what the running deck answers
  */
 function windows(t, count, given = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-daemon-"));
@@ -74,7 +74,9 @@ function windows(t, count, given = {}) {
         notices.push(message);
         return given.unanswered && buttons.length ? new Promise(() => {}) : Promise.resolve(undefined);
       },
-      showInformationMessage: async (/** @type {string} */ message) => { notices.push(message); },
+      showInformationMessage: async (/** @type {string} */ message, /** @type {any} */ options) => {
+        notices.push(options && options.detail ? `${message}\n${options.detail}` : message);
+      },
       // A modal's own button is pressed, as by someone who means it.
       showWarningMessage: async (/** @type {string} */ message, /** @type {any[]} */ ...rest) => {
         notices.push(message);
@@ -118,7 +120,7 @@ function windows(t, count, given = {}) {
   });
   delete require.cache[require.resolve("../daemon")]; // loaded again, so it takes these stand-ins
   const { create } = require("../daemon");
-  const wiring = { call: async () => ({}), readState: async () => { throw DOWN; }, changed: () => {}, signIn: () => ({ ensure: async () => {} }),
+  const wiring = { call: given.call || (async () => ({})), readState: async () => { throw DOWN; }, changed: () => {}, signIn: () => ({ ensure: async () => {} }),
                    settings: () => ({ home, url: "http://127.0.0.1:8770" }) };
   const decks = Array.from({ length: count }, () => {
     commands.push({});
@@ -334,6 +336,65 @@ test("Start writes a missing config.toml before it loads a launchd deck's agent,
   assert.equal(await deck.start(), false); // there is no launchctl here
   assert.deepEqual(commands, [["-m", "deck", "init", "--port", "8770"]]);
   assert.ok(notices.some((notice) => notice.startsWith("launchctl could not load")), notices.join("\n"));
+});
+
+test("Check setup says an agent is missing and shows the folders searched for it when asked", async (t) => {
+  const report = { ok: true, checks: [{ id: "agent-claude", label: "Agent claude: not installed", ok: true, warn: true,
+                                        fix: "brew install --cask claude-code", detail: "demo worker", searched: ["/opt/one", "/opt/two"] }] };
+  const { decks: [deck], notices } = windows(t, 1, { doctor: async () => JSON.stringify(report) });
+  await deck.commands["finkydeck.doctor"]();
+  await settle();
+  assert.deepEqual(notices, ["Deck setup: Agent claude: not installed. Install it with `brew install --cask claude-code`.",
+                             "Folders the deck searched\nAgent claude: not installed\n/opt/one\n/opt/two"]);
+});
+
+// The running deck's own word on the agents it does not find; its state, as the sidebar last read it; and the window's doctor.
+const CLAUDE = { name: "claude", label: "Claude Code", install: "brew install --cask claude-code" };
+const runs = (/** @type {object[]} */ ...missing) => ({ deck: { pid: 4242 }, runner: { missing } });
+const FOUND = { ok: true, checks: [{ id: "agent-claude", label: "Agent claude: installed, 9.9.9", ok: true, fix: "", version: "9.9.9" }] };
+const UNFOUND = { ok: true, checks: [{ id: "agent-claude", label: "Agent claude: not installed", ok: true, warn: true,
+                                       fix: CLAUDE.install, detail: "demo worker", searched: ["/opt/one"] }] };
+const IN_PLACE = "Deck setup: everything the deck needs is in place.";
+
+for (const [when, state, offline] of /** @type {[string, any, string | null][]} */ ([
+  ["as the sidebar last read it", runs(CLAUDE), null], ["though the sidebar's last read is from before", runs(), null],
+  ["though the sidebar has not read it since it started", null, "stopped"]])) {
+  test(`Check setup names an agent only the running deck does not find, with the folders that deck searched, ${when}`, async (t) => {
+    /** @type {string[]} */
+    const asked = [];
+    const { decks: [deck], notices } = windows(t, 1, { doctor: async () => JSON.stringify(FOUND), call: async (method, route) => {
+      asked.push(`${method} ${route}`);
+      return { missing: [CLAUDE], folders: ["/usr/bin", "/bin"] };
+    } });
+    deck.update(state, offline);
+    await deck.commands["finkydeck.doctor"]();
+    await settle();
+    assert.deepEqual(asked, ["GET /api/searched"]);
+    assert.deepEqual(notices, ["Deck setup: Claude Code is not installed. Install it with `brew install --cask claude-code`.",
+                               "Folders the deck searched\nClaude Code is not installed\n/usr/bin\n/bin"]);
+  });
+}
+
+test("Check setup does not name an agent the running deck has found since the sidebar's last read", async (t) => {
+  const { decks: [deck], notices } = windows(t, 1, { doctor: async () => JSON.stringify(FOUND),
+                                                     call: async () => ({ missing: [], folders: ["/usr/bin"] }) });
+  deck.update(runs(CLAUDE), null);
+  await deck.commands["finkydeck.doctor"]();
+  await settle();
+  assert.deepEqual(notices, [IN_PLACE]);
+});
+
+test("Check setup goes by the window's own check once the deck is down, whatever the deck last said", async (t) => {
+  for (const [report, said] of /** @type {[object, string[]][]} */ ([
+    [UNFOUND, ["Deck setup: Agent claude: not installed. Install it with `brew install --cask claude-code`.",
+               "Folders the deck searched\nAgent claude: not installed\n/opt/one"]],
+    [FOUND, [IN_PLACE]]])) {
+    const { decks: [deck], notices } = windows(t, 1, { doctor: async () => JSON.stringify(report), call: async () => { throw DOWN; } });
+    deck.update(runs(CLAUDE), null);
+    await deck.commands["finkydeck.doctor"]();
+    await settle();
+    assert.deepEqual(notices, said);
+  }
 });
 
 test("a checkout whose doctor does not know --no-access still has its whole report shown, and any other failure is said", async (t) => {

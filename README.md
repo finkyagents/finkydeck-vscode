@@ -83,7 +83,8 @@ you**, and **Attach** opens a terminal on that session.
   need the GitHub CLI.
 - The agents a project's roles name, installed and signed in: Claude Code works and Codex reviews unless
   you choose others. The deck starts without them; a task whose next step needs one that is missing or
-  signed out is held, naming the command that fixes it, and **Retry** runs it once that is done.
+  signed out is held, naming the command that fixes it, and **Retry** runs it once that is done. The deck
+  reads usage limits only for the agents your projects name.
 - For the extension: desktop VS Code 1.90 or later.
 - A git checkout of each project you want to work on, with its remote on GitHub.
 

@@ -312,6 +312,22 @@ class CommandLineTest(DeckTest):
         claude = {item["id"]: item for item in json.loads(doctor("--json"))["checks"]}["agent-claude"]
         self.assertEqual((claude["ok"], claude.get("warn"), claude["fix"]), (True, True, system.INSTALL["claude"]))
         self.assertIn("Agent claude: not installed", claude["label"])
+        self.assertIn(str(bin_), claude["searched"])
+        self.assertNotIn(str(bin_), claude["detail"])  # Setup in the sidebar shows this
+        self.assertIn(f"looked in {bin_}", doctor())
+
+    def test_doctor_names_a_quoted_folder_of_path_whole_as_windows_searches_it(self):
+        folders = [str(Path(self.temp.name) / name) for name in ("npm;tools", "elsewhere")]
+        missing = {"path": None, "signed_in": None, "version": ""}
+        with patch.object(system, "WINDOWS", True), patch.dict(os.environ, {"PATH": f'"{folders[0]}";;{folders[1]}'}):
+            row = cli.agent_check("claude", missing, ["project demo's worker"])
+        self.assertEqual(row["searched"], folders)
+        report = {"ok": True, "version": "1", "home": "", "checks": [row]}
+        with patch.object(cli, "doctor", return_value=report), contextlib.redirect_stdout(io.StringIO()) as said, \
+                self.assertRaises(SystemExit):
+            cli.doctor_command(cli.parser().parse_args(["doctor"]))
+        self.assertEqual([line.strip() for line in said.getvalue().splitlines() if "looked in" in line],
+                         [f"looked in {folder}" for folder in folders])
 
     def test_doctor_fails_an_agent_too_old_for_a_role_warns_for_one_no_role_uses_and_for_a_version_it_cannot_read(self):
         bin_, least = Path(self.temp.name) / "bin", tools.LEAST["copilot"]
