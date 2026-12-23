@@ -464,7 +464,7 @@ class TaskCallTest(ApiTest):
         linting = tasks.get(1) | {"state": "linting"}
         tasks.save(linting)
         self.assertEqual(web.status(linting), ("active", "Linting"))
-        self.assertEqual(web.role_for(self.cfg, linting), None)  # a lint run starts no agent: a failure comes to you
+        self.assertEqual(web.role_for(self.cfg, linting), None)  # no result to start the worker on yet
         code, refused = call("/api/shutdown", "POST")
         self.assertEqual((code, [(task["id"], task["state"], task["state_label"]) for task in refused["busy"]]),
                          (409, [(1, "linting", "Linting")]))
@@ -1188,6 +1188,27 @@ class AgentTest(ApiTest):
         task, = self.pass_()
         self.assertEqual((task["state"], task["round"], len(self.fake.launched)), ("working", 2, 2))
         self.assertIn("on your commits and it failed", self.fake.launched[-1]["prompt"])
+
+    def test_a_failed_lint_run_waits_for_claude_before_its_lint_round(self):
+        call = self.api()
+        self.cfg["projects"]["demo"]["lint"] = "ruff check ."
+        self.fake.lint_runs = [1]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        with patch.object(system, "SANDBOX", True):
+            task, = self.tick()
+            self.edit(task, "one\n")
+            task, = self.tick("done")
+            self.assertEqual((task["state"], web.role_for(self.cfg, task)), ("linting", "worker"))
+            self.assertIsNone(web.role_for(self.cfg | {"lint_rounds": 0}, task))
+            with patch.object(tools, "running", return_value=True):
+                self.assertIsNone(web.role_for(self.cfg, task))
+            task, = self.pass_("claude")
+            self.assertEqual((task["state"], task["held_from"], task["round"], task.get("lint_fixes", 0), task["reason"]),
+                             ("held", "linting", 1, 0, INSTALL_CLAUDE))
+            code, shown = call(f"/api/task/{task['id']}/retry", "POST", {})
+            self.assertEqual((code, shown["state"]), (200, "linting"))
+            task, = self.pass_()
+        self.assertEqual((task["state"], task["round"], task["lint_fixes"], len(self.fake.launched)), ("working", 2, 1, 2))
 
     def test_a_review_that_asks_for_changes_waits_for_claude_before_its_revision_round(self):
         call = self.api()
