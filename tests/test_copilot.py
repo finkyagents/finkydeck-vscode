@@ -584,11 +584,21 @@ class CopilotTaskTest(ProjectTest):
 
     def test_a_worker_rejected_before_it_is_listed_keeps_what_its_turn_shows_it_ran_on(self):
         number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")["id"]
-        tasks.tick(self.cfg, [], None)
+        start = system.start_detached
+
+        def on_one_line(args, *rest, **options):  # on Windows the fake copilot is a .cmd launcher, which takes no line break
+            return start([args[0], "--prompt=Add a file", *args[2:]], *rest, **options)
+        with patch("deck.system.start_detached", on_one_line):
+            tasks.tick(self.cfg, [], None)
         task = tasks.get(number)
-        self.assertEqual((task["state"], task.get("session_uuid")), ("working", None))
-        FakeCopilot.args(number, task["session_id"], 1)  # the turn has begun
-        with (turns.session_folder(task["session_id"]) / "1.jsonl").open("a", encoding="utf-8") as file:
+        self.assertEqual((task["state"], task.get("session_uuid")), ("working", None), task.get("reason"))
+        output = turns.session_folder(task["session_id"]) / "1.jsonl"
+        deadline = time.monotonic() + 10
+        # It says nothing more until its gate opens: what it writes later would go over a line added here.
+        while not any(event["type"] == "assistant.message" for event in turns.events(output)):
+            self.assertLess(time.monotonic(), deadline, "the turn never came to its gate")
+            time.sleep(0.02)
+        with output.open("a", encoding="utf-8") as file:
             file.write(json.dumps({"type": "assistant.usage", "data": {"model": "gpt-6-luna", "reasoningEffort": "low"}}) + "\n")
         tasks.reject(self.cfg, task)
         self.assertEqual(tasks.get(number)["attempts"][-1]["observed"]["main"], [{"model": "gpt-6-luna", "effort": "low"}])
