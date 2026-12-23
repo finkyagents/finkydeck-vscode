@@ -644,24 +644,24 @@ function create(context, { call, readState, settings, changed, signIn }) {
       detail: unfound.map((agent) => [agent.label, ...agent.folders].join("\n")).join("\n\n") });
   }
 
-  // The folders the running deck searches, whose PATH may be another than this window's: under launchd, say. None from
-  // a deck that does not answer.
-  async function deckFolders() {
+  // The agents the running deck does not find now and the folders it searches, whose PATH may be another than this
+  // window's: under launchd, say. Both from one answer, never the sidebar's last read, which may be from before the deck
+  // started, reloaded or stopped. Neither from a deck that does not answer: the window's own check then stands alone.
+  async function deckSearched() {
     try {
-      const { folders } = await call("GET", "/api/searched");
-      return Array.isArray(folders) ? folders.map(String) : [];
+      const { missing, folders } = await call("GET", "/api/searched");
+      return { missing, folders: Array.isArray(folders) ? folders.map(String) : [] };
     } catch {
-      return [];
+      return { missing: [], folders: [] };
     }
   }
 
   // FinkyDeck: Check setup. Returns the report, for the tests.
   async function doctor() {
     await checkSetup();
-    const missing = () => (last.state && last.state.runner && last.state.runner.missing) || [];
-    const folders = missing().length ? await deckFolders() : [];
+    const { missing, folders } = await deckSearched();
     const notice = model.setupNotice(model.setupRows(setup, { deck: model.deckStatus(last.state, last.offline) }));
-    const unfound = model.searchedFor(setup, missing(), folders);
+    const unfound = model.searchedFor(setup, missing, folders);
     if (unfound.length) offerSearched(notice || `Deck setup: ${unfound[0].label}. Install it with \`${unfound[0].fix}\`.`, unfound);
     else if (notice) vscode.window.showWarningMessage(notice);
     else vscode.window.showInformationMessage("Deck setup: everything the deck needs is in place.");

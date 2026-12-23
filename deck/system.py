@@ -240,9 +240,11 @@ def npm_script(launcher):
 
 
 def path_folders():
-    """The folders PATH lists, as `program` searches them."""
-    if not WINDOWS:
-        return os.get_exec_path()
+    """The folders PATH lists, as `program` searches them: with no PATH set, the system's own; with an empty one, none."""
+    if not WINDOWS:  # as shutil.which reads it; os.get_exec_path differs in both of those cases
+        path = os.environ.get("PATH")
+        path = os.confstr("CS_PATH") if path is None else path
+        return path.split(os.pathsep) if path else []
     # Windows reads a quoted entry of PATH as one folder, a semicolon in it too, and drops the quotes
     entries = re.findall(r'(?:[^;"]|"[^"]*"?)+', os.environ.get("PATH", ""))
     return [folder for folder in (entry.replace('"', "") for entry in entries) if folder]

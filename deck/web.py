@@ -128,7 +128,7 @@ def look_for_agents(cfg):
     Called under tasks.LOCK, so a reload never has its answer replaced by a look at the roles from before it."""
     absent = absent_agents(cfg)
     for name in absent:
-        tools.log_searched(name, os.pathsep.join(os.get_exec_path()))
+        tools.log_searched(name, os.pathsep.join(system.path_folders()))
     STATUS["missing"] = absent
     return absent
 
@@ -613,16 +613,17 @@ def attach_command(task):
         return None
 
 
-def missing_view(cfg):
-    """The agents in use that are not installed, each with its product's name and what installs it, for Setup."""
+def missing_view(cfg, absent):
+    """The agents in use that are among `absent`, each with its product's name and what installs it, for Setup."""
     return [{"name": name, "label": workers.PRODUCTS[name], "install": system.INSTALL[name]}
-            for name in tasks.agents_in_use(cfg) if name in STATUS["missing"]]
+            for name in tasks.agents_in_use(cfg) if name in absent]
 
 
 def searched_view(cfg, sent):
-    """GET /api/searched: the folders this deck looks for commands in, which Check setup shows. Kept out of the state,
-    as the sidebar never shows them."""
-    return {"folders": [redact.redact(folder) for folder in system.path_folders()]}
+    """GET /api/searched: the agents in use this deck does not find now, before its loop has looked too, and the
+    folders it looks in, which Check setup shows. The folders are kept out of the state, as the sidebar never shows them."""
+    return {"missing": missing_view(cfg, absent_agents(cfg)),
+            "folders": [redact.redact(folder) for folder in system.path_folders()]}
 
 
 def state_view(cfg):
@@ -638,7 +639,7 @@ def state_view(cfg):
             "runner": {"paused": (config.HOME / "paused").exists(), "slots": cfg["max_parallel"],
                        "in_use": sum(map(tasks.uses_slot, all_tasks)),
                        "idle": sum(task["state"] in tasks.ACTIVE and bool(task.get("waiting")) for task in all_tasks),
-                       "hold": usage_hold(cfg), "missing": missing_view(cfg), "queue_reason": queue_reason(cfg, all_tasks), "error": STATUS["error"],
+                       "hold": usage_hold(cfg), "missing": missing_view(cfg, STATUS["missing"]), "queue_reason": queue_reason(cfg, all_tasks), "error": STATUS["error"],
                        "windows": STATUS["windows"], "limits": limits_view(cfg)}}
 
 

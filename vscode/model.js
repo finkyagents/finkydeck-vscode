@@ -565,8 +565,8 @@ function setupNotice(rows) {
   return `Deck setup: ${first.label.replace(/\.$/, "")}. ${first.action && first.fix ? `Fix it with ${first.fix} ${where}` : "See Setup in the FinkyDeck sidebar."}`;
 }
 
-// The agents a role runs that were not found, each with the folders searched: those the running deck misses (its
-// runner.missing), in its own `folders`, then any other the latest Setup check did not find, in the check's, whose PATH
+// The agents a role runs that were not found, each with the folders searched: those the running deck misses
+// (`missing`), in its own `folders`, then any other the latest Setup check did not find, in the check's, whose PATH
 // may differ. The sidebar never shows the folders, dozens at times: Check setup's notice offers them.
 /** @returns {{ label: string, fix: string, folders: string[] }[]} */
 function searchedFor(setup, missing = [], folders = []) {
