@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import (
+    attempts,
     config,
     copilot,  # also adds the Copilot worker to workers.WORKERS, which the loop picks from
     events,
@@ -1392,6 +1393,7 @@ def start(cfg, task, note="", labels=None):
         print(f"Task #{task['id']}: {redact.redact(str(error))}", file=sys.stderr, flush=True)
         raise Hold(unchecked) from error
     task.update(state="working", launched=time.time(), since=since, session_id=session_id, worker=agent.name, model=model, effort=effort)
+    attempts.begin(task, "worker", agent.name, step_of(cfg, task), *asked_for(cfg, task), session=session_id)
     for key in ("reason", "waiting", "waiting_since", "waited", "asked", "asked_card", "heard", "session_uuid", "held_from", "overran", "uncollected",
                 "rate_limited", "limited_since", "woken", "wakes", "unwoken"):
         task.pop(key, None)
@@ -1839,16 +1841,30 @@ def runs(project, role, agent):
     return settings if settings.get("agent", agent) == agent else {}
 
 
+def step_of(cfg, task):
+    """What the task's next session is for, for its attempt: the round's own purpose, else the stage it runs as."""
+    return ("resolve" if task.get("resolving") else "fix" if task.get("fixing") else "revise" if revising(task) else stage(cfg, task))
+
+
 def profile(cfg, task):
-    """The model and effort the project gives the task's stage, else its worker's; empty leaves it to the agent.
+    """The model and effort the project gives the task's stage, else its worker's; empty leaves it to the agent."""
+    (model, _), (effort, _) = asked_for(cfg, task)
+    return model, effort
+
+
+def asked_for(cfg, task):
+    """profile's model and effort, each with the setting it comes from: (value, setting), ("", "") for the agent's own.
     A stage's own model and effort name Claude's, so another agent takes its role's alone."""
     project, name, agent = cfg["projects"][task["project"]], stage(cfg, task), workers.of(cfg, task["project"]).name
     models, efforts = (project.get("models", {}), project.get("efforts", {})) if agent == "claude" else ({}, {})
     role = runs(project, "worker", agent)
-    model, effort = models.get(name) or role.get("model", ""), efforts.get(name) or role.get("effort", "")
-    if revising(task):  # closing listed findings needs less than the first round did, if the project says so
-        model, effort = models.get("revise") or model, efforts.get("revise") or effort
-    return model, effort
+    # Closing listed findings needs less than the first round did, if the project says so.
+    steps = ["revise", name] if revising(task) else [name]
+
+    def first(field, table):
+        found = [(table.get(step), f"{field}s.{step}") for step in steps] + [(role.get(field), f"worker.{field}")]
+        return next((pair for pair in found if pair[0]), ("", ""))
+    return first("model", models), first("effort", efforts)
 
 
 def worker_model(cfg, task, reviewer, settings):
@@ -1863,6 +1879,15 @@ def worker_model(cfg, task, reviewer, settings):
     model = ((ran.get("agent") == reviewer and ran.get("model")) or profile(cfg, task | {"round": 1})[0]
              or (tools.claude_model(passed_env(cfg)) if reviewer == "claude" else ""))
     return settings | {"model": model} if model else settings
+
+
+def observe(task):
+    """Note what the current session's transcript shows the last worker attempt ran on, once it ends or is left. It is
+    for you to read: a transcript that shows nothing, or can't be read, changes and holds nothing."""
+    attempt = attempts.latest(task, "worker")
+    if attempt and task.get("session_uuid") and attempt.get("session") == task.get("session_id"):
+        with contextlib.suppress(OSError, ValueError):
+            attempts.note(attempt, worker(task).ran(task["session_uuid"]))
 
 
 def count_usage(task):
@@ -1891,6 +1916,7 @@ def leave(cfg, task):
     if not task.get("session_id"):
         return
     hear(task)
+    observe(task)  # again: it may have gone on with you since its turn ended
     if task.get("session_uuid") and task["session_uuid"] not in task.setdefault("earlier", []):
         task["earlier"].append(task["session_uuid"])
     halt(cfg, task, "earlier session")
@@ -2169,10 +2195,18 @@ def after_tests(cfg, task):
     # A Resolve's round and a Fix checks round are not reviewed: Codex reviewed the change before its pull
     # request opened, and a whole new review of it for a merge or a small fix would start the revision
     # rounds again. GitHub's checks run again on the push. A later round is reviewed.
-    if cfg["projects"][task["project"]]["reviewer"]["agent"] and task.get("unreviewed") != task["round"]:
+    project = cfg["projects"][task["project"]]
+    if project["reviewer"]["agent"] and task.get("unreviewed") != task["round"]:
         begin_review(cfg, task)
     else:
+        attempts.skip(task, skipped_review(project))
         task["state"] = "ready"
+
+
+def skipped_review(project):
+    """Why a round of the project's work gets no review."""
+    return ("a Resolve or Fix checks round is not reviewed" if reviewers.enabled(project)
+            else "the project's reviewer.agent is empty, which turns reviews off")
 
 
 def test_summary(task):
@@ -2202,10 +2236,12 @@ def begin_review(cfg, task):
                         "- the tests cover the behaviour the task asks for.")
     project = cfg["projects"][task["project"]]
     if not reviewers.enabled(project):  # turned off while the review waited, or was held before it started
+        attempts.skip(task, skipped_review(project))
         task["state"] = "ready"
         task.pop("review_hold", None)
         return
     reviewer, settings = reviewers.chosen(project)
+    source = "reviewer.model" if settings.get("model") else "the worker's model"
     settings = worker_model(cfg, task, reviewer.name, settings)
     task["reviewer"] = reviewer.name
     if why := cannot_start(cfg, task, "reviewer", reviewer.name):
@@ -2282,6 +2318,8 @@ Task: {task['title']}
                    timeout=cfg["codex_timeout_minutes"] * 60, pass_env=project["pass_env"], commits=commits,
                    git=lambda *args: tree_git(cfg, task, *args, raw=True, tree=False),
                    issue=(issues_of(cfg, task), task["issue"]) if task.get("issue") else None)
+    attempts.begin(task, "reviewer", reviewer.name, "recheck" if earlier else "review", (settings.get("model", ""), source),
+                   reviewers.effort_from(settings, bool(earlier)))
 
 
 SAID_MOST = 12_000  # characters of the author's narrative a revision check is given; its findings section comes whole
@@ -2672,6 +2710,7 @@ def step_reviewing(cfg, task):
     error = result.with_suffix(".error")
     if tools.running(result):
         return
+    attempts.note(attempts.latest(task, "reviewer"), run_outcome(result.with_suffix(".ran")))
     if error.exists():
         reason = redact.redact(error.read_text(encoding="utf-8"))
         error.unlink()
@@ -2823,6 +2862,8 @@ def tick(cfg, listing, hold=None, listed_at=None, labels=None, unread=()):
             move(cfg, task, run)
         except (Hold, OSError, ValueError) as error:
             task.update(held_from=task["state"], state="held", reason=redact.redact(str(error)))
+        if task["state"] != json.loads(before)["state"]:
+            observe(task)
         if json.dumps(task, sort_keys=True) != before:
             save(task)
 
@@ -3520,6 +3561,7 @@ def reject(cfg, task):
     elif task.get("session_id") and task["state"] == "working":
         with contextlib.suppress(Hold):
             worker(task).stop(task["session_id"], passed_env(cfg))
+        observe(task)
     finish(cfg, task, "rejected")
     save(task)
 

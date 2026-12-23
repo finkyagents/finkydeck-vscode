@@ -37,8 +37,15 @@
   "tickets": [],
   "notes": ["Lines against the base after round 1: +62/−3 src · +91/−0 tests · +0/−0 test data · +4/−1 other",
             "Lines against the base after round 2: +48/−3 src · +91/−0 tests · +0/−0 test data · +4/−1 other",
-            "Moved to ready-for-agent: #42, #48", "Runs on claude-opus-5-5 at high effort",
-            "Tokens: claude-opus-5-5 1.2M in (1.1M cached), 42k out; claude-haiku-5-5 80k in (60k cached), 3k out"],
+            "Moved to ready-for-agent: #42, #48", "Revision, round 2, Claude: requested sonnet at medium effort; observed claude-sonnet-5-5 at medium effort",
+            "Recheck, round 2, Codex: requested gpt-6.2-sol at low effort; observed unknown",
+            "Tokens, all sessions and their helpers: claude-opus-5-5 1.2M in (1.1M cached), 42k out; claude-sonnet-5-5 310k in (280k cached), 9k out; claude-opus-5-4 80k in (60k cached), 3k out"],
+  "attempts": [
+    {"role": "reviewer", "agent": "codex", "stage": "recheck", "round": 2, "at": 1796723400, "model": "gpt-6.2-sol", "effort": "low", "source": {"model": "reviewer.model", "effort": "reviewer.recheck_effort"}, "observed": null, "skipped": null, "title": "Recheck, round 2, Codex", "facts": [["Requested", "gpt-6.2-sol at low effort"], ["Source", "model from reviewer.model, effort from reviewer.recheck_effort"], ["Observed", "unknown"]]},
+    {"role": "worker", "agent": "claude", "stage": "revise", "round": 2, "at": 1796721600, "model": "sonnet", "effort": "medium", "source": {"model": "models.revise", "effort": "efforts.revise"}, "observed": {"main": [{"model": "claude-sonnet-5-5", "effort": "medium"}], "helpers": []}, "skipped": null, "title": "Revision, round 2, Claude", "facts": [["Requested", "sonnet at medium effort"], ["Source", "model from models.revise, effort from efforts.revise"], ["Observed", "claude-sonnet-5-5 at medium effort"]]},
+    {"role": "reviewer", "agent": "codex", "stage": "review", "round": 1, "at": 1796719800, "model": "gpt-6.2-sol", "effort": "high", "source": {"model": "reviewer.model", "effort": "reviewer.effort"}, "observed": null, "skipped": null, "title": "Review, round 1, Codex", "facts": [["Requested", "gpt-6.2-sol at high effort"], ["Source", "model from reviewer.model, effort from reviewer.effort"], ["Observed", "unknown"]]},
+    {"role": "worker", "agent": "claude", "stage": "dev", "round": 1, "at": 1796718000, "model": "opus", "effort": "high", "source": {"model": "models.dev", "effort": "worker.effort"}, "observed": {"main": [{"model": "claude-opus-5-5", "effort": "high"}], "helpers": [{"role": "Explore", "ran": [{"model": "claude-opus-5-4", "effort": "high"}], "sessions": 3}]}, "skipped": null, "title": "Development, round 1, Claude", "facts": [["Requested", "opus at high effort"], ["Source", "model from models.dev, effort from worker.effort"], ["Observed", "claude-opus-5-5 at high effort"], ["Helpers", "Explore (3 sessions): claude-opus-5-4 at high effort"]]}
+  ],
   "tickets_task": 52,
   "pulls": ["https://github.com/acme/app/pull/87"]
 }

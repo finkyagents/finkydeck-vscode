@@ -1,6 +1,7 @@
 """Thin wrappers around the git, gh, claude and codex command lines."""
 import concurrent.futures
 import contextlib
+import itertools
 import json
 import os
 import re
@@ -706,8 +707,11 @@ def transcript_rows(session_uuid):
     """The rows of the session's transcript, skipping any that cannot be read; None when there is no
     transcript on this machine or it can't be opened, which is not the same as one with no rows."""
     path = transcript_path(session_uuid)
-    if not path:
-        return None
+    return rows_of(path) if path else None
+
+
+def rows_of(path):
+    """The rows of one transcript file, as transcript_rows gives them; None when it can't be opened."""
     try:
         with path.open(encoding="utf-8", errors="replace") as file:
             lines = file.readlines()
@@ -739,6 +743,56 @@ def session_model(session_uuid):
         if isinstance(model, str) and model and model != "<synthetic>":
             found = model
     return found if MODEL_NAME.fullmatch(found) else ""
+
+
+EFFORT = re.compile(r"[a-z]{1,16}")
+HELPER = re.compile(r"[A-Za-z0-9_:.-]{1,64}")
+CHANGES = 10  # how many of a session's last changes of model or effort, and kinds of helper, an attempt keeps
+
+
+def plain(value, shape):
+    """`value` when it is text of that shape with no secret in it, else "": a session can write its own transcript."""
+    return value if isinstance(value, str) and shape.fullmatch(value) and redact(value) == value else ""
+
+
+def ran_on(replies):
+    """What replies, (model, effort) in order, ran on: [{model, effort}], one for each change. An effort not reported is ""."""
+    named = [(plain(model, MODEL_NAME), plain(effort, EFFORT)) for model, effort in replies]
+    changes = [pair for pair, _ in itertools.groupby(pair for pair in named if pair[0])]
+    return [{"model": model, "effort": effort} for model, effort in changes[-CHANGES:]]
+
+
+def helpers_on(each):
+    """What a session's helpers ran on, from (role, replies) for each: [{role, ran, sessions}], the like ones counted together."""
+    found = {}
+    for role, replies in each:
+        if ran := ran_on(replies):
+            kind = {"role": plain(role, HELPER), "ran": ran}
+            found.setdefault(json.dumps(kind), kind | {"sessions": 0})["sessions"] += 1
+    return list(found.values())[:CHANGES]
+
+
+def session_ran(session_uuid):
+    """What a session's transcripts show it ran on: {main, helpers}, its own replies apart from its helpers'. None
+    when it has no transcript on this machine."""
+    path = transcript_path(session_uuid)
+    rows = rows_of(path) if path else None
+    if rows is None:
+        return None
+    each = [("", replies_in(row for row in rows if row.get("isSidechain")))]
+    for file in sorted((path.parent / session_uuid / "subagents").rglob("*.jsonl")):
+        try:
+            kind = json.loads(file.with_suffix(".meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            kind = None
+        each.append((kind.get("agentType") if isinstance(kind, dict) else "", replies_in(rows_of(file) or [])))
+    return {"main": ran_on(replies_in(row for row in rows if not row.get("isSidechain"))), "helpers": helpers_on(each)}
+
+
+def replies_in(rows):
+    """The (model, effort) that each reply among a transcript's rows names."""
+    return [(row["message"].get("model"), row.get("effort")) for row in rows
+            if row.get("type") == "assistant" and isinstance(row.get("message"), dict)]
 
 
 def transcript(session_uuid):
@@ -1031,9 +1085,18 @@ def start_review(cwd, result, prompt, model, effort="", timeout=1800, pass_env=(
     review_in_thread(result, work)
 
 
+def note_ran(result, ran):
+    """Keep what a review ran on, {main, helpers}, in a .ran file beside `result`. One that cannot be written is left
+    out: the review goes on without it."""
+    with contextlib.suppress(OSError):
+        result.with_suffix(".ran").write_text(json.dumps(ran), encoding="utf-8")
+
+
 def review_in_thread(result, work):
     """Run `work` in a thread named for `result`. The findings it returns are redacted into `result`, mode
     0600; what it raises goes to a .error file beside it, unless the deck is stopping."""
+    result.with_suffix(".ran").unlink(missing_ok=True)  # an earlier attempt's is no evidence of this one
+
     def run_it():
         try:
             review = scrubbed(work())

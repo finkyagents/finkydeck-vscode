@@ -337,6 +337,10 @@ commit that closes it or why it was not taken.
 | `models.research`, `models.dev`, `models.spec`, `models.tickets`, `models.decision`, `models.command`, `models.revise` | The worker model: an alias such as `opus` or a full id. Empty is `worker.model`; for `revise`, the stage's own |
 | `efforts.research`, `efforts.dev`, `efforts.spec`, `efforts.tickets`, `efforts.decision`, `efforts.command`, `efforts.revise` | `low`, `medium`, `high`, `xhigh` or `max`. Empty is `worker.effort`; for `revise`, the stage's own |
 
+These settings are what the deck asks for. An alias such as `opus` can run a different version later, so a task's page
+shows both: its **Attempts** tab lists, for each session and review, the model and effort requested, the setting they
+came from and what the agent's records show it ran on, or `unknown`. [Attempts](api.md#attempts) says what each agent shows.
+
 ### Skills from outside the repository
 
 A skill you develop with, kept outside every repository or in a folder git ignores, never reaches a task's

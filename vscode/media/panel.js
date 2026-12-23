@@ -158,6 +158,18 @@
       if (!String(log.text || "").trim()) return [...out, el("p", { class: "note" }, "This turn has written no output yet.")];
       return [...out, pre(log.text, { class: "output" })];
     },
+    // What each session and review asked for and was seen to run on, newest first, in the deck's words (attempts.view).
+    attempts(task) {
+      const items = (task.attempts || []).map((a) => el("li", {},
+        el("h3", {}, a.title), el("p", { class: "meta" }, when(a.at)),
+        el("dl", { class: "details" }, (Array.isArray(a.facts) ? a.facts : []).filter(Array.isArray)
+          .map(([label, text]) => el("div", {}, el("dt", {}, label), el("dd", {}, text))))));
+      return [
+        el("h2", {}, "Attempts"),
+        el("p", { class: "note" }, "Requested is what the deck asked the agent for. Observed is what the agent's own records show it ran on, or unknown when they do not say."),
+        el("ol", { class: "findings" }, items),
+      ];
+    },
     brief(task) {
       const answers = (task.answers || []).map((a) => el("li", {}, el("p", { class: "meta" }, when(a.at)), pre(a.text)));
       return [

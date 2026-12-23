@@ -64,7 +64,7 @@ event.
 | Call | What it does |
 |---|---|
 | `POST /api/task` `{project, kind, title, prompt, issue?}` | Queue a task, as the New task form does. `kind` is `research`, `dev`, `spec`, `decision` or `command`; `issue` is an optional issue number |
-| `GET /api/task/<id>` | One task with its report, the reviewer's findings, test run, tickets, brief and your answers. Once this round's lint run has ended, `lint` also has its `command`, exit `code` (`null` when it has none, as for a skipped run) and `output`, redacted. `findings` holds only the reviewer's |
+| `GET /api/task/<id>` | One task with its report, the reviewer's findings, test run, tickets, brief and your answers. Once this round's lint run has ended, `lint` also has its `command`, exit `code` (`null` when it has none, as for a skipped run) and `output`, redacted. `attempts` lists what each session and review asked for and ran on ([Attempts](#attempts)). `findings` holds only the reviewer's |
 | `GET /api/task/<id>/log` | The worker session's output, redacted. For Copilot, every turn, oldest first: when it began and how it ended, your words to it, what Copilot said, one line per tool call, and its errors |
 | `GET /api/task/<id>/changes` | The files changed since the task's base commit, untracked ones too, with lines added and removed |
 | `GET /api/task/<id>/file?side=base\|work&path=` | One changed file, as it was at the base commit or as it is in the worktree. Links, `..`, absolute paths and files over 1 MB are refused |
@@ -79,6 +79,32 @@ event.
 | `POST /api/task/<id>/answer` `{words}` | Send your words (up to 4,000 characters) to a session that ended its turn on a question, or that replied, as its next turn. Only for an agent that asks between turns; Claude Code is answered in its own session |
 | `POST /api/task/<id>/cut` | From a merged spec, queue the project's tickets skill (`workflows.tickets`) to cut it into tickets |
 | `POST /api/task/<id>/ticket` `{title}` | Create an issue from a research report and queue its development |
+
+### Attempts
+
+`attempts` in `GET /api/task/<id>` has an entry for each session and review the deck started for the task, newest
+first, and one for each review it skipped. It is empty for a task from before the deck kept them. An entry keeps what
+it was started with, whatever the settings say later:
+
+| Field | What it holds |
+|---|---|
+| `role`, `agent`, `stage`, `round`, `at` | `worker` or `reviewer`, the agent, what it was for (the task's kind, `tickets`, `revise`, `fix`, `resolve`, `review` or `recheck`), the round and when it started |
+| `model`, `effort` | What the deck asked for; empty is the agent's own default |
+| `source` | `{model, effort}`: the setting each came from, such as `models.dev`; `the worker's model` when a reviewer on the worker's agent names none |
+| `observed` | What it was seen to run on, or `null` when nothing shows it: `main`, a `{model, effort}` for each change within the session, and `helpers`, `{role, ran, sessions}` for the subagents. An effort the agent did not report is empty |
+| `skipped` | Why a round got no review, else `null` |
+| `title`, `facts` | The same in words: a heading, and `[label, text]` pairs, which the task page shows |
+
+What each agent shows of an attempt, read once it ends:
+
+| Attempt | Model | Effort |
+|---|---|---|
+| Claude Code session | Its own replies in the transcript | The same replies, when they name one |
+| Copilot session or review | Its own messages in the turn's events | Its usage events, when it prints them |
+| Claude Code review | The one model whose tokens the result counts; unknown when it counts several | Unknown |
+| Codex review | Unknown: `codex exec` does not report it | Unknown |
+
+An approval does not make an unknown model known, and the deck never fills one in from what it asked for.
 
 ## The board
 

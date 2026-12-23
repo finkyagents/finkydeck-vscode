@@ -18,6 +18,7 @@ from typing import Any, cast
 from urllib.parse import parse_qs
 
 from . import (
+    attempts,
     board,
     board_signin,
     config,
@@ -509,12 +510,10 @@ def notes(task):
         found.append(f"{verb}: {task['unblock_error']}")
     found += ledger_notes(task)
     found += pull_request_notes(task)
-    if task.get("model") or task.get("effort"):
-        found.append("Runs on " + (task.get("model") or f"{tasks.agents_of(task)['worker']}'s default model")
-                     + (f" at {task['effort']} effort" if task.get("effort") else ""))
+    found += attempts.glance(task)
     tokens = token_totals(task)
     if tokens:
-        found.append("Tokens: " + "; ".join(
+        found.append("Tokens, all sessions and their helpers: " + "; ".join(
             f"{model} {short(sum(counts.values()) - counts['output'])} in ({short(counts['cache_read'])} cached), "
             f"{short(counts['output'])} out" for model, counts in tokens.items()))
     return found
@@ -663,7 +662,7 @@ def task_detail(cfg, task):
                                    "answers": [{"at": item["at"], "text": item["text"]} for item in task.get("messages", [])],
                                    "asked": task.get("asked") or "", "last": task.get("last") or "",
                                    "tests": tests,
-                                   "tickets": task.get("tickets", [])} | lint_detail(task)
+                                   "attempts": attempts.view(task), "tickets": task.get("tickets", [])} | lint_detail(task)
 
 
 def changes_view(cfg, task):
