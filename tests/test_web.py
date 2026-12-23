@@ -72,6 +72,13 @@ def absent(name):
     return fail
 
 
+def on_path(*missing):
+    """Every agent but `missing` found on the deck's PATH, installed on this machine or not. Git runs for real, and
+    Windows starts it by the file system.program finds, so git's own file is still the one looked up."""
+    look = system.program
+    return patch("deck.system.program", lambda name: None if name in missing else look(name) if name == "git" else f"/bin/{name}")
+
+
 RUN, STOP, SESSIONS = tools.run, tools.stop, tools.sessions  # the deck's own, which each test's stand-ins replace
 PORT = 8770  # the port the handler believes it answers on, which a request's Host header must name
 
@@ -993,7 +1000,7 @@ class LoopTest(ApiTest):
         sleep = loop_sleep(Done)
         with patch.object(self.fake, "api_answer", label_list), patch("deck.tools.sessions", lambda *_: []), \
                 patch("deck.web.claude_quota", lambda cfg, age: tools._admission | {"hold": None}), \
-                patch("deck.system.program", lambda name: f"/bin/{name}"), patch("deck.web.time.sleep", sleep), \
+                on_path(), patch("deck.web.time.sleep", sleep), \
                 self.assertRaises(Done):
             web.loop(self.cfg)
         self.assertEqual((held, tasks.load_all()[0]["state"]), ([False], "working"))
@@ -1351,7 +1358,7 @@ class UsageTest(ApiTest):
 
 class AgentTest(ApiTest):
     def which(self, *missing):
-        return patch("deck.system.program", lambda name: None if name in missing else f"/bin/{name}")
+        return on_path(*missing)
 
     def pass_(self, *missing, listing=()):
         """One pass of the loop with `missing` not on the deck's PATH, where Claude lists the sessions in
@@ -1814,7 +1821,7 @@ class ServeTest(ApiTest):
                                  "copilot": demo | {"worker": {"agent": "copilot"}, "workflows": {"dev": "nowhere"}}}
         printed = io.StringIO()
         # The port cannot be had, so serve stops once it has read its settings, before it binds.
-        with patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), patch("deck.system.program", lambda name: f"/bin/{name}"), \
+        with patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), on_path(), \
                 patch("deck.web.DeckServer", side_effect=OSError("Address already in use")), \
                 contextlib.redirect_stderr(printed), self.assertRaises(OSError):
             web.serve(self.cfg, 0)
@@ -1828,7 +1835,7 @@ class ServeTest(ApiTest):
         self.cfg["projects"]["demo"] |= {"workflows": {"dev": "build-it"}}
         unreadable = str(self.claude_skills / "build-it" / "SKILL.md")
         printed = io.StringIO()
-        with patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), patch("deck.system.program", lambda name: f"/bin/{name}"), \
+        with patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), on_path(), \
                 patch("deck.tasks.has_skill", side_effect=PermissionError(13, "Permission denied", unreadable)), \
                 patch("deck.web.DeckServer", side_effect=OSError("Address already in use")), \
                 contextlib.redirect_stderr(printed), self.assertRaises(OSError) as ended:
@@ -1931,7 +1938,7 @@ class ServeTest(ApiTest):
 
         good = {"owner": "acme", "number": 1, "repo": "acme/widgets", "title": "Find out", "body": "Why?", "kind": "research",
                 "status": "s_ready"}
-        with patch("deck.web.DeckServer", server), patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), patch("deck.system.program", lambda name: f"/bin/{name}"), \
+        with patch("deck.web.DeckServer", server), patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), on_path(), \
                 patch("deck.web.loop", lambda cfg: None), patch("deck.web.limits_loop", lambda cfg: None), \
                 patch("deck.board.board_loop", lambda cfg, stop: None), patch("deck.keep.loop", lambda cfg, stop: None), \
                 patch("deck.tools.reap", lambda path: []), patch.dict(web.DECK, managed=False), \
