@@ -272,6 +272,11 @@ REVIEWERS: dict[str, Reviewer] = {"claude": Claude(), "codex": Codex(), "copilot
 FALLBACK = "codex"
 
 
+def enabled(project):
+    """Whether the project has its work reviewed: a reviewer role left empty turns reviews off."""
+    return bool(project.get("reviewer", {}).get("agent", FALLBACK))
+
+
 def chosen(project):
     """The reviewer a project's reviewer role names, and the role's settings. A role naming an agent the deck
     has no reviewer for gets Codex on its own defaults: that agent's model and effort would fail Codex."""

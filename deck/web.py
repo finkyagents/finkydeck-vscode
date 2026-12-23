@@ -115,23 +115,21 @@ def claude_quota(cfg, max_age):
 
 def missing_agents():
     """The agent command lines not on the deck's PATH, each with the command that installs it."""
-    return {name: install for name, install in AGENTS.items() if not shutil.which(name)}
-
-
-def agents_in_use(cfg) -> list[str]:
-    """The agents the projects' roles run on, in the order the projects name them: for a role naming one the deck
-    cannot run yet, the agent it runs in its place, and none for a reviewer left empty."""
-    used = []
-    for name, project in cfg["projects"].items():
-        used.append(workers.of(cfg, name).name)
-        if project.get("reviewer", {}).get("agent", reviewers.FALLBACK):
-            used.append(reviewers.chosen(project)[0].name)
-    return list(dict.fromkeys(used))
+    return {name: install for name, install in AGENTS.items() if not system.program(name)}
 
 
 def absent_agents(cfg):
     """The agents in use that are not on the deck's PATH."""
-    return [name for name in agents_in_use(cfg) if not shutil.which(name)]
+    return [name for name in tasks.agents_in_use(cfg) if not system.program(name)]
+
+
+def look_for_agents(cfg):
+    """absent_agents, kept for the state the API serves, with where the deck looked for each in deck.log."""
+    absent = absent_agents(cfg)
+    for name in absent:
+        tools.log_searched(name, os.pathsep.join(os.get_exec_path()))
+    STATUS["missing"] = absent
+    return absent
 
 
 def not_installed(name):
@@ -141,14 +139,14 @@ def not_installed(name):
 def usage_hold(cfg):
     """Why new work on Claude waits for its usage, as the sidebar shows it: None while no project runs Claude, or
     while Claude is not installed, which Setup says instead."""
-    return STATUS["hold"] if "claude" in agents_in_use(cfg) and "claude" not in STATUS["missing"] else None
+    return STATUS["hold"] if "claude" in tasks.agents_in_use(cfg) and "claude" not in STATUS["missing"] else None
 
 
 def admit(cfg, absent):
     """Claude's usage reading for queued work, at most limits_often_seconds old, and its hold on that work. Without
     Claude in use nothing is read or held; without Claude installed nothing is read, and work on it waits for
     hold_missing to say so."""
-    if "claude" not in agents_in_use(cfg):
+    if "claude" not in tasks.agents_in_use(cfg):
         return tools._admission, None
     if "claude" in absent:
         return tools._admission, not_installed("claude")
@@ -185,9 +183,10 @@ def agent_for(cfg, task, role=None):
     role = role or role_for(cfg, task)
     if not role or task["project"] not in cfg["projects"]:
         return None
+    project = cfg["projects"][task["project"]]
     if role == "worker":
         return workers.of(cfg, task["project"]).name
-    return reviewers.chosen(cfg["projects"][task["project"]])[0].name if role == "reviewer" else None
+    return reviewers.chosen(project)[0].name if role == "reviewer" and reviewers.enabled(project) else None
 
 
 def unavailable(cfg):
@@ -196,7 +195,7 @@ def unavailable(cfg):
     of them, and a held task needs none."""
     why = {}
     for name in sorted({agent_for(cfg, task) for task in tasks.load_all()} - {None}):
-        if not shutil.which(str(name)):
+        if not system.program(str(name)):
             install = f" with `{AGENTS[name]}`" if name in AGENTS else ""
             why[name] = f"`{name}` is not on the deck's PATH. Install it{install}, then Retry."
         elif old := tools.outdated(name, tasks.passed_env(cfg)):
@@ -223,8 +222,9 @@ def hold_missing(cfg, why):
 
 def loop(cfg):
     while True:
+        before = json.dumps(STATUS, sort_keys=True, default=str)
         try:
-            missing, absent, why = missing_agents(), absent_agents(cfg), unavailable(cfg)
+            missing, absent, why = missing_agents(), look_for_agents(cfg), unavailable(cfg)
             with tasks.LOCK:
                 if SHUTTING.is_set():
                     return
@@ -245,12 +245,10 @@ def loop(cfg):
                 if SHUTTING.is_set():
                     return
                 tasks.tick(cfg, listing, hold, listed_at, labels, unread)
-            before = json.dumps(STATUS, sort_keys=True, default=str)
-            STATUS.update(listing=listing, windows=quota["windows"], hold=quota["hold"], missing=absent, error=redact.redact(
+            STATUS.update(listing=listing, windows=quota["windows"], hold=quota["hold"], error=redact.redact(
                 "; ".join(f"{name}: {type(fault).__name__}: {fault}" for name, fault in failed.items())))
             retire(cfg)
         except Exception as error:  # noqa: BLE001 -- keep the loop alive; the sidebar shows what went wrong
-            before = json.dumps(STATUS, sort_keys=True, default=str)
             STATUS["error"] = redact.redact(f"{type(error).__name__}: {error}")
             print(STATUS["error"], file=sys.stderr, flush=True)
         if json.dumps(STATUS, sort_keys=True, default=str) != before:
@@ -279,16 +277,14 @@ def limits_loop(cfg):
     own schedule: every limits_often_seconds while someone watches (an event stream is open), work waits to start
     or a session waits for a usage limit to reset, every limits_idle_seconds otherwise."""
     while not SHUTTING.is_set():
-        all_tasks = []
         try:
-            all_tasks = tasks.load_all()
-            often = reads_often(all_tasks)
+            often = reads_often(tasks.load_all())
         except Exception:  # noqa: BLE001 -- a task file being replaced: read often this time
             often = True
         age = cfg["limits_often_seconds"] if often else cfg["limits_idle_seconds"]
         # Codex first: reviews wait until its first reading has been tried. Each read on its own, so one
         # that fails never keeps the other from being read.
-        wanted = reads_usage_of(cfg, all_tasks)
+        wanted = reads_usage_of(cfg)
         for name, read in (("codex", codex_quota), ("claude", claude_quota)):
             if name not in wanted:
                 continue
@@ -299,11 +295,9 @@ def limits_loop(cfg):
         SHUTTING.wait(10)
 
 
-def reads_usage_of(cfg, all_tasks):
-    """The installed agents whose usage the limits loop reads: those in use, and those of sessions stopped at a usage
-    limit, whose project may since have left the agent: only a later reading wakes them."""
-    stopped = [tasks.worker(task).name for task in all_tasks if task["state"] == "working" and task.get("rate_limited")]
-    return [name for name in dict.fromkeys([*agents_in_use(cfg), *stopped]) if name in READ and shutil.which(name)]
+def reads_usage_of(cfg):
+    """The agents whose usage the limits loop reads: those in use that report it and are installed."""
+    return [name for name in tasks.agents_in_use(cfg) if name in READ and system.program(name)]
 
 
 def reads_often(all_tasks):
@@ -334,7 +328,7 @@ def limits_view(cfg):
     installed, and `unreported` the ones that report no usage; an agent in neither has no windows and no hold."""
     now, claude, codex = time.time(), tools._admission, tools._codex
     cap = cfg["stop_at_percent"]
-    used = [name for name in agents_in_use(cfg) if name not in STATUS["missing"]]
+    used = [name for name in tasks.agents_in_use(cfg) if name not in STATUS["missing"]]
     if "claude" not in used:
         claude = claude | {"limits": [], "at": 0, "hold": None}
     codex_in_use = "codex" in used
@@ -448,7 +442,9 @@ def queue_reason(cfg, all_tasks):
     in_use = sum(map(tasks.uses_slot, all_tasks))
     if in_use >= cfg["max_parallel"]:
         return f"Waiting for a free slot: {in_use} of {cfg['max_parallel']} in use."
-    if hold := usage_hold(cfg):
+    hold = usage_hold(cfg)
+    if any(tasks.held_back(cfg, task, hold) for task in all_tasks
+           if task["state"] == "queued" and not tasks.goes_on(task) and task.get("project") in cfg["projects"]):
         return f"Waiting for {workers.label('claude')} usage: {hold.rstrip('.')}."
     return f"Starts on the next pass, within {cfg['loop_seconds']} seconds."
 
@@ -618,7 +614,7 @@ def attach_command(task):
 def missing_view(cfg):
     """The agents in use that are not installed, each with its product's name and what installs it, for Setup."""
     return [{"name": name, "label": workers.PRODUCTS[name], "install": system.INSTALL[name]}
-            for name in agents_in_use(cfg) if name in STATUS["missing"]]
+            for name in tasks.agents_in_use(cfg) if name in STATUS["missing"]]
 
 
 def state_view(cfg):
@@ -713,6 +709,7 @@ def reload(cfg):
     for key, value in fresh.items():
         if key not in config.RESTART:
             cfg[key] = value
+    look_for_agents(cfg)
     board.configure(cfg)
     events.bump("status")
     if board.repos(cfg).keys() != listed:  # the board list is read for these
@@ -1541,6 +1538,7 @@ def serving(cfg, port):
                    "it starts with: in VS Code on macOS, with finkydeck.path.")
     for problem in skill_problems(cfg):
         print(problem, file=sys.stderr, flush=True)
+    look_for_agents(cfg)  # before the first state is read
     board.configure(cfg)
     with DeckServer(("127.0.0.1", port if port is not None else cfg["port"]), Handler) as server:
         server.cfg = cfg

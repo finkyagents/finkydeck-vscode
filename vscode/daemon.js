@@ -634,11 +634,21 @@ function create(context, { call, readState, settings, changed, signIn }) {
                                    iconPath: new vscode.ThemeIcon("extensions") }).show();
   }
 
+  // Check setup's notice, with a button that lists the folders searched for each agent it did not find.
+  async function offerSearched(notice, unfound) {
+    const show = "Show folders searched";
+    if (await vscode.window.showWarningMessage(notice, show) !== show) return;
+    vscode.window.showInformationMessage("Folders the deck searched", { modal: true,
+      detail: unfound.map((agent) => [agent.label, ...agent.folders].join("\n")).join("\n\n") });
+  }
+
   // FinkyDeck: Check setup. Returns the report, for the tests.
   async function doctor() {
     await checkSetup();
     const notice = model.setupNotice(model.setupRows(setup, { deck: model.deckStatus(last.state, last.offline) }));
-    if (notice) vscode.window.showWarningMessage(notice);
+    const unfound = model.searchedFor(setup);
+    if (unfound.length) offerSearched(notice || `Deck setup: ${unfound[0].label}. Install it with \`${unfound[0].fix}\`.`, unfound);
+    else if (notice) vscode.window.showWarningMessage(notice);
     else vscode.window.showInformationMessage("Deck setup: everything the deck needs is in place.");
     return setup;
   }

@@ -93,7 +93,7 @@ both, so with it set the deck then names no model.
 command's exit code alone (`claude auth status`, `codex login status`), whose output is never read, and
 the roles it can take. An agent that a role of the deck or of a project runs warns while it is missing or
 signed out, naming the command that installs it or signs it in; it does not fail, since the deck runs
-without it. Copilot's row says whether it is installed; its sign-in is on a row for each project that runs it.
+without it. For a missing one it also names the folders it searched; in VS Code, **Check setup** offers them. Copilot's row says whether it is installed; its sign-in is on a row for each project that runs it.
 
 The deck needs at least these versions, the oldest that take everything it passes them:
 

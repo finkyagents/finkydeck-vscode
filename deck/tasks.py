@@ -385,18 +385,27 @@ def review_file(task):
 SAID = ("reason", "asked", "asked_card", "last", "unblock_error", "review_hold", "rate_limited", "link_error", "resolve_error")
 
 
-def redact_task(task):
-    """Redact, in place, the text a task keeps from commands and sessions. The prompt and title are yours."""
+def rewrite(task, change):
+    """Put `change` of each text a task keeps from commands and sessions in its place. The prompt and title are yours."""
     for key in SAID:
         if isinstance(task.get(key), str):
-            task[key] = redact.redact(task[key])
+            task[key] = change(task[key])
     if isinstance(task.get("review"), dict):
-        task["review"]["summary"] = redact.redact(task["review"].get("summary"))
+        task["review"]["summary"] = change(task["review"].get("summary"))
     for key in ("history", "messages"):
         for item in task.get(key) or []:
             if isinstance(item, dict):
-                item["text"] = redact.redact(item.get("text"))
+                item["text"] = change(item.get("text"))
     return task
+
+
+def redact_task(task):
+    return rewrite(task, redact.redact)
+
+
+def read(path):
+    """The task saved at `path`. One an older deck saved may say the whole PATH of a command it did not find: left out."""
+    return rewrite(json.loads(path.read_text(encoding="utf-8")), tools.without_path)
 
 
 def save(task):
@@ -411,7 +420,7 @@ def save(task):
 
 def load_all():
     paths = (config.HOME / "tasks").glob("*/task.json")
-    return sorted((json.loads(path.read_text(encoding="utf-8")) for path in paths), key=lambda task: task["id"])
+    return sorted(map(read, paths), key=lambda task: task["id"])
 
 
 def summary():
@@ -476,7 +485,7 @@ def get(number):
     path = config.HOME / "tasks" / str(int(number)) / "task.json"
     if not path.is_file():
         raise Hold(f"No task {number}")
-    return json.loads(path.read_text(encoding="utf-8"))
+    return read(path)
 
 
 def add(cfg, project, kind, title, prompt, issue=None, **extra):
@@ -2130,6 +2139,10 @@ def begin_review(cfg, task):
     }.get(task["kind"], "- the change is correct and does what the task asks, and no more;\n"
                         "- the tests cover the behaviour the task asks for.")
     project = cfg["projects"][task["project"]]
+    if not reviewers.enabled(project):  # turned off while the review waited, or was held before it started
+        task["state"] = "ready"
+        task.pop("review_hold", None)
+        return
     reviewer, settings = reviewers.chosen(project)
     settings = worker_model(cfg, task, reviewer.name, settings)
     task["reviewer"] = reviewer.name
@@ -2462,10 +2475,25 @@ def budget(cfg, task, agent):
     return max(cap - used, 0) if cap else None
 
 
+def agents_in_use(cfg) -> list[str]:
+    """The agents the projects' roles run on, in the order the projects name them: for a role naming one the deck
+    cannot run yet, the agent it runs in its place, and none for a reviewer left empty."""
+    used = []
+    for name, project in cfg["projects"].items():
+        used.append(workers.of(cfg, name).name)
+        if reviewers.enabled(project):
+            used.append(reviewers.chosen(project)[0].name)
+    return list(dict.fromkeys(used))
+
+
 def stopped_at_limit(cfg, task, limit):
     """The session stopped at a usage limit, not waiting on you: Claude Code never retries it by itself. An
-    agent whose usage the deck cannot read would never be woken, so its task is held for Retry."""
+    agent whose usage the deck cannot read, or no longer reads since no project names it, would never be
+    woken, so its task is held for Retry."""
     agent = worker(task)
+    if agent.name not in agents_in_use(cfg):
+        raise Hold(f"{workers.label(agent.name)} stopped at a usage limit: {limit.strip().rstrip('.') or 'it gave no message'}. "
+                   "No project names it any more, so the deck does not read when it resets: Retry goes on with the project's worker.")
     if not agent.capabilities.quota:
         raise Hold(f"{agent.name} stopped at a usage limit: {limit.strip() or 'it gave no message'} "
                    "The deck cannot read when it resets: Retry once it has.")
@@ -2710,7 +2738,8 @@ def move(cfg, task, run):
         orphaned(task)
     elif task["state"] == "working" and (task["launched"] >= run["listed_at"] or worker(task).name in run["unread"]):
         pass  # launched after the listing was read, or its agent's sessions were not: the next pass follows it
-    elif task.get("review_hold") and task["state"] == "reviewing" and run["slots"] <= 0:
+    elif (task.get("review_hold") and task["state"] == "reviewing" and run["slots"] <= 0
+          and reviewers.enabled(cfg["projects"][task["project"]])):
         # A held review holds no slot, so queued work may have taken them all. It starts
         # only once one is free again, and claims it, so two held reviews never share one.
         reviewer, _ = reviewers.chosen(cfg["projects"][task["project"]])

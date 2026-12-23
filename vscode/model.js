@@ -565,6 +565,15 @@ function setupNotice(rows) {
   return `Deck setup: ${first.label.replace(/\.$/, "")}. ${first.action && first.fix ? `Fix it with ${first.fix} ${where}` : "See Setup in the FinkyDeck sidebar."}`;
 }
 
+// The agents a role runs that the latest Setup check did not find, each with the folders it searched. The sidebar
+// never shows those, dozens at times: Check setup's notice offers them.
+/** @returns {{ label: string, fix: string, folders: string[] }[]} */
+function searchedFor(setup) {
+  const checks = setup && setup.report && Array.isArray(setup.report.checks) ? setup.report.checks : [];
+  return checks.filter((c) => c && typeof c.label === "string" && Array.isArray(c.searched))
+    .map((c) => ({ label: c.label, fix: String(c.fix || ""), folders: c.searched.map(String) }));
+}
+
 // Whether the latest Setup check holds a check a GitHub sign-in fixes, so a sign-in is followed by a fresh check.
 function setupWantsSignIn(setup) {
   const checks = setup && setup.report && Array.isArray(setup.report.checks) ? setup.report.checks : [];
@@ -2172,7 +2181,7 @@ module.exports = {
   REDACTION_KINDS, redact,
   taskSections, icon, validSession, attachLine, shellKind, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
   offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, forceStopWarning, COMMAND_ACTIONS, parsePid,
-  pythonCandidates, deckPath, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, deckStatus, setupRows, setupNotice, setupWantsSignIn, labelsCommand, plistWorkingDirectory,
+  pythonCandidates, deckPath, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, deckStatus, setupRows, setupNotice, searchedFor, setupWantsSignIn, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf, windowsProcessQuery, parseWindowsProcess, restartDecision, restartAllowed, recentRestarts, parseRestarts,
   RESTARTS, RESTART_MINUTES,
   KINDS, kindChoices, taskForm, specPrompt, localPath, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
