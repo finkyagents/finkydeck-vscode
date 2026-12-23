@@ -42,6 +42,7 @@ TELLING = ("command", "pattern", "path", "query", "url", "skill", "intent", "des
 # A file apply_patch's patch changes, and where the patch moves it when it does.
 PATCHED = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\r?(?:\n\*\*\* Move to: (.+?)\r?)?$", re.MULTILINE)
 LINE_MOST = 200  # the most characters of a tool call's argument that the log shows
+SIGNS = {"\n": "↵", "\t": "⇥"}  # what a line break and a tab in that argument show as
 # A JSON string, kept whole, or a comment, dropped: Copilot takes comments anywhere in its JSON files.
 COMMENTS = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.DOTALL)
 
@@ -151,9 +152,17 @@ def telling(arguments):
     else:
         text = ""
     # Redacted before it is cut: what is left of a secret cut short no longer reads as one.
-    # A line break shows as a sign, so two commands do not read as one, and not as \n, which a command may itself hold.
-    line = "↵".join(redact.redact(text).strip("\r\n").splitlines()).replace("\t", "⇥")
+    line = "".join(map(sign, redact.redact(text)))
     return line if len(line) <= LINE_MOST else f"{line[:LINE_MOST - 1]}…"
+
+
+def sign(char):
+    """How a tool call's line shows a character: a line break and a tab as signs, not as \\n and \\t, which a command
+    may itself hold, and any other that does not print, or that is one of these signs, by its code point, so two
+    paths that differ in one of these do not read the same."""
+    if char in SIGNS:
+        return SIGNS[char]
+    return char if char.isprintable() and char not in "↵⇥⟨" else f"⟨U+{ord(char):04X}⟩"
 
 
 def skill_folders(env, cwd):
