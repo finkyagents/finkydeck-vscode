@@ -348,31 +348,53 @@ test("Check setup says an agent is missing and shows the folders searched for it
                              "Folders the deck searched\nAgent claude: not installed\n/opt/one\n/opt/two"]);
 });
 
-// A deck that does not find Claude, in a window whose own doctor does.
-const RUNS_WITHOUT = { deck: { pid: 4242 }, runner: { missing: [{ name: "claude", label: "Claude Code", install: "brew install --cask claude-code" }] } };
+// The running deck's own word on the agents it does not find; its state, as the sidebar last read it; and the window's doctor.
+const CLAUDE = { name: "claude", label: "Claude Code", install: "brew install --cask claude-code" };
+const runs = (/** @type {object[]} */ ...missing) => ({ deck: { pid: 4242 }, runner: { missing } });
 const FOUND = { ok: true, checks: [{ id: "agent-claude", label: "Agent claude: installed, 9.9.9", ok: true, fix: "", version: "9.9.9" }] };
-const ABSENT = "Deck setup: Claude Code is not installed. Install it with `brew install --cask claude-code`.";
+const UNFOUND = { ok: true, checks: [{ id: "agent-claude", label: "Agent claude: not installed", ok: true, warn: true,
+                                       fix: CLAUDE.install, detail: "demo worker", searched: ["/opt/one"] }] };
+const IN_PLACE = "Deck setup: everything the deck needs is in place.";
 
-test("Check setup names an agent only the running deck does not find, with the folders that deck searched", async (t) => {
-  /** @type {string[]} */
-  const asked = [];
-  const { decks: [deck], notices } = windows(t, 1, { doctor: async () => JSON.stringify(FOUND), call: async (method, route) => {
-    asked.push(`${method} ${route}`);
-    return { folders: ["/usr/bin", "/bin"] };
-  } });
-  deck.update(RUNS_WITHOUT, null);
+for (const [when, state, offline] of /** @type {[string, any, string | null][]} */ ([
+  ["as the sidebar last read it", runs(CLAUDE), null], ["though the sidebar's last read is from before", runs(), null],
+  ["though the sidebar has not read it since it started", null, "stopped"]])) {
+  test(`Check setup names an agent only the running deck does not find, with the folders that deck searched, ${when}`, async (t) => {
+    /** @type {string[]} */
+    const asked = [];
+    const { decks: [deck], notices } = windows(t, 1, { doctor: async () => JSON.stringify(FOUND), call: async (method, route) => {
+      asked.push(`${method} ${route}`);
+      return { missing: [CLAUDE], folders: ["/usr/bin", "/bin"] };
+    } });
+    deck.update(state, offline);
+    await deck.commands["finkydeck.doctor"]();
+    await settle();
+    assert.deepEqual(asked, ["GET /api/searched"]);
+    assert.deepEqual(notices, ["Deck setup: Claude Code is not installed. Install it with `brew install --cask claude-code`.",
+                               "Folders the deck searched\nClaude Code is not installed\n/usr/bin\n/bin"]);
+  });
+}
+
+test("Check setup does not name an agent the running deck has found since the sidebar's last read", async (t) => {
+  const { decks: [deck], notices } = windows(t, 1, { doctor: async () => JSON.stringify(FOUND),
+                                                     call: async () => ({ missing: [], folders: ["/usr/bin"] }) });
+  deck.update(runs(CLAUDE), null);
   await deck.commands["finkydeck.doctor"]();
   await settle();
-  assert.deepEqual(asked, ["GET /api/searched"]);
-  assert.deepEqual(notices, [ABSENT, "Folders the deck searched\nClaude Code is not installed\n/usr/bin\n/bin"]);
+  assert.deepEqual(notices, [IN_PLACE]);
 });
 
-test("Check setup still names the agent when the running deck does not say where it looked, and offers no folders", async (t) => {
-  const { decks: [deck], notices } = windows(t, 1, { doctor: async () => JSON.stringify(FOUND), call: async () => { throw new Error("404"); } });
-  deck.update(RUNS_WITHOUT, null);
-  await deck.commands["finkydeck.doctor"]();
-  await settle();
-  assert.deepEqual(notices, [ABSENT]);
+test("Check setup goes by the window's own check once the deck is down, whatever the deck last said", async (t) => {
+  for (const [report, said] of /** @type {[object, string[]][]} */ ([
+    [UNFOUND, ["Deck setup: Agent claude: not installed. Install it with `brew install --cask claude-code`.",
+               "Folders the deck searched\nAgent claude: not installed\n/opt/one"]],
+    [FOUND, [IN_PLACE]]])) {
+    const { decks: [deck], notices } = windows(t, 1, { doctor: async () => JSON.stringify(report), call: async () => { throw DOWN; } });
+    deck.update(runs(CLAUDE), null);
+    await deck.commands["finkydeck.doctor"]();
+    await settle();
+    assert.deepEqual(notices, said);
+  }
 });
 
 test("a checkout whose doctor does not know --no-access still has its whole report shown, and any other failure is said", async (t) => {

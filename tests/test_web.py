@@ -1150,6 +1150,36 @@ class UsageTest(ApiTest):
             self.assertNotIn("ghp_FAKE", json.dumps(said))
             self.assertNotIn(folders[0], json.dumps(call("/api/state")[1]["runner"]))
 
+    def test_the_folders_served_come_with_the_agents_missing_from_them_now(self):
+        self.roles("claude", "copilot")
+        call, folder = self.api(), self.folder("copilot")
+        with patch.dict(os.environ, {"PATH": str(folder)}), patch.dict(web.STATUS, {"missing": []}):  # the loop has not looked yet
+            code, said = call("/api/searched")
+            self.assertEqual((code, said), (200, {
+                "missing": [{"name": "claude", "label": "Claude Code", "install": system.INSTALL["claude"]}], "folders": [str(folder)]}))
+            fake_command(folder / "claude", "#!/bin/sh\nexit 0\n")
+            web.STATUS["missing"] = ["claude"]  # nor since Claude was installed
+            self.assertEqual(call("/api/searched")[1]["missing"], [])
+
+    @unittest.skipIf(system.WINDOWS, "Windows has no folders of its own for a PATH that is not set")
+    def test_the_folders_served_and_logged_are_those_searched_when_path_is_unset_or_empty(self):
+        self.roles("claude", "")
+        call, folder = self.api(), self.folder("claude")
+        with patch.dict(os.environ), patch("os.confstr", {"CS_PATH": str(folder)}.get):
+            del os.environ["PATH"]
+            self.assertEqual(call("/api/searched")[1], {"missing": [], "folders": [str(folder)]})
+            for path, folders in ((None, [str(folder)]), ("", [])):
+                with self.subTest(path=path), patch.dict(web.STATUS), patch("deck.tools.SEARCHED", set()), \
+                        contextlib.redirect_stderr(io.StringIO()) as log:
+                    if path is None:
+                        (folder / "claude").unlink()
+                    else:
+                        os.environ["PATH"] = path
+                    said = call("/api/searched")[1]
+                    self.assertEqual(([row["name"] for row in said["missing"]], said["folders"]), (["claude"], folders))
+                    self.assertEqual(web.look_for_agents(self.cfg), ["claude"])
+                    self.assertEqual(log.getvalue(), f"`claude` is not on the deck's PATH, which is {os.pathsep.join(folders)}\n")
+
     def waiting_review(self):
         """A task whose review waits for its reviewer's usage."""
         tools._codex["at"] = 0
