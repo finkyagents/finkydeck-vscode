@@ -224,6 +224,13 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\{scr
 """
 
 
+def package_script(folder, script):
+    """Write the script the npm launcher in `folder` starts, `script` as the launcher names it."""
+    path = folder / script  # one name with backslashes off Windows, as the deck reads it there
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("", encoding="utf-8")
+
+
 class LauncherTest(unittest.TestCase):
     """How the deck starts a program it found on PATH: on Windows a .cmd launcher runs through cmd.exe, which reads
     its line for syntax of its own, twice, since the launcher hands its arguments on with %*."""
@@ -344,6 +351,7 @@ class LauncherTest(unittest.TestCase):
                 folder.mkdir()
             script = r"node_modules\@openai\codex\bin\codex.js"
             (npm / "codex.cmd").write_text(NPM_LAUNCHER.format(script=script), encoding="utf-8", newline="")
+            package_script(npm, script)
             (tools_ / "gh.exe").write_text("", encoding="utf-8")
             (tools_ / "other.cmd").write_text('@"%~dp0other.exe" %*\n', encoding="utf-8")
             (node / "node.exe").write_text("", encoding="utf-8")
@@ -373,6 +381,7 @@ class LauncherTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             npm = Path(root)
             (npm / "node.exe").write_text("", encoding="utf-8")
+            package_script(npm, script)
             with patch.object(system, "WINDOWS", True), \
                     patch.dict(os.environ, {"PATH": root, "PATHEXT": ".exe;.cmd", "COMSPEC": self.COMSPEC}):
                 for text in (plain, newer):
@@ -412,11 +421,12 @@ class AgentCopyTest(unittest.TestCase):
 
     def put(self, folder, name, text=""):
         path = self.root / folder / name
-        path.parent.mkdir(exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8", newline="")
         return str(path)
 
     def npm(self):
+        package_script(self.root / "npm", self.SCRIPT)
         return self.put("npm", "copilot.CMD", NPM_LAUNCHER.format(script=self.SCRIPT))
 
     def path(self, *folders):
@@ -432,6 +442,31 @@ class AgentCopyTest(unittest.TestCase):
                 self.assertEqual(system.program("copilot"), found)
                 self.assertEqual(system.startable(["copilot", self.PROMPT]), [*starts, self.PROMPT])
                 self.assertEqual(tools.unfit("copilot"), "")
+
+    def test_an_npm_launcher_whose_script_is_gone_is_passed_over_and_named_when_there_is_no_other(self):
+        npm, node, exe = self.npm(), self.put("node", "node.EXE"), self.put("winget", "copilot.EXE")
+        script = self.root / "npm" / self.SCRIPT
+        script.unlink()
+        with self.path("npm", "winget", "node"):
+            self.assertEqual(system.startable(["copilot", self.PROMPT]), [exe, self.PROMPT])
+        with self.path("npm", "node"):
+            held = tools.unfit("copilot")
+            for words in (npm, "script that is not there"):
+                self.assertIn(words, held)
+            self.assertNotIn("needs node", held)
+            script.write_text("", encoding="utf-8")
+            self.assertEqual(system.startable(["copilot", self.PROMPT])[0], node)
+
+    def test_a_copy_found_through_a_relative_folder_of_path_is_named_from_the_deck_s_folder(self):
+        """A turn's waiter runs in another folder than the deck, from where a relative name leads elsewhere."""
+        exe, node, npm = self.put("winget", "copilot.EXE"), self.put("node", "node.EXE"), self.npm()
+        with contextlib.chdir(self.root):
+            here = Path.cwd()
+            for folders, starts in ((("winget",), [exe]),
+                                    (("npm", "node"), [node, str(self.root / "npm" / self.SCRIPT)])):
+                with self.subTest(folders=folders), patch.dict(os.environ, {"PATH": ";".join(folders)}):
+                    self.assertEqual(system.startable(["copilot", self.PROMPT]),
+                                     [*(str(here / Path(file).relative_to(self.root)) for file in starts), self.PROMPT])
 
     def test_a_command_given_no_prompt_is_still_the_first_one_on_path(self):
         first = self.put("vscode", "code.CMD", "@echo off\r\n")
@@ -2073,6 +2108,10 @@ class LauncherOnWindowsTest(unittest.TestCase):
         shutil.copy(node, exe / "copilot.exe")  # node itself, which runs the script its first argument names
         (npm / "copilot.cmd").write_text(NPM_LAUNCHER.format(script=r"node_modules\copilot\copilot.js"), encoding="utf-8", newline="")
         self.assertEqual(self.turn((bat, exe), ["copilot", str(script), prompt]), [prompt])
+        self.seen.unlink()
+        (self.folder / "deck").mkdir()  # not the folder the turn runs in
+        with contextlib.chdir(self.folder / "deck"):
+            self.assertEqual(self.turn((bat, Path("..", "exe")), ["copilot", str(script), prompt]), [prompt])
         self.seen.unlink()
         self.assertEqual(self.turn((bat, npm, Path(node).parent), ["copilot", prompt]), [prompt])
         with self.assertRaises(tools.Hold) as held:
