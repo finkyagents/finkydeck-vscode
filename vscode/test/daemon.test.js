@@ -74,7 +74,9 @@ function windows(t, count, given = {}) {
         notices.push(message);
         return given.unanswered && buttons.length ? new Promise(() => {}) : Promise.resolve(undefined);
       },
-      showInformationMessage: async (/** @type {string} */ message) => { notices.push(message); },
+      showInformationMessage: async (/** @type {string} */ message, /** @type {any} */ options) => {
+        notices.push(options && options.detail ? `${message}\n${options.detail}` : message);
+      },
       // A modal's own button is pressed, as by someone who means it.
       showWarningMessage: async (/** @type {string} */ message, /** @type {any[]} */ ...rest) => {
         notices.push(message);
@@ -334,6 +336,16 @@ test("Start writes a missing config.toml before it loads a launchd deck's agent,
   assert.equal(await deck.start(), false); // there is no launchctl here
   assert.deepEqual(commands, [["-m", "deck", "init", "--port", "8770"]]);
   assert.ok(notices.some((notice) => notice.startsWith("launchctl could not load")), notices.join("\n"));
+});
+
+test("Check setup says an agent is missing and shows the folders searched for it when asked", async (t) => {
+  const report = { ok: true, checks: [{ id: "agent-claude", label: "Agent claude: not installed", ok: true, warn: true,
+                                        fix: "brew install --cask claude-code", detail: "demo worker", searched: ["/opt/one", "/opt/two"] }] };
+  const { decks: [deck], notices } = windows(t, 1, { doctor: async () => JSON.stringify(report) });
+  await deck.commands["finkydeck.doctor"]();
+  await settle();
+  assert.deepEqual(notices, ["Deck setup: Agent claude: not installed. Install it with `brew install --cask claude-code`.",
+                             "Folders the deck searched\nAgent claude: not installed\n/opt/one\n/opt/two"]);
 });
 
 test("a checkout whose doctor does not know --no-access still has its whole report shown, and any other failure is said", async (t) => {

@@ -137,7 +137,7 @@ class WorkerTest(ProjectTest):
     def test_the_task_view_and_log_go_through_the_task_s_worker(self):
         task = self.started_task()
         self.assertTrue(web.task_view(task, self.cfg)["attachable"])
-        with patch("shutil.which", return_value="/bin/claude"):
+        with patch("deck.system.program", return_value="/bin/claude"):
             self.assertEqual(web.task_read(self.cfg, task, "log", {}), {"text": "log of d1"})
         with patch.object(Double, "capabilities", workers.Capabilities(False, False, False)):
             self.assertFalse(web.task_view(task, self.cfg)["attachable"])

@@ -24,7 +24,7 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from support import REDACT_CASES, ROOT, TOKEN, FakeGitHub, ProjectTest, fake_command, private
 from windows_gaps import skip_gaps
@@ -93,6 +93,9 @@ class ApiTest(ProjectTest):
             patcher = patch.dict(kept)
             patcher.start()
             self.addCleanup(patcher.stop)
+        patcher = patch.dict(web.STATUS)  # what the deck last saw is the process's own too
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.addCleanup(web.SHUTTING.clear)
         self.logged = []  # the lines the handler logs, which go to deck.log when the deck serves
         patcher = patch.object(web.Handler, "log_message", lambda handler, form, *args: self.logged.append(form % args))
@@ -281,7 +284,7 @@ class TaskCallTest(ApiTest):
         # Claude's own transcript is left as it is; what the task page reads is redacted. The log is read
         # only with claude on the PATH, which this test gives it, installed on this machine or not.
         with patch("deck.tools.logs", lambda session, pass_env=(): f"● Read .env\n{fake['text']}\n"), \
-                patch("deck.web.shutil.which", lambda name: f"/bin/{name}"):
+                patch("deck.system.program", lambda name: f"/bin/{name}"):
             self.assertEqual(call(f"/api/task/{task['id']}/log"), (200, {"text": f"● Read .env\n{fake['redacted']}\n"}))
 
     def test_a_tasks_findings_are_named_for_the_review_that_wrote_them(self):
@@ -929,7 +932,7 @@ class LoopTest(ApiTest):
 
         sleep = loop_sleep(Done, slept.append)
         with patch("deck.tools.admission", admission), patch("deck.tools.sessions", lambda *_: []), \
-                patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), \
+                patch("deck.system.program", lambda name: f"/bin/{name}"), \
                 patch("deck.web.time.sleep", sleep), self.assertRaises(Done):
             web.loop(self.cfg)
         self.assertEqual((asked, slept), ([(120, (60, 360), ["HTTPS_PROXY"])], [7]))
@@ -942,7 +945,7 @@ class LoopTest(ApiTest):
             ages.append(age)
             web.SHUTTING.set()
         with patch("deck.web.codex_quota", codex), patch("deck.web.claude_quota", lambda cfg, age: ages.append(age)), \
-                patch("deck.web.shutil.which", lambda name: f"/bin/{name}"):
+                patch("deck.system.program", lambda name: f"/bin/{name}"):
             web.limits_loop(self.cfg)
         self.assertEqual(ages, [120, 120])  # work is queued: often
         self.assertTrue(web.reads_often([{"state": "working", "rate_limited": "resets at 5"}]))
@@ -974,7 +977,7 @@ class LoopTest(ApiTest):
         sleep = loop_sleep(Done)
         with patch.object(self.fake, "api_answer", label_list), patch("deck.tools.sessions", lambda *_: []), \
                 patch("deck.web.claude_quota", lambda cfg, age: tools._admission | {"hold": None}), \
-                patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), patch("deck.web.time.sleep", sleep), \
+                patch("deck.system.program", lambda name: f"/bin/{name}"), patch("deck.web.time.sleep", sleep), \
                 self.assertRaises(Done):
             web.loop(self.cfg)
         self.assertEqual((held, tasks.load_all()[0]["state"]), ([False], "working"))
@@ -986,7 +989,7 @@ class LoopTest(ApiTest):
         sleep = loop_sleep(Done)
         fake = REDACT_CASES["cases"][2]
         with patch("deck.tools.sessions", lambda *_: (_ for _ in ()).throw(ValueError(fake["text"]))), \
-                patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), patch("deck.web.time.sleep", sleep), \
+                patch("deck.system.program", lambda name: f"/bin/{name}"), patch("deck.web.time.sleep", sleep), \
                 patch.dict(web.STATUS), contextlib.redirect_stderr(io.StringIO()) as printed, self.assertRaises(Done):
             web.loop(self.cfg)
             self.assertEqual(web.STATUS["error"], f"ValueError: {fake['redacted']}")
@@ -1013,7 +1016,7 @@ class UsageTest(ApiTest):
         self.addCleanup(web.SHUTTING.clear)
         with patch("deck.web.codex_quota", probe("codex", tools._codex)), \
                 patch("deck.web.claude_quota", probe("claude", tools._admission)), \
-                patch("deck.web.shutil.which", lambda name: None if name in missing else f"/bin/{name}"), \
+                patch("deck.system.program", lambda name: None if name in missing else f"/bin/{name}"), \
                 patch.object(web.SHUTTING, "wait", lambda _: web.SHUTTING.set()):
             web.limits_loop(self.cfg)
         web.SHUTTING.clear()
@@ -1063,13 +1066,119 @@ class UsageTest(ApiTest):
         self.cfg["projects"] = {}
         self.assertEqual(self.limits_pass(), [])
 
-    def test_a_session_stopped_at_claudes_limit_keeps_its_usage_read_after_its_project_leaves_claude(self):
+    def test_a_session_stopped_at_claudes_limit_is_held_for_retry_once_no_project_names_claude(self):
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
-        task, = self.tick()
-        tasks.save(task | {"rate_limited": "resets at 5"})
-        self.roles("copilot", "copilot")
-        self.assertEqual(self.limits_pass(), ["claude"])  # its wake waits for a reading taken after the reset
-        self.assertEqual(web.limits_view(self.cfg)["labels"], {})
+        self.tick()
+        demo = self.cfg["projects"]["demo"]
+        self.cfg["projects"]["other"] = demo | {"worker": demo["worker"] | {"agent": "claude"}}
+        with patch("deck.tools.rate_limited", return_value="You've hit your limit"):
+            task, = self.tick("blocked")
+            self.assertEqual((task["state"], task["rate_limited"]), ("working", "You've hit your limit"))
+            self.roles("copilot", "copilot")
+            task, = self.tick("blocked")
+            self.assertEqual(task["state"], "working")  # another project still has Claude's usage read, which wakes it
+            del self.cfg["projects"]["other"]
+            self.assertEqual(self.limits_pass(), [])
+            task, = self.tick("blocked")
+        self.assertEqual((task["state"], task["held_from"]), ("held", "working"))
+        self.assertIn("Claude stopped at a usage limit: You've hit your limit.", task["reason"])
+        self.assertIn("Retry", task["reason"])
+        tasks.retry(self.cfg, task)
+        self.assertEqual(tasks.get(1)["state"], "queued")  # for the project's worker now
+
+    def waiting_review(self):
+        """A task whose review waits for its reviewer's usage."""
+        tools._codex["at"] = 0
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        self.tick()
+        self.edit(tasks.get(1), "one\n")
+        self.tick("done")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["review_hold"]), ("reviewing", "Codex usage not read yet"))
+        return task
+
+    def turned_off(self, slots):
+        """The task whose review waits, a pass after its project's reviewer is turned off, with `slots` slots."""
+        task = self.waiting_review()
+        self.roles("claude", "")
+        self.cfg["max_parallel"] = slots
+        self.assertIsNone(web.agent_for(self.cfg, task))  # no agent to be missing or signed out
+        task, = self.tick("done")
+        return task["state"], "review_hold" in task, self.fake.reviews
+
+    def test_a_review_that_waits_is_skipped_once_its_project_has_no_reviewer(self):
+        self.assertEqual(self.turned_off(3), ("ready", False, []))
+
+    def test_a_review_that_waits_for_its_reviewer_and_a_slot_is_skipped_too(self):
+        self.assertEqual(self.turned_off(0), ("ready", False, []))
+
+    def test_retry_of_a_review_that_never_started_is_ready_once_its_project_has_no_reviewer(self):
+        task = self.waiting_review()
+        tasks.save(task | {"state": "held", "held_from": "reviewing", "reason": "`codex` is not signed in"})
+        self.roles("claude", "")
+        tasks.retry(self.cfg, tasks.get(1))
+        self.assertEqual((tasks.get(1)["state"], self.fake.reviews), ("ready", []))
+
+    def test_the_first_state_names_a_missing_agent_and_so_does_the_one_after_a_reload(self):
+        config.HOME.mkdir(parents=True, exist_ok=True)
+        self.roles("claude", "")
+        seen, server = [], MagicMock(server_port=0)
+        server.__enter__.return_value = server
+        server.serve_forever.side_effect = lambda: seen.append(web.state_view(self.cfg)["runner"])
+        with patch("deck.web.DeckServer", return_value=server), patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), \
+                patch("deck.system.program", lambda name: None), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()), patch("deck.web.loop"), patch("deck.web.limits_loop"), \
+                patch("deck.board.board_loop"), patch("deck.keep.loop"), patch("deck.tools.reap", return_value=[]), \
+                patch("deck.web.signal.signal"):
+            web.serving(self.cfg, 0)
+            tools.STOPPING.clear()
+            projects = {"demo": self.cfg["projects"]["demo"] | {"worker": self.cfg["projects"]["demo"]["worker"] | {"agent": "copilot"}}}
+            with patch("deck.config.load", return_value=self.cfg | {"projects": projects}):
+                web.reload(self.cfg)
+            seen.append(web.state_view(self.cfg)["runner"])
+        self.assertEqual([([row["name"] for row in runner["missing"]], runner["hold"]) for runner in seen],
+                         [(["claude"], None), (["copilot"], None)])
+
+    def test_on_windows_an_agent_in_a_quoted_folder_of_path_is_found_as_its_launcher_finds_it(self):
+        folder = Path(self.temp.name) / "npm;tools"
+        folder.mkdir()
+        (folder / "claude.cmd").write_text("@echo off\n", encoding="utf-8")
+        self.roles("claude", "")
+        with patch.object(system, "WINDOWS", True), \
+                patch.dict(os.environ, {"PATH": f'"{folder}";{Path(self.temp.name) / "elsewhere"}', "PATHEXT": ".exe;.cmd"}):
+            self.assertEqual(web.absent_agents(self.cfg), [])
+            self.assertEqual(web.reads_usage_of(self.cfg), ["claude"])
+            self.assertNotIn("claude", web.missing_agents())
+
+    def test_claudes_usage_is_the_queues_reason_only_for_work_it_holds_back(self):
+        self.roles("copilot", "claude")
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        with patch.dict(web.STATUS, hold="session window at 96% used", missing=[]):
+            self.assertEqual(web.queue_reason(self.cfg, tasks.load_all()), "Starts on the next pass, within 20 seconds.")
+            self.roles("claude", "codex")
+            self.assertIn("Waiting for Claude usage", web.queue_reason(self.cfg, tasks.load_all()))
+            tasks.save(tasks.get(1) | {"collect": True})  # it goes on with the session it has
+            self.assertIn("Starts on the next pass", web.queue_reason(self.cfg, tasks.load_all()))
+
+    def test_the_loop_logs_once_where_it_looked_for_a_missing_agent(self):
+        self.roles("claude", "")
+        path = self.folder()
+        with patch("deck.tools.SEARCHED", set()), contextlib.redirect_stderr(io.StringIO()) as log:
+            self.loop_pass(path)
+            self.loop_pass(path)
+        self.assertEqual(log.getvalue().count(f"`claude` is not on the deck's PATH, which is {path}"), 1)
+
+    def test_a_task_saved_with_the_folders_searched_is_shown_without_them(self):
+        call = self.api()
+        folders = os.pathsep.join(["/opt/one. Install it", "/opt/two"])
+        old = f"`claude` is not on the deck's PATH, which is {folders}. Install it, or restart the deck with its folder on that PATH"
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        for kept in ({"state": "held", "held_from": "queued", "reason": old}, {"state": "reviewing", "review_hold": old},
+                     {"state": "held", "reason": "Else", "history": [{"at": 1, "text": f"Fix checks did not start: {old}"}]}):
+            tasks.save(tasks.get(1) | kept)
+            shown = json.dumps([call("/api/state")[1]["tasks"], call("/api/task/1")[1], tasks.summary()])
+            self.assertNotIn("/opt/", shown)
+            self.assertIn("`claude` is not on the deck's PATH. Install it, or restart the deck", shown)
 
     def test_a_missing_claude_is_named_for_setup_with_its_install_command_and_is_no_hold(self):
         self.roles("claude", "")
@@ -1122,7 +1231,7 @@ class UsageTest(ApiTest):
 
 class AgentTest(ApiTest):
     def which(self, *missing):
-        return patch("deck.web.shutil.which", lambda name: None if name in missing else f"/bin/{name}")
+        return patch("deck.system.program", lambda name: None if name in missing else f"/bin/{name}")
 
     def pass_(self, *missing, listing=()):
         """One pass of the loop with `missing` not on the deck's PATH, where Claude lists the sessions in
@@ -1564,7 +1673,7 @@ class ServeTest(ApiTest):
                                  "copilot": demo | {"worker": {"agent": "copilot"}, "workflows": {"dev": "nowhere"}}}
         printed = io.StringIO()
         # The port cannot be had, so serve stops once it has read its settings, before it binds.
-        with patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), \
+        with patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), patch("deck.system.program", lambda name: f"/bin/{name}"), \
                 patch("deck.web.DeckServer", side_effect=OSError("Address already in use")), \
                 contextlib.redirect_stderr(printed), self.assertRaises(OSError):
             web.serve(self.cfg, 0)
@@ -1578,7 +1687,7 @@ class ServeTest(ApiTest):
         self.cfg["projects"]["demo"] |= {"workflows": {"dev": "build-it"}}
         unreadable = str(self.claude_skills / "build-it" / "SKILL.md")
         printed = io.StringIO()
-        with patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), \
+        with patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), patch("deck.system.program", lambda name: f"/bin/{name}"), \
                 patch("deck.tasks.has_skill", side_effect=PermissionError(13, "Permission denied", unreadable)), \
                 patch("deck.web.DeckServer", side_effect=OSError("Address already in use")), \
                 contextlib.redirect_stderr(printed), self.assertRaises(OSError) as ended:
@@ -1602,6 +1711,7 @@ class ServeTest(ApiTest):
         # It starts with neither Claude nor Codex on its PATH: the tasks that need one are held instead. It
         # looks up no host name: a slow lookup between bind and listen leaves the port bound but unanswered.
         with patch("deck.web.shutil.which", lambda name: None if name in ("claude", "codex") else f"/bin/{name}"), \
+                patch("deck.system.program", lambda name: None), \
                 patch("socket.getfqdn", lambda name="": looked_up.append(name) or name), \
                 patch("deck.web.loop", lambda cfg: None), patch("deck.web.limits_loop", lambda cfg: None), \
                 patch("deck.board.board_loop", lambda cfg, stop: None), patch("deck.keep.loop", lambda cfg, stop: None), \
@@ -1680,7 +1790,7 @@ class ServeTest(ApiTest):
 
         good = {"owner": "acme", "number": 1, "repo": "acme/widgets", "title": "Find out", "body": "Why?", "kind": "research",
                 "status": "s_ready"}
-        with patch("deck.web.DeckServer", server), patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), \
+        with patch("deck.web.DeckServer", server), patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), patch("deck.system.program", lambda name: f"/bin/{name}"), \
                 patch("deck.web.loop", lambda cfg: None), patch("deck.web.limits_loop", lambda cfg: None), \
                 patch("deck.board.board_loop", lambda cfg, stop: None), patch("deck.keep.loop", lambda cfg, stop: None), \
                 patch("deck.tools.reap", lambda path: []), patch.dict(web.DECK, managed=False), \

@@ -1491,6 +1491,19 @@ test("an agent in use that is not installed is a Setup row with its install comm
   assert.deepEqual(deckOf({ ...idle, missing: "x" }).setup, []);
 });
 
+test("the folders searched for a missing agent are kept for Check setup and are in no row of the sidebar", () => {
+  const report = { checks: [{ id: "agent-claude", label: "Agent claude: not installed; can work and review", ok: true, warn: true,
+                              fix: "brew install --cask claude-code", detail: "demo worker", searched: ["/opt/one", "/opt/two"] },
+                            { id: "agent-codex", label: "Agent codex: not installed", ok: true, searched: "x" }, null] };
+  const missing = [{ name: "claude", label: "Claude Code", install: "brew install --cask claude-code" }];
+  for (const live of [missing, []]) {  // the running deck's own row, or the check's alone
+    assert.doesNotMatch(JSON.stringify(deckOf({ ...idle, missing: live }, { report })), /\/opt\//);
+  }
+  assert.deepEqual(model.searchedFor({ report }), [{ label: "Agent claude: not installed; can work and review", fix: "brew install --cask claude-code",
+                                                   folders: ["/opt/one", "/opt/two"] }]);
+  assert.deepEqual([model.searchedFor(null), model.searchedFor({ error: "Traceback" })], [[], []]);
+});
+
 test("a deck that sends no labels has its sources shown by its own keys, and no agent named for them", () => {
   const { labels, ...bare } = limits;
   const rows = model.limitRows(bare, 1000);
