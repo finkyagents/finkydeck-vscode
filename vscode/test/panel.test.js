@@ -42,6 +42,7 @@ function taskPage(/** @type {any} */ saved) {
   return {
     sent,
     show: (/** @type {any} */ page) => listen({ data: { command: "render", page } }),
+    log: (/** @type {any} */ answer) => listen({ data: { command: "log", ...answer } }),
     panel: () => root.shown.find((node) => node.props.role === "tabpanel"),
     tablist: () => root.shown.find((node) => node.props.role === "tablist"),
     key: (/** @type {string} */ key) => root.shown.find((node) => node.props.role === "tablist").listeners.keydown({ key, preventDefault() {} }),
@@ -86,4 +87,14 @@ test("a tab the page falls back to asks for what it shows", () => {
   view.show(page([{ key: "toString", label: "To string" }, { key: "changes", label: "Changes" }, brief]));
   assert.equal(view.panel().props.id, "panel-changes");
   assert.ok(view.sent.some((message) => message.command === "changes"), "the changes are asked for");
+});
+
+test("a session with no output yet says so in place of a blank page", () => {
+  const view = taskPage({ tab: "session" });
+  view.show(model.taskPage({ id: 7, state: "working", title: "A task", status: "Working", session_id: "s1", prompt: "Do it." }));
+  const shown = () => view.panel().children.filter((node) => node && ["p", "pre"].includes(node.tag)).map((node) => node.children[0]);
+  view.log({ session: "s1", text: "\n", cut: 0 });
+  assert.deepEqual(shown(), ["This turn has written no output yet."]);
+  view.log({ session: "s1", text: "● Reading a.py", cut: 0 });
+  assert.deepEqual(shown(), ["● Reading a.py"]);
 });

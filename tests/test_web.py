@@ -284,6 +284,22 @@ class TaskCallTest(ApiTest):
                 patch("deck.web.shutil.which", lambda name: f"/bin/{name}"):
             self.assertEqual(call(f"/api/task/{task['id']}/log"), (200, {"text": f"● Read .env\n{fake['redacted']}\n"}))
 
+    def test_a_turn_s_messages_tool_calls_answers_and_errors_are_served_redacted(self):
+        call = self.api()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task |= {"session_id": f"deck-{task['id']}-1700000000", "worker": "copilot"}
+        tasks.save(task)
+        fake = REDACT_CASES["cases"][2]
+        events = [{"type": "assistant.message", "data": {"content": fake["text"]}},
+                  {"type": "tool.execution_start", "data": {"toolName": "bash", "arguments": {"command": fake["text"]}}}]
+        path = config.HOME / "tasks" / str(task["id"]) / "turns" / task["session_id"]
+        path.mkdir(parents=True)
+        for name, text in (("1.json", json.dumps({"began": 1700000000, "agent": "copilot", "told": fake["text"]})),
+                           ("1.jsonl", "".join(json.dumps(event) + "\n" for event in events)), ("1.log", fake["text"]), ("1.exit", "0")):
+            (path / name).write_text(text, encoding="utf-8")
+        text, safe = call(f"/api/task/{task['id']}/log")[1]["text"], fake["redacted"]
+        self.assertEqual(text.split("\n")[1:], [f"You: {safe}", f"● {safe}", f"● bash({safe})", safe])
+
     def test_a_tasks_findings_are_named_for_the_review_that_wrote_them(self):
         # A new round's review can finish on another agent before the loop records its verdict, while the
         # last round's verdict, by the first agent, still shows on the page.
