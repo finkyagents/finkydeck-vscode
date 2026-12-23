@@ -482,6 +482,15 @@ class WorkflowsDocTest(unittest.TestCase):
                       "when the project has a reviewer, `reviewer.agent`", "A failed run is not reviewed"):
             with self.subTest(words=words):
                 self.assertIn(words, rounds)
+        self.assertTrue(tasks.revises({"review_rounds": 2}, {"round": 3, "lint_fixes": 2}))
+        self.assertTrue(tasks.lint_revises({"lint_rounds": 2}, {"round": 9, "lint_fixes": 1}))
+        self.assertFalse(tasks.lint_revises({"lint_rounds": 2}, {"round": 3, "lint_fixes": 2}))
+        self.assertFalse(tasks.lint_revises({"lint_rounds": 2}, {"round": 1, "sent_back": {"round": 1}}))
+        readme = " ".join(read("README.md").split())
+        for name, text in (("workflows", rounds), ("README", readme)):
+            for words in ("`lint_rounds`", "uses up none of the `review_rounds`"):
+                with self.subTest(name=name, words=words):
+                    self.assertIn(words, text)
         spec = " ".join(section(read("docs/workflows.md"), "`spec`").split())
         self.assertIn("between the task's base and the branch", spec)
 

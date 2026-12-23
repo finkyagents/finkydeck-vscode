@@ -49,13 +49,18 @@ come first, and the skill's other steps, its conventions for code, tests and not
 
 ## Revision rounds
 
+A development task's work is linted first when the project has a `lint` command. A failed lint run starts a
+lint round: a new session with the end of the command's output, told to fix the cause. The deck starts up to
+`lint_rounds` of them for a task, and a lint round uses up none of the `review_rounds`. Past that cap, and after
+a round you sent back, a failed lint run comes to you as Ready, neither tested nor reviewed.
+
 A round's work is tested when the project has a `test` command. It is then reviewed when the project has a
 reviewer, `reviewer.agent` (see [Roles](settings.md#roles)), and the tests passed or there were none to run.
 A failed run is not reviewed: it starts a revision round or comes to you as Ready. When the test run fails, or
 the reviewer's findings include one at least as serious as `revise_on`, the deck starts a revision round by
-itself while the task has run fewer rounds than `review_rounds`. Past that, and after a round you sent back,
+itself while the task has run fewer rounds than `review_rounds`, lint rounds not counted. Past that, and after a round you sent back,
 the work comes to you as Ready, with the failed run or the findings. **Send back** on Ready work starts one
-more round with your note (see [Work](settings.md#work)).
+more round with your note and what the work came with: the failed lint run or tests, or the findings (see [Work](settings.md#work)).
 
 A revision round is a new session told that the work is already committed on the branch, to keep to the
 skill's conventions, to run none of its steps again and to do only what the note at the end of the brief

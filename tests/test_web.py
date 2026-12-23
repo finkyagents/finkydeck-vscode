@@ -287,6 +287,22 @@ class TaskCallTest(ApiTest):
                 patch("deck.system.program", lambda name: f"/bin/{name}"):
             self.assertEqual(call(f"/api/task/{task['id']}/log"), (200, {"text": f"● Read .env\n{fake['redacted']}\n"}))
 
+    def test_a_turn_s_messages_tool_calls_answers_and_errors_are_served_redacted(self):
+        call = self.api()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task |= {"session_id": f"deck-{task['id']}-1700000000", "worker": "copilot"}
+        tasks.save(task)
+        fake = REDACT_CASES["cases"][2]
+        events = [{"type": "assistant.message", "data": {"content": fake["text"]}},
+                  {"type": "tool.execution_start", "data": {"toolName": "bash", "arguments": {"command": fake["text"]}}}]
+        path = config.HOME / "tasks" / str(task["id"]) / "turns" / task["session_id"]
+        path.mkdir(parents=True)
+        for name, text in (("1.json", json.dumps({"began": 1700000000, "agent": "copilot", "told": fake["text"]})),
+                           ("1.jsonl", "".join(json.dumps(event) + "\n" for event in events)), ("1.log", fake["text"]), ("1.exit", "0")):
+            (path / name).write_text(text, encoding="utf-8")
+        text, safe = call(f"/api/task/{task['id']}/log")[1]["text"], fake["redacted"]
+        self.assertEqual(text.split("\n")[1:], [f"You: {safe}", f"● {safe}", f"● bash({safe})", safe])
+
     def test_a_tasks_findings_are_named_for_the_review_that_wrote_them(self):
         # A new round's review can finish on another agent before the loop records its verdict, while the
         # last round's verdict, by the first agent, still shows on the page.
@@ -467,7 +483,7 @@ class TaskCallTest(ApiTest):
         linting = tasks.get(1) | {"state": "linting"}
         tasks.save(linting)
         self.assertEqual(web.status(linting), ("active", "Linting"))
-        self.assertEqual(web.role_for(self.cfg, linting), None)  # a lint run starts no agent: a failure comes to you
+        self.assertEqual(web.role_for(self.cfg, linting), None)  # no result to start the worker on yet
         code, refused = call("/api/shutdown", "POST")
         self.assertEqual((code, [(task["id"], task["state"], task["state_label"]) for task in refused["busy"]]),
                          (409, [(1, "linting", "Linting")]))
@@ -1583,6 +1599,27 @@ class AgentTest(ApiTest):
         task, = self.pass_()
         self.assertEqual((task["state"], task["round"], len(self.fake.launched)), ("working", 2, 2))
         self.assertIn("on your commits and it failed", self.fake.launched[-1]["prompt"])
+
+    def test_a_failed_lint_run_waits_for_claude_before_its_lint_round(self):
+        call = self.api()
+        self.cfg["projects"]["demo"]["lint"] = "ruff check ."
+        self.fake.lint_runs = [1]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        with patch.object(system, "SANDBOX", True):
+            task, = self.tick()
+            self.edit(task, "one\n")
+            task, = self.tick("done")
+            self.assertEqual((task["state"], web.role_for(self.cfg, task)), ("linting", "worker"))
+            self.assertIsNone(web.role_for(self.cfg | {"lint_rounds": 0}, task))
+            with patch.object(tools, "running", return_value=True):
+                self.assertIsNone(web.role_for(self.cfg, task))
+            task, = self.pass_("claude")
+            self.assertEqual((task["state"], task["held_from"], task["round"], task.get("lint_fixes", 0), task["reason"]),
+                             ("held", "linting", 1, 0, INSTALL_CLAUDE))
+            code, shown = call(f"/api/task/{task['id']}/retry", "POST", {})
+            self.assertEqual((code, shown["state"]), (200, "linting"))
+            task, = self.pass_()
+        self.assertEqual((task["state"], task["round"], task["lint_fixes"], len(self.fake.launched)), ("working", 2, 1, 2))
 
     def test_a_review_that_asks_for_changes_waits_for_claude_before_its_revision_round(self):
         call = self.api()

@@ -65,11 +65,11 @@ event.
 |---|---|
 | `POST /api/task` `{project, kind, title, prompt, issue?}` | Queue a task, as the New task form does. `kind` is `research`, `dev`, `spec`, `decision` or `command`; `issue` is an optional issue number |
 | `GET /api/task/<id>` | One task with its report, the reviewer's findings, test run, tickets, brief and your answers. Once this round's lint run has ended, `lint` also has its `command`, exit `code` (`null` when it has none, as for a skipped run) and `output`, redacted. `findings` holds only the reviewer's |
-| `GET /api/task/<id>/log` | The worker session's output, redacted |
+| `GET /api/task/<id>/log` | The worker session's output, redacted. For Copilot, every turn, oldest first: when it began and how it ended, your words to it, what Copilot said, one line per tool call, and its errors |
 | `GET /api/task/<id>/changes` | The files changed since the task's base commit, untracked ones too, with lines added and removed |
 | `GET /api/task/<id>/file?side=base\|work&path=` | One changed file, as it was at the base commit or as it is in the worktree. Links, `..`, absolute paths and files over 1 MB are refused |
 | `POST /api/task/<id>/accept` | Push the branch and open the pull request |
-| `POST /api/task/<id>/revise` | Send ready work back for one round. Pass `{"note":"what to change"}` (up to 4,000 characters). You can omit the note when this round has failed tests or findings to pass on. |
+| `POST /api/task/<id>/revise` | Send ready work back for one round. Pass `{"note":"what to change"}` (up to 4,000 characters). You can omit the note when this round has a failed lint run, failed tests or findings to pass on. |
 | `POST /api/task/<id>/merge` | Merge the pull request with the project's `merge_method`. In a repository that allows auto-merge, GitHub merges it once its required checks pass, and the task stays open until then. Elsewhere it is a plain merge, which fails while the checks still run |
 | `POST /api/task/<id>/reject` | Stop the work and remove the worktree; the branch stays, so nothing committed is lost |
 | `POST /api/task/<id>/retry` | Try a held task again |
