@@ -21,9 +21,9 @@ ROOT = Path(__file__).resolve().parent.parent
 DOCS = ["README.md", "vscode/README.md", "SECURITY.md", "CONTRIBUTING.md",
         *sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "docs").glob("*.md"))]
 PLATFORM = "macOS and Windows (public preview)"
-# An inline link or image: its destination, which spaces may precede, then a title in quotes or parentheses, or
-# none. A backslash escapes a character of the title, its closing mark included.
-LINK = re.compile(r"""\[[^\]]*\]\(\s*([^)\s]+)(?:\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?\s*\)""")
+# An inline link or image: its destination, which spaces and one line ending may precede, then a title in quotes
+# or parentheses, or none. A backslash escapes a character of the title, its closing mark included.
+LINK = re.compile(r"""\[[^\]]*\]\([ \t]*(?:\n[ \t]*)?([^)\s]+)(?:\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?\s*\)""")
 IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
 HTML_TARGET = re.compile(r"""\b(?:href|src)=["']([^"']+)["']""")
 DEFINITION = re.compile(r"^ {0,3}\[[^\]]+\]: *(\S+)", re.MULTILINE)
@@ -41,7 +41,8 @@ def read(path):
 def prose(text):
     """The text outside code blocks and code spans, where a link is a link rather than an example of one."""
     text = re.sub(r"^```.*?^```", "", text, flags=re.MULTILINE | re.DOTALL)
-    text = re.sub(r"^(?: {4}|\t).*$", "", text, flags=re.MULTILINE)
+    # An indented line is code only after a blank line or a heading; after a line of text it continues it.
+    text = re.sub(r"(\A|^(?:#{1,6} .*|[ \t]*)\n)(?:(?: {4}|\t).*(?:\n|\Z))+", r"\1", text, flags=re.MULTILINE)
     return re.sub(r"`[^`\n]*`", "", text)
 
 
