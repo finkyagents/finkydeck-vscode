@@ -128,7 +128,7 @@ def look_for_agents(cfg):
     Called under tasks.LOCK, so a reload never has its answer replaced by a look at the roles from before it."""
     absent = absent_agents(cfg)
     for name in absent:
-        tools.log_searched(name, os.pathsep.join(system.path_folders()))
+        tools.log_searched(name, system.path_said(system.path_folders()))
     STATUS["missing"] = absent
     return absent
 

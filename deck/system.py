@@ -250,6 +250,14 @@ def path_folders():
     return [folder for folder in (entry.replace('"', "") for entry in entries) if folder]
 
 
+def path_said(folders):
+    """The folders of path_folders written as one PATH, so two lists that differ are never written alike: on Windows
+    a folder with a semicolon in its name is quoted, as PATH itself has it."""
+    if not WINDOWS:  # no folder of PATH holds the colon there
+        return os.pathsep.join(folders)
+    return ";".join(f'"{folder}"' if ";" in folder else folder for folder in folders)
+
+
 def program(name):
     """The file that starts the command `name` from a folder PATH lists, or None. On Windows only an ending of PATHEXT
     the deck can start counts, so VS Code's shell script `code` beside its code.cmd does not, which Python 3.12.0's
