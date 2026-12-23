@@ -34,7 +34,7 @@ At most 4 labels are paired at once; `python3 -m deck pair --list` names them.
 
 | Call | What it does |
 |---|---|
-| `GET /api/state` | Every task, the queue, the projects, this deck process (pid, start time, checkout, version, whether launchd runs it) and the usage windows. Each task carries its status line and the `actions` it allows |
+| `GET /api/state` | Every task, the queue, the projects, this deck process (pid, start time, checkout, version, whether launchd runs it) and the usage windows. Each task carries its status line, the `actions` it allows and, once the deck has linted it, `lint`: `{passed, round, seconds, skipped}` of its last lint run. `skipped` is true when the system has no sandbox to run the command in, and such a run counts as passed. A task never linted has no `lint` key |
 | `GET /api/events` | Server-Sent Events: `event: <topic>` with `data: {"rev": n}` whenever `tasks`, `status`, `limits`, `signin`, `boards` (the repositories whose boards `GET /api/boards` lists) or a board (`board:<owner>/<n>`) changes, and a `: ping` comment every 15 seconds. An event says only what changed; read it again. At most 8 streams are open at once, and a ninth gets 429. The stream ends when the deck stops |
 | `POST /api/pause`, `POST /api/resume` | Stop or restart taking queued work. Running work goes on |
 | `POST /api/config/reload` | Read `config.toml` again and apply every setting a running deck can change. Answers `{applied: [{scope, key}], restart: [key]}`; `restart` names changes that wait for the next start. A file the deck would refuse gets 409, and the deck keeps what it had |
@@ -63,7 +63,7 @@ event.
 | Call | What it does |
 |---|---|
 | `POST /api/task` `{project, kind, title, prompt, issue?}` | Queue a task, as the New task form does. `kind` is `research`, `dev`, `spec`, `decision` or `command`; `issue` is an optional issue number |
-| `GET /api/task/<id>` | One task with its report, the reviewer's findings, test run, tickets, brief and your answers |
+| `GET /api/task/<id>` | One task with its report, the reviewer's findings, test run, tickets, brief and your answers. Once this round's lint run has ended, `lint` also has its `command`, exit `code` (`null` when it has none, as for a skipped run) and `output`, redacted. `findings` holds only the reviewer's |
 | `GET /api/task/<id>/log` | The worker session's output, redacted |
 | `GET /api/task/<id>/changes` | The files changed since the task's base commit, untracked ones too, with lines added and removed |
 | `GET /api/task/<id>/file?side=base\|work&path=` | One changed file, as it was at the base commit or as it is in the worktree. Links, `..`, absolute paths and files over 1 MB are refused |

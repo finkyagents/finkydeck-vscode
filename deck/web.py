@@ -361,13 +361,21 @@ def status(task):
 
 
 def ready_status(task):
-    """Where a task ready for you stands: whether its tests and its reviewer passed it."""
+    """Where a task ready for you stands: whether its lint run, its tests and its reviewer passed it."""
     review, tests, reviewer = task.get("review"), task.get("tests"), tasks.agents_of(task)["reviewed_by"] or "the reviewer"
+    lint = task.get("lint")
+    if lint and lint["round"] != task["round"]:
+        lint = None  # the project had a lint command in an earlier round, and has none now
+    if lint and not lint["passed"]:
+        # A failed lint run hands the task over before the tests and the review, so theirs may be an earlier round's.
+        both = tests and not tests["passed"] and tests["round"] == task["round"]
+        return "warn", f"Yours to judge: lint {'and tests ' if both else ''}failed"
+    skipped = ", lint skipped" if lint and lint["skipped"] else ""
     if tests and not tests["passed"]:
-        return "warn", "Yours to judge: tests failed"
+        return "warn", f"Yours to judge: tests failed{skipped}"
     if review and review["verdict"] != "APPROVED":
-        return "warn", f"Yours to judge: {reviewer} still asks for changes"
-    return "good", "Ready to accept" + (f", {reviewer} approved" if review else "")
+        return "warn", f"Yours to judge: {reviewer} still asks for changes{skipped}"
+    return "good", "Ready to accept" + (f", {reviewer} approved" if review else "") + skipped
 
 
 def pr_status(task):
@@ -517,7 +525,23 @@ def task_view(task, cfg=None):
         "worktree": str(tasks.work(task)) if task.get("worktree") and tasks.work(task).exists() else None,
         "notes": notes(task), "actions": allowed(task, cfg), "tickets_task": task.get("tickets_task"),
         # Pull requests the session linked (a command task opens its own), other than the one Accept opened.
-        "pulls": [url for url in task.get("pulls", []) if url != task.get("pr")]}
+        "pulls": [url for url in task.get("pulls", []) if url != task.get("pr")]} | lint_view(task)
+
+
+def lint_view(task):
+    """The `lint` key of a task the deck has linted: its last run's summary; no key for any other task."""
+    lint = task.get("lint")
+    return {"lint": {key: lint[key] for key in ("passed", "round", "seconds", "skipped")}} if lint else {}
+
+
+def lint_detail(task):
+    """lint_view, with the command, exit code and output of this round's run once it has ended."""
+    try:
+        run = json.loads(tasks.lint_file(task).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return lint_view(task)
+    return {"lint": {"passed": run["passed"], "round": task["round"], "seconds": run["seconds"], "skipped": bool(run.get("skipped"))}
+            | {key: redact.redact(run[key]) for key in ("command", "code", "output")}}
 
 
 def attach_env(task, cfg):
@@ -559,7 +583,7 @@ def state_view(cfg):
 
 
 def task_detail(cfg, task):
-    """One task with what its page shows: report, the reviewer's findings, your answers and the brief."""
+    """One task with what its page shows: report, the reviewer's findings, lint and test runs, your answers and the brief."""
     findings, result = [], tasks.review_file(task)
     if result.is_file() and not tools.running(result):
         with contextlib.suppress(Hold):
@@ -578,7 +602,7 @@ def task_detail(cfg, task):
                                    "answers": [{"at": item["at"], "text": item["text"]} for item in task.get("messages", [])],
                                    "asked": task.get("asked") or "", "last": task.get("last") or "",
                                    "tests": tests,
-                                   "tickets": task.get("tickets", [])}
+                                   "tickets": task.get("tickets", [])} | lint_detail(task)
 
 
 def changes_view(cfg, task):

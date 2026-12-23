@@ -37,15 +37,15 @@ installs it, and **Retry** picks it up once it is there. Turn the reviewer off f
 ## How a task moves
 
 ```text
-issue or prompt ─▶ Queued ─▶ Working ─▶ Running tests ─▶ Reviewing ─▶ Ready for you ─▶ PR open ─▶ Merged
-                              (worker)    (sandbox)        (reviewer)   (you: Accept)     (you: Merge)
+issue or prompt ─▶ Queued ─▶ Working ─▶ Linting ─▶ Running tests ─▶ Reviewing ─▶ Ready for you ─▶ PR open ─▶ Merged
+                              (worker)   (sandbox)   (sandbox)        (reviewer)   (you: Accept)     (you: Merge)
 ```
 
 | State | What is happening | What you can do |
 |---|---|---|
 | Queued | Waiting for a free slot and room in the usage windows | Reject |
 | Working | The worker works in the task's own worktree | Attach when it asks something; Reject |
-| Linting | A dev task's project sets `lint`: that command runs in the worktree, in the same sandbox as the tests. A failure comes to you | Reject |
+| Linting | A dev task's project sets `lint`: that command runs in the worktree, in the same sandbox as the tests. A failure comes to you as Ready, before the tests and the review; where the system has no sandbox, the run is skipped | Reject |
 | Running tests | The project's `test` command runs in the worktree, in a sandbox | Reject |
 | Reviewing | The reviewer reads the change and the test result | Reject |
 | Ready for you | Report, findings and diff are on the task page | **Accept** opens a pull request, **Send back** asks for another round, **Reject** drops the task |
