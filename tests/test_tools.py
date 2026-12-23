@@ -4,6 +4,7 @@ Codex or GitHub: their command lines are faked, and the test sandbox runs for re
 
 import contextlib
 import ctypes
+import io
 import itertools
 import json
 import os
@@ -105,14 +106,16 @@ class ToolsTest(DeckTest):
 
 
 class MissingCommandTest(ToolsTest):
-    def test_a_command_that_is_not_on_the_path_is_a_hold_naming_it_and_the_folders_searched(self):
+    def test_a_command_that_is_not_on_the_path_is_a_hold_naming_it_and_the_log_names_the_folders_searched(self):
         folders = os.pathsep.join([str(self.repo / "one"), str(self.repo / "two")])
         for env in (None, {"PATH": folders}):  # the deck's own PATH, and one a command is given
             with self.subTest(env=env), patch.dict(os.environ, {"PATH": folders if env is None else str(self.repo)}), \
+                    patch("deck.tools.SEARCHED", set()), contextlib.redirect_stderr(io.StringIO()) as log, \
                     self.assertRaises(tools.Hold) as held:
                 tools.run(["no-such-agent", "stop", "id0"], env=env)
             self.assertIn("`no-such-agent` is not on the deck's PATH", str(held.exception))
-            self.assertIn(folders, str(held.exception))
+            self.assertNotIn(folders, str(held.exception))
+            self.assertIn(folders, log.getvalue())
 
     @unittest.skipIf(WINDOWS, "a first line starts no program on Windows")
     def test_a_command_whose_interpreter_is_gone_is_not_said_to_be_off_the_path(self):

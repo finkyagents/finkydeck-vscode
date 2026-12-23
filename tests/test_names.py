@@ -94,7 +94,8 @@ class AgentNames(unittest.TestCase):
 
     def test_limits_name_their_sources_and_the_agents_whose_usage_is_not_reported(self):
         cfg = config.DEFAULTS | {"projects": {"a": {"worker": {"agent": "copilot"}, "reviewer": {"agent": "codex"}},
-                                              "b": {"worker": {"agent": "claude"}, "reviewer": {"agent": ""}}}}
+                                              "b": {"worker": {"agent": "claude"}, "reviewer": {"agent": ""}},
+                                              "c": {"worker": {"agent": "claude"}, "reviewer": {"agent": "copilot"}}}}
         view = web.limits_view(cfg)
         self.assertEqual(view["labels"], {"claude": "Claude", "codex": "Codex"})
         self.assertEqual(view["unreported"], {"copilot": "Copilot"})

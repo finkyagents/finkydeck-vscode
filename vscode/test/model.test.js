@@ -1453,6 +1453,44 @@ test("limit rows take each source's label from the deck, and an agent that repor
   assert.match(model.statusBar({ runner, tasks: [] }).tooltip, /Codex CLI reviews wait: /);
 });
 
+const deckOf = (runner, setup = null) => model.deckModel({ state: { runner, tasks: [] }, offline: null, url: "u", now: 1000, versions: {}, setup });
+const idle = { paused: false, slots: 3, in_use: 0, idle: 0, hold: null, queue_reason: "", error: "", windows: [] };
+
+test("nothing in use or held leaves the sidebar no line at the top", () => {
+  const unread = { claude: [], codex: [], read_at: {}, stale: {}, hold: {}, error: {}, labels: {}, unreported: { copilot: "Copilot" } };
+  const deck = deckOf({ ...idle, missing: [], limits: unread });
+  assert.deepEqual([deck.waits, deck.codexHold, deck.setup], ["", "", []]);
+  assert.deepEqual(deck.limits.map((w) => [w.label, w.note]), [["Copilot", "usage not reported"]]);
+});
+
+test("a usage hold is labelled with the agent it is for", () => {
+  const deck = deckOf({ ...idle, hold: "session window at 96% used; new work waits at 75%", limits });
+  assert.deepEqual([deck.waitsLabel, deck.waits], ["Claude usage", "session window at 96% used; new work waits at 75%"]);
+  assert.match(model.statusBar({ runner: { ...idle, hold: "session window at 96% used", limits }, tasks: [] }).tooltip, /Claude usage: session window at 96%/);
+  assert.equal(deckOf({ ...idle, hold: "Full" }).waitsLabel, "Usage");  // a deck that names no agent
+});
+
+test("Usage limits has a row for each agent in use, one with no reading yet too", () => {
+  const deck = deckOf({ ...idle, limits: { ...limits, claude: [], read_at: { claude: null, codex: 800 }, stale: { claude: true, codex: true },
+                                           error: { claude: "Claude usage report unavailable" }, unreported: { copilot: "Copilot" } } });
+  assert.deepEqual(deck.limits.map((w) => [w.id, w.label, w.reported, w.note]),
+                   [["limit-claude", "Claude", false, "no usage reading"], ["limit-codex-five_hour", "Codex 5h", true, ""],
+                    ["limit-copilot", "Copilot", false, "usage not reported"]]);
+  assert.equal(deck.limits[0].why, "Claude usage report unavailable");
+});
+
+test("an agent in use that is not installed is a Setup row with its install command", () => {
+  const missing = [{ name: "claude", label: "Claude Code", install: "brew install --cask claude-code" }, { name: 5 }, null];
+  const report = { checks: [{ id: "agent-claude", label: "Agent claude: installed, 2.1.300", ok: true, fix: "", version: "2.1.300" },
+                            { id: "agent-codex", label: "Agent codex: installed, 0.99.0", ok: true, fix: "", version: "0.99.0" }] };
+  const deck = deckOf({ ...idle, missing }, { report });
+  assert.deepEqual(deck.setup.map((r) => [r.id, r.label, r.fix, r.optional, r.holds]),
+                   [["agent-claude", "Claude Code is not installed", "brew install --cask claude-code", true, true],
+                    ["agent-codex", "Agent codex: installed, 0.99.0", "", true, undefined]]); // the running deck's word, not an older check's
+  assert.equal(deck.waits, "");
+  assert.deepEqual(deckOf({ ...idle, missing: "x" }).setup, []);
+});
+
 test("a deck that sends no labels has its sources shown by its own keys, and no agent named for them", () => {
   const { labels, ...bare } = limits;
   const rows = model.limitRows(bare, 1000);
