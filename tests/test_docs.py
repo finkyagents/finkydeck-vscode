@@ -142,11 +142,23 @@ class GuidesTest(unittest.TestCase):
 
     def test_an_escaped_title_or_a_space_before_the_destination_cannot_hide_a_link(self):
         for inside in (r'''../SECURITY.md "Security \"policy\""''', "../SECURITY.md 'The deck\\'s policy'",
-                       r"../SECURITY.md (Security \(policy\))", " ../SECURITY.md", "\n  ../SECURITY.md"):
+                       r"../SECURITY.md (Security \(policy\))", " ../SECURITY.md", "\n  ../SECURITY.md",
+                       "\n    ../SECURITY.md", "\n\t../SECURITY.md"):
             with self.subTest(inside=inside):
                 found = targets(f"[Security]({inside})")
                 self.assertEqual(found, ["../SECURITY.md"])
                 self.assertIsNone(within("index.md", found[0]))
+
+    def test_a_blank_line_ends_the_paragraph_and_the_link_with_it(self):
+        for inside in ("\n\n../SECURITY.md", "\n \n../SECURITY.md", "\n\n    ../SECURITY.md"):
+            with self.subTest(inside=inside):
+                self.assertEqual(targets(f"[Security]({inside})"), [])
+
+    def test_a_link_in_an_indented_code_block_is_an_example(self):
+        block = "    [Security](../SECURITY.md)\n    [Security](../SECURITY.md)\n"
+        for before in ("", "Text.\n\n", "## Heading\n"):
+            with self.subTest(before=before):
+                self.assertEqual(targets(before + block), [])
 
     def test_the_quickstart_states_the_platforms_and_whose_instructions_it_links(self):
         start = " ".join(section(read("docs/index.md"), "New to FinkyDeck").split())
