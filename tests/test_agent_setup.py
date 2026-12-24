@@ -213,8 +213,10 @@ class ExampleTest(ProjectTest):
         home.start()
         self.addCleanup(home.stop)
         self.file = config.HOME / "config.toml"
-        # Which agents there are and who is signed in is the fixture's, never read from whoever runs the test.
-        for name, stand_in in (("system.program", lambda name: str(self.user / "bin" / name)),
+        # Which agents there are and who is signed in is the fixture's, never read from whoever runs the test. Git runs
+        # for real, and Windows starts it by the file system.program finds, so git's own file is still the one looked up.
+        look = system.program
+        for name, stand_in in (("system.program", lambda name: look(name) if name == "git" else str(self.user / "bin" / name)),
                                ("tools.exit_says", lambda *_: True), ("copilot.signed_in", lambda *_: True)):
             patcher = patch(f"deck.{name}", stand_in)
             patcher.start()
