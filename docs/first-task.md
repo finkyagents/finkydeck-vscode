@@ -241,11 +241,11 @@ first line:
 branch=deck/1-cover-three-slugify-cases
 git worktree list
 git diff --stat origin/main..."$branch"
-git diff --exit-code origin/main..."$branch" -- slug.py && echo "no commit on the branch changes slug.py"
+git diff --exit-code origin/main..."$branch" -- slug.py && echo "slug.py has no net committed changes since the merge base"
 ```
 
-The last line prints `no commit on the branch changes slug.py`, or the change to it. These commands see only what is
-committed on the branch, not an edit left in the worktree, so they do not replace **Changes**.
+The last line prints `slug.py has no net committed changes since the merge base`, or the change to it. These commands
+see only what is committed on the branch, not an edit left in the worktree, so they do not replace **Changes**.
 
 The task's page also has **Open worktree in new window…**, but do not use it in this walkthrough. VS Code trusts a
 folder inside a trusted one too, and you trusted `first-task` in step 2, so the new window would not be in Restricted
