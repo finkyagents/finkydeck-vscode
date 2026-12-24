@@ -98,17 +98,22 @@ class GuideTest(unittest.TestCase):
     def test_it_says_what_the_published_release_lacks(self):
         self.says_what_a_release_lacks(self.text, PUBLISHED.removeprefix("v"))
 
+    def test_what_the_published_release_lacks_links_to_the_development_build(self):
+        lacks = section(self.text, f"What release {PUBLISHED.removeprefix('v')} does not have")
+        self.assertIn("(#make-a-development-build)", lacks)
+
     def test_the_next_release_need_not_lack_what_this_one_does(self):
-        head = self.text.partition("\n## What release 0.3.0 does not have\n")[0].replace("0.3.0", "999.0.0")
-        head = head.replace("#what-release-030-", "#what-release-99900-")
-        self.says_what_a_release_lacks(f"{head}\n## What release 999.0.0 does not have\n\nNothing on this page.\n", "999.0.0")
+        self.text = ("# Get started\n\n[what it lacks](#what-release-99900-does-not-have)\n\n## 1. Install the extension\n\n"
+                     "## What release 999.0.0 does not have\n\n[Make a development build](#make-a-development-build).\n")
+        with patch(f"{__name__}.PUBLISHED", "v999.0.0"):
+            self.test_it_says_what_the_published_release_lacks()
+            self.test_what_the_published_release_lacks_links_to_the_development_build()
 
     def test_a_development_build_is_made_with_commands_on_this_page(self):
         build = section(self.text, "Make a development build")
         for words in ("git clone https://github.com/finkyagents/finkydeck-vscode", "-m deck vscode", "`py -m deck vscode`",
                       "**Developer: Reload Window**", "**FinkyDeck: Restart the deck**"):
             self.assertIn(words, build)
-        self.assertIn("(#make-a-development-build)", section(self.text, "What release 0.3.0 does not have"))
         self.assertNotIn("CONTRIBUTING.md#working-on-the-deck", self.text)  # the release's copy cannot build it
 
     def test_codex_is_offered_as_a_reviewer_only(self):
