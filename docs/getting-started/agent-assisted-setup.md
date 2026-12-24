@@ -59,9 +59,11 @@ If you have no shell, ask me to run each command below and paste what it prints.
    git remote -v | sed -nE '\#/\.\.?(\.git)?/? \((fetch|push)\)$#d; s#^([^[:space:]]+)[[:space:]]+(https://([^@/]+@)?github\.com/|ssh://git@github\.com(:22)?/|git@github\.com:)([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/? \((fetch|push)\)$#\1 \5 \6#p'
 6. Registered already? Find this checkout's Git root (git rev-parse --show-toplevel) and the GitHub repository of the
    remote the project would use: origin, unless I choose another. For every [projects.*] in config.toml, find the same
-   two. First work out its folder: a `path` starting with ~ is in my home. A relative `path` starts at the folder that
-   holds the deck's code, not this one: VS Code's finkydeck.deckDirectory if I set it, else runtime/current in that
-   home. If you cannot tell which, ask me which checkout that project is. Then take the folder's Git root and the
+   two. First work out its folder: a `path` starting with ~ is in my home. A relative `path` starts at the code folder
+   of the deck that runs, not this one: VS Code's finkydeck.deckDirectory if I set it. Else ask me how that deck was
+   started: the installed extension runs runtime/current in that home, an extension development host runs the checkout
+   it was opened from, and a `deck` command or a login agent may run another. If that does not settle the folder, ask
+   me which checkout that project is. Then take the folder's Git root and the
    repository of its own remote (its `remote`, else origin), listed by the command above with git -C <folder>. No other
    remote counts. If one project has this root or repository, propose a change to that one, not a second project. If
    several do, or their base, checks or roles conflict with what you found, ask me which stays. If a remote fetches from one repository and pushes to another, or which is meant is unclear, ask me.
@@ -151,7 +153,8 @@ the undo. If another file takes that name first, they stop with an error and no 
 config="$HOME/.finkydeck/config.toml"
 backup="$config.before-setup" n=2
 while [ -e "$backup" ]; do backup="$config.before-setup-$n" n=$((n+1)); done
-(umask 077; set -C; cat < "$config" > "$backup") && echo "Backup of $config: $backup"
+part=$(mktemp "$config.XXXXXX") && cat < "$config" > "$part" && link "$part" "$backup" && echo "Backup of $config: $backup"
+rm -f "$part"
 ```
 
 In PowerShell:
