@@ -1,0 +1,242 @@
+"""The guide for setting up with an agent's help, against the code: what its prompt names, each example configuration
+tried on throwaway checkouts, the commands it lists, what Check setup leaves out, and what a backup gives back."""
+
+import contextlib
+import io
+import json
+import os
+import re
+import shlex
+import shutil
+import tomllib
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from support import ProjectTest, command_line, git_checkout
+from test_docs import ROOT, read, section
+from test_guide import code, rows
+
+from deck import config, github, system, tasks, tools
+
+cli = command_line()
+GUIDE = "docs/getting-started/agent-assisted-setup.md"
+ONE, SPLIT, CUSTOM = "One repository", "Public code with private issues", "A configuration you already have"
+CLIENT = github.client  # the deck's own, which finds no sign-in in a test's empty Keychain
+
+
+def fenced(heading, language):
+    """The one block of `language` under a heading."""
+    block, = re.findall(rf"^```{language}\n(.*?)^```", section(read(GUIDE), heading), re.MULTILINE | re.DOTALL)
+    return block
+
+
+def sides(diff):
+    """config.toml before and after an example's diff, which shows the whole file."""
+    lines = diff.splitlines()
+    return tuple("".join(f"{line[1:]}\n" for line in lines if line[:1] != other) for other in "+-")
+
+
+def flat(text):
+    return " ".join(text.split())
+
+
+class PromptTest(unittest.TestCase):
+    def setUp(self):
+        self.prompt = fenced("The prompt", "text")
+        self.look, _, self.change = self.prompt.partition("PART 2")
+
+    def test_it_is_short_and_looks_before_it_changes(self):
+        self.assertLessEqual(len(self.prompt.splitlines()), 60)
+        self.assertIn("PART 1", self.look)
+        self.assertIn("CHANGE NOTHING", self.look)
+        self.assertRegex(self.change, r"\A[^\n]*ONLY AFTER I SAY YES")
+
+    def test_each_step_that_needs_consent_or_stays_yours_is_named(self):
+        asks, _, yours = flat(self.change).partition("Leave to me")
+        for words in ("trust", "permission", "command of this repository", "agent", "task"):
+            self.assertIn(words, asks)
+        for words in ("sign-ins", "device codes", "GitHub App", "labels", "token", "commit", "push"):
+            self.assertIn(words, yours)
+
+    def test_it_reads_the_installed_version_s_own_docs(self):
+        package = json.loads(read("vscode/package.json"))
+        self.assertIn(f"{package['publisher']}.{package['name']}@<version>", self.look)
+        self.assertIn(f"{package['repository']['url'].removesuffix('.git')}/tree/v<version>", self.look)
+        files = re.findall(r"\b(?:docs/)?[a-z.-]+\.(?:md|example\.toml)\b", self.look.partition("v<version>")[0])
+        self.assertLessEqual({"docs/settings.md", "docs/public-private.md", "config.example.toml"}, set(files))
+        for file in files:
+            self.assertTrue((ROOT / file).is_file(), file)
+
+    def test_the_filter_for_remotes_prints_no_token_and_nothing_it_does_not_know(self):
+        found = re.search(r"sed -nE 's#(.+?)#(.+?)#p'", self.look)
+        assert found is not None
+        known, shown = re.compile(found[1].replace("[^[:space:]]", r"\S").replace("[[:space:]]", r"\s")), found[2]
+        fake = "x" * 12
+        for url in (f"https://me:{fake}@github.com/octo-org/widget.git", "git@github.com:octo-org/widget.git"):
+            line = f"origin\t{url} (push)"
+            self.assertEqual(known.sub(shown, line), "origin octo-org/widget.git push")
+        for url in (f"https://me:{fake}@git.example.com/octo-org/widget", f"https://github.com/octo-org/widget?key={fake}"):
+            self.assertIsNone(known.search(f"origin\t{url} (fetch)"))  # -n prints no line it does not change
+
+    def test_it_asks_for_the_deny_list_public_code_needs(self):
+        with patch("deck.config.HOME", ROOT / "no-such-home"), self.assertRaisesRegex(tools.Hold, "has no deny list"):
+            tasks.deny_patterns({"projects": {"widget": config.PROJECT | {"repo": "o/r", "issues_repo": "o/plans"}}}, {"project": "widget"})
+        self.assertIn("Accept refuses public code without one", self.look)
+
+    def test_each_command_of_the_extension_is_one_it_has(self):
+        titles = {command["title"] for command in json.loads(read("vscode/package.json"))["contributes"]["commands"]}
+        named = re.findall(r"\*\*FinkyDeck: ([^*]+)\*\*", read(GUIDE)) + re.findall(r"FinkyDeck: ([A-Z][a-z]+(?: [a-z]+)*)", self.prompt)
+        self.assertLessEqual({"Check setup", "Restart the deck", "Add workspace folder as project", "Settings"}, set(named))
+        for name in named:
+            self.assertIn(name, titles)
+
+    def test_each_command_of_a_source_checkout_is_whole(self):
+        table = rows(section(read(GUIDE), "With the extension alone, or a source checkout"))
+        lines = [line for row in table for line in code(row[2]) if " -m deck " in line]
+        self.assertFalse([row for row in table if "-m deck" in row[1]])  # the extension alone has no command line
+        self.assertGreater(len(lines), 4)
+        for line in lines:
+            with self.subTest(line=line):
+                args = cli.parser().parse_args(shlex.split(line)[3:])
+                if getattr(args, "change", ""):
+                    change = json.loads(args.change)
+                    config.check(config.setting(change["scope"], change["key"]), change["value"])
+
+    def test_the_guides_lead_to_it(self):
+        self.assertIn("(getting-started/agent-assisted-setup.md)", section(read("docs/index.md"), "Guides"))
+        self.assertIn("(getting-started/agent-assisted-setup.md)", read("docs/getting-started.md"))
+
+
+class ExampleTest(ProjectTest):
+    """Each example's config.toml, over throwaway checkouts at the paths it names."""
+
+    def setUp(self):
+        super().setUp()
+        self.user = Path(self.temp.name).resolve() / "user"
+        home = patch.dict(os.environ, {"HOME": str(self.user), "USERPROFILE": str(self.user)})
+        home.start()
+        self.addCleanup(home.stop)
+        self.file = config.HOME / "config.toml"
+
+    def example(self, name):
+        """The example's file before and after its diff, with each checkout it names made."""
+        before, after = sides(fenced(name, "diff"))
+        for project in tomllib.loads(after)["projects"].values():
+            path = Path(project["path"]).expanduser()
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tools.git("remote", "add", "origin", f"https://github.com/octo-org/{path.name}.git", cwd=git_checkout(path))
+        return before, after
+
+    def loaded(self, text):
+        self.write_config(text)
+        return config.load()
+
+    def checks(self, text):
+        self.write_config(text)
+        return {item["id"]: item for item in cli.doctor()["checks"]}
+
+    def test_each_example_only_adds_and_passes_check_setup(self):
+        for name in (ONE, SPLIT, CUSTOM):
+            with self.subTest(name=name):
+                self.assertFalse([line for line in fenced(name, "diff").splitlines() if line.startswith("-")])
+                before, after = map(self.loaded, self.example(name))
+                kept = {key: after["projects"][key] for key in before["projects"]}
+                self.assertEqual(after | {"projects": kept}, before)
+                self.assertGreater(len(after["projects"]), len(kept))
+                self.assertEqual([item["label"] for item in cli.doctor()["checks"] if not item["ok"]], [])
+
+    def test_the_deck_s_own_commands_give_the_same_settings_and_keep_no_first_copy(self):
+        for name in (ONE, SPLIT, CUSTOM):
+            with self.subTest(name=name):
+                before, after = self.example(name)
+                self.write_config(before)
+                old = tomllib.loads(before).get("projects", {})
+                for project, table in tomllib.loads(after)["projects"].items():
+                    if project in old:
+                        continue
+                    self.file.with_name("config.toml.bak").unlink(missing_ok=True)
+                    config.add_project(table.pop("path"), project)
+                    self.assertFalse(self.file.with_name("config.toml.bak").exists())  # why the guide has you copy it
+                    for key, value in config.flatten("project", table, project).items():
+                        config.set_value("project", key, value, project)
+                self.assertEqual(config.load(), self.loaded(after))
+
+    def test_each_run_goes_where_the_guide_says(self):
+        for name, issues in ((ONE, "octo-org/widget"), (SPLIT, "octo-org/widget-planning")):
+            cfg = self.loaded(self.example(name)[1])
+            for kinds, checkout, pull in rows(section(read(GUIDE), name)):
+                for kind in kinds.lower().split(", "):
+                    with self.subTest(name=name, kind=kind):
+                        project = cfg["projects"][tasks.runs_in(cfg, issues, {"development": "dev"}.get(kind, kind)) or ""]
+                        self.assertEqual((project["path"], project["repo"]), (Path(code(checkout)[0]).expanduser(), code(pull)[0]))
+
+    def test_a_new_project_takes_the_deck_s_roles_and_nothing_of_another_project(self):
+        cfg = self.loaded(self.example(CUSTOM)[1])
+        api, widget = cfg["projects"]["api"], cfg["projects"]["widget"]
+        self.assertEqual((widget["worker"]["agent"], widget["worker"]["model"]), ("claude", "opus"))
+        self.assertEqual((widget["reviewer"]["agent"], cfg["reviewer"]["agent"]), ("", "codex"))
+        self.assertEqual((api["permission_mode"], widget["permission_mode"]), ("acceptEdits", config.PROJECT["permission_mode"]))
+        text = flat(section(read(GUIDE), "What the plan must tell you"))
+        self.assertIn(f"`{config.PROJECT['permission_mode']}` unless you set another", text)
+        self.assertIn("a new project takes none of them from another", text)
+        self.assertEqual(tasks.passed_env({"projects": {"api": {"pass_env": ["API"]}, "widget": {"pass_env": []}}}), ["API"])
+        self.assertIn("get the variables every project names", text)
+
+    def test_the_backup_gives_back_the_file_byte_for_byte(self):
+        before, after = self.example(CUSTOM)
+        self.write_config(f"# a note of mine\n{before}")
+        kept, backup = self.file.read_bytes(), self.file.with_name("config.toml.before-setup")
+        shutil.copy2(self.file, backup)
+        config.set_value("deck", "max_parallel", 4)
+        self.assertNotIn(b"a note of mine", self.file.read_bytes())  # why the guide wants a copy of its own
+        shutil.copy2(backup, self.file)
+        self.assertEqual(self.file.read_bytes(), kept)
+        self.assertNotEqual(config.load(), self.loaded(after))
+        self.assertIn(backup.name, section(read(GUIDE), "Back up"))
+
+    def test_doctor_s_output_before_the_sign_in_is_what_doctor_prints(self):
+        self.write_config(self.example(ONE)[1])
+        self.trust()
+        said = io.StringIO()
+        with patch("deck.github.client", CLIENT), contextlib.redirect_stdout(said), self.assertRaises(SystemExit) as ended:
+            cli.doctor_command(cli.parser().parse_args(["doctor", "--no-access"]))
+        self.assertEqual(ended.exception.code, 1)
+        printed = said.getvalue().replace(str(config.HOME), "~/.finkydeck").replace(str(self.user), "~")
+        printed = printed.replace("\\", "/").replace("'", "").replace(system.deck_line(""), "python3 -m deck ")
+        shown = fenced("Check", "text").replace("'", "").splitlines()
+        self.assertEqual({line[:4] for line in shown}, {"ok  ", "WARN", "FIX "})
+        for line in shown:
+            self.assertIn(line, printed.splitlines())
+
+    def test_what_check_setup_leaves_out_is_what_the_guide_lists(self):
+        ids = {"remote": "project-widget", "trust": "trust-widget-0", "labels": "labels-widget"}
+        after = self.example(ONE)[1]
+        self.assertLessEqual(set(ids.values()), set(self.checks(after)))
+        self.assertFalse(set(ids.values()) & set(self.checks(f"{after}unknown = 1\n")))
+        gone = self.checks(after.replace("projects/widget", "projects/gone"))
+        self.assertFalse(gone["project-widget"]["ok"])
+        self.assertFalse({"trust-widget-0", "labels-widget"} & set(gone))
+        copilot = self.checks(f'{after}worker.agent = "copilot"\nworkflows.dev = "no-such-skill"\n')
+        self.assertFalse({"trust-widget-0", "skill-widget-dev"} & set(copilot))
+        self.trust_record.unlink()
+        self.assertTrue(self.checks(after)["trust-widget-0"]["ok"])  # a record it cannot read passes
+        # A command that fails, a model no agent has and a missing deny list all pass.
+        never = f'{after.replace("make test", "false")}worker.model = "no-such-model"\nissues_repo = "octo-org/plans"\n'
+        self.assertFalse([item for item in self.checks(never).values() if not item["ok"]])
+        text = flat(section(read(GUIDE), "What the check leaves out"))
+        for words in ("cannot be loaded", "is not there", "Another agent than Claude Code", "cannot be read", "model names", "deny list",
+                      "`test`, `lint` and `prepare`"):
+            self.assertIn(words, text)
+
+    def test_the_summary_names_nothing_private(self):
+        summary = fenced("The closing summary", "text")
+        for words in ("Passed", "To fix", "Not checked", "Undo"):
+            self.assertIn(words, summary)
+        for private in ("octo-org", "widget", "~/projects", "@", "/Users/"):
+            self.assertNotIn(private, summary)
+
+
+if __name__ == "__main__":
+    unittest.main()
