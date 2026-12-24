@@ -15,7 +15,8 @@ git worktree and branch, and its result waits for you: you decide whether it bec
    extension, start the deck, add your project, connect GitHub and finish **Setup**. These guides' version of
    FinkyDeck needs macOS or Windows, desktop VS Code 1.90 or later, Python 3.11 or later and Git. The Marketplace may
    still have an older version that lacks some of it: see
-   [what release 0.3.0 does not have](getting-started.md#what-release-030-does-not-have).
+   [what release 0.3.0 does not have](getting-started.md#what-release-030-does-not-have). An agent can work out the
+   project's settings with you: [Set up with an agent's help](getting-started/agent-assisted-setup.md) has the prompt.
 2. **Know what it may do.** The worker runs as you, so read
    [what FinkyDeck trusts](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/SECURITY.md#what-finkydeck-trusts)
    before you run agents on a repository.
@@ -35,6 +36,7 @@ run the first one.
 | Guide | What it covers |
 |---|---|
 | [Get started](getting-started.md) | Installing FinkyDeck, connecting GitHub, a first task, and fixes for common problems |
+| [Set up with an agent's help](getting-started/agent-assisted-setup.md) | A prompt that has an agent read your project and propose its settings, what stays yours to do, and how to check and undo it |
 | [Your first development task](first-task.md) | One small task from its prompt to a diff you have read, with its starting files |
 | [The board](board.md) | Cards, filters, Run ready, Keep going, and how the board stays in sync |
 | [Workflows](workflows.md) | What a project's own stage skill is given and must do, and how to check a folder of them |
