@@ -10,10 +10,20 @@ the same by hand, follow [Get started](../getting-started.md).
   and press **Start the deck**. The first start writes `~/.finkydeck/config.toml`, the file this setup adds to.
 - **Use a checkout whose code you trust.** The agent reads the repository's own instructions, and your later tasks run
   its code as you.
-- **Start the agent in a mode that cannot write.** A prompt asks; only the mode enforces. In your project's folder, run
-  `claude --permission-mode plan`, `copilot --plan` or `codex --sandbox read-only`. Leave that mode only once you have
-  agreed to the change. Where the mode has no network, as in Codex's sandbox, allow the reading of the guides or give the
-  agent the files.
+- **Start the agent without the tools that write.** A prompt asks; only the tools it is given enforce. Plan mode is not
+  enough: Claude Code and Copilot CLI can still write there, plan files for one, and Copilot's can still call connected
+  tools. In your project's folder, start one of these:
+  - `claude --tools "Read,Glob,Grep,WebFetch" --disallowedTools "mcp__*" --strict-mcp-config`: no shell, no file edits
+    and no MCP tools. Hooks you or the project set up still run.
+  - `copilot --available-tools="view,grep,glob,web_fetch"`: the model sees these tools and no other.
+  - `codex --sandbox read-only --ask-for-approval never`: the sandbox stops its shell from writing or using the network,
+    and it cannot ask to leave. The sandbox does not cover MCP servers or connectors: if your Codex has any, take the
+    manual path below. Give it the three guides the prompt names, as files.
+- **Once you agree to the diff**, exit and continue the same conversation without those limits, approving each write:
+  `claude --continue --permission-mode manual`, `copilot --continue` or `codex resume --last`.
+- **Where you cannot start an agent that way**, use a chat that reaches nothing on your machine. Give it the prompt, the
+  three guides, what the prompt's commands print and a copy of `config.toml` with placeholders for home paths, accounts,
+  private repositories and ids. Then make the change yourself.
 - **Know what it costs and sends.** This session counts against that agent's plan, and what it reads, your settings
   file included, goes to its service. The prompt has it start no other agent.
 
@@ -25,18 +35,23 @@ checkout. Work in two parts, and stop after the first. Where the docs do not ans
 
 PART 1: LOOK, AND CHANGE NOTHING
 Only read. Do not run this repository's scripts, tests or installs, FinkyDeck's own commands, or another agent.
+If you have no shell, ask me to run each command below and paste what it prints.
 1. Version: `code --list-extensions --show-versions` lists finkyagents.finkydeck@<version>. If `code` is not found, ask
    me what the Extensions view says. Ask whether it is a development build: that has a release's number, so read the docs
    in the checkout it was built from instead.
 2. Docs: read docs/settings.md, docs/public-private.md and config.example.toml of that version, not of main, at
    https://github.com/finkyagents/finkydeck-vscode/tree/v<version>. If you cannot, stop and tell me. Propose only
    settings that its config.example.toml has.
-3. Settings: read config.toml in FinkyDeck's home, ~/.finkydeck unless I name another. Open no other file there. If it
-   is not there, stop: I have to press Start the deck first.
+3. Settings: read config.toml in FinkyDeck's home: FINKYDECK_HOME if set, else ~/.finkydeck, unless I name another.
+   Tell me the full path you read. Open no other file there. If it is not there, stop: I have to press Start the deck.
 4. Agents: see which of claude, copilot and codex are installed, with --version. Leave their sign-ins to Check setup.
 5. Project: from its instructions, README, build files and CI workflows, find the base branch and the test and lint
    commands. A remote's URL can hold a token, so never print one or .git/config. List the remotes on GitHub with
-   git remote -v | sed -nE 's#^([^[:space:]]+)[[:space:]].*github\.com[:/]([A-Za-z0-9._-]+/[A-Za-z0-9._-]+) \((fetch|push)\)$#\1 \2 \3#p'
+   git remote -v | sed -nE 's#^([^[:space:]]+)[[:space:]]+(https://([^@/]+@)?github\.com/|ssh://git@github\.com(:22)?/|git@github\.com:)([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/? \((fetch|push)\)$#\1 \5 \6#p'
+6. Registered already? Find the checkout's Git root (git rev-parse --show-toplevel) and its GitHub repository. Compare
+   both with every [projects.*] in config.toml: its path, and its remotes, listed by the command above with git -C <path>.
+   If one project has this checkout or repository, propose a change to that one, not a second project. If several do, or
+   their base, checks or roles conflict with what you found, ask me which stays.
 
 Assume one project: this checkout, with its issues in the same repository. Ask me only what you could not find:
 - Are the issues in another repository? If so, do I want its research run in a checkout of it, as a second project, and
@@ -45,8 +60,9 @@ Assume one project: this checkout, with its issues in the same repository. Ask m
 - If several checkouts, remotes or base branches fit, which one?
 
 Then show me:
-- The smallest diff to config.toml. Keep every setting and comment it has. Add `path`, and only settings that differ from
-  defaults. If there are no tests, leave `test` out and say so.
+- The smallest diff to config.toml. Keep every setting and comment it has. A new project takes `path`; add only settings
+  that differ from defaults. If there are no tests, leave `test` out and say so.
+  On Windows, add no `test` or `prepare`, and say so: the deck holds a task that has either, before it starts.
 - Any other file it needs, such as the deny list, and any skill of mine a kind of task needs.
 - For each kind of task: the checkout it changes and the repository its pull request opens in.
 - What the permission mode lets the worker do, and the agent and model of each role, with the setting each comes from.
@@ -55,14 +71,17 @@ Then show me:
 - How to back up, reload, check and undo.
 
 PART 2: ONLY AFTER I SAY YES TO THAT DIFF
-Copy config.toml to config.toml.before-setup beside it, or to a numbered name if that is taken. Then make exactly that
-change, by editing the file. Ask me again, each time, before you change trust or a permission mode, run a command of this
-repository, start an agent or a task, or write any other file.
+Copy the config.toml you read to config.toml.before-setup beside it, or, if that exists, to config.toml.before-setup-2,
+-3 and so on. Never write over one. Tell me the exact source and backup, and use those two in how to undo. Then make
+exactly that change, by editing the file. Ask me again, each time, before you change trust or a permission mode, run a
+command of this repository, start an agent or a task, or write any other file.
 Leave to me: sign-ins, device codes, trust prompts, the GitHub App and labels. Tell me which button to press. Never ask
 for, read or print a token, key or password. Do not commit my settings, push, or post anything anywhere.
-Have me run FinkyDeck: Check setup, then FinkyDeck: Restart the deck, and tell you what the check says. End with a
-summary: version, docs read, settings added, what passed, what to fix, what was not checked, how to undo. In it, put
-placeholders for home paths, accounts, private repositories and ids.
+Have me run FinkyDeck: Check setup, and tell you what it says. If config.toml cannot be loaded, fix it or have me copy
+the backup back, then have me check again. Only once it loads, have me run FinkyDeck: Restart the deck, then
+FinkyDeck: Check GitHub access, which Check setup leaves out. End with a summary: version, docs read, settings added,
+what passed, what to fix, what was not checked, how to undo. In it, put placeholders for home paths, accounts, private
+repositories and ids.
 ```
 
 The remotes' filter prints nothing for a URL it does not know, so a remote on another host is missing from its list and is
@@ -72,8 +91,8 @@ a question for you. PowerShell has no `sed`: there, read the remotes yourself an
 
 Say yes only once the plan has answered these. Each has a short answer here and its rules in the linked guide.
 
-- **Where each task runs.** Never in your own working copy: each task has a git worktree of its own, under
-  `~/.finkydeck/tasks/`, on a branch from the project's `base`. The *project* decides which repository that is, and the
+- **Where each task runs.** Never in your own working copy: each task has a git worktree of its own, at
+  `.claude/worktrees/deck-<task>` in the project's checkout, on a branch from the project's `base`. The *project* decides which repository that is, and the
   pull request opens in the repository of its `remote`. With private issues,
   [the kind of task decides the project](../public-private.md#where-each-run-goes).
 - **What it may do.** The worker runs as you, under the project's `permission_mode`: `auto` unless you set another. The
@@ -110,7 +129,9 @@ labels with the deck's sign-in. That is why the prompt leaves it to you.
 
 ### Back up
 
-In a terminal, unless the agent did it. Pick another name if that one is taken:
+In a terminal, unless the agent did it. Use the `config.toml` of your deck's home, `~/.finkydeck` unless you moved it.
+List what is there first, with `ls ~/.finkydeck`: if `config.toml.before-setup` exists, name yours
+`config.toml.before-setup-2`, or the next free number. Never write over an earlier backup, and note the name you used.
 
 ```sh
 cp -p ~/.finkydeck/config.toml ~/.finkydeck/config.toml.before-setup
@@ -124,8 +145,9 @@ does not write it, and saving a setting drops the comments you wrote by hand.
 ### Check, then reload
 
 After an edit by hand, run **FinkyDeck: Check setup** first. It reads the file itself, so a mistake shows while the
-running deck still has its old settings. Then run **FinkyDeck: Restart the deck**, which asks before it cuts a test run
-or a review short. The Settings tab and **FinkyDeck: Add workspace folder as project** reload a running deck themselves.
+running deck still has its old settings. If the file cannot be loaded, fix it or copy the backup back, and check again.
+Only once it loads, run **FinkyDeck: Restart the deck**: it stops the running deck before it starts the next one, and
+asks before it cuts a test run or a review short. The Settings tab and **FinkyDeck: Add workspace folder as project** reload a running deck themselves.
 
 ### Check
 
@@ -152,19 +174,21 @@ again. The buttons are **Create GitHub App**, **Trust folder** and **Sign in to 
 |---|---|---|
 | Every project | `config.toml` cannot be loaded | Fix what the row names, and check again |
 | Trust, labels and skills of a project | Its checkout is not there. Labels also when it has no GitHub repository to read them from | Correct `path` or `remote`, and check again |
-| What the GitHub App reaches | You are not signed in, or the deck is stopped | Sign in, then **FinkyDeck: Check GitHub access** |
+| What the GitHub App reaches | Always: Check setup does not ask GitHub | After the restart, **FinkyDeck: Check GitHub access** |
 | The App on the code repository | Its issues are in another repository | Look at the App's installation on GitHub |
 | Claude Code's trust | Another agent than Claude Code is the worker, or Claude Code's record cannot be read, which shows as passed | The first task says so |
 | Skills under `workflows` | The worker is the Copilot CLI | The first task's report |
-| That `test`, `lint` and `prepare` work, model names, the rules `add_dirs` needs, the deny list | Always. On Windows the check does fail on a `test` or `prepare` | A small first task, then Accept |
+| That `test`, `lint` and `prepare` work, model names, the rules `add_dirs` needs, the deny list | Always. On Windows the check does fail on a `test` or `prepare` | Nothing in setup: count them as not checked. Your own [first task](../getting-started.md#6-run-a-first-task) shows them |
 
 ### Undo
 
 1. Finish or reject the new project's tasks. A task whose project is gone cannot go on.
-2. Copy `config.toml.before-setup` back over `config.toml`, the paths of [the backup](#back-up) the other way round. If
+2. Copy the backup made for this change, under the exact name the agent told you or you chose, such as
+   `config.toml.before-setup-2`, back over the `config.toml` it came from. Another `config.toml.before-setup` may be from
+   an earlier setup. If
    you created the GitHub App or changed other settings since, take out only the diff's lines instead: the App's ids are
    in `config.toml` too, and an older copy does not have them.
-3. Run **FinkyDeck: Check setup**, then **FinkyDeck: Restart the deck**.
+3. Run **FinkyDeck: Check setup**, and once the file loads, **FinkyDeck: Restart the deck**.
 
 This undoes the settings alone. Labels, the GitHub App and its installation stay on GitHub until you delete them there,
 **FinkyDeck: Sign out of GitHub** drops the sign-in, and Claude Code keeps its trust in the folder.
@@ -218,11 +242,11 @@ last block goes, and research cards do not run. Decision and spec cards also nee
 | Research | `~/projects/widget-planning` | `octo-org/widget-planning` |
 
 The code project now counts as public, so Accept refuses until there is [a deny list](../public-private.md#the-deny-list).
-Write that file yourself: it is a list of your private names.
+Write that file yourself: it is a list of your private names. On Windows, leave `test` out here too.
 
 ### A configuration you already have
 
-*You answered: no review for this project. No test command was found, so none is set.*
+*You answered: no review for this project. No test command was found, so none is set, on any system.*
 
 ```diff
  max_parallel = 2
@@ -259,7 +283,7 @@ Runs: development in <code checkout>, pull requests in <code repository>. Review
 Passed: settings file, git checkout, GitHub remote
 To fix, by you: Trust folder, Create GitHub App, Sign in to GitHub
 Not checked: labels and the App's access (not signed in), the test command, the deny list
-Undo: copy config.toml.before-setup back, Check setup, Restart the deck
+Undo: copy <deck home>/config.toml.before-setup-2 over <deck home>/config.toml, Check setup, Restart the deck
 ```
 
 Then [run a first task](../getting-started.md#6-run-a-first-task) yourself. It uses your agents' plans, so it is no part

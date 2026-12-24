@@ -65,12 +65,13 @@ From here the sidebar's **Setup** lists what is still missing, each with its fix
 
 ## 3. Add your project
 
-Open your project's folder in VS Code, trust it when VS Code asks, and run
+To have a coding agent propose the project's settings, such as its test command, before anything is written, start with
+[the prompt for it](getting-started/agent-assisted-setup.md), not the command below. It also finds a project you already
+added.
+
+To add it yourself, open your project's folder in VS Code, trust it when VS Code asks, and run
 **FinkyDeck: Add workspace folder as project** from the Command Palette. Accept the name it offers or type another. A
 running deck takes the project at once.
-
-To have a coding agent propose the project's settings, such as its test command, before anything is written, use
-[the prompt for it](getting-started/agent-assisted-setup.md).
 
 ## 4. Connect GitHub
 
