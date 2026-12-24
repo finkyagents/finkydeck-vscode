@@ -109,6 +109,22 @@ class PromptTest(unittest.TestCase):
         for command in ("claude --continue --safe-mode --permission-mode manual", "codex resume --last --disable hooks"):
             self.assertIn(f"`{command}`", before)
 
+    def test_copilot_s_hooks_are_looked_for_in_the_folder_it_uses(self):
+        with patch.dict(os.environ, {"COPILOT_HOME": str(ROOT / "elsewhere")}):
+            self.assertEqual(tools.copilot_home(), ROOT / "elsewhere")
+        before = flat(section(read(GUIDE), "Before you start"))
+        self.assertIn("`COPILOT_HOME` where that is set, else `~/.copilot`", before)
+        self.assertIn("If you cannot check every one of these, take the manual path too", before)
+
+    def test_a_relative_project_path_is_read_from_the_deck_s_code_folder(self):
+        self.assertEqual(Path(config.anchored("widget")), config.CODE / "widget")
+        self.assertIn('path.join(home, "runtime", "current")', read("vscode/daemon.js"))
+        look = flat(self.look)
+        for words in ("A relative `path` starts at the folder that holds the deck's code, not this one",
+                      "finkydeck.deckDirectory", "runtime/current in that home", "ask me which checkout that project is"):
+            self.assertIn(words, look)
+        self.assertLess(look.index("A relative `path`"), look.index("git -C"))
+
     def test_it_uses_the_home_the_extension_uses(self):
         self.assertIn('cfg.get("home") || process.env.FINKYDECK_HOME', read("vscode/extension.js"))
         look = flat(self.look)
@@ -321,9 +337,38 @@ class ExampleTest(ProjectTest):
             self.assertIn(f"{file}.{name}", said)
         kept = [file.with_name(f"config.toml.before-setup{end}").read_text(encoding="utf-8") for end in ("", "-2", "-3")]
         self.assertEqual(kept, [f"max_parallel = {number}\n" for number in (1, 2, 3)])
+        self.assertFalse(file.with_name("config.toml.before-setup-3").stat().st_mode & 0o077)
         windows = fenced("Back up", "powershell")
-        self.assertIn("while (Test-Path $backup)", windows)
         self.assertIn("[IO.File]::Copy($config, $backup)", windows)  # it throws where Copy-Item writes over
+
+    @unittest.skipIf(os.name == "nt" or not shutil.which("sh"), "the block is for a POSIX shell")
+    def test_a_backup_that_appears_meanwhile_is_neither_written_over_nor_reported(self):
+        file = self.user / ".finkydeck" / "config.toml"
+        file.parent.mkdir(parents=True)
+        file.write_text("max_parallel = 2\n", encoding="utf-8")
+        lines = fenced("Back up", "sh").splitlines()
+        after_the_look, = [at + 1 for at, line in enumerate(lines) if line.startswith("while ")]
+        lines.insert(after_the_look, 'echo earlier > "$backup"')
+        # Some versions of cp succeed when -n skips the copy.
+        script = "\n".join(["cp() { :; }", *lines])
+        said = subprocess.run(["sh", "-c", script], capture_output=True, text=True, encoding="utf-8", check=False).stdout
+        self.assertNotIn("Backup of", said)
+        self.assertEqual(file.with_name("config.toml.before-setup").read_text(encoding="utf-8"), "earlier\n")
+
+    @unittest.skipUnless(shutil.which("pwsh") or shutil.which("powershell"), "the block is for PowerShell")
+    def test_the_powershell_backup_takes_brackets_in_a_path_as_they_are(self):
+        file = self.user / "Deck [work]" / "config.toml"
+        file.parent.mkdir(parents=True)
+        file.write_text("max_parallel = 2\n", encoding="utf-8")
+        earlier = file.with_name("config.toml.before-setup")
+        earlier.write_text("max_parallel = 9\n", encoding="utf-8")
+        first, rest = fenced("Back up", "powershell").split("\n", 1)
+        self.assertTrue(first.startswith("$config = "))
+        script = f"$config = '{file}'\n{rest}"
+        shell = shutil.which("pwsh") or shutil.which("powershell")
+        subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, check=True)
+        self.assertEqual(earlier.read_text(encoding="utf-8"), "max_parallel = 9\n")
+        self.assertEqual(file.with_name("config.toml.before-setup-2").read_bytes(), file.read_bytes())
 
     def test_doctor_s_output_before_the_sign_in_is_what_doctor_prints(self):
         self.write_config(self.example(ONE)[1])
