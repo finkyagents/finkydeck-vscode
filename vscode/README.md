@@ -47,8 +47,9 @@ installs it.
 
 ## Get started
 
-1. Install the extension from its `.vsix`: **Extensions: Install from VSIX…**, or
-   `code --install-extension finkydeck-<version>.vsix`. Reload the window.
+[The guide](../docs/getting-started.md) has each step in full, with GitHub's part and fixes for common problems.
+
+1. Install the extension from the Marketplace, or from a release's `.vsix` with **Extensions: Install from VSIX…**.
 2. Open **FinkyDeck** in the Activity Bar and press **Start the deck**. The first Start writes
    `~/.finkydeck/config.toml`, pairs this window with the deck, and runs the deck from its copy in
    `~/.finkydeck/runtime/`.

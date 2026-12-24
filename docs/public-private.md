@@ -1,15 +1,106 @@
 # Public code, private issues
 
-A project can keep its code in a public repository and its issues, plans and research in a private one.
-Set the project's `issues_repo` to the private repository:
+A project can keep its code in a public repository and its issues, plans and research in a private one. This page
+shows how to register your checkouts for that and for the two simpler layouts, then what the deck does to keep the
+private side private.
+
+## Choose a layout
+
+A project is one checkout the deck may change. For ordinary work, register the code checkout and nothing else. The
+examples use made-up repositories of `octo-org`; each block goes in `config.toml`.
+**FinkyDeck: Add workspace folder as project** writes a project's `path`, and the Settings tab the rest.
+
+### One repository
+
+The code and its issues are in one repository, public or private.
 
 ```toml
 [projects.widget]
-path = "~/projects/widget"           # a checkout of the public repository
-issues_repo = "octo-org/widget-planning"
+path = "~/projects/widget"  # a checkout of octo-org/widget
 ```
 
-With `issues_repo` set, the deck treats the project as **public**. A remote that fetches from one
+The App needs `octo-org/widget`. Name `workflows.spec` and `workflows.decision` only if you run those tasks: each
+needs a skill of your own, as the deck has no brief for them.
+
+### Public code with a private planning repository
+
+The code is public and its issues are private. Set `issues_repo` on the code project, and register the planning
+checkout as a project of its own, for research, decisions and specs.
+
+```toml
+[projects.widget]
+path = "~/projects/widget"  # a checkout of octo-org/widget, the public code
+issues_repo = "octo-org/widget-planning"
+
+[projects.widget-planning]
+path = "~/projects/widget-planning"  # a checkout of the private repository
+workflows.spec = "write-spec"  # your own skills; leave out what you do not run
+workflows.decision = "decide"
+```
+
+- **Access:** install the App on both repositories. It needs Issues on the private one, and Contents and Pull requests
+  on both. Keep both under one owner: the App can be installed only on the account it was made for.
+- **Deny list:** write [`deny/widget.txt`](#the-deny-list) before the first Accept, which refuses without it.
+- **Skills:** `workflows.spec` and `workflows.decision` go on the planning project, where those tasks run.
+
+A folder a session may read registers no project. Neither `add_dirs`, which lets a Claude Code worker read the plans
+(a Copilot project must leave it empty, or its tasks are held), nor `sandbox_read`, nor a `skills_path` in the planning checkout makes its research cards run. Only a
+`[projects.<name>]` block does.
+
+### Planning only
+
+All the work stays in the planning repository: research notes, decisions, documents, its own scripts.
+
+```toml
+[projects.widget-planning]
+path = "~/projects/widget-planning"  # a checkout of octo-org/widget-planning
+workflows.decision = "decide"
+```
+
+The App needs `octo-org/widget-planning`. No `issues_repo` and no deny list: the pull request stays beside its issue.
+With this layout a development card changes the planning checkout too, so do not use it for work on the code.
+
+### Where each run goes
+
+| Layout | Issue in | Run as | Checkout that changes | Pull request in |
+|---|---|---|---|---|
+| One repository | `octo-org/widget` | development, research, decision, spec | `~/projects/widget` | `octo-org/widget` |
+| Public code with a private planning repository | `octo-org/widget-planning` | development | `~/projects/widget` | `octo-org/widget` |
+| Public code with a private planning repository | `octo-org/widget-planning` | research, decision, spec | `~/projects/widget-planning` | `octo-org/widget-planning` |
+| Planning only | `octo-org/widget-planning` | development, research, decision | `~/projects/widget-planning` | `octo-org/widget-planning` |
+
+### Implementation work in the private repository
+
+In the split layout, **every development card goes to the public code**, also one whose work belongs in the planning
+repository, such as a script kept there. The deck cannot tell the two apart. For such an issue:
+
+1. Give it the `guarded` label, so that **Run ready** and **Keep going** leave it alone. Do not run its card as
+   development.
+2. Press **New task**, choose the planning project (`widget-planning`) and **Development**, and enter the issue's
+   number. The task works in the planning checkout, and its pull request opens there and says it closes the issue.
+   GitHub closes it when it merges into the repository's default branch. With another `base`, close the issue
+   yourself: until then, tickets that wait on it stay blocked.
+3. Write in the form what the worker needs. A task from the form carries the issue's number but not its text, and does
+   not assign the issue to you.
+
+### When a mapping is missing
+
+| What you see | What is missing |
+|---|---|
+| *widget only runs octo-org/widget-planning's dev tickets; add octo-org/widget-planning as a project to run its research issues* | The planning checkout is not a project. Add it |
+| *octo-org/widget is not the repository of a deck project; add it as a project first* | You ran an issue of the public repository. With `issues_repo` set, the code project takes issues only from the private one |
+| *Project widget-planning names no decision skill under workflows* | Name the skill in `workflows.decision`; for a spec, in `workflows.spec` |
+| *Public project widget has no deny list* | Write [the deny list](#the-deny-list), then Accept again |
+| A development card changed the planning checkout | `issues_repo` is not set on the code project. Reject the task, set it and run the card again |
+| Accept says the App is not installed on `octo-org/widget` | Install it there. Setup does not check the App on `octo-org/widget`, only on the repository the issues are in |
+
+The deck refuses settings in which two projects set the same `issues_repo`, as it could not tell where a development
+card should run. It does not refuse two projects whose checkouts are of one repository and set none: a card of that
+repository runs in the one listed last in `config.toml`.
+
+## What makes a project public
+
+With `issues_repo` set to another repository, the deck treats the project as **public**. A remote that fetches from one
 repository and pushes to another counts as public too. For a public project, the deck does two things:
 
 - **What it writes itself** leaves the private issue out: the branch name and its own commit messages
