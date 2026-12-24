@@ -3,11 +3,12 @@ a Run may choose, and what the deck checks again before it queues, starts, pushe
 
 import threading
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from test_web import ApiTest
 
-from deck import board, github, keep, tasks, tools
+from deck import board, config, github, keep, tasks, tools
 
 CODE, PRIVATE = "acme/code", "acme/widgets"
 
@@ -18,7 +19,23 @@ class DestinationTest(ApiTest):
         self.public()  # demo is the public code; widgets the private checkout its issues live in
         self.fake.login = "me"
         self.github.issue(5, "Sort the plan files", "kind:implementation")
+        self.clone = self.another_checkout("private")  # the private checkout is not the code's
+        self.cfg["projects"]["widgets"]["path"] = self.clone
         self.code, self.private = (self.place(name, repo) for name, repo in (("demo", CODE), ("widgets", PRIVATE)))
+
+    def another_checkout(self, name):
+        """A second clone of the test's origin, pushing where the first does."""
+        origin, clone = self.cfg["projects"]["demo"]["push_address"], Path(self.temp.name).resolve() / name
+        tools.git("clone", "-q", origin, clone, cwd=self.repo)
+        for key, value in (("user.email", "deck@example.invalid"), ("user.name", "Deck test"), ("core.autocrlf", "false")):
+            tools.git("config", key, value, cwd=clone)
+        return clone
+
+    def read_from_github(self, url):
+        """widgets as config.load reads it, its remote at `url` as the deck starts."""
+        tools.git("remote", "set-url", "origin", url, cwd=self.clone)
+        loaded = config.load({"projects": {"widgets": {"path": str(self.clone)}}})["projects"]["widgets"]
+        self.cfg["projects"]["widgets"] |= {key: value for key, value in loaded.items() if key not in config.PROJECT and key != "path"}
 
     def api(self):
         call = super().api()
@@ -26,7 +43,7 @@ class DestinationTest(ApiTest):
         return call
 
     def place(self, name, repo):
-        return {"project": name, "path": str(self.repo), "repo": repo}
+        return {"project": name, "path": str(self.cfg["projects"].get(name, {}).get("path", self.clone)), "repo": repo}
 
     def run_card(self, call, **sent):
         return call("/api/board/run", "POST", {"item": "PVTI_5", "kind": "dev"} | sent)
@@ -50,11 +67,12 @@ class DestinationTest(ApiTest):
                 ("two private checkouts", {"widgets": widgets, "demo": demo, "second": widgets}, [self.code, self.private, second]),
                 ("a private checkout that pushes elsewhere", {"demo": demo, "widgets": elsewhere}, [self.code]),
                 ("a push address the deck cannot name", {"demo": demo, "widgets": widgets | {"push_repo": ""}}, [self.code]),
+                ("a remote with two push URLs", {"demo": demo, "widgets": widgets | {"push_address": ""}}, [self.code]),
                 ("no project", {}, [])):
             with self.subTest(case):
                 self.assertEqual(tasks.destinations({"projects": configured}, "Acme/Widgets", "dev"), wanted)
         single = {"projects": {"one": demo | {"issues_repo": ""}}}
-        self.assertEqual(tasks.destinations(single, CODE, "dev"), [self.place("one", CODE)])
+        self.assertEqual(tasks.destinations(single, CODE, "dev"), [self.place("demo", CODE) | {"project": "one"}])
 
     def test_the_private_checkout_is_chosen_once_and_kept_to_the_merge(self):
         call = self.api()
@@ -66,6 +84,7 @@ class DestinationTest(ApiTest):
         self.fake.verdicts = ["REVISE"]  # one more round, which stays where the first was
         self.tick()
         self.assertNotIn("This repository is public", self.fake.launched[0]["prompt"])
+        self.assertEqual(self.fake.launched[0]["cwd"].parents[2], self.clone)
         self.edit(tasks.get(run["id"]), "one\n")
         for _ in range(3):
             task, = self.tick("done")
@@ -84,12 +103,26 @@ class DestinationTest(ApiTest):
         self.cfg["projects"]["widgets"]["repo"] = "acme/other"  # changed since the board was shown
         self.refused(call, "Refresh the board and choose again", destination=self.private)
 
-    def test_a_destination_that_changes_while_the_issue_is_assigned_queues_nothing(self):
+    def test_settings_that_change_while_the_issue_is_assigned_leave_a_task_held_for_the_confirmed_place(self):
+        other = self.another_checkout("other")
+        call = self.api()
+        widgets = self.cfg["projects"]["widgets"]
         def edit(*args, **kwargs):
-            self.cfg["projects"]["widgets"]["repo"] = CODE
+            self.cfg["projects"]["widgets"] = widgets | {"path": other, "repo": CODE}
         with patch.object(github, "edit_issue", edit):
-            code, answer = self.run_card(self.api(), destination=self.private)
-        self.assertEqual((code, tasks.load_all(), tasks.STARTING), (409, [], set()), answer)
+            code, run = self.run_card(call, destination=self.private)
+        self.assertEqual((code, tasks.STARTING), (200, set()), run)
+        task, = self.tick()
+        self.assertEqual((task["id"], task["state"], self.fake.launched), (run["id"], "held", []))
+        self.assertIn(f"queued for {PRIVATE}", task["reason"])
+
+    def test_a_project_removed_while_the_issue_is_assigned_still_leaves_its_task(self):
+        call = self.api()
+        def edit(*args, **kwargs):
+            del self.cfg["projects"]["widgets"]
+        with patch.object(github, "edit_issue", edit):
+            code, answer = self.run_card(call, destination=self.private)
+        self.assertEqual(([task["project"] for task in tasks.load_all()], tasks.STARTING), (["widgets"], set()), (code, answer))
 
     def test_a_guarded_issue_with_two_destinations_needs_one_named(self):
         self.github.issue(5, "Sort the plan files", "kind:implementation", "guarded")
@@ -150,6 +183,47 @@ class DestinationTest(ApiTest):
             with patch.dict(project, change), self.assertRaisesRegex(tools.Hold, f"was queued for {PRIVATE}"):
                 tasks.accept(self.cfg, task)
         self.assertNotIn(task["branch"], tools.git("ls-remote", "--heads", "origin", cwd=self.repo))
+
+    def test_a_task_neither_starts_nor_is_pushed_from_another_clone_of_its_repository(self):
+        other = self.another_checkout("other")
+        self.run_card(self.api(), destination=self.private)
+        project = self.cfg["projects"]["widgets"]
+        project["path"] = other
+        task, = self.tick()
+        self.assertEqual((task["state"], self.fake.launched), ("held", []))
+        self.assertIn(f"was queued in {self.clone}", task["reason"])
+        project["path"] = self.clone
+        tasks.retry(self.cfg, task)
+        self.tick()
+        self.assertEqual(self.fake.launched[0]["cwd"].parents[2], self.clone)
+        self.edit(tasks.get(1), "done\n")
+        for _ in range(3):
+            task, = self.tick("done")
+        project["path"] = other
+        with self.assertRaisesRegex(tools.Hold, "was queued in"):
+            tasks.accept(self.cfg, task)
+
+    def test_a_remote_changed_while_the_deck_runs_is_refused_at_run(self):
+        self.read_from_github("git@github.com:acme/widgets.git")
+        call = self.api()
+        tools.git("remote", "set-url", "origin", "git@github.com:acme/other.git", cwd=self.clone)
+        self.refused(call, "was changed since the deck read it", destination=self.private)
+
+    def test_a_push_url_added_while_the_deck_runs_is_refused_at_run(self):
+        self.read_from_github("git@github.com:acme/widgets.git")
+        call = self.api()
+        for url in ("git@github.com:acme/widgets.git", "git@github.com:acme/code.git"):
+            tools.git("remote", "set-url", "--add", "--push", "origin", url, cwd=self.clone)
+        self.refused(call, "was changed since the deck read it", destination=self.private)
+
+    def test_a_remote_changed_after_a_task_queued_holds_it_before_anything_is_fetched(self):
+        self.read_from_github("git@github.com:acme/widgets.git")
+        self.run_card(self.api(), destination=self.private)
+        tools.git("remote", "set-url", "origin", "git@github.com:acme/other.git", cwd=self.clone)
+        with patch.object(tasks, "fetch") as fetch:
+            task, = self.tick()
+        self.assertEqual((task["state"], self.fake.launched, fetch.call_count), ("held", [], 0))
+        self.assertIn("was changed since the deck read it", task["reason"])
 
 
 if __name__ == "__main__":
