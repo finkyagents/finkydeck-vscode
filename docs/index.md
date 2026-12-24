@@ -22,7 +22,9 @@ git worktree and branch, and its result waits for you: you decide whether it bec
 3. **Set up your project.** Choose its worker and reviewer, and on macOS its test command, in
    [Projects](settings.md#projects). Windows has no test sandbox yet, so there a task of a project with a test
    command is held.
-4. **Run a card.** [Open a board](board.md#opening-a-board), then
+4. **Try one task from start to finish.** [Your first development task](first-task.md) has the files, the prompt
+   and what to check before you accept anything. It needs no board.
+5. **Run a card.** [Open a board](board.md#opening-a-board), then
    [run one of its issues](board.md#acting-on-a-card).
 
 If your code and your issues are in two repositories, [choose a layout](public-private.md#choose-a-layout) before you
@@ -33,6 +35,7 @@ run the first one.
 | Guide | What it covers |
 |---|---|
 | [Get started](getting-started.md) | Installing FinkyDeck, connecting GitHub, a first task, and fixes for common problems |
+| [Your first development task](first-task.md) | One small task from its prompt to a diff you have read, with its starting files |
 | [The board](board.md) | Cards, filters, Run ready, Keep going, and how the board stays in sync |
 | [Workflows](workflows.md) | What a project's own stage skill is given and must do, and how to check a folder of them |
 | [Public code, private issues](public-private.md) | Which checkouts to register, running private issues in public code, and the deny list |
