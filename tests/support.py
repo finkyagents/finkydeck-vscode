@@ -123,6 +123,7 @@ class DeckTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.addCleanup(config.remote_repo.cache_clear)  # it caches by path, and each test's paths are new
         self.addCleanup(config.push_address.cache_clear)
+        self.addCleanup(config.reached.cache_clear)
 
     def write_config(self, text):
         config.HOME.mkdir(parents=True, exist_ok=True)

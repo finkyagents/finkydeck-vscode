@@ -553,7 +553,7 @@ def add(cfg, project, kind, title, prompt, issue=None, **extra):
     number = next_id(root)
     task = {"id": number, "project": project, "kind": kind, "title": title, "prompt": prompt,
             "issue": issue, "state": "queued", "round": 1, "created": time.time(),
-            "repos": config.repositories(cfg["projects"][project]), **extra}
+            "checkout": str(cfg["projects"][project]["path"]), "repos": config.repositories(cfg["projects"][project]), **extra}
     if issue:
         # Kept with the task: a later edit of issues_repo must not point its comment and close at another
         # repository's issue of the same number, nor drop the public rules from work already under way.
@@ -723,12 +723,13 @@ def runs_in(cfg, repo, kind):
 def destinations(cfg, repo, kind):
     """Where `kind` work on an issue of `repo` may run, as [{project, path, repo}], `repo` being where its pull request
     opens. The default (runs_in) is first. Development whose default is public code may also run in a checkout of the
-    issues' own repository, so work on the private side stays there: only one that is known to push there too."""
+    issues' own repository, so work on the private side stays there: only one whose remote has one push URL, to that
+    repository too, as Accept pushes to no other."""
     projects, default = cfg["projects"], runs_in(cfg, repo, kind)
     names = [default] if default else []
     if default and kind == "dev" and config.public(projects[default]):
         names += [name for name, item in projects.items()
-                  if not config.public(item) and set(config.repositories(item)) == {repo.lower()}]
+                  if not config.public(item) and set(config.repositories(item)) == {repo.lower()} and item.get("push_address")]
     return [{"project": name, "path": str(projects[name]["path"]), "repo": projects[name].get("repo") or ""} for name in names]
 
 
@@ -743,12 +744,30 @@ def settled(cfg, row, kind, chosen):
     if not allowed or (chosen is not None and chosen not in allowed):
         raise Hold(f"Issue #{number} cannot run in the place chosen: the deck's projects do not allow it now. Refresh the board "
                    "and choose again")
-    return chosen or allowed[0]
+    place = chosen or allowed[0]
+    unchanged(place["project"], cfg["projects"][place["project"]])
+    return place
+
+
+def unchanged(name, project):
+    """Hold if the project's remote, read now, no longer reaches what it did as the deck read it: the deck keeps that
+    first reading, and everything it decides about the project rests on it."""
+    loaded = project.get("reached")
+    if loaded is not None and config.reached.__wrapped__(str(project["path"]), project["remote"]) != loaded:
+        raise Hold(f"The remote {project['remote']} of project {name} was changed since the deck read it. Nothing was "
+                   "started or pushed. Point it back, or restart the deck so it reads it again.")
 
 
 def placed(cfg, task):
-    """Hold unless the task's project still fetches from and pushes to the repositories it did as the task queued."""
-    was, now = task.get("repos") or [], config.repositories(cfg["projects"][task["project"]])
+    """Hold unless the task's project is still the checkout it was as the task queued, fetching from and pushing to the
+    same repositories."""
+    project = cfg["projects"][task["project"]]
+    unchanged(task["project"], project)
+    checkout = task.get("checkout")
+    if checkout and checkout != str(project["path"]):
+        raise Hold(f"Project {task['project']} is now the checkout {project['path']}, and this task was queued in {checkout}. "
+                   "Nothing was started or pushed. Point the project back there, or reject the task and run it again.")
+    was, now = task.get("repos") or [], config.repositories(project)
     if any(then and then != current for then, current in zip(was, now, strict=False)):
         fetches, pushes = (repo or "an address not on GitHub" for repo in now)
         raise Hold(f"Project {task['project']} now fetches from {fetches} and pushes to {pushes}, and this task was queued for "
@@ -848,8 +867,9 @@ def run_issue(cfg, row, kind, takeover=(), me=None, board=None, guard=None, dest
     is a new Taken, so nobody is unassigned without being shown first. `me` is your login as the board read
     it; the issue is assigned to the account its edit is made as, the one the deck is signed in as now. `board` the
     card's {key, project_id, item_id}, kept on the task for the Status sync; `guard`, called under the
-    lock, refuses when the deck is stopping. `destination` is the one of destinations you chose, checked here and once
-    more as the task queues; None is the default.
+    lock, refuses when the deck is stopping. `destination` is the one of destinations you chose, checked here; None is
+    the default. The task queues for the project as it was then, even if the settings change while GitHub is asked:
+    the issue is edited by now, and start holds the task if its place is no longer that one.
 
     Call it without LOCK held. It reserves the issue under LOCK, so two Runs never queue it twice, runs
     the GitHub edit outside it, so a slow GitHub never holds up the loop or the API, then queues under LOCK."""
@@ -869,6 +889,7 @@ def run_issue(cfg, row, kind, takeover=(), me=None, board=None, guard=None, dest
         others = sorted(person for person in row["assignees"] if not me or person.lower() != me.lower())
         if others and sorted(person.lower() for person in others) != confirmed:
             raise Taken(number, others)
+        cfg = cfg | {"projects": cfg["projects"] | {project: dict(cfg["projects"][project])}}  # as confirmed
         STARTING.add(key)
     try:
         # Read before the issue is assigned, so an issue the deck cannot read is left as it was.
@@ -881,7 +902,6 @@ def run_issue(cfg, row, kind, takeover=(), me=None, board=None, guard=None, dest
         with LOCK:
             # Queued even when the deck began stopping meanwhile: the issue is assigned already, and the
             # task waits in the queue for the next start.
-            settled(cfg, row, kind, destination)  # the settings may have changed while GitHub was asked
             # The issue's text goes in the brief, as the session may have no gh, or no sign-in to read it with. It is
             # kept apart from the prompt, which a pull request's body may fall back to (pr_body).
             return add(cfg, project, kind, f"#{number} {row['title']}"[:120],

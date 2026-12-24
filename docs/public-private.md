@@ -82,9 +82,10 @@ the planning repository, such as a script kept there. The deck cannot tell the t
    yourself: until then, tickets that wait on it stay blocked.
 
 The deck offers a private checkout only when it is a project of its own whose remote both fetches from and pushes to the
-issues' repository, and it checks the choice again before it queues the task. The task stays with that project through
-each round, **Retry**, **Accept** and **Merge**. If the project's remote changes to another repository meanwhile, the
-deck holds the task rather than start it or push it there.
+issues' repository, with one push URL, and it checks the choice again before it queues the task. The task stays with that
+project through each round, **Retry**, **Accept** and **Merge**. The deck holds it, rather than start it or push, if the
+project has become another checkout or repository meanwhile, or if its remote changed since the deck read it. That holds
+too when the settings change while **Run** is assigning the issue.
 
 **Run ready** and **Keep going** ask nothing per ticket and always use the public code. Before you use either on an
 epic, give each ticket whose work is private the `guarded` label (`labels.guarded`): both leave it to its own **Run**.
@@ -103,9 +104,10 @@ not its text, does not assign the issue to you and does not label it: add `guard
 | *widget only runs octo-org/widget-planning's dev tickets; add octo-org/widget-planning as a project to run its research issues* | The planning checkout is not a project. Add it |
 | *octo-org/widget is not the repository of a deck project; add it as a project first* | You ran an issue of the public repository. With `issues_repo` set, the code project takes issues only from the private one |
 | *Project widget-planning names no decision skill under workflows* | Name the skill in `workflows.decision`; for a spec, in `workflows.spec` |
-| **Run** offers no private checkout for a development card | The planning checkout is not a project, or its remote pushes to another address than the issues' repository on GitHub |
+| **Run** offers no private checkout for a development card | The planning checkout is not a project, or its remote has more than one push URL, or one other than the issues' repository on GitHub |
 | *cannot run in the place chosen* | A project or its remote changed since the board was read. Refresh the board and choose again |
-| *Project widget-planning now fetches from … and pushes to …* | The project's remote changed after the task was queued. Point it back and restart the deck, then **Retry** or **Accept** again; or reject the task |
+| *The remote origin of project widget-planning was changed since the deck read it* | Point the remote back, or restart the deck so it reads it again |
+| *Project widget-planning now fetches from … and pushes to …*, or *is now the checkout …* | The project was pointed elsewhere after the task was queued. Point it back and reload the settings, restarting the deck if you changed the remote, then **Retry** or **Accept** again; or reject the task |
 | *Public project widget has no deny list* | Write [the deny list](#the-deny-list), then Accept again |
 | A development card changed the planning checkout | `issues_repo` is not set on the code project. Reject the task, set it and run the card again |
 | Accept says the App is not installed on `octo-org/widget` | Install it there. Setup does not check the App on `octo-org/widget`, only on the repository the issues are in |

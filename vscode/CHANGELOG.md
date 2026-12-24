@@ -11,7 +11,8 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   issues from a private repository, development can now also run in that repository's own checkout: choose it in the
   same question. The issue is then labelled guarded, so that **Run ready** and **Keep going**, which now say where they
   work too, never take it to the public code. The **New task** form names the checkout and the repository as well.
-- A task is held, not started or pushed, when its project's remote points to another repository than when it was queued.
+- A task is held, not started or pushed, when its project has become another checkout or repository than when it was
+  queued, or its remote changed while the deck was running.
 - A task's page has an **Attempts** tab: for each session and review, the model and effort the deck requested, the
   setting they came from, and what the agent's own records show it ran on, with its helpers apart. What the records do
   not show reads `unknown`, as for every Codex review. The page's header has the latest session and review, and says

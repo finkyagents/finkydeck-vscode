@@ -114,7 +114,7 @@ class DestinationTest(ApiTest):
         self.assertEqual((code, tasks.STARTING), (200, set()), run)
         task, = self.tick()
         self.assertEqual((task["id"], task["state"], self.fake.launched), (run["id"], "held", []))
-        self.assertIn(f"queued for {PRIVATE}", task["reason"])
+        self.assertIn(f"was queued in {self.clone}", task["reason"])
 
     def test_a_project_removed_while_the_issue_is_assigned_still_leaves_its_task(self):
         call = self.api()
