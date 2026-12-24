@@ -19,8 +19,9 @@ the same by hand, follow [Get started](../getting-started.md).
     run: if you have any, take the manual path below.
   - `copilot --available-tools="view,grep,glob,web_fetch"`: the model sees these tools and no other. Copilot has no
     switch for hooks in one session, so if you, the project or a plugin has any hook, take the manual path below. Look in
-    `hooks/` and `settings.json` in `~/.copilot`, in the project's `.github/hooks/`, `.github/copilot/` and
-    `.claude/settings*.json`, at your installed plugins and at your organization's policy.
+    `hooks/` and `settings.json` in Copilot's own folder (`COPILOT_HOME` where that is set, else `~/.copilot`), in the
+    project's `.github/hooks/`, `.github/copilot/` and `.claude/settings*.json`, at your installed plugins and at your
+    organization's policy. If you cannot check every one of these, take the manual path too.
   - `codex --disable hooks --sandbox read-only --ask-for-approval never`: the sandbox stops its shell from writing or
     using the network, and it cannot ask to leave. It does not cover MCP servers or connectors: if your Codex has any, or
     your organization manages its hooks, take the manual path below. Give it the three guides the prompt names, as files.
@@ -58,10 +59,12 @@ If you have no shell, ask me to run each command below and paste what it prints.
    git remote -v | sed -nE '\#/\.\.?(\.git)?/? \((fetch|push)\)$#d; s#^([^[:space:]]+)[[:space:]]+(https://([^@/]+@)?github\.com/|ssh://git@github\.com(:22)?/|git@github\.com:)([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/? \((fetch|push)\)$#\1 \5 \6#p'
 6. Registered already? Find this checkout's Git root (git rev-parse --show-toplevel) and the GitHub repository of the
    remote the project would use: origin, unless I choose another. For every [projects.*] in config.toml, find the same
-   two: the root of its path, and the repository of its own remote (its `remote`, else origin), listed by the command
-   above with git -C <path>. No other remote counts. If one project has this root or repository, propose a change to that
-   one, not a second project. If several do, or their base, checks or roles conflict with what you found, ask me which
-   stays. If a remote fetches from one repository and pushes to another, or which is meant is unclear, ask me.
+   two. First work out its folder: a `path` starting with ~ is in my home. A relative `path` starts at the folder that
+   holds the deck's code, not this one: VS Code's finkydeck.deckDirectory if I set it, else runtime/current in that
+   home. If you cannot tell which, ask me which checkout that project is. Then take the folder's Git root and the
+   repository of its own remote (its `remote`, else origin), listed by the command above with git -C <folder>. No other
+   remote counts. If one project has this root or repository, propose a change to that one, not a second project. If
+   several do, or their base, checks or roles conflict with what you found, ask me which stays. If a remote fetches from one repository and pushes to another, or which is meant is unclear, ask me.
 
 Assume one project: this checkout, with its issues in the same repository. Ask me only what you could not find:
 - Are the issues in another repository? If so, do I want its research run in a checkout of it, as a second project, and
@@ -142,13 +145,13 @@ labels with the deck's sign-in. That is why the prompt leaves it to you.
 In a terminal, unless the agent did it. In the first line, put the `config.toml` of the home your extension uses: the
 `finkydeck.home` setting, else `FINKYDECK_HOME`, else `~/.finkydeck`. The commands take the first free name, so an
 earlier backup stays (`config.toml.before-setup`, then `config.toml.before-setup-2` and so on), and print it: note it for
-the undo.
+the undo. If another file takes that name first, they stop with an error and no backup is made: run them again.
 
 ```sh
 config="$HOME/.finkydeck/config.toml"
 backup="$config.before-setup" n=2
 while [ -e "$backup" ]; do backup="$config.before-setup-$n" n=$((n+1)); done
-cp -n -p "$config" "$backup" && echo "Backup of $config: $backup"
+(umask 077; set -C; cat < "$config" > "$backup") && echo "Backup of $config: $backup"
 ```
 
 In PowerShell:
@@ -156,7 +159,7 @@ In PowerShell:
 ```powershell
 $config = "$HOME\.finkydeck\config.toml"
 $backup = "$config.before-setup"; $n = 2
-while (Test-Path $backup) { $backup = "$config.before-setup-$n"; $n++ }
+while (Test-Path -LiteralPath $backup) { $backup = "$config.before-setup-$n"; $n++ }
 [IO.File]::Copy($config, $backup); if ($?) { "Backup of ${config}: $backup" }
 ```
 
