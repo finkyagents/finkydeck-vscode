@@ -13,11 +13,13 @@ from unittest.mock import patch
 from support import DeckTest, ProjectTest, git_checkout
 from test_docs import PUBLISHED, read, section, shipped_sources
 
-from deck import board, config, onboard, preflight, system, tasks, tools
+from deck import board, config, onboard, preflight, system, tasks, tools, workers
 
 GUIDE, LAYOUTS = "docs/getting-started.md", "docs/public-private.md"
 SPLIT = "Public code with a private planning repository"
 KINDS = {"development": "dev", "research": "research", "decision": "decision", "spec": "spec"}
+# What each published release lacks. A later one's list is added here once the guide is rewritten for it.
+GAPS = {"0.3.0": ("Windows", "personal account", "`lint`", "`finkydeck.path`", "Issue fields")}
 # Bold names in the steps that are GitHub's or VS Code's own, not the extension's.
 ELSEWHERE = {"Install", "Extensions: Install from VSIX...", "Enable Device Flow", "Install it"}
 
@@ -86,14 +88,54 @@ class GuideTest(unittest.TestCase):
             self.assertIn("the deck cannot run it on this system", tasks.lint_told(cfg, {"kind": "dev", "project": "widget"}))
         self.assertIn("skipped", told["lint"])
 
-    def test_it_says_what_the_published_release_lacks(self):
-        # Once another release is published this names the wrong one: say what that one lacks, or take the part out.
-        version = PUBLISHED.removeprefix("v")
-        self.assertIn(f"\n## What release {version} does not have\n", self.text)
-        lacks = section(self.text, f"What release {version} does not have")
-        for words in ("Windows", "personal account", "`lint`", "`finkydeck.path`", "Issue fields"):
+    def says_what_a_release_lacks(self, text, version):
+        self.assertIn(f"\n## What release {version} does not have\n", text)
+        lacks = section(text, f"What release {version} does not have")
+        for words in GAPS.get(version, ()):
             self.assertIn(words, lacks)
-        self.assertIn("(#what-release-", self.text.partition("\n## 1.")[0])
+        self.assertIn(f"(#what-release-{version.replace('.', '')}-does-not-have)", text.partition("\n## 1.")[0])
+
+    def test_it_says_what_the_published_release_lacks(self):
+        self.says_what_a_release_lacks(self.text, PUBLISHED.removeprefix("v"))
+
+    def test_the_next_release_need_not_lack_what_this_one_does(self):
+        head = self.text.partition("\n## What release 0.3.0 does not have\n")[0].replace("0.3.0", "999.0.0")
+        head = head.replace("#what-release-030-", "#what-release-99900-")
+        self.says_what_a_release_lacks(f"{head}\n## What release 999.0.0 does not have\n\nNothing on this page.\n", "999.0.0")
+
+    def test_a_development_build_is_made_with_commands_on_this_page(self):
+        build = section(self.text, "Make a development build")
+        for words in ("git clone https://github.com/finkyagents/finkydeck-vscode", "-m deck vscode", "`py -m deck vscode`",
+                      "**Developer: Reload Window**", "**FinkyDeck: Restart the deck**"):
+            self.assertIn(words, build)
+        self.assertIn("(#make-a-development-build)", section(self.text, "What release 0.3.0 does not have"))
+        self.assertNotIn("CONTRIBUTING.md#working-on-the-deck", self.text)  # the release's copy cannot build it
+
+    def test_codex_is_offered_as_a_reviewer_only(self):
+        self.assertNotIn("codex", config.WORKERS)
+        needs = " ".join(section(self.text, "Before you start").split())
+        self.assertIn("Claude Code or the Copilot CLI does the work", needs)
+        self.assertIn("Codex can only review", needs)
+
+    def test_only_the_decks_own_pushes_wait_for_accept(self):
+        first = " ".join(section(self.text, "6. Run a first task").split())
+        self.assertNotIn("Nothing is pushed", first)
+        self.assertIn("The deck pushes nothing before you accept", first)
+        self.assertIn("(public-private.md#what-this-does-not-cover)", first)
+
+    def test_a_board_needs_no_issue_fields_permission(self):
+        access = rows(section(self.text, "What GitHub access each thing needs"))
+        needs = next(row[1] for row in access if "organization's Projects board" in row[0])
+        self.assertIn("with the Projects permission", needs)
+        self.assertIn("Issue fields permission only adds Priority", needs)
+        self.assertIn("Priority is off", board.issue_fields_notice("octo-org"))
+
+    def test_a_changed_path_or_remote_url_needs_a_restart(self):
+        fixes = {row[0]: row[1] for row in rows(section(self.text, "When something is missing"))}
+        missing = next(fix for what, fix in fixes.items() if "is not installed" in what)
+        self.assertIn("on Windows quit VS Code, open it again and run **FinkyDeck: Restart the deck**", missing)
+        remote = next(fix for what, fix in fixes.items() if "remote is not on github.com" in what)
+        self.assertIn("After changing an existing remote's URL, run **FinkyDeck: Restart the deck**", remote)
 
     def test_each_problem_is_in_the_words_the_deck_or_extension_uses(self):
         said = "\n".join(path.read_text(encoding="utf-8") for path in shipped_sources())
@@ -177,6 +219,27 @@ class LayoutsTest(DeckTest):
             self.assertIn(key, text)
         self.assertIn("registers no project", text)
 
+    def test_add_dirs_is_offered_to_claude_code_alone(self):
+        with self.assertRaises(tools.Hold):
+            workers.named("copilot").command("Do it.", "auto", "", "", ["/plans"], "")
+        text = " ".join(section(read(LAYOUTS), SPLIT).split())
+        self.assertIn("lets a Claude Code worker read the plans", text)
+        self.assertIn("a Copilot project must leave it empty", text)
+
+    def test_two_checkouts_of_one_repository_load_and_the_last_one_runs_its_cards(self):
+        for name in ("first", "second"):
+            tools.git("remote", "add", "origin", "https://github.com/octo-org/widget.git", cwd=git_checkout(self.user / name))
+        self.write_config("".join(f"[projects.{name}]\npath = '{self.user / name}'\n" for name in ("first", "second")))
+        self.assertEqual(tasks.runs_in(config.load(), "octo-org/widget", "dev"), "second")
+        shared = "".join(f"[projects.{name}]\npath = '{self.user / name}'\nissues_repo = 'octo-org/plans'\n"
+                         for name in ("first", "second"))
+        self.write_config(shared)
+        with self.assertRaisesRegex(ValueError, "both take their issues from"):
+            config.load()
+        text = " ".join(section(read(LAYOUTS), "When a mapping is missing").split())
+        self.assertIn("two projects set the same `issues_repo`", text)
+        self.assertIn("the one listed last in `config.toml`", text)
+
     def test_private_implementation_work_goes_to_the_code_from_its_card_and_stays_out_of_bulk_runs(self):
         cfg = self.layout(SPLIT)
         row = {"type": "ISSUE", "number": 8, "repo": "octo-org/widget-planning", "state": "OPEN", "trusted": True, "parent": 1,
@@ -185,7 +248,8 @@ class LayoutsTest(DeckTest):
         self.assertIsNone(tasks.ready_refusal(cfg, row))
         self.assertIn("is guarded", tasks.ready_refusal(cfg, row | {"labels": [*row["labels"], "guarded"]}) or "")
         text = " ".join(section(read(LAYOUTS), "Implementation work in the private repository").split())
-        for words in ("`guarded`", "**New task**", "**Run ready**", "**Keep going**"):
+        for words in ("`guarded`", "**New task**", "**Run ready**", "**Keep going**",
+                      "when it merges into the repository's default branch", "close the issue yourself"):
             self.assertIn(words, text)
 
 
