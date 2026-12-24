@@ -120,8 +120,11 @@ class PromptTest(unittest.TestCase):
         self.assertEqual(Path(config.anchored("widget")), config.CODE / "widget")
         self.assertIn('path.join(home, "runtime", "current")', read("vscode/daemon.js"))
         look = flat(self.look)
-        for words in ("A relative `path` starts at the folder that holds the deck's code, not this one",
-                      "finkydeck.deckDirectory", "runtime/current in that home", "ask me which checkout that project is"):
+        for words in ("A relative `path` starts at the code folder of the deck that runs, not this one",
+                      "finkydeck.deckDirectory if I set it", "Else ask me how that deck was started",
+                      "the installed extension runs runtime/current in that home",
+                      "an extension development host runs the checkout it was opened from",
+                      "ask me which checkout that project is"):
             self.assertIn(words, look)
         self.assertLess(look.index("A relative `path`"), look.index("git -C"))
 
@@ -338,35 +341,47 @@ class ExampleTest(ProjectTest):
         kept = [file.with_name(f"config.toml.before-setup{end}").read_text(encoding="utf-8") for end in ("", "-2", "-3")]
         self.assertEqual(kept, [f"max_parallel = {number}\n" for number in (1, 2, 3)])
         self.assertFalse(file.with_name("config.toml.before-setup-3").stat().st_mode & 0o077)
+        self.assertEqual(len(list(file.parent.iterdir())), 4)  # nothing is left of the copying
         windows = fenced("Back up", "powershell")
         self.assertIn("[IO.File]::Copy($config, $backup)", windows)  # it throws where Copy-Item writes over
 
     @unittest.skipIf(os.name == "nt" or not shutil.which("sh"), "the block is for a POSIX shell")
-    def test_a_backup_that_appears_meanwhile_is_neither_written_over_nor_reported(self):
+    @unittest.skipIf(os.name == "nt" or not shutil.which("sh"), "the block is for a POSIX shell")
+    def test_a_backup_name_taken_meanwhile_is_neither_written_to_nor_reported(self):
         file = self.user / ".finkydeck" / "config.toml"
         file.parent.mkdir(parents=True)
         file.write_text("max_parallel = 2\n", encoding="utf-8")
+        backup = file.with_name("config.toml.before-setup")
+        earlier, pipe = file.with_name("earlier"), file.with_name("pipe")
+        earlier.write_text("earlier\n", encoding="utf-8")
+        os.mkfifo(pipe)
+        reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)  # so a write to the pipe ends rather than waits
+        self.addCleanup(os.close, reader)
         lines = fenced("Back up", "sh").splitlines()
         after_the_look, = [at + 1 for at, line in enumerate(lines) if line.startswith("while ")]
-        lines.insert(after_the_look, 'echo earlier > "$backup"')
-        # Some versions of cp succeed when -n skips the copy.
-        script = "\n".join(["cp() { :; }", *lines])
-        said = subprocess.run(["sh", "-c", script], capture_output=True, text=True, encoding="utf-8", check=False).stdout
-        self.assertNotIn("Backup of", said)
-        self.assertEqual(file.with_name("config.toml.before-setup").read_text(encoding="utf-8"), "earlier\n")
+        for taken in (earlier, pipe):
+            with self.subTest(taken=taken.name):
+                backup.unlink(missing_ok=True)
+                script = "\n".join([*lines[:after_the_look], f'mv {shlex.quote(str(taken))} "$backup"', *lines[after_the_look:]])
+                said = subprocess.run(["sh", "-c", script], capture_output=True, text=True, encoding="utf-8", check=False).stdout
+                self.assertNotIn("Backup of", said)
+                self.assertEqual(sorted(path.name for path in file.parent.iterdir() if path not in (earlier, pipe)),
+                                 ["config.toml", backup.name])
+        self.assertEqual(os.read(reader, 100), b"")
 
     @unittest.skipUnless(shutil.which("pwsh") or shutil.which("powershell"), "the block is for PowerShell")
-    def test_the_powershell_backup_takes_brackets_in_a_path_as_they_are(self):
-        file = self.user / "Deck [work]" / "config.toml"
+    def test_the_powershell_backup_takes_a_path_as_it_is(self):
+        file = self.user / "Deck [work]'s" / "config.toml"
         file.parent.mkdir(parents=True)
         file.write_text("max_parallel = 2\n", encoding="utf-8")
         earlier = file.with_name("config.toml.before-setup")
         earlier.write_text("max_parallel = 9\n", encoding="utf-8")
         first, rest = fenced("Back up", "powershell").split("\n", 1)
         self.assertTrue(first.startswith("$config = "))
-        script = f"$config = '{file}'\n{rest}"
+        script = f"$config = $env:SETUP_CONFIG\n{rest}"  # as data: no character of the path is read as script
         shell = shutil.which("pwsh") or shutil.which("powershell")
-        subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, check=True)
+        subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, check=True,
+                       env=os.environ | {"SETUP_CONFIG": str(file)})
         self.assertEqual(earlier.read_text(encoding="utf-8"), "max_parallel = 9\n")
         self.assertEqual(file.with_name("config.toml.before-setup-2").read_bytes(), file.read_bytes())
 
