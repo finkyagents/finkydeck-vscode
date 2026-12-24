@@ -47,6 +47,15 @@ before you go on.
 
 ## 1. Make the starting repository
 
+Set up two things in git first. You commit and push the starting files yourself, and the deck's sign-in to GitHub does
+not sign your terminal in.
+
+- **A name and email for commits.** `git config user.name` and `git config user.email` must each print one. If one
+  does not, set it with `git config --global user.name "Your Name"` or `git config --global user.email` and your address.
+- **A way to push to your account over HTTPS**, such as Git Credential Manager, which comes with Git for Windows, or
+  the GitHub CLI: `gh auth login`, then `gh auth setup-git`. If you push with an SSH key instead, use your repository's
+  SSH address below.
+
 In a terminal, in a folder of your own that is not inside another git repository:
 
 ```sh
@@ -117,6 +126,17 @@ Then push the baseline, with your account's name in place of `YOUR-ACCOUNT`:
 git remote add origin https://github.com/YOUR-ACCOUNT/first-task.git
 git push -u origin main
 ```
+
+Check that both the commit and the push worked:
+
+```sh
+git rev-parse main
+git ls-remote origin refs/heads/main
+```
+
+The two lines must start with the same commit id. If the first command fails, there is no commit: set your name and
+email, then run `git commit -m "Start"` and push. If the second prints nothing, the push did not arrive. Do not add the
+project until both are right: a task starts from what GitHub has.
 
 ## 2. Add it to FinkyDeck
 
@@ -210,7 +230,10 @@ it, the run says `Ran 4 tests`:
  if __name__ == "__main__":
 ```
 
-To look at the worktree itself, go to your `first-task` folder in a terminal. The task's files are in
+**Changes** compares the worktree, with anything not committed in it, against the commit the task started from. It is
+the check of what is in the worktree now.
+
+To inspect the branch the task works on, go to your `first-task` folder in a terminal. The task's files are in
 `.claude/worktrees/deck-<id>`, where `<id>` is the task's number, on the branch its page shows. Put that branch in the
 first line:
 
@@ -218,11 +241,15 @@ first line:
 branch=deck/1-cover-three-slugify-cases
 git worktree list
 git diff --stat origin/main..."$branch"
-git diff --exit-code origin/main..."$branch" -- slug.py && echo "slug.py is unchanged"
+git diff --exit-code origin/main..."$branch" -- slug.py && echo "no commit on the branch changes slug.py"
 ```
 
-The last line prints `slug.py is unchanged`, or the change to it. **Open worktree in new window…** on the task's page
-opens the same folder in VS Code. Keep that window in Restricted Mode: the agent wrote what is in it.
+The last line prints `no commit on the branch changes slug.py`, or the change to it. These commands see only what is
+committed on the branch, not an edit left in the worktree, so they do not replace **Changes**.
+
+The task's page also has **Open worktree in new window…**, but do not use it in this walkthrough. VS Code trusts a
+folder inside a trusted one too, and you trusted `first-task` in step 2, so the new window would not be in Restricted
+Mode: your extensions could run what the agent wrote. The diffs in **Changes** are read-only.
 
 **Report** is the agent's own account of the work. Read it, but it is not evidence: the test run and the diff are.
 Leave its **Create ticket and queue development** alone here, as it opens an issue on GitHub.
@@ -235,6 +262,10 @@ The walkthrough is done when all four are true:
 - **Changes** does not list `slug.py`;
 - the diff of `test_slug.py` calls `slugify` for each of the three cases;
 - each of those calls is compared with the value it must give.
+
+On Windows, where there is no **Tests** tab, this takes the place of the first: your own `py -m unittest -v`, run in
+the worktree after this round's session finished, ends in `OK`. Use it in place of the **Tests** line; the other three
+are the same. Run it again after each new round.
 
 If one is not, send the task back and say which. Nothing of the task is in the repository on GitHub yet: its branch and
 commits are on your machine only. Do not press **Accept: open pull request** unless you want a pull request in your `first-task`
@@ -266,4 +297,4 @@ one before it starts. You can run the task, but not finish step 4:
 - **Step 3:** write `py -m unittest -v` in the prompt in place of `python3 -m unittest -v`.
 - **Step 4:** there is no **Tests** tab, and *Ready to accept* says nothing about tests. Read the diff in step 5 first.
   Then run `py -m unittest -v` yourself in `.claude/worktrees/deck-<id>`. This runs what the agent wrote as you, with
-  no sandbox, and it is your own check, not the deck's.
+  no sandbox, and it is your own check, not the deck's. [Step 6](#6-stop-here) says how it counts.
