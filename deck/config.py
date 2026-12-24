@@ -535,8 +535,9 @@ def push_address(path, remote="origin"):
 
 @functools.cache
 def reached(path, remote="origin"):
-    """What a project's remote fetches from, then each address it pushes to, as git gives them with no network call: a
-    GitHub repository by its name, lower-cased, any other by its URL; () when git gives none. Cached like push_address,
+    """What a project's remote fetches from, then each address it pushes to, as git gives them with no network call:
+    ("github", its name lower-cased) for a GitHub repository, ("url", the URL) for any other, so that a relative path
+    spelled like a repository's name is not taken for it; () when git gives none. Cached like push_address,
     so the deck can tell that a remote changed since it read it (__wrapped__ reads it again)."""
     urls = []
     for which in ([], ["--push", "--all"]):
@@ -548,7 +549,7 @@ def reached(path, remote="origin"):
         if done.returncode != 0:
             return ()
         urls += done.stdout.splitlines()
-    return tuple(github_repo(url).lower() or url for url in urls)
+    return tuple(("github", name.lower()) if (name := github_repo(url)) else ("url", url) for url in urls)
 
 
 def issues_of(project):

@@ -104,7 +104,7 @@ not its text, does not assign the issue to you and does not label it: add `guard
 | *widget only runs octo-org/widget-planning's dev tickets; add octo-org/widget-planning as a project to run its research issues* | The planning checkout is not a project. Add it |
 | *octo-org/widget is not the repository of a deck project; add it as a project first* | You ran an issue of the public repository. With `issues_repo` set, the code project takes issues only from the private one |
 | *Project widget-planning names no decision skill under workflows* | Name the skill in `workflows.decision`; for a spec, in `workflows.spec` |
-| **Run** offers no private checkout for a development card | The planning checkout is not a project, or its remote has more than one push URL, or one other than the issues' repository on GitHub |
+| **Run** offers no private checkout for a development card | The planning checkout is not a project, or its remote has, or had as the deck read it, more than one push URL, or one other than the issues' repository on GitHub |
 | *cannot run in the place chosen* | A project or its remote changed since the board was read. Refresh the board and choose again |
 | *The remote origin of project widget-planning was changed since the deck read it* | Point the remote back, or restart the deck so it reads it again |
 | *Project widget-planning now fetches from … and pushes to …*, or *is now the checkout …* | The project was pointed elsewhere after the task was queued. Point it back and reload the settings, restarting the deck if you changed the remote, then **Retry** or **Accept** again; or reject the task |
