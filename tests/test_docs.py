@@ -57,7 +57,7 @@ def anchors(text):
 class DocumentsTest(unittest.TestCase):
     def test_each_document_is_there(self):
         for path in (*DOCS[:4], "docs/settings.md", "docs/board.md", "docs/api.md", "docs/public-private.md",
-                     "docs/workflows.md", "docs/index.md"):
+                     "docs/workflows.md", "docs/index.md", "docs/getting-started.md"):
             with self.subTest(path=path):
                 self.assertTrue((ROOT / path).is_file())
 
@@ -118,7 +118,7 @@ class GuidesTest(unittest.TestCase):
     def test_the_index_links_each_guide(self):
         linked = {target.partition("#")[0] for target in targets(read("docs/index.md"))}
         guides = {page.relative_to(ROOT / "docs").as_posix() for page in self.pages} - {"index.md"}
-        self.assertLessEqual({"board.md", "workflows.md", "public-private.md", "settings.md", "api.md"}, guides)
+        self.assertLessEqual({"getting-started.md", "board.md", "workflows.md", "public-private.md", "settings.md", "api.md"}, guides)
         self.assertLessEqual(guides, linked)
 
     def test_a_relative_link_stays_in_the_folder(self):
@@ -161,10 +161,10 @@ class GuidesTest(unittest.TestCase):
             with self.subTest(before=before):
                 self.assertEqual(targets(before + block), [])
 
-    def test_the_quickstart_states_the_platforms_and_whose_instructions_it_links(self):
+    def test_the_quickstart_states_the_platforms_and_that_a_release_may_have_fewer(self):
         start = " ".join(section(read("docs/index.md"), "New to FinkyDeck").split())
         self.assertIn("macOS or Windows", start)
-        self.assertIn(f"README of release {self.tag}", start)
+        self.assertIn(f"what release {PUBLISHED.removeprefix('v')} does not have", start)
 
     def test_a_version_bump_leaves_the_notice_on_the_published_release(self):
         self.tag = "v999.0.0"
@@ -176,7 +176,7 @@ class GuidesTest(unittest.TestCase):
         found = set()
         for page in self.pages:
             for target in targets(NOTICE.sub("", page.read_text(encoding="utf-8"))):
-                if not target.startswith(repository):
+                if not target.startswith(repository) or target == f"{repository}releases":  # the list of them all
                     continue
                 with self.subTest(page=page.name, target=target):
                     address, _, anchor = target.removeprefix(repository).partition("#")
@@ -658,7 +658,7 @@ class ScreenshotsTest(unittest.TestCase):
         named = "\n".join(read(path) for path in DOCS)
         for file in sorted((ROOT / "docs" / "images").glob("*.png")):
             with self.subTest(file=file.name):
-                self.assertIn(f"docs/images/{file.name}", named)
+                self.assertRegex(named, rf"(?:docs/|\]\()images/{re.escape(file.name)}")  # from a page in docs/, images/ alone
 
     def test_the_task_page_screenshot_shows_a_review_the_deck_takes(self):
         # The task page's picture is taken from this data in the browser harness, so what the listing shows is a
