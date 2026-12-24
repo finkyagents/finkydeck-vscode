@@ -57,7 +57,7 @@ def anchors(text):
 class DocumentsTest(unittest.TestCase):
     def test_each_document_is_there(self):
         for path in (*DOCS[:4], "docs/settings.md", "docs/board.md", "docs/api.md", "docs/public-private.md",
-                     "docs/workflows.md", "docs/index.md"):
+                     "docs/workflows.md", "docs/index.md", "docs/first-task.md"):
             with self.subTest(path=path):
                 self.assertTrue((ROOT / path).is_file())
 
