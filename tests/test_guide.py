@@ -252,8 +252,10 @@ class LayoutsTest(DeckTest):
         self.assertEqual(tasks.runs_in(cfg, row["repo"], "dev"), "widget")
         self.assertIsNone(tasks.ready_refusal(cfg, row))
         self.assertIn("is guarded", tasks.ready_refusal(cfg, row | {"labels": [*row["labels"], "guarded"]}) or "")
+        self.assertEqual([(place["project"], place["repo"]) for place in tasks.destinations(cfg, row["repo"], "dev")],
+                         [("widget", "octo-org/widget"), ("widget-planning", "octo-org/widget-planning")])
         text = " ".join(section(read(LAYOUTS), "Implementation work in the private repository").split())
-        for words in ("`guarded`", "**New task**", "**Run ready**", "**Keep going**",
+        for words in ("`guarded`", "*Implement #8 in widget-planning*", "**New task**", "**Run ready**", "**Keep going**",
                       "when it merges into the repository's default branch", "close the issue yourself"):
             self.assertIn(words, text)
 

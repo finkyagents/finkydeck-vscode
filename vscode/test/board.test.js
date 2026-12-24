@@ -243,3 +243,37 @@ test("a move under way when the sign-in changes puts no card back, and one queue
     }
   }
 });
+
+test("Run sends the place that was chosen, exactly as the deck listed it, and none to a deck that lists none", async (t) => {
+  const code = { project: "app", path: "/src/app", repo: "o/app" }, plans = { project: "plans", path: "/src/plans", repo: "solo/notes" };
+  /** @type {any[]} */
+  const sent = [];
+  /** @type {string[]} */
+  let offered = [];
+  let press = 0;
+  Object.assign(vscode, { ProgressLocation: {} });
+  Object.assign(vscode.window, {
+    withProgress: (/** @type {any} */ _options, /** @type {() => any} */ work) => work(), showInformationMessage: async () => undefined,
+    showWarningMessage: async (/** @type {string} */ _text, /** @type {any} */ _modal, /** @type {string[]} */ ...labels) => { offered = labels; return labels[press]; },
+  });
+  const board = { ...soloBoard({ ...privateRow(8, "Sort the plan"), actions: ["dev"] }), destinations: { "solo/notes": { dev: [code, plans] } } };
+  /** @type {any} */
+  let answer = board;
+  const shown = tab("solo/4", async (method, route, body) => {
+    if (method === "POST") sent.push([route, body]);
+    return method === "POST" ? { id: 3, title: "Sort the plan", issue: { number: 9 } } : route === "/api/boards" ? { boards: [], problems: [] } : structuredClone(answer);
+  });
+  t.after(shown.dispose);
+  await shown.settle();
+  const run = () => shown.host.send("solo/4", { command: "run", item: "PVTI_8", kind: "dev" });
+  for (press of [0, 1, 2]) await run(); // the default, the private checkout, and Cancel
+  assert.deepEqual(offered, ["Implement #8", "Implement #8 in plans"]);
+  answer = { ...board, destinations: undefined };
+  shown.host.boardChanged("solo/4");
+  await shown.settle();
+  press = 0;
+  await run();
+  const item = { item: "PVTI_8", kind: "dev" };
+  assert.deepEqual(sent, [{ ...item, destination: code }, { ...item, destination: plans }, item].map((body) => ["/api/board/run", body]));
+  assert.deepEqual(offered, ["Implement #8"]);
+});

@@ -508,7 +508,7 @@ class TasksTest(ProjectTest):
         self.assertEqual(comment[1], "/repos/acme/widgets/issues/5/comments")
 
     def test_a_public_accept_refuses_a_local_base_and_renames_a_titled_branch(self):
-        self.cfg["projects"]["demo"]["base"] = "main"
+        self.cfg["projects"]["demo"] |= {"base": "main", "repo": "acme/code"}
         task = tasks.add(self.cfg, "demo", "dev", "#5 Build the parser", "Work GitHub issue.", issue=5)
         task, = self.tick()
         self.assertEqual(task["branch"], "deck/1-5-build-the-parser")  # queued before the project went public
