@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import tomllib
 import unittest
 from pathlib import Path
@@ -68,16 +69,64 @@ class PromptTest(unittest.TestCase):
         for file in files:
             self.assertTrue((ROOT / file).is_file(), file)
 
-    def test_the_filter_for_remotes_prints_no_token_and_nothing_it_does_not_know(self):
-        found = re.search(r"sed -nE 's#(.+?)#(.+?)#p'", self.look)
+    @unittest.skipUnless(shutil.which("sed"), "the filter is a sed script")
+    def test_the_filter_for_remotes_reads_the_deck_s_github_forms_and_nothing_else(self):
+        found = re.search(r"sed -nE '([^']+)'", self.look)
         assert found is not None
-        known, shown = re.compile(found[1].replace("[^[:space:]]", r"\S").replace("[[:space:]]", r"\s")), found[2]
         fake = "x" * 12
-        for url in (f"https://me:{fake}@github.com/octo-org/widget.git", "git@github.com:octo-org/widget.git"):
-            line = f"origin\t{url} (push)"
-            self.assertEqual(known.sub(shown, line), "origin octo-org/widget.git push")
-        for url in (f"https://me:{fake}@git.example.com/octo-org/widget", f"https://github.com/octo-org/widget?key={fake}"):
-            self.assertIsNone(known.search(f"origin\t{url} (fetch)"))  # -n prints no line it does not change
+        github_urls = (f"https://me:{fake}@github.com/octo-org/widget.git", "https://github.com/octo-org/widget/",
+                       "git@github.com:octo-org/widget.git", "ssh://git@github.com/octo-org/widget.git",
+                       "ssh://git@github.com:22/octo-org/widget.git")
+        others = (f"https://me:{fake}@git.example.com/octo-org/widget", f"https://github.com/octo-org/widget?key={fake}",
+                  "https://git.example.com/github.com/octo-org/widget", "git@git.example.com:github.com/octo-org/widget",
+                  "https://notgithub.com/octo-org/widget", "ssh://git@github.com:2222/octo-org/widget")
+        for url in (*github_urls, *others):
+            with self.subTest(url=url):
+                said = subprocess.run(["sed", "-nE", found[1]], input=f"origin\t{url} (push)\n", capture_output=True,
+                                      text=True, encoding="utf-8", check=True).stdout.strip()
+                repo = config.github_repo(url)
+                self.assertEqual(bool(repo), url in github_urls)
+                self.assertEqual(said.removesuffix(" push").rstrip("/").removesuffix(".git"), f"origin {repo}" if repo else "")
+
+    def test_discovery_starts_without_the_tools_that_write(self):
+        before = flat(section(read(GUIDE), "Before you start"))
+        for command in ('claude --tools "Read,Glob,Grep,WebFetch" --disallowedTools "mcp__*" --strict-mcp-config',
+                        'copilot --available-tools="view,grep,glob,web_fetch"',
+                        "codex --sandbox read-only --ask-for-approval never"):
+            self.assertIn(f"`{command}`", before)
+        self.assertNotRegex(before, r"`(claude --permission-mode plan|copilot --plan)`")
+        for words in ("Plan mode is not enough", "MCP", "placeholders", "make the change yourself"):
+            self.assertIn(words, before)
+        self.assertIn("If you have no shell", flat(self.look))
+
+    def test_the_deck_restarts_only_once_its_settings_load(self):
+        for text in (self.change, section(read(GUIDE), "Check, then reload")):
+            text = flat(text)
+            self.assertIn("cannot be loaded", text)
+            self.assertLess(text.index("cannot be loaded"), text.index("Restart the deck"))
+            self.assertIn("check again", text.partition("Restart the deck")[0])
+
+    def test_it_looks_for_the_project_before_it_adds_one(self):
+        look = flat(self.look)
+        for words in ("git rev-parse --show-toplevel", "[projects.*]", "not a second project"):
+            self.assertIn(words, look)
+        step = section(read("docs/getting-started.md"), "3. Add your project")
+        self.assertLess(step.index("agent-assisted-setup.md"), step.index("Add workspace folder as project"))
+
+    def test_on_windows_it_proposes_no_command_of_the_project(self):
+        self.assertIn("On Windows, add no `test` or `prepare`", flat(self.prompt))
+
+    def test_app_access_is_checked_after_the_restart_not_by_check_setup(self):
+        self.assertIn('"--no-access"', read("vscode/daemon.js"))
+        change = flat(self.change)
+        self.assertLess(change.index("Restart the deck"), change.index("Check GitHub access"))
+        row, = [row for row in rows(section(read(GUIDE), "What the check leaves out")) if row[0] == "What the GitHub App reaches"]
+        self.assertIn("Always", row[1])
+        self.assertIn("**FinkyDeck: Check GitHub access**", row[2])
+
+    def test_setup_never_has_you_publish(self):
+        for heading in ("Make the change", "What the check leaves out", "The closing summary"):
+            self.assertNotIn("Accept", " ".join(row[-1] for row in rows(section(read(GUIDE), heading))))
 
     def test_it_asks_for_the_deny_list_public_code_needs(self):
         with patch("deck.config.HOME", ROOT / "no-such-home"), self.assertRaisesRegex(tools.Hold, "has no deny list"):
@@ -86,7 +135,7 @@ class PromptTest(unittest.TestCase):
 
     def test_each_command_of_the_extension_is_one_it_has(self):
         titles = {command["title"] for command in json.loads(read("vscode/package.json"))["contributes"]["commands"]}
-        named = re.findall(r"\*\*FinkyDeck: ([^*]+)\*\*", read(GUIDE)) + re.findall(r"FinkyDeck: ([A-Z][a-z]+(?: [a-z]+)*)", self.prompt)
+        named = re.findall(r"\*\*FinkyDeck: ([^*]+)\*\*", read(GUIDE)) + re.findall(r"FinkyDeck: ([A-Z][A-Za-z]*(?: [A-Za-z]+)*)", self.prompt)
         self.assertLessEqual({"Check setup", "Restart the deck", "Add workspace folder as project", "Settings"}, set(named))
         for name in named:
             self.assertIn(name, titles)
@@ -118,6 +167,12 @@ class ExampleTest(ProjectTest):
         home.start()
         self.addCleanup(home.stop)
         self.file = config.HOME / "config.toml"
+        # Which agents there are and who is signed in is the fixture's, never read from whoever runs the test.
+        for name, stand_in in (("system.program", lambda name: str(self.user / "bin" / name)),
+                               ("tools.exit_says", lambda *_: True), ("copilot.signed_in", lambda *_: True)):
+            patcher = patch(f"deck.{name}", stand_in)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def example(self, name):
         """The example's file before and after its diff, with each checkout it names made."""
@@ -136,6 +191,36 @@ class ExampleTest(ProjectTest):
     def checks(self, text):
         self.write_config(text)
         return {item["id"]: item for item in cli.doctor()["checks"]}
+
+    def test_check_setup_asks_no_agent_of_this_machine_whether_it_is_signed_in(self):
+        after = self.example(ONE)[1] + 'worker.agent = "copilot"\n'
+        ran, run = [], system.run
+
+        def watched(args, **passed):
+            ran.append(Path(str(args[0])).stem)
+            return run(args, **passed)
+
+        with patch("deck.system.run", watched):
+            self.assertIn("copilot-signin-widget", self.checks(after))
+        self.assertFalse({"claude", "codex", "copilot", "gh"} & set(ran))
+
+    def test_on_windows_an_example_passes_without_its_test_command(self):
+        for name in (ONE, SPLIT):
+            with self.subTest(name=name), patch.object(system, "SANDBOX", False):
+                after = self.example(name)[1]
+                self.assertFalse(self.checks(after)["sandbox-widget"]["ok"])
+                without = self.checks(re.sub(r"(?m)^(test|prepare) = .*\n", "", after))
+                self.assertFalse([item["label"] for item in without.values() if not item["ok"]])
+                self.assertIn("On Windows, leave `test` out", section(read(GUIDE), name))
+
+    def test_a_task_s_worktree_is_where_the_guide_says(self):
+        task = tasks.add(self.cfg, "demo", "dev", "Add a line", "Add a line to the README.")
+        tasks.start(self.cfg, task)
+        inside = Path(task["worktree"]).relative_to(self.repo).as_posix()
+        self.assertEqual(inside, f".claude/worktrees/deck-{task['id']}")
+        where = flat(section(read(GUIDE), "What the plan must tell you"))
+        self.assertIn("`.claude/worktrees/deck-<task>`", where)
+        self.assertNotIn("~/.finkydeck/tasks", where)
 
     def test_each_example_only_adds_and_passes_check_setup(self):
         for name in (ONE, SPLIT, CUSTOM):
@@ -187,14 +272,19 @@ class ExampleTest(ProjectTest):
     def test_the_backup_gives_back_the_file_byte_for_byte(self):
         before, after = self.example(CUSTOM)
         self.write_config(f"# a note of mine\n{before}")
-        kept, backup = self.file.read_bytes(), self.file.with_name("config.toml.before-setup")
+        kept, earlier = self.file.read_bytes(), self.file.with_name("config.toml.before-setup")
+        earlier.write_text("max_parallel = 9\n", encoding="utf-8")  # an earlier setup's
+        backup = self.file.with_name("config.toml.before-setup-2")
         shutil.copy2(self.file, backup)
         config.set_value("deck", "max_parallel", 4)
         self.assertNotIn(b"a note of mine", self.file.read_bytes())  # why the guide wants a copy of its own
         shutil.copy2(backup, self.file)
         self.assertEqual(self.file.read_bytes(), kept)
         self.assertNotEqual(config.load(), self.loaded(after))
-        self.assertIn(backup.name, section(read(GUIDE), "Back up"))
+        self.assertIn(backup.name, flat(fenced("The prompt", "text")))
+        for heading in ("Back up", "Undo", "The closing summary"):
+            self.assertIn(backup.name, section(read(GUIDE), heading))
+        self.assertIn("may be from an earlier setup", flat(section(read(GUIDE), "Undo")))
 
     def test_doctor_s_output_before_the_sign_in_is_what_doctor_prints(self):
         self.write_config(self.example(ONE)[1])
@@ -218,8 +308,8 @@ class ExampleTest(ProjectTest):
         gone = self.checks(after.replace("projects/widget", "projects/gone"))
         self.assertFalse(gone["project-widget"]["ok"])
         self.assertFalse({"trust-widget-0", "labels-widget"} & set(gone))
-        copilot = self.checks(f'{after}worker.agent = "copilot"\nworkflows.dev = "no-such-skill"\n')
-        self.assertFalse({"trust-widget-0", "skill-widget-dev"} & set(copilot))
+        by_copilot = self.checks(f'{after}worker.agent = "copilot"\nworkflows.dev = "no-such-skill"\n')
+        self.assertFalse({"trust-widget-0", "skill-widget-dev"} & set(by_copilot))
         self.trust_record.unlink()
         self.assertTrue(self.checks(after)["trust-widget-0"]["ok"])  # a record it cannot read passes
         # A command that fails, a model no agent has and a missing deny list all pass.
