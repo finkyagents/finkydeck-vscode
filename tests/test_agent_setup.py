@@ -121,11 +121,14 @@ class PromptTest(unittest.TestCase):
         self.assertIn('path.join(home, "runtime", "current")', read("vscode/daemon.js"))
         look = flat(self.look)
         for words in ("A relative `path` starts at the code folder of the deck that runs, not this one",
-                      "finkydeck.deckDirectory if I set it", "Else ask me how that deck was started",
-                      "the installed extension runs runtime/current in that home",
-                      "an extension development host runs the checkout it was opened from",
-                      "ask me which checkout that project is"):
+                      "Before you choose that folder, ask me how the running deck was started",
+                      "VS Code can attach to a deck that a `deck` command or a login agent started elsewhere",
+                      "finkydeck.deckDirectory, if it was set for that start",
+                      "else runtime/current in that home for the installed extension",
+                      "the opened checkout for an extension development host",
+                      "that is unclear, ask me which checkout is in use"):
             self.assertIn(words, look)
+        self.assertLess(look.index("how the running deck was started"), look.index("finkydeck.deckDirectory, if"))
         self.assertLess(look.index("A relative `path`"), look.index("git -C"))
 
     def test_it_uses_the_home_the_extension_uses(self):
@@ -363,8 +366,9 @@ class ExampleTest(ProjectTest):
             with self.subTest(taken=taken.name):
                 backup.unlink(missing_ok=True)
                 script = "\n".join([*lines[:after_the_look], f'mv {shlex.quote(str(taken))} "$backup"', *lines[after_the_look:]])
-                said = subprocess.run(["sh", "-c", script], capture_output=True, text=True, encoding="utf-8", check=False).stdout
-                self.assertNotIn("Backup of", said)
+                done = subprocess.run(["sh", "-c", script], capture_output=True, text=True, encoding="utf-8", check=False)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertNotIn("Backup of", done.stdout)
                 self.assertEqual(sorted(path.name for path in file.parent.iterdir() if path not in (earlier, pipe)),
                                  ["config.toml", backup.name])
         self.assertEqual(os.read(reader, 100), b"")
