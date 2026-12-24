@@ -227,6 +227,20 @@ class DestinationTest(ApiTest):
         self.add_push_urls("widgets", "code")
         self.refused(call, "Issue #5 is guarded")  # a client that knows no destinations
 
+    def test_a_guarded_issue_is_not_sent_to_the_code_after_a_restart_with_a_second_push_url(self):
+        self.github.issue(5, "Sort the plan files", "kind:implementation", "guarded")
+        url = "git@github.com:acme/widgets.git"
+        for first, second in (("widgets", "code"), ("code", "widgets")):
+            with self.subTest(first=first):
+                tools.git("config", "--replace-all", "remote.origin.pushurl", f"git@github.com:acme/{first}.git", cwd=self.clone)
+                self.add_push_urls(second)
+                for cached in (config.remote_repo, config.push_address, config.reached):
+                    cached.cache_clear()
+                self.read_from_github(url)
+                call = self.api()
+                self.assertEqual(call("/api/board?owner=acme&number=1")[1]["destinations"][PRIVATE]["dev"], [self.code])
+                self.refused(call, "Issue #5 is guarded")  # a client that knows no destinations
+
     def test_a_push_url_added_before_a_restart_holds_the_private_task_before_its_first_start(self):
         url = "git@github.com:acme/widgets.git"
         self.read_from_github(url)
