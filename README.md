@@ -17,9 +17,9 @@ you decide whether it becomes a pull request, and when it merges.
 - **The VS Code extension** (`vscode/`): the sidebar, the board, the task pages, the New task form and
   the Settings tab, as webviews that talk only to the extension, which talks to the deck.
 
-The extension's entry module, `vscode/extension.js`, is not in this repository yet, so the extension
-cannot be built or installed from it. The deck runs from the command line today, and the webviews run in
-a browser harness with made-up data (see [CONTRIBUTING.md](CONTRIBUTING.md#screenshots)).
+To use FinkyDeck, install the extension, which carries the deck: [Get started](docs/getting-started.md) goes from the
+Marketplace to a first task. To build it from this repository, see
+[CONTRIBUTING.md](CONTRIBUTING.md#working-on-the-deck).
 
 ## Agents
 
@@ -176,11 +176,12 @@ Start at [docs/index.md](docs/index.md), which has a path for new users and link
 
 | Document | What it covers |
 |---|---|
+| [docs/getting-started.md](docs/getting-started.md) | Installing the extension, connecting GitHub, a first task, and common fixes |
 | [docs/settings.md](docs/settings.md) | Every deck setting in `config.toml`, and the extension's settings |
 | [docs/board.md](docs/board.md) | The board: cards, filters, Run ready, Keep going, and how it stays in sync |
 | [docs/api.md](docs/api.md) | The deck's JSON API and command line |
 | [docs/workflows.md](docs/workflows.md) | What a project's own stage skill is given and must do, and how to check a folder of them |
-| [docs/public-private.md](docs/public-private.md) | Running private issues in public code, and the deny list |
+| [docs/public-private.md](docs/public-private.md) | Repository layouts, running private issues in public code, and the deny list |
 | [vscode/README.md](vscode/README.md) | The extension: getting started, commands, privacy |
 | [SECURITY.md](SECURITY.md) | What FinkyDeck trusts, the sandbox, secrets, and reporting |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | The gate, how changes are made, screenshots, and the DCO |

@@ -80,10 +80,6 @@ From a checkout, with a Python 3.11 or newer as `python3`:
   and names the `.vsix` it wrote: install that file in VS Code with **Extensions: Install from VSIX...**,
   or put `code` on PATH (VS Code's installer offers it) and run the command again.
 - `code --extensionDevelopmentPath="$PWD/vscode"` opens a window that runs the working tree's extension.
-
-The extension's entry module, `vscode/extension.js`, is not in this repository yet. Until it is,
-`deck vscode` cannot build the extension and a development window cannot load it; the deck itself, its
-API and the webviews in the browser harness all run.
 - [docs/api.md](docs/api.md) lists every command and API call.
 
 Point `FINKYDECK_HOME` at a scratch folder to keep a development deck apart from the one you use.
@@ -152,7 +148,8 @@ tag, and checks each file and heading against your checkout, since the tag is ma
 published.
 
 The one exception is the link in the notice at the top of [docs/index.md](docs/index.md), which names the latest
-release already published. Move it, and `PUBLISHED` in `tests/test_docs.py`, once a release is out.
+release already published. Move it, and `PUBLISHED` in `tests/test_docs.py`, once a release is out, and rewrite the
+part of [docs/getting-started.md](docs/getting-started.md) that says what the published release does not have.
 
 [docs/index.md](docs/index.md) links every guide, so a new page adds itself there. Its notice about `main` sits
 between `<!-- development-notice:start -->` and `<!-- development-notice:end -->`. A site that shows a published
