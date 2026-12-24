@@ -375,8 +375,13 @@ def events(path, ended=False):
     """The JSON objects of a turn's output, one per line. Until the turn has `ended`, a last line without its
     newline is still being written; a line that is no JSON object is not an event."""
     lines = read_text(path).split("\n")
+    return objects(lines if ended else lines[:-1])
+
+
+def objects(lines):
+    """The JSON objects among `lines`, one per line."""
     found = []
-    for line in lines if ended else lines[:-1]:
+    for line in lines:
         with contextlib.suppress(ValueError):
             found.append(json.loads(line))
     return [event for event in found if isinstance(event, dict)]

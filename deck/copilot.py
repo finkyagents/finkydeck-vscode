@@ -8,6 +8,10 @@ A turn's standard output is one JSON event per line (--output-format=json). The 
                             or the patch itself for apply_patch
   session.usage_checkpoint  data.totalNanoAiu: the AI credits the session has used so far, over all its turns,
                             in nano AIU (10^9 to a credit)
+  assistant.message         data.model too, when given: the model that wrote it; agentId names the helper it is from
+  assistant.usage           one for each model call: data.model and data.reasoningEffort, with agentId,
+                            data.initiator "sub-agent" or the older data.parentToolCallId on a helper's
+  subagent.completed        data.agentName and data.model: a helper and what it ran on
   session.error             data.message: why a model call failed, such as a rate limit
   result                    sessionId and exitCode, last
 
@@ -136,11 +140,40 @@ class Copilot(turns.Turns):
                 entries.append(f"● {tool}({told})" if told else f"● {tool}")
         return entries
 
+    def ran(self, session_uuid):
+        if not turns.NAME.fullmatch(session_uuid):
+            return None
+        path = turns.session_folder(session_uuid)
+        return ran_in([event for number in range(1, turns.last(path) + 1) for event in turns.events(path / f"{number}.jsonl", True)])
+
     def used(self, events):
         """The AI credits the session had used by the turn's last checkpoint."""
         totals = [total for event in events if event.get("type") == "session.usage_checkpoint"
                   and isinstance(total := (event.get("data") or {}).get("totalNanoAiu"), int) and not isinstance(total, bool)]
         return max(totals, default=0) / NANO
+
+
+def ran_in(events):
+    """What Copilot's events show the session ran on, {main, helpers}: the main agent's own calls, in order, each with
+    its effort, and a call that only its message names, with none. What session.start selected is only what was asked
+    for."""
+    named = [(event.get("type"), event["data"], event.get("agentId")) for event in events if isinstance(event.get("data"), dict)]
+    main = [(kind, data) for kind, data, helper in named
+            if not helper and data.get("initiator") != "sub-agent" and not data.get("parentToolCallId")]
+    return {"main": tools.ran_on((data.get("model"), data.get("reasoningEffort")) for data in calls(main)),
+            "helpers": tools.helpers_on((data.get("agentName"), [(data.get("model"), "")])
+                                        for kind, data, _ in named if kind == "subagent.completed")}
+
+
+def calls(events):
+    """One entry for each model call that (type, data) events name, in order. A call has a usage event, a message or
+    both, and no id ties the two: a message is its neighbour's call when that is a usage event of the same model."""
+    named = [(kind == "assistant.usage", data) for kind, data in events
+             if kind in ("assistant.usage", "assistant.message") and data.get("model")]
+    for index, (usage, data) in enumerate(named):
+        beside = named[max(index - 1, 0):index] + named[index + 1:index + 2]
+        if usage or not any(other and near["model"] == data["model"] for other, near in beside):
+            yield data
 
 
 def telling(arguments):

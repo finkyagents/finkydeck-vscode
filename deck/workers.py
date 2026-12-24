@@ -102,6 +102,10 @@ class Worker(Protocol):
         """The model the session ran on when its turn ended; "" when unknown."""
         return ""
 
+    def ran(self, session_uuid):
+        """What the session was seen to run on: {main, helpers}, as tools.session_ran gives it; None when nothing shows it."""
+        return None
+
     def has_room(self, since):
         """Whether the agent's usage windows have room again for a session limited at `since`."""
         return False
@@ -175,6 +179,9 @@ class Claude(Worker):
 
     def model(self, session_uuid):
         return tools.session_model(session_uuid)
+
+    def ran(self, session_uuid):
+        return tools.session_ran(session_uuid)
 
     def has_room(self, since):
         return tools.has_room(tools._admission, since)

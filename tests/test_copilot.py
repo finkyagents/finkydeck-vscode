@@ -23,7 +23,8 @@ OWN = "3c688d3c-5087-4907-abb4-5954d325c53e"
 # folders it looks for added skills in (COPILOT_SKILLS_DIRS, a comma-separated list), starts a session (or resumes the one --session-id names), calls a
 # tool, waits for its gate file, then ends as the gate's text says: "" done, "limit" at a rate limit, "fail"
 # on a model that is not there. With a file "refused" beside the gate it knows no option of the name in it, and
-# --version prints what the file "version" there holds. Its AI credits so far are counted across the session's turns, as Copilot's are.
+# --version prints what the file "version" there holds. With a file "usage" there it says
+# the model call that file holds before it waits for the gate. Its AI credits so far are counted across the session's turns, as Copilot's are.
 FAKE = textwrap.dedent("""\
     import json, os, pathlib, sys, time
     gate = pathlib.Path(GATE)
@@ -43,6 +44,8 @@ FAKE = textwrap.dedent("""\
         skills=[part for part in os.environ.get("COPILOT_SKILLS_DIRS", "").split(",") if part])
     say("session.resume" if resumed else "session.start", data={} if resumed else {"sessionId": own})
     say("assistant.message", data={"content": "", "toolRequests": [{"name": "view"}]})
+    if (usage := gate.with_name("usage")).exists():
+        say("assistant.usage", data=json.loads(usage.read_text(encoding="utf-8")))
     deadline = time.monotonic() + 60
     while not gate.exists() and time.monotonic() < deadline:
         time.sleep(0.02)
@@ -581,6 +584,27 @@ class CopilotTaskTest(ProjectTest):
         task = self.pass_until(number, lambda task: task["state"] not in ("working", "testing", "reviewing"))
         self.assertEqual((task["state"], len(self.fake.reviews), self.fake.launched), ("ready", 1, []))
         self.assertEqual(json.loads(tasks.review_file(task).read_text(encoding="utf-8"))["verdict"], "APPROVED")
+
+    def test_a_worker_rejected_before_it_is_listed_keeps_what_its_turn_shows_it_ran_on(self):
+        number = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")["id"]
+        # The turn says this itself: a line added to its output from here is written over by what comes next, such as
+        # the words cmd.exe ends a stopped .cmd launcher with.
+        self.copilot.gate.with_name("usage").write_text(json.dumps({"model": "gpt-6-luna", "reasoningEffort": "low"}), encoding="utf-8")
+        start = system.start_detached
+
+        def on_one_line(args, *rest, **options):  # on Windows the fake copilot is a .cmd launcher, which takes no line break
+            return start([args[0], "--prompt=Add a file", *args[2:]], *rest, **options)
+        with patch("deck.system.start_detached", on_one_line):
+            tasks.tick(self.cfg, [], None)
+        task = tasks.get(number)
+        self.assertEqual((task["state"], task.get("session_uuid")), ("working", None), task.get("reason"))
+        output = turns.session_folder(task["session_id"]) / "1.jsonl"
+        deadline = time.monotonic() + 10
+        while not any(event["type"] == "assistant.usage" for event in turns.events(output)):
+            self.assertLess(time.monotonic(), deadline, "the turn never said what it ran on")
+            time.sleep(0.02)
+        tasks.reject(self.cfg, task)
+        self.assertEqual(tasks.get(number)["attempts"][-1]["observed"]["main"], [{"model": "gpt-6-luna", "effort": "low"}])
 
     def third_prompt(self, number, refuse):
         """What Copilot is to be given on the third start of a task whose starts all end in `refuse`, each retried. It is

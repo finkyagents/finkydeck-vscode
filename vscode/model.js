@@ -1795,6 +1795,7 @@ function taskTabs(task) {
   if (task.worktree) tabs.push({ key: "changes", label: "Changes" });
   if (task.tests) tabs.push({ key: "tests", label: "Tests" });
   if (task.session_id) tabs.push({ key: "session", label: "Session output" });
+  if (Array.isArray(task.attempts) && task.attempts.length) tabs.push({ key: "attempts", label: "Attempts" });
   tabs.push({ key: "brief", label: "Brief and your answers" });
   return tabs;
 }

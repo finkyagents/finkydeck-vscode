@@ -92,7 +92,7 @@ class ReviewersTest(ProjectTest):
             def model(worker, reviewer, environ=()):
                 project.update(worker={"agent": "claude"} | worker, reviewer={"agent": "claude"} | reviewer)
                 with patch.dict(os.environ, dict(environ)):
-                    return tasks.worker_model(self.cfg, task, "claude", project["reviewer"]).get("model")
+                    return tasks.worker_model(self.cfg, task, "claude", project["reviewer"])[0].get("model")
 
             # The worker role's model, and a reviewer's own model, come before it.
             self.assertEqual(model({"model": "opus"}, {}), "opus")
@@ -100,7 +100,7 @@ class ReviewersTest(ProjectTest):
             # ANTHROPIC_MODEL comes before the settings and reaches the reviewer too, so nothing is named.
             self.assertIsNone(model({}, {}, {"ANTHROPIC_MODEL": "haiku"}))
             # A reviewer on another agent keeps its own defaults: the worker's model would mean nothing to it.
-            self.assertIsNone(tasks.worker_model(self.cfg, task, "codex", {"agent": "codex"}).get("model"))
+            self.assertIsNone(tasks.worker_model(self.cfg, task, "codex", {"agent": "codex"})[0].get("model"))
 
     def same_agent_review(self, worker, *models):
         """A dev task's review on Claude, after a Claude worker whose role is `worker` wrote replies on `models`
@@ -137,9 +137,9 @@ class ReviewersTest(ProjectTest):
         project = self.cfg["projects"]["demo"]
         project.update(worker={"agent": "copilot"}, reviewer={"agent": "copilot"})
         revised = task | {"round": 2, "worker": "copilot"}
-        self.assertIsNone(tasks.worker_model(self.cfg, revised, "copilot", project["reviewer"]).get("model"))
+        self.assertIsNone(tasks.worker_model(self.cfg, revised, "copilot", project["reviewer"])[0].get("model"))
         project["worker"] = {"agent": "copilot", "model": "gpt-5.4"}
-        self.assertEqual(tasks.worker_model(self.cfg, revised, "copilot", project["reviewer"]).get("model"), "gpt-5.4")
+        self.assertEqual(tasks.worker_model(self.cfg, revised, "copilot", project["reviewer"])[0].get("model"), "gpt-5.4")
 
     def test_a_same_agent_reviewer_takes_the_model_the_deck_gave_the_worker_over_its_transcript(self):
         # The session's own transcript, which the work under review could reach, cannot lower its reviewer.

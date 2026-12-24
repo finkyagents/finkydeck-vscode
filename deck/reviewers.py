@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Protocol
 
-from . import config, copilot, github, tools
+from . import config, copilot, github, tools, turns
 
 
 class Reviewer(Protocol):
@@ -33,7 +33,14 @@ class Reviewer(Protocol):
 
 
 def effort_of(settings, recheck):
-    return (recheck and settings.get("recheck_effort")) or settings.get("effort", "")
+    return effort_from(settings, recheck)[0]
+
+
+def effort_from(settings, recheck):
+    """The effort a review asks for, and the setting it comes from."""
+    if recheck and settings.get("recheck_effort"):
+        return settings["recheck_effort"], "reviewer.recheck_effort"
+    return settings.get("effort", ""), "reviewer.effort"
 
 
 class Codex:
@@ -82,7 +89,15 @@ class Claude:
         def work():
             words = prompt + issue_of(issue) + diff_of(git, commits, "Claude")
             # Named in a failure's message as "claude -p": its last argument is the whole prompt and diff.
-            return structured(tools.run([*args, words], cwd, timeout=timeout, shown="claude -p", env=env))
+            out = ""
+            try:
+                out = tools.run([*args, words], cwd, timeout=timeout, shown="claude -p", env=env)
+            except tools.Hold as error:
+                out = error.printed
+                raise
+            finally:  # a review that failed may still say what it ran on
+                tools.note_ran(result, counted(out))
+            return structured(out)
 
         tools.review_in_thread(result, work)
 
@@ -111,6 +126,16 @@ def issue_quoted(repo, number, carried):
 
 def quoted(text):
     return "\n".join(f"> {line}" for line in (text or "").splitlines()) or ">"
+
+
+def counted(out):
+    """What a `claude -p` result shows the review ran on, {main, helpers}: the model whose tokens it counts. Of
+    several it does not say which one reviewed."""
+    try:
+        models = list(json.loads(out)["modelUsage"])
+    except (ValueError, KeyError, TypeError):
+        models = []
+    return {"main": tools.ran_on((model, "") for model in models if len(models) == 1), "helpers": []}
 
 
 def structured(out):
@@ -169,6 +194,7 @@ class Copilot:
         options = [*(["--model", settings["model"]] if settings.get("model") else []),
                    *(["--reasoning-effort", effort] if (effort := effort_of(settings, recheck)) else [])]
         ends, session = time.monotonic() + timeout, str(uuid.uuid4())
+        lines = []  # what the review's turns printed, for what they ran on
         env = tools.agent_env(self.name, pass_env)
         env.pop("COPILOT_ALLOW_ALL", None)  # "true" trusts the folder Copilot runs in
 
@@ -178,7 +204,16 @@ class Copilot:
                     "--disallow-temp-dir", "--no-ask-user", "--no-experimental", *options]
             left = max(1, round(ends - time.monotonic()))
             # Named in a failure's message as "copilot -p": its first arguments are the whole prompt and diff.
-            return reply_of(tools.run(args, cwd, timeout=left, shown="copilot -p", env=env))
+            out = ""
+            try:
+                out = tools.run(args, cwd, timeout=left, shown="copilot -p", env=env)
+            except tools.Hold as error:
+                out = error.printed
+                raise
+            finally:  # a turn that failed may still say what it ran on
+                lines.extend(out.splitlines())
+                tools.note_ran(result, copilot.ran_in(turns.objects(lines)))
+            return reply_of(out)
 
         def work():
             if trusted := trusted_folder(env, cwd):

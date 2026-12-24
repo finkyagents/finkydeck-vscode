@@ -98,3 +98,14 @@ test("a session with no output yet says so in place of a blank page", () => {
   view.log({ session: "s1", text: "● Reading a.py", cut: 0 });
   assert.deepEqual(shown(), ["● Reading a.py"]);
 });
+
+test("the Attempts tab lists each attempt with its facts, and passes over a fact it cannot read", () => {
+  const view = taskPage({ tab: "attempts" });
+  view.show(model.taskPage({ id: 7, state: "ready", title: "A task", status: "Ready", prompt: "Do it.", attempts: [
+    { title: "Review, round 1, Codex", at: 0, facts: [["Requested", "gpt-6.2-sol at high effort"], ["Observed", "unknown"], "odd"] }] }));
+  const [item] = view.panel().children.find((node) => node && node.tag === "ol").children;
+  assert.equal(item.children[0].children[0], "Review, round 1, Codex");
+  const facts = item.children.find((node) => node && node.tag === "dl").children;
+  assert.deepEqual(facts.map((/** @type {any} */ row) => row.children.map((/** @type {any} */ cell) => cell.children[0])),
+                   [["Requested", "gpt-6.2-sol at high effort"], ["Observed", "unknown"]]);
+});

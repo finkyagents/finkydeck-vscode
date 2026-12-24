@@ -354,8 +354,16 @@
     answers: [{ at: NOW - 7200, text: "Use the per-key limit, not per-IP." }], tickets: [], session_id: "77aa11bb",
     notes: ["Lines against the base after round 1: +62/\u22123 src · +91/\u22120 tests · +0/\u22120 test data · +4/\u22121 other",
       "Lines against the base after round 2: +48/\u22123 src · +91/\u22120 tests · +0/\u22120 test data · +4/\u22121 other",
-      "Unblocked: #42, #48", "<b>A note</b> stays text", "Runs on claude-opus-5-5 at high effort",
-      "Tokens: claude-opus-5-5 1.2M in (1.1M cached), 42k out; claude-haiku-5-5 80k in (60k cached), 3k out"], tickets_task: 52,
+      "Unblocked: #42, #48", "<b>A note</b> stays text", "Revision, round 2, Claude: requested sonnet at medium effort; observed claude-sonnet-5-5 at medium effort",
+      "Recheck, round 2, Codex: requested gpt-6.2-sol at low effort; observed unknown",
+      "Recorded tokens, from the worker transcripts available, helpers included: claude-opus-5-5 1.2M in (1.1M cached), 42k out; claude-sonnet-5-5 310k in (280k cached), 9k out; claude-opus-5-4 80k in (60k cached), 3k out"], tickets_task: 52,
+    attempts: [
+      {"title": "Review, round 3", "at": 1796727000, "facts": [["Skipped", "a Resolve or Fix checks round is not reviewed"]]},
+      {"title": "Check fix, round 3, Claude", "at": 1796726000, "facts": [["Requested", "opus at high effort"], ["Source", "model from models.dev, effort from worker.effort"], ["Observed", "unknown"], ["Profile", "Critical"], ["Escalation", "automatic, from sonnet at medium effort to opus at high effort; two failed test runs; usage 1.2M tokens"]]},
+      {"title": "Recheck, round 2, Codex", "at": 1796723400, "facts": [["Requested", "gpt-6.2-sol at low effort"], ["Source", "model from reviewer.model, effort from reviewer.recheck_effort"], ["Observed", "unknown"]]},
+      {"title": "Revision, round 2, Claude", "at": 1796721600, "facts": [["Requested", "sonnet at medium effort"], ["Source", "model from models.revise, effort from efforts.revise"], ["Observed", "claude-sonnet-5-5 at medium effort"]]},
+      {"title": "Review, round 1, Codex", "at": 1796719800, "facts": [["Requested", "gpt-6.2-sol at high effort"], ["Source", "model from reviewer.model, effort from reviewer.effort"], ["Observed", "unknown"]]},
+      {"title": "Development, round 1, Claude", "at": 1796718000, "facts": [["Requested", "opus at high effort"], ["Source", "model from models.dev, effort from worker.effort"], ["Observed", "claude-opus-5-5 at high effort"], ["Helpers", "Explore (3 sessions): claude-opus-5-4 at high effort"]]}],
     pulls: ["https://github.com/acme/app/pull/87", "javascript:alert(1)"],
   };
   const changes = { base: "4f2c9a1e7b3d55aa", files: [{ status: "M", path: "src/limits.ts", old_path: null, added: 48, removed: 3 },

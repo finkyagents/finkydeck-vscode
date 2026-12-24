@@ -828,6 +828,8 @@ test("a task page opens on what needs you, and has a tab only for what the task 
                "Copilot findings");
   assert.equal(model.taskTabs(detail({ review: { verdict: "APPROVED" }, agents: { worker: "Copilot", reviewer: "Claude", reviewed_by: "" }, findings_by: "" }))[0].label,
                "Findings");
+  assert.deepEqual(keys(detail({ worktree: null, attempts: [{ title: "Development, round 1, Claude", facts: [] }] })), ["attempts", "brief"]);
+  assert.deepEqual(keys(detail({ worktree: null, attempts: [] })), ["brief"]);  // a task from before attempts were kept
   assert.deepEqual(keys(detail({ worktree: null, waiting: true, asked: "" })), ["brief"]);  // a question with no text has no tab
 });
 
