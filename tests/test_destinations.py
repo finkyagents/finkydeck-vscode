@@ -209,12 +209,51 @@ class DestinationTest(ApiTest):
         tools.git("remote", "set-url", "origin", "git@github.com:acme/other.git", cwd=self.clone)
         self.refused(call, "was changed since the deck read it", destination=self.private)
 
-    def test_a_push_url_added_while_the_deck_runs_is_refused_at_run(self):
+    def add_push_urls(self, *names):
+        for name in names:
+            tools.git("remote", "set-url", "--add", "--push", "origin", f"git@github.com:acme/{name}.git", cwd=self.clone)
+
+    def test_a_push_url_added_while_the_deck_runs_takes_the_choice_away(self):
         self.read_from_github("git@github.com:acme/widgets.git")
         call = self.api()
-        for url in ("git@github.com:acme/widgets.git", "git@github.com:acme/code.git"):
-            tools.git("remote", "set-url", "--add", "--push", "origin", url, cwd=self.clone)
+        self.add_push_urls("widgets", "code")
+        self.assertEqual(call("/api/board?owner=acme&number=1")[1]["destinations"][PRIVATE]["dev"], [self.code])
+        self.refused(call, "Refresh the board and choose again", destination=self.private)
+
+    def test_a_guarded_issue_is_not_sent_to_the_code_because_the_private_checkout_gained_a_push_url(self):
+        self.github.issue(5, "Sort the plan files", "kind:implementation", "guarded")
+        self.read_from_github("git@github.com:acme/widgets.git")
+        call = self.api()
+        self.add_push_urls("widgets", "code")
+        self.refused(call, "Issue #5 is guarded")  # a client that knows no destinations
+
+    def test_a_push_url_added_before_a_restart_holds_the_private_task_before_its_first_start(self):
+        url = "git@github.com:acme/widgets.git"
+        self.read_from_github(url)
+        self.run_card(self.api(), destination=self.private)
+        self.add_push_urls("widgets", "code")  # the first still the repository the task was queued for
+        for cached in (config.remote_repo, config.push_address, config.reached):
+            cached.cache_clear()
+        self.read_from_github(url)
+        with patch.object(tasks, "fetch") as fetch:
+            task, = self.tick()
+        self.assertEqual((task["state"], self.fake.launched, fetch.call_count), ("held", [], 0))
+        self.assertIn("does not push to exactly one URL", task["reason"])
+
+    def test_a_github_remote_changed_to_a_path_of_the_same_text_is_refused(self):
+        self.read_from_github("git@github.com:acme/widgets.git")
+        call = self.api()
+        tools.git("remote", "set-url", "origin", PRIVATE, cwd=self.clone)  # a folder, not the repository
         self.refused(call, "was changed since the deck read it", destination=self.private)
+
+    def test_a_queued_task_is_held_when_its_github_remote_becomes_a_path_of_the_same_text(self):
+        self.read_from_github("git@github.com:acme/widgets.git")
+        self.run_card(self.api(), destination=self.private)
+        tools.git("remote", "set-url", "origin", PRIVATE, cwd=self.clone)
+        with patch.object(tasks, "fetch") as fetch:
+            task, = self.tick()
+        self.assertEqual((task["state"], self.fake.launched, fetch.call_count), ("held", [], 0))
+        self.assertIn("was changed since the deck read it", task["reason"])
 
     def test_a_remote_changed_after_a_task_queued_holds_it_before_anything_is_fetched(self):
         self.read_from_github("git@github.com:acme/widgets.git")
