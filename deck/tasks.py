@@ -721,10 +721,9 @@ def runs_in(cfg, repo, kind):
 
 
 def private_checkouts(cfg, repo):
-    """The projects, as the deck read them, that are a checkout of the issues' repository `repo` itself, fetching from it
-    and pushing to it with one URL."""
-    return [name for name, item in cfg["projects"].items()
-            if not config.public(item) and set(config.repositories(item)) == {repo.lower()} and item.get("push_address")]
+    """The projects that are a checkout of the issues' repository `repo` itself, as they fetch from it, wherever and to
+    however many URLs they push."""
+    return [name for name, item in cfg["projects"].items() if not config.public(item) and config.repositories(item)[0] == repo.lower()]
 
 
 def one_push_url(project):
@@ -740,7 +739,8 @@ def destinations(cfg, repo, kind):
     projects, default = cfg["projects"], runs_in(cfg, repo, kind)
     names = [default] if default else []
     if default and kind == "dev" and config.public(projects[default]):
-        names += [name for name in private_checkouts(cfg, repo) if one_push_url(projects[name])]
+        names += [name for name in private_checkouts(cfg, repo) if set(config.repositories(projects[name])) == {repo.lower()}
+                  and projects[name].get("push_address") and one_push_url(projects[name])]
     return [{"project": name, "path": str(projects[name]["path"]), "repo": projects[name].get("repo") or ""} for name in names]
 
 
