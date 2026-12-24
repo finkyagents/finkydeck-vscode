@@ -104,13 +104,38 @@ class FirstTaskTest(unittest.TestCase):
         self.assertEqual(self.run_in("git", "diff", "--name-only", "main", "HEAD").split(), ["test_slug.py"])
 
     @unittest.skipIf(WINDOWS, "the page gives these commands for sh")
+    def test_the_check_of_the_push_prints_one_commit_twice_only_once_the_push_arrived(self):
+        make, push, verify = (block("1. Make the starting repository", "sh", number) for number in (1, 2, 3))
+        self.run_in("sh", "-ec", make)
+        remote = self.repo.parent / "remote.git"
+        self.run_in("git", "init", "-q", "--bare", str(remote))
+        address = "https://github.com/YOUR-ACCOUNT/first-task.git"
+        self.assertIn(address, push)
+        add, send = push.replace(address, shlex.quote(str(remote))).splitlines()
+        self.run_in("sh", "-ec", add)
+        commit = self.run_in("git", "rev-parse", "main").strip()
+        self.assertEqual(self.run_in("sh", "-ec", verify).split(), [commit])
+        self.run_in("sh", "-ec", send)
+        self.assertEqual(self.run_in("sh", "-ec", verify).split(), [commit, commit, "refs/heads/main"])
+
+    @unittest.skipIf(WINDOWS, "the page gives these commands for sh")
     def test_the_commands_that_inspect_the_branch_run_as_they_are_written(self):
         self.change()
         commands = block("5. Read the change", "sh")
         self.assertIn(f"branch={self.branch()}\n", commands)
         shown = self.run_in("sh", "-ec", commands)
         self.assertIn("test_slug.py", shown)
-        self.assertTrue(shown.endswith("slug.py is unchanged\n"), shown)
+        self.assertTrue(shown.endswith("no commit on the branch changes slug.py\n"), shown)
+
+    @unittest.skipIf(WINDOWS, "the page gives these commands for sh")
+    def test_an_edit_not_committed_is_left_to_changes_by_the_branch_commands(self):
+        self.change()
+        with (self.repo / "slug.py").open("a", encoding="utf-8") as file:
+            file.write("# not committed\n")
+        shown = self.run_in("sh", "-ec", block("5. Read the change", "sh"))
+        self.assertNotIn("slug.py is unchanged", shown)
+        self.assertIn("see only what is committed on the branch", prose())
+        self.assertIn("**Changes** compares the worktree, with anything not committed", prose())
 
     def test_each_case_gives_what_the_page_says_and_the_example_asserts_it(self):
         self.start()
@@ -175,6 +200,24 @@ class FirstTaskWordsTest(unittest.TestCase):
         text = prose()
         self.assertRegex(text, r"\| Windows \| \*\*Not supported\*\*: [^|]*no test sandbox")
         self.assertRegex(text, r"\| Linux and WSL \| \*\*Not supported\*\*")
+
+    def test_git_is_set_up_before_the_starting_commands(self):
+        before = read(PAGE).split("cat > .gitignore")[0]
+        for words in ("git config --global user.name", "git config --global user.email", "gh auth setup-git"):
+            with self.subTest(words=words):
+                self.assertIn(words, before)
+        self.assertIn("Do not add the project until", prose())
+
+    def test_it_does_not_send_the_reader_into_a_trusted_worktree(self):
+        text = prose()
+        self.assertNotIn("Keep that window in Restricted Mode", text)
+        self.assertIn("VS Code trusts a folder inside a trusted one too", text)
+        self.assertIn("do not use it in this walkthrough", text)
+
+    def test_windows_has_its_own_rule_for_being_done(self):
+        done = " ".join(read(PAGE).split("\n## 6. Stop here\n")[1].split("\n## ")[0].split())
+        self.assertRegex(done, r"On Windows[^.]*`py -m unittest -v`[^.]*`OK`")
+        self.assertIn("in place of the **Tests** line", done)
 
     def test_it_stops_before_a_pull_request(self):
         text = read(PAGE)
