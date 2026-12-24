@@ -79,7 +79,9 @@ class PromptTest(unittest.TestCase):
                        "ssh://git@github.com:22/octo-org/widget.git")
         others = (f"https://me:{fake}@git.example.com/octo-org/widget", f"https://github.com/octo-org/widget?key={fake}",
                   "https://git.example.com/github.com/octo-org/widget", "git@git.example.com:github.com/octo-org/widget",
-                  "https://notgithub.com/octo-org/widget", "ssh://git@github.com:2222/octo-org/widget")
+                  "https://notgithub.com/octo-org/widget", "ssh://git@github.com:2222/octo-org/widget",
+                  "https://github.com/octo-org/.", "https://github.com/octo-org/../", "git@github.com:octo-org/..",
+                  "https://github.com/octo-org/..git", "git@github.com:octo-org/...git")
         for url in (*github_urls, *others):
             with self.subTest(url=url):
                 said = subprocess.run(["sed", "-nE", found[1]], input=f"origin\t{url} (push)\n", capture_output=True,
@@ -90,14 +92,34 @@ class PromptTest(unittest.TestCase):
 
     def test_discovery_starts_without_the_tools_that_write(self):
         before = flat(section(read(GUIDE), "Before you start"))
-        for command in ('claude --tools "Read,Glob,Grep,WebFetch" --disallowedTools "mcp__*" --strict-mcp-config',
+        for command in ('claude --safe-mode --tools "Read,Glob,Grep,WebFetch" --disallowedTools "mcp__*" --strict-mcp-config',
                         'copilot --available-tools="view,grep,glob,web_fetch"',
-                        "codex --sandbox read-only --ask-for-approval never"):
+                        "codex --disable hooks --sandbox read-only --ask-for-approval never"):
             self.assertIn(f"`{command}`", before)
         self.assertNotRegex(before, r"`(claude --permission-mode plan|copilot --plan)`")
         for words in ("Plan mode is not enough", "MCP", "placeholders", "make the change yourself"):
             self.assertIn(words, before)
         self.assertIn("If you have no shell", flat(self.look))
+
+    def test_no_startup_hook_runs_before_you_agree(self):
+        before = flat(section(read(GUIDE), "Before you start"))
+        self.assertNotIn("still run.", before)
+        self.assertIn("Hooks your organization manages still run", before)
+        self.assertIn("if you, the project or a plugin has any hook, take the manual path", before)
+        for command in ("claude --continue --safe-mode --permission-mode manual", "codex resume --last --disable hooks"):
+            self.assertIn(f"`{command}`", before)
+
+    def test_it_uses_the_home_the_extension_uses(self):
+        self.assertIn('cfg.get("home") || process.env.FINKYDECK_HOME', read("vscode/extension.js"))
+        look = flat(self.look)
+        self.assertLess(look.index("finkydeck.home"), look.index("read config.toml there"))
+        self.assertIn("comes before FINKYDECK_HOME", look)
+        self.assertIn("that file is the one to back up, change and restore", look)
+
+    def test_only_a_project_s_own_remote_registers_it(self):
+        look = flat(self.look)
+        for words in ("its `remote`, else origin", "No other remote counts", "fetches from one repository and pushes to another"):
+            self.assertIn(words, look)
 
     def test_the_deck_restarts_only_once_its_settings_load(self):
         for text in (self.change, section(read(GUIDE), "Check, then reload")):
@@ -123,6 +145,8 @@ class PromptTest(unittest.TestCase):
         row, = [row for row in rows(section(read(GUIDE), "What the check leaves out")) if row[0] == "What the GitHub App reaches"]
         self.assertIn("Always", row[1])
         self.assertIn("**FinkyDeck: Check GitHub access**", row[2])
+        self.assertNotIn("does not ask GitHub", row[1])
+        self.assertIn("can still ask for labels", row[1])
 
     def test_setup_never_has_you_publish(self):
         for heading in ("Make the change", "What the check leaves out", "The closing summary"):
@@ -286,6 +310,21 @@ class ExampleTest(ProjectTest):
             self.assertIn(backup.name, section(read(GUIDE), heading))
         self.assertIn("may be from an earlier setup", flat(section(read(GUIDE), "Undo")))
 
+    @unittest.skipIf(os.name == "nt" or not shutil.which("sh"), "the block is for a POSIX shell")
+    def test_the_backup_commands_never_write_over_a_backup(self):
+        script = fenced("Back up", "sh")
+        file = self.user / ".finkydeck" / "config.toml"
+        file.parent.mkdir(parents=True)
+        for number, name in enumerate(("before-setup", "before-setup-2", "before-setup-3")):
+            file.write_text(f"max_parallel = {number + 1}\n", encoding="utf-8")
+            said = subprocess.run(["sh", "-c", script], capture_output=True, text=True, encoding="utf-8", check=True).stdout
+            self.assertIn(f"{file}.{name}", said)
+        kept = [file.with_name(f"config.toml.before-setup{end}").read_text(encoding="utf-8") for end in ("", "-2", "-3")]
+        self.assertEqual(kept, [f"max_parallel = {number}\n" for number in (1, 2, 3)])
+        windows = fenced("Back up", "powershell")
+        self.assertIn("while (Test-Path $backup)", windows)
+        self.assertIn("[IO.File]::Copy($config, $backup)", windows)  # it throws where Copy-Item writes over
+
     def test_doctor_s_output_before_the_sign_in_is_what_doctor_prints(self):
         self.write_config(self.example(ONE)[1])
         self.trust()
@@ -326,6 +365,8 @@ class ExampleTest(ProjectTest):
             self.assertIn(words, summary)
         for private in ("octo-org", "widget", "~/projects", "@", "/Users/"):
             self.assertNotIn(private, summary)
+        undo, = [line for line in summary.splitlines() if line.startswith("Undo")]
+        self.assertIn("Restart the deck only once", undo)
 
 
 if __name__ == "__main__":
