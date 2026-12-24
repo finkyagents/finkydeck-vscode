@@ -57,16 +57,16 @@ If you have no shell, ask me to run each command below and paste what it prints.
 5. Project: from its instructions, README, build files and CI workflows, find the base branch and the test and lint
    commands. A remote's URL can hold a token, so never print one or .git/config. List the remotes on GitHub with
    git remote -v | sed -nE '\#/\.\.?(\.git)?/? \((fetch|push)\)$#d; s#^([^[:space:]]+)[[:space:]]+(https://([^@/]+@)?github\.com/|ssh://git@github\.com(:22)?/|git@github\.com:)([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/? \((fetch|push)\)$#\1 \5 \6#p'
-6. Registered already? Find this checkout's Git root (git rev-parse --show-toplevel) and the GitHub repository of the
-   remote the project would use: origin, unless I choose another. For every [projects.*] in config.toml, find the same
-   two. First work out its folder: a `path` starting with ~ is in my home. A relative `path` starts at the code folder
-   of the deck that runs, not this one: VS Code's finkydeck.deckDirectory if I set it. Else ask me how that deck was
-   started: the installed extension runs runtime/current in that home, an extension development host runs the checkout
-   it was opened from, and a `deck` command or a login agent may run another. If that does not settle the folder, ask
-   me which checkout that project is. Then take the folder's Git root and the
-   repository of its own remote (its `remote`, else origin), listed by the command above with git -C <folder>. No other
-   remote counts. If one project has this root or repository, propose a change to that one, not a second project. If
-   several do, or their base, checks or roles conflict with what you found, ask me which stays. If a remote fetches from one repository and pushes to another, or which is meant is unclear, ask me.
+6. Registered already? Find this checkout's Git root (git rev-parse --show-toplevel) and the GitHub repository of
+   origin, or of the remote I choose. Find the same two for every [projects.*] in config.toml. A relative `path` starts
+   at the code folder of the deck that runs, not this one. Before you choose that folder, ask me how the running deck
+   was started: VS Code can attach to a deck that a `deck` command or a login agent started elsewhere. If the extension
+   started it, use finkydeck.deckDirectory, if it was set for that start, else runtime/current in that home for the
+   installed extension, or the opened checkout for an extension development host. Otherwise, or if that is unclear, ask
+   me which checkout is in use. Then take that folder's Git root and the repository of its own remote (its `remote`,
+   else origin), with git -C <folder>. No other remote counts. If one project has this root or repository, change that
+   one, not a second project. If several do, or base, checks or roles conflict, ask me which stays. If a remote fetches
+   from one repository and pushes to another, or which is meant is unclear, ask me.
 
 Assume one project: this checkout, with its issues in the same repository. Ask me only what you could not find:
 - Are the issues in another repository? If so, do I want its research run in a checkout of it, as a second project, and
@@ -154,7 +154,9 @@ config="$HOME/.finkydeck/config.toml"
 backup="$config.before-setup" n=2
 while [ -e "$backup" ]; do backup="$config.before-setup-$n" n=$((n+1)); done
 part=$(mktemp "$config.XXXXXX") && cat < "$config" > "$part" && link "$part" "$backup" && echo "Backup of $config: $backup"
+made=$?
 rm -f "$part"
+(exit "$made")  # fails when no backup was made
 ```
 
 In PowerShell:
