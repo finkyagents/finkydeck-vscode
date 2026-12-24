@@ -10,17 +10,23 @@ the same by hand, follow [Get started](../getting-started.md).
   and press **Start the deck**. The first start writes `~/.finkydeck/config.toml`, the file this setup adds to.
 - **Use a checkout whose code you trust.** The agent reads the repository's own instructions, and your later tasks run
   its code as you.
-- **Start the agent without the tools that write.** A prompt asks; only the tools it is given enforce. Plan mode is not
-  enough: Claude Code and Copilot CLI can still write there, plan files for one, and Copilot's can still call connected
-  tools. In your project's folder, start one of these:
-  - `claude --tools "Read,Glob,Grep,WebFetch" --disallowedTools "mcp__*" --strict-mcp-config`: no shell, no file edits
-    and no MCP tools. Hooks you or the project set up still run.
-  - `copilot --available-tools="view,grep,glob,web_fetch"`: the model sees these tools and no other.
-  - `codex --sandbox read-only --ask-for-approval never`: the sandbox stops its shell from writing or using the network,
-    and it cannot ask to leave. The sandbox does not cover MCP servers or connectors: if your Codex has any, take the
-    manual path below. Give it the three guides the prompt names, as files.
-- **Once you agree to the diff**, exit and continue the same conversation without those limits, approving each write:
-  `claude --continue --permission-mode manual`, `copilot --continue` or `codex resume --last`.
+- **Start the agent without hooks or the tools that write.** A prompt asks; only how you start the agent enforces. A
+  startup hook can run commands before you agree to anything, whatever tools the model has. Plan mode is not enough:
+  Claude Code and Copilot CLI can still write there, plan files for one, and Copilot's can still call connected tools.
+  In your project's folder, start one of these:
+  - `claude --safe-mode --tools "Read,Glob,Grep,WebFetch" --disallowedTools "mcp__*" --strict-mcp-config`: no hooks or
+    plugins of yours or the project's, no shell, no file edits and no MCP tools. Hooks your organization manages still
+    run: if you have any, take the manual path below.
+  - `copilot --available-tools="view,grep,glob,web_fetch"`: the model sees these tools and no other. Copilot has no
+    switch for hooks in one session, so if you, the project or a plugin has any hook, take the manual path below. Look in
+    `hooks/` and `settings.json` in `~/.copilot`, in the project's `.github/hooks/`, `.github/copilot/` and
+    `.claude/settings*.json`, at your installed plugins and at your organization's policy.
+  - `codex --disable hooks --sandbox read-only --ask-for-approval never`: the sandbox stops its shell from writing or
+    using the network, and it cannot ask to leave. It does not cover MCP servers or connectors: if your Codex has any, or
+    your organization manages its hooks, take the manual path below. Give it the three guides the prompt names, as files.
+- **Once you agree to the diff**, exit and continue the same conversation without the tool limits, still without hooks,
+  approving each write: `claude --continue --safe-mode --permission-mode manual`, `copilot --continue` or
+  `codex resume --last --disable hooks`.
 - **Where you cannot start an agent that way**, use a chat that reaches nothing on your machine. Give it the prompt, the
   three guides, what the prompt's commands print and a copy of `config.toml` with placeholders for home paths, accounts,
   private repositories and ids. Then make the change yourself.
@@ -42,16 +48,20 @@ If you have no shell, ask me to run each command below and paste what it prints.
 2. Docs: read docs/settings.md, docs/public-private.md and config.example.toml of that version, not of main, at
    https://github.com/finkyagents/finkydeck-vscode/tree/v<version>. If you cannot, stop and tell me. Propose only
    settings that its config.example.toml has.
-3. Settings: read config.toml in FinkyDeck's home: FINKYDECK_HOME if set, else ~/.finkydeck, unless I name another.
-   Tell me the full path you read. Open no other file there. If it is not there, stop: I have to press Start the deck.
+3. Settings: first ask me what VS Code's finkydeck.home setting holds: it comes before FINKYDECK_HOME, which comes
+   before ~/.finkydeck. Have me confirm that home, then read config.toml there and tell me its full path: that file is
+   the one to back up, change and restore. Open no other file there. If it is not there, stop: I have to press Start
+   the deck.
 4. Agents: see which of claude, copilot and codex are installed, with --version. Leave their sign-ins to Check setup.
 5. Project: from its instructions, README, build files and CI workflows, find the base branch and the test and lint
    commands. A remote's URL can hold a token, so never print one or .git/config. List the remotes on GitHub with
-   git remote -v | sed -nE 's#^([^[:space:]]+)[[:space:]]+(https://([^@/]+@)?github\.com/|ssh://git@github\.com(:22)?/|git@github\.com:)([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/? \((fetch|push)\)$#\1 \5 \6#p'
-6. Registered already? Find the checkout's Git root (git rev-parse --show-toplevel) and its GitHub repository. Compare
-   both with every [projects.*] in config.toml: its path, and its remotes, listed by the command above with git -C <path>.
-   If one project has this checkout or repository, propose a change to that one, not a second project. If several do, or
-   their base, checks or roles conflict with what you found, ask me which stays.
+   git remote -v | sed -nE '\#/\.\.?(\.git)?/? \((fetch|push)\)$#d; s#^([^[:space:]]+)[[:space:]]+(https://([^@/]+@)?github\.com/|ssh://git@github\.com(:22)?/|git@github\.com:)([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/? \((fetch|push)\)$#\1 \5 \6#p'
+6. Registered already? Find this checkout's Git root (git rev-parse --show-toplevel) and the GitHub repository of the
+   remote the project would use: origin, unless I choose another. For every [projects.*] in config.toml, find the same
+   two: the root of its path, and the repository of its own remote (its `remote`, else origin), listed by the command
+   above with git -C <path>. No other remote counts. If one project has this root or repository, propose a change to that
+   one, not a second project. If several do, or their base, checks or roles conflict with what you found, ask me which
+   stays. If a remote fetches from one repository and pushes to another, or which is meant is unclear, ask me.
 
 Assume one project: this checkout, with its issues in the same repository. Ask me only what you could not find:
 - Are the issues in another repository? If so, do I want its research run in a checkout of it, as a second project, and
@@ -129,15 +139,26 @@ labels with the deck's sign-in. That is why the prompt leaves it to you.
 
 ### Back up
 
-In a terminal, unless the agent did it. Use the `config.toml` of your deck's home, `~/.finkydeck` unless you moved it.
-List what is there first, with `ls ~/.finkydeck`: if `config.toml.before-setup` exists, name yours
-`config.toml.before-setup-2`, or the next free number. Never write over an earlier backup, and note the name you used.
+In a terminal, unless the agent did it. In the first line, put the `config.toml` of the home your extension uses: the
+`finkydeck.home` setting, else `FINKYDECK_HOME`, else `~/.finkydeck`. The commands take the first free name, so an
+earlier backup stays (`config.toml.before-setup`, then `config.toml.before-setup-2` and so on), and print it: note it for
+the undo.
 
 ```sh
-cp -p ~/.finkydeck/config.toml ~/.finkydeck/config.toml.before-setup
+config="$HOME/.finkydeck/config.toml"
+backup="$config.before-setup" n=2
+while [ -e "$backup" ]; do backup="$config.before-setup-$n" n=$((n+1)); done
+cp -n -p "$config" "$backup" && echo "Backup of $config: $backup"
 ```
 
-In PowerShell: `Copy-Item ~\.finkydeck\config.toml ~\.finkydeck\config.toml.before-setup`.
+In PowerShell:
+
+```powershell
+$config = "$HOME\.finkydeck\config.toml"
+$backup = "$config.before-setup"; $n = 2
+while (Test-Path $backup) { $backup = "$config.before-setup-$n"; $n++ }
+[IO.File]::Copy($config, $backup); if ($?) { "Backup of ${config}: $backup" }
+```
 
 The deck's own `config.toml.bak` is not enough. It holds only the file before the last saved setting, adding a project
 does not write it, and saving a setting drops the comments you wrote by hand.
@@ -174,7 +195,7 @@ again. The buttons are **Create GitHub App**, **Trust folder** and **Sign in to 
 |---|---|---|
 | Every project | `config.toml` cannot be loaded | Fix what the row names, and check again |
 | Trust, labels and skills of a project | Its checkout is not there. Labels also when it has no GitHub repository to read them from | Correct `path` or `remote`, and check again |
-| What the GitHub App reaches | Always: Check setup does not ask GitHub | After the restart, **FinkyDeck: Check GitHub access** |
+| What the GitHub App reaches | Always: Check setup skips the App access report, though it can still ask for labels | After the restart, **FinkyDeck: Check GitHub access** |
 | The App on the code repository | Its issues are in another repository | Look at the App's installation on GitHub |
 | Claude Code's trust | Another agent than Claude Code is the worker, or Claude Code's record cannot be read, which shows as passed | The first task says so |
 | Skills under `workflows` | The worker is the Copilot CLI | The first task's report |
@@ -283,7 +304,7 @@ Runs: development in <code checkout>, pull requests in <code repository>. Review
 Passed: settings file, git checkout, GitHub remote
 To fix, by you: Trust folder, Create GitHub App, Sign in to GitHub
 Not checked: labels and the App's access (not signed in), the test command, the deny list
-Undo: copy <deck home>/config.toml.before-setup-2 over <deck home>/config.toml, Check setup, Restart the deck
+Undo: copy <deck home>/config.toml.before-setup-2 back, Check setup, Restart the deck only once it loads
 ```
 
 Then [run a first task](../getting-started.md#6-run-a-first-task) yourself. It uses your agents' plans, so it is no part
