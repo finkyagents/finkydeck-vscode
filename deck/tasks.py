@@ -552,7 +552,8 @@ def add(cfg, project, kind, title, prompt, issue=None, **extra):
     root.mkdir(parents=True, exist_ok=True)
     number = next_id(root)
     task = {"id": number, "project": project, "kind": kind, "title": title, "prompt": prompt,
-            "issue": issue, "state": "queued", "round": 1, "created": time.time(), **extra}
+            "issue": issue, "state": "queued", "round": 1, "created": time.time(),
+            "repos": config.repositories(cfg["projects"][project]), **extra}
     if issue:
         # Kept with the task: a later edit of issues_repo must not point its comment and close at another
         # repository's issue of the same number, nor drop the public rules from work already under way.
@@ -719,6 +720,42 @@ def runs_in(cfg, repo, kind):
     return found if repo else None
 
 
+def destinations(cfg, repo, kind):
+    """Where `kind` work on an issue of `repo` may run, as [{project, path, repo}], `repo` being where its pull request
+    opens. The default (runs_in) is first. Development whose default is public code may also run in a checkout of the
+    issues' own repository, so work on the private side stays there: only one that is known to push there too."""
+    projects, default = cfg["projects"], runs_in(cfg, repo, kind)
+    names = [default] if default else []
+    if default and kind == "dev" and config.public(projects[default]):
+        names += [name for name, item in projects.items()
+                  if not config.public(item) and set(config.repositories(item)) == {repo.lower()}]
+    return [{"project": name, "path": str(projects[name]["path"]), "repo": projects[name].get("repo") or ""} for name in names]
+
+
+def settled(cfg, row, kind, chosen):
+    """The destination a Run on the card `row` uses: `chosen`, one of destinations as a client was shown it, while it is
+    still one, else the default. A client that names none is refused a guarded issue that has a choice: it may not
+    have shown that there is one."""
+    allowed, number = destinations(cfg, row.get("repo"), kind), row.get("number")
+    if chosen is None and len(allowed) > 1 and cfg["labels"]["guarded"] in (row.get("labels") or ()):
+        raise Hold(f"Issue #{number} is guarded and may run in {' or '.join(place['project'] for place in allowed)}; choose one. "
+                   "An extension that does not ask which needs an update")
+    if not allowed or (chosen is not None and chosen not in allowed):
+        raise Hold(f"Issue #{number} cannot run in the place chosen: the deck's projects do not allow it now. Refresh the board "
+                   "and choose again")
+    return chosen or allowed[0]
+
+
+def placed(cfg, task):
+    """Hold unless the task's project still fetches from and pushes to the repositories it did as the task queued."""
+    was, now = task.get("repos") or [], config.repositories(cfg["projects"][task["project"]])
+    if any(then and then != current for then, current in zip(was, now, strict=False)):
+        fetches, pushes = (repo or "an address not on GitHub" for repo in now)
+        raise Hold(f"Project {task['project']} now fetches from {fetches} and pushes to {pushes}, and this task was queued for "
+                   f"{' and '.join(filter(None, dict.fromkeys(was)))}. Nothing was started or pushed. Point the project back there, "
+                   "or reject the task and run it again.")
+
+
 def unmapped(cfg, repo, kind):
     """Why no project runs `kind` work on an issue of `repo`."""
     code = runs_in(cfg, repo, "dev")
@@ -784,17 +821,24 @@ def holding(project, number):
 def holding_row(cfg, row):
     """The open deck task already working a card's issue, in whichever project runs it: a project whose
     dev tickets come from another's repository works the same issue numbers."""
-    for project in dict.fromkeys(runs_in(cfg, row.get("repo"), kind) for kind in RUN_KINDS):
-        found = project and holding(project, row.get("number"))
-        if found:
-            return found
-    return None
+    key = ((row.get("repo") or "").lower(), row.get("number"))
+    return next((task for task in load_all() if task.get("issue") and task["state"] not in FINISHED
+                 and (issue_repo(cfg, task), task["issue"]) == key), None)
+
+
+def relabelled(cfg, row, kind, private):
+    """The labels a Run adds to a card's issue and those it takes off: its kind's label in place of another kind's and,
+    in the private checkout, the guarded one, so that Run ready and Keep going never take the issue to the code later."""
+    labels, guarded = row["labels"], cfg["labels"]["guarded"]
+    added = [] if label_kind(cfg, labels) == kind else [kind_labels(cfg)[kind]]
+    stale = [label for label in labels if added and label in issue_kinds(cfg)]
+    return added + ([guarded] if private and guarded not in labels else []), stale
 
 
 STARTING = set()  # (issue repository, issue) a Run is assigning on GitHub, outside LOCK; guarded by LOCK
 
 
-def run_issue(cfg, row, kind, takeover=(), me=None, board=None, guard=None):
+def run_issue(cfg, row, kind, takeover=(), me=None, board=None, guard=None, destination=None):
     """Queue the task that works a board card's issue, as the kind you picked. `row` is the card as just
     read again from GitHub. When the issue's kind: label names another kind, it is changed to match as
     the issue is assigned to you.
@@ -804,11 +848,12 @@ def run_issue(cfg, row, kind, takeover=(), me=None, board=None, guard=None):
     is a new Taken, so nobody is unassigned without being shown first. `me` is your login as the board read
     it; the issue is assigned to the account its edit is made as, the one the deck is signed in as now. `board` the
     card's {key, project_id, item_id}, kept on the task for the Status sync; `guard`, called under the
-    lock, refuses when the deck is stopping.
+    lock, refuses when the deck is stopping. `destination` is the one of destinations you chose, checked here and once
+    more as the task queues; None is the default.
 
     Call it without LOCK held. It reserves the issue under LOCK, so two Runs never queue it twice, runs
     the GitHub edit outside it, so a slow GitHub never holds up the loop or the API, then queues under LOCK."""
-    project, number = runs_in(cfg, row.get("repo"), kind), row.get("number")
+    number = row.get("number")
     confirmed = sorted(person.lower() for person in takeover or ())
     with LOCK:
         if guard:
@@ -816,6 +861,8 @@ def run_issue(cfg, row, kind, takeover=(), me=None, board=None, guard=None):
         refusal = run_refusal(cfg, row, kind, holding_row(cfg, row))
         if refusal:
             raise Hold(refusal)
+        destination = settled(cfg, row, kind, destination)
+        project, private = destination["project"], destination["project"] != runs_in(cfg, row.get("repo"), kind)
         key = ((row.get("repo") or "").lower(), number)  # one issue, whichever project would run it
         if key in STARTING:
             raise Hold(f"Issue #{number} is being started already")
@@ -826,15 +873,15 @@ def run_issue(cfg, row, kind, takeover=(), me=None, board=None, guard=None):
     try:
         # Read before the issue is assigned, so an issue the deck cannot read is left as it was.
         text = reviewers.issue_quoted(row.get("repo") or "", number, "a brief carries: shorten it, then Run it again")
-        labels = [] if label_kind(cfg, row["labels"]) == kind else [kind_labels(cfg)[kind]]
+        labels, stale = relabelled(cfg, row, kind, private)
         if labels:  # a label the repository lacks is named with its fix first
             preflight.require_labels(cfg, project, row.get("repo") or "")
-        stale = [label for label in row["labels"] if labels and label in issue_kinds(cfg)]
         github.edit_issue(row.get("repo") or "", number, add_labels=labels, remove_labels=stale,
                           add_assignees=[github.login()], remove_assignees=others)
         with LOCK:
             # Queued even when the deck began stopping meanwhile: the issue is assigned already, and the
             # task waits in the queue for the next start.
+            settled(cfg, row, kind, destination)  # the settings may have changed while GitHub was asked
             # The issue's text goes in the brief, as the session may have no gh, or no sign-in to read it with. It is
             # kept apart from the prompt, which a pull request's body may fall back to (pr_body).
             return add(cfg, project, kind, f"#{number} {row['title']}"[:120],
@@ -1362,6 +1409,7 @@ def start(cfg, task, note="", labels=None):
     """Start the task's session; a first start makes its worktree once add_dirs and the project's setup
     checks pass. `labels` are the label checks the runner read before it took LOCK (preflight.survey)."""
     project = cfg["projects"][task["project"]]
+    placed(cfg, task)
     add_dirs, settings = access(cfg, project)
     if sent_back(task) or task.get("lint_fixes"):
         # The worktree can disappear while the task is queued, linted or held. Recreating it from
@@ -3143,6 +3191,7 @@ def accept(cfg, task):
     """Push the branch and open the pull request. A branch whose commits, added lines or pull request
     name something on the project's deny list is held instead, and nothing is pushed."""
     require(task, "ready")
+    placed(cfg, task)
     project = cfg["projects"][task["project"]]
     if task.get("pr"):
         # The deck stops reading the pull request while a resolve or a fix runs; it may have closed meanwhile.

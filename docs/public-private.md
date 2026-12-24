@@ -71,17 +71,30 @@ With this layout a development card changes the planning checkout too, so do not
 
 ### Implementation work in the private repository
 
-In the split layout, **every development card goes to the public code**, also one whose work belongs in the planning
-repository, such as a script kept there. The deck cannot tell the two apart. For such an issue:
+In the split layout a development card goes to the public code unless you say otherwise, also one whose work belongs in
+the planning repository, such as a script kept there. The deck cannot tell the two apart, so you do:
 
-1. Give it the `guarded` label, so that **Run ready** and **Keep going** leave it alone. Do not run its card as
-   development.
-2. Press **New task**, choose the planning project (`widget-planning`) and **Development**, and enter the issue's
-   number. The task works in the planning checkout, and its pull request opens there and says it closes the issue.
+1. **Run** the card as development. Before anything starts, the question names the issue, the checkout the task works in
+   and the repository its pull request opens in, and has a button for each place: the public code first, then
+   *Implement #8 in widget-planning*.
+2. Choose the planning checkout. The task works there, and its pull request opens there and says it closes the issue.
    GitHub closes it when it merges into the repository's default branch. With another `base`, close the issue
    yourself: until then, tickets that wait on it stay blocked.
-3. Write in the form what the worker needs. A task from the form carries the issue's number but not its text, and does
-   not assign the issue to you.
+
+The deck offers a private checkout only when it is a project of its own whose remote both fetches from and pushes to the
+issues' repository, and it checks the choice again before it queues the task. The task stays with that project through
+each round, **Retry**, **Accept** and **Merge**. If the project's remote changes to another repository meanwhile, the
+deck holds the task rather than start it or push it there.
+
+**Run ready** and **Keep going** ask nothing per ticket and always use the public code. Before you use either on an
+epic, give each ticket whose work is private the `guarded` label (`labels.guarded`): both leave it to its own **Run**.
+Choosing the private checkout adds the label for you, so neither takes that ticket to the public code later, even after
+you reject its task. An extension too old to ask where a task works gets a refusal for a guarded ticket that has a
+choice.
+
+For work with no card, press **New task** and choose the planning project (`widget-planning`). The form names the
+checkout and the repository of the pull request under **Workflow**. A task from the form carries the issue's number but
+not its text, does not assign the issue to you and does not label it: add `guarded` yourself.
 
 ### When a mapping is missing
 
@@ -90,6 +103,9 @@ repository, such as a script kept there. The deck cannot tell the two apart. For
 | *widget only runs octo-org/widget-planning's dev tickets; add octo-org/widget-planning as a project to run its research issues* | The planning checkout is not a project. Add it |
 | *octo-org/widget is not the repository of a deck project; add it as a project first* | You ran an issue of the public repository. With `issues_repo` set, the code project takes issues only from the private one |
 | *Project widget-planning names no decision skill under workflows* | Name the skill in `workflows.decision`; for a spec, in `workflows.spec` |
+| **Run** offers no private checkout for a development card | The planning checkout is not a project, or its remote pushes to another address than the issues' repository on GitHub |
+| *cannot run in the place chosen* | A project or its remote changed since the board was read. Refresh the board and choose again |
+| *Project widget-planning now fetches from … and pushes to …* | The project's remote changed after the task was queued. Point it back and restart the deck, then **Retry** or **Accept** again; or reject the task |
 | *Public project widget has no deny list* | Write [the deny list](#the-deny-list), then Accept again |
 | A development card changed the planning checkout | `issues_repo` is not set on the code project. Reject the task, set it and run the card again |
 | Accept says the App is not installed on `octo-org/widget` | Install it there. Setup does not check the App on `octo-org/widget`, only on the repository the issues are in |
@@ -114,7 +130,8 @@ Before you accept, read the branch and the pull request's title and body for any
 
 ## Running a private issue in public code
 
-**Run** as development on a card from the private repository starts the task in the public project.
+**Run** as development on a card from the private repository starts the task in the public project, unless you
+[choose the private checkout](#implementation-work-in-the-private-repository).
 Research, specs and decisions on such a card still run in the project whose own repository it is.
 
 - The worker's brief quotes the issue's body and the comments of its repository's owner, members and

@@ -538,6 +538,12 @@ def issues_of(project):
     return project.get("issues_repo") or project.get("repo") or ""
 
 
+def repositories(project):
+    """The repositories a project's remote fetches from and pushes to, lower-cased; "" for one not on GitHub."""
+    repo = project.get("repo") or ""
+    return [repo.lower(), (project.get("push_repo", repo) or "").lower()]
+
+
 def public(project):
     """Whether a project's issues live in another repository than its code (issues_repo). Its code
     repository is then treated as public: no issue reference, issue title or issue text reaches a branch,
