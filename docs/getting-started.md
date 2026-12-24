@@ -16,9 +16,9 @@ may still have an older one, and some steps then need a development build:
 - **Git**: `xcode-select --install` on macOS, or `winget install Git.Git` on Windows.
 - **A checkout of your project** on this machine, whose `origin` remote is on GitHub. Tasks start from
   `origin/main` unless you set the project's `base` to another branch.
-- **An agent, installed and signed in.** Claude Code works and Codex reviews unless you choose others:
-  `claude auth login` and `codex login` sign them in. [Roles](settings.md#roles) has the Copilot CLI and the versions
-  the deck needs.
+- **An agent, installed and signed in.** Claude Code or the Copilot CLI does the work, so you need one of them:
+  `claude auth login` signs Claude Code in. Codex can only review, and is optional: `codex login` signs it in.
+  [Roles](settings.md#roles) has how to choose them, how to sign the Copilot CLI in and the versions the deck needs.
 
 Open only a checkout whose code you trust: agents work in it as you. Read
 [what FinkyDeck trusts](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/SECURITY.md#what-finkydeck-trusts)
@@ -107,8 +107,10 @@ existing function. Open the task when it needs you:
   with
   a note.
 
-Nothing is pushed before you accept. To work from issues instead, [open a board](board.md#opening-a-board) and
-[run a card](board.md#acting-on-a-card).
+The deck pushes nothing before you accept. The worker runs as you and could push by itself: see
+[what this does not cover](public-private.md#what-this-does-not-cover).
+
+To work from issues instead, [open a board](board.md#opening-a-board) and [run a card](board.md#acting-on-a-card).
 
 ## What GitHub access each thing needs
 
@@ -120,7 +122,7 @@ The deck acts as you, through the App, so each step needs both the App's permiss
 | Run a card | The issues repository | Write to it: Run assigns the issue and sets its label |
 | Accept, which opens a pull request | The code repository | Push a branch. With an SSH remote the push uses your own key |
 | Merge | The code repository | Merge there |
-| Use an organization's Projects board (optional) | The organization, with the Projects and Issue fields permissions | Write to the board |
+| Use an organization's Projects board (optional) | The organization, with the Projects permission. The Issue fields permission only adds Priority | Write to the board |
 | Use a personal account's board (optional) | The repository: its issues make the board | Write to the repository |
 | Use a personal account's own Projects board (optional) | No App reaches it. [A sign-in of its own](board.md#a-personal-accounts-own-projects-board) does | Give that sign-in the `project` scope, and `repo` only to see private repositories' issues |
 
@@ -153,7 +155,7 @@ Nothing is lost while a task is held. Fix what the reason names, then press **Re
 |---|---|
 | FinkyDeck's commands are missing, or its sidebar is empty | VS Code is in Restricted Mode. Trust the folder, in a local window |
 | *The deck needs Python 3.11 or newer, and none was found* | Install one, or set `finkydeck.python` to one you have, then press **Start the deck** |
-| *… is not installed* | Run the command shown beside it. If a terminal already finds the agent, on macOS add its folder to `finkydeck.path` and restart the deck; on Windows quit VS Code and open it again |
+| *… is not installed* | Run the command shown beside it. If a terminal already finds the agent, on macOS add its folder to `finkydeck.path` and restart the deck; on Windows quit VS Code, open it again and run **FinkyDeck: Restart the deck** |
 | *… older than …, the least the deck needs* | Update the agent with the command shown |
 | *… is not signed in. Sign in with* | Run that command in a terminal. This is the agent's own sign-in, not GitHub's |
 | *Claude Code does not trust … yet* | **Trust folder** under **Setup** |
@@ -162,7 +164,7 @@ Nothing is lost while a task is held. Fix what the reason names, then press **Re
 | *you can see no installation of the GitHub App on …* | Install the App, or ask the organization's owner to approve your request |
 | *the GitHub App cannot see …* | Add the repository to the App's installation |
 | *GitHub App … is not installed on …: install it on that repository* | The same, for the code repository. Accept says it before it pushes anything |
-| *… remote is not on github.com* | Point the project's remote at GitHub, or set the project's `remote` to the one that is |
+| *… remote is not on github.com* | Point the project's remote at GitHub, or set the project's `remote` to the one that is. After changing an existing remote's URL, run **FinkyDeck: Restart the deck** |
 | *base: git cannot read …* | Set the project's `base` to a branch git has fetched, such as `origin/develop` |
 | *Windows has no test sandbox, so the deck cannot run its test or prepare command* | Clear `test` and `prepare` in the project's settings |
 | *The session finished without changing any file* | Read the task's report and log, and say more in the next task |
@@ -183,11 +185,28 @@ these need a later release or a development build:
 | Windows | The extension shows one message and starts nothing |
 | A personal account's boards | There are none. Use an organization's Projects board, or **New task** |
 | The project's `lint` command | There is no such setting |
-| `finkydeck.path` | There is no such setting: quit VS Code and start it from a terminal that finds the command (`code .`) |
+| `finkydeck.path` | There is no such setting: quit VS Code, start it from a terminal that finds the command (`code .`) and restart the deck |
 | Setup's rows for an agent's version | The deck does not check versions |
 | Setup's buttons | A few fixes are a command to run. After you install the App, choose **Check GitHub access** in the deck's menu |
 | The App's Issue fields permission | The App is made without it |
 
-A development build comes from a checkout of FinkyDeck, not from this page:
-[Working on the deck](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/CONTRIBUTING.md#working-on-the-deck)
-says how to make one.
+For these, [make a development build](#make-a-development-build).
+
+## Make a development build
+
+Skip this if the published release has what you need. A development build is made from a checkout of FinkyDeck's
+current source, with Git and Python 3.11 or later:
+
+```sh
+git clone https://github.com/finkyagents/finkydeck-vscode
+cd finkydeck-vscode
+python3.12 -m deck vscode
+```
+
+`python3.12` is the Homebrew one on macOS; use whichever Python 3.11 or later you have. On Windows, run
+`py -m deck vscode` as the last command.
+
+It builds the extension, with the deck inside it, and installs it with VS Code's `code` command. When `code` is not on
+PATH, it names the `.vsix` it wrote: install that file with **Extensions: Install from VSIX...**. Then run
+**Developer: Reload Window**. If a deck was already running, also run **FinkyDeck: Restart the deck**. Go on from
+[Start the deck](#2-start-the-deck).

@@ -43,8 +43,8 @@ workflows.decision = "decide"
 - **Deny list:** write [`deny/widget.txt`](#the-deny-list) before the first Accept, which refuses without it.
 - **Skills:** `workflows.spec` and `workflows.decision` go on the planning project, where those tasks run.
 
-A folder a session may read registers no project. Neither `add_dirs`, which lets the code project's worker read the
-plans, nor `sandbox_read`, nor a `skills_path` in the planning checkout makes its research cards run. Only a
+A folder a session may read registers no project. Neither `add_dirs`, which lets a Claude Code worker read the plans
+(a Copilot project must leave it empty, or its tasks are held), nor `sandbox_read`, nor a `skills_path` in the planning checkout makes its research cards run. Only a
 `[projects.<name>]` block does.
 
 ### Planning only
@@ -77,7 +77,9 @@ repository, such as a script kept there. The deck cannot tell the two apart. For
 1. Give it the `guarded` label, so that **Run ready** and **Keep going** leave it alone. Do not run its card as
    development.
 2. Press **New task**, choose the planning project (`widget-planning`) and **Development**, and enter the issue's
-   number. The task works in the planning checkout, and its pull request opens there and closes the issue.
+   number. The task works in the planning checkout, and its pull request opens there and says it closes the issue.
+   GitHub closes it when it merges into the repository's default branch. With another `base`, close the issue
+   yourself: until then, tickets that wait on it stay blocked.
 3. Write in the form what the worker needs. A task from the form carries the issue's number but not its text, and does
    not assign the issue to you.
 
@@ -92,9 +94,9 @@ repository, such as a script kept there. The deck cannot tell the two apart. For
 | A development card changed the planning checkout | `issues_repo` is not set on the code project. Reject the task, set it and run the card again |
 | Accept says the App is not installed on `octo-org/widget` | Install it there. Setup does not check the App on `octo-org/widget`, only on the repository the issues are in |
 
-Two projects cannot take their issues from the same repository: the deck refuses the settings, as it could not tell
-where a
-development card should run.
+The deck refuses settings in which two projects set the same `issues_repo`, as it could not tell where a development
+card should run. It does not refuse two projects whose checkouts are of one repository and set none: a card of that
+repository runs in the one listed last in `config.toml`.
 
 ## What makes a project public
 
