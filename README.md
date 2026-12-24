@@ -176,6 +176,7 @@ Start at [docs/index.md](docs/index.md), which has a path for new users and link
 
 | Document | What it covers |
 |---|---|
+| [docs/first-task.md](docs/first-task.md) | A walkthrough of one development task, from its prompt to a diff you have read |
 | [docs/settings.md](docs/settings.md) | Every deck setting in `config.toml`, and the extension's settings |
 | [docs/board.md](docs/board.md) | The board: cards, filters, Run ready, Keep going, and how it stays in sync |
 | [docs/api.md](docs/api.md) | The deck's JSON API and command line |
