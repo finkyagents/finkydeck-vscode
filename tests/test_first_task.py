@@ -125,7 +125,9 @@ class FirstTaskTest(unittest.TestCase):
         self.assertIn(f"branch={self.branch()}\n", commands)
         shown = self.run_in("sh", "-ec", commands)
         self.assertIn("test_slug.py", shown)
-        self.assertTrue(shown.endswith("no commit on the branch changes slug.py\n"), shown)
+        said = "slug.py has no net committed changes since the merge base"
+        self.assertTrue(shown.endswith(f"{said}\n"), shown)
+        self.assertIn(f"The last line prints `{said}`", prose())
 
     @unittest.skipIf(WINDOWS, "the page gives these commands for sh")
     def test_an_edit_not_committed_is_left_to_changes_by_the_branch_commands(self):
