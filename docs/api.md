@@ -27,7 +27,7 @@ At most 4 labels are paired at once; `python3 -m deck pair --list` names them.
 - A POST body is a JSON object of at most 1 MB, or empty. Anything else gets 400 or 413.
 - A refusal is 409 with `{"error": "..."}`, saying why in words you can show a person.
 - Text from sessions, tests and reviews, and the deck's own errors, are redacted before they are
-  served (see [SECURITY.md](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/SECURITY.md#redaction)). Board rows and the `file` call serve their text
+  served (see [SECURITY.md](https://github.com/finkyagents/finkydeck-vscode/blob/v0.4.0/SECURITY.md#redaction)). Board rows and the `file` call serve their text
   as it is.
 
 ## The deck

@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from support import command_line
 
-from deck import config, preflight, system, tasks, tools, vsix, web
+from deck import config, preflight, reviewers, system, tasks, tools, vsix, web
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ["README.md", "vscode/README.md", "SECURITY.md", "CONTRIBUTING.md",
@@ -423,12 +423,9 @@ class SendsWhereTest(unittest.TestCase):
 
     def test_the_security_policy_and_the_extension_readme_lead_to_the_statement(self):
         self.assertIn("(docs/privacy.md)", read("SECURITY.md"))
-        repository = "https://github.com/finkyagents/finkydeck-vscode"
         listing = section(read("vscode/README.md"), "Privacy and security")
-        self.assertIn(f"({repository}/blob/main/SECURITY.md)", listing)
-        self.assertIn("what FinkyDeck sends where", listing)
-        # A .vsix built from a branch links main, which has the policy but may not have a page the branch adds.
-        self.assertNotIn(SENDS, listing)
+        for page in ("SECURITY.md", SENDS):
+            self.assertIn(f"(../{page})", listing)
 
     def test_each_host_in_the_code_is_named(self):
         page = read(SENDS)
@@ -735,6 +732,90 @@ class ReadmeTest(unittest.TestCase):
         self.assertIn("`reviewer.agent`", read("vscode/README.md"))
 
 
+class ListingTest(unittest.TestCase):
+    """The extension's README and description as the Marketplace shows them, against the version they describe."""
+
+    def setUp(self):
+        self.package = json.loads(read("vscode/package.json"))
+        self.text = read("vscode/README.md")
+        self.listing = vsix.readme(self.text, self.package)
+
+    def test_each_link_to_the_repository_is_to_a_file_of_this_version(self):
+        # Read against this checkout: the tag is made only when the release is published.
+        repository = f"{vsix.links(self.package)['github']}/"
+        found = set()
+        for target in targets(self.listing):
+            if not target.startswith(repository) or target in (f"{repository}issues", f"{repository}releases"):
+                self.assertRegex(target, r"\A(https://|#)")
+                continue
+            with self.subTest(target=target):
+                address, _, anchor = target.removeprefix(repository).partition("#")
+                kind, tag, path = address.split("/", 2)
+                self.assertEqual((kind, tag), ("raw" if path.endswith(".png") else "blob", f"v{self.package['version']}"))
+                self.assertTrue(there(ROOT, path) and (ROOT / path).is_file(), "the repository holds no such file")
+                if anchor:
+                    self.assertIn(anchor, anchors(read(path)))
+                found.add(path)
+        self.assertLessEqual({"SECURITY.md", "docs/index.md", "docs/getting-started.md", "docs/settings.md", SENDS}, found)
+
+    def test_the_source_links_the_repository_s_files_by_relative_path(self):
+        self.assertNotRegex(self.text, r"finkydeck-vscode/(blob|tree|raw)/")
+
+    def test_the_first_screen_leads_to_setup_limits_and_help(self):
+        opening = self.text[:self.text.index("![")]
+        for heading in ("Requirements", "Get started", "Limitations", "Help"):
+            with self.subTest(heading=heading):
+                self.assertIn(f"(#{heading.lower().replace(' ', '-')})", opening)
+                self.assertTrue(section(self.text, heading).strip())
+        self.assertIn(f"{vsix.links(self.package)['github']}/issues", section(self.text, "Help"))
+
+    def test_the_agents_table_gives_each_role_the_agents_it_can_have_and_its_default(self):
+        names = {"claude": "Claude Code", "codex": "Codex", "copilot": "Copilot CLI"}
+        table = {cells[0]: cells[1:] for cells in re.findall(r"^\| (\w+) \| ([^|]+) \| ([^|]+) \|", section(self.text, "Agents"), re.MULTILINE)}
+        for role, agents in (("Worker", config.WORKERS), ("Reviewer", tuple(reviewers.REVIEWERS))):
+            with self.subTest(role=role):
+                able, default = table[role]
+                self.assertEqual({key for key, name in names.items() if name in able}, set(agents))
+                self.assertEqual(default, names[config.DEFAULTS[role.lower()]["agent"]])
+
+    def test_the_first_start_passes_over_an_agent_it_cannot_use(self):
+        said = " ".join(section(self.text, "Agents").split())
+        self.assertRegex(said, r"first \*\*Start the deck\*\*[^.]*passing over[^.]*Claude Code or Codex that is signed out")
+        self.assertRegex(said, r"first \*\*Start the deck\*\*[^.]*installed[^.]*can send a prompt to")
+        self.assertRegex(said, r"Copilot's sign-in is not read")
+        self.assertRegex(said, r"no worker[^.]*defaults stay")
+        for agent in ("claude", "codex"):
+            self.assertIn(agent, tools.AGENT_LOGIN)
+        self.assertNotIn("copilot", tools.AGENT_LOGIN)
+        self.assertEqual(config.first_roles({"codex"}), {})
+
+    def test_the_description_names_each_agent_that_works_or_reviews(self):
+        for agent in {*config.WORKERS, *reviewers.REVIEWERS}:
+            self.assertIn(agent, self.package["description"].lower())
+
+    def test_what_windows_does_with_a_project_s_commands_is_among_the_limitations(self):
+        limits = " ".join(section(self.text, "Limitations").split())
+        self.assertRegex(limits, r"Windows[^|]*`test` or `prepare`[^.]*held before it starts")
+        self.assertRegex(limits, r"`lint`[^.]*skipped")
+        with patch.object(system, "SANDBOX", False):
+            for key, held in (("test", True), ("prepare", True), ("lint", False)):
+                self.assertEqual(preflight.sandbox_check("widget", config.PROJECT | {key: "make it"}) is not None, held)
+
+    def test_the_limitations_say_a_copilot_task_is_held_for_add_dirs(self):
+        limits = " ".join(section(self.text, "Limitations").split())
+        self.assertRegex(limits, r"Copilot task[^.]*sets `add_dirs` is held[^.]*[.;][^.]*[Ee]mpty")
+
+    def test_the_package_check_is_for_the_builder_s_home_folder_on_any_system(self):
+        package = " ".join(section(read("SECURITY.md"), "The package").split())
+        self.assertIn("builder's home folder", package)
+        self.assertIn("`--checkout`", package)
+        self.assertNotRegex(package, r"\bMac\b")
+
+    def test_nothing_is_said_of_a_mac_that_holds_on_windows_too(self):
+        for path in ("vscode/README.md", "SECURITY.md"):
+            self.assertNotRegex(read(path), r"\b(your|slow) Mac\b", path)
+
+
 class ScreenshotsTest(unittest.TestCase):
     """The pictures of the UI: real PNGs in docs/images, none left as a placeholder, and in the extension's
     README one of each view, at addresses the Marketplace can load from the version's tag."""
@@ -786,16 +867,6 @@ class ScreenshotsTest(unittest.TestCase):
             with self.subTest(url=url):
                 self.assertTrue(url.startswith(tag), url)
                 self.assertTrue((ROOT / url.removeprefix(tag)).is_file())
-
-    def test_the_listing_leads_to_guides_a_development_package_can_open(self):
-        """The .vsix points relative links at its version's tag, which a guide written since that release is not in."""
-        package = json.loads(read("vscode/package.json"))
-        repository = vsix.links(package)["github"]
-        listing = vsix.readme(read("vscode/README.md"), package)
-        found = dict(re.findall(r"\[(All the guides)\]\(([^)]+)\)", listing))
-        self.assertEqual(found, {"All the guides": f"{repository}/tree/main/docs"})
-        for target in found.values():
-            self.assertTrue(there(ROOT, target.split("/main/")[1]), target)
 
     def test_contributing_names_the_social_preview(self):
         text = read("CONTRIBUTING.md")

@@ -190,6 +190,10 @@ Change those addresses in the commit that changes the version: `tests/test_docs.
 tag, and checks each file and heading against your checkout, since the tag is made only when the release is
 published.
 
+[vscode/README.md](vscode/README.md) links files here by relative path only. The package turns each into its address at
+the version's tag, so a link to `main`, which would change under a reader of a published version, has no place in it. A
+package built before its release has links that open only once the tag is there.
+
 Two pages link the latest release already published instead: the notice at the top of [docs/index.md](docs/index.md),
 and [README.md](README.md), whose **Get started** link goes to `docs/getting-started.md` at that tag, or where `STARTS` in
 `tests/test_docs.py` says for a release without that page. The README's link to the platform requirements goes to the

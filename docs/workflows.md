@@ -44,7 +44,7 @@ What sends work back to the worker, and how often, is in [Revision rounds](#revi
 - **Where.** Each task has a git worktree of its own, `.claude/worktrees/deck-<id>` in the project's checkout, made
   when it first starts. The deck keeps that folder out of the checkout's `git status`, and your own files and branch
   stay as they are. The worktree is not a sandbox: the worker
-  [runs as you](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/SECURITY.md#what-finkydeck-trusts).
+  [runs as you](https://github.com/finkyagents/finkydeck-vscode/blob/v0.4.0/SECURITY.md#what-finkydeck-trusts).
 - **On what.** The branch is `<branch_prefix><id>-<title>`, such as `deck/12-add-a-test`, cut from the project's
   `base`, which the deck fetches first when it is a branch of the remote. [A public project's](public-private.md#what-makes-a-project-public) branch is
   `<branch_prefix><id>`, with no title.
