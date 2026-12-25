@@ -34,6 +34,8 @@ PNG = b"\x89PNG\r\n\x1a\n"
 PUBLISHED = "v0.3.0"
 # Where a new user starts in a published release's own files, when that is not docs/getting-started.md.
 STARTS = {"v0.3.0": "vscode/README.md#get-started"}
+# Where a published release says which systems it runs on, when that is not docs/getting-started.md.
+REQUIREMENTS = {"v0.3.0": "vscode/README.md#requirements"}
 
 
 def read(path):
@@ -75,12 +77,10 @@ class DocumentsTest(unittest.TestCase):
                     if anchor and where.suffix == ".md":
                         self.assertIn(anchor, anchors(where.read_text(encoding="utf-8")))
 
-    def test_both_readmes_state_the_platforms(self):
-        for path in ("README.md", "vscode/README.md"):
-            with self.subTest(path=path):
-                text = read(path)
-                self.assertIn(PLATFORM, text)
-                self.assertRegex(text, r"Linux and WSL are not supported")
+    def test_the_extension_readme_states_the_platforms(self):
+        text = read("vscode/README.md")
+        self.assertIn(PLATFORM, text)
+        self.assertRegex(text, r"Linux and WSL are not supported")
 
 
 def targets(text):
@@ -423,7 +423,8 @@ class SendsWhereTest(unittest.TestCase):
 
     def test_the_security_policy_and_the_extension_readme_lead_to_the_statement(self):
         self.assertIn("(docs/privacy.md)", read("SECURITY.md"))
-        self.assertIn("(../docs/privacy.md)", section(read("vscode/README.md"), "Privacy and security"))
+        repository = "https://github.com/finkyagents/finkydeck-vscode"
+        self.assertIn(f"({repository}/blob/main/{SENDS})", section(read("vscode/README.md"), "Privacy and security"))
 
     def test_each_host_in_the_code_is_named(self):
         page = read(SENDS)
@@ -680,6 +681,16 @@ class ReadmeTest(unittest.TestCase):
         self.assertEqual(install, [self.MARKETPLACE, f"{self.REPOSITORY}/releases/latest"])
         self.assertEqual(self.links.count(self.MARKETPLACE), 1)
 
+    def test_it_sends_a_reader_to_the_published_platforms_before_either_download(self):
+        """The release on offer may run on fewer systems than main does, so this page names none that it may not."""
+        before = self.text[:self.text.index("\n## Install")]
+        self.assertNotRegex(before, r"macOS|Windows")
+        self.assertIn("desktop VS Code", before)
+        self.assertRegex(before, r"Linux and WSL are not supported")
+        requirements = REQUIREMENTS.get(PUBLISHED, "docs/getting-started.md#before-you-start")
+        self.assertEqual(LINK.findall(before), [f"{self.REPOSITORY}/blob/{PUBLISHED}/{requirements}"])
+        self.assertRegex(" ".join(before.split()), r"Marketplace or (from )?a `\.vsix`")
+
     def test_getting_started_is_in_the_published_release(self):
         start = STARTS.get(PUBLISHED, "docs/getting-started.md")
         self.assertEqual(LINK.findall(section(self.text, "Get started")),
@@ -771,6 +782,17 @@ class ScreenshotsTest(unittest.TestCase):
             with self.subTest(url=url):
                 self.assertTrue(url.startswith(tag), url)
                 self.assertTrue((ROOT / url.removeprefix(tag)).is_file())
+
+    def test_the_listing_leads_to_guides_a_development_package_can_open(self):
+        """The .vsix points relative links at its version's tag, which a guide written since that release is not in."""
+        package = json.loads(read("vscode/package.json"))
+        repository = vsix.links(package)["github"]
+        listing = vsix.readme(read("vscode/README.md"), package)
+        found = dict(re.findall(r"\[(What FinkyDeck sends where|All the guides)\]\(([^)]+)\)", listing))
+        self.assertEqual(found, {"What FinkyDeck sends where": f"{repository}/blob/main/docs/privacy.md",
+                                 "All the guides": f"{repository}/tree/main/docs"})
+        for target in found.values():
+            self.assertTrue(there(ROOT, target.split("/main/")[1]), target)
 
     def test_contributing_names_the_social_preview(self):
         text = read("CONTRIBUTING.md")
