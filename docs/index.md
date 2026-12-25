@@ -39,7 +39,7 @@ run the first one.
 | [Set up with an agent's help](getting-started/agent-assisted-setup.md) | A prompt that has an agent read your project and propose its settings, what stays yours to do, and how to check and undo it |
 | [Your first development task](first-task.md) | One small task from its prompt to a diff you have read, with its starting files |
 | [The board](board.md) | Cards, filters, Run ready, Keep going, and how the board stays in sync |
-| [Workflows](workflows.md) | What a project's own stage skill is given and must do, and how to check a folder of them |
+| [Workflows](workflows.md) | How a task moves, its worktree and its rounds, what a project's own stage skill is given and must do, and models in skills and subagents |
 | [Public code, private issues](public-private.md) | Which checkouts to register, running private issues in public code, and the deny list |
-| [Settings](settings.md) | Every deck setting in `config.toml`, and the extension's settings |
+| [Settings](settings.md) | Every deck setting in `config.toml`, [which model and effort runs](settings.md#which-model-and-effort-runs), and the extension's settings |
 | [The deck's API](api.md) | The deck's JSON API and command line |

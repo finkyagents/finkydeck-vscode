@@ -26,7 +26,8 @@ expect belong to the same version of FinkyDeck as the page itself. You need no G
 An agent's use counts against its plan's limits or is billed, as you signed in to it: an API key, for one, is billed
 by use. This task is small, but FinkyDeck cannot tell you its price beforehand. After failed tests or a serious
 finding the deck starts another round by itself, up to three rounds in all
-([`review_rounds`](settings.md#work)). [Roles](settings.md#roles) has the versions, models and efforts you can set.
+([`review_rounds`](settings.md#work)). [Roles](settings.md#roles) has the agents and versions, and
+[Which model and effort runs](settings.md#which-model-and-effort-runs) how to choose what they run on.
 
 ### What the agents may do
 
