@@ -155,6 +155,12 @@ class ModelGuideTest(ProjectTest):
                            *(reviewers.effort_of(settings, recheck) or "the model's default" for recheck in (False, True))]
                 self.assertEqual(got, [bare(cell) for cell in told])
         self.assertIn("(#what-the-reviewer-runs-on)", said(EMPTY))
+        self.assertIn('`reviewer.agent = "codex"`', [lines for lines, *_ in found])  # the agent alone, no model line
+        self.assertIn("does not take the deck's `reviewer.model`", said(REVIEW))
+        row, = [row for row in table("Roles") if row[0] == "`reviewer.model`"]
+        for words in ("on the worker's own agent", "the worker's model", "(#what-the-reviewer-runs-on)"):
+            with self.subTest(words=words):
+                self.assertIn(words, row[2])
         start = " ".join(section(read("docs/getting-started.md"), "Before you start").split())
         self.assertIn("a reviewer on the worker's agent takes the worker's model", start)
 
@@ -185,7 +191,8 @@ class ModelGuideTest(ProjectTest):
         self.assertEqual(config.PROJECT["permission_mode"], "auto")
         for words in ("in plan mode, in auto mode", "the deck's default `permission_mode`", "model restrictions",
                       "`CLAUDE_CODE_EFFORT_LEVEL`", "`CLAUDE_CODE_SUBAGENT_MODEL`", "`CLAUDE_CODE_SUBAGENT_MODEL_FORCE`",
-                      "`availableModels`"):
+                      "`availableModels`", "For a custom Claude Code subagent",
+                      "does not change the model of the built-in Explore and Plan"):
             with self.subTest(words=words):
                 self.assertIn(words, text)
 
