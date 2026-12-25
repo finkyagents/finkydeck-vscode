@@ -155,10 +155,11 @@ effort: medium
   [do the work in the session](#the-contract).
 - The Copilot CLI's guides name no such field for a skill.
 
-**A subagent's own model.** For a Claude Code subagent, the first of these counts: the model the call that starts it
+**A subagent's own model.** For a custom Claude Code subagent, the first of these counts: the model the call that starts it
 passes, the `model` in its definition, `CLAUDE_CODE_SUBAGENT_MODEL`, else the session's
 ([its reference](https://code.claude.com/docs/en/sub-agents#choose-a-model)). With
-`CLAUDE_CODE_SUBAGENT_MODEL_FORCE` set to `1` as well, that variable's model replaces both the call's and the definition's. A
+`CLAUDE_CODE_SUBAGENT_MODEL_FORCE` set to `1` as well, that variable's model replaces both the call's and the definition's.
+Setting `CLAUDE_CODE_SUBAGENT_MODEL` alone does not change the model of the built-in Explore and Plan subagents. A
 project that wants cheap searches commits a definition such as `.claude/agents/finder.md`:
 
 ```yaml

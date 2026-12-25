@@ -68,7 +68,7 @@ has the whole order, with an example.
 | `worker.model` | empty | The worker's model; empty is the agent's default. For Claude, a stage's own model under `models` comes first |
 | `worker.effort` | empty | The worker's effort; empty is the model's default. For Claude, a stage's own effort under `efforts` comes first |
 | `reviewer.agent` | `codex` | The agent that reviews finished work: `claude`, `codex` or `copilot`. Empty sends the work to you with no review |
-| `reviewer.model` | empty | The reviewer's model; empty is the agent's default |
+| `reviewer.model` | empty | The reviewer's model; empty is the agent's default, except on the worker's own agent, where it is [the worker's model](#what-the-reviewer-runs-on) when one is named |
 | `reviewer.effort` | empty | The reviewer's effort; empty is the model's default |
 | `reviewer.recheck_effort` | empty | The reviewer's effort when it checks a revision against its earlier findings; empty is `reviewer.effort` |
 
@@ -430,7 +430,8 @@ tab, **Reset** unsets a field, and **The agent's default** or **The model's defa
 #### What the reviewer runs on
 
 The reviewer takes `reviewer.model` and `reviewer.effort`: the project's when it sets one, even to empty, else the
-deck's. `models.*` never reach a reviewer that names its own model or runs on another agent than the worker. A reviewer on the
+deck's. A project that gives the reviewer another agent than the deck's does not take the deck's `reviewer.model`, which
+names a model of the deck's agent; the deck's efforts still count. `models.*` never reach a reviewer that names its own model or runs on another agent than the worker. A reviewer on the
 worker's agent that names none borrows the worker's model: [Roles](#roles) says which one.
 
 What an empty value does depends on the field. With the deck's `worker.model = "opus"`, `reviewer.agent = "claude"`,
@@ -441,6 +442,7 @@ What an empty value does depends on the field. With the deck's `worker.model = "
 | no line | `sonnet` | `high` | `medium` |
 | `reviewer.agent = ""` | no review | no review | no review |
 | `reviewer.model = ""` | `opus` | `high` | `medium` |
+| `reviewer.agent = "codex"` | the agent's own default | `high` | `medium` |
 | `reviewer.agent = "codex"` and `reviewer.model = ""` | the agent's own default | `high` | `medium` |
 | `reviewer.effort = ""` | `sonnet` | the model's default | `medium` |
 | `reviewer.recheck_effort = ""` | `sonnet` | `high` | `high` |
