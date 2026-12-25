@@ -424,7 +424,11 @@ class SendsWhereTest(unittest.TestCase):
     def test_the_security_policy_and_the_extension_readme_lead_to_the_statement(self):
         self.assertIn("(docs/privacy.md)", read("SECURITY.md"))
         repository = "https://github.com/finkyagents/finkydeck-vscode"
-        self.assertIn(f"({repository}/blob/main/{SENDS})", section(read("vscode/README.md"), "Privacy and security"))
+        listing = section(read("vscode/README.md"), "Privacy and security")
+        self.assertIn(f"({repository}/blob/main/SECURITY.md)", listing)
+        self.assertIn("what FinkyDeck sends where", listing)
+        # A .vsix built from a branch links main, which has the policy but may not have a page the branch adds.
+        self.assertNotIn(SENDS, listing)
 
     def test_each_host_in_the_code_is_named(self):
         page = read(SENDS)
@@ -788,9 +792,8 @@ class ScreenshotsTest(unittest.TestCase):
         package = json.loads(read("vscode/package.json"))
         repository = vsix.links(package)["github"]
         listing = vsix.readme(read("vscode/README.md"), package)
-        found = dict(re.findall(r"\[(What FinkyDeck sends where|All the guides)\]\(([^)]+)\)", listing))
-        self.assertEqual(found, {"What FinkyDeck sends where": f"{repository}/blob/main/docs/privacy.md",
-                                 "All the guides": f"{repository}/tree/main/docs"})
+        found = dict(re.findall(r"\[(All the guides)\]\(([^)]+)\)", listing))
+        self.assertEqual(found, {"All the guides": f"{repository}/tree/main/docs"})
         for target in found.values():
             self.assertTrue(there(ROOT, target.split("/main/")[1]), target)
 
