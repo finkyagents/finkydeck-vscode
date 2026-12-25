@@ -182,7 +182,8 @@ class EverydayTest(CheckTest):
                      """[other]\n\n[other]: index.md '<a href="first-task.md">'\n""",
                      """[other]\n\n[other]: index.md "[try]"\n\n[try]: first-task.md\n""",
                      """\n\n> [Other](index.md\n> '<a href="first-task.md">')\n""",
-                     """\n\n> > [Other](\n> > index.md\n> > '<a href="first-task.md">'\n> > )\n"""):
+                     """\n\n> > [Other](\n> > index.md\n> > '<a href="first-task.md">'\n> > )\n""",
+                     """\n\n- > [Other](index.md\n  > '<a href="first-task.md">')\n"""):
             with self.subTest(text=text):
                 self.write("docs/index.md", index.replace("[try it](first-task.md)", text))
                 self.assert_fails("docs/index.md: first-task.md: ", "link it")
