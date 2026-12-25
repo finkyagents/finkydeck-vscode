@@ -27,7 +27,7 @@ skips that step. Only development tasks are linted. The deck pushes nothing befo
 | Queued | The task waits for a free slot and room in [the usage windows](settings.md#usage-limits-and-slots) | **Reject** |
 | Working | The worker works in the task's own worktree. When it asks something, the card moves to *Needs you*: the deck never answers for you | Attach to a Claude Code session in a terminal; **Reject** |
 | Linting | The project's `lint` command runs in the worktree, in the test sandbox. Where the system has no sandbox, as on Windows, the run is skipped and counts as passed | **Reject** |
-| Running tests | The project's `test` command runs in the worktree, in the test sandbox. Windows has none, so there a task of a project that sets `test` is held before it starts | **Reject** |
+| Running tests | The project's `test` command runs in the worktree, in the test sandbox. Windows has none, so there a task of a project that sets `test` or `prepare` is held before it starts | **Reject** |
 | *Reviewer* reviewing | The reviewer reads the change and the test result | **Reject** |
 | Ready for you | The report, the findings and the diff are on the task's page. This does not say that tests passed or ran | **Accept** opens a pull request; **Send back** asks for another round; **Reject** drops the task |
 | *Worker* replied | A decision's first turn, or a tickets command, ended with words for you | Answer in the session; **Close task**; **Reject** |
@@ -143,17 +143,23 @@ effort: medium
 ```
 
 - `model` counts for the turn in which the skill is typed as `/build-it`. When Claude runs the skill, the session keeps
-  its model. The deck types only a `spec` and a `tickets` skill; for the other stages the brief tells Claude to use the
-  skill. So this `model` does nothing for a `workflows.dev` skill: set `models.dev`.
-- `effort` counts for the rest of the turn, however the skill started, and overrides `efforts.dev`. The task's page
-  still shows what the deck asked for.
+  its model, and Claude Code says the same can happen in plan mode, in auto mode, which is the deck's default
+  `permission_mode`, or under model restrictions.
+- The deck types a skill for a spec's first round, for a `tickets` command, and for a command of your own that starts
+  with a slash, such as `/build-it`, which is sent as written. For research, development and a decision the brief tells
+  Claude to use the skill. A spec's revision round does not type it either. So this `model` does nothing for a
+  `workflows.dev` skill: set `models.dev`.
+- `effort` counts for the rest of the turn, however the skill started, and overrides the session's effort, such as
+  `efforts.dev`. An exported `CLAUDE_CODE_EFFORT_LEVEL` still wins. The task's page shows what the deck asked for.
 - `context: fork` moves the skill's work into a subagent. Leave it out of a stage's skill, which must
   [do the work in the session](#the-contract).
 - The Copilot CLI's guides name no such field for a skill.
 
-**A subagent's own model.** A Claude Code subagent runs on the session's model unless its definition, or the call that
-starts it, names another ([its reference](https://code.claude.com/docs/en/sub-agents)). A project that wants cheap
-searches commits a definition such as `.claude/agents/finder.md`:
+**A subagent's own model.** For a Claude Code subagent, the first of these counts: the model the call that starts it
+passes, the `model` in its definition, `CLAUDE_CODE_SUBAGENT_MODEL`, else the session's
+([its reference](https://code.claude.com/docs/en/sub-agents#choose-a-model)). With
+`CLAUDE_CODE_SUBAGENT_MODEL_FORCE` set to `1` as well, that variable's model replaces both the call's and the definition's. A
+project that wants cheap searches commits a definition such as `.claude/agents/finder.md`:
 
 ```yaml
 ---
@@ -164,8 +170,9 @@ model: haiku
 ---
 ```
 
-Only that helper moves to `haiku`: the session that writes the change stays on the model Settings gives it. A Copilot
-custom agent can name a `model` in its definition too.
+Unless the call names another model or force mode is on, that helper asks for `haiku`, and the session that writes the
+change stays on the model Settings gives it. An `availableModels` list that leaves `haiku` out can still put the helper
+on another. A Copilot custom agent can name a `model` in its definition too.
 
 **Where to look.** On a task's page, **Attempts** lists what each helper was seen to run on under `Helpers`, apart from
 the session's own `Observed`. The page's token totals include the helpers, so a cheap main model does not make a cheap

@@ -56,7 +56,8 @@ Two roles do a task: the **worker** does the work, and the **reviewer** reviews 
 Each role names an agent, and a model and effort as that agent names them; the deck does not check model
 names. A project can set any of these for itself in its own block, such as `reviewer.agent = "copilot"`
 under `[projects.<name>]`; what it leaves unset is the deck's, and an empty model or effort is the agent's
-or the model's own default. A project that picks another agent for a role does not take the deck's model
+or the model's own default, except where [a reviewer](#what-the-reviewer-runs-on) borrows the worker's model
+or `reviewer.effort`. A project that picks another agent for a role does not take the deck's model
 for that role. In the Settings tab, **Reset** unsets a field, and a field where empty means something
 else, such as **No review**, has a button that sets it empty. [Which model and effort runs](#which-model-and-effort-runs)
 has the whole order, with an example.
@@ -400,7 +401,9 @@ Now take the lines out one after another. The development task's revision round 
 
 #### Empty is not unset
 
-An empty `worker.*` or `reviewer.*` in a project is a choice of its own: the agent's default. Unset takes the deck's.
+An empty `worker.model` or `worker.effort` in a project is a choice of its own: the agent's default. Unset takes the
+deck's. An empty `reviewer.*` is a choice too, but not always the agent's default:
+[What the reviewer runs on](#what-the-reviewer-runs-on) has each.
 An empty `models.*` or `efforts.*` is the same as an unset one: the next setting in the list counts. In the Settings
 tab, **Reset** unsets a field, and **The agent's default** or **The model's default** sets it empty. With the deck's
 `worker.model = "opus"`, as in the example, and only these lines under `[projects.widget]`:
@@ -426,9 +429,23 @@ tab, **Reset** unsets a field, and **The agent's default** or **The model's defa
 
 #### What the reviewer runs on
 
-The reviewer takes `reviewer.model` and `reviewer.effort`: the project's, else the deck's, else the agent's default.
-`models.*` never reach a reviewer that names its own model or runs on another agent than the worker. A reviewer on the
+The reviewer takes `reviewer.model` and `reviewer.effort`: the project's when it sets one, even to empty, else the
+deck's. `models.*` never reach a reviewer that names its own model or runs on another agent than the worker. A reviewer on the
 worker's agent that names none borrows the worker's model: [Roles](#roles) says which one.
+
+What an empty value does depends on the field. With the deck's `worker.model = "opus"`, `reviewer.agent = "claude"`,
+`reviewer.model = "sonnet"`, `reviewer.effort = "high"` and `reviewer.recheck_effort = "medium"`:
+
+| In the project | Review's model | Review's effort | Recheck's effort |
+|---|---|---|---|
+| no line | `sonnet` | `high` | `medium` |
+| `reviewer.agent = ""` | no review | no review | no review |
+| `reviewer.model = ""` | `opus` | `high` | `medium` |
+| `reviewer.agent = "codex"` and `reviewer.model = ""` | the agent's own default | `high` | `medium` |
+| `reviewer.effort = ""` | `sonnet` | the model's default | `medium` |
+| `reviewer.recheck_effort = ""` | `sonnet` | `high` | `high` |
+
+`opus` there is the worker's model, borrowed because both roles are Claude's.
 
 A recheck is the review of a revision against the findings before it. It runs on the review's model, at
 `reviewer.recheck_effort` when that is set. There is no recheck model. A project that sets only `reviewer.effort` still

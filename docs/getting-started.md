@@ -19,7 +19,7 @@ may still have an older one, and some steps then need a development build:
 - **An agent, installed and signed in.** Claude Code or the Copilot CLI does the work, so you need one of them:
   `claude auth login` signs Claude Code in. Codex can only review, and is optional: `codex login` signs it in.
   [Roles](settings.md#roles) has how to choose them, how to sign the Copilot CLI in and the versions the deck needs.
-  With no model set, each runs on its own default: [Which model and effort runs](settings.md#which-model-and-effort-runs).
+  With no model set, a worker runs on its agent's own default, and a reviewer on the worker's agent takes the worker's model: [Which model and effort runs](settings.md#which-model-and-effort-runs).
 
 Open only a checkout whose code you trust: agents work in it as you. Read
 [what FinkyDeck trusts](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/SECURITY.md#what-finkydeck-trusts)
