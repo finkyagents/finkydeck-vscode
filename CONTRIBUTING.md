@@ -158,14 +158,32 @@ The name before the colon is the file's name; the rest says what to capture. To 
 5. **Change a picture with the view.** A pull request that changes how a view looks replaces its
    screenshots in the same pull request.
 
-The repository's social preview is `docs/images/social-preview.png`, 1280×640: the name, one line about
-the extension and the overview screenshot. GitHub does not read it from the repository: a maintainer
-uploads it under the repository's **Settings → General → Social preview**, again whenever the overview
-changes.
+The repository's social preview is `docs/images/social-preview.png`, 1280×640: the mark, the name, one line
+about the extension and the overview screenshot. GitHub does not read it from the repository: a maintainer
+uploads it under the repository's **Settings → General → Social preview**, again whenever the overview or
+the mark changes.
 
 `sh scripts/lint-public.sh --history` runs the public lint's name and home-path checks over
 every commit on every ref, with the private folders and the commit messages. It is not in the
 gate; maintainers run it before the repository is made public.
+
+## The mark
+
+FinkyDeck's mark is two stacked cards with three connected nodes on the top one. Its source is
+[docs/images/finkydeck-mark.svg](docs/images/finkydeck-mark.svg), in colour on a transparent ground; [README.md](README.md)
+shows that file. A page outside this repository links it at a release's tag:
+`https://github.com/finkyagents/finkydeck-vscode/raw/v<version>/docs/images/finkydeck-mark.svg`.
+
+The files in `vscode/media/` follow from it. After a change, export the Marketplace icon, 256×256, from the
+repository's root:
+
+    uv run --no-project --with resvg-py==0.6.0 python -c 'import resvg_py, sys; open(sys.argv[2], "wb").write(resvg_py.svg_to_bytes(svg_path=sys.argv[1]))' docs/images/finkydeck-mark.svg vscode/media/icon.png
+
+Then copy the shapes into the one-colour files, where the connection is a hole in the top card. `deck.svg` is
+the Activity Bar's and takes the theme's colour; `deck-light.svg` and `deck-dark.svg` are the editor tabs' on light
+and on dark themes, each with a colour of its own. Look at them at 16 and 24 pixels on light, dark and high contrast
+themes, and replace the mark in the social preview. `tests/test_docs.py` and `vscode/test/webview.test.js` compare the
+files.
 
 ## Changing the guides
 
@@ -174,8 +192,8 @@ gate; maintainers run it before the repository is made public.
   setting goes in [docs/settings.md](docs/settings.md), a call or command in [docs/api.md](docs/api.md), what a task goes
   through in [docs/workflows.md](docs/workflows.md), what leaves the machine in [docs/privacy.md](docs/privacy.md),
   and what the deck trusts in [SECURITY.md](SECURITY.md).
-- [README.md](README.md) is for a first visit: what FinkyDeck is, how to install it and where to go next. Keep features,
-  settings, pictures and release numbers out of it; they go in a guide.
+- [README.md](README.md) is for a first visit: what FinkyDeck is, how to install it and where to go next. Its one
+  picture is the mark. Keep features, settings, screenshots and release numbers out of it; they go in a guide.
 - What a user notices goes under **Unreleased** in [vscode/CHANGELOG.md](vscode/CHANGELOG.md), with what they must do
   to move to it. Keep no copy of a published release's guides: its tag has them.
 - When a heading that others link changes, change those links too. `tests/test_docs.py` finds the ones in this

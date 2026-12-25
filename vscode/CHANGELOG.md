@@ -58,6 +58,12 @@ tests it.
 - **Setup** shows each agent with its version, has a button for more of its fixes, asks GitHub again when the App's
   access may have changed, and still says why a sign-in failed after a restart.
 
+**Look**
+
+- FinkyDeck has a mark of its own, two stacked cards with three connected nodes, in the Activity Bar, on its editor tabs
+  and in the Marketplace.
+- The icon on the board, task, **New task** and **Settings** tabs is light on a dark theme. It was black on every theme.
+
 **Guides**
 
 - **Get started** goes from the Marketplace to a first task, and **Your first development task** follows one small task

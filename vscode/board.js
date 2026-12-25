@@ -170,7 +170,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     const page = { key, panel, data: null, filter: model.boardFilter(filter), pending: new Map(), moving: new Map(), signins: new Map(), problem: "", unreadable: false,
                    reads: 0, disposed: false, badges: "", timer: null };
     pages.set(key, page);
-    panel.iconPath = vscode.Uri.joinPath(media, "deck.svg");
+    panel.iconPath = webview.icon(media);
     panel.webview.options = webview.options(media);
     panel.webview.html = webview.html(panel.webview, media, {
       title: "Deck board", styles: ["board.css"], scripts: ["board.js"],
