@@ -18,7 +18,7 @@ Windows; reports about other systems are out of scope until they are supported.
 ## What FinkyDeck trusts
 
 FinkyDeck runs coding agents on your Mac, with your accounts. Read this before you point it at a
-repository.
+repository. [What FinkyDeck sends where](docs/privacy.md) lists what leaves your machine, and to whom.
 
 - **The worker runs as you.** A worker session can read and write what you can, in the permission mode
   the project sets (`permission_mode`). The deck gives each task its own git worktree, but the worktree

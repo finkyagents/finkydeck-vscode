@@ -138,7 +138,7 @@ for each.
 - The extension runs only in a local window that you trust. In a remote window (SSH, WSL, a container,
   Codespaces) it shows one message and starts nothing; in Restricted Mode or a virtual workspace it stays off.
 - FinkyDeck sends no telemetry. It talks to GitHub as the user you signed in with its GitHub App (and, if you set one up, with your token for a personal account's Projects board), and the agents talk to their own
-  services with their own sign-ins.
+  services with their own sign-ins. [What FinkyDeck sends where](../docs/privacy.md) lists it all.
 - Secrets in logs, reports and test output are redacted before they are written or shown.
 - Tests run in a macOS sandbox that reaches only this machine's network (loopback) and cannot read your
   credential folders. Windows has no test sandbox in this release, so there the deck runs no `test` or `prepare` command: a task of a project that sets one is held before it starts, and `doctor` names the project. A project's `prepare` command runs before them with the network open
@@ -149,7 +149,7 @@ run agents on a repository, and to report a vulnerability.
 
 ## More
 
-- [Setup and documentation](https://github.com/finkyagents/finkydeck-vscode#readme)
+- [All the guides](../docs/index.md)
 - [The board](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/board.md)
 - [Public code, private issues](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/public-private.md)
 - [The deck's API and command line](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/api.md)

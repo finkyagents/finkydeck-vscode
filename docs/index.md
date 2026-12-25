@@ -41,5 +41,6 @@ run the first one.
 | [The board](board.md) | Cards, filters, Run ready, Keep going, and how the board stays in sync |
 | [Workflows](workflows.md) | How a task moves, its worktree and its rounds, what a project's own stage skill is given and must do, and models in skills and subagents |
 | [Public code, private issues](public-private.md) | Which checkouts to register, running private issues in public code, and the deny list |
+| [What FinkyDeck sends where](privacy.md) | What leaves your machine, to whom, and with which sign-in |
 | [Settings](settings.md) | Every deck setting in `config.toml`, [which model and effort runs](settings.md#which-model-and-effort-runs), and the extension's settings |
 | [The deck's API](api.md) | The deck's JSON API and command line |

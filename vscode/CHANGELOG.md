@@ -26,6 +26,8 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   merge, with its worktree, and says when a model named in a skill or a subagent counts.
 - The guides turn a project's review off with an empty `reviewer.agent`. A `review = false` in `config.toml` still works,
   and becomes that the next time a setting is saved.
+- What FinkyDeck sends over the network, and to whom, has a guide of its own, **What FinkyDeck sends where**. It was a
+  part of the repository's README.
 
 ## 0.3.0 (preview)
 
