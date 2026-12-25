@@ -1,22 +1,27 @@
 # FinkyDeck
 
-Run coding agents on the issues of a GitHub Project, from VS Code. FinkyDeck gives each task its own git
+Run Claude Code or the Copilot CLI on your GitHub issues, from VS Code. FinkyDeck gives each task its own git
 worktree, so several run while you keep working on your own branch. When one finishes, its report, test
 run, the reviewer's findings and diff are on one page, and you decide whether it becomes a pull request.
 
 **Status:** macOS and Windows (public preview). Linux and WSL are not supported. On Linux the extension
 shows one message and starts nothing.
 
-![The FinkyDeck sidebar, with the deck running, its usage limits and two tasks that need you, beside a board grouped by epic](../docs/images/overview.png)
+**Start here:** [Requirements](#requirements) · [Get started](#get-started) · [Limitations](#limitations) ·
+[Help](#help)
+
+![The FinkyDeck sidebar, with the deck running, its usage limits and the tasks that need you, beside a board grouped by epic](../docs/images/overview.png)
 
 ## What you can do
 
-- **Delegate work** from your GitHub Project board in an editor tab, from the **New task** form, or from a
-  selection in the editor. Run a card as research, development or a decision.
+- **Delegate work** from a board in an editor tab, from the **New task** form, or from a selection in the
+  editor. The board is an organization's GitHub Project or, for a personal account, a repository's issues or
+  [the account's own Project](../docs/board.md#a-personal-accounts-own-projects-board). Run a card as research,
+  development or a decision.
 - **Keep several tasks moving.** One sidebar shows the deck, the agents' usage limits, and what is
   queued, working or waiting for you. Attach to a session in a terminal when it asks a question.
-- **Review and ship on your terms.** Read the report, the test run, the reviewer's findings and a read-only
-  diff of each file. **Accept** opens a pull request; **Merge** merges it when you say so. Where the
+- **Review and ship on your terms.** Read the report, the lint and test runs, the reviewer's findings and a
+  read-only diff of each file. **Accept** opens a pull request; **Merge** merges it when you say so. Where the
   repository allows auto-merge, it merges once its required checks pass; elsewhere it is a plain merge,
   which fails while they still run.
 
@@ -28,19 +33,26 @@ shows one message and starts nothing.
 
 FinkyDeck gives agents one of two roles:
 
-| Role | Agent | |
-|---|---|---|
-| Worker | Claude Code or the Copilot CLI | Does the task in its worktree |
-| Reviewer | Codex, Claude Code or the Copilot CLI | Optional. Reads each finished change and returns findings; a finding that needs it sends the work back for a revision. Turn it off per project with an empty `reviewer.agent` |
+| Role | Agents | Default | |
+|---|---|---|---|
+| Worker | Claude Code or the Copilot CLI | Claude Code | Does the task in its worktree |
+| Reviewer | Codex, Claude Code or the Copilot CLI | Codex | Optional. Reads each finished change and returns findings; a finding that needs it sends the work back for a revision |
 
-The deck starts without any agent installed. A task that needs one waits, naming the command that
-installs it.
+The first **Start the deck** picks both from the agents it finds. Claude Code works when it is there, else
+Copilot. Another agent reviews when there is one, else the worker's own agent does. Change them for the deck or
+for one project under **FinkyDeck: Settings**: an empty `reviewer.agent` turns the review off.
+
+Each agent runs as you, with the sign-in of its own command line. The deck starts without any agent installed. A
+task that needs one that is missing, signed out or [too old](../docs/settings.md#roles) waits, naming the command
+that fixes it.
 
 ## Requirements
 
 - macOS or Windows, with desktop VS Code 1.90 or later.
 - Python 3.11 or later: `brew install python@3.12` on macOS, whose own `python3` is too old, or
   `winget install Python.Python.3.12` on Windows. The extension carries the deck and runs it with the first Python 3.11 or newer it finds.
+- Claude Code or the Copilot CLI, installed and signed in (`claude auth login`, `copilot login`). To have Codex
+  review, install it too and run `codex login`.
 - Git, and your account's own GitHub App, installed on each project's repository: **Setup** in the sidebar
   creates it and signs the deck in with it. The deck does not need the GitHub CLI.
 - A local git checkout of the project you want to work on, with its remote on GitHub.
@@ -63,6 +75,20 @@ installs it.
 
 The deck keeps running when VS Code is closed.
 
+## Limitations
+
+- **Linux and WSL** are not supported, nor is a remote window (SSH, a container, Codespaces).
+- **Windows has no sandbox for a project's commands.** A task of a project that sets `test` or `prepare` is held
+  before it starts, and a `lint` run is skipped. Leave `test` and `prepare` empty there, and let the pull request's
+  checks run the tests.
+- **On Windows the deck does not start at login.** The extension keeps it running while VS Code is open.
+- **Codex only reviews.** It cannot be the worker.
+- **Copilot's usage limits cannot be read**, so `stop_at_percent` does not hold its tasks: one that reaches a limit
+  waits for your **Retry**. A Copilot worker takes no `add_dirs` folders.
+- **A change to a GitHub Actions workflow** is yours to push: the GitHub App asks for no permission to do it.
+- **The worker is not sandboxed.** It runs as you, in the permission mode you set. Read
+  [what FinkyDeck trusts](../SECURITY.md#what-finkydeck-trusts) first.
+
 ## Commands
 
 | Command | What it does |
@@ -71,7 +97,7 @@ The deck keeps running when VS Code is closed.
 | **Force stop the deck (by its pid)** | End a deck that no longer answers |
 | **Pause new work**, **Resume queue** | Stop or restart taking queued work; running work goes on |
 | **New task**, **New deck task from selection** | Queue research, development, a decision, a spec or a command |
-| **Open board**, **Pick board…** | Open a GitHub Project board in an editor tab |
+| **Open board**, **Pick board…** | Open a board in an editor tab |
 | **Open task**, **Attach in terminal** | Open a task's page, or answer its session in a terminal |
 | **Accept: open pull request**, **Merge pull request** | Ship a task you have reviewed |
 | **Send back for another round** | Ask for changes to ready work. You can leave the note blank if there are failed tests or findings to pass on |
@@ -89,7 +115,7 @@ The deck keeps running when VS Code is closed.
 ## Settings
 
 **FinkyDeck: Settings** edits the deck's `config.toml`: slots, usage limits, timeouts, labels, and for
-each project its base branch, test command, reviewer and models. The extension's own `finkydeck.*`
+each project its base branch, lint and test commands, reviewer and models. The extension's own `finkydeck.*`
 settings say where the deck is and how to start it.
 
 ![The Settings tab: the deck's work and role settings as cards, each with its key, what it does, its bounds and its value](../docs/images/settings.png)
@@ -104,11 +130,11 @@ The ones you are most likely to change:
 | `finkydeck.claudeCommand` | `claude` | What **Attach in terminal** runs |
 | `finkydeck.notify` | on | A notice when a task newly needs you |
 | `finkydeck.startTimeoutSeconds` | `15` | How long Start waits for the deck to answer |
-| `max_parallel` (deck) | `3` | Sessions, test runs and reviews at once |
+| `max_parallel` (deck) | `3` | Sessions, lint runs, test runs and reviews at once |
 | `stop_at_percent` (deck) | `75` | No new work once a usage window is this full |
 | `test`, `reviewer.agent` (project) | empty, the deck's | The project's test command, and the agent that reviews its work; an empty agent is no review |
 
-Every setting is described in [docs/settings.md](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/settings.md).
+Every setting is described in [the settings guide](../docs/settings.md).
 
 ## Troubleshooting
 
@@ -116,23 +142,23 @@ Every setting is described in [docs/settings.md](https://github.com/finkyagents/
 |---|---|
 | *The deck needs Python 3.11 or newer, and none was found* | Install one (`brew install python@3.12` on macOS, `winget install Python.Python.3.12` on Windows), or set `finkydeck.python` to one |
 | *Something holds http://127.0.0.1:8770 but does not answer as the deck* | Another program has the port: stop it, or set `port` in `config.toml` and `finkydeck.url` to match. If it is a deck that hangs, run **Force stop the deck (by its pid)** |
-| *The deck did not answer within 15 seconds (finkydeck.startTimeoutSeconds)* | Press **Show log** on the notice. A slow Mac may need a larger `finkydeck.startTimeoutSeconds` |
+| *The deck did not answer within 15 seconds (finkydeck.startTimeoutSeconds)* | Press **Show log** on the notice. A slow machine may need a larger `finkydeck.startTimeoutSeconds` |
 | *The deck did not start: …* | The reason follows it; **FinkyDeck: Show the deck's log** shows more |
 | **Setup** in the sidebar, or *Deck setup: …* | Press the button beside each item, or run the command it shows, then **FinkyDeck: Check setup**. An item whose fix needs the deck, such as **Sign in to GitHub**, offers **Start the deck** first while it is stopped |
 | **No GitHub App yet** under **Setup** | Press **Create GitHub App**, name an organization or leave it empty for your account, and press **Create** on the GitHub page it opens. The page it comes back to links to the App's settings, where you tick **Enable Device Flow**, and to its install page; **Sign in to GitHub** follows |
 | **Not signed in to GitHub** under **Setup**, or a row about the GitHub App | Press **Sign in to GitHub**, enter the code it shows on the page it opens, and the deck signs in by itself. Each row about the App names its fix and opens the GitHub page for it; **Check GitHub access** in the deck's menu checks again |
-| *… is a personal account* under **Setup** | Optional: the board is made of the repository's issues. To use the account's own GitHub Projects board, press **Use its Projects board**, then sign in with an OAuth App of your own or paste a classic token. See [the board](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/board.md#a-personal-accounts-own-projects-board) |
+| *… is a personal account* under **Setup** | Optional: the board is made of the repository's issues. To use the account's own GitHub Projects board, press **Use its Projects board**, then sign in with an OAuth App of your own or paste a classic token. See [the board](../docs/board.md#a-personal-accounts-own-projects-board) |
 | A task held because Claude Code does not trust a folder, or a repository lacks the deck's labels | Press **Trust folder** (accept Claude Code's prompt in the terminal it opens) or **Create labels** under **Setup**, then **Retry** on the task |
-| `git`, `claude` or another agent missing from the deck's `PATH` | Install it (for `git`, `xcode-select --install` on macOS, `winget install Git.Git` on Windows). If a terminal finds it, on macOS add its folder to `finkydeck.path`, then Restart the deck. If `python3 -m deck install` started the deck, install it again from that terminal instead, as [the LaunchAgent's PATH](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/settings.md#the-launchagents-path) shows. On Windows quit VS Code, open it again and Restart the deck |
+| `git`, `claude` or another agent missing from the deck's `PATH` | Install it (for `git`, `xcode-select --install` on macOS, `winget install Git.Git` on Windows). If a terminal finds it, on macOS add its folder to `finkydeck.path`, then Restart the deck. If `python3 -m deck install` started the deck, install it again from that terminal instead, as [the LaunchAgent's PATH](../docs/settings.md#the-launchagents-path) shows. On Windows quit VS Code, open it again and Restart the deck |
 | The sidebar stays on *FinkyDeck is not running* | Press **Start the deck**. If you run the deck from a terminal, check that `finkydeck.url` names its `port` |
 
-**FinkyDeck: Show the deck's log** opens `deck.log` from the deck's home (`~/.finkydeck`), redacted. From a
-terminal, `python3 -m deck doctor` (`py -m deck doctor` on Windows) checks the deck's needs and prints the fix
-for each.
+**FinkyDeck: Show the deck's log** opens `deck.log` from the deck's home (`~/.finkydeck`), redacted. In
+a terminal opened in a checkout of FinkyDeck, `python3 -m deck doctor` (`py -m deck doctor` on Windows) checks the
+deck's needs and prints the fix for each; the installed extension does the same with **FinkyDeck: Check setup**.
 
 ## Privacy and security
 
-- The deck runs on your Mac and listens on `127.0.0.1` only. The extension signs in to it with a token it
+- The deck runs on your machine and listens on `127.0.0.1` only. The extension signs in to it with a token it
   keeps in VS Code's SecretStorage; the deck keeps only the token's hash. It sends the token only to a
   `finkydeck.url` on this machine (`127.0.0.1`, `[::1]` or `localhost`, with a port) and refuses any other.
 - The extension runs only in a local window that you trust. In a remote window (SSH, WSL, a container,
@@ -140,18 +166,22 @@ for each.
 - FinkyDeck sends no telemetry. It talks to GitHub as the user you signed in with its GitHub App (and, if you set one up, with your token for a personal account's Projects board), and the agents talk to their own
   services with their own sign-ins.
 - Secrets in logs, reports and test output are redacted before they are written or shown.
-- Tests run in a macOS sandbox that reaches only this machine's network (loopback) and cannot read your
-  credential folders. Windows has no test sandbox in this release, so there the deck runs no `test` or `prepare` command: a task of a project that sets one is held before it starts, and `doctor` names the project. A project's `prepare` command runs before them with the network open
-  ([Projects](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/settings.md#projects)).
+- On macOS a project's `test` and `lint` commands run in a sandbox that reaches only this machine's network
+  (loopback) and cannot read your credential folders. Its `prepare` command runs before them, in the same sandbox
+  with the network open. On Windows, which has no such sandbox, the deck runs none of them
+  ([Projects](../docs/settings.md#projects)).
 
-Read [SECURITY.md](https://github.com/finkyagents/finkydeck-vscode/blob/main/SECURITY.md) before you
-run agents on a repository, to report a vulnerability, and to find what FinkyDeck sends where.
+Read [SECURITY.md](../SECURITY.md) before you run agents on a repository, and to report a vulnerability.
+[What FinkyDeck sends where](../docs/privacy.md) lists what leaves your machine, and to whom.
 
-## More
+## Help
 
-- [All the guides](https://github.com/finkyagents/finkydeck-vscode/tree/main/docs)
-- [The board](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/board.md)
-- [Public code, private issues](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/public-private.md)
-- [The deck's API and command line](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/api.md)
+- [Search the issues, or report a problem](https://github.com/finkyagents/finkydeck-vscode/issues). Report a
+  vulnerability [privately](../SECURITY.md) instead.
+- [Fixes for common problems](../docs/getting-started.md#when-something-is-missing), beside those
+  [above](#troubleshooting)
+- [All the guides](../docs/index.md), among them [the board](../docs/board.md),
+  [public code with private issues](../docs/public-private.md), and
+  [the deck's API and command line](../docs/api.md)
 
 Licensed under Apache-2.0.

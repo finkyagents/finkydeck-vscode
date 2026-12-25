@@ -7,7 +7,7 @@ Please do not open a public issue. Report it privately through GitHub:
 (https://github.com/finkyagents/finkydeck-vscode/security/advisories/new).
 
 Include what you ran, what happened, the extension's version (or the commit, for a checkout) and your
-macOS and VS Code versions. You get a first answer within seven days. Fixes ship in the next release, and
+system and VS Code versions. You get a first answer within seven days. Fixes ship in the next release, and
 the advisory is published once a fixed version is available.
 
 ## Supported versions
@@ -17,7 +17,7 @@ Windows; reports about other systems are out of scope until they are supported.
 
 ## What FinkyDeck trusts
 
-FinkyDeck runs coding agents on your Mac, with your accounts. Read this before you point it at a
+FinkyDeck runs coding agents on your machine, with your accounts. Read this before you point it at a
 repository. [What FinkyDeck sends where](docs/privacy.md) lists what leaves your machine, and to whom.
 
 - **The worker runs as you.** A worker session can read and write what you can, in the permission mode

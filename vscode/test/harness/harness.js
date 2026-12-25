@@ -89,7 +89,7 @@
   const state = {
     tasks,
     projects: [{ name: "app", path: "/tmp/app", repo: "acme/app", workflows: { research: "", spec: "to-spec", decision: "decide" } }],
-    deck: { pid: 48213, started: NOW - 3 * 3600 - 420, path: "~/.finkydeck/runtime/current", version: "0.10.0", managed: false },
+    deck: { pid: 48213, started: NOW - 3 * 3600 - 420, path: "~/.finkydeck/runtime/current", version: "0.4.0", managed: false },
     others: [{ id: "c0ffee12", name: "fix-typo", state: "running", kind: "interactive", cwd: "/tmp/docs-site" },
              { id: "beadfeed", name: "c0ffee", state: "idle", kind: "background", cwd: "/tmp/app" }],
     runner: { paused: variant === "paused", slots: 3, in_use: 2, idle: 1, hold: null, queue_reason: "Every slot is in use", error: "", windows: [],
@@ -151,7 +151,7 @@
     const live = variant === "stopped" ? null : state;
     toView({ command: "state", model: model.sidebarModel({
       state: live, offline: live ? null : "stopped", error: "", url: "http://127.0.0.1:8770", now: NOW,
-      versions: { extension: "0.10.0" }, setup, link: variant === "polling" ? "polling" : "live", boards: boardsAnswer, board, github }) });
+      versions: { extension: "0.4.0" }, setup, link: variant === "polling" ? "polling" : "live", boards: boardsAnswer, board, github }) });
   }
   let board = "acme/7";
 
