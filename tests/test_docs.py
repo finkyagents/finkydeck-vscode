@@ -17,6 +17,7 @@ from unittest.mock import patch
 from support import command_line
 
 from deck import config, preflight, reviewers, system, tasks, tools, vsix, web
+from scripts.check_docs import NOTICE, anchors, links, prose
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ["README.md", "vscode/README.md", "SECURITY.md", "CONTRIBUTING.md",
@@ -26,9 +27,6 @@ PLATFORM = "macOS and Windows (public preview)"
 # or parentheses, or none. A backslash escapes a character of the title, its closing mark included.
 LINK = re.compile(r"""\[[^\]]*\]\([ \t]*(?:\n[ \t]*)?([^)\s]+)(?:\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?\s*\)""")
 IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
-HTML_TARGET = re.compile(r"""\b(?:href|src)=["']([^"']+)["']""")
-DEFINITION = re.compile(r"^ {0,3}\[[^\]]+\]: *(\S+)", re.MULTILINE)
-NOTICE = re.compile(r"^<!-- development-notice:start -->\n(.*?)^<!-- development-notice:end -->\n", re.MULTILINE | re.DOTALL)
 PNG = b"\x89PNG\r\n\x1a\n"
 MARK = "docs/images/finkydeck-mark.svg"
 # The latest release that has its tag, which the README and the development notice link. package.json names the next version
@@ -42,22 +40,6 @@ REQUIREMENTS = {"v0.3.0": "vscode/README.md#requirements"}
 
 def read(path):
     return (ROOT / path).read_text(encoding="utf-8")
-
-
-def prose(text):
-    """The text outside code blocks and code spans, where a link is a link rather than an example of one."""
-    text = re.sub(r"^```.*?^```", "", text, flags=re.MULTILINE | re.DOTALL)
-    # An indented line is code only after a blank line or a heading; after a line of text it continues it.
-    text = re.sub(r"(\A|^(?:#{1,6} .*|[ \t]*)\n)(?:(?: {4}|\t).*(?:\n|\Z))+", r"\1", text, flags=re.MULTILINE)
-    return re.sub(r"`[^`\n]*`", "", text)
-
-
-def anchors(text):
-    """The anchors GitHub gives a document's headings: lower case, punctuation dropped, spaces as dashes."""
-    found = set()
-    for heading in re.findall(r"^#{1,6} +(.+?) *$", text, re.MULTILINE):
-        found.add(re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-"))
-    return found
 
 
 class DocumentsTest(unittest.TestCase):
@@ -86,9 +68,8 @@ class DocumentsTest(unittest.TestCase):
 
 
 def targets(text):
-    """Every address a page points at: inline links and images, reference definitions and HTML attributes."""
-    text = prose(text)
-    return [*LINK.findall(text), *DEFINITION.findall(text), *HTML_TARGET.findall(text)]
+    """Every address a page points at, as the documents' own check reads them."""
+    return [link.target for link in links(text)]
 
 
 def there(root, path):
@@ -755,7 +736,7 @@ class ListingTest(unittest.TestCase):
         found = set()
         for target in targets(self.listing):
             if not target.startswith(repository) or target in (f"{repository}issues", f"{repository}releases"):
-                self.assertRegex(target, r"\A(https://|#)")
+                self.assertRegex(target, r"\A(https://|http://127\.0\.0\.1:|#)")
                 continue
             with self.subTest(target=target):
                 address, _, anchor = target.removeprefix(repository).partition("#")

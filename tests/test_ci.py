@@ -89,6 +89,11 @@ class CiWorkflow(unittest.TestCase):
         self.assertEqual(sorted(runs), ["darwin", "linux", "win32"])
         self.assertNotIn("python-platform", (ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
+    def test_the_lint_checks_the_documents_as_they_are_with_no_release_in_mind(self):
+        script = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
+        self.assertRegex(script, r"\n  uv run --locked python scripts/check_docs\.py\n")
+        self.assertNotIn("check_docs", self.text)  # no pull request's package has to be ready for release
+
     def test_a_job_builds_the_vsix_and_attaches_it(self):
         built = [name for name, body in self.jobs.items() if "python -m deck vscode --package-only" in body]
         self.assertEqual(len(built), 1, "one job builds the .vsix")
