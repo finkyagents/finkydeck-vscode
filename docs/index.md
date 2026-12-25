@@ -18,7 +18,7 @@ git worktree and branch, and its result waits for you: you decide whether it bec
    [what release 0.3.0 does not have](getting-started.md#what-release-030-does-not-have). An agent can work out the
    project's settings with you: [Set up with an agent's help](getting-started/agent-assisted-setup.md) has the prompt.
 2. **Know what it may do.** The worker runs as you, so read
-   [what FinkyDeck trusts](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/SECURITY.md#what-finkydeck-trusts)
+   [what FinkyDeck trusts](https://github.com/finkyagents/finkydeck-vscode/blob/v0.4.0/SECURITY.md#what-finkydeck-trusts)
    before you run agents on a repository.
 3. **Set up your project.** Choose its worker and reviewer, and on macOS its test command, in
    [Projects](settings.md#projects). Windows has no test sandbox yet, so there a task of a project with a test

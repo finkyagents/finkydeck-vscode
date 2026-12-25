@@ -22,7 +22,7 @@ may still have an older one, and some steps then need a development build:
   With no model set, a worker runs on its agent's own default, and a reviewer on the worker's agent takes the worker's model: [Which model and effort runs](settings.md#which-model-and-effort-runs).
 
 Open only a checkout whose code you trust: agents work in it as you. Read
-[what FinkyDeck trusts](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/SECURITY.md#what-finkydeck-trusts)
+[what FinkyDeck trusts](https://github.com/finkyagents/finkydeck-vscode/blob/v0.4.0/SECURITY.md#what-finkydeck-trusts)
 first.
 
 ### What each system runs
@@ -148,7 +148,7 @@ You can run tasks and open pull requests with no board at all.
 
 It asks for no permission to change workflows. When a branch changes a file under `.github/workflows`, you push it
 yourself.
-[SECURITY.md](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/SECURITY.md#secrets) says where the keys and
+[SECURITY.md](https://github.com/finkyagents/finkydeck-vscode/blob/v0.4.0/SECURITY.md#secrets) says where the keys and
 tokens are kept.
 
 ## When something is missing
@@ -176,7 +176,7 @@ Nothing is lost while a task is held. Fix what the reason names, then press **Re
 | *has no deny list* | [Write the project's deny list](public-private.md#the-deny-list) |
 
 **FinkyDeck: Show the deck's log** has the rest. [Settings](settings.md) explains each setting, and
-[the extension's page](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/vscode/README.md#troubleshooting)
+[the extension's page](https://github.com/finkyagents/finkydeck-vscode/blob/v0.4.0/vscode/README.md#troubleshooting)
 covers a deck that does not start.
 
 ## What release 0.3.0 does not have

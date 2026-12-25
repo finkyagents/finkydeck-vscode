@@ -2,32 +2,72 @@
 
 FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
-## Unreleased
+## 0.4.0 (preview)
 
-- A new guide, **Get started**, goes from the Marketplace to a first task: what you need on macOS and Windows,
-  the GitHub App and the access each step needs, and what to do about common problems. **Public code, private
-  issues** now shows which checkouts to register, and where each kind of run and its pull request go.
-- A new guide, **Set up with an agent's help**, has a prompt you paste into a coding agent. It reads your project and the
-  guides of your installed version, asks what it cannot find, and shows the smallest change to `config.toml` before it
-  makes any. The guide has three worked examples, and says what **Check setup** leaves out and how to undo the change.
+FinkyDeck now runs on Windows as well as macOS, has boards for personal accounts, and lints a task's work before it
+tests it.
+
+**When you update from 0.3.0:**
+
+- Run **Restart the deck**, so that the deck you have running is the new one too.
+- The deck now needs Claude Code 2.1.257, Codex 0.122.0 or Copilot CLI 1.0.104 at least. A task whose agent is older
+  is held, naming the command that updates it: run that, then **Retry**.
+- A GitHub App made by 0.3.0 cannot read an organization's **Priority** field. Give the App the organization permission
+  **Issue fields** (read), and accept it where the App is installed. Until then the board works with Priority off and
+  says so.
+
+**Windows**
+
+- The deck runs on Windows, with its secrets in Credential Manager. Claude Code, Codex and the Copilot CLI are started
+  from where their installers or npm put them. The extension keeps the deck running while VS Code is open; there is no
+  start at login.
+- Windows has no sandbox for a project's commands. A task of a project that sets `test` or `prepare` is held before it
+  starts, and a `lint` run is skipped.
+
+**Boards**
+
+- A personal account has a board: its repository's issues, with labels as the columns. With a sign-in of its own, by an
+  OAuth App of yours or a classic token, the account's GitHub Projects boards open too.
 - **Run** on a card says which checkout the task works in and where its pull request opens. When public code takes its
-  issues from a private repository, development can now also run in that repository's own checkout: choose it in the
-  same question. The issue is then labelled guarded, so that **Run ready** and **Keep going**, which now say where they
-  work too, never take it to the public code. The **New task** form names the checkout and the repository as well.
+  issues from a private repository, development can also run in that repository's own checkout: choose it in the same
+  question. The issue is then labelled guarded, so that **Run ready** and **Keep going** never take it to the public
+  code. The **New task** form names the checkout and the repository as well.
 - A task is held, not started or pushed, when its project has become another checkout or repository than when it was
   queued, or its remote changed while the deck was running.
+
+**Lint**
+
+- A project's `lint` command runs on a development task's commits before the tests, in the same sandbox. A failed run
+  goes back to the worker by itself, up to `lint_rounds` times and apart from `review_rounds`, and the task's status
+  names what came of it.
+
+**Agents and tasks**
+
 - A task's page has an **Attempts** tab: for each session and review, the model and effort the deck requested, the
   setting they came from, and what the agent's own records show it ran on, with its helpers apart. What the records do
-  not show reads `unknown`, as for every Codex review. The page's header has the latest session and review, and says
-  that its token totals are what the worker transcripts available record, helpers included. A task from before this keeps
-  only its last request.
-- The **Settings** guide now shows which model and effort a session runs on, from a revision's own setting down to the agent's
-  default, with an example, and how to check that your agent has a model. The **Workflows** guide follows a task from the queue to its
-  merge, with its worktree, and says when a model named in a skill or a subagent counts.
-- The guides turn a project's review off with an empty `reviewer.agent`. A `review = false` in `config.toml` still works,
-  and becomes that the next time a setting is saved.
-- What FinkyDeck sends over the network, and to whom, has a guide of its own, **What FinkyDeck sends where**. It was a
-  part of the repository's README.
+  not show reads `unknown`, as for every Codex review. A task from before this keeps only its last request.
+- The page's token totals are what the worker transcripts available record, helpers included.
+- **Session output** shows every turn of a Copilot session, with what Copilot said and ran.
+- Usage limits are read and shown only for the agents your projects use.
+- After a task merges, the temporary files its Claude Code sessions left in Claude Code's own job folders are removed.
+
+**Setup**
+
+- On macOS the deck also looks for its commands in Homebrew's folders, `/usr/local/bin` and `~/.local/bin`, so it finds
+  them when VS Code was opened from the Dock. The new `finkydeck.path` setting names more folders.
+- **Setup** shows each agent with its version, has a button for more of its fixes, asks GitHub again when the App's
+  access may have changed, and still says why a sign-in failed after a restart.
+
+**Guides**
+
+- **Get started** goes from the Marketplace to a first task, and **Your first development task** follows one small task
+  to a diff you have read. **Set up with an agent's help** has a prompt for a coding agent that proposes your project's
+  settings and shows them before it changes any.
+- **What FinkyDeck sends where** has its own page. **Settings** shows which model and effort a session runs on,
+  **Workflows** follows a task from the queue to its merge, and **Public code, private issues** shows which checkouts to
+  register.
+- The guides turn a project's review off with an empty `reviewer.agent`. A `review = false` in `config.toml` still
+  works, and becomes that the next time a setting is saved.
 
 ## 0.3.0 (preview)
 
