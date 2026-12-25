@@ -36,17 +36,29 @@ COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 TITLE = r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))"""
 # From the end of the label, so that a picture inside a link hides neither address. One line ending may come first.
 INLINE = re.compile(rf"(?:(?P<image>!)\[[^\[\]]*)?(?<!\\)\]\([ \t]*(?:\n[ \t]*)?(?P<to>{vsix.DESTINATION})(?:\s+{TITLE})?\s*\)")
-DEFINITION = re.compile(r"^ {0,3}\[(?!\^)[^\]]+\]:[ \t]*(?P<to><[^>\n]*>|\S+)", re.MULTILINE)
+DEFINITION = re.compile(r"^ {0,3}\[(?!\^)(?P<label>[^\]]+)\]:[ \t]*(?:\n[ \t]*)?(?P<to><[^>\n]*>|\S+)", re.MULTILINE)
+# A bracketed text, with the label after it if any. One that "(" follows is an inline link, which needs no definition.
+REFERENCE = re.compile(r"(?<!\\)(?P<image>!)?\[(?P<text>(?:[^\[\]]|\[[^\[\]]*\])*)\](?:\[(?P<label>[^\[\]]*)\])?(?!\()")
 HTML = re.compile(r"""<(?:(?P<image>img)|[a-z]\w*)\b[^>]*?\s(?:href|src)\s*=\s*(?P<q>["'])?(?P<to>(?(q)[^"'\n]*|[^\s"'>]+))""",
                   re.IGNORECASE)
 BARE = re.compile(r"(?P<to>https?://[^\s<>()\[\]\"'`|]*[^\s<>()\[\]\"'`|.,;:!?*_])", re.IGNORECASE)
 SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:|//")
+ATX = re.compile(r" {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
+UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*$")
+# What starts something other than a paragraph, so that an underline below it makes no heading.
+NO_PARAGRAPH = re.compile(r" {0,3}(?:[-*+>|<]|\d+[.)][ \t]|#{1,6}(?:\s|$)|\[[^\]]+\]:|_{3,})")
 
 
 class Link(NamedTuple):
     line: int
     target: str
     image: bool
+    label: str = ""  # a definition's own, and empty for any other link
+
+
+def label_key(label):
+    """A label as Markdown matches it: in any case, with any run of spaces as one."""
+    return " ".join(label.split()).casefold()
 
 
 class Page(NamedTuple):
@@ -95,8 +107,9 @@ def links(text):
 
     def take(match):
         to = match["to"][1:-1] if match["to"].startswith("<") else match["to"]
+        groups = match.groupdict()
         found.append(Link(text.count("\n", 0, match.start("to")) + 1, html.unescape(vsix.ESCAPED.sub(r"\1", to)),
-                          bool(match.groupdict().get("image"))))
+                          bool(groups.get("image")), label_key(groups.get("label") or "")))
         return blank(match)
 
     for pattern in (INLINE, DEFINITION, HTML, BARE):
@@ -104,12 +117,46 @@ def links(text):
     return found
 
 
+def followed(text):
+    """The addresses a reader can click through to: each link that is no picture, and each definition such a link uses,
+    the first one of its label."""
+    found, defined = set(), {}
+    for link in links(text):
+        if link.label:
+            defined.setdefault(link.label, link.target)
+        elif not link.image:
+            found.add(link.target)
+    for match in REFERENCE.finditer(DEFINITION.sub(blank, prose(text))):
+        label = label_key(match["label"] or match["text"])
+        if not match["image"] and label in defined:
+            found.add(defined[label])
+    return found
+
+
+def headings(text):
+    """The text of each heading in order, whether it opens with "#" or is a paragraph underlined with "=" or "-"."""
+    paragraph, other = [], False  # other: inside a list, a quote or such, which only a blank line or a heading ends
+    for line in text.splitlines():
+        if atx := ATX.match(line):
+            yield atx[1]
+            paragraph, other = [], False
+        elif paragraph and UNDERLINE.match(line):
+            yield " ".join(paragraph)
+            paragraph = []
+        elif not line.strip():
+            paragraph, other = [], False
+        elif other or NO_PARAGRAPH.match(line):
+            paragraph, other = [], True
+        else:
+            paragraph.append(line.strip())
+
+
 def anchors(text):
     """The anchors GitHub gives a page: each heading in lower case, punctuation dropped, spaces as dashes, a repeated
     one numbered; and each id or name in its HTML."""
     text = COMMENT.sub(blank, without_blocks(text))
     found, seen = set(re.findall(r"""<[a-z]\w*\b[^>]*?\s(?:id|name)=["']([^"']+)""", text)), Counter()
-    for heading in re.findall(r"^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$", text, re.MULTILINE):
+    for heading in headings(text):
         words = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", heading)
         slug = re.sub(r"[^\w\- ]", "", words.lower()).replace(" ", "-")
         found.add(f"{slug}-{seen[slug]}" if seen[slug] else slug)
@@ -174,8 +221,9 @@ class Tree:
 
     def address(self, page, link):
         """What is wrong with an address on the web. Only one that names a version of this repository can be read here."""
-        if not (match := self.versioned.fullmatch(link.target)):
-            return "" if urlsplit(link.target).netloc or not re.match("(https?:)?//", link.target) else "it names no host; correct it"
+        target = f"https:{link.target}" if link.target.startswith("//") else link.target  # read as a browser reads it
+        if not (match := self.versioned.fullmatch(target)):
+            return "" if urlsplit(target).netloc or not re.match("https?://", target) else "it names no host; correct it"
         kind, ref = (match["kind"] or "raw").lower(), unquote(match["ref"])
         published = link.line in page.published
         if self.candidate and (wrong := self.version(ref, published)):
@@ -214,7 +262,7 @@ class Tree:
                 r"/tree/v\d+\.\d+\.\d+/docs\b", notices[0]):
             yield (f"{INDEX}: development-notice: a reader on `main` needs one notice, between its start and end comments, "
                    "that names `main` and links docs/ at a published release's tag; write it")
-        linked = {posixpath.normpath(link.target) for link in links(NOTICE.sub(blank, text))}
+        linked = {posixpath.normpath(target) for target in followed(NOTICE.sub(blank, text))}
         linked |= {target.partition("#")[0] for target in linked}
         for entry in ENTRIES:
             if entry not in linked:
@@ -248,7 +296,8 @@ def identity(tree, file, packed, tag):
         yield f"{file.name}: extension/package.json says {version}; name the package {name}-{version}.vsix"
     if tag is not None and not re.fullmatch(rf"v{re.escape(version)}(-dry-run\.\d+)?", tag):
         yield f"{tag}: extension/package.json says {version}; release it as {tree.tag}"
-    if json.loads(tree.read("vscode/package-lock.json"))["version"] != version:
+    lock = json.loads(tree.read("vscode/package-lock.json"))
+    if {lock.get("version"), lock.get("packages", {}).get("", {}).get("version")} != {version}:
         yield f"vscode/package-lock.json: version: the package is {version}; run npm install in vscode/ and commit it"
     source = json.loads(tree.read("vscode/package.json"))
     for key in sorted(source.keys() | tree.package.keys()):
@@ -261,13 +310,17 @@ def identity(tree, file, packed, tag):
 
 
 def notes(tree, text):
-    """Whether the packaged changelog opens with the version's own entry, and that says something."""
+    """Whether the packaged changelog opens with the version's own entry, that says something, and keeps nothing under
+    Unreleased, wherever that is."""
     due = tree.package["version"] + (" (preview)" if tree.package.get("preview") else "")
     entries = re.split(r"^## +(.*?)[ \t]*$", COMMENT.sub(blank, without_blocks(text)), flags=re.MULTILINE)[1:]
     if not entries or entries[0] != due:
         yield f"extension/CHANGELOG.md: {entries[0] if entries else 'no entry'}: the newest entry must be ## {due}; finish it"
     elif not entries[1].strip():
         yield f"extension/CHANGELOG.md: ## {due}: the entry is empty; say what a user notices"
+    for heading, body in zip(entries[::2], entries[1::2], strict=True):
+        if "unreleased" in heading.lower() and body.strip():
+            yield f"extension/CHANGELOG.md: ## {heading}: it still has notes; move them into ## {due}"
 
 
 def release(root, file, tag):
