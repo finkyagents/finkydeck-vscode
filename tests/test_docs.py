@@ -11,7 +11,6 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
-from typing import ClassVar
 from unittest.mock import patch
 
 from support import command_line
@@ -30,9 +29,11 @@ HTML_TARGET = re.compile(r"""\b(?:href|src)=["']([^"']+)["']""")
 DEFINITION = re.compile(r"^ {0,3}\[[^\]]+\]: *(\S+)", re.MULTILINE)
 NOTICE = re.compile(r"^<!-- development-notice:start -->\n(.*?)^<!-- development-notice:end -->\n", re.MULTILINE | re.DOTALL)
 PNG = b"\x89PNG\r\n\x1a\n"
-# The latest release that has its tag, which the development notice links. package.json names the next version
+# The latest release that has its tag, which the README and the development notice link. package.json names the next version
 # before the release creates its tag, so this moves only once that release is published.
 PUBLISHED = "v0.3.0"
+# Where a new user starts in a published release's own files, when that is not docs/getting-started.md.
+STARTS = {"v0.3.0": "vscode/README.md#get-started"}
 
 
 def read(path):
@@ -399,22 +400,14 @@ def stage_brief(stage, skill="pack-skill", project=None, **task):
     return tasks.brief(cfg, task, skill=skill)
 
 
-SENDS = "## What FinkyDeck sends where"
+SENDS = "docs/privacy.md"
 HOST = re.compile(r"https?://([a-z0-9-]+(?:\.[a-z0-9-]+)+)", re.IGNORECASE)
 NAMESPACES = {"schemas.microsoft.com", "schemas.openxmlformats.org"}  # XML names in the .vsix manifest, never fetched
 
 
-def sends_where():
-    """The README's section on what the deck and the extension send over the network, and to whom."""
-    text = read("README.md")
-    start = text.index(SENDS)
-    end = text.find("\n## ", start + len(SENDS))
-    return text[start:end if end >= 0 else len(text)]
-
-
 def sends_rows():
-    """The section's table, as (from, to, what) for each row below its heading."""
-    rows = [line.strip("|").split("|") for line in sends_where().splitlines() if line.startswith("| ")]
+    """The page's table, as (from, to, what) for each row below its heading."""
+    rows = [line.strip("|").split("|") for line in read(SENDS).splitlines() if line.startswith("| ")]
     return [tuple(cell.strip() for cell in row) for row in rows[1:] if len(row) == 3]
 
 
@@ -425,27 +418,28 @@ def shipped_sources():
 
 
 class SendsWhereTest(unittest.TestCase):
-    """The README states what FinkyDeck sends where, and names each host the shipped code has an address for, so a
-    new one cannot be added without the statement saying so."""
+    """docs/privacy.md states what FinkyDeck sends where, and names each host the shipped code has an address for, so
+    a new one cannot be added without the statement saying so."""
 
-    def test_the_readme_has_the_statement(self):
-        self.assertIn(SENDS, read("README.md"))
+    def test_the_security_policy_and_the_extension_readme_lead_to_the_statement(self):
+        self.assertIn("(docs/privacy.md)", read("SECURITY.md"))
+        self.assertIn("(../docs/privacy.md)", section(read("vscode/README.md"), "Privacy and security"))
 
     def test_each_host_in_the_code_is_named(self):
-        section = sends_where()
+        page = read(SENDS)
         for path in shipped_sources():
             text = path.read_text(encoding="utf-8").replace("\\", "")  # a regular expression's escaped dots
             for host in sorted({host.lower() for host in HOST.findall(text)} - NAMESPACES):
                 with self.subTest(path=path.relative_to(ROOT).as_posix(), host=host):
-                    self.assertIn(f"`{host}`", section)
+                    self.assertIn(f"`{host}`", page)
 
     def test_it_says_there_is_no_telemetry(self):
-        self.assertRegex(sends_where(), r"no telemetry")
+        self.assertRegex(read(SENDS), r"no telemetry")
 
     def test_it_names_the_destinations_not_on_github(self):
         """A log GitHub redirects to another host, and a push to a remote not on GitHub, leave the machine for a
         host neither GitHub's API nor an agent's service: the opening says so, and each has its own row."""
-        opening = sends_where().split("\n|", 1)[0]
+        opening = read(SENDS).split("\n|", 1)[0]
         self.assertRegex(opening, r"redirect")
         self.assertRegex(opening, r"not on GitHub")
         self.assertTrue(any("redirect" in to and "log" in what for _, to, what in sends_rows()))
@@ -454,7 +448,7 @@ class SendsWhereTest(unittest.TestCase):
     def test_it_says_when_the_deck_reads_a_push_address_not_on_github(self):
         """The deck keeps the push address it first reads for a checkout and remote for the rest of its run, and reads
         a project added while it runs when it loads it then, after it started."""
-        self.assertTrue(hasattr(config.push_address, "cache_info"), "the README says the deck keeps the first read")
+        self.assertTrue(hasattr(config.push_address, "cache_info"), "the page says the deck keeps the first read")
         push = " ".join(what for _, to, what in sends_rows() if "not on GitHub" in to)
         self.assertRegex(push, r"first read[^.]*checkout and remote")
         self.assertNotIn("when the deck started", push)
@@ -473,8 +467,8 @@ class SendsWhereTest(unittest.TestCase):
 
     def test_the_extension_ships_no_npm_package(self):
         package = json.loads(read("vscode/package.json"))
-        self.assertFalse(package.get("dependencies"), "the README says the .vsix carries no npm package")
-        self.assertIn("no npm package", sends_where())
+        self.assertFalse(package.get("dependencies"), "the page says the .vsix carries no npm package")
+        self.assertIn("no npm package", read(SENDS))
 
 
 class WorkflowsDocTest(unittest.TestCase):
@@ -517,7 +511,7 @@ class WorkflowsDocTest(unittest.TestCase):
         for words, _ in cli.LANDING:
             with self.subTest(words=words):
                 self.assertIn(f"`{words}`", text)
-        self.assertIn("(docs/workflows.md)", read("README.md"))
+        self.assertIn("(workflows.md)", read("docs/index.md"))
         self.assertIn("(workflows.md)", read("docs/settings.md"))
 
 
@@ -664,23 +658,51 @@ class LifecycleTest(unittest.TestCase):
 
 
 class ReadmeTest(unittest.TestCase):
-    """The README is short and leads to the detail: each part it only sums up links the one place that has it."""
+    """The README is a first visit's page: what FinkyDeck is, how to install it and where to go next. It says nothing
+    that holds for one release only, and leads to the guides of the published one, not to those on main."""
 
-    HOMES: ClassVar = {"What is in this repository": ["docs/getting-started.md", "CONTRIBUTING.md#working-on-the-deck"],
-             "Agents": ["docs/settings.md#roles", "docs/settings.md#which-model-and-effort-runs"],
-             "How a task moves": ["docs/workflows.md#how-a-task-moves", "docs/workflows.md#revision-rounds",
-                                  "docs/workflows.md#once-the-pull-request-is-open", "docs/workflows.md#worktrees-and-branches"],
-             "Requirements": ["docs/getting-started.md#before-you-start", "docs/getting-started.md#what-github-access-each-thing-needs"],
-             "Try the deck": ["CONTRIBUTING.md#working-on-the-deck", "docs/api.md#the-command-line"],
-             "The board": ["docs/board.md", "docs/board.md#a-personal-accounts-own-projects-board"],
-             "Public code, private issues": ["docs/public-private.md"],
-             "Safety": ["SECURITY.md", "docs/getting-started.md#what-each-system-runs"]}
+    REPOSITORY = "https://github.com/finkyagents/finkydeck-vscode"
+    MARKETPLACE = "https://marketplace.visualstudio.com/items?itemName=finkyagents.finkydeck"
 
-    def test_each_part_keeps_its_heading_and_links_its_home(self):
-        text = read("README.md")
-        for heading, homes in self.HOMES.items():
-            with self.subTest(heading=heading):
-                self.assertLessEqual(set(homes), set(LINK.findall(prose(section(text, heading)))))
+    def setUp(self):
+        self.text = read("README.md")
+        self.links = targets(self.text)
+
+    def test_it_is_short_prose_and_links(self):
+        self.assertLess(len(LINK.sub("", self.text).split()), 200)
+        for mark, what in (("\n|", "a table"), ("```", "a code block"), ("<!--", "a placeholder"), ("![", "a picture or badge"),
+                           ("<img", "a picture or badge")):
+            with self.subTest(what=what):
+                self.assertNotIn(mark, self.text)
+
+    def test_installing_is_one_marketplace_link_with_the_release_as_the_fallback(self):
+        install = LINK.findall(section(self.text, "Install"))
+        self.assertEqual(install, [self.MARKETPLACE, f"{self.REPOSITORY}/releases/latest"])
+        self.assertEqual(self.links.count(self.MARKETPLACE), 1)
+
+    def test_getting_started_is_in_the_published_release(self):
+        start = STARTS.get(PUBLISHED, "docs/getting-started.md")
+        self.assertEqual(LINK.findall(section(self.text, "Get started")),
+                         [f"{self.REPOSITORY}/blob/{PUBLISHED}/{start}", f"{self.REPOSITORY}/tree/{PUBLISHED}/docs"])
+
+    def test_no_link_leads_to_the_guides_in_development(self):
+        for target in self.links:
+            with self.subTest(target=target):
+                self.assertNotRegex(target, r"\A(\./)?(docs|vscode)\b|/(blob|tree|raw)/(?!v\d)")
+                pinned = re.search(r"/(?:blob|tree|raw)/([^/]+)", target)
+                self.assertIn(pinned and pinned[1], (None, PUBLISHED))
+
+    def test_no_release_is_named_outside_an_address(self):
+        said = re.sub(r"\]\([^)]*\)", "]", self.text).replace("Apache-2.0", "")
+        self.assertNotRegex(said, r"\bv?\d+\.\d+")
+
+    def test_it_leads_to_help_security_contributing_and_the_license(self):
+        self.assertLessEqual({f"{self.REPOSITORY}/issues", "SECURITY.md", "CONTRIBUTING.md", "LICENSE"}, set(self.links))
+
+    def test_contributing_says_what_each_folder_holds(self):
+        text = section(read("CONTRIBUTING.md"), "What is in this repository")
+        for folder in ("deck", "vscode", "docs"):
+            self.assertIn(f"(`{folder}/`)", text)
 
     def test_the_deck_from_a_checkout_is_run_with_whole_commands(self):
         cli = command_line()
@@ -693,11 +715,9 @@ class ReadmeTest(unittest.TestCase):
                 cli.parser().parse_args(shlex.split(command))
         self.assertNotIn("python3 -m deck add-project", read("README.md"))  # in one place
 
-    def test_no_page_turns_the_review_off_with_the_key_the_role_replaced(self):
-        for page in ("README.md", "vscode/README.md"):
-            with self.subTest(page=page):
-                self.assertNotIn("review = false", read(page))
-                self.assertIn("`reviewer.agent`", read(page))
+    def test_the_extension_readme_does_not_turn_the_review_off_with_the_key_the_role_replaced(self):
+        self.assertNotIn("review = false", read("vscode/README.md"))
+        self.assertIn("`reviewer.agent`", read("vscode/README.md"))
 
 
 class ScreenshotsTest(unittest.TestCase):
