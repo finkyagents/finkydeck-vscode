@@ -1,4 +1,4 @@
-# FinkyDeck
+# <img src="docs/images/finkydeck-mark.svg" alt="" width="36" align="top"> FinkyDeck
 
 FinkyDeck runs coding agents on the issues of a GitHub Project board, from VS Code. Each task gets its own git
 worktree, so several run while you keep working on your own branch. You review each result and decide whether it

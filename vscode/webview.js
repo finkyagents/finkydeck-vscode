@@ -11,6 +11,12 @@ function options(media) {
   return { enableScripts: true, localResourceRoots: [media] };
 }
 
+// The icon of every deck webview's tab, one file for light themes and one for dark. VS Code draws it as an image,
+// where the currentColor of the Activity Bar's deck.svg is always black.
+function icon(media) {
+  return { light: vscode.Uri.joinPath(media, "deck-light.svg"), dark: vscode.Uri.joinPath(media, "deck-dark.svg") };
+}
+
 /**
  * @param {vscode.Webview} webview @param {vscode.Uri} media
  * @param {{ title: string, styles?: string[], scripts?: string[], body: string }} page
@@ -36,4 +42,4 @@ ${tags}
 </body></html>`;
 }
 
-module.exports = { options, html };
+module.exports = { options, icon, html };

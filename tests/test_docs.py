@@ -10,6 +10,7 @@ import struct
 import tempfile
 import tomllib
 import unittest
+import zlib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,6 +30,7 @@ HTML_TARGET = re.compile(r"""\b(?:href|src)=["']([^"']+)["']""")
 DEFINITION = re.compile(r"^ {0,3}\[[^\]]+\]: *(\S+)", re.MULTILINE)
 NOTICE = re.compile(r"^<!-- development-notice:start -->\n(.*?)^<!-- development-notice:end -->\n", re.MULTILINE | re.DOTALL)
 PNG = b"\x89PNG\r\n\x1a\n"
+MARK = "docs/images/finkydeck-mark.svg"
 # The latest release that has its tag, which the README and the development notice link. package.json names the next version
 # before the release creates its tag, so this moves only once that release is published.
 PUBLISHED = "v0.3.0"
@@ -667,8 +669,15 @@ class ReadmeTest(unittest.TestCase):
     MARKETPLACE = "https://marketplace.visualstudio.com/items?itemName=finkyagents.finkydeck"
 
     def setUp(self):
-        self.text = read("README.md")
+        whole = read("README.md")
+        self.marks = re.findall(r"<img\b[^>]*>", whole)
+        self.text = re.sub(r"<img\b[^>]*> ?", "", whole, count=1)
         self.links = targets(self.text)
+
+    def test_its_one_picture_is_the_mark_in_the_title(self):
+        self.assertEqual(self.marks, [f'<img src="{MARK}" alt="" width="36" align="top">'])
+        self.assertTrue(read("README.md").startswith(f"# {self.marks[0]} FinkyDeck\n"))
+        self.assertTrue((ROOT / MARK).is_file())
 
     def test_it_is_short_prose_and_links(self):
         self.assertLess(len(LINK.sub("", self.text).split()), 200)
@@ -876,6 +885,67 @@ class ScreenshotsTest(unittest.TestCase):
         self.assertTrue(data.startswith(PNG))
         self.assertEqual(struct.unpack(">II", data[16:24]), (1280, 640))
         self.assertLess(len(data), 1_000_000)
+
+
+def pixels(data):
+    """A PNG's size and a reader of its pixels, for the only kind used here: 8-bit RGBA, not interlaced."""
+    width, height, *kind = struct.unpack(">IIBBBBB", data[16:33 - 4])
+    if kind != [8, 6, 0, 0, 0]:
+        raise ValueError(f"not an 8-bit RGBA PNG: {kind}")
+    packed, at = b"", 8
+    while at < len(data):
+        size = int.from_bytes(data[at:at + 4])
+        if data[at + 4:at + 8] == b"IDAT":
+            packed += data[at + 8:at + 8 + size]
+        at += size + 12
+    raw, stride, rows = zlib.decompress(packed), width * 4, [bytes(width * 4)]
+    for y in range(height):
+        start = y * (stride + 1)
+        rows.append(unfiltered(raw[start], raw[start + 1:start + 1 + stride], rows[-1]))
+    return (width, height), lambda x, y: tuple(rows[y + 1][x * 4:x * 4 + 4])
+
+
+def unfiltered(kind, line, above):
+    """One row of a PNG as pixels: each byte was stored as its difference from its neighbours."""
+    out = bytearray()
+    for i, byte in enumerate(line):
+        left, up, corner = (out[i - 4], above[i], above[i - 4]) if i >= 4 else (0, above[i], 0)
+        nearest = min((left, up, corner), key=lambda near: abs(left + up - corner - near))
+        out.append((byte + (0, left, up, (left + up) // 2, nearest)[kind]) & 255)
+    return bytes(out)
+
+
+class MarkTest(unittest.TestCase):
+    """The product's mark: the colour drawing it is kept as, and the Marketplace icon exported from it."""
+
+    COBALT, LIGHT, WHITE = "#002FFC", "#72A8FF", "#FFFFFF"
+
+    def test_the_drawing_has_two_cards_and_the_connection_in_its_three_colours(self):
+        self.assertEqual(re.findall(r'<path fill="([^"]+)"', read(MARK)), [self.COBALT, self.LIGHT, self.WHITE])
+        self.assertNotRegex(read(MARK), r"<(text|rect|circle|image)\b")
+
+    def test_it_is_the_activity_bar_s_silhouette(self):
+        # That one is a single colour, so the connection is a hole in its top card.
+        top, lower, connection = re.findall(r' d="([^"]+)"', read(MARK))
+        self.assertEqual(re.findall(r' d="([^"]+)"', read("vscode/media/deck.svg")), [top + connection, lower])
+
+    def test_the_marketplace_icon_is_exported_from_it(self):
+        size, pixel = pixels((ROOT / "vscode/media/icon.png").read_bytes())
+        self.assertEqual(size, (256, 256))
+        left, top, side, _ = (float(n) for n in re.search(r'viewBox="([^"]+)"', read(MARK))[1].split())
+        clear = None
+        for what, x, y, colour in (("top card", 4, 8.5, self.COBALT), ("lower card", 12, 19.5, self.LIGHT),
+                                   ("top node", 12, 6.6, self.WHITE), ("left node", 8.3, 10, self.WHITE),
+                                   ("right node", 15.7, 10, self.WHITE), ("between the cards", 12, 16, clear),
+                                   ("corner", left, top, clear), ("other corner", left + side - 0.1, top + side - 0.1, clear)):
+            with self.subTest(what=what):
+                red, green, blue, alpha = pixel(int((x - left) * 256 / side), int((y - top) * 256 / side))
+                self.assertEqual(f"#{red:02X}{green:02X}{blue:02X}" if alpha == 255 else clear if alpha == 0 else alpha, colour)
+
+    def test_contributing_says_how_to_export_the_icon(self):
+        text = section(read("CONTRIBUTING.md"), "The mark")
+        self.assertIn(f"({MARK})", text)
+        self.assertRegex(text, r"(?m)^    .*finkydeck-mark\.svg.*vscode/media/icon\.png")
 
 
 if __name__ == "__main__":

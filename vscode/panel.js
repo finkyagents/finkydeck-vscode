@@ -51,7 +51,7 @@ function create(context, { call, act, attach, refresh, changes }) {
     });
     const page = { id, panel, detail: null, files: null, log: null, disposed: false, sending: false };
     pages.set(id, page);
-    panel.iconPath = vscode.Uri.joinPath(media, "deck.svg");
+    panel.iconPath = webview.icon(media);
     panel.webview.html = webview.html(panel.webview, media, {
       title: "Deck task", styles: ["panel.css"], scripts: ["panel.js"],
       body: '<main id="page" aria-busy="true"><p class="muted">Reading the task…</p></main>',
