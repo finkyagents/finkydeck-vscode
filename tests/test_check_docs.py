@@ -144,9 +144,16 @@ class EverydayTest(CheckTest):
         text = "Same\n===\n\n## Same\n\nSame\n-\n"
         self.assertEqual(check_docs.anchors(text), {"same", "same-1", "same-2"})
 
+    def test_an_underlined_heading_may_start_with_emphasis(self):
+        self.add("docs/settings.md", "\n*First steps*\n===\n\n[a](#first-steps)\n")
+        code, said = self.check()
+        self.assertEqual(code, 0, said)
+        text = "**Then** these\n---\n\n***Both*** here\n===\n"
+        self.assertEqual(check_docs.anchors(text), {"then-these", "both-here"})
+
     def test_a_rule_under_anything_but_a_paragraph_makes_no_heading(self):
         for text in ("\n---\n", "- item\n---\n", "- item\nand more\n---\n", "> quoted\n---\n", "| a |\n---\n",
-                     "```\ncode\n```\n---\n", "<!-- note -->\n---\n", "<p>\nwords\n---\n", "[a]: b.md\n---\n"):
+                     "```\ncode\n```\n---\n", "* item\n---\n", "+ item\n---\n", "* * *\n---\n", "___\n---\n", "<!-- note -->\n---\n", "<p>\nwords\n---\n", "[a]: b.md\n---\n"):
             with self.subTest(text=text):
                 self.assertEqual(check_docs.anchors(text), set())
 
@@ -166,7 +173,10 @@ class EverydayTest(CheckTest):
         for text in ("![try it](first-task.md)", '<img alt="try it" src="first-task.md">', "\n\n[try]: first-task.md\n",
                      "![try it][try]\n\n[try]: first-task.md\n", "![try]\n\n[try]: first-task.md\n",
                      "`[try]`\n\n[try]: first-task.md\n",
-                     "[try]\n\n[try]: index.md\n[try]: first-task.md\n"):
+                     "[try]\n\n[try]: index.md\n[try]: first-task.md\n",
+                     '<span title="[try]">Try it</span>\n\n[try]: first-task.md\n',
+                     '<span title="[try](first-task.md)">Try it</span>',
+                     """<span title='href="first-task.md"'>Try it</span>"""):
             with self.subTest(text=text):
                 self.write("docs/index.md", index.replace("[try it](first-task.md)", text))
                 self.assert_fails("docs/index.md: first-task.md: ", "link it")
@@ -175,7 +185,8 @@ class EverydayTest(CheckTest):
         index = PAGES["docs/index.md"]
         for text in ("[try it][Try  It]\n\n[try it]: first-task.md\n", "[try][]\n\n[try]: first-task.md\n",
                      "[try]\n\n[try]:\n  first-task.md\n", "[![go](images/task.png)][try]\n\n[try]: first-task.md\n",
-                     "[![go](images/task.png)](first-task.md)", '<a href="first-task.md">try it</a>'):
+                     "[![go](images/task.png)](first-task.md)", '<a href="first-task.md">try it</a>',
+                     "<a title='a > b'\n   href=first-task.md>try it</a>", '<span title="x">[try]</span>\n\n[try]: first-task.md\n'):
             with self.subTest(text=text):
                 self.write("docs/index.md", index.replace("[try it](first-task.md)", text))
                 code, said = self.check()
@@ -221,6 +232,12 @@ class CandidateTest(CheckTest):
                  ("extension/README.md:", "v1.2.0")),
                 ("vscode/README.md", "[a](//github.com/octo/widget/blob/v1.2.0/docs/gone.md)",
                  ("extension/README.md:", "no such file")),
+                ("vscode/README.md", "[a](//github.com:443/octo/widget/blob/main/docs/index.md)",
+                 ("extension/README.md:", "v1.2.0")),
+                ("vscode/README.md", "[a](https://github.com:443/octo/widget/blob/v1.2.0/docs/gone.md)",
+                 ("extension/README.md:", "no such file")),
+                ("vscode/README.md", "![a](https://raw.githubusercontent.com:443/octo/widget/main/docs/images/task.png)",
+                 ("extension/README.md:", "v1.2.0")),
                 ("vscode/CHANGELOG.md", "[a](../docs/index.md)", ("extension/CHANGELOG.md:", "full address")),
                 ("README.md", f"[a]({HOME}/blob/main/docs/index.md)", ("changelog",)),
                 ("README.md", f"[a]({HOME}/tree/v9.0.0/docs)", ("changelog",))):
@@ -245,9 +262,9 @@ class CandidateTest(CheckTest):
 
     def test_notes_left_unreleased_anywhere_stop_it(self):
         text = PAGES["vscode/CHANGELOG.md"]
-        for heading in ("Unreleased", "[unreleased]"):
+        for heading in ("## Unreleased", "## [unreleased]", " ## Unreleased", "   ##\tUnreleased"):
             with self.subTest(heading=heading):
-                self.write("vscode/CHANGELOG.md", text.replace("## 1.1.0", f"## {heading}\n\n- More.\n\n## 1.1.0"))
+                self.write("vscode/CHANGELOG.md", text.replace("## 1.1.0", f"{heading}\n\n- More.\n\n## 1.1.0"))
                 self.assert_fails("extension/CHANGELOG.md: ", "still has notes", args=("--vsix", self.package()))
         self.write("vscode/CHANGELOG.md", text.replace("## 1.1.0", "## Unreleased\n\n<!-- next -->\n\n## 1.1.0"))
         code, said = self.check("--vsix", self.package())
