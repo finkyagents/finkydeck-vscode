@@ -52,7 +52,7 @@ PAGES = {
     "vscode/package.json": json.dumps({
         "name": "widget", "publisher": "octo", "displayName": "Widget", "description": "A widget", "version": "1.2.0",
         "repository": {"url": f"{HOME}.git"}, "engines": {"vscode": "^1.90.0"}, "icon": "media/icon.png"}),
-    "vscode/package-lock.json": json.dumps({"version": "1.2.0"}),
+    "vscode/package-lock.json": json.dumps({"version": "1.2.0", "packages": {"": {"version": "1.2.0"}}}),
     "deck/__main__.py": "print('deck')\n",
     "deck/findings.schema.json": "{}",
 }
@@ -124,6 +124,7 @@ class EverydayTest(CheckTest):
                 ("docs/settings.md", "1. Step\n\n    [a](gone.md)", "no such file"),
                 ("docs/settings.md", "[a](<gone away.md>)", "no such file"),
                 ("docs/settings.md", "[a]: gone.md", "no such file"),
+                ("docs/settings.md", "[a][b]\n\n[b]:\n    gone.md", "no such file"),
                 ("docs/settings.md", "[a](../SECURITY.md)", f"{HOME}/blob/v1.2.0/SECURITY.md"),
                 ("docs/getting-started/agent-assisted-setup.md", "![a](../../vscode/media/icon.png)", "leaves docs/"),
                 ("docs/settings.md", f"[a]({HOME}/blob/v1.2.0/GONE.md)", "no such file"),
@@ -136,6 +137,19 @@ class EverydayTest(CheckTest):
                 self.assert_fails(f"{page}:{len((self.root / page).read_text(encoding='utf-8').splitlines())}: {target}: ", fix)
                 self.write(page, before)
 
+    def test_an_underlined_heading_has_an_anchor(self):
+        self.add("docs/settings.md", "\nFirst steps\n===\n\nThen these\n---\n\n[a](#first-steps), [b](#then-these)\n")
+        code, said = self.check()
+        self.assertEqual(code, 0, said)
+        text = "Same\n===\n\n## Same\n\nSame\n-\n"
+        self.assertEqual(check_docs.anchors(text), {"same", "same-1", "same-2"})
+
+    def test_a_rule_under_anything_but_a_paragraph_makes_no_heading(self):
+        for text in ("\n---\n", "- item\n---\n", "- item\nand more\n---\n", "> quoted\n---\n", "| a |\n---\n",
+                     "```\ncode\n```\n---\n", "<!-- note -->\n---\n", "<p>\nwords\n---\n", "[a]: b.md\n---\n"):
+            with self.subTest(text=text):
+                self.assertEqual(check_docs.anchors(text), set())
+
     def test_a_guide_the_index_must_lead_to(self):
         (self.root / "docs/first-task.md").unlink()
         self.assert_fails("docs/index.md:", "first-task.md: ", "no such file")
@@ -146,6 +160,26 @@ class EverydayTest(CheckTest):
                 self.assert_fails(f"docs/index.md: {entry}: ", "link it")
         (self.root / "docs/index.md").unlink()
         self.assert_fails("docs/index.md: ", "add it")
+
+    def test_a_picture_or_an_unused_definition_leads_a_reader_nowhere(self):
+        index = PAGES["docs/index.md"]
+        for text in ("![try it](first-task.md)", '<img alt="try it" src="first-task.md">', "\n\n[try]: first-task.md\n",
+                     "![try it][try]\n\n[try]: first-task.md\n", "![try]\n\n[try]: first-task.md\n",
+                     "`[try]`\n\n[try]: first-task.md\n",
+                     "[try]\n\n[try]: index.md\n[try]: first-task.md\n"):
+            with self.subTest(text=text):
+                self.write("docs/index.md", index.replace("[try it](first-task.md)", text))
+                self.assert_fails("docs/index.md: first-task.md: ", "link it")
+
+    def test_each_way_of_writing_a_link_leads_a_reader_to_a_guide(self):
+        index = PAGES["docs/index.md"]
+        for text in ("[try it][Try  It]\n\n[try it]: first-task.md\n", "[try][]\n\n[try]: first-task.md\n",
+                     "[try]\n\n[try]:\n  first-task.md\n", "[![go](images/task.png)][try]\n\n[try]: first-task.md\n",
+                     "[![go](images/task.png)](first-task.md)", '<a href="first-task.md">try it</a>'):
+            with self.subTest(text=text):
+                self.write("docs/index.md", index.replace("[try it](first-task.md)", text))
+                code, said = self.check()
+                self.assertEqual(code, 0, said)
 
     def test_a_reader_on_main_is_told(self):
         for notice in ("", NOTICE * 2, NOTICE.replace("`main`", "newest"), NOTICE.replace("v1.1.0", "main")):
@@ -181,6 +215,12 @@ class CandidateTest(CheckTest):
                 ("vscode/README.md", "![a](https://raw.githubusercontent.com/octo/widget/main/docs/images/task.png)",
                  ("extension/README.md:", "v1.2.0")),
                 ("vscode/README.md", f"![a]({HOME}/blob/v1.2.0/docs/images/task.png)", ("extension/README.md:", "/raw/")),
+                ("vscode/README.md", "[a](//github.com/octo/widget/blob/main/docs/index.md)",
+                 ("extension/README.md:", "v1.2.0")),
+                ("vscode/README.md", "[a](//raw.githubusercontent.com/octo/widget/main/docs/images/task.png)",
+                 ("extension/README.md:", "v1.2.0")),
+                ("vscode/README.md", "[a](//github.com/octo/widget/blob/v1.2.0/docs/gone.md)",
+                 ("extension/README.md:", "no such file")),
                 ("vscode/CHANGELOG.md", "[a](../docs/index.md)", ("extension/CHANGELOG.md:", "full address")),
                 ("README.md", f"[a]({HOME}/blob/main/docs/index.md)", ("changelog",)),
                 ("README.md", f"[a]({HOME}/tree/v9.0.0/docs)", ("changelog",))):
@@ -202,6 +242,23 @@ class CandidateTest(CheckTest):
             with self.subTest(text=text):
                 self.write("vscode/CHANGELOG.md", f"# Changelog\n\n{text}")
                 self.assert_fails("extension/CHANGELOG.md: ", "## 1.2.0", args=("--vsix", self.package()))
+
+    def test_notes_left_unreleased_anywhere_stop_it(self):
+        text = PAGES["vscode/CHANGELOG.md"]
+        for heading in ("Unreleased", "[unreleased]"):
+            with self.subTest(heading=heading):
+                self.write("vscode/CHANGELOG.md", text.replace("## 1.1.0", f"## {heading}\n\n- More.\n\n## 1.1.0"))
+                self.assert_fails("extension/CHANGELOG.md: ", "still has notes", args=("--vsix", self.package()))
+        self.write("vscode/CHANGELOG.md", text.replace("## 1.1.0", "## Unreleased\n\n<!-- next -->\n\n## 1.1.0"))
+        code, said = self.check("--vsix", self.package())
+        self.assertEqual(code, 0, said)
+
+    def test_a_lockfile_of_another_version_in_either_place_stops_it(self):
+        for top, root in (("1.1.0", "1.2.0"), ("1.2.0", "1.1.0")):
+            with self.subTest(top=top, root=root):
+                self.write("vscode/package-lock.json",
+                           json.dumps({"version": top, "packages": {"": {"version": root}}}))
+                self.assert_fails("vscode/package-lock.json: version: ", "npm install", args=("--vsix", self.package()))
 
     def test_a_package_of_another_commit_version_or_tag_stops_it(self):
         package = self.package()
