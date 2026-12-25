@@ -38,10 +38,11 @@ FinkyDeck gives agents one of two roles:
 | Worker | Claude Code or the Copilot CLI | Claude Code | Does the task in its worktree |
 | Reviewer | Codex, Claude Code or the Copilot CLI | Codex | Optional. Reads each finished change and returns findings; a finding that needs it sends the work back for a revision |
 
-The first **Start the deck** picks both from the agents it finds installed, passing over a Claude Code or Codex that
-is signed out (Copilot's sign-in is not read then). Of those, Claude Code is the worker before Copilot, and another
-agent reviews if there is one, else the worker's own does. With no worker among them, the defaults stay. Change them
-for the deck or for one project under **FinkyDeck: Settings**: an empty `reviewer.agent` turns the review off.
+The first **Start the deck** picks both from the installed agents it can send a prompt to, passing over a Claude Code
+or Codex that is signed out (Copilot's sign-in is not read then). Of those, Claude Code is the worker before Copilot,
+and another agent reviews if there is one, else the worker's own does. With no worker among them, the defaults stay.
+Change them for the deck or for one project under **FinkyDeck: Settings**: an empty `reviewer.agent` turns the review
+off.
 
 Each agent runs as you, with the sign-in of its own command line. The deck starts without any agent installed. A
 task that needs one that is missing, signed out or [too old](../docs/settings.md#roles) waits, naming the command
