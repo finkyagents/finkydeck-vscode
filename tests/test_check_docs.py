@@ -176,7 +176,11 @@ class EverydayTest(CheckTest):
                      "[try]\n\n[try]: index.md\n[try]: first-task.md\n",
                      '<span title="[try]">Try it</span>\n\n[try]: first-task.md\n',
                      '<span title="[try](first-task.md)">Try it</span>',
-                     """<span title='href="first-task.md"'>Try it</span>"""):
+                     """<span title='href="first-task.md"'>Try it</span>""",
+                     """[Other](index.md '<a href="first-task.md">')""",
+                     """[Other](index.md\n'<a href="first-task.md">try</a>')""",
+                     """[other]\n\n[other]: index.md '<a href="first-task.md">'\n""",
+                     """[other]\n\n[other]: index.md "[try]"\n\n[try]: first-task.md\n"""):
             with self.subTest(text=text):
                 self.write("docs/index.md", index.replace("[try it](first-task.md)", text))
                 self.assert_fails("docs/index.md: first-task.md: ", "link it")
@@ -238,6 +242,12 @@ class CandidateTest(CheckTest):
                 ("vscode/README.md", "[a](https://github.com:443/octo/widget/blob/v1.2.0/docs/gone.md)",
                  ("extension/README.md:", "no such file")),
                 ("vscode/README.md", "![a](https://raw.githubusercontent.com:443/octo/widget/main/docs/images/task.png)",
+                 ("extension/README.md:", "v1.2.0")),
+                ("vscode/README.md", "[a](//github.com:0443/octo/widget/blob/main/docs/index.md)",
+                 ("extension/README.md:", "v1.2.0")),
+                ("vscode/README.md", "[a](https://github.com:00443/octo/widget/blob/v1.2.0/docs/gone.md)",
+                 ("extension/README.md:", "no such file")),
+                ("vscode/README.md", "[a](http://github.com:0080/octo/widget/blob/main/docs/index.md)",
                  ("extension/README.md:", "v1.2.0")),
                 ("vscode/CHANGELOG.md", "[a](../docs/index.md)", ("extension/CHANGELOG.md:", "full address")),
                 ("README.md", f"[a]({HOME}/blob/main/docs/index.md)", ("changelog",)),
