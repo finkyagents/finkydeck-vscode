@@ -11,6 +11,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import patch
 
 from support import command_line
@@ -324,11 +325,6 @@ class ClaimsTest(unittest.TestCase):
         self.assertIn("does not compare the change with the private issue's text", read("docs/public-private.md"))
         self.assertNotIn("title and text out of everything", read("README.md"))
 
-    def test_the_extension_quickstart_says_it_needs_a_vsix(self):
-        start = section(read("vscode/README.md"), "Get started")
-        if not (ROOT / "vscode/extension.js").exists():
-            self.assertIn("`vscode/extension.js`, is not in the repository yet", start)
-
     def test_the_extension_readme_has_key_settings_and_troubleshooting(self):
         text = read("vscode/README.md")
         own = json.loads(read("vscode/package.json"))["contributes"]["configuration"]["properties"]
@@ -624,13 +620,74 @@ class WorkflowsDocTest(unittest.TestCase):
         self.assertTrue(tasks.lint_revises({"lint_rounds": 2}, {"round": 9, "lint_fixes": 1}))
         self.assertFalse(tasks.lint_revises({"lint_rounds": 2}, {"round": 3, "lint_fixes": 2}))
         self.assertFalse(tasks.lint_revises({"lint_rounds": 2}, {"round": 1, "sent_back": {"round": 1}}))
-        readme = " ".join(read("README.md").split())
-        for name, text in (("workflows", rounds), ("README", readme)):
-            for words in ("`lint_rounds`", "uses up none of the `review_rounds`"):
-                with self.subTest(name=name, words=words):
-                    self.assertIn(words, text)
+        for words in ("`lint_rounds`", "uses up none of the `review_rounds`"):
+            with self.subTest(words=words):
+                self.assertIn(words, rounds)
         spec = " ".join(section(read("docs/workflows.md"), "`spec`").split())
         self.assertIn("between the task's base and the branch", spec)
+
+
+class LifecycleTest(unittest.TestCase):
+    """How a task moves, in docs/workflows.md, against the deck's states and what each allows."""
+
+    def test_each_state_has_its_row_with_what_the_deck_allows_in_it(self):
+        table = section(read("docs/workflows.md"), "How a task moves")
+        found = {name: does for name, does in re.findall(r"^\| ([^|]+?) \| [^|]+ \| ([^|]+?) \|$", table, re.MULTILINE)
+                 if name != "State" and set(name) != {"-"}}
+        agents = {"worker": "*Worker*", "reviewer": "*Reviewer*"}
+        self.assertEqual(set(found), {label.format(**agents) for label in tasks.LABELS.values()})
+        buttons = {"accept": "**Accept**", "revise": "**Send back**", "reject": "**Reject**", "retry": "**Retry**", "merge": "**Merge**",
+                   "fix": "**Fix checks**", "resolve": "**Resolve**", "close": "**Close task**", "cut": "**Cut tickets**"}
+        cfg = {"projects": {"demo": {"workflows": {"tickets": "cut-it"}}}}
+        for state, label in tasks.LABELS.items():
+            task = {"state": state, "kind": "spec", "project": "demo", "checks": "failing", "conflicts": True}
+            with self.subTest(state=state):
+                offered = {button for button in buttons.values() if button in found[label.format(**agents)]}
+                self.assertEqual(offered, {buttons[name] for name in web.allowed(task, cfg)})
+
+    def test_an_open_pull_request_is_read_as_often_as_it_says(self):
+        after = " ".join(section(read("docs/workflows.md"), "Once the pull request is open").split())
+        self.assertEqual((tasks.pr_wait({"checks": "running"}), tasks.pr_wait({"checks": "failing"})), (60, 300))
+        self.assertIn("each minute", after)
+        self.assertIn("every five minutes", after)
+        self.assertIn("`fix_checks_rounds`", after)
+
+
+class ReadmeTest(unittest.TestCase):
+    """The README is short and leads to the detail: each part it only sums up links the one place that has it."""
+
+    HOMES: ClassVar = {"What is in this repository": ["docs/getting-started.md", "CONTRIBUTING.md#working-on-the-deck"],
+             "Agents": ["docs/settings.md#roles", "docs/settings.md#which-model-and-effort-runs"],
+             "How a task moves": ["docs/workflows.md#how-a-task-moves", "docs/workflows.md#revision-rounds",
+                                  "docs/workflows.md#once-the-pull-request-is-open", "docs/workflows.md#worktrees-and-branches"],
+             "Requirements": ["docs/getting-started.md#before-you-start", "docs/getting-started.md#what-github-access-each-thing-needs"],
+             "Try the deck": ["CONTRIBUTING.md#working-on-the-deck", "docs/api.md#the-command-line"],
+             "The board": ["docs/board.md", "docs/board.md#a-personal-accounts-own-projects-board"],
+             "Public code, private issues": ["docs/public-private.md"],
+             "Safety": ["SECURITY.md", "docs/getting-started.md#what-each-system-runs"]}
+
+    def test_each_part_keeps_its_heading_and_links_its_home(self):
+        text = read("README.md")
+        for heading, homes in self.HOMES.items():
+            with self.subTest(heading=heading):
+                self.assertLessEqual(set(homes), set(LINK.findall(prose(section(text, heading)))))
+
+    def test_the_deck_from_a_checkout_is_run_with_whole_commands(self):
+        cli = command_line()
+
+        commands = re.findall(r"^python3 -m deck (.+?)(?: +#.*)?$", section(read("CONTRIBUTING.md"), "Working on the deck"), re.MULTILINE)
+        self.assertLessEqual({"init", "add-project", "app", "signin", "doctor", "serve", "add", "list"},
+                             {command.split()[0] for command in commands})
+        for command in commands:
+            with self.subTest(command=command):
+                cli.parser().parse_args(shlex.split(command))
+        self.assertNotIn("python3 -m deck add-project", read("README.md"))  # in one place
+
+    def test_no_page_turns_the_review_off_with_the_key_the_role_replaced(self):
+        for page in ("README.md", "vscode/README.md"):
+            with self.subTest(page=page):
+                self.assertNotIn("review = false", read(page))
+                self.assertIn("`reviewer.agent`", read(page))
 
 
 class ScreenshotsTest(unittest.TestCase):
