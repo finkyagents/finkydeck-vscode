@@ -38,9 +38,10 @@ FinkyDeck gives agents one of two roles:
 | Worker | Claude Code or the Copilot CLI | Claude Code | Does the task in its worktree |
 | Reviewer | Codex, Claude Code or the Copilot CLI | Codex | Optional. Reads each finished change and returns findings; a finding that needs it sends the work back for a revision |
 
-The first **Start the deck** picks both from the agents it finds. Claude Code works when it is there, else
-Copilot. Another agent reviews when there is one, else the worker's own agent does. Change them for the deck or
-for one project under **FinkyDeck: Settings**: an empty `reviewer.agent` turns the review off.
+The first **Start the deck** picks both from the agents it finds installed, passing over a Claude Code or Codex that
+is signed out (Copilot's sign-in is not read then). Of those, Claude Code is the worker before Copilot, and another
+agent reviews if there is one, else the worker's own does. With no worker among them, the defaults stay. Change them
+for the deck or for one project under **FinkyDeck: Settings**: an empty `reviewer.agent` turns the review off.
 
 Each agent runs as you, with the sign-in of its own command line. The deck starts without any agent installed. A
 task that needs one that is missing, signed out or [too old](../docs/settings.md#roles) waits, naming the command
@@ -84,7 +85,7 @@ The deck keeps running when VS Code is closed.
 - **On Windows the deck does not start at login.** The extension keeps it running while VS Code is open.
 - **Codex only reviews.** It cannot be the worker.
 - **Copilot's usage limits cannot be read**, so `stop_at_percent` does not hold its tasks: one that reaches a limit
-  waits for your **Retry**. A Copilot worker takes no `add_dirs` folders.
+  waits for your **Retry**. A Copilot task of a project that sets `add_dirs` is held; empty the setting to run it.
 - **A change to a GitHub Actions workflow** is yours to push: the GitHub App asks for no permission to do it.
 - **The worker is not sandboxed.** It runs as you, in the permission mode you set. Read
   [what FinkyDeck trusts](../SECURITY.md#what-finkydeck-trusts) first.

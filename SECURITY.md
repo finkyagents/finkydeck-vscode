@@ -263,4 +263,4 @@ git status.
 ## The package
 
 `python3 -m deck vscode` refuses to build a `.vsix` that holds a file that looks like a secret, or the
-path of this Mac's home folder (except the checkout path `--checkout` writes in on purpose).
+path of the builder's home folder (except the checkout path `--checkout` writes in on purpose).
