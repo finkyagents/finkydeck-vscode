@@ -180,7 +180,9 @@ class EverydayTest(CheckTest):
                      """[Other](index.md '<a href="first-task.md">')""",
                      """[Other](index.md\n'<a href="first-task.md">try</a>')""",
                      """[other]\n\n[other]: index.md '<a href="first-task.md">'\n""",
-                     """[other]\n\n[other]: index.md "[try]"\n\n[try]: first-task.md\n"""):
+                     """[other]\n\n[other]: index.md "[try]"\n\n[try]: first-task.md\n""",
+                     """\n\n> [Other](index.md\n> '<a href="first-task.md">')\n""",
+                     """\n\n> > [Other](\n> > index.md\n> > '<a href="first-task.md">'\n> > )\n"""):
             with self.subTest(text=text):
                 self.write("docs/index.md", index.replace("[try it](first-task.md)", text))
                 self.assert_fails("docs/index.md: first-task.md: ", "link it")
@@ -191,7 +193,12 @@ class EverydayTest(CheckTest):
                      "[try]\n\n[try]:\n  first-task.md\n", "[![go](images/task.png)][try]\n\n[try]: first-task.md\n",
                      "[![go](images/task.png)](first-task.md)", '<a href="first-task.md">try it</a>',
                      "<a title='a > b'\n   href=first-task.md>try it</a>", '<span title="x">[try]</span>\n\n[try]: first-task.md\n',
-                     "<br>\n    [try it](first-task.md)"):
+                     "<br>\n    [try it](first-task.md)",
+                     # No link label opens, so what reads as a title is text, and the HTML in it is a real link.
+                     """\\[Other](index.md '<a href="first-task.md">try it</a>')""",
+                     """Other](index.md '<a href="first-task.md">try it</a>')""",
+                     # A quote that starts on the second line ends the paragraph, and the link with it.
+                     """[Other](index.md\n> '<a href="first-task.md">try it</a>')"""):
             with self.subTest(text=text):
                 self.write("docs/index.md", index.replace("[try it](first-task.md)", text))
                 code, said = self.check()
