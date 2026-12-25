@@ -778,6 +778,16 @@ class ListingTest(unittest.TestCase):
                 self.assertEqual({key for key, name in names.items() if name in able}, set(agents))
                 self.assertEqual(default, names[config.DEFAULTS[role.lower()]["agent"]])
 
+    def test_the_first_start_passes_over_an_agent_it_knows_is_signed_out(self):
+        said = " ".join(section(self.text, "Agents").split())
+        self.assertRegex(said, r"first \*\*Start the deck\*\*[^.]*passing over[^.]*Claude Code or Codex that is signed out")
+        self.assertRegex(said, r"Copilot's sign-in is not read")
+        self.assertRegex(said, r"no worker[^.]*defaults stay")
+        for agent in ("claude", "codex"):
+            self.assertIn(agent, tools.AGENT_LOGIN)
+        self.assertNotIn("copilot", tools.AGENT_LOGIN)
+        self.assertEqual(config.first_roles({"codex"}), {})
+
     def test_the_description_names_each_agent_that_works_or_reviews(self):
         for agent in {*config.WORKERS, *reviewers.REVIEWERS}:
             self.assertIn(agent, self.package["description"].lower())
@@ -789,6 +799,16 @@ class ListingTest(unittest.TestCase):
         with patch.object(system, "SANDBOX", False):
             for key, held in (("test", True), ("prepare", True), ("lint", False)):
                 self.assertEqual(preflight.sandbox_check("widget", config.PROJECT | {key: "make it"}) is not None, held)
+
+    def test_the_limitations_say_a_copilot_task_is_held_for_add_dirs(self):
+        limits = " ".join(section(self.text, "Limitations").split())
+        self.assertRegex(limits, r"Copilot task[^.]*sets `add_dirs` is held[^.]*[.;][^.]*[Ee]mpty")
+
+    def test_the_package_check_is_for_the_builder_s_home_folder_on_any_system(self):
+        package = " ".join(section(read("SECURITY.md"), "The package").split())
+        self.assertIn("builder's home folder", package)
+        self.assertIn("`--checkout`", package)
+        self.assertNotRegex(package, r"\bMac\b")
 
     def test_nothing_is_said_of_a_mac_that_holds_on_windows_too(self):
         for path in ("vscode/README.md", "SECURITY.md"):
