@@ -7,6 +7,9 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 - A new guide, **Get started**, goes from the Marketplace to a first task: what you need on macOS and Windows,
   the GitHub App and the access each step needs, and what to do about common problems. **Public code, private
   issues** now shows which checkouts to register, and where each kind of run and its pull request go.
+- A new guide, **Set up with an agent's help**, has a prompt you paste into a coding agent. It reads your project and the
+  guides of your installed version, asks what it cannot find, and shows the smallest change to `config.toml` before it
+  makes any. The guide has three worked examples, and says what **Check setup** leaves out and how to undo the change.
 - **Run** on a card says which checkout the task works in and where its pull request opens. When public code takes its
   issues from a private repository, development can now also run in that repository's own checkout: choose it in the
   same question. The issue is then labelled guarded, so that **Run ready** and **Keep going**, which now say where they
