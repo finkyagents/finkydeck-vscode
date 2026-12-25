@@ -4,6 +4,15 @@ Thank you for your interest. During the preview, pull requests from outside the 
 open yet. Bug reports and ideas are welcome through the issue templates; report a vulnerability
 privately, as [SECURITY.md](SECURITY.md) says.
 
+## What is in this repository
+
+- **The deck** (`deck/`): a small Python process on your machine, standard library only. It keeps a queue of tasks,
+  runs the agents, runs each project's tests in a sandbox, and serves a JSON API on `127.0.0.1`. It keeps running when
+  VS Code is closed.
+- **The VS Code extension** (`vscode/`): the sidebar, the board, the task pages, the New task form and the Settings
+  tab, as webviews that talk only to the extension, which talks to the deck.
+- **The guides** (`docs/`): [docs/index.md](docs/index.md) links each one.
+
 ## The gate
 
 Run the gate before every commit. It must exit 0:
@@ -126,7 +135,7 @@ A hook that fails refuses the commit. Fix the cause; do not commit with `--no-ve
 
 ## Screenshots
 
-The READMEs and docs mark where a picture goes with a comment:
+The extension's README and the docs mark where a picture goes with a comment:
 
     <!-- SCREENSHOT board-grouped: the board grouped by epic, dark theme, made-up data -->
 
@@ -163,8 +172,10 @@ gate; maintainers run it before the repository is made public.
 - A change to what the deck or the extension does changes the page that describes it in the same commit.
 - Each topic has one home, which other pages link. [docs/index.md](docs/index.md) says what each guide covers. A new
   setting goes in [docs/settings.md](docs/settings.md), a call or command in [docs/api.md](docs/api.md), what a task goes
-  through in [docs/workflows.md](docs/workflows.md), and what the deck trusts in [SECURITY.md](SECURITY.md). The README
-  sums up and links.
+  through in [docs/workflows.md](docs/workflows.md), what leaves the machine in [docs/privacy.md](docs/privacy.md),
+  and what the deck trusts in [SECURITY.md](SECURITY.md).
+- [README.md](README.md) is for a first visit: what FinkyDeck is, how to install it and where to go next. Keep features,
+  settings, pictures and release numbers out of it; they go in a guide.
 - What a user notices goes under **Unreleased** in [vscode/CHANGELOG.md](vscode/CHANGELOG.md), with what they must do
   to move to it. Keep no copy of a published release's guides: its tag has them.
 - When a heading that others link changes, change those links too. `tests/test_docs.py` finds the ones in this
@@ -179,9 +190,12 @@ Change those addresses in the commit that changes the version: `tests/test_docs.
 tag, and checks each file and heading against your checkout, since the tag is made only when the release is
 published.
 
-The one exception is the link in the notice at the top of [docs/index.md](docs/index.md), which names the latest
-release already published. Move it, and `PUBLISHED` in `tests/test_docs.py`, once a release is out, and rewrite the
-part of [docs/getting-started.md](docs/getting-started.md) that says what the published release does not have.
+Two pages link the latest release already published instead: the notice at the top of [docs/index.md](docs/index.md),
+and [README.md](README.md), whose **Get started** link goes to `docs/getting-started.md` at that tag, or where `STARTS` in
+`tests/test_docs.py` says for a release without that page. The README's link to the platform requirements goes to the
+same tag, where `REQUIREMENTS` says. Move those links, and `PUBLISHED` in `tests/test_docs.py`,
+once a release is out, and rewrite the part of [docs/getting-started.md](docs/getting-started.md) that says what the
+published release does not have.
 
 [docs/index.md](docs/index.md) links every guide, so a new page adds itself there. Its notice about `main` sits
 between `<!-- development-notice:start -->` and `<!-- development-notice:end -->`. A site that shows a published

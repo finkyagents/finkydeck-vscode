@@ -42,8 +42,8 @@ finding the deck starts another round by itself, up to three rounds in all
   FinkyDeck out, install it on `first-task` alone.
 
 The prompt and the files the agents read go to the agents' own services:
-[what FinkyDeck sends where](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/README.md#what-finkydeck-sends-where)
-lists it all. Read [what FinkyDeck trusts](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/SECURITY.md#what-finkydeck-trusts)
+[what FinkyDeck sends where](privacy.md) lists it all. Read
+[what FinkyDeck trusts](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/SECURITY.md#what-finkydeck-trusts)
 before you go on.
 
 ## 1. Make the starting repository

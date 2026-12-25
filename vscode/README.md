@@ -145,11 +145,11 @@ for each.
   ([Projects](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/settings.md#projects)).
 
 Read [SECURITY.md](https://github.com/finkyagents/finkydeck-vscode/blob/main/SECURITY.md) before you
-run agents on a repository, and to report a vulnerability.
+run agents on a repository, to report a vulnerability, and to find what FinkyDeck sends where.
 
 ## More
 
-- [Setup and documentation](https://github.com/finkyagents/finkydeck-vscode#readme)
+- [All the guides](https://github.com/finkyagents/finkydeck-vscode/tree/main/docs)
 - [The board](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/board.md)
 - [Public code, private issues](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/public-private.md)
 - [The deck's API and command line](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/api.md)
