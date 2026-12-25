@@ -302,7 +302,7 @@
       }
       case "run": {
         const label = `${model.RUN_LABELS[message.kind]} #${message.row.number}`;
-        const answer = await notice(model.boardRunConfirm(message.row, message.kind), [label], true);
+        const answer = await notice(model.boardRunConfirm(message.row, message.kind, undefined, [{ project: "app", path: "/tmp/app", repo: "acme/app" }]), [label], true);
         if (answer === label) notice(`Queued deck task #45 ${message.row.title}`, ["Open"]);
         return undefined;
       }
@@ -389,7 +389,7 @@
   function formHost(raw) {
     const message = model.formMessage(raw);
     if (!message) return;
-    if (message.command === "ready") toView({ command: "init", projects: state.projects.map((p) => ({ name: p.name, kinds: model.kindChoices(p) })), prefill: {}, sending: false });
+    if (message.command === "ready") toView({ command: "init", projects: state.projects.map((p) => ({ name: p.name, kinds: model.kindChoices(p), place: model.projectPlace(p) })), prefill: {}, sending: false });
     else if (message.command === "submit") {
       const { errors } = model.taskForm(message.form, state.projects);
       if (Object.keys(errors).length) toView({ command: "invalid", errors });

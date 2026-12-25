@@ -96,7 +96,10 @@ then revoke the OAuth App or delete the token on GitHub. **FinkyDeck: Reset sign
   the filters hide.
 - **Run** a card as research, development or a decision. The deck asks first, because it assigns the
   issue to you. It reads the card again, sets its `kind:` label to match, moves it to *In progress* and
-  queues the task. If someone else is assigned, it asks again before taking the issue over.
+  queues the task. If someone else is assigned, it asks again before taking the issue over. The question
+  names the checkout the task works in and the repository its pull request opens in. When the issues live
+  apart from public code, development can also run
+  [in the private checkout](public-private.md#implementation-work-in-the-private-repository).
 - **Add an issue:** `+` on a column opens a form: title, repository, kind, priority, parent epic,
   description, and whether to start it at once. **Create issue** asks first.
 - **Write spec** on a finished research epic queues a spec task for one phase. Spec tasks need the
@@ -108,8 +111,9 @@ then revoke the OAuth App or delete the token on GitHub. **FinkyDeck: Reset sign
 labelled ready and `kind:implementation`, not guarded, with no open pull request, assigned to nobody but
 you, and whose Blocked by line names only issues closed on this board. A batch holds at most 50 tickets;
 on an epic with more, the rest are not in the request and not in its answer, so press Run ready again
-for them. It lists the batch and asks first. Each ticket is read again just before it starts, and one
-that no longer qualifies is skipped, with the reason. At most `max_parallel` run at once; the rest wait in
+for them. It lists the batch, says where the tickets work, and asks first. They always
+work in the default place, so give a ticket that belongs in a private checkout the `guarded` label first.
+Each ticket is read again just before it starts, and one that no longer qualifies is skipped, with the reason. At most `max_parallel` run at once; the rest wait in
 the queue. The deck spends at most 90 seconds on a batch: the tickets it has not reached by then are
 skipped, named in the answer; press it again for those.
 

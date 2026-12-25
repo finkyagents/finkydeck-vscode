@@ -48,7 +48,7 @@
     const project = projects.find((p) => p.name === $("project").value);
     const chosen = project && project.kinds.find((k) => k.kind === $("kind").value);
     const missing = project ? project.kinds.filter((k) => !k.enabled).map((k) => k.kind) : [];
-    $("kind-note").textContent = [chosen && chosen.note,
+    $("kind-note").textContent = [project && project.place, chosen && chosen.note,
       missing.length ? `${project.name} names no ${missing.join(" or ")} skill, so ${missing.length > 1 ? "those are" : "that is"} off` : ""]
       .filter(Boolean).join(". ");
     $("issue").disabled = $("kind").value === "command";

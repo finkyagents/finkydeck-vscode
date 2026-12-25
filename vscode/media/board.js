@@ -55,7 +55,7 @@
 
   // --- Where an open ticket stands (the deck's row.flow)
 
-  const GUARDED = "Guarded: it reaches risk limits, a broker, credentials or capital. Run ready leaves it to its own Run.";
+  const GUARDED = "Guarded: it reaches risk limits, a broker, credentials or capital, or belongs in the private checkout. Run ready leaves it to its own Run.";
   const openBlockers = (flow) => (flow.blockers || []).filter((b) => b.state !== "CLOSED");
   // A blocker as the line names it: #7, or owner/repo#7 for another repository's issue.
   const ref = (b) => `${b.repo || ""}#${b.number}`;

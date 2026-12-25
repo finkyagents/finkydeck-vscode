@@ -819,6 +819,13 @@ function kindChoices(project) {
   });
 }
 
+// Where a project's tasks work, for the form: its checkout, the repository of the pull request and, when issues live in
+// another, whose issue a number is.
+function projectPlace(p) {
+  const issues = p.issues && p.issues !== p.repo ? `, issue number of ${p.issues}` : "";
+  return `Works in ${p.path}${p.repo ? `, pull request in ${p.repo}` : ""}${issues}`;
+}
+
 // The New task form, checked as the deck checks it (tasks.add and web.issue_number), so a mistake is
 // shown at its field before anything is sent. Returns the field errors and the body for POST /api/task.
 /** @returns {{ errors: Record<string, string>, body: any }} */
@@ -1715,38 +1722,68 @@ function boardMessage(message, board) {
   return /^https:\/\/github\.com\//.test(url || "") ? { command, url } : null;
 }
 
+// Where a Run of `kind` on `repo`'s issues may work, as the deck listed it with the board: [{ project, path, repo }],
+// the default first. Empty from a deck that lists none, which then takes no choice either.
+function runDestinations(data, repo, kind) {
+  const kinds = ((data && data.destinations) || {})[String(repo || "").toLowerCase()];
+  const listed = kinds && kinds[kind];
+  return (Array.isArray(listed) ? listed : []).filter((d) => d && [d.project, d.path, d.repo].every((part) => typeof part === "string"));
+}
+
+const NO_PLACE = "\n\nThis deck does not say where the task works. Restart it if it is older than the extension.";
+
+/** @param {any[]} places */
+function runPlaces(places) {
+  const [first, ...others] = places;
+  if (!first) return NO_PLACE;
+  const opens = (d) => (d.repo ? ` its pull request in ${d.repo}` : " no pull request: its project names no GitHub repository");
+  return `\n\nIt works in ${first.project} (${first.path}) and opens${opens(first)}.` + others.map((d) =>
+    `\n\nIf the change belongs in the private checkout, choose ${d.project} (${d.path}), with${opens(d)}. The issue is then ` +
+    "labelled guarded, so that Run ready and Keep going leave it alone.").join("");
+}
+
+// Where an epic's tickets work when Run ready or Keep going starts them: always the default, one line for each.
+function bulkPlaces(data, epic) {
+  const under = ((data && data.items) || []).filter((r) => epicOf(r) === ownKey(epic));
+  const places = [...new Set((under.length ? under : [epic]).map((r) => r.repo))].map((repo) => runDestinations(data, repo, "dev")).filter((p) => p.length);
+  if (!places.length) return NO_PLACE;
+  const lines = new Set(places.map(([d]) => `${d.project} (${d.path}), pull requests in ${d.repo || "no GitHub repository"}`));
+  return `\n\nThey work in:\n${[...lines].join("\n")}` + (places.some((p) => p.length > 1)
+    ? "\n\nGive a ticket whose change belongs in the private checkout the guarded label first, and run it from its card." : "");
+}
+
 // The question before Run on a card: it assigns the issue, may relabel it, and moves it. `labels` is the
-// board's kind_labels, the deck's own label for each kind.
-function boardRunConfirm(row, kind, labels = KIND_LABELS) {
+// board's kind_labels, the deck's own label for each kind, and `places` its runDestinations.
+function boardRunConfirm(row, kind, labels = KIND_LABELS, places = []) {
   const label = (labels && typeof labels[kind] === "string" && labels[kind]) || KIND_LABELS[kind];
   const relabel = (row.labels || []).includes(label) ? "" : `, labels it ${label}`;
   const guarded = flowOf(row) && flowOf(row).guarded
-    ? "\n\nIt is guarded: it reaches risk limits, a broker, credentials or capital. Review its pull request on its own." : "";
+    ? "\n\nIt is guarded: it reaches risk limits, a broker, credentials or capital, or belongs in the private checkout. Review its pull request on its own." : "";
   return `Start a ${KINDS[kind].toLowerCase()} task on ${row.repo} #${row.number}?\n${row.title}\n\n` +
          `This assigns the issue to you on GitHub${relabel}, moves its card to the Status set for queued work ` +
-         `(In progress unless FinkyDeck: Settings changes it) and queues a ${KINDS[kind]} task.${guarded}`;
+         `(In progress unless FinkyDeck: Settings changes it) and queues a ${KINDS[kind]} task.${runPlaces(places)}${guarded}`;
 }
 
 // The question before Run ready on an epic: it starts each ticket listed, as its own Run would.
 const READY_MOST = 50; // web.READY_MOST, the tickets one Run ready may name
-function boardReadyConfirm(epic, tickets) {
+function boardReadyConfirm(epic, tickets, where = "") {
   const shown = tickets.slice(0, 12).map((t) => `#${t.number} ${t.title}`);
   const more = tickets.length > shown.length ? [`and ${tickets.length - shown.length} more`] : [];
   return `Start ${tickets.length} ready ticket${tickets.length === 1 ? "" : "s"} of ${epic.repo} #${epic.number}?\n${epic.title}\n\n` +
          `${[...shown, ...more].join("\n")}\n\nEach is assigned to you on GitHub, moved to the Status set for queued work and ` +
          "queued as a Development task; at most max_parallel run at once, the rest wait. Guarded tickets, spikes and " +
-         "decisions are left to their own Run. One that no longer qualifies, or that someone else took, is skipped.";
+         "decisions are left to their own Run. One that no longer qualifies, or that someone else took, is skipped." + where;
 }
 
 // The question before Keep going is switched on: from then on the deck starts this epic's ready tickets
 // by itself, with no question each time.
-function keepGoingConfirm(epic, max) {
+function keepGoingConfirm(epic, max, where = "") {
   return `Keep going on ${epic.repo} #${epic.number}?\n${epic.title}\n\n` +
          "From now on the deck starts this epic's ready tickets by itself, as Run ready would, without asking each time: " +
          `it assigns each to you and queues it as a Development task, keeping at most ${max} of them queued or working. ` +
          "A ticket waiting for your review does not count, and you still accept and merge every pull request. Guarded " +
          "tickets, spikes and decisions are left to their own Run. Nothing starts while the deck is paused. Switch it " +
-         "off on the epic's band.";
+         "off on the epic's band." + where;
 }
 
 // What Run ready did, for the notice after it.
@@ -2188,10 +2225,10 @@ module.exports = {
   pythonCandidates, deckPath, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, deckStatus, setupRows, setupNotice, searchedFor, setupWantsSignIn, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf, windowsProcessQuery, parseWindowsProcess, restartDecision, restartAllowed, recentRestarts, parseRestarts,
   RESTARTS, RESTART_MINUTES,
-  KINDS, kindChoices, taskForm, specPrompt, localPath, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
+  KINDS, kindChoices, projectPlace, taskForm, specPrompt, localPath, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
   taskCard, boardChoices, boardSource, boardHidden, boardProblems, heardReads, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, INSTALL_PROBLEMS, tokenStore, githubModel, boardCode, githubRequestKey, githubRequested,
   RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, boardFilter, boardView, epicOf, epicOptions, boardBadges, createRepos, boardCreate,
-  READINESS, readinessOf, BOARD_COMMANDS, boardMessage, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, laneTickets, takeoverConfirm,
+  READINESS, readinessOf, BOARD_COMMANDS, boardMessage, runDestinations, runPlaces, bulkPlaces, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, laneTickets, takeoverConfirm,
   TASK_ACTIONS, validTaskId, taskTabs, taskPage, worktreePath, findingPlace, FILE_SCHEME, filePath, parseFilePath, fileRoute,
   diffSides, changeItem, ticketTitle, PAGE_COMMANDS, pageMessage, LOG_LIMIT, logSession, logTail,
   SETTINGS_COMMANDS, settingsMessage, settingsView, settingId, settingInput, settingBoards,

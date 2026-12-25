@@ -769,7 +769,7 @@ def me():
         return None  # every assignee then counts as someone else, and you are asked first
 
 
-def run_card(cfg, item, kind, takeover):
+def run_card(cfg, item, kind, takeover, destination=None):
     """Run on a card: read the item again (1 point), then queue its task. tasks.run_issue takes the
     task lock itself, and only around its checks and the queue, never around the GitHub edit."""
     if not isinstance(kind, str) or kind not in tasks.RUN_KINDS:
@@ -779,7 +779,7 @@ def run_card(cfg, item, kind, takeover):
     board.allowed_key(cfg, key)
     row = board.decorate(cfg, board.refresh(key, item), entry)
     target = {"key": key, "project_id": entry["project"]["id"], "item_id": item}
-    return task_view(tasks.run_issue(cfg, row, kind, takeover, me(), target, guard=not_stopping), cfg)
+    return task_view(tasks.run_issue(cfg, row, kind, takeover, me(), target, guard=not_stopping, destination=destination), cfg)
 
 
 def run_ready(cfg, epic, items, budget=None):
@@ -898,7 +898,7 @@ def new_item(cfg, sent):
         if start and not answer["row"]:
             answer["start_error"] = "Its card could not be read, so it did not start; run it from the board"
         elif start:
-            answer["task"] = run_card(cfg, made["row"]["item"], start, None)
+            answer["task"] = run_card(cfg, made["row"]["item"], start, None, sent.get("destination"))
     # Decorating the card reads the deck's task files, and starting it runs commands a stopping deck ends:
     # neither failure may lose the issue.
     except (Hold, AttributeError, KeyError, TypeError, ValueError, OSError, tools.Stopping) as problem:
@@ -910,7 +910,8 @@ def new_item(cfg, sent):
 
 
 BOARD_WRITES = {"/api/board/item": new_item, "/api/board/move": move_card, "/api/board/priority": set_priority,
-                "/api/board/run": lambda cfg, sent: run_card(cfg, sent.get("item"), sent.get("kind"), sent.get("takeover")),
+                "/api/board/run": lambda cfg, sent: run_card(cfg, sent.get("item"), sent.get("kind"), sent.get("takeover"),
+                                                           sent.get("destination")),
                 "/api/board/run-ready": lambda cfg, sent: run_ready(cfg, sent.get("epic"), sent.get("items")),
                 "/api/board/keep-going": keep_going, "/api/board/spec": write_spec}
 

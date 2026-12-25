@@ -443,13 +443,18 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   async function run(page, row, kind) {
     const label = `${model.RUN_LABELS[kind]} #${row.number}`;
     const labels = page.data && page.data.kind_labels;
-    const answer = await vscode.window.showWarningMessage(model.boardRunConfirm(row, kind, labels), { modal: true }, label);
-    if (answer !== label) return;
+    const places = model.runDestinations(page.data, row.repo, kind);
+    // A button for each place the task may work: the default first, then the private checkout. The place goes back as the
+    // deck listed it, so the deck refuses it once it is another.
+    const buttons = new Map([[label, places[0]], ...places.slice(1).map((place) => /** @type {[string, any]} */ ([`${label} in ${place.project}`, place]))]);
+    const answer = await vscode.window.showWarningMessage(model.boardRunConfirm(row, kind, labels, places), { modal: true }, ...buttons.keys());
+    if (!answer || !buttons.has(answer)) return;
+    const destination = buttons.get(answer);
     let takeover;
     for (;;) {
       try {
         const created = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `${label}…` },
-          () => call("POST", "/api/board/run", { item: row.item, kind, ...(takeover ? { takeover } : {}) }));
+          () => call("POST", "/api/board/run", { item: row.item, kind, ...(destination ? { destination } : {}), ...(takeover ? { takeover } : {}) }));
         queued(created);
         break;
       } catch (error) {
@@ -473,7 +478,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   // checks each again and starts only those still ready; the notice names any it skipped.
   async function runReady(page, epic, tickets) {
     const label = `Start ${tickets.length}`;
-    const answer = await vscode.window.showWarningMessage(model.boardReadyConfirm(epic, tickets), { modal: true }, label);
+    const answer = await vscode.window.showWarningMessage(model.boardReadyConfirm(epic, tickets, model.bulkPlaces(page.data, epic)), { modal: true }, label);
     if (answer !== label) return;
     try {
       const done = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Run ready on #${epic.number}…` },
@@ -494,7 +499,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       const now = state();
       const max = (now && now.runner && Number(now.runner.slots)) || "max_parallel";
       const label = "Keep going";
-      const answer = await vscode.window.showWarningMessage(model.keepGoingConfirm(epic, max), { modal: true }, label);
+      const answer = await vscode.window.showWarningMessage(model.keepGoingConfirm(epic, max, model.bulkPlaces(page.data, epic)), { modal: true }, label);
       if (answer !== label) return;
     }
     try {
@@ -530,8 +535,9 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     const signin = readWith(page, key);
     const status = statusName(page, body.status);
     const label = "Create issue";
+    const places = body.start ? model.runDestinations(page.data, body.repo, body.start).slice(0, 1) : [];
     const detail = `"${body.title}" goes in ${status} on ${page.data.project.title}` +
-      (body.start ? `, and then runs as ${model.RUN_LABELS[body.start].toLowerCase()}: that assigns it to you and queues its task.` : ".");
+      (body.start ? `, and then runs as ${model.RUN_LABELS[body.start].toLowerCase()}: that assigns it to you and queues its task.${model.runPlaces(places)}` : ".");
     const answer = await vscode.window.showWarningMessage(`Create an issue in ${body.repo}?`, { modal: true, detail }, label);
     if (answer !== label) {
       page.panel.webview.postMessage({ command: "created", cancelled: true });
@@ -539,7 +545,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     }
     try {
       const made = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Creating the issue in ${body.repo}…` },
-        () => call("POST", "/api/board/item", body));
+        () => call("POST", "/api/board/item", { ...body, ...(places.length ? { destination: places[0] } : {}) }));
       replace(page, key, made.row, signin);
       post(page);
       if (page.key === key) page.panel.webview.postMessage({ command: "created", ok: true });

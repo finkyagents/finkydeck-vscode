@@ -614,6 +614,41 @@ test("Run on a card says what it changes on GitHub; a takeover names who is unas
   assert.equal(model.cardKind(card(1, { labels: [] })), "");
 });
 
+const code = { project: "app", path: "/src/app", repo: "o/app" }, plans = { project: "plans", path: "/src/plans", repo: "o/fund" };
+
+test("Run says where the work and its pull request go, and what a choice of the private checkout does", () => {
+  const data = { items: [], destinations: { "o/fund": { dev: [code, plans], research: [plans, { project: "x" }] } } };
+  assert.deepEqual(model.runDestinations(data, "O/Fund", "dev"), [code, plans]);
+  assert.deepEqual(model.runDestinations(data, "o/fund", "research"), [plans]); // one that is not whole is not offered
+  for (const old of [null, {}, { destinations: { "o/fund": { dev: "app" } } }]) assert.deepEqual(model.runDestinations(old, "o/fund", "dev"), []);
+  const split = model.boardRunConfirm(card(12), "dev", undefined, [code, plans]);
+  assert.match(split, /works in app \(\/src\/app\) and opens its pull request in o\/app\./);
+  assert.match(split, /choose plans \(\/src\/plans\), with its pull request in o\/fund.*labelled guarded/);
+  const one = model.boardRunConfirm(card(12), "research", undefined, [plans]);
+  assert.match(one, /works in plans \(\/src\/plans\)/);
+  assert.doesNotMatch(one, /choose/);
+  assert.match(model.boardRunConfirm(card(12), "dev"), /This deck does not say where the task works/); // an older deck
+});
+
+test("Run ready and Keep going say where every ticket goes and how to keep one out", () => {
+  const epic = card(30, { sub: { total: 2, completed: 0 } });
+  const data = { items: [epic, ticket(31, flow("ready")), ticket(32, flow("ready"), { repo: "o/other" })],
+                 destinations: { "o/fund": { dev: [code, plans] }, "o/other": { dev: [{ ...code, project: "other", repo: "o/other" }] } } };
+  const where = model.bulkPlaces(data, epic);
+  for (const asked of [model.boardReadyConfirm(epic, [], where), model.keepGoingConfirm(epic, 3, where)]) {
+    assert.match(asked, /app \(\/src\/app\), pull requests in o\/app\nother \(\/src\/app\), pull requests in o\/other/);
+    assert.match(asked, /belongs in the private checkout.*guarded label/);
+  }
+  assert.doesNotMatch(model.bulkPlaces({ ...data, items: [ticket(32, flow("ready"), { repo: "o/other" })] }, epic), /private checkout/);
+  assert.match(model.bulkPlaces({ items: [] }, epic), /does not say where/);
+});
+
+test("the New task form names the checkout, the pull request's repository and whose issue a number is", () => {
+  assert.equal(model.projectPlace({ name: "app", path: "/src/app", repo: "o/app", issues: "o/fund" }),
+               "Works in /src/app, pull request in o/app, issue number of o/fund");
+  assert.equal(model.projectPlace({ name: "app", path: "/src/app", repo: "", issues: "" }), "Works in /src/app");
+});
+
 // A ticket as the deck's flow describes it, under epic #30.
 const flow = (state, extra = {}) => ({ state, guarded: false, blockers: [], untracked: [], batch: false, ...extra });
 const ticket = (number, f, extra = {}) => card(number, { labels: ["kind:implementation"], parent: { number: 30, title: "Phase 0", repo: "o/fund" },

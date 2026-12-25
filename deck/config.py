@@ -533,9 +533,34 @@ def push_address(path, remote="origin"):
     return urls[0] if len(urls) == 1 else ""
 
 
+@functools.cache
+def reached(path, remote="origin"):
+    """What a project's remote fetches from, then each address it pushes to, as git gives them with no network call:
+    ("github", its name lower-cased) for a GitHub repository, ("url", the URL) for any other, so that a relative path
+    spelled like a repository's name is not taken for it; () when git gives none. Cached like push_address,
+    so the deck can tell that a remote changed since it read it (__wrapped__ reads it again)."""
+    urls = []
+    for which in ([], ["--push", "--all"]):
+        try:
+            done = system.run(["git", "-C", str(path), "remote", "get-url", *which, remote], capture_output=True,
+                              text=True, timeout=10, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            return ()
+        if done.returncode != 0:
+            return ()
+        urls += done.stdout.splitlines()
+    return tuple(("github", name.lower()) if (name := github_repo(url)) else ("url", url) for url in urls)
+
+
 def issues_of(project):
     """The repository a project's task issues are numbered in: its issues_repo, else its own."""
     return project.get("issues_repo") or project.get("repo") or ""
+
+
+def repositories(project):
+    """The repositories a project's remote fetches from and pushes to, lower-cased; "" for one not on GitHub."""
+    repo = project.get("repo") or ""
+    return [repo.lower(), (project.get("push_repo", repo) or "").lower()]
 
 
 def public(project):
@@ -593,7 +618,8 @@ def load(raw=None):
                    "settings": merged["settings"] and anchored(merged["settings"])}
         projects[name] = merged | {"path": path, "repo": remote_repo(str(path), merged["remote"]),
                                    "push_repo": remote_repo(str(path), merged["remote"], push=True),
-                                   "push_address": push_address(str(path), merged["remote"])}
+                                   "push_address": push_address(str(path), merged["remote"]),
+                                   "reached": reached(str(path), merged["remote"])}
     # GitHub logins ignore case, and the board names its boards in lower case.
     board_status = {key.lower() if isinstance(value, dict) else key: value for key, value in raw.get("board_status", {}).items()}
     return DEFAULTS | deck | tables | deck_roles | {"board_status": board_status, "projects": projects}

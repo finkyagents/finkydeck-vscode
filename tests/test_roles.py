@@ -115,7 +115,8 @@ class ReviewOwnerTest(ProjectTest):
         card = {"type": "ISSUE", "number": 5, "title": content["title"], "state": "OPEN", "repo": "acme/widgets", "trusted": True,
                 "labels": [label["name"] for label in content["labels"]["nodes"]], "assignees": [],
                 "sub": {"total": 0, "completed": 0}}
-        first, _ = self.reviewed_twice(tasks.run_issue(self.cfg, card, "dev", me="me"))
+        chosen = tasks.destinations(self.cfg, "acme/widgets", "dev")[0]
+        first, _ = self.reviewed_twice(tasks.run_issue(self.cfg, card, "dev", me="me", destination=chosen))
         self.assertIn("Start no reviewer", first)
 
 

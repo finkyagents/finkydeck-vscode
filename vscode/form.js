@@ -61,7 +61,7 @@ function create(context, { call, state, refresh, openTask, startDeck }) {
   }
 
   function choices() {
-    return (state().projects || []).map((p) => ({ name: p.name, kinds: model.kindChoices(p) }));
+    return (state().projects || []).map((p) => ({ name: p.name, kinds: model.kindChoices(p), place: model.projectPlace(p) }));
   }
 
   async function receive(form, raw) {

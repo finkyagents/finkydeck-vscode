@@ -804,8 +804,10 @@ def view(cfg, key):
     all_tasks = tasks.load_all()
     states = states_of(entry)
     # kind_labels: the label Run puts on a card it runs as research, dev or decision. done_status: the
-    # Status a merge sets on this board ([board_status] merged), where a closed issue's card belongs.
+    # Status a merge sets on this board ([board_status] merged), where a closed issue's card belongs. destinations:
+    # where a Run of each kind on each repository's issues may work, for the question before it.
     return {"project": entry["project"], "fields": entry["fields"], "kind_labels": tasks.kind_labels(cfg),
+            "destinations": {repo: {kind: tasks.destinations(cfg, repo, kind) for kind in tasks.RUN_KINDS} for repo in repos(cfg)},
             "done_status": status_name(cfg, key, "merged"),
             "items": [decorate(cfg, row, entry, all_tasks, states) for row in entry["items"].values()],
             "synced": entry["synced"], "stale": stale(entry), "error": entry["error"], "hidden": hidden(key, entry),
@@ -829,8 +831,10 @@ def stale(entry):
     return bool(entry["error"]) or time.time() - entry["synced"] > STALE_AFTER
 
 
-def open_tasks(all_tasks):
-    return {(task["project"], task.get("issue") or task.get("epic")): task
+def open_tasks(cfg, all_tasks):
+    """Each open task by its issue's (repository, number): research and dev on one repository's issues may run in
+    different projects."""
+    return {(tasks.issue_repo(cfg, task), task.get("issue") or task.get("epic")): task
             for task in all_tasks if task["state"] not in tasks.FINISHED}
 
 
@@ -898,10 +902,8 @@ def decorate(cfg, row, entry, all_tasks=None, states=None):
     do with the card, and where it stands as a ticket (flow). `states` is states_of(entry), when the
     caller decorates many rows of one board."""
     project = repos(cfg).get((row.get("repo") or "").lower())
-    working = open_tasks(tasks.load_all() if all_tasks is None else all_tasks)
-    # Research and dev on one repository's issues may run in two projects (issues_repo).
-    task = next((working[name, row["number"]] for name in dict.fromkeys(tasks.runs_in(cfg, row.get("repo"), kind) for kind in tasks.RUN_KINDS)
-                 if name and (name, row["number"]) in working), None) if project else None
+    working = open_tasks(cfg, tasks.load_all() if all_tasks is None else all_tasks)
+    task = working.get((row["repo"].lower(), row["number"])) if project else None
     # kind: which of the [labels] kinds the card carries (research, implementation, spike or decision).
     if (entry["fields"] or {}).get("notice"):
         # Read without its issue field, the board has no Priority, so no card shows one: the item query still

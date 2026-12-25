@@ -212,10 +212,8 @@ def epic(cfg, item, wanted, login, stopping):
         return
     rows = [row for row in entry["items"].values() if under(head)(row)]
     all_tasks = tasks.load_all()
-    working = board.open_tasks(all_tasks)
-    def project_of(row):  # Keep going starts dev tickets, so in the project a dev Run would use
-        return tasks.runs_in(cfg, row.get("repo"), "dev")
-    busy = sum(1 for row in rows if (working.get((project_of(row), row.get("number"))) or {}).get("state") in BUSY)
+    working = board.open_tasks(cfg, all_tasks)
+    busy = sum(1 for row in rows if (working.get(((row.get("repo") or "").lower(), row.get("number"))) or {}).get("state") in BUSY)
     room = cfg["max_parallel"] - busy
     # Every task an issue ever had, in whichever project it ran: matched by the issue's repository. Those
     # retire removed are read after the records, since retire writes them down before it removes any.
