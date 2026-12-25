@@ -186,7 +186,8 @@ class EverydayTest(CheckTest):
         for text in ("[try it][Try  It]\n\n[try it]: first-task.md\n", "[try][]\n\n[try]: first-task.md\n",
                      "[try]\n\n[try]:\n  first-task.md\n", "[![go](images/task.png)][try]\n\n[try]: first-task.md\n",
                      "[![go](images/task.png)](first-task.md)", '<a href="first-task.md">try it</a>',
-                     "<a title='a > b'\n   href=first-task.md>try it</a>", '<span title="x">[try]</span>\n\n[try]: first-task.md\n'):
+                     "<a title='a > b'\n   href=first-task.md>try it</a>", '<span title="x">[try]</span>\n\n[try]: first-task.md\n',
+                     "<br>\n    [try it](first-task.md)"):
             with self.subTest(text=text):
                 self.write("docs/index.md", index.replace("[try it](first-task.md)", text))
                 code, said = self.check()

@@ -42,11 +42,17 @@ REFERENCE = re.compile(r"(?<!\\)(?P<image>!)?\[(?P<text>(?:[^\[\]]|\[[^\[\]]*\])
 HTML = re.compile(r"""<(?:(?P<image>img)|[a-z]\w*)\b[^>]*?\s(?:href|src)\s*=\s*(?P<q>["'])?(?P<to>(?(q)[^"'\n]*|[^\s"'>]+))""",
                   re.IGNORECASE)
 BARE = re.compile(r"(?P<to>https?://[^\s<>()\[\]\"'`|]*[^\s<>()\[\]\"'`|.,;:!?*_])", re.IGNORECASE)
+# A tag with its attributes, whose quoted values may hold ">" or anything that reads as Markdown.
+ATTRIBUTE = re.compile(r"""\s+(?P<name>[^\s"'<>/=]+)(?:\s*=\s*(?P<value>"[^"]*"|'[^']*'|[^\s"'=<>`]+))?""")
+TAG = re.compile(rf"""<(?P<tag>[A-Za-z][\w-]*)(?P<attributes>(?:{re.sub(r"\?P<\w+>", "?:", ATTRIBUTE.pattern)})*)\s*/?>""")
+# The port a scheme already implies, which a browser drops from an address.
+DEFAULT_PORT = re.compile(r"\A(https://[^/?#]*?):(?:443)?(?=[/?#]|\Z)|\A(http://[^/?#]*?):(?:80)?(?=[/?#]|\Z)", re.IGNORECASE)
 SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:|//")
 ATX = re.compile(r" {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
 UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*$")
 # What starts something other than a paragraph, so that an underline below it makes no heading.
-NO_PARAGRAPH = re.compile(r" {0,3}(?:[-*+>|<]|\d+[.)][ \t]|#{1,6}(?:\s|$)|\[[^\]]+\]:|_{3,})")
+# A list marker needs a space after it and a rule three of its kind, so that emphasis starts a paragraph.
+NO_PARAGRAPH = re.compile(r" {0,3}(?:[>|<]|[-*+](?:[ \t]|$)|\d+[.)][ \t]|#{1,6}(?:\s|$)|\[[^\]]+\]:|([-*_])(?:[ \t]*\1){2,}[ \t]*$)")
 
 
 class Link(NamedTuple):
@@ -103,7 +109,12 @@ def prose(text):
 
 def links(text):
     """Every address a page points at: inline links and images, definitions, HTML attributes and bare addresses."""
-    text, found = prose(text), []
+    return addresses(prose(text))
+
+
+def addresses(text):
+    """The links of a text whose code and comments are already blanked out."""
+    found = []
 
     def take(match):
         to = match["to"][1:-1] if match["to"].startswith("<") else match["to"]
@@ -119,14 +130,22 @@ def links(text):
 
 def followed(text):
     """The addresses a reader can click through to: each link that is no picture, and each definition such a link uses,
-    the first one of its label."""
+    the first one of its label. In HTML only an <a> tag's href leads anywhere, and no attribute is Markdown."""
     found, defined = set(), {}
-    for link in links(text):
+
+    def take(tag):
+        if tag["tag"].lower() == "a":
+            found.update(html.unescape(attribute["value"].strip("\"'")) for attribute in ATTRIBUTE.finditer(tag["attributes"])
+                         if attribute["name"].lower() == "href" and attribute["value"])
+        return blank(tag)
+
+    markdown = TAG.sub(take, prose(text))
+    for link in addresses(markdown):
         if link.label:
             defined.setdefault(link.label, link.target)
         elif not link.image:
             found.add(link.target)
-    for match in REFERENCE.finditer(DEFINITION.sub(blank, prose(text))):
+    for match in REFERENCE.finditer(DEFINITION.sub(blank, markdown)):
         label = label_key(match["label"] or match["text"])
         if not match["image"] and label in defined:
             found.add(defined[label])
@@ -222,6 +241,7 @@ class Tree:
     def address(self, page, link):
         """What is wrong with an address on the web. Only one that names a version of this repository can be read here."""
         target = f"https:{link.target}" if link.target.startswith("//") else link.target  # read as a browser reads it
+        target = DEFAULT_PORT.sub(r"\1\2", target)
         if not (match := self.versioned.fullmatch(target)):
             return "" if urlsplit(target).netloc or not re.match("https?://", target) else "it names no host; correct it"
         kind, ref = (match["kind"] or "raw").lower(), unquote(match["ref"])
@@ -313,7 +333,7 @@ def notes(tree, text):
     """Whether the packaged changelog opens with the version's own entry, that says something, and keeps nothing under
     Unreleased, wherever that is."""
     due = tree.package["version"] + (" (preview)" if tree.package.get("preview") else "")
-    entries = re.split(r"^## +(.*?)[ \t]*$", COMMENT.sub(blank, without_blocks(text)), flags=re.MULTILINE)[1:]
+    entries = re.split(r"^ {0,3}##[ \t]+(.*?)[ \t]*$", COMMENT.sub(blank, without_blocks(text)), flags=re.MULTILINE)[1:]
     if not entries or entries[0] != due:
         yield f"extension/CHANGELOG.md: {entries[0] if entries else 'no entry'}: the newest entry must be ## {due}; finish it"
     elif not entries[1].strip():
