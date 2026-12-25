@@ -1,7 +1,7 @@
 #!/bin/sh
 # The gate: lint, type check and tests. Run it before every commit; CI runs the same parts.
 #   sh scripts/check.sh          everything
-#   sh scripts/check.sh lint     ruff, ty and the repository lints (CI runs this on Linux)
+#   sh scripts/check.sh lint     ruff, ty, the repository lints and the documents' links (CI runs this on Linux)
 #   sh scripts/check.sh test     the Python tests (CI runs this on macOS and Windows)
 #   sh scripts/check.sh vscode   the extension's type check, ESLint and tests, once vscode/package.json exists
 #                                (CI runs this on Linux and Windows)
@@ -21,6 +21,7 @@ lint() {
   uv run --locked ty check --error-on-warning --python-platform win32
   sh scripts/lint-public.sh
   sh scripts/lint-platform.sh
+  uv run --locked python scripts/check_docs.py
 }
 
 tests() {

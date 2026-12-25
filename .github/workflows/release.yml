@@ -50,6 +50,12 @@ jobs:
       - run: python -m deck vscode --package-only
         env:
           FINKYDECK_HOME: ${{ runner.temp }}/finkydeck
+      # Reads the package as built, against the commit it was built from: a wrong version or a broken link in the
+      # guides or the Marketplace page ends the run here, before anything is attested, drafted or published.
+      - run: python scripts/check_docs.py --vsix "$RUNNER_TEMP/finkydeck/$PACKAGE" --tag "$TAG"
+        env:
+          PACKAGE: ${{ steps.tag.outputs.package }}
+          TAG: ${{ steps.tag.outputs.tag }}
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/finkydeck/*.vsix
