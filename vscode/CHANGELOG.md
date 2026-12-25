@@ -7,6 +7,9 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 - A new guide, **Get started**, goes from the Marketplace to a first task: what you need on macOS and Windows,
   the GitHub App and the access each step needs, and what to do about common problems. **Public code, private
   issues** now shows which checkouts to register, and where each kind of run and its pull request go.
+- A new guide, **Set up with an agent's help**, has a prompt you paste into a coding agent. It reads your project and the
+  guides of your installed version, asks what it cannot find, and shows the smallest change to `config.toml` before it
+  makes any. The guide has three worked examples, and says what **Check setup** leaves out and how to undo the change.
 - A task's page has an **Attempts** tab: for each session and review, the model and effort the deck requested, the
   setting they came from, and what the agent's own records show it ran on, with its helpers apart. What the records do
   not show reads `unknown`, as for every Codex review. The page's header has the latest session and review, and says

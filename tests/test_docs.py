@@ -19,7 +19,7 @@ from deck import config, tasks, tools, vsix, web
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ["README.md", "vscode/README.md", "SECURITY.md", "CONTRIBUTING.md",
-        *sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "docs").glob("*.md"))]
+        *sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "docs").glob("**/*.md"))]
 PLATFORM = "macOS and Windows (public preview)"
 # An inline link or image: its destination, which spaces and one line ending may precede, then a title in quotes
 # or parentheses, or none. A backslash escapes a character of the title, its closing mark included.
