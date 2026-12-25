@@ -192,7 +192,8 @@ published.
 
 Two pages link the latest release already published instead: the notice at the top of [docs/index.md](docs/index.md),
 and [README.md](README.md), whose **Get started** link goes to `docs/getting-started.md` at that tag, or where `STARTS` in
-`tests/test_docs.py` says for a release without that page. Move those links, and `PUBLISHED` in `tests/test_docs.py`,
+`tests/test_docs.py` says for a release without that page. The README's link to the platform requirements goes to the
+same tag, where `REQUIREMENTS` says. Move those links, and `PUBLISHED` in `tests/test_docs.py`,
 once a release is out, and rewrite the part of [docs/getting-started.md](docs/getting-started.md) that says what the
 published release does not have.
 

@@ -4,8 +4,9 @@ FinkyDeck runs coding agents on the issues of a GitHub Project board, from VS Co
 worktree, so several run while you keep working on your own branch. You review each result and decide whether it
 becomes a pull request.
 
-It runs in desktop VS Code on macOS and Windows (public preview). Linux and WSL are not supported. The Marketplace
-page says which of these the current release runs on.
+It runs in desktop VS Code. Linux and WSL are not supported. Releases differ in which other systems they run on, so
+before you install from the Marketplace or a `.vsix`, check the
+[platform requirements](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/vscode/README.md#requirements).
 
 ## Install
 
