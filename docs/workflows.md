@@ -7,9 +7,66 @@ project's `skills_path` first. A Claude Code worker then looks in the places Cla
 and a Copilot worker where Copilot loads skills from itself: both orders are in
 [Skills from outside the repository](settings.md#skills-from-outside-the-repository).
 
-This page is the contract between the deck and such a skill: what a session that runs it is given, and what
-the skill must do so the deck can collect, test, review and land its work. `python3 -m deck workflows check`
-checks a folder of skills against it.
+This page first follows a task [from the queue to its merge](#how-a-task-moves), with a skill or without. The rest
+is the contract between the deck and such a skill: what a session that runs it is given, and what the skill must do
+so the deck can collect, test, review and land its work. `python3 -m deck workflows check` checks a folder of
+skills against it.
+
+## How a task moves
+
+```text
+issue or prompt ─▶ Queued ─▶ Working ─▶ Linting ─▶ Running tests ─▶ Reviewing ─▶ Ready for you ─▶ PR open ─▶ Merged
+                              (worker)   (sandbox)   (sandbox)        (reviewer)   (you: Accept)     (you: Merge)
+```
+
+Linting, the tests and the review are optional: a project with no `lint` command, no `test` command or no reviewer
+skips that step. Only development tasks are linted. The deck pushes nothing before you accept.
+
+| State | What is happening | What you can do |
+|---|---|---|
+| Queued | The task waits for a free slot and room in [the usage windows](settings.md#usage-limits-and-slots) | **Reject** |
+| Working | The worker works in the task's own worktree. When it asks something, the card moves to *Needs you*: the deck never answers for you | Attach to a Claude Code session in a terminal; **Reject** |
+| Linting | The project's `lint` command runs in the worktree, in the test sandbox. Where the system has no sandbox, as on Windows, the run is skipped and counts as passed | **Reject** |
+| Running tests | The project's `test` command runs in the worktree, in the test sandbox. Windows has none, so there a task of a project that sets `test` or `prepare` is held before it starts | **Reject** |
+| *Reviewer* reviewing | The reviewer reads the change and the test result | **Reject** |
+| Ready for you | The report, the findings and the diff are on the task's page. This does not say that tests passed or ran | **Accept** opens a pull request; **Send back** asks for another round; **Reject** drops the task |
+| *Worker* replied | A decision's first turn, or a tickets command, ended with words for you | Answer in the session; **Close task**; **Reject** |
+| Held | Something needs a person; the reason is shown, most often with the command that fixes it | **Retry** once it is fixed; **Reject** |
+| PR open | The deck follows the pull request's checks, and whether it conflicts with its base | **Merge**; **Resolve** a conflict; **Fix checks** |
+| Merged | The pull request merged | **Cut tickets** on a spec, when the project names a tickets skill |
+| Rejected | You rejected the task, or its pull request was closed without a merge | Nothing more: the branch is still there |
+| Closed | You closed a task that had replied | Nothing more |
+
+What sends work back to the worker, and how often, is in [Revision rounds](#revision-rounds).
+
+### Worktrees and branches
+
+- **Where.** Each task has a git worktree of its own, `.claude/worktrees/deck-<id>` in the project's checkout, made
+  when it first starts. The deck keeps that folder out of the checkout's `git status`, and your own files and branch
+  stay as they are. The worktree is not a sandbox: the worker
+  [runs as you](https://github.com/finkyagents/finkydeck-vscode/blob/v0.3.0/SECURITY.md#what-finkydeck-trusts).
+- **On what.** The branch is `<branch_prefix><id>-<title>`, such as `deck/12-add-a-test`, cut from the project's
+  `base`, which the deck fetches first when it is a branch of the remote. [A public project's](public-private.md#what-makes-a-project-public) branch is
+  `<branch_prefix><id>`, with no title.
+- **What git leaves out.** Files git ignores or does not track, such as a `.env` or installed packages, are not in a
+  new worktree. A project's `prepare` command can install what its tests need.
+- **When it goes.** Reject removes the worktree, with anything not committed in it, and keeps the branch. A merge
+  removes both. The task's record, report, test output and reviews stay for `keep_finished_days`.
+
+After a merge the deck also removes the temporary files of the task's finished Claude Code jobs, those of earlier
+rounds included. It keeps the jobs' records and transcripts, and skips a job that still has work in progress or
+queued. Save anything you want from a job's temporary folder before you merge.
+
+### Once the pull request is open
+
+The deck reads the pull request each minute while its checks run, and otherwise every five minutes. When the checks
+fail on a head commit it has not tried before, and the task's branch is on that commit, it starts **Fix checks**
+itself, up to `fix_checks_rounds` rounds for one pull request. After that the button is yours. The session gets the
+end of each failed GitHub Actions job's log in its brief, so it needs no GitHub sign-in of its own.
+
+A **Fix checks** or **Resolve** round is linted and tested like any other, but not reviewed: the reviewer read the change
+before its pull request opened. It then waits for you as Ready, and **Accept** pushes it. A Fix checks round that
+changes nothing leaves the pull request as it was, and its report says why.
 
 ## The contract
 
@@ -65,6 +122,63 @@ more round with your note and what the work came with: the failed lint run or te
 A revision round is a new session told that the work is already committed on the branch, to keep to the
 skill's conventions, to run none of its steps again and to do only what the note at the end of the brief
 asks.
+
+## Models in skills and subagents
+
+A skill says *how* the work is done. Which model does it belongs in Settings, under `worker.*`, `models.*` and
+`efforts.*`: see [Which model and effort runs](settings.md#which-model-and-effort-runs). A model set there reaches
+every session of its kind, with a skill or without. It can differ between projects that share the skill, and the task's
+page names the setting it came from. A model written into a skill or a subagent is one the deck neither sets nor names as a source.
+
+**A skill's own model.** Claude Code reads `model` and `effort` in a skill's frontmatter
+([its reference](https://code.claude.com/docs/en/skills#frontmatter-reference)):
+
+```yaml
+---
+name: build-it
+description: Builds one ticket, tests first
+model: sonnet
+effort: medium
+---
+```
+
+- `model` counts for the turn in which the skill is typed as `/build-it`. When Claude runs the skill, the session keeps
+  its model, and Claude Code says the same can happen in plan mode, in auto mode, which is the deck's default
+  `permission_mode`, or under model restrictions.
+- The deck types a skill for a spec's first round, for a `tickets` command, and for a command of your own that starts
+  with a slash, such as `/build-it`, which is sent as written. For research, development and a decision the brief tells
+  Claude to use the skill. A spec's revision round does not type it either. So this `model` does nothing for a
+  `workflows.dev` skill: set `models.dev`.
+- `effort` counts for the rest of the turn, however the skill started, and overrides the session's effort, such as
+  `efforts.dev`. An exported `CLAUDE_CODE_EFFORT_LEVEL` still wins. The task's page shows what the deck asked for.
+- `context: fork` moves the skill's work into a subagent. Leave it out of a stage's skill, which must
+  [do the work in the session](#the-contract).
+- The Copilot CLI's guides name no such field for a skill.
+
+**A subagent's own model.** For a custom Claude Code subagent, the first of these counts: the model the call that starts it
+passes, the `model` in its definition, `CLAUDE_CODE_SUBAGENT_MODEL`, else the session's
+([its reference](https://code.claude.com/docs/en/sub-agents#choose-a-model)). With
+`CLAUDE_CODE_SUBAGENT_MODEL_FORCE` set to `1` as well, that variable's model replaces both the call's and the definition's.
+Setting `CLAUDE_CODE_SUBAGENT_MODEL` alone does not change the model of the built-in Explore and Plan subagents. A
+project that wants cheap searches commits a definition such as `.claude/agents/finder.md`:
+
+```yaml
+---
+name: finder
+description: Finds the files a change touches
+tools: Read, Grep, Glob
+model: haiku
+---
+```
+
+Unless the call names another model or force mode is on, that helper asks for `haiku`, and the session that writes the
+change stays on the model Settings gives it. An `availableModels` list that leaves `haiku` out can still put the helper
+on another. A Copilot custom agent can name a `model` in its definition too.
+
+**Where to look.** On a task's page, **Attempts** lists what each helper was seen to run on under `Helpers`, apart from
+the session's own `Observed`. The page's token totals include the helpers, so a cheap main model does not make a cheap
+task by itself. A skill that starts a reviewer of its own is told to leave that step out: the project's reviewer is
+the only one.
 
 ## What each stage receives
 

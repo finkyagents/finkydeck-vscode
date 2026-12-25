@@ -116,7 +116,8 @@ Say yes only once the plan has answered these. Each has a short answer here and 
   sets `bypassPermissions` when you did not ask for it.
 - **Which agent and model.** A role a project does not set is the deck's, model included. A project that names another
   agent for a role does not take the deck's model for it. The model you run this setup on has no say.
-  [Roles](../settings.md#roles) has the rules, and [models for each kind of task](../settings.md#workflows-models-and-effort).
+  [Roles](../settings.md#roles) has the rules, and
+  [Which model and effort runs](../settings.md#which-model-and-effort-runs) the order, with a kind of task's own model.
 - **What you decide.** Issues in another repository, a private planning checkout, a reviewer or none, and which remote or
   base branch when more than one fits. An agent that picks one of these without asking has guessed.
 - **What you already set.** Your deck's own settings reach the new project too: its roles and models, its limits, and a

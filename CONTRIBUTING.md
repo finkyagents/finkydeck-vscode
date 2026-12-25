@@ -19,7 +19,7 @@ It runs, in order:
   finds;
 - `scripts/lint-public.sh`: no private names, home paths, plan references or history narration in the
   code, the scripts or these documents;
-- `scripts/lint-platform.sh`: calls that tie the deck to macOS stay in `deck/system.py`;
+- `scripts/lint-platform.sh`: calls that tie the deck to one operating system stay in `deck/system.py`;
 - the extension's `npm run check` (`tsc`, then ESLint) and `npm test`. They need Node.js 22.13 or newer
   in the 22 line, which CI uses, or Node.js 24 or newer: the pinned ESLint refuses older ones. Run
   `npm ci` in `vscode/` once first.
@@ -67,20 +67,40 @@ removes again, and writes a table of timings and a short sample of each tool's o
 
 ## Working on the deck
 
-From a checkout, with a Python 3.11 or newer as `python3`:
+To run the deck from a checkout, with a Python 3.11 or newer as `python3` (on Windows, write `py`):
 
-- `python3 -m deck serve` runs the deck in a terminal; `python3 -m deck install` starts it at login
-  under launchd instead.
+```sh
+python3 -m deck init                          # writes ~/.finkydeck/config.toml, with roles for the agents found
+python3 -m deck add-project ~/projects/widget # a git checkout with a GitHub remote
+python3 -m deck app create                    # create your account's GitHub App (--org ORG for an organization's)
+python3 -m deck signin                        # sign in to GitHub with it, once Enable Device Flow is ticked
+python3 -m deck doctor                        # what is still missing, and how to fix it
+python3 -m deck serve                         # the API and the task loop, in this terminal
+```
+
+Then, in another terminal, queue a task and watch it:
+
+```sh
+python3 -m deck add widget dev "Add a test for parse_date" "Add a unit test for parse_date's error path."
+python3 -m deck list
+```
+
+The deck needs no Python packages. [Get started](docs/getting-started.md#before-you-start) has what it needs beside
+Python, and [the command line](docs/api.md#the-command-line) every command.
+
+To run it other ways, and to build the extension:
+
+- `python3 -m deck install` starts the deck at login under launchd, on macOS. Windows refuses it: there the extension
+  starts the deck, and starts it again when it ends without a Stop.
 - `python3 -m deck vscode` builds the extension in `vscode/`, with the deck inside it, and installs it
   with `code`. Then run **Developer: Reload Window**. `--checkout` makes Start run this checkout instead
   of the deck the extension carries. `--package-only` only writes the `.vsix`; that file holds no path
-  from your Mac, and is the one to share.
+  from your machine, and is the one to share.
 - On Windows, run `py -m deck vscode`, with the same options, in place of `python3 -m deck vscode`: it finds
   VS Code's `code.cmd` on PATH and installs the extension into every profile. When `code` is not on PATH, it says so
   and names the `.vsix` it wrote: install that file in VS Code with **Extensions: Install from VSIX...**,
   or put `code` on PATH (VS Code's installer offers it) and run the command again.
 - `code --extensionDevelopmentPath="$PWD/vscode"` opens a window that runs the working tree's extension.
-- [docs/api.md](docs/api.md) lists every command and API call.
 
 Point `FINKYDECK_HOME` at a scratch folder to keep a development deck apart from the one you use.
 
@@ -137,6 +157,18 @@ changes.
 `sh scripts/lint-public.sh --history` runs the public lint's name and home-path checks over
 every commit on every ref, with the private folders and the commit messages. It is not in the
 gate; maintainers run it before the repository is made public.
+
+## Changing the guides
+
+- A change to what the deck or the extension does changes the page that describes it in the same commit.
+- Each topic has one home, which other pages link. [docs/index.md](docs/index.md) says what each guide covers. A new
+  setting goes in [docs/settings.md](docs/settings.md), a call or command in [docs/api.md](docs/api.md), what a task goes
+  through in [docs/workflows.md](docs/workflows.md), and what the deck trusts in [SECURITY.md](SECURITY.md). The README
+  sums up and links.
+- What a user notices goes under **Unreleased** in [vscode/CHANGELOG.md](vscode/CHANGELOG.md), with what they must do
+  to move to it. Keep no copy of a published release's guides: its tag has them.
+- When a heading that others link changes, change those links too. `tests/test_docs.py` finds the ones in this
+  repository.
 
 ## Links in the guides
 

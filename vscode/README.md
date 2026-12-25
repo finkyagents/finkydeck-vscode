@@ -30,10 +30,10 @@ FinkyDeck gives agents one of two roles:
 
 | Role | Agent | |
 |---|---|---|
-| Worker | Claude Code | Does the task in its worktree, in a background session |
-| Reviewer | Codex | Optional. Reads each finished change and returns findings; a finding that needs it sends the work back for a revision. Turn it off per project with `review = false` |
+| Worker | Claude Code or the Copilot CLI | Does the task in its worktree |
+| Reviewer | Codex, Claude Code or the Copilot CLI | Optional. Reads each finished change and returns findings; a finding that needs it sends the work back for a revision. Turn it off per project with an empty `reviewer.agent` |
 
-The deck starts without either agent installed. A task that needs one waits, naming the command that
+The deck starts without any agent installed. A task that needs one waits, naming the command that
 installs it.
 
 ## Requirements
@@ -106,7 +106,7 @@ The ones you are most likely to change:
 | `finkydeck.startTimeoutSeconds` | `15` | How long Start waits for the deck to answer |
 | `max_parallel` (deck) | `3` | Sessions, test runs and reviews at once |
 | `stop_at_percent` (deck) | `75` | No new work once a usage window is this full |
-| `test`, `review` (project) | empty, `true` | The project's test command, and whether the reviewer reads its work |
+| `test`, `reviewer.agent` (project) | empty, the deck's | The project's test command, and the agent that reviews its work; an empty agent is no review |
 
 Every setting is described in [docs/settings.md](https://github.com/finkyagents/finkydeck-vscode/blob/main/docs/settings.md).
 

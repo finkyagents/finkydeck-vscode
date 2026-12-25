@@ -21,6 +21,11 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   not show reads `unknown`, as for every Codex review. The page's header has the latest session and review, and says
   that its token totals are what the worker transcripts available record, helpers included. A task from before this keeps
   only its last request.
+- The **Settings** guide now shows which model and effort a session runs on, from a revision's own setting down to the agent's
+  default, with an example, and how to check that your agent has a model. The **Workflows** guide follows a task from the queue to its
+  merge, with its worktree, and says when a model named in a skill or a subagent counts.
+- The guides turn a project's review off with an empty `reviewer.agent`. A `review = false` in `config.toml` still works,
+  and becomes that the next time a setting is saved.
 
 ## 0.3.0 (preview)
 

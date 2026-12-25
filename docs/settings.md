@@ -56,9 +56,11 @@ Two roles do a task: the **worker** does the work, and the **reviewer** reviews 
 Each role names an agent, and a model and effort as that agent names them; the deck does not check model
 names. A project can set any of these for itself in its own block, such as `reviewer.agent = "copilot"`
 under `[projects.<name>]`; what it leaves unset is the deck's, and an empty model or effort is the agent's
-or the model's own default. A project that picks another agent for a role does not take the deck's model
+or the model's own default, except where [a reviewer](#what-the-reviewer-runs-on) borrows the worker's model
+or `reviewer.effort`. A project that picks another agent for a role does not take the deck's model
 for that role. In the Settings tab, **Reset** unsets a field, and a field where empty means something
-else, such as **No review**, has a button that sets it empty.
+else, such as **No review**, has a button that sets it empty. [Which model and effort runs](#which-model-and-effort-runs)
+has the whole order, with an example.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -66,7 +68,7 @@ else, such as **No review**, has a button that sets it empty.
 | `worker.model` | empty | The worker's model; empty is the agent's default. For Claude, a stage's own model under `models` comes first |
 | `worker.effort` | empty | The worker's effort; empty is the model's default. For Claude, a stage's own effort under `efforts` comes first |
 | `reviewer.agent` | `codex` | The agent that reviews finished work: `claude`, `codex` or `copilot`. Empty sends the work to you with no review |
-| `reviewer.model` | empty | The reviewer's model; empty is the agent's default |
+| `reviewer.model` | empty | The reviewer's model; empty is the agent's default, except on the worker's own agent, where it is [the worker's model](#what-the-reviewer-runs-on) when one is named |
 | `reviewer.effort` | empty | The reviewer's effort; empty is the model's default |
 | `reviewer.recheck_effort` | empty | The reviewer's effort when it checks a revision against its earlier findings; empty is `reviewer.effort` |
 
@@ -344,9 +346,154 @@ commit that closes it or why it was not taken.
 | `models.research`, `models.dev`, `models.spec`, `models.tickets`, `models.decision`, `models.command`, `models.revise` | The worker model: an alias such as `opus` or a full id. Empty is `worker.model`; for `revise`, the stage's own |
 | `efforts.research`, `efforts.dev`, `efforts.spec`, `efforts.tickets`, `efforts.decision`, `efforts.command`, `efforts.revise` | `low`, `medium`, `high`, `xhigh` or `max`. Empty is `worker.effort`; for `revise`, the stage's own |
 
-These settings are what the deck asks for. An alias such as `opus` can run a different version later, so a task's page
-shows both: its **Attempts** tab lists, for each session and review, the model and effort requested, the setting they
-came from and what the agent's records show it ran on, or `unknown`. [Attempts](api.md#attempts) says what each agent shows.
+A skill or a subagent can name a model of its own:
+[Models in skills and subagents](workflows.md#models-in-skills-and-subagents) has when that counts, and why the choice
+belongs here instead.
+
+### Which model and effort runs
+
+For each session of a Claude Code worker, the deck takes the first of these that is not empty. It looks for the model
+and the effort apart, so they can come from different settings:
+
+1. **The revision override**, `models.revise` and `efforts.revise`, for a later round that revises the work: after a
+   failed lint or test run, after the reviewer's findings, or after **Send back**. A **Resolve** or **Fix checks**
+   round is none of these.
+2. **The stage override**, such as `models.dev` and `efforts.dev`, for the kind of task it is.
+3. **The project's worker**, `worker.model` and `worker.effort` under `[projects.<name>]`.
+4. **The deck's worker**, `worker.model` and `worker.effort` at the top of `config.toml`. A project that names another
+   worker agent takes the effort from here, not the model.
+5. **The CLI's default.** The deck names nothing, and the agent picks as it does in your terminal: for Claude Code,
+   `ANTHROPIC_MODEL`, its settings files, or what your account starts on.
+
+In **FinkyDeck: Settings**, 4 is under **Deck**, **Roles**. The rest are under **Projects**: 3 is the project's
+**Roles**, and 1 and 2 its **Models** and **Effort**. Each field shows its `config.toml` key. A change counts for
+sessions that start after it: one that is running, and a review under way, keep what they were started with.
+
+#### A worked example
+
+```toml
+worker.model = "opus"            # the deck's worker
+worker.effort = "high"
+
+[projects.widget]
+path = "~/projects/widget"
+worker.model = "sonnet"          # this project's worker
+models.dev = "claude-opus-5-5"   # its development tasks
+models.revise = "haiku"          # its revision rounds
+```
+
+| Session in `widget` | Model asked for | Effort asked for |
+|---|---|---|
+| Development, first round | `claude-opus-5-5` from `models.dev` | `high` from `worker.effort` |
+| Development, revision round | `haiku` from `models.revise` | `high` from `worker.effort` |
+| Research, first round | `sonnet` from `worker.model` | `high` from `worker.effort` |
+| Research, revision round | `haiku` from `models.revise` | `high` from `worker.effort` |
+
+Now take the lines out one after another. The development task's revision round then asks for:
+
+| Taken out as well | Model asked for |
+|---|---|
+| nothing | `haiku` |
+| `models.revise` | `claude-opus-5-5` |
+| `models.dev` | `sonnet` |
+| the project's `worker.model` | `opus` |
+| the deck's `worker.model` | Claude Code's own default |
+
+#### Empty is not unset
+
+An empty `worker.model` or `worker.effort` in a project is a choice of its own: the agent's default. Unset takes the
+deck's. An empty `reviewer.*` is a choice too, but not always the agent's default:
+[What the reviewer runs on](#what-the-reviewer-runs-on) has each.
+An empty `models.*` or `efforts.*` is the same as an unset one: the next setting in the list counts. In the Settings
+tab, **Reset** unsets a field, and **The agent's default** or **The model's default** sets it empty. With the deck's
+`worker.model = "opus"`, as in the example, and only these lines under `[projects.widget]`:
+
+| In the project | Development asks for | Because |
+|---|---|---|
+| no line | `opus` | Unset is the deck's |
+| `worker.model = ""` | the agent's own default | Empty is a choice, and hides the deck's `opus` |
+| `models.dev = ""` | `opus` | An empty stage falls through to the worker |
+| `worker.model = ""` and `models.dev = "sonnet"` | `sonnet` | The stage comes first |
+| `worker.agent = "copilot"` | the agent's own default | The deck's model names one of Claude's |
+| `worker.agent = "copilot"` and `models.dev = "sonnet"` | the agent's own default | `models.*` is for Claude Code alone |
+
+#### When a role's agent changes
+
+- **In the Settings tab, or with `deck config set`**, a new agent clears that role's model wherever the agent changed:
+  the deck's, and that of each project that takes the deck's agent. The effort stays, so check that the new agent has
+  that level.
+- **An edit by hand clears nothing.** Change the model on the same visit, or the new agent is asked for the old one's.
+- **`models.*` and `efforts.*` name Claude's.** They stay in the file while Copilot works and count again once Claude
+  Code does. On Copilot every stage and every revision takes `worker.model` and `worker.effort`.
+- **Each task's next session** runs on the new agent; earlier attempts stay as they were recorded.
+
+#### What the reviewer runs on
+
+The reviewer takes `reviewer.model` and `reviewer.effort`: the project's when it sets one, even to empty, else the
+deck's. A project that gives the reviewer another agent than the deck's does not take the deck's `reviewer.model`, which
+names a model of the deck's agent; the deck's efforts still count. `models.*` never reach a reviewer that names its own model or runs on another agent than the worker. A reviewer on the
+worker's agent that names none borrows the worker's model: [Roles](#roles) says which one.
+
+What an empty value does depends on the field. With the deck's `worker.model = "opus"`, `reviewer.agent = "claude"`,
+`reviewer.model = "sonnet"`, `reviewer.effort = "high"` and `reviewer.recheck_effort = "medium"`:
+
+| In the project | Review's model | Review's effort | Recheck's effort |
+|---|---|---|---|
+| no line | `sonnet` | `high` | `medium` |
+| `reviewer.agent = ""` | no review | no review | no review |
+| `reviewer.model = ""` | `opus` | `high` | `medium` |
+| `reviewer.agent = "codex"` | the agent's own default | `high` | `medium` |
+| `reviewer.agent = "codex"` and `reviewer.model = ""` | the agent's own default | `high` | `medium` |
+| `reviewer.effort = ""` | `sonnet` | the model's default | `medium` |
+| `reviewer.recheck_effort = ""` | `sonnet` | `high` | `high` |
+
+`opus` there is the worker's model, borrowed because both roles are Claude's.
+
+A recheck is the review of a revision against the findings before it. It runs on the review's model, at
+`reviewer.recheck_effort` when that is set. There is no recheck model. A project that sets only `reviewer.effort` still
+rechecks at the deck's `reviewer.recheck_effort`: set both, or press **Same as effort**.
+
+#### An alias or a full ID
+
+| You write | What runs |
+|---|---|
+| `opus`, an alias | The version Anthropic points the alias at, which changes over time and can differ on another provider |
+| `claude-opus-5-5`, a full ID | That version, until it is retired. Good for comparing tasks, or for a change of model you choose yourself |
+
+[Claude Code's model page](https://code.claude.com/docs/en/model-config) lists the aliases and the IDs. The Copilot CLI
+and Codex have names of their own.
+
+The deck does not check that a model exists. It checks only the name's shape, so `opsu` is saved as readily as `opus`,
+and neither **Check setup** nor `deck doctor` tries it. To see what your copy of an agent, signed in as you are, can
+run:
+
+1. `claude --help`, `copilot --help` and `codex exec --help` show that the CLI takes `--model`, and Claude's and
+   Copilot's the efforts they know.
+2. `/model` in a session of the agent lists the models your account offers. Your plan or your organization can leave
+   some out.
+3. One small request proves it, and counts against your plan:
+   `claude -p --model claude-opus-5-5 --output-format json "Reply with ok"`. The answer's `modelUsage` names what ran.
+
+A model the agent refuses shows only once a task runs: read the reason the task is held, and its **Session output**. The effort is no promise either: Claude Code runs a level the model lacks at the next lower one it has.
+
+#### Asked for is not what ran
+
+A setting is a request. An alias moves, an organization's policy can put a session on its default model, and an exported
+`CLAUDE_CODE_EFFORT_LEVEL` overrides an effort. So a task's **Attempts** tab keeps the two apart, for each session and
+review:
+
+| Row | What it says |
+|---|---|
+| `Requested` | The model and effort the deck asked for when it started the attempt |
+| `Source` | The setting each came from, such as `models.dev`. `worker.model` can be the project's or the deck's. Nothing is named for an agent's default |
+| `Observed` | What the agent's own records show the main session ran on, each change within it included |
+| `Helpers` | What its subagents ran on, by role: the session's model unless [something else names another](workflows.md#models-in-skills-and-subagents) |
+
+`Observed` reads `unknown` when the records do not say, and the deck never fills it in from the request. Every Codex
+review is unknown. So is the effort of a Claude Code review, its model when the result counts more than one, and an
+attempt whose transcript is not on this machine or holds no reply. While an attempt runs, it reads *not known until it
+ends*. A review that passed says nothing about the model that gave it. [Attempts](api.md#attempts) has the same in the
+API, agent by agent.
 
 ### Skills from outside the repository
 
