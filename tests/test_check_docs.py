@@ -316,11 +316,11 @@ class CandidateTest(CheckTest):
                            ("vscode/package.json", PAGES["vscode/package.json"].replace("1.2.0", "1.3.0")),
                            ("vscode/package-lock.json", '{"version": "1.3.0"}')):
             with self.subTest(name=name):
-                stale = self.package().rename(self.out / "stale.vsix")
+                stale = self.package().replace(self.out / "stale.vsix")
                 before = (self.root / name).read_text(encoding="utf-8")
                 self.write(name, text)
                 self.package()
-                self.assert_fails(Path(name).name, args=("--vsix", stale.rename(self.out / "widget-1.2.0.vsix")))
+                self.assert_fails(Path(name).name, args=("--vsix", stale.replace(self.out / "widget-1.2.0.vsix")))
                 self.write(name, before)
 
     def test_the_command_line_fails_on_a_file_that_is_no_package(self):
