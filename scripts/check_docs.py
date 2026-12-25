@@ -46,8 +46,13 @@ BARE = re.compile(r"(?P<to>https?://[^\s<>()\[\]\"'`|]*[^\s<>()\[\]\"'`|.,;:!?*_
 ONE_ATTRIBUTE = r"""\s+([^\s"'<>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>`]+))?"""  # its name, then its value
 ATTRIBUTE = re.compile(ONE_ATTRIBUTE)
 TAG = re.compile(rf"<(?P<tag>[A-Za-z][\w-]*)(?P<attributes>(?:{ONE_ATTRIBUTE})*)\s*/?>")
+# A link's or a definition's title, which is text, whatever HTML or Markdown it seems to hold.
+TITLED = (rf"(?P<before>(?<!\\)\]\([ \t]*(?:\n[ \t]*)?(?:{vsix.DESTINATION})\s+)(?P<title>{TITLE})(?=\s*\))"
+          rf"|(?P<defined>^ {{0,3}}\[(?!\^)[^\]]+\]:[ \t]*(?:\n[ \t]*)?(?:<[^>\n]*>|\S+)\s+)(?P<own>{TITLE})(?=[ \t]*$)")
+# Read from left to right, so that whichever opens first holds the other: a tag's attribute, or a title.
+TAG_OR_TITLE = re.compile(f"{TAG.pattern}|{TITLED}", re.MULTILINE)
 # The port a scheme already implies, which a browser drops from an address.
-DEFAULT_PORT = re.compile(r"\A(https://[^/?#]*?):(?:443)?(?=[/?#]|\Z)|\A(http://[^/?#]*?):(?:80)?(?=[/?#]|\Z)", re.IGNORECASE)
+DEFAULT_PORT = re.compile(r"\A(https://[^/?#]*?):(?:0*443)?(?=[/?#]|\Z)|\A(http://[^/?#]*?):(?:0*80)?(?=[/?#]|\Z)", re.IGNORECASE)
 SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:|//")
 ATX = re.compile(r" {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
 UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*$")
@@ -131,16 +136,19 @@ def addresses(text):
 
 def followed(text):
     """The addresses a reader can click through to: each link that is no picture, and each definition such a link uses,
-    the first one of its label. In HTML only an <a> tag's href leads anywhere, and no attribute is Markdown."""
+    the first one of its label. In HTML only an <a> tag's href leads anywhere, no attribute is Markdown, and no title
+    is HTML or Markdown."""
     found, defined = set(), {}
 
     def take(tag):
+        if title := tag["title"] or tag["own"]:
+            return tag[0].removesuffix(title) + re.sub(r"[^\n]", " ", title)
         if tag["tag"].lower() == "a":
             found.update(html.unescape(value.strip("\"'")) for name, value in ATTRIBUTE.findall(tag["attributes"])
                          if name.lower() == "href" and value)
         return blank(tag)
 
-    markdown = TAG.sub(take, prose(text))
+    markdown = TAG_OR_TITLE.sub(take, prose(text))
     for link in addresses(markdown):
         if link.label:
             defined.setdefault(link.label, link.target)
