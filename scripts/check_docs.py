@@ -46,8 +46,11 @@ BARE = re.compile(r"(?P<to>https?://[^\s<>()\[\]\"'`|]*[^\s<>()\[\]\"'`|.,;:!?*_
 ONE_ATTRIBUTE = r"""\s+([^\s"'<>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>`]+))?"""  # its name, then its value
 ATTRIBUTE = re.compile(ONE_ATTRIBUTE)
 TAG = re.compile(rf"<(?P<tag>[A-Za-z][\w-]*)(?P<attributes>(?:{ONE_ATTRIBUTE})*)\s*/?>")
+# A line ending between the parts of a link, with the markers a quote puts on the line that follows.
+BREAK = r"(?:\n(?:[ \t]*>)*)"
 # A link's or a definition's title, which is text, whatever HTML or Markdown it seems to hold.
-TITLED = (rf"(?P<before>(?<!\\)\]\([ \t]*(?:\n[ \t]*)?(?:{vsix.DESTINATION})\s+)(?P<title>{TITLE})(?=\s*\))"
+TITLED = (rf"(?P<before>(?<!\\)\]\([ \t]*(?:{BREAK}[ \t]*)?(?:{vsix.DESTINATION})(?=\s)[ \t]*(?:{BREAK}[ \t]*)?)"
+          rf"(?P<title>{TITLE})(?=[ \t]*(?:{BREAK}[ \t]*)?\))"
           rf"|(?P<defined>^ {{0,3}}\[(?!\^)[^\]]+\]:[ \t]*(?:\n[ \t]*)?(?:<[^>\n]*>|\S+)\s+)(?P<own>{TITLE})(?=[ \t]*$)")
 # Read from left to right, so that whichever opens first holds the other: a tag's attribute, or a title.
 TAG_OR_TITLE = re.compile(f"{TAG.pattern}|{TITLED}", re.MULTILINE)
@@ -134,6 +137,19 @@ def addresses(text):
     return found
 
 
+def closes_label(match):
+    """Whether the "]" a match starts with ends a link's label, so that what follows is the link's own. It does when a
+    "[" of its paragraph is still open, and a quote marker further on belongs to a quote the paragraph is already in:
+    a new quote would end the paragraph."""
+    paragraph = re.split(r"\n[ \t>]*\n", match.string[:match.start()])[-1]
+    opened = 0
+    for escapes, bracket in re.findall(r"(\\*)([\[\]])", paragraph):
+        if len(escapes) % 2 == 0:
+            opened = opened + 1 if bracket == "[" else max(opened - 1, 0)
+    line = paragraph.rpartition("\n")[2]
+    return opened > 0 and (re.search(BREAK + r"[ \t]*>", match[0]) is None or LIST_ITEM.sub("", line, count=1).lstrip().startswith(">"))
+
+
 def followed(text):
     """The addresses a reader can click through to: each link that is no picture, and each definition such a link uses,
     the first one of its label. In HTML only an <a> tag's href leads anywhere, no attribute is Markdown, and no title
@@ -142,7 +158,9 @@ def followed(text):
 
     def take(tag):
         if title := tag["title"] or tag["own"]:
-            return tag[0].removesuffix(title) + re.sub(r"[^\n]", " ", title)
+            # With no label to close, this is not a title but text, whose tags are real ones.
+            kept = re.sub(r"[^\n]", " ", title) if tag["own"] or closes_label(tag) else TAG_OR_TITLE.sub(take, title)
+            return tag[0].removesuffix(title) + kept
         if tag["tag"].lower() == "a":
             found.update(html.unescape(value.strip("\"'")) for name, value in ATTRIBUTE.findall(tag["attributes"])
                          if name.lower() == "href" and value)
