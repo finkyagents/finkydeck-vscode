@@ -778,9 +778,10 @@ class ListingTest(unittest.TestCase):
                 self.assertEqual({key for key, name in names.items() if name in able}, set(agents))
                 self.assertEqual(default, names[config.DEFAULTS[role.lower()]["agent"]])
 
-    def test_the_first_start_passes_over_an_agent_it_knows_is_signed_out(self):
+    def test_the_first_start_passes_over_an_agent_it_cannot_use(self):
         said = " ".join(section(self.text, "Agents").split())
         self.assertRegex(said, r"first \*\*Start the deck\*\*[^.]*passing over[^.]*Claude Code or Codex that is signed out")
+        self.assertRegex(said, r"first \*\*Start the deck\*\*[^.]*installed[^.]*can send a prompt to")
         self.assertRegex(said, r"Copilot's sign-in is not read")
         self.assertRegex(said, r"no worker[^.]*defaults stay")
         for agent in ("claude", "codex"):
