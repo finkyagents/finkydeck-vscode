@@ -43,8 +43,9 @@ HTML = re.compile(r"""<(?:(?P<image>img)|[a-z]\w*)\b[^>]*?\s(?:href|src)\s*=\s*(
                   re.IGNORECASE)
 BARE = re.compile(r"(?P<to>https?://[^\s<>()\[\]\"'`|]*[^\s<>()\[\]\"'`|.,;:!?*_])", re.IGNORECASE)
 # A tag with its attributes, whose quoted values may hold ">" or anything that reads as Markdown.
-ATTRIBUTE = re.compile(r"""\s+(?P<name>[^\s"'<>/=]+)(?:\s*=\s*(?P<value>"[^"]*"|'[^']*'|[^\s"'=<>`]+))?""")
-TAG = re.compile(rf"""<(?P<tag>[A-Za-z][\w-]*)(?P<attributes>(?:{re.sub(r"\?P<\w+>", "?:", ATTRIBUTE.pattern)})*)\s*/?>""")
+ONE_ATTRIBUTE = r"""\s+([^\s"'<>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>`]+))?"""  # its name, then its value
+ATTRIBUTE = re.compile(ONE_ATTRIBUTE)
+TAG = re.compile(rf"<(?P<tag>[A-Za-z][\w-]*)(?P<attributes>(?:{ONE_ATTRIBUTE})*)\s*/?>")
 # The port a scheme already implies, which a browser drops from an address.
 DEFAULT_PORT = re.compile(r"\A(https://[^/?#]*?):(?:443)?(?=[/?#]|\Z)|\A(http://[^/?#]*?):(?:80)?(?=[/?#]|\Z)", re.IGNORECASE)
 SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:|//")
@@ -135,8 +136,8 @@ def followed(text):
 
     def take(tag):
         if tag["tag"].lower() == "a":
-            found.update(html.unescape(attribute["value"].strip("\"'")) for attribute in ATTRIBUTE.finditer(tag["attributes"])
-                         if attribute["name"].lower() == "href" and attribute["value"])
+            found.update(html.unescape(value.strip("\"'")) for name, value in ATTRIBUTE.findall(tag["attributes"])
+                         if name.lower() == "href" and value)
         return blank(tag)
 
     markdown = TAG.sub(take, prose(text))
