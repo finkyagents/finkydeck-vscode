@@ -138,19 +138,54 @@ class ModelGuideTest(ProjectTest):
             with self.subTest(label=label):
                 self.assertIn(f"`{label}`", text)
 
-    def test_only_the_stages_the_guide_names_have_their_skill_typed(self):
-        """Claude Code takes a skill's own model only when the skill is typed, so the guide says for which stages it is."""
-        text = said("Models in skills and subagents", "docs/workflows.md")
+    def test_an_empty_reviewer_value_does_what_its_table_says(self):
+        found = [row for row in table(REVIEW) if len(row) == 4]
+        self.assertGreaterEqual(len(found), 6)
+        deck = ('worker.model = "opus"\nreviewer.agent = "claude"\nreviewer.model = "sonnet"\nreviewer.effort = "high"\n'
+                'reviewer.recheck_effort = "medium"\n[projects.widget]\npath = "p"')
+        for lines, *told in found:
+            with self.subTest(lines=lines):
+                self.asked("\n".join([deck, *re.findall(r"`([^`]+)`", lines)]))
+                role = self.cfg["projects"]["widget"]["reviewer"]
+                got = ["no review"] * 3
+                if role["agent"]:
+                    task = {"kind": "dev", "project": "widget", "prompt": "p", "worker": "claude"}
+                    settings, _ = tasks.worker_model(self.cfg, task, role["agent"], role)
+                    got = [settings.get("model") or "the agent's own default",
+                           *(reviewers.effort_of(settings, recheck) or "the model's default" for recheck in (False, True))]
+                self.assertEqual(got, [bare(cell) for cell in told])
+        self.assertIn("(#what-the-reviewer-runs-on)", said(EMPTY))
+        start = " ".join(section(read("docs/getting-started.md"), "Before you start").split())
+        self.assertIn("a reviewer on the worker's agent takes the worker's model", start)
+
+    def stage_task(self, stage, **task):
         cfg = self.cfg | {"projects": {"demo": self.cfg["projects"]["demo"] | {"workflows": dict.fromkeys(config.WORKFLOWS, "pack")}}}
-        typed = []
-        for stage in ("research", "dev", "spec", "decision"):
-            task = {"id": 1, "project": "demo", "kind": stage, "title": "T", "prompt": "p", "branch": "deck/1", "round": 1, "spec_path": "s.md"}
-            if tasks.brief(cfg, task, skill="pack").startswith("/pack"):
-                typed.append(stage)
+        task = {"id": 1, "project": "demo", "kind": stage, "title": "T", "prompt": "p", "branch": "deck/1", "round": 1,
+                "spec_path": "s.md"} | task
+        return tasks.brief(cfg, task, skill="pack")
+
+    def test_only_the_sessions_the_guide_names_have_their_skill_typed(self):
+        """Claude Code takes a skill's own model only when the skill is typed, so the guide says for which sessions it is."""
+        text = said("Models in skills and subagents", "docs/workflows.md")
+        typed = [stage for stage in ("research", "dev", "spec", "decision") if self.stage_task(stage).startswith("/pack")]
         self.assertEqual(typed, ["spec"])
-        self.assertIn("types only a `spec` and a `tickets` skill", text)
-        for words in ("When Claude runs the skill, the session keeps its model", "`efforts.dev`", ".claude/agents/",
-                      "(settings.md#which-model-and-effort-runs)"):
+        self.assertFalse(self.stage_task("spec", round=2).startswith("/"))
+        for round_ in (1, 2):
+            self.assertEqual(self.stage_task("command", prompt="/build-it now", round=round_), "/pack now")  # tickets
+        own = {"id": 1, "project": "demo", "kind": "command", "prompt": "/build-it now", "round": 1}
+        self.assertEqual(tasks.brief(self.cfg, own), "/build-it now")
+        for words in ("a spec's first round", "a `tickets` command", "a command of your own that starts with a slash",
+                      "A spec's revision round does not type it", "When Claude runs the skill, the session keeps its model",
+                      "`efforts.dev`", ".claude/agents/", "(settings.md#which-model-and-effort-runs)"):
+            with self.subTest(words=words):
+                self.assertIn(words, text)
+
+    def test_the_guide_says_what_else_can_change_a_skill_s_or_a_subagent_s_model(self):
+        text = said("Models in skills and subagents", "docs/workflows.md")
+        self.assertEqual(config.PROJECT["permission_mode"], "auto")
+        for words in ("in plan mode, in auto mode", "the deck's default `permission_mode`", "model restrictions",
+                      "`CLAUDE_CODE_EFFORT_LEVEL`", "`CLAUDE_CODE_SUBAGENT_MODEL`", "`CLAUDE_CODE_SUBAGENT_MODEL_FORCE`",
+                      "`availableModels`"):
             with self.subTest(words=words):
                 self.assertIn(words, text)
 

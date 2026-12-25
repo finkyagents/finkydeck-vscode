@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from support import command_line
 
-from deck import config, tasks, tools, vsix, web
+from deck import config, preflight, system, tasks, tools, vsix, web
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ["README.md", "vscode/README.md", "SECURITY.md", "CONTRIBUTING.md",
@@ -644,6 +644,16 @@ class LifecycleTest(unittest.TestCase):
             with self.subTest(state=state):
                 offered = {button for button in buttons.values() if button in found[label.format(**agents)]}
                 self.assertEqual(offered, {buttons[name] for name in web.allowed(task, cfg)})
+
+    def test_a_windows_project_is_held_for_either_command_the_sandbox_runs(self):
+        rows_ = section(read("docs/workflows.md"), "How a task moves")
+        row, = [line for line in rows_.splitlines() if line.startswith("| Running tests ")]
+        with patch.object(system, "SANDBOX", False):
+            for key in ("test", "prepare"):
+                with self.subTest(key=key):
+                    self.assertIsNotNone(preflight.sandbox_check("widget", config.PROJECT | {key: "make it"}))
+                    self.assertIn(f"`{key}`", row)
+        self.assertIn("`test` or `prepare` is held before it starts", row)
 
     def test_an_open_pull_request_is_read_as_often_as_it_says(self):
         after = " ".join(section(read("docs/workflows.md"), "Once the pull request is open").split())
