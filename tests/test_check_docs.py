@@ -183,7 +183,13 @@ class EverydayTest(CheckTest):
                      """[other]\n\n[other]: index.md "[try]"\n\n[try]: first-task.md\n""",
                      """\n\n> [Other](index.md\n> '<a href="first-task.md">')\n""",
                      """\n\n> > [Other](\n> > index.md\n> > '<a href="first-task.md">'\n> > )\n""",
-                     """\n\n- > [Other](index.md\n  > '<a href="first-task.md">')\n"""):
+                     """\n\n- > [Other](index.md\n  > '<a href="first-task.md">')\n""",
+                     # A line with fewer markers carries the quoted paragraph on.
+                     """\n\n> [Other\nwords](index.md\n> '<a href="first-task.md">')\n""",
+                     """\n\n> > [Other\n> words](index.md\n> > '<a href="first-task.md">')\n""",
+                     # A bracket in a tag's attribute neither ends a link's label nor opens one.
+                     """[See <span title="]">Other</span>](index.md '<a href="first-task.md">')""",
+                     """\n\n> [See <span\n> title="]">Other</span>](index.md '<a href="first-task.md">')\n"""):
             with self.subTest(text=text):
                 self.write("docs/index.md", index.replace("[try it](first-task.md)", text))
                 self.assert_fails("docs/index.md: first-task.md: ", "link it")
@@ -199,7 +205,11 @@ class EverydayTest(CheckTest):
                      """\\[Other](index.md '<a href="first-task.md">try it</a>')""",
                      """Other](index.md '<a href="first-task.md">try it</a>')""",
                      # A quote that starts on the second line ends the paragraph, and the link with it.
-                     """[Other](index.md\n> '<a href="first-task.md">try it</a>')"""):
+                     """[Other](index.md\n> '<a href="first-task.md">try it</a>')""",
+                     """\n\n> [Other](index.md\n> > '<a href="first-task.md">try it</a>')\n""",
+                     """\n\n> [Other\n> > words](index.md '<a href="first-task.md">try it</a>')\n""",
+                     """\n\n> [Other](index.md '<a href="first-task.md">try it</a>'\n> > )\n""",
+                     """<span title="[">Other</span>](index.md '<a href="first-task.md">try it</a>')"""):
             with self.subTest(text=text):
                 self.write("docs/index.md", index.replace("[try it](first-task.md)", text))
                 code, said = self.check()
