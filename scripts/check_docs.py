@@ -48,6 +48,8 @@ ATTRIBUTE = re.compile(ONE_ATTRIBUTE)
 TAG = re.compile(rf"<(?P<tag>[A-Za-z][\w-]*)(?P<attributes>(?:{ONE_ATTRIBUTE})*)\s*/?>")
 # A line ending between the parts of a link, with the markers a quote puts on the line that follows.
 BREAK = r"(?:\n(?:[ \t]*>)*)"
+# The markers that quotes and list items put at the start of a line.
+MARKERS = re.compile(r"(?:[ \t]*(?:>|(?:[-*+]|\d+[.)])(?=[ \t])))*")
 # A link's or a definition's title, which is text, whatever HTML or Markdown it seems to hold.
 TITLED = (rf"(?P<before>(?<!\\)\]\([ \t]*(?:{BREAK}[ \t]*)?(?:{vsix.DESTINATION})(?=\s)[ \t]*(?:{BREAK}[ \t]*)?)"
           rf"(?P<title>{TITLE})(?=[ \t]*(?:{BREAK}[ \t]*)?\))"
@@ -137,17 +139,32 @@ def addresses(text):
     return found
 
 
+def paragraph(text):
+    """The lines of the text's last paragraph, without their quote and list markers. A blank line starts another, and so
+    does a quote deeper than the paragraph is in; a line with fewer markers carries it on."""
+    lines, depth = [], 0
+    for line in text.split("\n"):
+        markers = MARKERS.match(line)[0]
+        rest = line[len(markers):]
+        if markers.count(">") > depth or not rest.strip():
+            lines, depth = [], markers.count(">")
+        lines.append(rest)
+    return lines
+
+
 def closes_label(match):
     """Whether the "]" a match starts with ends a link's label, so that what follows is the link's own. It does when a
-    "[" of its paragraph is still open, and a quote marker further on belongs to a quote the paragraph is already in:
-    a new quote would end the paragraph."""
-    paragraph = re.split(r"\n[ \t>]*\n", match.string[:match.start()])[-1]
+    "[" of its paragraph is still open, outside any tag, and the paragraph lasts to the link's ")"."""
+    label_end = match.start() + 1
+    link = match.string[:match.string.index(")", match.end()) + 1]
+    before = paragraph(match.string[:label_end])
+    if len(paragraph(link)) != len(before) + link.count("\n", label_end):
+        return False
     opened = 0
-    for escapes, bracket in re.findall(r"(\\*)([\[\]])", paragraph):
+    for escapes, bracket in re.findall(r"(\\*)([\[\]])", TAG.sub(blank, "\n".join(before)[:-1])):
         if len(escapes) % 2 == 0:
             opened = opened + 1 if bracket == "[" else max(opened - 1, 0)
-    line = paragraph.rpartition("\n")[2]
-    return opened > 0 and (re.search(BREAK + r"[ \t]*>", match[0]) is None or LIST_ITEM.sub("", line, count=1).lstrip().startswith(">"))
+    return opened > 0
 
 
 def followed(text):
