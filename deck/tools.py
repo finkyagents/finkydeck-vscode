@@ -906,11 +906,11 @@ def heard(session_uuid):
 
 def last_reply(session_id, session_uuid):
     """The reply that ended an idle session's last turn, (when, whether it asks you something); None when that turn
-    may not be over: its job is active, has work in flight or cannot be read, or the conversation does not end on a
-    whole reply of Claude's. A tool call, its result, your next words and Claude Code's own (synthetic) words, such
+    may not be over: its job cannot be read, is active or has work in flight that is not a background helper (a turn
+    that ends while one still runs is over), or the conversation does not end on a whole reply of Claude's. A tool call, its result, your next words and Claude Code's own (synthetic) words, such
     as a usage limit's, are each followed by more."""
     state = job_state(session_id)
-    if not state or state.get("tempo") == "active" or in_flight(state):
+    if not state or not helpers_only(state) and (state.get("tempo") == "active" or in_flight(state)):
         return None
     row = next((row for row in reversed(transcript_rows(session_uuid) or []) if row.get("type") in ("user", "assistant")
                 and not row.get("isSidechain") and isinstance(row.get("message"), dict)), None)
@@ -924,9 +924,10 @@ def last_reply(session_id, session_uuid):
 
 
 def asks(words):
-    """Whether words to you end on a question mark, whatever Markdown or bracket closes after it. A question with
-    more words after it does not count: a finished task's summary often holds one, answered or left in its report."""
-    return words.rstrip("*_`~\"')] \n").endswith("?")
+    """Whether words to you end on a question mark, whatever Markdown emphasis or bracket closes after it. A question
+    that is quoted or in code, or has more words after it, does not count: a finished task's summary often holds one,
+    as the name of what it changed, or answered."""
+    return words.rstrip("*_~)] \n").endswith("?")
 
 
 def typed(content, blocks):
@@ -981,6 +982,15 @@ def in_flight(state):
     """Whether a job state names background work still running or queued, or names it in a way the deck cannot read."""
     pending = state.get("inFlight")
     return pending is not None and (not isinstance(pending, dict) or bool(pending.get("tasks") or pending.get("queued")))
+
+
+def helpers_only(state):
+    """Whether all the background work a job state names is helpers: subagents, with nothing queued for the session."""
+    pending = state.get("inFlight")
+    if not isinstance(pending, dict) or pending.get("queued"):
+        return False
+    kinds = pending.get("kinds")
+    return isinstance(kinds, list) and bool(kinds) and all(kind == "local_agent" for kind in kinds)
 
 
 def idle_job(state, sessions, cwd, task_id):
