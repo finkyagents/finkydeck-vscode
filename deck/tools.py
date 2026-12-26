@@ -910,7 +910,7 @@ def last_reply(session_id, session_uuid):
     that ends while one still runs is over), or the conversation does not end on a whole reply of Claude's. A tool call, its result, your next words and Claude Code's own (synthetic) words, such
     as a usage limit's, are each followed by more."""
     state = job_state(session_id)
-    if not state or not helpers_only(state) and (state.get("tempo") == "active" or in_flight(state)):
+    if not state or (not helpers_only(state) and (state.get("tempo") == "active" or in_flight(state))):
         return None
     row = next((row for row in reversed(transcript_rows(session_uuid) or []) if row.get("type") in ("user", "assistant")
                 and not row.get("isSidechain") and isinstance(row.get("message"), dict)), None)
