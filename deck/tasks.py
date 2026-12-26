@@ -1488,7 +1488,7 @@ def start(cfg, task, note="", labels=None):
     task.update(state="working", launched=time.time(), since=since, session_id=session_id, worker=agent.name, model=model, effort=effort)
     attempts.begin(task, "worker", agent.name, step_of(cfg, task), *asked_for(cfg, task), session=session_id)
     for key in ("reason", "waiting", "waiting_since", "waited", "asked", "asked_card", "heard", "session_uuid", "held_from", "overran", "uncollected",
-                "rate_limited", "limited_since", "woken", "wakes", "unwoken"):
+                "rate_limited", "limited_since", "woken", "wakes", "unwoken", "rested"):
         task.pop(key, None)
 
 
@@ -2661,7 +2661,7 @@ def step_working(cfg, task, listing):
         return
     task["session_uuid"] = session.get("sessionId") or task.get("session_uuid")
     check_cap(cfg, task)
-    now = worker(task).state(session)
+    now = turn_ended(task, session, worker(task).state(session))
     if now.word == "limited":
         stopped_at_limit(cfg, task, now.detail)
     elif now.word == "waiting":
@@ -2669,6 +2669,27 @@ def step_working(cfg, task, listing):
     else:
         back_at_work(task)
         follow_session(cfg, task, session, now)
+
+
+IDLE_PASSES = 3  # how many passes in a row must find a session idle on the same last words before its turn is over
+
+
+def turn_ended(task, session, now):
+    """What the session is doing, `now`, but for one that its listing still calls running after its turn ended
+    (Worker.rested): done, or waiting when its last words ask you something. A session is also idle for a moment
+    between a prompt and its turn, and just before its listing says how a turn ended, so one reading decides nothing."""
+    seen = task.pop("rested", None) or {}
+    reply = worker(task).rested(session) if now.word == "running" and not now.busy else None
+    if reply is None or reply[0] <= task.get("woken", 0):  # words from before a wake do not end the turn it starts
+        return now
+    at, asks = reply
+    if waiting(task) and at <= task.get("waiting_since", 0):
+        return now._replace(word="waiting", detail=waiting(task))  # it has said nothing since it began to wait on you
+    passes = seen["passes"] + 1 if seen.get("at") == at else 1
+    if passes < IDLE_PASSES:
+        task["rested"] = {"at": at, "passes": passes}
+        return now
+    return now._replace(word="waiting" if asks else "done")
 
 
 def check_cap(cfg, task):
@@ -2741,10 +2762,11 @@ def stopped_at_limit(cfg, task, limit):
 
 def note_waiting(task, now):
     """Keep what the session asked, so the card can show it beside the attach command. An open question
-    is read again on every pass: the job state can catch up after the listing says waiting. The task page
-    shows a question with its options' previews; the sidebar card gets it without."""
+    is read again on every pass: the job state can catch up after the listing says waiting. One that ended an
+    idle session's turn (turn_ended) is its last words, as its job state may still hold an earlier question. The task
+    page shows a question with its options' previews; the sidebar card gets it without."""
     agent = worker(task)
-    asked = agent.question(task["session_id"]) if agent.capabilities.live_questions else ""
+    asked = agent.question(task["session_id"]) if agent.capabilities.live_questions and now.busy else ""
     if asked:
         task["asked"] = redact.redact(asked)[-20_000:]
         task["asked_card"] = redact.redact(agent.question(task["session_id"], previews=False))[-20_000:]

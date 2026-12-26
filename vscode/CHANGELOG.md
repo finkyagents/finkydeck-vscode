@@ -49,6 +49,9 @@ tests it.
 - The page's token totals are what the worker transcripts available record, helpers included.
 - **Session output** shows every turn of a Copilot session, with what Copilot said and ran.
 - Usage limits are read and shown only for the agents your projects use.
+- A task whose Claude Code session has finished no longer stays **Working** until its time limit when Claude Code goes on
+  listing the session as working: the deck collects it after three passes, or shows it as waiting for you when its last
+  words end on a question.
 - After a task merges, the temporary files its Claude Code sessions left in Claude Code's own job folders are removed.
 
 **Setup**

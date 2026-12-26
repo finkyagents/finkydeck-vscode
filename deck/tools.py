@@ -904,8 +904,33 @@ def heard(session_uuid):
     return words, spoke
 
 
+def last_reply(session_id, session_uuid):
+    """The reply that ended an idle session's last turn, (when, whether it asks you something); None when that turn
+    may not be over: its job is active, has work in flight or cannot be read, or the conversation does not end on a
+    whole reply of Claude's. A tool call, its result, your next words and Claude Code's own (synthetic) words, such
+    as a usage limit's, are each followed by more."""
+    state = job_state(session_id)
+    if not state or state.get("tempo") == "active" or in_flight(state):
+        return None
+    row = next((row for row in reversed(transcript_rows(session_uuid) or []) if row.get("type") in ("user", "assistant")
+                and not row.get("isSidechain") and isinstance(row.get("message"), dict)), None)
+    if not row or row["type"] != "assistant":
+        return None
+    message = row["message"]
+    if message.get("stop_reason") != "end_turn" or message.get("model") == "<synthetic>":
+        return None
+    content = message.get("content")
+    return when(row), asks(typed(content, content if isinstance(content, list) else []))
+
+
+def asks(words):
+    """Whether words to you end on a question mark, whatever Markdown or bracket closes after it. A question with
+    more words after it does not count: a finished task's summary often holds one, answered or left in its report."""
+    return words.rstrip("*_`~\"')] \n").endswith("?")
+
+
 def typed(content, blocks):
-    """The text of a prompt you typed, from its content: a string, or text blocks."""
+    """The text of a prompt you typed, or of a reply, from its content: a string, or text blocks."""
     text = content if isinstance(content, str) else "\n".join(
         block.get("text", "") for block in blocks if block.get("type") == "text")
     return PASTED.sub("", text)  # what you pasted is your words as much as what you typed
@@ -952,12 +977,17 @@ def job_state(session_id):
     return state if isinstance(state, dict) else {}
 
 
+def in_flight(state):
+    """Whether a job state names background work still running or queued, or names it in a way the deck cannot read."""
+    pending = state.get("inFlight")
+    return pending is not None and (not isinstance(pending, dict) or bool(pending.get("tasks") or pending.get("queued")))
+
+
 def idle_job(state, sessions, cwd, task_id):
     """A finished turn can still have background work queued. Leave those files for the worker."""
     if not isinstance(state, dict) or state.get("state") not in ("done", "stopped"):
         return False
-    pending = state.get("inFlight")
-    if pending is not None and (not isinstance(pending, dict) or pending.get("tasks") or pending.get("queued")):
+    if in_flight(state):
         return False
     return (state.get("sessionId") in sessions and state.get("cwd") == str(cwd)
             and re.fullmatch(rf"deck-{task_id}-[0-9]+", str(state.get("name"))) is not None)
