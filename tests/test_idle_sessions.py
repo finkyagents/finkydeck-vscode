@@ -84,6 +84,44 @@ class LoopTest(IdleSessionTest):
         self.talk(self.said(60, "Fixed it."))
         self.assertEqual(self.idle(tasks.IDLE_PASSES)["state"], "testing")
 
+    def test_an_answer_and_its_turn_that_land_before_the_blocked_listing_is_handled_are_collected(self):
+        self.edit(self.started(), "one\n")
+        self.talk(self.said(-60, "Shall I fix the other one too?"))
+        listed_at = time.time()
+        while time.time() <= listed_at:  # the clock of Python before 3.13 on Windows moves every 15.6 ms
+            time.sleep(0.001)
+        answered = time.time() - self.began
+        self.talk(self.typed(answered, "No"), self.said(answered, "Then it is done."))
+        task, = self.tick("blocked", listed_at=listed_at)  # as the session was before the answer
+        self.assertEqual(tasks.waiting(task), "your input")
+        self.assertEqual(self.idle(tasks.IDLE_PASSES)["state"], "testing")
+
+    def test_a_finished_turn_is_collected_while_a_background_helper_still_runs(self):
+        self.edit(self.started(), "one\n")
+        self.talk(self.said(-60, "Added the file."))
+        self.job(tempo="active", inFlight={"tasks": 1, "queued": 0, "kinds": ["local_agent"]})
+        self.assertEqual(self.idle(tasks.IDLE_PASSES)["state"], "testing")
+
+    def overdue(self, by):
+        """Move the task's launch back, so that its stage_minutes ran out `by` seconds ago."""
+        task, = tasks.load_all()
+        tasks.save(task | {"launched": time.time() - self.cfg["stage_minutes"] * 60 - by})
+
+    def test_a_turn_seen_over_before_the_stage_deadline_is_not_stopped_while_it_is_confirmed(self):
+        self.edit(self.started(), "one\n")
+        self.talk(self.said(-60, "Added the file."))
+        self.idle()
+        self.overdue(1)
+        task = self.idle(tasks.IDLE_PASSES - 1)
+        self.assertEqual((task["state"], self.fake.stopped, task.get("overran")), ("testing", [], None))
+
+    def test_words_after_the_stage_deadline_do_not_put_it_off(self):
+        self.edit(self.started(), "one\n")
+        self.talk(self.said(-60, "Added the file."))
+        self.overdue(120)
+        task = self.idle()
+        self.assertEqual((self.fake.stopped, task["overran"]), (["id0"], self.cfg["stage_minutes"]))
+
     def test_a_session_idle_before_its_first_request_is_not_collected(self):
         self.edit(self.started(), "one\n")
         self.assertEqual(self.idle(PASSES)["state"], "working")  # no transcript yet
@@ -162,6 +200,10 @@ class RestedTest(IdleSessionTest):
             with self.subTest(state=state):
                 self.job(**state)
                 self.assertIsNone(self.rested())
+        for kinds, queued in ((["local_bash"], 0), (["local_agent", "local_bash"], 0), (["local_agent"], 1), ([], 0)):
+            with self.subTest(kinds=kinds, queued=queued):
+                self.job(inFlight={"tasks": 1, "queued": queued, "kinds": kinds})
+                self.assertIsNone(self.rested())
         (self.claude / "jobs" / "id0" / "state.json").unlink()
         self.assertIsNone(self.rested())
 
@@ -179,7 +221,8 @@ class RestedTest(IdleSessionTest):
 
     def test_last_words_that_end_on_a_question_mark_ask_the_owner(self):
         for text, asks in {"Done.\n\nShall I go on?": True, "**Shall I go on?** ": True, "(Shall I go on?)": True,
-                           "Was it slow? It is fast now.": False, "I have no questions.": False}.items():
+                           "Was it slow? It is fast now.": False,
+                           'Added the FAQ entry "How do I reset it?"': False, "Renamed it to `empty?`": False, "I have no questions.": False}.items():
             with self.subTest(text), patch.object(self, "rows", self.rows[:1]):
                 self.talk(self.said(-60, text))
                 self.assertEqual(self.rested()[1], asks)
