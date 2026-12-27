@@ -39,16 +39,20 @@ function rules(/** @type {string} */ css) {
   });
 }
 
-// Whether what a selector asks of the theme holds on the page of `theme`.
+// Whether what a selector asks of the theme holds on the page of `theme`. A way of asking that is not read
+// here fails the test: taken as no condition at all, it could hide what the page really shows.
 function inTheme(/** @type {string} */ selector, /** @type {string} */ theme) {
-  const asked = selector.matchAll(/(:not\()?(?:\.(vscode-[\w-]+)|\[data-vscode-theme-kind=["']?([\w-]+)["']?\])/g);
-  return [...asked].every(([, not, name, kind]) => (name ? KINDS[theme].includes(name) : KINDS[theme][0] === kind) !== Boolean(not));
+  const one = String.raw`(?:\.(vscode-[\w-]+)|\[\s*data-vscode-theme-kind\s*=\s*["']?([\w-]+)["']?\s*\])`;
+  const asked = new RegExp(String.raw`:not\(\s*${one}\s*\)|${one}`, "g");
+  assert.doesNotMatch(selector.replace(asked, ""), /vscode|\(/, `a theme selector this test cannot read: ${selector}`);
+  return [...selector.matchAll(asked)].every(([all, notName, notKind, name, kind]) =>
+    (notName || name ? KINDS[theme].includes(notName || name) : KINDS[theme][0] === (notKind || kind)) !== all.startsWith(":not("));
 }
 
 // What the rules give a code element with `name` as its class, the background as `background-color`.
 function codeStyle(/** @type {string} */ css, /** @type {string} */ name, /** @type {string} */ theme) {
-  const last = (/** @type {string} */ selector) => selector.split(/\s+/).at(-1) || "";
-  const weight = (/** @type {string} */ selector) => (selector.match(/\.|\[/g) || []).length * 100 + (selector.match(/(^|\s)[a-z]/g) || []).length;
+  const last = (/** @type {string} */ selector) => selector.replace(/\[[^\]]*\]/g, "[]").split(/\s+/).at(-1) || "";
+  const weight = (/** @type {string} */ selector) => (selector.match(/\.|\[/g) || []).length * 100 + (selector.replace(/\[[^\]]*\]/g, "[]").match(/(^|\s)[a-z]/g) || []).length;
   const wanted = ["code", ...(name ? [`.${name}`, `code.${name}`] : [])];
   /** @type {Record<string, string>} */
   const style = {};
