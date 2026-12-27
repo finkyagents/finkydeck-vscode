@@ -1956,6 +1956,39 @@ class RemoveTreeTest(unittest.TestCase):
         self.assertLess(time.monotonic() - began, 3)
 
 
+class FolderInTest(unittest.TestCase):
+    """system.make_folder_in and system.remove_in, on the system the tests run on."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root, self.outside = Path(temp.name).resolve() / "root", Path(temp.name).resolve() / "outside"
+        self.root.mkdir()
+        self.outside.mkdir()
+        (self.outside / "kept.txt").write_text("kept", encoding="utf-8")
+        self.held = system.open_folder(self.root)
+        self.addCleanup(system.close_folder, self.held)
+
+    def test_a_folder_is_made_only_where_nothing_is_not_even_a_link(self):
+        system.make_folder_in("new", self.held)
+        self.assertTrue((self.root / "new").is_dir())
+        (self.root / "link").symlink_to(self.outside, target_is_directory=True)
+        for name in ("new", "link"):
+            with self.subTest(name), self.assertRaises(FileExistsError):
+                system.make_folder_in(name, self.held)
+
+    def test_a_folder_a_file_or_a_link_is_removed_and_nothing_a_link_leads_to(self):
+        (self.root / "full" / "deep").mkdir(parents=True)
+        (self.root / "full" / "deep" / "link").symlink_to(self.outside, target_is_directory=True)
+        (self.root / "link").symlink_to(self.outside, target_is_directory=True)
+        (self.root / "file").write_text("x", encoding="utf-8")
+        for name in ("full", "link", "file", "missing"):
+            with self.subTest(name):
+                system.remove_in(name, self.held)
+                self.assertFalse(os.path.lexists(self.root / name))
+        self.assertEqual([path.name for path in self.outside.iterdir()], ["kept.txt"])
+
+
 # A command that starts a child, which notes its pid once it runs and then waits. A `stubborn` child ignores the
 # deck's request to end, SIGTERM or on Windows a Ctrl+Break, as one on a console of its own never gets it.
 WITH_CHILD = """import subprocess, sys, time
