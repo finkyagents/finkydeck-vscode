@@ -106,3 +106,10 @@ test("the harness's board has a card whose long repository name sits beside a de
   const long = rows.find((/** @type {any} */ r) => String(r.repo).split("/")[1].length > 30 && board.badges[r.item]);
   assert.ok(long, "a card with a long repository name has a task badge");
 });
+
+test("the harness draws the task page", async () => {
+  const { toView, send } = page("task");
+  send({ command: "ready" });
+  await until(() => toView.some((m) => m.command === "render"));
+  assert.ok(toView.some((m) => m.command === "render"), "the task page is drawn");
+});
