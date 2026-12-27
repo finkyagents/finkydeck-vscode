@@ -432,6 +432,35 @@ class TrustedPlacesTest(TrustTest):
         self.assertTrue(self.checkout_check(tree)["ok"])
         self.assertTrue(self.added_check(tree)["ok"])
 
+    def test_a_folder_pointing_straight_at_a_bare_repository_elsewhere_is_not_covered_by_it(self):
+        bare = self.root / "origin.git"
+        claims = self.root / "claims"
+        claims.mkdir()
+        (claims / ".git").write_text(f"gitdir: {bare.as_posix()}\n", encoding="utf-8", newline="\n")
+        self.trust(bare)
+        self.assert_untrusted(self.checkout_check(claims), claims)
+        self.assert_untrusted(self.added_check(claims), claims)
+
+    def test_a_folder_is_covered_by_the_bare_repository_it_holds(self):
+        nest = self.root / "nest"
+        tools.git("clone", "-q", "--bare", self.root / "origin.git", nest / ".bare", cwd=self.root)
+        (nest / ".git").write_text("gitdir: ./.bare\n", encoding="utf-8", newline="\n")
+        self.trust(nest / ".bare")
+        self.assertTrue(self.checkout_check(nest)["ok"])
+
+    def test_a_checkout_moved_while_it_is_checked_is_covered_by_its_own_record(self):
+        clone = git_checkout(self.root / "clone")
+        real = preflight.git_folders
+
+        def moved(root):
+            found = real(root)
+            root.rename(self.root / "moved")
+            return found
+
+        self.trust(clone)
+        with patch.object(preflight, "git_folders", moved):
+            self.assertTrue(self.checkout_check(clone)["ok"])
+
     def test_a_repository_git_cannot_read_is_covered_by_its_own_record(self):
         broken = self.root / "broken"
         (broken / "sub").mkdir(parents=True)
