@@ -333,6 +333,16 @@ class ClaimsTest(unittest.TestCase):
                 self.assertRegex(before, r"\*\*Manage\*\*[^.]*, then \*\*Trust\*\*")
                 self.assertNotIn("when VS Code asks", read(page))
 
+    def test_a_dismissed_banner_does_not_leave_a_setup_step_without_a_way_to_trust(self):
+        add = "FinkyDeck: Add workspace folder"
+        for page, title, step in (("docs/getting-started.md", "2. Start the deck", "Open **FinkyDeck**"),
+                                  ("docs/getting-started.md", "3. Add your project", add),
+                                  ("docs/first-task.md", "2. Add it to FinkyDeck", add)):
+            with self.subTest(page=page, title=title):
+                before, found, _ = " ".join(section(read(page), title).split()).partition(step)
+                self.assertTrue(found)
+                self.assertRegex(before, r"\*\*Restricted Mode\*\* in the Status Bar, then \*\*Trust\*\*")
+
     def test_both_troubleshooting_tables_have_the_same_row_for_restricted_mode(self):
         rows = [[line for line in section(read(page), title).splitlines() if line.startswith("|") and "Restricted Mode" in line]
                 for page, title in (("docs/getting-started.md", "When something is missing"),
@@ -340,6 +350,9 @@ class ClaimsTest(unittest.TestCase):
         self.assertEqual(len(rows[0]), 1)
         self.assertEqual(rows[0], rows[1])
         self.assertRegex(rows[0][0], r"not in the Activity Bar.*\*\*Manage\*\*[^.]*, then \*\*Trust\*\*")
+        # A task's worktree opens the same way, and there the answer is to leave it restricted.
+        self.assertRegex(rows[0][0], r"your own project's checkout.*\*\*Trust\*\*")
+        self.assertRegex(rows[0][0], r"Do not trust a task's worktree.*task page and its diffs")
 
     def test_the_test_sandbox_reaches_loopback(self):
         self.assertNotIn("cannot reach the network", read("vscode/README.md"))
