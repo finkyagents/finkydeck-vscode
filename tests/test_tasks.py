@@ -2218,9 +2218,10 @@ class TasksTest(ProjectTest):
 
         def replaced(name, folder, **kwargs):
             make(name, folder, **kwargs)
-            if name == self.beside(task).parent.name:
-                self.beside(task).parent.rmdir()
-                self.beside(task).parent.symlink_to(outside, target_is_directory=True)
+            if name.startswith(self.beside(task).parent.name):
+                made = self.beside(task).parent.with_name(name)
+                made.rmdir()
+                made.symlink_to(outside, target_is_directory=True)
 
         with patch("deck.system.make_folder_in", replaced):
             task, = self.tick()
@@ -2276,23 +2277,50 @@ class TasksTest(ProjectTest):
         tasks.reject(self.cfg, task)
         self.assertEqual((task["state"], mine.read_text(encoding="utf-8")), ("rejected", "mine"))
 
+    def test_a_folder_put_where_the_copy_goes_while_the_deck_makes_it_keeps_what_is_later_put_in_it(self):
+        self.with_skill()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        place, make = self.beside(task).parent, system.make_folder_in
+
+        def competed(name, folder, **kwargs):
+            make(name, folder, **kwargs)
+            if name.startswith(place.name):  # an empty folder takes the copy's place
+                with contextlib.suppress(FileNotFoundError):
+                    place.rmdir()
+                place.mkdir()
+
+        with patch("deck.system.make_folder_in", competed):
+            task, = self.tick()
+        mine = place / "mine.txt"
+        mine.write_text("mine", encoding="utf-8")
+        self.assertEqual((task["state"], self.fake.launched), ("held", []))
+        self.assertIn("is there already", task["reason"])
+        with self.assertRaisesRegex(tools.Hold, "is there already"):
+            tasks.start(self.cfg, task)
+        tasks.reject(self.cfg, task)
+        self.assertEqual(mine.read_text(encoding="utf-8"), "mine")
+        self.assertEqual([path.name for path in place.parent.iterdir()], [place.name])
+
     def test_a_folder_put_in_place_of_the_new_one_before_the_deck_opens_it_is_not_taken_for_its_own(self):
         self.with_skill()
         task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
-        make, swapped = system.make_folder_in, []
+        place, make, mine = self.beside(task).parent, system.make_folder_in, []
 
         def replaced(name, folder, **kwargs):
             make(name, folder, **kwargs)
-            if name == self.beside(task).parent.name:
-                swapped.append(self.replaced_copy(task))
+            if name.startswith(place.name):
+                made = place.with_name(name)
+                made.rename(Path(self.temp.name).resolve() / "moved-away")
+                made.mkdir()
+                mine.append(made / "mine.txt")
+                mine[0].write_text("mine", encoding="utf-8")
 
         with patch("deck.system.make_folder_in", replaced):
             task, = self.tick()
         self.assertEqual((task["state"], self.fake.launched), ("held", []))
         self.assertIn("is there already", task["reason"])
         tasks.reject(self.cfg, task)
-        self.assertEqual(swapped[0].read_text(encoding="utf-8"), "mine")
-        self.assertEqual([path.name for path in self.beside(task).parent.iterdir()], ["notes"])
+        self.assertEqual(mine[0].read_text(encoding="utf-8"), "mine")
 
     def test_a_folder_with_the_numbers_of_the_deleted_copy_keeps_what_it_holds(self):
         # A filesystem may give a new folder the numbers of one that was deleted, so they alone do not tell them apart.
