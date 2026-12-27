@@ -2260,6 +2260,26 @@ class TasksTest(ProjectTest):
         self.assertEqual(list(tasks.folder(task).glob("*-skills*")), [])
         self.assertEqual([path.name for path in self.beside(task).parent.parent.glob("*-skills*")], [f"deck-{task['id']}-skills"])
 
+    @unittest.skipIf(WINDOWS, "another volume is stood in for by names alone")
+    def test_on_another_volume_a_folder_that_took_the_new_ones_name_before_the_move_is_given_to_no_session(self):
+        self.with_skill()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        place = self.beside(task).parent
+        with self.on_another_volume():
+            apart = system.rename_new
+
+            def swapped(name, new, folder, source=None):
+                made = place.with_name(name)
+                if source is None and made.is_dir():
+                    made.rename(Path(self.temp.name).resolve() / "moved-away")
+                    (made / "deck-skills").mkdir(parents=True)
+                apart(name, new, folder, source)
+
+            with patch("deck.system.rename_new", swapped):
+                task, = self.tick()
+        self.assertEqual((task["state"], self.fake.launched), ("held", []))
+        self.assertIn("is there already", task["reason"])
+
     def test_a_folder_a_failed_start_left_in_the_decks_home_goes_with_the_task(self):
         self.with_skill()
         task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
