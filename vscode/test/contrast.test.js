@@ -128,8 +128,17 @@ test("a rule for one theme colours code only in that theme", () => {
   const css = `code { background: #f2f2f2; }
     body.vscode-light code { color: #000000; }
     body[data-vscode-theme-kind="vscode-high-contrast-light"] code { color: #111111; }
-    body:not(.vscode-high-contrast) code { background: #222222; }`;
+    body:not(.vscode-high-contrast) code { background: #222222; }
+    body[ data-vscode-theme-kind = "vscode-dark" ] code { color: #333333; }`;
   assert.deepEqual(codeStyle(css, "", "light"), { color: "#000000", background: "#222222" });
   assert.deepEqual(codeStyle(css, "", "hc"), { background: "#f2f2f2" });
   assert.deepEqual(codeStyle(css, "", "hc-light"), { color: "#111111", background: "#f2f2f2" });
+  assert.deepEqual(codeStyle(css, "", "dark"), { color: "#333333", background: "#222222" });
+});
+
+test("a theme selector the test cannot read fails it", () => {
+  for (const selector of ['body[data-vscode-theme-kind^="vscode-h"]', 'body[data-vscode-theme-id="Default Dark"]',
+    'body[class*="vscode-light"]', "body:not(.vscode-light.vscode-dark)", "body:where(.vscode-light)"]) {
+    assert.throws(() => codeStyle(`${selector} code { color: #000000; }`, "", "light"), /cannot read/, selector);
+  }
 });
