@@ -1803,10 +1803,12 @@ def place_beside(task, project, made):
         ignore(repo, name)
         if os.path.lexists(place):  # git answers for a folder below, which a link there is not
             raise Hold(there)
-        # Asked before any file is there, as of a folder: a rule of the project's .gitignore beats the deck's own,
-        # and what git does not ignore it can stage at once.
+        # Asked before any file is there: a rule of the project's .gitignore beats the deck's own, and what git does
+        # not ignore it can stage at once. Asked of a file in the folder, so rules for folders count, and not of the
+        # folder with a slash at its end, which git says is ignored whenever a rules file has a blank line that ends
+        # as Windows ends lines. On Windows the entry that `ignore` adds starts with such a line.
         try:
-            tools.git("check-ignore", "-q", "/".join((*WORKTREES, name, "")), cwd=repo)
+            tools.git("check-ignore", "-q", "/".join((*WORKTREES, name, f"{SKILLS_MARK}-{token}")), cwd=repo)
         except Hold as error:
             raise Hold(f"The project's ignore rules leave {place} in its git status, so the deck copies no skill "
                        "there: change the rule that includes it (git check-ignore -v names it), then Retry") from error
