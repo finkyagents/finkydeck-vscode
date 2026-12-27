@@ -928,7 +928,26 @@ def asks(words):
     that is quoted or in code, or has more words after it, does not count: a finished task's summary often holds one,
     as the name of what it changed, or answered."""
     words = words.rstrip("*_~)] \n")
-    return words.endswith("?") and not words.rsplit("\n", 1)[-1].lstrip().startswith(">")  # a block quote's line
+    return words.endswith("?") and not quoted(words)
+
+
+# Lines Markdown never reads as the next line of a paragraph, and the one kind more that ends a paragraph above it.
+NO_PARAGRAPH = re.compile(r"\s*(#{1,6}\s|```|~~~|([-*_])(\s*\2){2,}\s*$)")
+LIST_ITEM = re.compile(r"\s*([-+*]|1[.)])\s")
+
+
+def quoted(words):
+    """Whether the last line is a block quote's: marked with `>`, or carrying the quoted paragraph on without it."""
+    *earlier, last = words.split("\n")
+    if last.lstrip().startswith(">"):
+        return True
+    for line in [last, *reversed(earlier)]:
+        if line.lstrip().startswith(">"):
+            said = line.lstrip("> \t")
+            return bool(said) and not NO_PARAGRAPH.match(said)
+        if not line.strip() or NO_PARAGRAPH.match(line) or LIST_ITEM.match(line):
+            return False
+    return False
 
 
 def typed(content, blocks):
