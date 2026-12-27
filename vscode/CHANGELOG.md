@@ -66,6 +66,7 @@ tests it.
 - FinkyDeck has a mark of its own, two stacked cards with three connected nodes, in the Activity Bar, on its editor tabs
   and in the Marketplace.
 - The icon on the board, task, **New task** and **Settings** tabs is light on a dark theme. It was black on every theme.
+- Commands, paths and other code within text can be read in the High Contrast Light theme. They were white on light grey.
 
 **Guides**
 
