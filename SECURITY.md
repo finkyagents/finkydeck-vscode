@@ -260,6 +260,17 @@ Everything lives in the deck's home, `~/.finkydeck` (or `FINKYDECK_HOME`), creat
 Task worktrees live inside each project at `.claude/worktrees/deck-<id>`, kept out of the project's own
 git status.
 
+When the deck gives a Claude Code session a copy of its stage's skill, such as one from `skills_path`, the copy is
+beside the worktree, in `.claude/worktrees/deck-<id>-skills`, where your trust in the project covers it; a Copilot
+session's is in `tasks/<id>/`. These are instructions a session follows, so:
+
+- each task has a folder of its own, with mode 0700 on macOS, and its session is given that one alone. A session
+  that may write anywhere you can could change another task's copy, there as in the deck's home;
+- the deck removes the copy and makes it again from its source at every start, and removes it with the task. It
+  follows no link put in the folder's place, and holds the task when `.claude` or `.claude/worktrees` is a link;
+- the test sandbox reads the project, so a project's `test`, `lint` and `prepare` commands can read the copies in it.
+  Keep no secret in a skill.
+
 ## The package
 
 `python3 -m deck vscode` refuses to build a `.vsix` that holds a file that looks like a secret, or the

@@ -531,16 +531,18 @@ A tickets command that **Cut tickets** queued runs the skill it types, even when
 changed since. A session that resolves conflicts or fixes failing checks runs the deck's own brief and
 gets no skill, so a `skills_path` that is gone does not hold it.
 
-A skill found in `skills_path` is copied into the task's folder in the deck's home, as the `.claude/skills`
-of a folder named `deck-skills` that the worker gets with `--add-dir`, before any other added folder, and
-Claude Code loads the skills of such a folder. The copy is made again at every start. It is outside the
-worktree, so nothing of it is committed or shows in `git status`, and a session that writes in it changes no
-skill another session runs. A relative link in the skill is copied as the file it leads to; a link that
+A skill found in `skills_path` is copied into the project, beside the task's worktree, as the `.claude/skills` of
+the folder `.claude/worktrees/deck-<id>-skills/deck-skills`. The worker gets that folder with `--add-dir`, before
+any other added folder, and Claude Code loads the skills of such a folder. Claude Code refuses to start a background
+session with an added folder you have not trusted; your trust in the project covers this one. The copy is made
+again at every start, and removed when the task is merged, closed or rejected. It is outside the
+worktree and ignored by git, so nothing of it is committed or shows in `git status`, and a session that writes in it
+changes no skill another session runs. A relative link in the skill is copied as the file it leads to; a link that
 leads nowhere or round a loop is left out, and so is a link of a worktree's skill that leads out of the worktree. A worktree's skill whose folder or
 `SKILL.md` is a link out of the worktree holds the task. A `skills_path` that is not a folder holds the task.
 
-A Copilot worker gets the copy of a `skills_path` skill the same way, in the same `deck-skills` folder: its
-`.claude/skills` comes first in `COPILOT_SKILLS_DIRS`, the comma-separated list of folders Copilot loads
+A Copilot worker's copy of a `skills_path` skill is in a `deck-skills` folder too, but in the task's folder in the
+deck's home. Its `.claude/skills` comes first in `COPILOT_SKILLS_DIRS`, the comma-separated list of folders Copilot loads
 added skills from, ahead of any list your `pass_env` gives it, and every later turn of the session gets it
 too, as does the terminal **Attach** opens on the session. A deck home whose path has a comma holds the task, since Copilot splits the list there. Copilot loads
 the worktree's skills itself, so a skill found anywhere else is told by its name alone. Copilot runs a

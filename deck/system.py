@@ -419,6 +419,37 @@ def unlink_in(name, folder):
             raise OSError(errno.EACCES, f"Windows did not delete it (Windows error {last_error()})", name)
 
 
+def make_folder_in(name, folder):
+    """Make the folder `name`, this user's alone, in the folder open as `folder`. A FileExistsError when anything is
+    there already, a link too."""
+    if WINDOWS:
+        Path(path_in(folder, name)).mkdir(0o700)
+    else:
+        os.mkdir(name, 0o700, dir_fd=folder)
+
+
+def remove_in(name, folder):
+    """Remove `name`, a file or a folder with all it holds, from the folder open as `folder`; nothing when it is not
+    there. A link there goes, and nothing it leads to."""
+    try:
+        unlink_in(name, folder)
+        return
+    except FileNotFoundError:
+        return
+    except OSError:  # a folder, or on Windows a link to one
+        pass
+    if WINDOWS:
+        path = path_in(folder, name)
+        if is_link(os.lstat(path)):
+            Path(path).rmdir()  # the link: a folder put in its place meanwhile goes only when it is empty
+        else:
+            remove_tree(path)
+    elif shutil.rmtree.avoids_symlink_attacks:
+        shutil.rmtree(name, dir_fd=folder)
+    else:
+        raise OSError(errno.ENOSYS, "This Python removes no folder without following links")
+
+
 def plain_files(folder, held, most, size):
     """The plain files directly in `folder`, a folder that code the deck does not trust wrote to and may still be
     writing to: the contents of at most `most` of them, `size` bytes in all, by name, and the names of everything
