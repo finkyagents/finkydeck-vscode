@@ -418,18 +418,34 @@ def unlink_in(name, folder):
         set_information(handle, FILE_DISPOSITION_INFO, ctypes.c_ubyte(1), name)
 
 
-def delete_in(name, folder, folders=False):
-    """Delete the file, link or empty folder `name` in the folder open as `folder` on Windows, or with `folders` a
-    folder alone, through one handle that is found to be in the folder. A read-only one, which Windows does not
-    delete, is first made writable through that handle."""
-    with opened(open_entry(name, folder, DELETE | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ_WRITE, OPEN_AS_IS)) as handle:
+def delete_in(name, folder, made=None):
+    """Delete the file, link or empty folder `name` in the folder open as `folder` on Windows, through one handle that
+    is found to be in the folder. With `made`, only the folder it identifies (identity), and no link, as that handle
+    shows it: one put in its place is an OSError and is not changed. A read-only one, which Windows does not delete,
+    is first made writable through that handle."""
+    handle = open_entry(name, folder, DELETE | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ_WRITE, OPEN_AS_IS)
+    try:
+        descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY)  # for identity; closing it closes the handle
+    except BaseException:
+        advapi32().CloseHandle(handle)
+        raise
+    try:
         attributes = file_kind(handle)[0]
-        if folders and not attributes & stat.FILE_ATTRIBUTE_DIRECTORY:
-            raise OSError(errno.ENOTDIR, "Not a folder", name)
+        if made is not None:
+            refuse_other(descriptor, attributes, made, name)
         if attributes & stat.FILE_ATTRIBUTE_READONLY:
             writable = BasicInfo(attributes=stat.FILE_ATTRIBUTE_NORMAL)  # its times, left 0, stay as they are
             set_information(handle, FILE_BASIC_INFO, writable, name)
         set_information(handle, FILE_DISPOSITION_INFO, ctypes.c_ubyte(1), name)
+    finally:
+        os.close(descriptor)
+
+
+def refuse_other(descriptor, attributes, made, name):
+    """An OSError unless `descriptor`, whose file has `attributes`, is the folder `made` identifies and no link."""
+    link = attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    if link or not attributes & stat.FILE_ATTRIBUTE_DIRECTORY or identity(descriptor) != made:
+        raise OSError(errno.ELOOP, "Another was put in the folder's place", name)
 
 
 def set_information(handle, kind, value, name):
@@ -495,24 +511,26 @@ def identity(folder):
 
 def remove_made(name, folder, made, mark):
     """Remove the folder `name`, with all it holds, from the folder open as `folder`, if it is the one `made`
-    identifies (identity) and it holds the file `mark`, (its name, what it holds): a folder made once that one was
-    deleted can be given its identity. Anything else by that name, or nothing, is left alone. What goes is removed
-    from inside the folder held open, so one put at `name` meanwhile loses nothing. An empty folder with that identity
-    goes without the file, which is removed last: a removal that failed is finished by the next."""
-    file, words = mark
+    identifies (identity) and it holds the empty file `mark`: a folder made once that one was deleted can be given
+    its identity. Its name alone marks, so it is there whole or not at all. Anything else by that name, or nothing,
+    is left alone. What goes is removed from inside the folder held open, so one put at `name` meanwhile loses
+    nothing. An empty folder with that identity goes without the file, which is removed last: a removal that failed
+    is finished by the next."""
 
-    def ours(inner):
-        return identity(inner) == made and (not names_in(inner) or plain_file(file, len(words), inner) == words)
+    def marked(inner):
+        return identity(inner) == made and plain_file(mark, 0, inner) is not None
 
     def empty(inner):
-        for entry in sorted(names_in(inner), key=lambda entry: entry == file):
+        for entry in sorted(names_in(inner), key=lambda entry: entry == mark):
             remove_in(entry, inner)
 
-    # The folder itself goes by its name, so it is looked at again once empty: another may have taken the name. What
-    # takes it after that look goes only if it is an empty folder, as no system removes a folder by what identifies it.
-    if in_folder_named(name, folder, ours, empty) and in_folder_named(name, folder, lambda inner: identity(inner) == made):
+    in_folder_named(name, folder, marked, empty)
+    # The folder itself goes by its name, so it is looked at again once empty: another may have taken the name. It goes
+    # only by an operation that removes nothing but an empty folder, so whatever gains a file meanwhile stays. What
+    # takes the name after that look goes only if it is an empty folder: rmdir removes nothing by what identifies it.
+    if in_folder_named(name, folder, lambda inner: identity(inner) == made and not names_in(inner)):
         if WINDOWS:
-            delete_in(name, folder, folders=True)
+            delete_in(name, folder, made)
         else:
             os.rmdir(name, dir_fd=folder)
 

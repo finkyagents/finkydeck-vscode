@@ -1723,7 +1723,8 @@ def skills_root(project):
 WORKTREES = (".claude", "worktrees")  # the folders of a project that lead to its tasks' worktrees
 
 
-# The file, beside ADDED_SKILLS in such a folder, whose words the task records: the folder is the deck's while it has them.
+# How the name of the empty file beside ADDED_SKILLS in such a folder starts. The task records the rest of it: the
+# folder is the deck's while it has that file.
 SKILLS_MARK = "made-by-deck"
 
 
@@ -1757,13 +1758,13 @@ def withdraw(task):
         return
     repo, token, *identity = made
     with contextlib.suppress(FileNotFoundError), worktrees_of(repo) as held:
-        system.remove_made(beside(task), held, identity, (SKILLS_MARK, token.encode()))
+        system.remove_made(beside(task), held, identity, f"{SKILLS_MARK}-{token}")
     del task["skills_in"]
 
 
 def place_beside(task, project, made):
     """Copy the folder `made`, as ADDED_SKILLS, into a new folder that `beside` names in the project, and return the
-    copy's path. Which folder it is, and the words of the SKILLS_MARK file put in it, are noted in the task, for
+    copy's path. Which folder it is, and the name of the SKILLS_MARK file put in it, are noted in the task, for
     withdraw. It is made, checked and filled through folders held open, so nothing put in place of one meanwhile is
     written to (on Windows, see open_no_reparse for what a create by path leaves open). A Hold when something is there
     already, or when git would not ignore it."""
@@ -1778,7 +1779,9 @@ def place_beside(task, project, made):
         except FileExistsError as error:
             raise Hold(there) from error
         with system.held_folder(name, dir_fd=held) as inner:
-            if system.names_in(inner):  # the new folder is empty: another was put in its place before it opened
+            # The new folder is empty, so one that is not was put in its place before it opened. An empty one put there
+            # cannot be told from it: the call that makes a folder here does not hand it back already open.
+            if system.names_in(inner):
                 raise Hold(there)
             token = secrets.token_hex(16)
             task["skills_in"] = [str(repo), token, *system.identity(inner)]
@@ -1789,9 +1792,7 @@ def place_beside(task, project, made):
             except Hold as error:
                 raise Hold(f"The project's ignore rules leave {place} in its git status, so the deck copies no skill "
                            "there: change the rule that includes it (git check-ignore -v names it), then Retry") from error
-            mark = system.open_no_follow(SKILLS_MARK, os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=inner)
-            with os.fdopen(mark, "wb") as file:
-                file.write(token.encode())
+            os.close(system.open_no_follow(f"{SKILLS_MARK}-{token}", os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=inner))
             copy_into(made, ADDED_SKILLS, inner)
     return place / ADDED_SKILLS
 
