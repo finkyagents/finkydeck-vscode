@@ -142,7 +142,7 @@ Every setting is described in [the settings guide](../docs/settings.md).
 
 | What you see | What to do |
 |---|---|
-| FinkyDeck is not in the Activity Bar, its commands are missing, or its sidebar is empty | VS Code opened the folder in Restricted Mode, which it may do with no question. If you trust the folder's code, choose **Manage** in the banner at the top, or **Restricted Mode** in the Status Bar, then **Trust**. The window must be a local one |
+| FinkyDeck is not in the Activity Bar, its commands are missing, or its sidebar is empty | VS Code opened the folder in Restricted Mode, which it may do with no question. If this is your own project's checkout and you trust its code, choose **Manage** in the banner at the top, or **Restricted Mode** in the Status Bar, then **Trust**. The window must be a local one. Do not trust a task's worktree: use the task page and its diffs instead |
 | *The deck needs Python 3.11 or newer, and none was found* | Install one (`brew install python@3.12` on macOS, `winget install Python.Python.3.12` on Windows), or set `finkydeck.python` to one |
 | *Something holds http://127.0.0.1:8770 but does not answer as the deck* | Another program has the port: stop it, or set `port` in `config.toml` and `finkydeck.url` to match. If it is a deck that hangs, run **Force stop the deck (by its pid)** |
 | *The deck did not answer within 15 seconds (finkydeck.startTimeoutSeconds)* | Press **Show log** on the notice. A slow machine may need a larger `finkydeck.startTimeoutSeconds` |
