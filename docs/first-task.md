@@ -141,8 +141,10 @@ project until both are right: a task starts from what GitHub has.
 
 ## 2. Add it to FinkyDeck
 
-1. Open the `first-task` folder in VS Code, trust it, and run **FinkyDeck: Add workspace folder as project**. Keep
-   the name `first-task`.
+1. Open the `first-task` folder in VS Code and trust it. A new folder may open in Restricted Mode with no question,
+   only a banner at the top of the window, and FinkyDeck is not in the Activity Bar until you trust the folder: choose
+   **Manage** in the banner, then **Trust**. Then run **FinkyDeck: Add workspace folder as project**. Keep the name
+   `first-task`.
 2. Finish what **Setup** in the sidebar lists. Install the GitHub App on `first-task`. **Create labels** adds the
    deck's labels to that repository; a task is held until they are there. With Claude Code as the worker, **Trust
    folder** has you accept its prompt for this folder. A row about a personal account's Projects board is optional:
