@@ -179,6 +179,19 @@ class LoopTest(IdleSessionTest):
             with self.subTest(words=words):
                 self.assertFalse(tools.asks(words))
 
+    def test_a_turn_that_ended_under_a_nested_quote_of_equals_signs_is_collected(self):
+        self.edit(self.started(), "one\n")
+        self.talk(self.said(-60, "> Notes from the FAQ\n> > ===\nHow do I reset my password?"))
+        self.assertEqual(self.idle(tasks.IDLE_PASSES)["state"], "testing")
+
+    def test_a_quoted_underline_is_a_heading_only_at_the_depth_of_the_quoted_paragraph(self):
+        for words in ("> > The old entry\n> > ===\nShall I keep it?", "> > The old\n> entry\n> > ===\nShall I keep it?"):
+            with self.subTest(words=words):
+                self.assertTrue(tools.asks(words))
+        for words in ("> Notes\n> > ===\nshall I?", "> > The old entry\n> ===\nshall I?"):
+            with self.subTest(words=words):
+                self.assertFalse(tools.asks(words))
+
     def test_only_a_line_that_carries_a_quoted_paragraph_on_is_quoted(self):
         for words in ("> **How do I reset**\n  my password?", "> one\ntwo\nthree?", "> - How do I reset\nmy password?"):
             with self.subTest(words=words):
