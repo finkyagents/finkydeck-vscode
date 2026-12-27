@@ -27,3 +27,12 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+    ignore:
+      # The types are those of the oldest VS Code that engines.vscode in package.json accepts, and of the Node.js
+      # that VS Code runs the extension on. Newer ones would let through a call that fails there.
+      - dependency-name: "@types/vscode"
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # TypeScript 7 has no parser to call from JavaScript, which test/names.test.js reads the scripts with.
+      - dependency-name: typescript
+        versions: [">=7"]
