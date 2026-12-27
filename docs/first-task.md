@@ -149,7 +149,8 @@ project until both are right: a task starts from what GitHub has.
    leave it.
 3. Open **FinkyDeck: Settings** and find `first-task` under **Projects**. Each field shows its key beside its name:
    - `test`: enter `python3 -m unittest -v`. It is empty at first, and with it empty the deck runs no tests.
-   - `worker.agent`: `claude` or `copilot`, one you are signed in to.
+   - `worker.agent`: `claude` or `copilot`, one you are signed in to. Until you choose, this and the next field show
+     what the deck uses, such as `The deck's (claude)`.
    - `reviewer.agent`: an agent you are signed in to, or press **No review**. The deck may have picked a reviewer when
      it first started. If that one is missing or signed out, the task is held once its tests pass.
 
