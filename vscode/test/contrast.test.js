@@ -142,7 +142,8 @@ test("a rule for one theme colours code only in that theme", () => {
 
 test("a theme selector the test cannot read fails it", () => {
   for (const selector of ['body[data-vscode-theme-kind^="vscode-h"]', 'body[data-vscode-theme-id="Default Dark"]',
-    'body[class*="vscode-light"]', "body:not(.vscode-light.vscode-dark)", "body:where(.vscode-light)"]) {
+    'body[class*="vscode-light"]', "body:not(.vscode-light.vscode-dark)", "body:where(.vscode-light)",
+    "body:not(.vscode-light, .vscode-high-contrast-light)"]) {
     assert.throws(() => codeStyle(`${selector} code { color: #000000; }`, "", "light"), /cannot read/, selector);
   }
 });
