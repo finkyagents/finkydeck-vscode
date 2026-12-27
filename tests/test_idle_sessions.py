@@ -158,6 +158,22 @@ class LoopTest(IdleSessionTest):
         self.talk(self.said(-60, "Updated the FAQ entry:\n\n> How do I reset my password?"))
         self.assertEqual(self.idle(tasks.IDLE_PASSES)["state"], "testing")
 
+    def test_a_turn_that_ended_on_a_wrapped_quoted_question_is_collected(self):
+        self.edit(self.started(), "one\n")
+        self.talk(self.said(-60, "Updated the FAQ entry:\n\n> How do I reset\nmy password?"))
+        self.assertEqual(self.idle(tasks.IDLE_PASSES)["state"], "testing")
+
+    def test_only_a_line_that_carries_a_quoted_paragraph_on_is_quoted(self):
+        for words in ("> **How do I reset**\n  my password?", "> one\ntwo\nthree?", "> - How do I reset\nmy password?"):
+            with self.subTest(words=words):
+                self.assertFalse(tools.asks(words))
+        for words in ("> The old entry.\n\nShall I keep it?", "> The old entry.\n>\nShall I keep it?",
+                      "> The old entry.\n- Shall I keep it?", "> The old entry.\n1. Shall I keep it?",
+                      "> # The old entry\nShall I keep it?", "> The old entry.\n## Next\nShall I keep it?",
+                      "> ```\n> code\n> ```\nShall I keep it?", "> The old entry.\n---\nShall I keep it?"):
+            with self.subTest(words=words):
+                self.assertTrue(tools.asks(words))
+
     def test_only_idle_passes_in_a_row_on_the_same_words_count(self):
         self.edit(self.started(), "one\n")
         self.talk(self.said(-60, "Added the file."))
