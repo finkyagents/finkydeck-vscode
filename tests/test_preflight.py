@@ -385,6 +385,10 @@ class TrustedPlacesTest(TrustTest):
         claims.mkdir()
         (claims / ".git").write_bytes((known / ".git").read_bytes())  # the repository's path back names the other folder
         self.assert_untrusted(self.added_check(claims), claims)
+        self.assert_untrusted(self.checkout_check(claims), claims)
+        (claims / ".git").write_text(f"gitdir: {(self.repo / '.git').as_posix()}\n", encoding="utf-8", newline="\n")
+        self.assert_untrusted(self.added_check(claims), claims)
+        self.assert_untrusted(self.checkout_check(claims), claims)
         # Git's folder for it, outside the repository, names the repository and the folder alike.
         kept = self.root / "kept"
         kept.mkdir()
@@ -394,8 +398,29 @@ class TrustedPlacesTest(TrustTest):
         (claims / ".git").write_text(f"gitdir: {kept.as_posix()}\n", encoding="utf-8", newline="\n")
         self.assertEqual(Path(tools.git("rev-parse", "--git-common-dir", cwd=claims).strip()).resolve(), self.repo / ".git")
         self.assert_untrusted(self.added_check(claims), claims)
+        self.assert_untrusted(self.checkout_check(claims), claims)
         (self.git_folder(known) / "gitdir").unlink()
         self.assert_untrusted(self.added_check(known), known)
+        self.assert_untrusted(self.checkout_check(known), known)
+
+    def test_a_worktree_whose_path_back_runs_into_a_loop_of_links_is_not_covered(self):
+        self.trust(self.repo)
+        tree = self.worktree(self.root / "beside")
+        loop = self.root / "loop"
+        loop.symlink_to(loop, target_is_directory=True)
+        (self.git_folder(tree) / "gitdir").write_text(f"{(loop / '.git').as_posix()}\n", encoding="utf-8", newline="\n")
+        self.assert_untrusted(self.added_check(tree), tree)
+        self.assert_untrusted(self.checkout_check(tree), tree)
+
+    def test_a_checkout_named_in_another_case_is_still_its_repository_s_own(self):
+        tree = self.worktree(self.root / "beside")
+        miscased = [folder.with_name(folder.name.upper()) for folder in (self.repo, tree)]
+        if not miscased[0].exists():
+            self.skipTest("this filesystem tells letter cases apart")
+        self.trust(self.repo)
+        for folder in miscased:
+            with self.subTest(folder=folder):
+                self.assertTrue(self.checkout_check(folder)["ok"])
 
     def test_a_worktree_of_a_bare_repository_is_covered_by_the_repository_s_own_folder(self):
         bare = self.root / "origin.git"
