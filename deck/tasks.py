@@ -1488,7 +1488,7 @@ def start(cfg, task, note="", labels=None):
     task.update(state="working", launched=time.time(), since=since, session_id=session_id, worker=agent.name, model=model, effort=effort)
     attempts.begin(task, "worker", agent.name, step_of(cfg, task), *asked_for(cfg, task), session=session_id)
     for key in ("reason", "waiting", "waiting_since", "waited", "asked", "asked_card", "heard", "session_uuid", "held_from", "overran", "uncollected",
-                "rate_limited", "limited_since", "woken", "wakes", "unwoken"):
+                "rate_limited", "limited_since", "woken", "wakes", "unwoken", "rested"):
         task.pop(key, None)
 
 
@@ -2626,11 +2626,11 @@ def wake_rate_limited(cfg, task):
     task.setdefault("history", []).append({"at": time.time(), "text": "Usage limit reset: told the session to continue"})
 
 
-def step(cfg, task, listing):
-    """Move one started task as far as it can go right now."""
+def step(cfg, task, listing, listed_at):
+    """Move one started task as far as it can go right now. `listed_at` is when `listing` was read."""
     state = task["state"]
     if state == "working":
-        step_working(cfg, task, listing)
+        step_working(cfg, task, listing, listed_at)
     elif state == "answered":
         step_answered(task, listing)
     elif state == "reviewing":
@@ -2651,7 +2651,7 @@ def pr_wait(task):
     return 60 if task.get("checks", "running") == "running" else 300
 
 
-def step_working(cfg, task, listing):
+def step_working(cfg, task, listing, listed_at):
     """A working task: follow its session, which may be running, waiting on you, stopped at a usage limit,
     finished, or gone."""
     session = listed(task, listing)
@@ -2661,14 +2661,35 @@ def step_working(cfg, task, listing):
         return
     task["session_uuid"] = session.get("sessionId") or task.get("session_uuid")
     check_cap(cfg, task)
-    now = worker(task).state(session)
+    now = turn_ended(task, session, worker(task).state(session))
     if now.word == "limited":
         stopped_at_limit(cfg, task, now.detail)
     elif now.word == "waiting":
-        note_waiting(task, now)
+        note_waiting(task, now, listed_at)
     else:
         back_at_work(task)
         follow_session(cfg, task, session, now)
+
+
+IDLE_PASSES = 3  # how many passes in a row must find a session idle on the same last words before its turn is over
+
+
+def turn_ended(task, session, now):
+    """What the session is doing, `now`, but for one that its listing still calls running after its turn ended
+    (Worker.rested): done, or waiting when its last words ask you something. A session is also idle for a moment
+    between a prompt and its turn, and just before its listing says how a turn ended, so one reading decides nothing."""
+    seen = task.pop("rested", None) or {}
+    reply = worker(task).rested(session) if now.word == "running" and not now.busy else None
+    if reply is None or reply[0] <= task.get("woken", 0):  # words from before a wake do not end the turn it starts
+        return now
+    at, asks = reply
+    if waiting(task) and at <= task.get("waiting_since", 0):
+        return now._replace(word="waiting", detail=waiting(task))  # it has said nothing since it began to wait on you
+    passes = seen["passes"] + 1 if seen.get("at") == at else 1
+    if passes < IDLE_PASSES:
+        task["rested"] = {"at": at, "passes": passes}
+        return now
+    return now._replace(word="waiting" if asks else "done")
 
 
 def check_cap(cfg, task):
@@ -2739,12 +2760,14 @@ def stopped_at_limit(cfg, task, limit):
     wake_rate_limited(cfg, task)
 
 
-def note_waiting(task, now):
+def note_waiting(task, now, listed_at):
     """Keep what the session asked, so the card can show it beside the attach command. An open question
-    is read again on every pass: the job state can catch up after the listing says waiting. The task page
-    shows a question with its options' previews; the sidebar card gets it without."""
+    is read again on every pass: the job state can catch up after the listing says waiting. One that ended an
+    idle session's turn (turn_ended) is its last words, as its job state may still hold an earlier question. The task
+    page shows a question with its options' previews; the sidebar card gets it without. The wait counts from when the
+    listing was read: the owner may have answered, and the turn ended, before this pass got to the task."""
     agent = worker(task)
-    asked = agent.question(task["session_id"]) if agent.capabilities.live_questions else ""
+    asked = agent.question(task["session_id"]) if agent.capabilities.live_questions and now.busy else ""
     if asked:
         task["asked"] = redact.redact(asked)[-20_000:]
         task["asked_card"] = redact.redact(agent.question(task["session_id"], previews=False))[-20_000:]
@@ -2752,7 +2775,7 @@ def note_waiting(task, now):
         task["asked"] = redact.redact(agent.conversation(task["session_uuid"])[0])[-20_000:]
         task.pop("asked_card", None)
     task["waiting"] = now.detail or "your input"
-    task.setdefault("waiting_since", time.time())
+    task.setdefault("waiting_since", listed_at)
 
 
 def back_at_work(task):
@@ -2784,8 +2807,7 @@ def follow_session(cfg, task, session, now):
         unresolved(cfg, task, f"The resolve session {now.word}" + (f": {why}" if why else "") + ".")
     elif now.word in ("failed", "stopped"):
         raise Hold(refused(task, now) or f"The background session {now.word}")
-    elif time.time() - task["launched"] - task.get("waited", 0) > cfg["stage_minutes"] * 60:
-        # Time spent waiting for the owner does not count against stage_minutes.
+    elif overdue(cfg, task):
         worker(task).stop(session["id"], passed_env(cfg))
         if not reported(task):
             raise Hold(f"The session ran longer than {cfg['stage_minutes']} minutes and was stopped")
@@ -2793,6 +2815,14 @@ def follow_session(cfg, task, session, now):
         # the session had finished, instead of holding a task whose work is done.
         collect_report(cfg, task)
         task["overran"] = cfg["stage_minutes"]
+
+
+def overdue(cfg, task):
+    """Whether a working session has run past stage_minutes, and no turn of it that ended in time is still being
+    confirmed (turn_ended), which takes IDLE_PASSES passes at most."""
+    # Time spent waiting for the owner does not count against stage_minutes.
+    deadline = task["launched"] + task.get("waited", 0) + cfg["stage_minutes"] * 60
+    return time.time() > deadline and not (task.get("rested") and task["rested"]["at"] <= deadline)
 
 
 def step_answered(task, listing):
@@ -2995,7 +3025,7 @@ def move(cfg, task, run):
             f"no free slot, {cfg['max_parallel']} of {cfg['max_parallel']} in use")
     elif task["state"] != "queued":
         resuming = task.get("review_hold") and task["state"] == "reviewing"
-        step(cfg, task, run["listing"])
+        step(cfg, task, run["listing"], run["listed_at"])
         if resuming and uses_slot(task):
             run["slots"] -= 1
     elif (run["slots"] > 0 and not run["paused"] and (goes_on(task) or not held_back(cfg, task, run["hold"]))

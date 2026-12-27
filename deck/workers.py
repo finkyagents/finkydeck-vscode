@@ -64,6 +64,12 @@ class Worker(Protocol):
     def state(self, session):
         """A State for one entry of `sessions`."""
 
+    def rested(self, session):
+        """For an entry of `sessions` that `state` calls running with no turn under way: when its last words ended a
+        turn, and whether they ask the owner something, (time, bool). None when a turn may be about to start, and for
+        an agent whose state always says that a turn is over."""
+        return None
+
     def question(self, session_id, previews=True):
         """What a waiting session asks the owner; previews=False leaves out the shapes its options lead to."""
 
@@ -148,6 +154,13 @@ class Claude(Worker):
         if word == "blocked" or status == "waiting":
             return State("waiting", session.get("waitingFor") or "", busy, ended)
         return State(word if word in ("done", "failed", "stopped") else "running", "", busy, ended)
+
+    def rested(self, session):
+        """Claude Code can leave a session `working` after its turn, as it has after one that an answer to its question
+        started. Only its status then says that it is idle."""
+        if (session.get("state"), session.get("status")) != ("working", "idle"):
+            return None
+        return tools.last_reply(session["id"], session.get("sessionId"))
 
     def question(self, session_id, previews=True):
         return tools.waiting_on(session_id, previews)
