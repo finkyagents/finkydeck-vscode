@@ -1799,6 +1799,10 @@ def place_beside(task, project, made):
                 withdraw(task)
             raise Hold(f"The project's ignore rules leave {place} in its git status, so the deck copies no skill "
                        "there: change the rule that includes it (git check-ignore -v names it), then Retry") from error
+        # What was moved there is whatever had the new folder's name by then, so it is looked at before a session is.
+        with system.held_folder(name, dir_fd=held) as inner:
+            if system.identity(inner) != task["skills_in"][2:] or f"{SKILLS_MARK}-{token}" not in system.names_in(inner):
+                raise Hold(there)
     return place / ADDED_SKILLS
 
 
