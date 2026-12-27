@@ -8,6 +8,7 @@ Anything unexpected parks the task as held, with the reason.
 """
 import codecs
 import contextlib
+import errno
 import functools
 import itertools
 import json
@@ -1760,42 +1761,32 @@ def withdraw(task):
     with contextlib.suppress(FileNotFoundError), worktrees_of(repo) as held:
         for name in (beside(task), staging(task, token)):  # one of the two, as the start got
             system.remove_made(name, held, identity, f"{SKILLS_MARK}-{token}")
+    system.remove_tree(folder(task).absolute() / staging(task, token))  # what a failed start left in the deck's home
     del task["skills_in"]
 
 
 def staging(task, token):
-    """The name under which the deck makes the folder that `beside` names, before it moves it there."""
+    """The name under which the deck makes the folder that `beside` names, before it moves it there (publish)."""
     return f"{beside(task)}-{token[:8]}"
 
 
 def place_beside(task, project, made):
     """Copy the folder `made`, as ADDED_SKILLS, into a new folder that `beside` names in the project, and return the
     copy's path. Which folder it is, and the name of the SKILLS_MARK file put in it, are noted in the task, for
-    withdraw. It is made and marked under a name of its own (staging), then moved to its place only if nothing is
-    there, so a folder that another put there is never taken for it. It is checked and filled through folders held
-    open, so nothing put in place of one meanwhile is written to (on Windows, see open_no_reparse for what a create
-    by path leaves open). A Hold when something is there already, or when git would not ignore it."""
+    withdraw. It is whole and marked before it is moved to its place (publish), and moved only if nothing is there, so
+    a folder that another put there is never taken for it. A Hold when something is there already, or when git would
+    not ignore it."""
     repo = Path(project["path"]).absolute()
     name = beside(task)
     place = repo.joinpath(*WORKTREES, name)
     there = f"{place} is there already, and the deck did not make it for this task: move or remove it, then Retry"
     token = secrets.token_hex(16)
-    mark, first = f"{SKILLS_MARK}-{token}", staging(task, token)
     with worktrees_of(repo, make=True) as held:
         if "skills_in" in task:  # withdraw could not remove the last one, whose record a new one would take
             raise Hold(there)
         ignore(repo, name)
-        system.make_folder_in(first, held)
-        with system.held_folder(first, dir_fd=held) as inner:
-            # The new folder is empty, so one that is not was put in its place before it opened.
-            if system.names_in(inner):
-                raise Hold(there)
-            made_as = system.identity(inner)
-            task["skills_in"] = [str(repo), token, *made_as]
-            save(task)  # at once: a folder the task does not record is one the deck never removes
-            os.close(system.open_no_follow(mark, os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=inner))
         try:
-            system.rename_new(first, name, held)  # not while it is held: Windows renames no folder held open
+            publish(task, [str(repo), token], made, held, there)
         except FileExistsError as error:
             with contextlib.suppress(OSError):  # else the next start, or the task's end, removes it
                 withdraw(task)
@@ -1808,11 +1799,43 @@ def place_beside(task, project, made):
                 withdraw(task)
             raise Hold(f"The project's ignore rules leave {place} in its git status, so the deck copies no skill "
                        "there: change the rule that includes it (git check-ignore -v names it), then Retry") from error
-        with system.held_folder(name, dir_fd=held) as inner:
-            if system.identity(inner) != made_as:
-                raise Hold(there)
-            copy_into(made, ADDED_SKILLS, inner)
     return place / ADDED_SKILLS
+
+
+def publish(task, record, made, held, there):
+    """Move a new folder that holds a copy of `made` to the place `beside` names in the folder of worktrees open as
+    `held`. It is made in the task's own folder, in the deck's home, so a process that may write in the project and
+    not there can put nothing in its place before the move. No folder is moved from one volume to another: for a
+    project on another one than the deck's home, it is made in `held`."""
+    with system.held_folder(folder(task).absolute()) as own:
+        first = assemble(task, record, made, own, there)
+        try:
+            system.rename_new(first, beside(task), held, own)
+            return
+        except OSError as error:
+            if error.errno != errno.EXDEV:
+                raise
+        system.remove_in(first, own)
+    system.rename_new(assemble(task, record, made, held, there), beside(task), held)
+
+
+def assemble(task, record, made, parent, there):
+    """Make a folder in the folder open as `parent`, under the name `staging` gives, with the mark and a copy of
+    `made` as ADDED_SKILLS, and return that name. `record` is the project's path and the mark's token, which the
+    task notes with what identifies the folder. It is checked and filled through folders held open, so nothing put in
+    place of one meanwhile is written to (on Windows, see open_no_reparse for what a create by path leaves open)."""
+    token = record[1]
+    first = staging(task, token)
+    system.make_folder_in(first, parent)
+    with system.held_folder(first, dir_fd=parent) as inner:
+        # The new folder is empty, so one that is not was put in its place before it opened.
+        if system.names_in(inner):
+            raise Hold(there)
+        task["skills_in"] = [*record, *system.identity(inner)]
+        save(task)  # at once: a folder the task does not record is one the deck never removes
+        os.close(system.open_no_follow(f"{SKILLS_MARK}-{token}", os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=inner))
+        copy_into(made, ADDED_SKILLS, inner)
+    return first  # no longer held: Windows renames no folder held open
 
 
 def copy_into(source, name, folder):

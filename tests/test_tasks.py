@@ -2278,7 +2278,7 @@ class TasksTest(ProjectTest):
 
         def replaced(name, folder, **kwargs):
             make(name, folder, **kwargs)
-            if name.startswith(self.beside(task).parent.name):
+            if self.beside(task).parent.with_name(name).is_dir() and name.startswith(self.beside(task).parent.name):
                 made = self.beside(task).parent.with_name(name)
                 made.rmdir()
                 made.symlink_to(outside, target_is_directory=True)
@@ -2368,8 +2368,8 @@ class TasksTest(ProjectTest):
 
         def replaced(name, folder, **kwargs):
             make(name, folder, **kwargs)
-            if name.startswith(place.name):
-                made = place.with_name(name)
+            made = place.with_name(name)
+            if made.is_dir() and name.startswith(place.name):
                 made.rename(Path(self.temp.name).resolve() / "moved-away")
                 made.mkdir()
                 mine.append(made / "mine.txt")
