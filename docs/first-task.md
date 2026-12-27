@@ -141,15 +141,18 @@ project until both are right: a task starts from what GitHub has.
 
 ## 2. Add it to FinkyDeck
 
-1. Open the `first-task` folder in VS Code, trust it, and run **FinkyDeck: Add workspace folder as project**. Keep
-   the name `first-task`.
+1. Open the `first-task` folder in VS Code and trust it. A new folder may open in Restricted Mode with no question,
+   only a banner at the top of the window, and FinkyDeck is not in the Activity Bar until you trust the folder: choose
+   **Manage** in the banner, then **Trust**. If the banner is gone, choose **Restricted Mode** in the Status Bar, then
+   **Trust**. Then run **FinkyDeck: Add workspace folder as project**. Keep the name `first-task`.
 2. Finish what **Setup** in the sidebar lists. Install the GitHub App on `first-task`. **Create labels** adds the
    deck's labels to that repository; a task is held until they are there. With Claude Code as the worker, **Trust
    folder** has you accept its prompt for this folder. A row about a personal account's Projects board is optional:
    leave it.
 3. Open **FinkyDeck: Settings** and find `first-task` under **Projects**. Each field shows its key beside its name:
    - `test`: enter `python3 -m unittest -v`. It is empty at first, and with it empty the deck runs no tests.
-   - `worker.agent`: `claude` or `copilot`, one you are signed in to.
+   - `worker.agent`: `claude` or `copilot`, one you are signed in to. Until you choose, this and the next field show
+     what the deck uses, such as `The deck's (claude)`.
    - `reviewer.agent`: an agent you are signed in to, or press **No review**. The deck may have picked a reviewer when
      it first started. If that one is missing or signed out, the task is held once its tests pass.
 

@@ -294,6 +294,7 @@ class DisposableLayoutTest(ProjectTest):
         tools.git("remote", "set-url", "origin", origin, cwd=path)  # as written: git clone may respell a Windows path
         for key, value in (("user.email", "deck@example.invalid"), ("user.name", "Deck test"), ("core.autocrlf", "false")):
             tools.git("config", key, value, cwd=path)
+        self.trust_also(path)
         return config.PROJECT | {"path": path, "repo": f"octo-org/{path.name}", "push_address": str(origin),
                                  "issues_repo": table.get("issues_repo", ""), "workflows": table.get("workflows", {})}
 

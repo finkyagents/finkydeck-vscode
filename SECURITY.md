@@ -260,6 +260,32 @@ Everything lives in the deck's home, `~/.finkydeck` (or `FINKYDECK_HOME`), creat
 Task worktrees live inside each project at `.claude/worktrees/deck-<id>`, kept out of the project's own
 git status.
 
+When the deck gives a Claude Code session a copy of its stage's skill, such as one from `skills_path`, the copy is
+beside the worktree, in `.claude/worktrees/deck-<id>-skills`, where your trust in the project covers it; a Copilot
+session's is in `tasks/<id>/`. These are instructions a session follows, so:
+
+- each task has a folder of its own that only you can reach (mode 0700, on Windows its access list), and its session
+  is given that one alone. A session that may write anywhere you can could change another task's copy, there as in the
+  deck's home;
+- the deck removes the copy and makes it again from its source at every start, and removes it with the task. It deletes
+  what a folder holds only when that folder is the one it made for the task, known by what identifies it and by a file
+  the deck puts in it: another put in its place stays, and holds the next start. An empty folder can go, one put there
+  just as the deck removes its own too, as no system removes a folder by what identifies it;
+- the deck makes, marks and fills a new folder outside the project, then renames it into place in a step that
+  replaces nothing. So a folder put where the copy goes is never taken for the deck's, and a process that may write only
+  in the project can put nothing in the new folder's place. The new folder is made in `tasks/<id>/`. No folder is moved
+  between volumes, so for a project on another one than the deck's home it is made, for that moment, in the folder the
+  project is in, as `deck-<id>-skills-<random>`, readable by you alone; a process that may write in that folder could
+  put its own in its place. When it cannot be made there and moved in, as for a project that is a volume of its own,
+  the task is held: set `FINKYDECK_HOME` to a folder on the project's volume;
+- it writes the copy through folders it holds open, follows no link, and holds the task when `.claude` or
+  `.claude/worktrees` is a link, or when the project's ignore rules would leave the copy in its `git status`, which it asks before it copies
+  anything. Windows
+  creates by path, so a folder made a junction in the moment before a create gets that new file or folder where the
+  junction leads, before the deck refuses it; nothing there is written over;
+- the test sandbox reads the project, so a project's `test`, `lint` and `prepare` commands can read the copies in it.
+  Keep no secret in a skill.
+
 ## The package
 
 `python3 -m deck vscode` refuses to build a `.vsix` that holds a file that looks like a secret, or the

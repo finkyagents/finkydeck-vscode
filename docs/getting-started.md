@@ -5,11 +5,11 @@ FinkyDeck and no command line of its own: the extension carries the deck.
 
 This page describes the version it is published with; on the `main` branch, that is the next release. The Marketplace
 may still have an older one, and some steps then need a development build:
-[what release 0.3.0 does not have](#what-release-030-does-not-have) lists them.
+[what release 0.4.0 does not have](#what-release-040-does-not-have) lists them.
 
 ## Before you start
 
-- **Desktop VS Code** 1.90 or later, on macOS or Windows (release 0.3.0: macOS only), in a local window. Linux and WSL
+- **Desktop VS Code** 1.90 or later, on macOS or Windows, in a local window. Linux and WSL
   are not supported, and in a remote window (SSH, a container, Codespaces) the extension starts nothing.
 - **Python 3.11 or later**: `brew install python@3.12` on macOS, whose own `python3` is older, or
   `winget install Python.Python.3.12` on Windows.
@@ -58,6 +58,10 @@ If you cannot reach the Marketplace, download `finkydeck-<version>.vsix` from
 
 ## 2. Start the deck
 
+A folder that is new to VS Code may open in Restricted Mode with no question, only a banner at the top of the window.
+FinkyDeck is not in the Activity Bar until you trust that folder. If you trust its code, choose **Manage** in the
+banner, then **Trust**. If the banner is gone, choose **Restricted Mode** in the Status Bar, then **Trust**.
+
 Open **FinkyDeck** in the Activity Bar and press **Start the deck**. The first start writes
 `~/.finkydeck/config.toml`, picks the worker and the reviewer from the agents it finds, and pairs this window with the
 deck. The deck keeps running after you close VS Code.
@@ -70,7 +74,8 @@ To have a coding agent propose the project's settings, such as its test command,
 [the prompt for it](getting-started/agent-assisted-setup.md), not the command below. It also finds a project you already
 added.
 
-To add it yourself, open your project's folder in VS Code, trust it when VS Code asks, and run
+To add it yourself, open your project's folder in VS Code. If it opens in Restricted Mode, choose **Manage** in the
+banner, or **Restricted Mode** in the Status Bar, then **Trust**, as in [step 2](#2-start-the-deck). Then run
 **FinkyDeck: Add workspace folder as project** from the Command Palette. Accept the name it offers or type another. A
 running deck takes the project at once.
 
@@ -96,7 +101,8 @@ If **Setup** then shows a row about the App, its button opens the GitHub page th
 ## 5. Finish Setup
 
 - **Trust folder** opens a terminal running Claude Code in the project. Accept its trust prompt yourself: the deck
-  never does that for you.
+  never does that for you. Claude Code keeps trust for each repository, so trust in a folder above the project does
+  not count.
 - **Create labels** adds the labels the deck sets on issues to the issues repository, after you confirm the list.
 
 Then run **FinkyDeck: Check setup**. It says when everything is in place. A row marked as optional can stay.
@@ -157,7 +163,7 @@ Nothing is lost while a task is held. Fix what the reason names, then press **Re
 
 | What you see | What to do |
 |---|---|
-| FinkyDeck's commands are missing, or its sidebar is empty | VS Code is in Restricted Mode. Trust the folder, in a local window |
+| FinkyDeck is not in the Activity Bar, its commands are missing, or its sidebar is empty | VS Code opened the folder in Restricted Mode, which it may do with no question. If this is your own project's checkout and you trust its code, choose **Manage** in the banner at the top, or **Restricted Mode** in the Status Bar, then **Trust**. The window must be a local one. Do not trust a task's worktree: use the task page and its diffs instead |
 | *The deck needs Python 3.11 or newer, and none was found* | Install one, or set `finkydeck.python` to one you have, then press **Start the deck** |
 | *… is not installed* | Run the command shown beside it. If a terminal already finds the agent, on macOS add its folder to `finkydeck.path` and restart the deck; on Windows quit VS Code, open it again and run **FinkyDeck: Restart the deck** |
 | *… older than …, the least the deck needs* | Update the agent with the command shown |
@@ -179,22 +185,11 @@ Nothing is lost while a task is held. Fix what the reason names, then press **Re
 [the extension's page](https://github.com/finkyagents/finkydeck-vscode/blob/v0.4.0/vscode/README.md#troubleshooting)
 covers a deck that does not start.
 
-## What release 0.3.0 does not have
+## What release 0.4.0 does not have
 
-Release 0.3.0 runs on macOS only. It is the one the Marketplace offered when this page was written. With it installed,
-these need a later release or a development build:
-
-| Part of this page | In 0.3.0 |
-|---|---|
-| Windows | The extension shows one message and starts nothing |
-| A personal account's boards | There are none. Use an organization's Projects board, or **New task** |
-| The project's `lint` command | There is no such setting |
-| `finkydeck.path` | There is no such setting: quit VS Code, start it from a terminal that finds the command (`code .`) and restart the deck |
-| Setup's rows for an agent's version | The deck does not check versions |
-| Setup's buttons | A few fixes are a command to run. After you install the App, choose **Check GitHub access** in the deck's menu |
-| The App's Issue fields permission | The App is made without it |
-
-For these, [make a development build](#make-a-development-build).
+Release 0.4.0 is the one the Marketplace offered when this page was written, and it has every step of this page. What
+a later change adds to the page is listed here until a release has it. For a change that is not released yet,
+[make a development build](#make-a-development-build).
 
 ## Make a development build
 

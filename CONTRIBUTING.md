@@ -29,6 +29,8 @@ It runs, in order:
 - `scripts/lint-public.sh`: no private names, home paths, plan references or history narration in the
   code, the scripts or these documents;
 - `scripts/lint-platform.sh`: calls that tie the deck to one operating system stay in `deck/system.py`;
+- `scripts/check_docs.py`: links, headings and pictures in these documents resolve, and `docs/index.md` leads to what
+  a new user needs. It uses no network;
 - the extension's `npm run check` (`tsc`, then ESLint) and `npm test`. They need Node.js 22.13 or newer
   in the 22 line, which CI uses, or Node.js 24 or newer: the pinned ESLint refuses older ones. Run
   `npm ci` in `vscode/` once first.
@@ -147,7 +149,7 @@ The name before the colon is the file's name; the rest says what to capture. To 
    `http://127.0.0.1:8790/test/harness/workbench.html?theme=dark`. `&main=board`, `task` or `form`
    picks the main view; `sidebar.html`, `board.html`, `task.html` and `form.html` show one view alone;
    `?variant=stopped`, `setup`, `paused` or `polling` changes the sidebar's deck.
-2. **Use the dark theme** unless the placeholder asks for `light` or `hc`, at a 1440×900 viewport and a
+2. **Use the dark theme** unless the placeholder asks for `light`, `hc` or `hc-light`, at a 1440×900 viewport and a
    device scale of 2. Crop to the view the placeholder names.
 3. **Show nothing real.** No real board, repository, login, name, path from your machine, token or
    issue text. The harness data is made up for this; do not edit it to look like a real project. The
@@ -158,14 +160,32 @@ The name before the colon is the file's name; the rest says what to capture. To 
 5. **Change a picture with the view.** A pull request that changes how a view looks replaces its
    screenshots in the same pull request.
 
-The repository's social preview is `docs/images/social-preview.png`, 1280×640: the name, one line about
-the extension and the overview screenshot. GitHub does not read it from the repository: a maintainer
-uploads it under the repository's **Settings → General → Social preview**, again whenever the overview
-changes.
+The repository's social preview is `docs/images/social-preview.png`, 1280×640: the mark, the name, one line
+about the extension and the overview screenshot. GitHub does not read it from the repository: a maintainer
+uploads it under the repository's **Settings → General → Social preview**, again whenever the overview or
+the mark changes.
 
 `sh scripts/lint-public.sh --history` runs the public lint's name and home-path checks over
 every commit on every ref, with the private folders and the commit messages. It is not in the
 gate; maintainers run it before the repository is made public.
+
+## The mark
+
+FinkyDeck's mark is two stacked cards with three connected nodes on the top one. Its source is
+[docs/images/finkydeck-mark.svg](docs/images/finkydeck-mark.svg), in colour on a transparent ground; [README.md](README.md)
+shows that file. A page outside this repository links it at a release's tag:
+`https://github.com/finkyagents/finkydeck-vscode/raw/v<version>/docs/images/finkydeck-mark.svg`.
+
+The files in `vscode/media/` follow from it. After a change, export the Marketplace icon, 256×256, from the
+repository's root:
+
+    uv run --no-project --with resvg-py==0.6.0 python -c 'import resvg_py, sys; open(sys.argv[2], "wb").write(resvg_py.svg_to_bytes(svg_path=sys.argv[1]))' docs/images/finkydeck-mark.svg vscode/media/icon.png
+
+Then copy the shapes into the one-colour files, where the connection is a hole in the top card. `deck.svg` is
+the Activity Bar's and takes the theme's colour; `deck-light.svg` and `deck-dark.svg` are the editor tabs' on light
+and on dark themes, each with a colour of its own. Look at them at 16 and 24 pixels on light, dark and high contrast
+themes, and replace the mark in the social preview. `tests/test_docs.py` and `vscode/test/webview.test.js` compare the
+files.
 
 ## Changing the guides
 
@@ -174,12 +194,12 @@ gate; maintainers run it before the repository is made public.
   setting goes in [docs/settings.md](docs/settings.md), a call or command in [docs/api.md](docs/api.md), what a task goes
   through in [docs/workflows.md](docs/workflows.md), what leaves the machine in [docs/privacy.md](docs/privacy.md),
   and what the deck trusts in [SECURITY.md](SECURITY.md).
-- [README.md](README.md) is for a first visit: what FinkyDeck is, how to install it and where to go next. Keep features,
-  settings, pictures and release numbers out of it; they go in a guide.
+- [README.md](README.md) is for a first visit: what FinkyDeck is, how to install it and where to go next. Its one
+  picture is the mark. Keep features, settings, screenshots and release numbers out of it; they go in a guide.
 - What a user notices goes under **Unreleased** in [vscode/CHANGELOG.md](vscode/CHANGELOG.md), with what they must do
   to move to it. Keep no copy of a published release's guides: its tag has them.
-- When a heading that others link changes, change those links too. `tests/test_docs.py` finds the ones in this
-  repository.
+- When a heading that others link changes, change those links too. `scripts/check_docs.py` names the ones in this
+  repository. When a page or heading in its `ENTRIES` moves, change it there too.
 
 ## Links in the guides
 
@@ -208,7 +228,7 @@ version leaves out both lines and all between them, so keep the notice whole and
 ## Releases
 
 A maintainer releases from `main` by running the `release` workflow by hand; it never runs from a tag. It
-builds the `.vsix` once on macOS, attests it, and puts it in a draft release. Then it waits for a reviewer
+builds the `.vsix` once on macOS, checks it against the commit, attests it, and puts it in a draft release. Then it waits for a reviewer
 to approve the `release` environment. Once approved, it publishes that same file to the Marketplace by
 Trusted Publishing, with no stored token. Last, the release App publishes the draft, restating its tag,
 commit and prerelease flag, which creates the `v<version>` tag at the commit built; immutable releases then
@@ -240,6 +260,36 @@ The `dry_run` input is on by default. A dry run skips the Marketplace and publis
     gh release verify v<version> --repo finkyagents/finkydeck-vscode
     gh release verify-asset v<version> finkydeck-<version>.vsix --repo finkyagents/finkydeck-vscode
     gh attestation verify finkydeck-<version>.vsix --repo finkyagents/finkydeck-vscode
+
+### Before a release
+
+The version's own changelog entry must be the newest, headed `## <version> (preview)` while the extension is a preview,
+with nothing left under **Unreleased**. Commit everything, build the package, and run the check that the workflow runs:
+
+    FINKYDECK_HOME=/tmp/candidate python3 -m deck vscode --package-only
+    python3 scripts/check_docs.py --vsix /tmp/candidate/finkydeck-<version>.vsix
+
+It reads the package without building another, and needs no network, credential or tag. The package must hold what the
+commit holds, under one version. Its Marketplace page and the guides may link this repository's files at that version's
+tag only, and each link must be in the commit that the tag will name. [README.md](README.md) and the notice for readers
+on `main` may link any release in the changelog. Each problem names its page, its target and what to do. The workflow
+stops on one before it attests or drafts anything, in a dry run too. A pull request needs no finished changelog entry
+and no tag: the gate runs the same script without a package, which checks the links alone.
+
+The check cannot tell whether a guide is right. Before you approve the release, follow
+[the first task](docs/first-task.md) by hand with the package, and read what the guides say of each platform.
+
+### After a release
+
+1. The tag must name the commit that the check printed in the run's **build and attest** job:
+   `gh api repos/finkyagents/finkydeck-vscode/commits/v<version> --jq .sha`.
+2. The Marketplace must offer the version: `npx --yes @vscode/vsce@4.1.1 show finkyagents.finkydeck`. It can take some
+   minutes to appear.
+3. Signed out of GitHub, open the links of the extension's Marketplace page and
+   `https://github.com/finkyagents/finkydeck-vscode/tree/v<version>/docs`, with **Get started** and the first task.
+4. Move the links to the published release, as [Links in the guides](#links-in-the-guides) says.
+5. A site that shows the guides then takes them from the published tag, by a change of its own that someone reviews.
+   It never takes them from `main` or a draft. A site that is behind holds up no release.
 
 ## Developer Certificate of Origin
 

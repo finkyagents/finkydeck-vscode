@@ -2099,12 +2099,21 @@ function settingText(item, value) {
   return String(value);
 }
 
+// What a project that names no agent for a role runs on: the deck's agent, or the deck's default.
+// undefined for every other setting.
+function deckAgent(schema, deck, item) {
+  if (item.scope !== "project" || !["worker.agent", "reviewer.agent"].includes(item.key)) return undefined;
+  if (Object.hasOwn(deck, item.key)) return deck[item.key];
+  return schema.find((s) => s.scope === "deck" && s.key === item.key)?.default;
+}
+
 /**
  * The Settings tab as fields, drawn from the schema: the deck's own by group, one card per project, and
  * the Board status for every board and for each board the deck knows. Each field carries its value as
  * text, whether config.toml sets it, its default as a placeholder, the error `set` gave it, the
  * warning its value carries, such as a permission mode of bypassPermissions, and what an empty value
- * means where that is not unset, such as no review.
+ * means where that is not unset, such as no review. A project's agent fields have the deck's agent as
+ * their default, and deckText says it in words.
  * @param {any} held @param {{ restart?: string[], errors?: Record<string, string>, running?: boolean }} [extra]
  */
 function settingsView(held, { restart = [], errors = {}, running = false } = {}) {
@@ -2112,16 +2121,24 @@ function settingsView(held, { restart = [], errors = {}, running = false } = {})
   const values = (held && held.values) || {};
   const field = (item, set, where, options) => {
     const has = Boolean(set) && Object.hasOwn(set, item.key);
-    const value = has ? set[item.key] : item.default;
+    const fromDeck = deckAgent(schema, values.deck || {}, item);
+    const byDefault = fromDeck === undefined ? item.default : fromDeck;
+    const value = has ? set[item.key] : byDefault;
+    const defaultText = settingText(item, byDefault);
+    const empty = typeof item.empty === "string" ? item.empty : "";
+    const deckText = fromDeck === undefined ? "" : defaultText || empty;
+    const choices = options || (Array.isArray(item.choices) ? item.choices.map(String) : undefined);
     const id = settingId(item.scope, where, item.key);
     return { id, scope: item.scope, where: where || "", key: item.key, label: settingLabel(item.key), type: options ? "choice" : item.type,
              help: String(item.help || ""), group: String(item.group || ""), apply: item.apply === "restart" ? "restart" : "live",
              set: has, text: settingText(item, value),
-             placeholder: has && value === "" ? "(empty)" : item.example ? `e.g. ${settingText(item, item.example)}` : settingText(item, item.default),
+             placeholder: has && value === "" ? "(empty)" : deckText ? `The deck's (${deckText})`
+               : item.example ? `e.g. ${settingText(item, item.example)}` : defaultText,
              checked: item.type === "bool" ? Boolean(value) : undefined,
-             choices: options || (Array.isArray(item.choices) ? item.choices.map(String) : undefined),
-             defaultText: settingText(item, item.default), min: item.min, max: item.max, error: errors[id] || "",
-             warning: settingWarning(item, value), empty: typeof item.empty === "string" ? item.empty : "" };
+             // An entry of its own for the deck's value: a list sends nothing when the option it shows is chosen again.
+             choices: choices && deckText ? ["", ...choices] : choices,
+             defaultText, deckText, emptyUnsets: settingText(item, item.default) === "", min: item.min, max: item.max, error: errors[id] || "",
+             warning: settingWarning(item, value), empty };
   };
   const groups = [];
   for (const item of schema.filter((s) => s.scope === "deck")) {

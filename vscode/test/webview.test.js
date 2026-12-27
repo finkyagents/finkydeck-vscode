@@ -64,3 +64,25 @@ test("every webview script that listens for a form's submit stops the browser po
   }
   assert.ok(forms >= 2, "the New task form and the board's forms are found");
 });
+
+// VS Code draws a tab's icon as an image, where currentColor is always black: one file for both would vanish on a dark
+// theme. The Activity Bar uses its file as a mask instead, so that one takes the theme's colour.
+test("a tab's icon is the Activity Bar's mark in a colour of its own for light and for dark themes", () => {
+  const files = path.join(__dirname, "..", "media");
+  const drawn = (/** @type {string} */ name) => {
+    const text = fs.readFileSync(path.join(files, name), "utf8");
+    return { fill: /<svg\b[^>]*\bfill="([^"]+)"/.exec(text)?.[1], shape: text.replace(/(<svg\b[^>]*\bfill=")[^"]+/, "$1") };
+  };
+  const icon = /** @type {any} */ (webview.icon(media));
+  assert.deepEqual(icon, { light: { path: "/ext/media/deck-light.svg" }, dark: { path: "/ext/media/deck-dark.svg" } });
+  const [bar, light, dark] = ["deck.svg", "deck-light.svg", "deck-dark.svg"].map(drawn);
+  assert.deepEqual([bar.fill, light.fill, dark.fill], ["currentColor", "#424242", "#C5C5C5"]);
+  assert.deepEqual([light.shape, dark.shape], [bar.shape, bar.shape]);
+});
+
+test("each tab the extension opens takes that icon", () => {
+  for (const name of ["board.js", "form.js", "panel.js", "settings.js"]) {
+    const text = fs.readFileSync(path.join(__dirname, "..", name), "utf8");
+    assert.deepEqual(text.match(/\.iconPath = .*/g), [".iconPath = webview.icon(media);"], name);
+  }
+});

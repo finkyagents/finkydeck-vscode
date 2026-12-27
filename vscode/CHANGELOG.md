@@ -15,6 +15,8 @@ tests it.
 - A GitHub App made by 0.3.0 cannot read an organization's **Priority** field. Give the App the organization permission
   **Issue fields** (read), and accept it where the App is installed. Until then the board works with Priority off and
   says so.
+- **Setup** may ask you to trust a project that 0.3.0 passed: Claude Code's trust in a folder above the project no
+  longer counts. Choose **Trust folder** and accept Claude Code's prompt.
 
 **Windows**
 
@@ -49,14 +51,33 @@ tests it.
 - The page's token totals are what the worker transcripts available record, helpers included.
 - **Session output** shows every turn of a Copilot session, with what Copilot said and ran.
 - Usage limits are read and shown only for the agents your projects use.
+- A task whose Claude Code session has finished no longer stays **Working** until its time limit when Claude Code goes on
+  listing the session as working: the deck collects it after three passes, or shows it as waiting for you when its last
+  words end on a question.
 - After a task merges, the temporary files its Claude Code sessions left in Claude Code's own job folders are removed.
+- A Claude Code session's copy of a `skills_path` skill is in the project, beside the task's worktree in
+  `.claude/worktrees/deck-<id>-skills`, where your trust in the project covers it. Claude Code 2.1.326 and later starts
+  no session with the copy where it was, in the deck's home. The copy is removed with the task. A task is held when
+  something else is at that path, or when the project's `.gitignore` leaves the folder in `git status`.
 
 **Setup**
 
 - On macOS the deck also looks for its commands in Homebrew's folders, `/usr/local/bin` and `~/.local/bin`, so it finds
   them when VS Code was opened from the Dock. The new `finkydeck.path` setting names more folders.
+- In **Settings**, a worker or reviewer the project leaves unset reads `The deck's (copilot)` when the deck runs
+  Copilot; it used to read `claude` or `codex` whatever the deck ran. A project can also be set to the worker the deck
+  uses, so that it keeps it when the deck's changes.
+- **Setup** checks Claude Code's trust by the project's own repository, as Claude Code keeps it. A project under a
+  trusted folder used to pass, and its first task then failed with `Workspace not trusted`.
 - **Setup** shows each agent with its version, has a button for more of its fixes, asks GitHub again when the App's
   access may have changed, and still says why a sign-in failed after a restart.
+
+**Look**
+
+- FinkyDeck has a mark of its own, two stacked cards with three connected nodes, in the Activity Bar, on its editor tabs
+  and in the Marketplace.
+- The icon on the board, task, **New task** and **Settings** tabs is light on a dark theme. It was black on every theme.
+- Commands, paths and other code within text can be read in the High Contrast Light theme. They were white on light grey.
 
 **Guides**
 

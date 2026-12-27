@@ -45,7 +45,7 @@ function create(context, { call, state, refresh, openTask, startDeck }) {
     // What this panel sent stays this panel's: its answer never lands in a later form, and while it is
     // being queued a reloaded webview cannot send it again.
     const form = { panel: own, disposed: false, sending: false };
-    own.iconPath = vscode.Uri.joinPath(media, "deck.svg");
+    own.iconPath = webview.icon(media);
     own.webview.html = page(own.webview);
     own.webview.onDidReceiveMessage((message) => receive(form, message));
     own.onDidDispose(() => {

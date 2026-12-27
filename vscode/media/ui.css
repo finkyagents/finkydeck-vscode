@@ -44,7 +44,14 @@ p { margin: 0; }
 ul, ol { margin: 0; padding: 0; list-style: none; }
 a { color: var(--vscode-textLink-foreground); }
 code, pre, kbd { font-family: var(--vscode-editor-font-family); }
-code { background: var(--vscode-textCodeBlock-background); padding: 0 3px; border-radius: var(--radius-s); }
+/* Inline code's text and background are one pair of the theme's: in High Contrast Light the text is white, to be
+   read on a dark background, not on the one for blocks of code. */
+code {
+  color: var(--vscode-textPreformat-foreground);
+  background: var(--vscode-textPreformat-background);
+  padding: 0 3px;
+  border-radius: var(--radius-s);
+}
 .muted { color: var(--muted); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 

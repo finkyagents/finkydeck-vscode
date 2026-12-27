@@ -29,6 +29,7 @@ class DestinationTest(ApiTest):
         tools.git("clone", "-q", origin, clone, cwd=self.repo)
         for key, value in (("user.email", "deck@example.invalid"), ("user.name", "Deck test"), ("core.autocrlf", "false")):
             tools.git("config", key, value, cwd=clone)
+        self.trust_also(clone)
         return clone
 
     def read_from_github(self, url):

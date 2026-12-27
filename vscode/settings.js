@@ -39,7 +39,7 @@ function create(context, { deck, refresh }) {
   function setUp(panel) {
     const own = { panel, held: null, problem: "", errors: {}, disposed: false };
     page = own;
-    panel.iconPath = vscode.Uri.joinPath(media, "deck.svg");
+    panel.iconPath = webview.icon(media);
     panel.webview.options = webview.options(media);
     panel.webview.html = webview.html(panel.webview, media, {
       title: "FinkyDeck: Settings", styles: ["settings.css"], scripts: ["settings.js"],

@@ -46,12 +46,13 @@
       return box;
     }
     if (field.type === "choice") {
-      // Unset, a list with a Default entry shows that entry, even when the default is one of the options too.
-      const shown = draft ?? (!field.set && field.choices.includes("") ? "" : field.text);
+      // Unset, a list with an entry for the default shows that entry, even when the default is one of the options too.
+      const byDefault = field.choices.includes("");
+      const shown = draft ?? (!field.set && byDefault ? "" : field.text);
       const select = el("select", { ...common, class: "input" },
         field.choices.map((choice) => el("option", { value: choice, selected: shown === choice,
-                                                     text: choice === "" ? `Default (${field.defaultText})`
-                                                       : choice === field.defaultText && field.scope !== "board_status" ? `${choice} (default)` : choice })));
+                                                     text: choice === "" ? (field.deckText ? `The deck's (${field.deckText})` : `Default (${field.defaultText})`)
+                                                       : choice === field.defaultText && !byDefault ? `${choice} (default)` : choice })));
       select.addEventListener("change", () => change(field, select.value === "" ? null : select.value, select.value));
       return select;
     }
@@ -66,14 +67,14 @@
                               inputmode: field.type === "int" ? "numeric" : null, placeholder: field.placeholder });
     box.value = draft ?? (field.set ? field.text : "");
     box.addEventListener("input", () => dirty.set(field.id, box.value));
-    box.addEventListener("change", () => change(field, input(field.type, box.value, field.defaultText === ""), box.value));
+    box.addEventListener("change", () => change(field, input(field.type, box.value, field.emptyUnsets), box.value));
     box.addEventListener("keydown", (event) => { if (event.key === "Enter") box.blur(); });
     return box;
   }
 
   function fieldNode(field) {
     const reset = field.set ? button("Reset", () => { drafts.delete(field.id); dirty.delete(field.id); send("set", { scope: field.scope, key: field.key, value: null, ...where(field) }); },
-                                     { kind: "link", title: `Back to the default, ${field.defaultText || "empty"}` }) : null;
+                                     { kind: "link", title: field.deckText ? `Back to the deck's, ${field.deckText}` : `Back to the default, ${field.defaultText || "empty"}` }) : null;
     // Reset unsets a field (null); this sets it to empty text, which for some fields means something else.
     const empty = field.empty && !(field.set && field.text === "") ? button(field.empty, () => { drafts.delete(field.id); dirty.delete(field.id); send("set", { scope: field.scope, key: field.key, value: "", ...where(field) }); },
                                                                          { kind: "link", title: `Set ${field.key} to empty: ${field.empty}` }) : null;

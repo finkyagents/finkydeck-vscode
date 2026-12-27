@@ -152,6 +152,18 @@ class ReleaseWorkflow(unittest.TestCase):
                 self.assertNotIn("deck vscode", self.jobs[name], "no other job builds the package")
                 self.assertNotIn("actions/checkout@", self.jobs[name], "no other job runs the repository's code")
 
+    def test_the_package_built_is_checked_before_it_goes_anywhere(self):
+        # A dry run and a release alike: the step has no condition, and a failed check ends the job.
+        steps = self.jobs[self.build].split("\n      - ")
+        order = [next(index for index, text in enumerate(steps) if words in text) for words in (
+            "vscode --package-only", "scripts/check_docs.py", "attest-build-provenance@", "upload-artifact@")]
+        self.assertEqual(order, sorted(order))
+        check = steps[order[1]]
+        self.assertIn('--vsix "$RUNNER_TEMP/finkydeck/$PACKAGE" --tag "$TAG"', check)
+        for output in ("PACKAGE: ${{ steps.tag.outputs.package }}", "TAG: ${{ steps.tag.outputs.tag }}"):
+            self.assertIn(output, check)
+        self.assertNotRegex(check, r"(?m)^ *(if|continue-on-error):")
+
     def test_a_dry_run_and_a_release_get_their_own_tags(self):
         script = step(self.jobs[self.build], "vscode/package.json")
         version = json.loads((ROOT / "vscode" / "package.json").read_text(encoding="utf-8"))["version"]

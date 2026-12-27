@@ -8,12 +8,14 @@ Anything unexpected parks the task as held, with the reason.
 """
 import codecs
 import contextlib
+import errno
 import functools
 import itertools
 import json
 import os
 import posixpath
 import re
+import secrets
 import shutil
 import stat
 import sys
@@ -1406,10 +1408,11 @@ def branch_name(cfg, task):
     return f"{project['branch_prefix']}{task['id']}" + ("" if is_public(cfg, task) else f"-{slug(task['title'])}")
 
 
-def ignore(repo):
-    """Keep task worktrees out of the project's own git status, without editing its .gitignore."""
+def ignore(repo, name="deck-0"):
+    """Keep task worktrees, and `name` beside them, out of the project's own git status, without editing its
+    .gitignore."""
     try:
-        tools.git("check-ignore", "-q", ".claude/worktrees/deck-0", cwd=repo)
+        tools.git("check-ignore", "-q", f".claude/worktrees/{name}", cwd=repo)
     except Hold:
         exclude = Path(repo, tools.git("rev-parse", "--git-common-dir", cwd=repo).strip(), "info", "exclude")
         exclude.parent.mkdir(exist_ok=True)
@@ -1475,7 +1478,9 @@ def start(cfg, task, note="", labels=None):
     since = time.time()
     agent, (model, effort) = workers.of(cfg, task["project"]), profile(cfg, task)
     skill, source = skill_of(cfg, task, agent)
-    skills = deliver(task, source, skill if agent.name == "copilot" else None)
+    with contextlib.suppress(OSError):  # one left behind makes deliver fail, which says so
+        withdraw(task)
+    skills = deliver(task, source, skill) if agent.name == "copilot" else deliver(task, source, project=project)
     try:
         session_id = agent.start(work(task), task["session"], brief(cfg, task, note, skill), project["permission_mode"], model,
                                  effort, add_dirs, settings, env_of(cfg, task, agent), budget(cfg, task, agent), skills)
@@ -1488,7 +1493,7 @@ def start(cfg, task, note="", labels=None):
     task.update(state="working", launched=time.time(), since=since, session_id=session_id, worker=agent.name, model=model, effort=effort)
     attempts.begin(task, "worker", agent.name, step_of(cfg, task), *asked_for(cfg, task), session=session_id)
     for key in ("reason", "waiting", "waiting_since", "waited", "asked", "asked_card", "heard", "session_uuid", "held_from", "overran", "uncollected",
-                "rate_limited", "limited_since", "woken", "wakes", "unwoken"):
+                "rate_limited", "limited_since", "woken", "wakes", "unwoken", "rested"):
         task.pop(key, None)
 
 
@@ -1529,8 +1534,8 @@ def env_of(cfg, task, agent):
     return passed_env(cfg) if agent.name == "claude" else sorted(cfg["projects"][task["project"]]["pass_env"])
 
 
-# The folder, in a task's own folder, that a session is given for the skill the deck copies there: Claude Code with
-# --add-dir, Copilot in COPILOT_SKILLS_DIRS.
+# The folder that a session is given for the skill the deck copies there: Claude Code with --add-dir, Copilot in
+# COPILOT_SKILLS_DIRS. Claude's is in the project, beside the task's worktree (beside), Copilot's in the task's own folder.
 # Claude Code runs an added folder's skill under this name, as deck-skills:<name>, when another skill has its name.
 ADDED_SKILLS = "deck-skills"
 
@@ -1716,16 +1721,185 @@ def skills_root(project):
     return root
 
 
-def deliver(task, source, name=None):
+WORKTREES = (".claude", "worktrees")  # the folders of a project that lead to its tasks' worktrees
+
+
+# How the name of the empty file beside ADDED_SKILLS in such a folder starts. The task records the rest of it: the
+# folder is the deck's while it has that file.
+SKILLS_MARK = "made-by-deck"
+
+
+def beside(task):
+    """The name of the folder, beside the task's worktree, that holds ADDED_SKILLS for a Claude session."""
+    return f"deck-{task['id']}-skills"
+
+
+@contextlib.contextmanager
+def worktrees_of(repo, make=False):
+    """The folder of the worktrees of the project at `repo` held open while the block runs, made on the way when
+    `make`. A session can write outside its worktree, so a link on the way there from the project is refused with
+    an OSError, and nothing is made where it leads."""
+    held = system.open_folder(repo, follow=True)
+    try:
+        for part in WORKTREES:
+            if make:
+                with contextlib.suppress(FileExistsError):
+                    system.make_folder_in(part, held, private=False)
+            held = system.inner_folder(held, part)
+        yield held
+    finally:
+        system.close_folder(held)
+
+
+def withdraw(task):
+    """Remove the copy of a skill that the deck made in a project for the task's Claude sessions (place_beside), if
+    it made one: a folder of that name it did not make, one put in its place too, is someone else's. An OSError when
+    it cannot be."""
+    if not (made := task.get("skills_in")):
+        return
+    repo, token, *identity = made
+    mark, staged = f"{SKILLS_MARK}-{token}", staging(task, token)
+    above = above_project(repo)
+    # Each place is tried whatever became of the others, and the record is kept when one of them fails.
+    try:
+        with contextlib.suppress(FileNotFoundError), worktrees_of(repo) as held:
+            system.remove_made(beside(task), held, identity, mark)
+    finally:
+        try:
+            # What a failed start left there. Looked for first: the deck may not be allowed to open that folder.
+            if os.path.lexists(above / staged):
+                with system.held_folder(above) as outside:
+                    system.remove_made(staged, outside, identity, mark)
+        finally:
+            system.remove_tree(folder(task).absolute() / staged)  # and in the deck's home
+    del task["skills_in"]
+
+
+def above_project(repo):
+    """The folder the project at `repo` is in, which nothing that may write only in the project can write in."""
+    return Path(repo).resolve().parent
+
+
+def staging(task, token):
+    """The name under which the deck makes the folder that `beside` names, before it moves it there (publish):
+    in the task's own folder, or in the folder the project is in."""
+    return f"{beside(task)}-{token[:8]}"
+
+
+def place_beside(task, project, made):
+    """Copy the folder `made`, as ADDED_SKILLS, into a new folder that `beside` names in the project, and return the
+    copy's path. Which folder it is, and the name of the SKILLS_MARK file put in it, are noted in the task, for
+    withdraw. It is whole and marked before it is moved to its place (publish), and moved only if nothing is there, so
+    a folder that another put there is never taken for it. A Hold when something is there already, or when git would
+    not ignore it."""
+    repo = Path(project["path"]).absolute()
+    name = beside(task)
+    place = repo.joinpath(*WORKTREES, name)
+    there = f"{place} is there already, and the deck did not make it for this task: move or remove it, then Retry"
+    token = secrets.token_hex(16)
+    with worktrees_of(repo, make=True) as held:
+        if "skills_in" in task:  # withdraw could not remove the last one, whose record a new one would take
+            raise Hold(there)
+        ignore(repo, name)
+        if os.path.lexists(place):  # git answers for a folder below, which a link there is not
+            raise Hold(there)
+        # Asked before any file is there: a rule of the project's .gitignore beats the deck's own, and what git does
+        # not ignore it can stage at once. Asked of a file in the folder, so rules for folders count, and not of the
+        # folder with a slash at its end, which git says is ignored whenever a rules file has a blank line that ends
+        # as Windows ends lines. On Windows the entry that `ignore` adds starts with such a line.
+        try:
+            tools.git("check-ignore", "-q", "/".join((*WORKTREES, name, f"{SKILLS_MARK}-{token}")), cwd=repo)
+        except Hold as error:
+            raise Hold(f"The project's ignore rules leave {place} in its git status, so the deck copies no skill "
+                       "there: change the rule that includes it (git check-ignore -v names it), then Retry") from error
+        try:
+            publish(task, [str(repo), token], made, held, there)
+        except FileExistsError as error:
+            with contextlib.suppress(OSError):  # else the next start, or the task's end, removes it
+                withdraw(task)
+            raise Hold(there) from error
+        # What was moved there is whatever had the new folder's name by then, so it is looked at before a session is.
+        with system.held_folder(name, dir_fd=held) as inner:
+            if system.identity(inner) != task["skills_in"][2:] or f"{SKILLS_MARK}-{token}" not in system.names_in(inner):
+                raise Hold(there)
+    return place / ADDED_SKILLS
+
+
+def publish(task, record, made, held, there):
+    """Move a new folder that holds a copy of `made` to the place `beside` names in the folder of worktrees open as
+    `held`. It is made outside the project, so a process that may write only in the project can put nothing in its
+    place before the move: in the task's own folder, in the deck's home. No folder is moved from one volume to
+    another, so for a project on another one than that home it is made in the folder the project is in. A Hold when
+    it cannot be moved from there either."""
+    with system.held_folder(folder(task).absolute()) as own:
+        first = assemble(task, record, made, own, there)
+        try:
+            system.rename_new(first, beside(task), held, own)
+            return
+        except OSError as error:
+            if error.errno != errno.EXDEV:
+                raise
+        system.remove_in(first, own)
+    above = above_project(record[0])
+    try:
+        with system.held_folder(above) as outside:
+            system.rename_new(assemble(task, record, made, outside, there), beside(task), held, outside)
+    except FileExistsError:
+        raise
+    except OSError as error:
+        raise Hold(f"The project is on another volume than the deck's home, so the deck makes the copy of the skill in "
+                   f"{above} and moves it into the project from there, and it could not: {error}. Make that folder "
+                   "one you can write in on the project's volume, or set FINKYDECK_HOME to a folder on that volume, "
+                   "then Retry") from error
+
+
+def assemble(task, record, made, parent, there):
+    """Make a folder in the folder open as `parent`, under the name `staging` gives, with the mark and a copy of
+    `made` as ADDED_SKILLS, and return that name. `record` is the project's path and the mark's token, which the
+    task notes with what identifies the folder. It is checked and filled through folders held open, so nothing put in
+    place of one meanwhile is written to (on Windows, see open_no_reparse for what a create by path leaves open)."""
+    token = record[1]
+    first = staging(task, token)
+    system.make_folder_in(first, parent)
+    with system.held_folder(first, dir_fd=parent) as inner:
+        # The new folder is empty, so one that is not was put in its place before it opened.
+        if system.names_in(inner):
+            raise Hold(there)
+        task["skills_in"] = [*record, *system.identity(inner)]
+        save(task)  # at once: a folder the task does not record is one the deck never removes
+        os.close(system.open_no_follow(f"{SKILLS_MARK}-{token}", os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=inner))
+        copy_into(made, ADDED_SKILLS, inner)
+    return first  # no longer held: Windows renames no folder held open
+
+
+def copy_into(source, name, folder):
+    """Copy the folder `source`, which holds folders and files and no link, as `name` into the folder open as
+    `folder`, this user's alone. Every name is made new, in a folder held open, so no link is written through."""
+    system.make_folder_in(name, folder)
+    with system.held_folder(name, dir_fd=folder) as inner:
+        for entry in source.iterdir():
+            if entry.is_dir():
+                copy_into(entry, entry.name, inner)
+                continue
+            mode = stat.S_IMODE(entry.stat().st_mode)
+            handle = system.open_no_follow(entry.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode, dir_fd=inner)
+            with os.fdopen(handle, "wb") as copy, entry.open("rb") as original:
+                shutil.copyfileobj(original, copy)
+
+
+def deliver(task, source, name=None, project=None):
     """The folders that give the session the skill at `source`: one, whose .claude/skills holds a copy of it,
     which Claude Code loads from a folder it is given with --add-dir, and Copilot from COPILOT_SKILLS_DIRS.
     The copy keeps the skill's name, or takes `name` when one is given (renamed).
-    The copy is in the task's own folder, outside the worktree, so nothing of it is committed or shows in git
-    status, and a session that writes in it changes no skill that another session runs. It is made again at every start, and removed with none.
+    With `project`, for Claude Code, the copy is in the project, beside the task's worktree: `claude --bg` refuses an
+    added folder that the owner has not trusted, and trust in the project covers that one. It is first made in the
+    task's own folder, where it stays without `project`, and placed from there (place_beside). Either is outside the worktree, so nothing of it is committed or shows in git status, and a session
+    that writes in it changes no skill that another session runs. It is made again at every start, once withdraw
+    has removed the project's, and removed with none.
     The folder is absolute, as the session runs in the worktree, where one relative to the deck's own leads elsewhere."""
-    added = folder(task).absolute() / ADDED_SKILLS
+    own = folder(task).absolute()
     with contextlib.suppress(OSError):  # a copy left behind makes copytree fail below, which says so
-        system.remove_tree(added)
+        system.remove_tree(own / ADDED_SKILLS)
     if source is None:
         return []
     # A worktree's skill is what the repository gives: a link of it that leads out of the worktree would copy
@@ -1733,7 +1907,9 @@ def deliver(task, source, name=None):
     within = work(task).resolve() if source.is_relative_to(work(task)) else None
     if within and not source.resolve().is_relative_to(within):
         raise Hold(f"The {source.name} skill in the worktree leads out of the worktree; the deck does not copy it")
-    copies, name = added / ".claude" / "skills", name or source.name
+    name = name or source.name
+    added = own / ADDED_SKILLS
+    copies = added / ".claude" / "skills"
     try:
         shutil.copytree(source, copies / name, ignore=lambda directory, names: left_out(Path(directory), names, within),
                         copy_function=shutil.copy2 if name == source.name else functools.partial(copied, source / "SKILL.md", name))
@@ -1742,7 +1918,15 @@ def deliver(task, source, name=None):
     if not has_skill(copies, name):  # its SKILL.md was a link the copy left out: the session could not run it
         shutil.rmtree(added, ignore_errors=True)
         raise Hold(f"The {source.name} skill's SKILL.md leads out of the worktree; the deck does not copy it")
-    return [str(added)]
+    if not project:
+        return [str(added)]
+    try:
+        return [str(place_beside(task, project, added))]
+    except OSError as error:
+        raise Hold(f"The deck could not copy the {source.name} skill for the session: {error}") from error
+    finally:
+        with contextlib.suppress(OSError):  # the next start tries again, and says so if it cannot
+            system.remove_tree(added)
 
 
 def copied(skill, name, source, copy):
@@ -2626,11 +2810,11 @@ def wake_rate_limited(cfg, task):
     task.setdefault("history", []).append({"at": time.time(), "text": "Usage limit reset: told the session to continue"})
 
 
-def step(cfg, task, listing):
-    """Move one started task as far as it can go right now."""
+def step(cfg, task, listing, listed_at):
+    """Move one started task as far as it can go right now. `listed_at` is when `listing` was read."""
     state = task["state"]
     if state == "working":
-        step_working(cfg, task, listing)
+        step_working(cfg, task, listing, listed_at)
     elif state == "answered":
         step_answered(task, listing)
     elif state == "reviewing":
@@ -2651,7 +2835,7 @@ def pr_wait(task):
     return 60 if task.get("checks", "running") == "running" else 300
 
 
-def step_working(cfg, task, listing):
+def step_working(cfg, task, listing, listed_at):
     """A working task: follow its session, which may be running, waiting on you, stopped at a usage limit,
     finished, or gone."""
     session = listed(task, listing)
@@ -2661,14 +2845,35 @@ def step_working(cfg, task, listing):
         return
     task["session_uuid"] = session.get("sessionId") or task.get("session_uuid")
     check_cap(cfg, task)
-    now = worker(task).state(session)
+    now = turn_ended(task, session, worker(task).state(session))
     if now.word == "limited":
         stopped_at_limit(cfg, task, now.detail)
     elif now.word == "waiting":
-        note_waiting(task, now)
+        note_waiting(task, now, listed_at)
     else:
         back_at_work(task)
         follow_session(cfg, task, session, now)
+
+
+IDLE_PASSES = 3  # how many passes in a row must find a session idle on the same last words before its turn is over
+
+
+def turn_ended(task, session, now):
+    """What the session is doing, `now`, but for one that its listing still calls running after its turn ended
+    (Worker.rested): done, or waiting when its last words ask you something. A session is also idle for a moment
+    between a prompt and its turn, and just before its listing says how a turn ended, so one reading decides nothing."""
+    seen = task.pop("rested", None) or {}
+    reply = worker(task).rested(session) if now.word == "running" and not now.busy else None
+    if reply is None or reply[0] <= task.get("woken", 0):  # words from before a wake do not end the turn it starts
+        return now
+    at, asks = reply
+    if waiting(task) and at <= task.get("waiting_since", 0):
+        return now._replace(word="waiting", detail=waiting(task))  # it has said nothing since it began to wait on you
+    passes = seen["passes"] + 1 if seen.get("at") == at else 1
+    if passes < IDLE_PASSES:
+        task["rested"] = {"at": at, "passes": passes}
+        return now
+    return now._replace(word="waiting" if asks else "done")
 
 
 def check_cap(cfg, task):
@@ -2739,12 +2944,14 @@ def stopped_at_limit(cfg, task, limit):
     wake_rate_limited(cfg, task)
 
 
-def note_waiting(task, now):
+def note_waiting(task, now, listed_at):
     """Keep what the session asked, so the card can show it beside the attach command. An open question
-    is read again on every pass: the job state can catch up after the listing says waiting. The task page
-    shows a question with its options' previews; the sidebar card gets it without."""
+    is read again on every pass: the job state can catch up after the listing says waiting. One that ended an
+    idle session's turn (turn_ended) is its last words, as its job state may still hold an earlier question. The task
+    page shows a question with its options' previews; the sidebar card gets it without. The wait counts from when the
+    listing was read: the owner may have answered, and the turn ended, before this pass got to the task."""
     agent = worker(task)
-    asked = agent.question(task["session_id"]) if agent.capabilities.live_questions else ""
+    asked = agent.question(task["session_id"]) if agent.capabilities.live_questions and now.busy else ""
     if asked:
         task["asked"] = redact.redact(asked)[-20_000:]
         task["asked_card"] = redact.redact(agent.question(task["session_id"], previews=False))[-20_000:]
@@ -2752,7 +2959,7 @@ def note_waiting(task, now):
         task["asked"] = redact.redact(agent.conversation(task["session_uuid"])[0])[-20_000:]
         task.pop("asked_card", None)
     task["waiting"] = now.detail or "your input"
-    task.setdefault("waiting_since", time.time())
+    task.setdefault("waiting_since", listed_at)
 
 
 def back_at_work(task):
@@ -2784,8 +2991,7 @@ def follow_session(cfg, task, session, now):
         unresolved(cfg, task, f"The resolve session {now.word}" + (f": {why}" if why else "") + ".")
     elif now.word in ("failed", "stopped"):
         raise Hold(refused(task, now) or f"The background session {now.word}")
-    elif time.time() - task["launched"] - task.get("waited", 0) > cfg["stage_minutes"] * 60:
-        # Time spent waiting for the owner does not count against stage_minutes.
+    elif overdue(cfg, task):
         worker(task).stop(session["id"], passed_env(cfg))
         if not reported(task):
             raise Hold(f"The session ran longer than {cfg['stage_minutes']} minutes and was stopped")
@@ -2793,6 +2999,14 @@ def follow_session(cfg, task, session, now):
         # the session had finished, instead of holding a task whose work is done.
         collect_report(cfg, task)
         task["overran"] = cfg["stage_minutes"]
+
+
+def overdue(cfg, task):
+    """Whether a working session has run past stage_minutes, and no turn of it that ended in time is still being
+    confirmed (turn_ended), which takes IDLE_PASSES passes at most."""
+    # Time spent waiting for the owner does not count against stage_minutes.
+    deadline = task["launched"] + task.get("waited", 0) + cfg["stage_minutes"] * 60
+    return time.time() > deadline and not (task.get("rested") and task["rested"]["at"] <= deadline)
 
 
 def step_answered(task, listing):
@@ -2995,7 +3209,7 @@ def move(cfg, task, run):
             f"no free slot, {cfg['max_parallel']} of {cfg['max_parallel']} in use")
     elif task["state"] != "queued":
         resuming = task.get("review_hold") and task["state"] == "reviewing"
-        step(cfg, task, run["listing"])
+        step(cfg, task, run["listing"], run["listed_at"])
         if resuming and uses_slot(task):
             run["slots"] -= 1
     elif (run["slots"] > 0 and not run["paused"] and (goes_on(task) or not held_back(cfg, task, run["hold"]))
@@ -3772,6 +3986,11 @@ def finish(cfg, task, state, force=True):
             except OSError as gone:
                 raise Hold(f"The deck could not remove the worktree: {gone}") from gone
             tools.git("worktree", "prune", cwd=repo)
+    try:
+        withdraw(task)
+    except OSError as error:  # the task is over whether or not its skill's copy goes
+        print(f"Task #{task['id']}: could not remove the copy of its skill, {beside(task)} in {repo}/{'/'.join(WORKTREES)}: "
+              f"{redact.redact(str(error))}", file=sys.stderr, flush=True)
     if state == "merged":
         with contextlib.suppress(Hold):
             tools.git("branch", "-D", task["branch"], cwd=repo)
