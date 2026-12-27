@@ -163,6 +163,22 @@ class LoopTest(IdleSessionTest):
         self.talk(self.said(-60, "Updated the FAQ entry:\n\n> How do I reset\nmy password?"))
         self.assertEqual(self.idle(tasks.IDLE_PASSES)["state"], "testing")
 
+    def test_a_question_under_a_quoted_heading_waits_on_the_owner(self):
+        self.edit(self.started(), "one\n")
+        self.talk(self.said(-60, "> The old entry\n> ===\nShall I keep it?"))
+        task = self.idle(PASSES)
+        self.assertEqual((task["state"], tasks.waiting(task)), ("working", "your input"))
+
+    def test_a_quoted_underline_is_a_heading_only_under_quoted_text(self):
+        for words in ("> The old entry\n> =\nShall I keep it?", "> The old entry\n> -\nShall I keep it?",
+                      "> The old\nentry\n> --\nShall I keep it?", "> The old entry\n> ===\nof May\nShall I keep it?"):
+            with self.subTest(words=words):
+                self.assertTrue(tools.asks(words))
+        for words in ("> ===\nshall I?", "Sums:\n> ===\nshall I?", "> The old entry\n>\n> ===\nshall I?",
+                      "> The old entry\n===\nshall I?"):
+            with self.subTest(words=words):
+                self.assertFalse(tools.asks(words))
+
     def test_only_a_line_that_carries_a_quoted_paragraph_on_is_quoted(self):
         for words in ("> **How do I reset**\n  my password?", "> one\ntwo\nthree?", "> - How do I reset\nmy password?"):
             with self.subTest(words=words):
