@@ -31,15 +31,16 @@ const VIEWS = {
 };
 
 // The selectors of a list. A comma inside `()` or `[]` belongs to one selector: cut there, the end of
-// `:not(a, b)` would read as a selector that asks for `b`.
+// `:not(a, b)` would read as a selector that asks for `b`. A quoted string and an escaped character are
+// taken whole: a bracket in one opens nothing, and counted it would join a selector to the next.
 function selectorList(/** @type {string} */ selectors) {
   const list = [""];
   let depth = 0;
-  for (const char of selectors) {
-    if (char === "(" || char === "[") depth++;
-    if (char === ")" || char === "]") depth--;
-    if (char === "," && depth === 0) list.push("");
-    else list[list.length - 1] += char;
+  for (const [part] of selectors.matchAll(/\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[\s\S]/g)) {
+    if (part === "(" || part === "[") depth++;
+    if (part === ")" || part === "]") depth--;
+    if (part === "," && depth === 0) list.push("");
+    else list[list.length - 1] += part;
   }
   return list.map((selector) => selector.trim());
 }
