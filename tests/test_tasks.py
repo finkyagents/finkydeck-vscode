@@ -2165,9 +2165,76 @@ class TasksTest(ProjectTest):
         tasks.start(self.cfg, two)
         self.assertEqual(copies[two["id"]].read_text(encoding="utf-8"), source.read_text(encoding="utf-8"))
 
-    @unittest.skipIf(WINDOWS, "a folder's mode says nothing on Windows")
     def test_no_other_user_of_the_machine_reads_the_copy_of_a_skill(self):
-        self.assertEqual(self.beside(self.started_with_skill()).parent.stat().st_mode & 0o777, 0o700)
+        place = self.beside(self.started_with_skill()).parent
+        copy = place / "deck-skills" / ".claude" / "skills" / "build-it" / "SKILL.md"
+        if WINDOWS:  # the access list says who may reach it, and a mode says nothing
+            self.assertTrue(system.user_alone(place, folder=True), system.access_list(place))
+            self.assertTrue(system.user_alone(copy), system.access_list(copy))
+        else:
+            self.assertEqual(place.stat().st_mode & 0o777, 0o700)
+
+    def test_a_folder_the_task_did_not_make_is_not_removed_with_it(self):
+        self.with_skill()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        mine = self.beside(task).parent / "mine.txt"
+        mine.parent.mkdir(parents=True)
+        mine.write_text("mine", encoding="utf-8")
+        tasks.reject(self.cfg, task)
+        self.assertEqual((task["state"], mine.read_text(encoding="utf-8")), ("rejected", "mine"))
+
+    def test_a_folder_already_where_the_copy_goes_holds_the_start_and_is_left_as_it_was(self):
+        self.with_skill()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        mine = self.beside(task).parent / "mine.txt"
+        mine.parent.mkdir(parents=True)
+        mine.write_text("mine", encoding="utf-8")
+        task, = self.tick()
+        self.assertEqual((task["state"], self.fake.launched), ("held", []))
+        self.assertIn("is there already", task["reason"])
+        self.assertEqual([path.name for path in mine.parent.iterdir()], ["mine.txt"])
+        tasks.reject(self.cfg, task)
+        self.assertEqual(mine.read_text(encoding="utf-8"), "mine")
+
+    def test_a_linked_claude_folder_gets_nothing_made_where_it_leads(self):
+        source = self.with_skill()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        outside = Path(self.temp.name).resolve() / "outside"
+        outside.mkdir()
+        shutil.rmtree(self.repo / ".claude", ignore_errors=True)
+        (self.repo / ".claude").symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(tools.Hold, "could not copy the build-it skill"):
+            tasks.deliver(task, source.parent, project=self.cfg["projects"]["demo"])
+        self.assertEqual(list(outside.iterdir()), [])
+
+    @unittest.skipIf(WINDOWS, "Windows lets no one replace a folder that is held open")
+    def test_a_folder_replaced_while_the_copy_is_made_gets_nothing_where_its_replacement_leads(self):
+        self.with_skill()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        outside, make = Path(self.temp.name).resolve() / "outside", system.make_folder_in
+        outside.mkdir()
+
+        def replaced(name, folder, **kwargs):
+            make(name, folder, **kwargs)
+            if name == self.beside(task).parent.name:
+                self.beside(task).parent.rmdir()
+                self.beside(task).parent.symlink_to(outside, target_is_directory=True)
+
+        with patch("deck.system.make_folder_in", replaced):
+            task, = self.tick()
+        self.assertEqual((task["state"], self.fake.launched), ("held", []))
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_a_project_rule_that_keeps_the_copy_in_git_status_holds_the_start_before_anything_is_copied(self):
+        (self.repo / ".gitignore").write_text("!.claude/worktrees/\n", encoding="utf-8")
+        for args in (["add", "-A"], ["commit", "-qm", "Show worktrees"], ["push", "-q", "origin", "main"]):
+            tools.git(*args, cwd=self.repo)
+        self.with_skill()
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.assertEqual((task["state"], self.fake.launched), ("held", []))
+        self.assertIn("ignore rules", task["reason"])
+        self.assertEqual([path for path in self.beside(task).parent.rglob("*") if path.is_file()], [])
 
     def test_a_link_in_place_of_the_copys_folder_is_replaced_and_never_followed(self):
         task = self.started_with_skill()
