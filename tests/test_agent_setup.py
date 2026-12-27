@@ -230,6 +230,7 @@ class ExampleTest(ProjectTest):
             if not path.exists():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 tools.git("remote", "add", "origin", f"https://github.com/octo-org/{path.name}.git", cwd=git_checkout(path))
+                self.trust_also(path)
         return before, after
 
     def loaded(self, text):

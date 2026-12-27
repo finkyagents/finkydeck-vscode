@@ -4,12 +4,14 @@ deck's labels. doctor lists each gap with one fix, and a task's first start hold
 import contextlib
 import io
 import json
+import shlex
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_tasks
-from support import FakeAPI, ProjectTest, command_line
+from support import FakeAPI, ProjectTest, command_line, git_checkout
 from windows_gaps import skip_gaps
 
 from deck import config, github, preflight, system, tasks, tools
@@ -24,7 +26,9 @@ def as_if_on(windows):
     return patch("deck.preflight.system", SimpleNamespace(WINDOWS=windows, SANDBOX=not windows, deck_line=system.deck_line))
 
 
-class PreflightTest(ProjectTest):
+class TrustTest(ProjectTest):
+    """The project widgets, which sets no test command, and a folder beside its checkout, with its trust checks read."""
+
     def setUp(self):
         super().setUp()
         self.enterContext(patch.object(system, "SANDBOX", not system.WINDOWS))  # as the deck itself has it
@@ -36,6 +40,26 @@ class PreflightTest(ProjectTest):
         self.shared = self.repo.parent / "shared"
         self.shared.mkdir()
 
+    def trust_check(self, number, **project):
+        self.cfg["projects"]["widgets"] |= project
+        checks = preflight.trust_checks("widgets", self.cfg["projects"]["widgets"], preflight.accepted())
+        return next(item for item in checks if item["id"] == f"trust-widgets-{number}")
+
+    def checkout_check(self, folder):
+        """The trust check of `folder` as the project's checkout."""
+        return self.trust_check(0, path=folder)
+
+    def added_check(self, folder):
+        """The trust check of `folder` as an add_dirs folder of a project at another checkout."""
+        return self.trust_check(1, path=self.repo, add_dirs=[str(folder)])
+
+    def assert_untrusted(self, item, named):
+        """`item` fails, and its sentence, its fix and its action all name the folder `named`."""
+        self.assertEqual((item["ok"], item["label"], item["fix"], item["action"]), (
+            False, preflight.untrusted(named), f"cd {shlex.quote(str(named))} && claude", {"kind": "trust", "folder": str(named)}))
+
+
+class PreflightTest(TrustTest):
     def failing(self):
         return [item for item in preflight.checks(self.cfg, "widgets") if not item["ok"]]
 
@@ -277,12 +301,128 @@ class PreflightTest(ProjectTest):
         self.assertNotIn("claude --bg", reason)
         self.assertIn("trust this folder first", logged.getvalue())  # Claude Code's own words go to deck.log
 
-    def test_trust_in_a_folder_covers_the_folders_inside_it(self):
-        self.assertTrue(preflight.trusted(self.shared / "deeper", {self.repo.parent}))
-        self.assertFalse(preflight.trusted(self.repo.parent, {self.repo}))
+    def test_a_trust_prompt_that_was_not_accepted_is_no_trust(self):
         self.trust_record.write_text(json.dumps({"projects": {str(self.repo): {"hasTrustDialogAccepted": False}}}),
                                      encoding="utf-8")
         self.assertEqual(preflight.accepted(), set())
+        self.assert_untrusted(self.checkout_check(self.repo), self.repo)
+
+
+class TrustedPlacesTest(TrustTest):
+    """Which record covers a folder: Claude Code keeps trust for each repository, so one on a folder above it does not."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.repo.parent
+        self.inside = self.repo / "docs" / "notes"
+        self.inside.mkdir(parents=True)
+
+    def worktree(self, path, relative=False):
+        """A linked worktree of the test's repository at `path`, with both of its links written as relative paths if
+        `relative`: the option of git that writes them so is newer than the git the deck needs."""
+        tools.git("worktree", "add", "-q", "--detach", path, cwd=self.repo)
+        if relative:
+            kept = self.git_folder(path)
+            up = Path(*[".."] * len(kept.relative_to(self.root).parts))
+            (path / ".git").write_text(f"gitdir: {(Path('..') / kept.relative_to(self.root)).as_posix()}\n", encoding="utf-8", newline="\n")
+            (kept / "gitdir").write_text(f"{(up / path.name / '.git').as_posix()}\n", encoding="utf-8",
+                                         newline="\n")
+            self.assertEqual(tools.git("status", "--porcelain", cwd=path), "")
+        return path
+
+    def git_folder(self, worktree):
+        """The folder in the main checkout's .git that git keeps for a linked worktree."""
+        return Path(tools.git("rev-parse", "--absolute-git-dir", cwd=worktree).strip()).resolve()
+
+    def test_a_repository_below_a_trusted_folder_or_in_a_trusted_repository_needs_trust_of_its_own(self):
+        clone = git_checkout(self.inside / "clone")
+        for folder, record in ((self.repo, self.root), (clone, self.repo), (clone, self.inside)):
+            with self.subTest(folder=folder, record=record):
+                self.trust(record)
+                self.assert_untrusted(self.checkout_check(folder), folder)
+                self.assert_untrusted(self.added_check(folder), folder)
+                self.trust(folder)
+                self.assertTrue(self.checkout_check(folder)["ok"])
+                self.assertTrue(self.added_check(folder)["ok"])
+
+    def test_trust_in_a_repository_covers_its_subfolders_and_its_worktrees(self):
+        self.trust(self.repo)
+        for folder in (self.inside, self.worktree(self.repo / "trees" / "within"), self.worktree(self.root / "beside"),
+                       self.worktree(self.root / "relative", relative=True)):
+            with self.subTest(folder=folder):
+                self.assertTrue(self.checkout_check(folder)["ok"])
+                self.assertTrue(self.added_check(folder)["ok"])
+
+    def test_trust_in_a_folder_covers_a_folder_below_it_that_is_in_no_repository(self):
+        self.shared.joinpath("deeper").mkdir()
+        self.trust(self.shared)
+        self.assertTrue(self.added_check(self.shared / "deeper")["ok"])
+        self.trust(self.shared / "deeper")
+        self.assert_untrusted(self.added_check(self.shared), self.shared)
+
+    def test_a_record_on_a_worktree_or_a_subfolder_covers_it_as_an_added_folder_but_not_as_a_project(self):
+        # The deck's sessions work in worktrees of their own, which only the main checkout's record covers.
+        for folder in (self.worktree(self.root / "beside"), self.inside):
+            with self.subTest(folder=folder):
+                self.trust(folder)
+                self.assert_untrusted(self.checkout_check(folder), self.repo)
+                self.assertTrue(self.added_check(folder)["ok"])
+
+    def test_a_record_on_a_link_s_own_path_does_not_count(self):
+        link = self.root / "link"
+        link.symlink_to(self.repo, target_is_directory=True)
+        self.trust(link)
+        self.assert_untrusted(self.checkout_check(link), self.repo)
+        self.assert_untrusted(self.added_check(link), link)
+        self.trust(self.repo)
+        self.assertTrue(self.checkout_check(link)["ok"])
+        self.assertTrue(self.added_check(link)["ok"])
+
+    def test_a_folder_that_calls_itself_a_worktree_of_a_repository_that_does_not_know_it_is_not_covered(self):
+        self.trust(self.repo)
+        known = self.worktree(self.root / "beside")
+        claims = self.root / "claims"
+        claims.mkdir()
+        (claims / ".git").write_bytes((known / ".git").read_bytes())  # the repository's path back names the other folder
+        self.assert_untrusted(self.added_check(claims), claims)
+        # Git's folder for it, outside the repository, names the repository and the folder alike.
+        kept = self.root / "kept"
+        kept.mkdir()
+        for name, text in (("commondir", (self.repo / ".git").as_posix()), ("gitdir", (claims / ".git").as_posix()),
+                           ("HEAD", "ref: refs/heads/main")):
+            (kept / name).write_text(f"{text}\n", encoding="utf-8", newline="\n")
+        (claims / ".git").write_text(f"gitdir: {kept.as_posix()}\n", encoding="utf-8", newline="\n")
+        self.assertEqual(Path(tools.git("rev-parse", "--git-common-dir", cwd=claims).strip()).resolve(), self.repo / ".git")
+        self.assert_untrusted(self.added_check(claims), claims)
+        (self.git_folder(known) / "gitdir").unlink()
+        self.assert_untrusted(self.added_check(known), known)
+
+    def test_a_worktree_of_a_bare_repository_is_covered_by_the_repository_s_own_folder(self):
+        bare = self.root / "origin.git"
+        tree = self.root / "tree"
+        tools.git("worktree", "add", "-q", "--detach", tree, "main", cwd=bare)
+        self.trust(self.root)
+        self.assert_untrusted(self.checkout_check(tree), bare)
+        self.trust(bare)
+        self.assertTrue(self.checkout_check(tree)["ok"])
+        self.assertTrue(self.added_check(tree)["ok"])
+
+    def test_a_repository_git_cannot_read_is_covered_by_its_own_record(self):
+        broken = self.root / "broken"
+        (broken / "sub").mkdir(parents=True)
+        (broken / ".git").write_text("gitdir: gone\n", encoding="utf-8")
+        self.trust(self.root)
+        self.assert_untrusted(self.checkout_check(broken / "sub"), broken)
+        self.trust(broken)
+        self.assertTrue(self.checkout_check(broken / "sub")["ok"])
+        self.assertTrue(self.added_check(broken / "sub")["ok"])
+
+    def test_a_start_refused_with_the_record_unread_names_the_main_checkout(self):
+        self.trust_record.unlink()
+        beside = self.worktree(self.root / "beside")
+        self.assertEqual(self.checkout_check(beside)["label"], f"Project widgets: Claude Code trusts {self.repo}")
+        self.assertIn(f"whether it trusts {self.repo}, {self.shared}. ",
+                      preflight.unchecked(self.cfg["projects"]["widgets"] | {"add_dirs": [str(self.shared)]}))
 
 
 if __name__ == "__main__":

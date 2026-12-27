@@ -203,9 +203,10 @@ class ProjectTest(DeckTest):
             patcher = patch(f"deck.tasks.{name}", lambda folder=folder: folder, create=True)
             patcher.start()
             self.addCleanup(patcher.stop)
-        # Claude Code trusts the test's folder, so a task starts; a test of trust writes its own record.
+        # Claude Code trusts the test's repository itself, as a trusted folder above it would not do, so a task starts.
+        # A test with another repository trusts that too (trust_also), and a test of trust writes its own record.
         self.trust_record = root / "claude.json"
-        self.trust(root)
+        self.trust(self.repo)
         patcher = patch("deck.preflight.trust_file", lambda: self.trust_record)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -221,6 +222,10 @@ class ProjectTest(DeckTest):
         """Claude Code's trust record, trusting `folders` and no other."""
         record = {"projects": {str(folder): {"hasTrustDialogAccepted": True} for folder in folders}}
         self.trust_record.write_text(json.dumps(record), encoding="utf-8")
+
+    def trust_also(self, folder):
+        """Add `folder` to the folders Claude Code's trust record trusts."""
+        self.trust(*json.loads(self.trust_record.read_text(encoding="utf-8"))["projects"], folder)
 
     def skill(self, folder, name, text="Do the work.\n"):
         """A skill `name` in a folder of skills, such as Claude's own (claude_skills) or a skills_path."""
