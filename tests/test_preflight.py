@@ -324,6 +324,7 @@ class TrustedPlacesTest(TrustTest):
         if relative:
             kept = self.git_folder(path)
             up = Path(*[".."] * len(kept.relative_to(self.root).parts))
+            (path / ".git").unlink()  # git hides it on Windows, which refuses to open a hidden file to overwrite it
             (path / ".git").write_text(f"gitdir: {(Path('..') / kept.relative_to(self.root)).as_posix()}\n", encoding="utf-8", newline="\n")
             (kept / "gitdir").write_text(f"{(up / path.name / '.git').as_posix()}\n", encoding="utf-8",
                                          newline="\n")
