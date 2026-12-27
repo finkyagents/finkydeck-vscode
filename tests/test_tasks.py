@@ -2211,12 +2211,13 @@ class TasksTest(ProjectTest):
 
     def on_another_volume(self):
         """As for a project on another volume than the deck's home: no folder is moved from the one to the other."""
-        rename = system.rename_new
+        rename, above = system.rename_new, self.repo.resolve().parent.stat()
 
         def apart(name, new, folder, source=None):
-            if source is not None:
+            # Only the folder the project is in is on the project's volume here.
+            if source is not None and system.identity(source) != [above.st_dev, above.st_ino]:
                 raise OSError(errno.EXDEV, "Cross-device link", name)
-            rename(name, new, folder)
+            rename(name, new, folder, source)
 
         return patch("deck.system.rename_new", apart)
 
@@ -2257,28 +2258,69 @@ class TasksTest(ProjectTest):
         with self.on_another_volume():
             task = self.started_with_skill()
         self.assertTrue(self.beside(task).is_dir())
-        self.assertEqual(list(tasks.folder(task).glob("*-skills*")), [])
+        self.assertEqual(self.staged(task), [])
         self.assertEqual([path.name for path in self.beside(task).parent.parent.glob("*-skills*")], [f"deck-{task['id']}-skills"])
 
-    @unittest.skipIf(WINDOWS, "another volume is stood in for by names alone")
-    def test_on_another_volume_a_folder_that_took_the_new_ones_name_before_the_move_is_given_to_no_session(self):
+    def staged(self, task):
+        """The new folders for the task's copy that are left where the deck makes them: its own home, and the
+        folder the project is in."""
+        return [*tasks.folder(task).glob("deck-*-skills*"), *self.repo.parent.glob("deck-*-skills*")]
+
+    def test_on_another_volume_too_no_new_folder_is_in_the_project_for_another_to_replace(self):
+        with self.on_another_volume():
+            task, seen = self.watched_start("make_folder_in")
+        self.assertEqual((seen, task["state"]), ([], "working"), task.get("reason"))
+
+    def test_on_another_volume_too_no_folder_under_another_name_is_moved_where_the_copy_goes(self):
+        with self.on_another_volume():
+            task, seen = self.watched_start("rename_new")
+        self.assertEqual((seen, task["state"]), ([], "working"), task.get("reason"))
+
+    def test_a_project_no_folder_can_be_moved_into_holds_the_start_and_leaves_no_copy(self):
+        # As for a project that is a volume of its own: the folder it is in is on another one.
         self.with_skill()
         task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
-        place = self.beside(task).parent
-        with self.on_another_volume():
-            apart = system.rename_new
+        rename = system.rename_new
 
-            def swapped(name, new, folder, source=None):
-                made = place.with_name(name)
-                if source is None and made.is_dir():
-                    made.rename(Path(self.temp.name).resolve() / "moved-away")
-                    (made / "deck-skills").mkdir(parents=True)
-                apart(name, new, folder, source)
+        def apart(name, new, folder, source=None):
+            if source is not None:
+                raise OSError(errno.EXDEV, "Cross-device link", name)
+            rename(name, new, folder)
 
-            with patch("deck.system.rename_new", swapped):
-                task, = self.tick()
+        with patch("deck.system.rename_new", apart):
+            task, = self.tick()
         self.assertEqual((task["state"], self.fake.launched), ("held", []))
-        self.assertIn("is there already", task["reason"])
+        self.assertIn("another volume", task["reason"])
+        self.assertFalse(self.beside(task).parent.exists())
+        tasks.reject(self.cfg, task)
+        self.assertEqual(self.staged(task), [])
+
+    def test_a_folder_a_failed_start_left_beside_the_project_goes_with_the_task(self):
+        self.with_skill()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        above = self.repo.resolve().parent.stat()
+
+        def apart(name, new, folder, source=None):
+            here = source is not None and system.identity(source) == [above.st_dev, above.st_ino]
+            raise OSError(errno.EIO if here else errno.EXDEV, "Not moved", name)
+
+        with patch("deck.system.rename_new", apart):
+            task, = self.tick()
+        self.assertEqual((task["state"], len(self.staged(task))), ("held", 1))
+        tasks.reject(self.cfg, task)
+        self.assertEqual(self.staged(task), [])
+
+    def test_a_copy_left_in_the_decks_home_goes_though_the_projects_folders_cannot_be_opened(self):
+        self.with_skill()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        with patch("deck.system.rename_new", side_effect=OSError(errno.EIO, "Interrupted")):
+            task, = self.tick()
+        self.assertEqual(len(self.staged(task)), 1)
+        with patch("deck.tasks.worktrees_of", side_effect=PermissionError(errno.EACCES, "Permission denied")), \
+                contextlib.redirect_stderr(io.StringIO()):
+            tasks.reject(self.cfg, task)
+        self.assertEqual((task["state"], self.staged(task)), ("rejected", []))
+        self.assertIn("skills_in", task)  # kept, so a later removal tries the project's again
 
     def test_a_folder_a_failed_start_left_in_the_decks_home_goes_with_the_task(self):
         self.with_skill()
@@ -2298,12 +2340,12 @@ class TasksTest(ProjectTest):
 
         def replaced(name, folder, **kwargs):
             make(name, folder, **kwargs)
-            if self.beside(task).parent.with_name(name).is_dir() and name.startswith(self.beside(task).parent.name):
-                made = self.beside(task).parent.with_name(name)
+            made = tasks.folder(task) / name
+            if made.is_dir() and name.startswith(self.beside(task).parent.name):
                 made.rmdir()
                 made.symlink_to(outside, target_is_directory=True)
 
-        with self.on_another_volume(), patch("deck.system.make_folder_in", replaced):
+        with patch("deck.system.make_folder_in", replaced):
             task, = self.tick()
         self.assertEqual((task["state"], self.fake.launched), ("held", []))
         self.assertEqual(list(outside.iterdir()), [])
@@ -2314,8 +2356,15 @@ class TasksTest(ProjectTest):
             tools.git(*args, cwd=self.repo)
         self.with_skill()
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
-        task, = self.tick()
-        self.assertEqual((task["state"], self.fake.launched), ("held", []))
+        rename, shown = system.rename_new, []
+
+        def looked(*args, **kwargs):
+            rename(*args, **kwargs)
+            shown.append(tools.git("status", "--porcelain", "--untracked-files=all", cwd=self.repo))
+
+        with patch("deck.system.rename_new", looked):
+            task, = self.tick()
+        self.assertEqual((task["state"], self.fake.launched, shown), ("held", [], []))
         self.assertIn("ignore rules", task["reason"])
         self.assertEqual([path for path in self.beside(task).parent.rglob("*") if path.is_file()], [])
 
@@ -2388,14 +2437,14 @@ class TasksTest(ProjectTest):
 
         def replaced(name, folder, **kwargs):
             make(name, folder, **kwargs)
-            made = place.with_name(name)
+            made = tasks.folder(task) / name
             if made.is_dir() and name.startswith(place.name):
                 made.rename(Path(self.temp.name).resolve() / "moved-away")
                 made.mkdir()
                 mine.append(made / "mine.txt")
                 mine[0].write_text("mine", encoding="utf-8")
 
-        with self.on_another_volume(), patch("deck.system.make_folder_in", replaced):
+        with patch("deck.system.make_folder_in", replaced):
             task, = self.tick()
         self.assertEqual((task["state"], self.fake.launched), ("held", []))
         self.assertIn("is there already", task["reason"])
