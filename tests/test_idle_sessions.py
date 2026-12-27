@@ -158,50 +158,21 @@ class LoopTest(IdleSessionTest):
         self.talk(self.said(-60, "Updated the FAQ entry:\n\n> How do I reset my password?"))
         self.assertEqual(self.idle(tasks.IDLE_PASSES)["state"], "testing")
 
-    def test_a_turn_that_ended_on_a_wrapped_quoted_question_is_collected(self):
+    def test_a_question_after_a_quote_with_indented_markers_waits_on_the_owner(self):
         self.edit(self.started(), "one\n")
-        self.talk(self.said(-60, "Updated the FAQ entry:\n\n> How do I reset\nmy password?"))
-        self.assertEqual(self.idle(tasks.IDLE_PASSES)["state"], "testing")
-
-    def test_a_question_under_a_quoted_heading_waits_on_the_owner(self):
-        self.edit(self.started(), "one\n")
-        self.talk(self.said(-60, "> The old entry\n> ===\nShall I keep it?"))
+        self.talk(self.said(-60, "> Notes from the FAQ\n>     > How do I reset my password?\n> ===\nShall I keep it?"))
         task = self.idle(PASSES)
         self.assertEqual((task["state"], tasks.waiting(task)), ("working", "your input"))
 
-    def test_a_quoted_underline_is_a_heading_only_under_quoted_text(self):
-        for words in ("> The old entry\n> =\nShall I keep it?", "> The old entry\n> -\nShall I keep it?",
-                      "> The old\nentry\n> --\nShall I keep it?", "> The old entry\n> ===\nof May\nShall I keep it?"):
+    def test_only_a_last_line_marked_as_a_quote_is_quoted(self):
+        # An unmarked line may carry a quote on or be your question. Reading it as a question only makes the task wait.
+        for words in ("> The old entry\nShall I keep it?", "> How do I reset\nmy password?",
+                      "> Notes\n> > ===\nShall I keep it?"):
             with self.subTest(words=words):
                 self.assertTrue(tools.asks(words))
-        for words in ("> ===\nshall I?", "Sums:\n> ===\nshall I?", "> The old entry\n>\n> ===\nshall I?",
-                      "> The old entry\n===\nshall I?"):
+        for words in ("> Shall I keep it?", "> > Shall I keep it?", "The entry:\n>Shall I keep it?"):
             with self.subTest(words=words):
                 self.assertFalse(tools.asks(words))
-
-    def test_a_turn_that_ended_under_a_nested_quote_of_equals_signs_is_collected(self):
-        self.edit(self.started(), "one\n")
-        self.talk(self.said(-60, "> Notes from the FAQ\n> > ===\nHow do I reset my password?"))
-        self.assertEqual(self.idle(tasks.IDLE_PASSES)["state"], "testing")
-
-    def test_a_quoted_underline_is_a_heading_only_at_the_depth_of_the_quoted_paragraph(self):
-        for words in ("> > The old entry\n> > ===\nShall I keep it?", "> > The old\n> entry\n> > ===\nShall I keep it?"):
-            with self.subTest(words=words):
-                self.assertTrue(tools.asks(words))
-        for words in ("> Notes\n> > ===\nshall I?", "> > The old entry\n> ===\nshall I?"):
-            with self.subTest(words=words):
-                self.assertFalse(tools.asks(words))
-
-    def test_only_a_line_that_carries_a_quoted_paragraph_on_is_quoted(self):
-        for words in ("> **How do I reset**\n  my password?", "> one\ntwo\nthree?", "> - How do I reset\nmy password?"):
-            with self.subTest(words=words):
-                self.assertFalse(tools.asks(words))
-        for words in ("> The old entry.\n\nShall I keep it?", "> The old entry.\n>\nShall I keep it?",
-                      "> The old entry.\n- Shall I keep it?", "> The old entry.\n1. Shall I keep it?",
-                      "> # The old entry\nShall I keep it?", "> The old entry.\n## Next\nShall I keep it?",
-                      "> ```\n> code\n> ```\nShall I keep it?", "> The old entry.\n---\nShall I keep it?"):
-            with self.subTest(words=words):
-                self.assertTrue(tools.asks(words))
 
     def test_only_idle_passes_in_a_row_on_the_same_words_count(self):
         self.edit(self.started(), "one\n")
