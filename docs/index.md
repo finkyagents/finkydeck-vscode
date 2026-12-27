@@ -3,7 +3,7 @@
 <!-- development-notice:start -->
 > **Which version these guides describe:** If you are reading this on the `main` branch, these are
 > development guides, and they may be ahead of the extension you installed. For the published extension, read
-> [the published guides](https://github.com/finkyagents/finkydeck-vscode/tree/v0.3.0/docs).
+> [the published guides](https://github.com/finkyagents/finkydeck-vscode/tree/v0.4.0/docs).
 <!-- development-notice:end -->
 
 FinkyDeck runs coding agents on the issues of a GitHub Project board, from VS Code. Each task gets its own
@@ -15,7 +15,7 @@ git worktree and branch, and its result waits for you: you decide whether it bec
    extension, start the deck, add your project, connect GitHub and finish **Setup**. These guides' version of
    FinkyDeck needs macOS or Windows, desktop VS Code 1.90 or later, Python 3.11 or later and Git. The Marketplace may
    still have an older version that lacks some of it: see
-   [what release 0.3.0 does not have](getting-started.md#what-release-030-does-not-have). An agent can work out the
+   [what release 0.4.0 does not have](getting-started.md#what-release-040-does-not-have). An agent can work out the
    project's settings with you: [Set up with an agent's help](getting-started/agent-assisted-setup.md) has the prompt.
 2. **Know what it may do.** The worker runs as you, so read
    [what FinkyDeck trusts](https://github.com/finkyagents/finkydeck-vscode/blob/v0.4.0/SECURITY.md#what-finkydeck-trusts)

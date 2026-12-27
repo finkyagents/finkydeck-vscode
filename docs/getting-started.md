@@ -5,11 +5,11 @@ FinkyDeck and no command line of its own: the extension carries the deck.
 
 This page describes the version it is published with; on the `main` branch, that is the next release. The Marketplace
 may still have an older one, and some steps then need a development build:
-[what release 0.3.0 does not have](#what-release-030-does-not-have) lists them.
+[what release 0.4.0 does not have](#what-release-040-does-not-have) lists them.
 
 ## Before you start
 
-- **Desktop VS Code** 1.90 or later, on macOS or Windows (release 0.3.0: macOS only), in a local window. Linux and WSL
+- **Desktop VS Code** 1.90 or later, on macOS or Windows, in a local window. Linux and WSL
   are not supported, and in a remote window (SSH, a container, Codespaces) the extension starts nothing.
 - **Python 3.11 or later**: `brew install python@3.12` on macOS, whose own `python3` is older, or
   `winget install Python.Python.3.12` on Windows.
@@ -185,22 +185,11 @@ Nothing is lost while a task is held. Fix what the reason names, then press **Re
 [the extension's page](https://github.com/finkyagents/finkydeck-vscode/blob/v0.4.0/vscode/README.md#troubleshooting)
 covers a deck that does not start.
 
-## What release 0.3.0 does not have
+## What release 0.4.0 does not have
 
-Release 0.3.0 runs on macOS only. It is the one the Marketplace offered when this page was written. With it installed,
-these need a later release or a development build:
-
-| Part of this page | In 0.3.0 |
-|---|---|
-| Windows | The extension shows one message and starts nothing |
-| A personal account's boards | There are none. Use an organization's Projects board, or **New task** |
-| The project's `lint` command | There is no such setting |
-| `finkydeck.path` | There is no such setting: quit VS Code, start it from a terminal that finds the command (`code .`) and restart the deck |
-| Setup's rows for an agent's version | The deck does not check versions |
-| Setup's buttons | A few fixes are a command to run. After you install the App, choose **Check GitHub access** in the deck's menu |
-| The App's Issue fields permission | The App is made without it |
-
-For these, [make a development build](#make-a-development-build).
+Release 0.4.0 is the one the Marketplace offered when this page was written, and it has every step of this page. What
+a later change adds to the page is listed here until a release has it. For a change that is not released yet,
+[make a development build](#make-a-development-build).
 
 ## Make a development build
 

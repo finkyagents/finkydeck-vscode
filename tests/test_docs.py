@@ -31,7 +31,7 @@ PNG = b"\x89PNG\r\n\x1a\n"
 MARK = "docs/images/finkydeck-mark.svg"
 # The latest release that has its tag, which the README and the development notice link. package.json names the next version
 # before the release creates its tag, so this moves only once that release is published.
-PUBLISHED = "v0.3.0"
+PUBLISHED = "v0.4.0"
 # Where a new user starts in a published release's own files, when that is not docs/getting-started.md.
 STARTS = {"v0.3.0": "vscode/README.md#get-started"}
 # Where a published release says which systems it runs on, when that is not docs/getting-started.md.
