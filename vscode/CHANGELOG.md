@@ -15,6 +15,8 @@ tests it.
 - A GitHub App made by 0.3.0 cannot read an organization's **Priority** field. Give the App the organization permission
   **Issue fields** (read), and accept it where the App is installed. Until then the board works with Priority off and
   says so.
+- **Setup** may ask you to trust a project that 0.3.0 passed: Claude Code's trust in a folder above the project no
+  longer counts. Choose **Trust folder** and accept Claude Code's prompt.
 
 **Windows**
 
@@ -53,6 +55,10 @@ tests it.
   listing the session as working: the deck collects it after three passes, or shows it as waiting for you when its last
   words end on a question.
 - After a task merges, the temporary files its Claude Code sessions left in Claude Code's own job folders are removed.
+- A Claude Code session's copy of a `skills_path` skill is in the project, beside the task's worktree in
+  `.claude/worktrees/deck-<id>-skills`, where your trust in the project covers it. Claude Code 2.1.326 and later starts
+  no session with the copy where it was, in the deck's home. The copy is removed with the task. A task is held when
+  something else is at that path, or when the project's `.gitignore` leaves the folder in `git status`.
 
 **Setup**
 
@@ -61,6 +67,8 @@ tests it.
 - In **Settings**, a worker or reviewer the project leaves unset reads `The deck's (copilot)` when the deck runs
   Copilot; it used to read `claude` or `codex` whatever the deck ran. A project can also be set to the worker the deck
   uses, so that it keeps it when the deck's changes.
+- **Setup** checks Claude Code's trust by the project's own repository, as Claude Code keeps it. A project under a
+  trusted folder used to pass, and its first task then failed with `Workspace not trusted`.
 - **Setup** shows each agent with its version, has a button for more of its fixes, asks GitHub again when the App's
   access may have changed, and still says why a sign-in failed after a restart.
 
