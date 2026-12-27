@@ -7,7 +7,7 @@ import os
 import shlex
 from pathlib import Path
 
-from . import config, github, system, workers
+from . import config, github, system, tools, workers
 from .tools import Hold
 
 
@@ -29,12 +29,60 @@ def accepted():
     return {Path(key) for key, value in projects.items() if isinstance(value, dict) and value.get("hasTrustDialogAccepted") is True}
 
 
-def trusted(folder, record):
-    """Whether Claude Code trusts `folder`: trust in a folder covers every folder inside it."""
-    for place in {Path(folder).absolute(), Path(folder).resolve()}:
-        if any(found in record for found in (place, *place.parents)):
-            return True
-    return False
+def holds_git(folder):
+    try:
+        return (folder / ".git").exists()
+    except OSError:  # a folder this user may not look into
+        return False
+
+
+def git_folders(root):
+    """The git folder of the checkout at `root` and the one its repository's worktrees share, links resolved, or
+    None when git cannot say."""
+    try:
+        said = tools.git("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", cwd=root)
+        own, common = said.removesuffix("\n").split("\n")
+        return Path(own).resolve(), Path(common).resolve()
+    except (Hold, OSError, ValueError):
+        return None
+
+
+def knows(common, own, root):
+    """Whether the repository whose shared git folder is `common` lists the checkout at `root`, whose git folder is
+    `own`, as a worktree. A folder's .git file can name any repository, so only the repository's own path back to
+    the folder counts; git may write that path relative to the folder that holds it."""
+    if own.parent != common / "worktrees":
+        return False
+    try:
+        back = (own / "gitdir").read_text(encoding="utf-8").rstrip()
+    except (OSError, ValueError):
+        return False
+    return (own / back).resolve() == root / ".git"
+
+
+def covering(folder):
+    """(main, places) for `folder`: the main checkout of its repository, None outside one, and the folders of which any
+    one's trust record covers `folder`. Claude Code keeps trust for each repository, by paths with links resolved: a
+    record above a repository does not cover it, while one on the main checkout covers its worktrees."""
+    place = Path(folder).resolve()
+    above = [place, *place.parents]
+    root = next((at for at in above if holds_git(at)), None)
+    if root is None:
+        return None, above
+    places = above[:above.index(root) + 1]
+    found = git_folders(root)
+    if found is None:
+        return root, places
+    own, common = found
+    main = common.parent if common.name == ".git" else common
+    return main, [*places, main] if knows(common, own, root) else places
+
+
+def main_checkout(project):
+    """The folder whose trust a project's checkout needs: the deck's sessions work in worktrees of their own, which
+    a record on the main checkout covers, and one on another worktree or on a subfolder does not."""
+    main, places = covering(project["path"])
+    return main or places[0]
 
 
 def folders(project):
@@ -77,7 +125,8 @@ def check(name, label, ok, fix="", detail="", action=None):
 
 
 def trust_checks(name, project, record):
-    """One check per folder. An unreadable record passes, saying so: a start it refuses names the folder.
+    """One check per folder, the project's checkout by its main checkout. An unreadable record passes, saying so: a
+    start it refuses names the folder.
     An add_dirs entry that is not a folder is a mistake in config.toml, which no trust prompt fixes."""
     found = []
     for number, folder in enumerate(folders(project)):
@@ -85,7 +134,12 @@ def trust_checks(name, project, record):
             found.append(check(f"trust-{name}-{number}", f"Project {name}: add_dirs: {folder} is not a folder", False,
                                f"correct add_dirs under [projects.{name}] in {config.HOME / 'config.toml'}"))
             continue
-        ok = record is None or trusted(folder, record)
+        if number:
+            places = covering(folder)[1]
+        else:
+            folder = main_checkout(project)
+            places = [folder]
+        ok = record is None or any(place in record for place in places)
         found.append(check(f"trust-{name}-{number}", f"Project {name}: Claude Code trusts {folder}" if ok else untrusted(folder),
                            ok, f"cd {shlex.quote(str(folder))} && claude",
                            f"Claude Code's trust record ({trust_file()}) could not be read" if record is None else "",
@@ -192,7 +246,7 @@ def unchecked(project):
     could not check the folders first: their names, and how to trust them. "" when the record was read."""
     if accepted() is not None:
         return ""
-    named = ", ".join(str(folder) for folder in folders(project))
+    named = ", ".join(str(folder) for folder in (main_checkout(project), *folders(project)[1:]))
     return (f"Claude Code did not start, and the deck could not read whether it trusts {named}. If it does not, "
             "run `claude` in each folder and accept its prompt, then Retry. deck.log has Claude Code's own words.")
 
