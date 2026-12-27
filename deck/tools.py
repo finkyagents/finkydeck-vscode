@@ -940,14 +940,18 @@ UNDERLINE = re.compile(r"(=+|-+)\s*$")
 
 def quoted(words):
     """Whether the last line is a block quote's: marked with `>`, or carrying the quoted paragraph on without it."""
-    lines, paragraph = words.split("\n"), False  # whether a quoted paragraph is open, for a line to carry on
+    lines = words.split("\n")
+    paragraph = 0  # how many `>` deep the open quoted paragraph is, for a line to carry on; 0 when none is open
     for line in lines:
         if line.lstrip().startswith(">"):
             said = line.lstrip("> \t")
-            paragraph = bool(said) and not NO_PARAGRAPH.match(said) and not (paragraph and UNDERLINE.match(said))
+            depth = line[:len(line) - len(said)].count(">")
+            heading = depth == paragraph and UNDERLINE.match(said)  # at another depth, an underline is only text
+            # A deeper quote opens a paragraph of its own; a shallower line carries the deeper one on.
+            paragraph = 0 if not said or NO_PARAGRAPH.match(said) or heading else max(depth, paragraph)
         elif not line.strip() or NO_PARAGRAPH.match(line) or LIST_ITEM.match(line):
-            paragraph = False
-    return lines[-1].lstrip().startswith(">") or paragraph
+            paragraph = 0
+    return lines[-1].lstrip().startswith(">") or paragraph > 0
 
 
 def typed(content, blocks):
