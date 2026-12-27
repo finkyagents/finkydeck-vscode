@@ -1972,7 +1972,7 @@ class FolderInTest(unittest.TestCase):
     def test_a_folder_is_made_only_where_nothing_is_not_even_a_link(self):
         system.make_folder_in("new", self.held)
         self.assertTrue((self.root / "new").is_dir())
-        if WINDOWS:  # the user's alone, whatever the folder above lets others do
+        if system.WINDOWS:  # the user's alone, whatever the folder above lets others do
             self.assertTrue(system.user_alone(self.root / "new", folder=True), system.access_list(self.root / "new"))
         (self.root / "link").symlink_to(self.outside, target_is_directory=True)
         for name in ("new", "link"):

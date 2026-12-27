@@ -264,10 +264,13 @@ When the deck gives a Claude Code session a copy of its stage's skill, such as o
 beside the worktree, in `.claude/worktrees/deck-<id>-skills`, where your trust in the project covers it; a Copilot
 session's is in `tasks/<id>/`. These are instructions a session follows, so:
 
-- each task has a folder of its own, with mode 0700 on macOS, and its session is given that one alone. A session
-  that may write anywhere you can could change another task's copy, there as in the deck's home;
-- the deck removes the copy and makes it again from its source at every start, and removes it with the task. It
-  follows no link put in the folder's place, and holds the task when `.claude` or `.claude/worktrees` is a link;
+- each task has a folder of its own that only you can reach (mode 0700, on Windows its access list), and its session
+  is given that one alone. A session that may write anywhere you can could change another task's copy, there as in the
+  deck's home;
+- the deck removes the copy and makes it again from its source at every start, and removes it with the task. It removes
+  only a folder it made for that task, and holds the task when something else is there;
+- it writes the copy through folders it holds open, follows no link, and holds the task when `.claude` or
+  `.claude/worktrees` is a link, or when the project's ignore rules would leave the copy in its `git status`;
 - the test sandbox reads the project, so a project's `test`, `lint` and `prepare` commands can read the copies in it.
   Keep no secret in a skill.
 

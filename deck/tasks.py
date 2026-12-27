@@ -1477,7 +1477,7 @@ def start(cfg, task, note="", labels=None):
     agent, (model, effort) = workers.of(cfg, task["project"]), profile(cfg, task)
     skill, source = skill_of(cfg, task, agent)
     with contextlib.suppress(OSError):  # one left behind makes deliver fail, which says so
-        withdraw(project, task)
+        withdraw(task)
     skills = deliver(task, source, skill) if agent.name == "copilot" else deliver(task, source, project=project)
     try:
         session_id = agent.start(work(task), task["session"], brief(cfg, task, note, skill), project["permission_mode"], model,
@@ -1728,31 +1728,73 @@ def beside(task):
 
 
 @contextlib.contextmanager
-def worktrees_of(project):
-    """The folder of the project's worktrees held open while the block runs. A session can write outside its
-    worktree, so a link on the way there from the project is refused with an OSError."""
-    held = descend(system.open_folder(project["path"], follow=True), WORKTREES)
+def worktrees_of(repo, make=False):
+    """The folder of the worktrees of the project at `repo` held open while the block runs, made on the way when
+    `make`. A session can write outside its worktree, so a link on the way there from the project is refused with
+    an OSError, and nothing is made where it leads."""
+    held = system.open_folder(repo, follow=True)
     try:
+        for part in WORKTREES:
+            if make:
+                with contextlib.suppress(FileExistsError):
+                    system.make_folder_in(part, held, private=False)
+            held = system.inner_folder(held, part)
         yield held
     finally:
         system.close_folder(held)
 
 
-def withdraw(project, task):
-    """Remove the copy of a skill that the task's Claude sessions were given in the project (deliver), if there is
-    one. An OSError when it cannot be."""
-    with contextlib.suppress(FileNotFoundError), worktrees_of(project) as held:
+def withdraw(task):
+    """Remove the copy of a skill that the deck made in a project for the task's Claude sessions (place_beside), if
+    it made one: a folder of that name it did not make is someone else's. An OSError when it cannot be."""
+    if not (repo := task.get("skills_in")):
+        return
+    with contextlib.suppress(FileNotFoundError), worktrees_of(repo) as held:
         system.remove_in(beside(task), held)
+    del task["skills_in"]
 
 
-def make_beside(project, task):
-    """Make the empty folder `beside` names in the project, out of its git status, and return its path."""
-    place = Path(project["path"]).absolute().joinpath(*WORKTREES)
-    place.mkdir(parents=True, exist_ok=True)  # not there yet when the task's worktree is in the task's own folder
-    ignore(project["path"], beside(task))
-    with worktrees_of(project) as held:
-        system.make_folder_in(beside(task), held)
-    return place / beside(task)
+def place_beside(task, project, made):
+    """Copy the folder `made`, as ADDED_SKILLS, into a new folder that `beside` names in the project, and return the
+    copy's path. The folder is noted in the task, for withdraw. It is made, checked and filled through folders held
+    open, so nothing put in place of one meanwhile is written to. A Hold when something is there already, or when
+    git would not ignore it."""
+    repo = Path(project["path"]).absolute()
+    name = beside(task)
+    place = repo.joinpath(*WORKTREES, name)
+    with worktrees_of(repo, make=True) as held:
+        ignore(repo, name)
+        try:
+            system.make_folder_in(name, held)
+        except FileExistsError as error:
+            raise Hold(f"{place} is there already, and the deck did not make it for this task: move or remove it, "
+                       "then Retry") from error
+        task["skills_in"] = str(repo)
+        save(task)  # at once: a folder the task does not record is one the deck never removes
+        with system.held_folder(name, dir_fd=held) as inner:
+            # Asked of the folder itself, now it is there: a rule of the project's .gitignore beats the deck's own.
+            try:
+                tools.git("check-ignore", "-q", "/".join((*WORKTREES, name)), cwd=repo)
+            except Hold as error:
+                raise Hold(f"The project's ignore rules leave {place} in its git status, so the deck copies no skill "
+                           "there: change the rule that includes it (git check-ignore -v names it), then Retry") from error
+            copy_into(made, ADDED_SKILLS, inner)
+    return place / ADDED_SKILLS
+
+
+def copy_into(source, name, folder):
+    """Copy the folder `source`, which holds folders and files and no link, as `name` into the folder open as
+    `folder`, this user's alone. Every name is made new, in a folder held open, so no link is written through."""
+    system.make_folder_in(name, folder)
+    with system.held_folder(name, dir_fd=folder) as inner:
+        for entry in source.iterdir():
+            if entry.is_dir():
+                copy_into(entry, entry.name, inner)
+                continue
+            mode = stat.S_IMODE(entry.stat().st_mode)
+            handle = system.open_no_follow(entry.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode, dir_fd=inner)
+            with os.fdopen(handle, "wb") as copy, entry.open("rb") as original:
+                shutil.copyfileobj(original, copy)
 
 
 def deliver(task, source, name=None, project=None):
@@ -1760,8 +1802,8 @@ def deliver(task, source, name=None, project=None):
     which Claude Code loads from a folder it is given with --add-dir, and Copilot from COPILOT_SKILLS_DIRS.
     The copy keeps the skill's name, or takes `name` when one is given (renamed).
     With `project`, for Claude Code, the copy is in the project, beside the task's worktree: `claude --bg` refuses an
-    added folder that the owner has not trusted, and trust in the project covers that one. Else it is in the task's
-    own folder. Either is outside the worktree, so nothing of it is committed or shows in git status, and a session
+    added folder that the owner has not trusted, and trust in the project covers that one. It is first made in the
+    task's own folder, where it stays without `project`, and placed from there (place_beside). Either is outside the worktree, so nothing of it is committed or shows in git status, and a session
     that writes in it changes no skill that another session runs. It is made again at every start, once withdraw
     has removed the project's, and removed with none.
     The folder is absolute, as the session runs in the worktree, where one relative to the deck's own leads elsewhere."""
@@ -1776,17 +1818,24 @@ def deliver(task, source, name=None, project=None):
     if within and not source.resolve().is_relative_to(within):
         raise Hold(f"The {source.name} skill in the worktree leads out of the worktree; the deck does not copy it")
     name = name or source.name
+    added = own / ADDED_SKILLS
+    copies = added / ".claude" / "skills"
     try:
-        added = (make_beside(project, task) if project else own) / ADDED_SKILLS
-        copies = added / ".claude" / "skills"
         shutil.copytree(source, copies / name, ignore=lambda directory, names: left_out(Path(directory), names, within),
                         copy_function=shutil.copy2 if name == source.name else functools.partial(copied, source / "SKILL.md", name))
     except (OSError, shutil.Error, ValueError) as error:
         raise Hold(f"The deck could not copy the {source.name} skill for the session: {error}") from error
     if not has_skill(copies, name):  # its SKILL.md was a link the copy left out: the session could not run it
-        shutil.rmtree(added.parent if project else added, ignore_errors=True)
+        shutil.rmtree(added, ignore_errors=True)
         raise Hold(f"The {source.name} skill's SKILL.md leads out of the worktree; the deck does not copy it")
-    return [str(added)]
+    if not project:
+        return [str(added)]
+    try:
+        return [str(place_beside(task, project, added))]
+    except OSError as error:
+        raise Hold(f"The deck could not copy the {source.name} skill for the session: {error}") from error
+    finally:
+        shutil.rmtree(added, ignore_errors=True)
 
 
 def copied(skill, name, source, copy):
@@ -3847,7 +3896,7 @@ def finish(cfg, task, state, force=True):
                 raise Hold(f"The deck could not remove the worktree: {gone}") from gone
             tools.git("worktree", "prune", cwd=repo)
     try:
-        withdraw(cfg["projects"][task["project"]], task)
+        withdraw(task)
     except OSError as error:  # the task is over whether or not its skill's copy goes
         print(f"Task #{task['id']}: could not remove the copy of its skill, {beside(task)} in {repo}/{'/'.join(WORKTREES)}: "
               f"{redact.redact(str(error))}", file=sys.stderr, flush=True)

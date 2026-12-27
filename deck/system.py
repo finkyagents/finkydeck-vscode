@@ -419,13 +419,17 @@ def unlink_in(name, folder):
             raise OSError(errno.EACCES, f"Windows did not delete it (Windows error {last_error()})", name)
 
 
-def make_folder_in(name, folder):
-    """Make the folder `name`, this user's alone, in the folder open as `folder`. A FileExistsError when anything is
-    there already, a link too."""
-    if WINDOWS:
-        Path(path_in(folder, name)).mkdir(0o700)
-    else:
-        os.mkdir(name, 0o700, dir_fd=folder)
+def make_folder_in(name, folder, private=True):
+    """Make the folder `name` in the folder open as `folder`: this user's alone, mode 0700 or on Windows user_only's
+    access list, unless not `private`. A FileExistsError when anything is there already, a link too."""
+    if not WINDOWS:
+        os.mkdir(name, 0o700 if private else 0o777, dir_fd=folder)
+    elif not private:
+        Path(path_in(folder, name)).mkdir()
+    elif code := make_private_folder(path_in(folder, name)):
+        if code == ERROR_ALREADY_EXISTS:
+            raise FileExistsError(errno.EEXIST, "It is there already", name)
+        raise OSError(errno.EACCES, f"Windows did not make it (Windows error {code})", name)
 
 
 def remove_in(name, folder):
@@ -1692,6 +1696,14 @@ def full_sid(text):
         windows.LocalFree(sid)
 
 
+def make_private_folder(path):
+    """Make the folder `path` on Windows with user_only's access list from the moment it is made: 0, or why not, as
+    Windows's error code."""
+    with user_only(folder=True) as described:
+        made = advapi32().CreateDirectoryW(str(path), ctypes.pointer(Security(ctypes.sizeof(Security), described, 0)))
+        return 0 if made else last_error()
+
+
 def private_folder(path):
     """Make the folder `path` the user's alone: mode 0700, or on Windows user_only's access list from the moment
     it is made. On Windows a folder there already is refused when it is a link or junction, and if someone else
@@ -1700,12 +1712,10 @@ def private_folder(path):
         with contextlib.suppress(FileExistsError):
             path.mkdir(mode=0o700)
         return
-    with user_only(folder=True) as described:
-        made = advapi32().CreateDirectoryW(str(path), ctypes.pointer(Security(ctypes.sizeof(Security), described, 0)))
-        code = last_error()
-    if not made and code != ERROR_ALREADY_EXISTS:
+    code = make_private_folder(path)
+    if code and code != ERROR_ALREADY_EXISTS:
         raise OSError(f"Windows could not make {path} (Windows error {code})")
-    if made:
+    if not code:
         return
     with held(path) as home:
         if file_kind(home)[0] & stat.FILE_ATTRIBUTE_REPARSE_POINT:

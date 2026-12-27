@@ -537,7 +537,8 @@ any other added folder, and Claude Code loads the skills of such a folder. Claud
 session with an added folder you have not trusted; your trust in the project covers this one. The copy is made
 again at every start, and removed when the task is merged, closed or rejected. It is outside the
 worktree and ignored by git, so nothing of it is committed or shows in `git status`, and a session that writes in it
-changes no skill another session runs. A relative link in the skill is copied as the file it leads to; a link that
+changes no skill another session runs. The deck removes only a folder it made for the task. A task is held when
+something else is at that path, or when a rule of the project's `.gitignore` leaves the folder in `git status`. A relative link in the skill is copied as the file it leads to; a link that
 leads nowhere or round a loop is left out, and so is a link of a worktree's skill that leads out of the worktree. A worktree's skill whose folder or
 `SKILL.md` is a link out of the worktree holds the task. A `skills_path` that is not a folder holds the task.
 
