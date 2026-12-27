@@ -1,7 +1,7 @@
 // npm test: the text of every view's code can be read in VS Code's own themes. The colours come from the
 // stylesheets the views load and the harness's copy of the themes' variables, resolved the way a browser
 // would: the most specific rule wins, a later one wins a tie, and a colour with alpha is laid over what is
-// behind it.
+// behind it. A selector that asks for a theme applies only where VS Code marks the page as that theme.
 "use strict";
 
 const test = require("node:test");
@@ -14,6 +14,12 @@ const read = (/** @type {string} */ file) => fs.readFileSync(file, "utf8").repla
 const themes = read(path.join(__dirname, "harness", "themes.css"));
 const THEMES = { dark: "Dark Modern", light: "Light Modern", hc: "High Contrast", "hc-light": "High Contrast Light" };
 const LEAST = 4.5;
+// The kinds VS Code puts on a webview's <body> as classes, the first also as `data-vscode-theme-kind`.
+/** @type {Record<string, string[]>} */
+const KINDS = {
+  dark: ["vscode-dark"], light: ["vscode-light"], hc: ["vscode-high-contrast"],
+  "hc-light": ["vscode-high-contrast-light", "vscode-high-contrast"],
+};
 
 // Each view: its stylesheet, and the classes its code elements carry ("" for none).
 const VIEWS = {
@@ -33,14 +39,20 @@ function rules(/** @type {string} */ css) {
   });
 }
 
+// Whether what a selector asks of the theme holds on the page of `theme`.
+function inTheme(/** @type {string} */ selector, /** @type {string} */ theme) {
+  const asked = selector.matchAll(/(:not\()?(?:\.(vscode-[\w-]+)|\[data-vscode-theme-kind=["']?([\w-]+)["']?\])/g);
+  return [...asked].every(([, not, name, kind]) => (name ? KINDS[theme].includes(name) : KINDS[theme][0] === kind) !== Boolean(not));
+}
+
 // What the rules give a code element with `name` as its class, the background as `background-color`.
-function codeStyle(/** @type {string} */ css, /** @type {string} */ name) {
+function codeStyle(/** @type {string} */ css, /** @type {string} */ name, /** @type {string} */ theme) {
   const last = (/** @type {string} */ selector) => selector.split(/\s+/).at(-1) || "";
-  const weight = (/** @type {string} */ selector) => (selector.match(/\./g) || []).length * 100 + (selector.match(/(^|\s)[a-z]/g) || []).length;
+  const weight = (/** @type {string} */ selector) => (selector.match(/\.|\[/g) || []).length * 100 + (selector.match(/(^|\s)[a-z]/g) || []).length;
   const wanted = ["code", ...(name ? [`.${name}`, `code.${name}`] : [])];
   /** @type {Record<string, string>} */
   const style = {};
-  for (const { set } of rules(css).filter((rule) => wanted.includes(last(rule.selector)))
+  for (const { set } of rules(css).filter((rule) => wanted.includes(last(rule.selector)) && inTheme(rule.selector, theme))
     .sort((a, b) => weight(a.selector) - weight(b.selector))) {
     if (set.color) style.color = set.color;
     const background = set["background-color"] || set.background;
@@ -89,7 +101,7 @@ for (const [theme, title] of Object.entries(THEMES)) {
     const vars = variables(theme, kit);
     for (const [view, { sheet, classes }] of Object.entries(VIEWS)) {
       for (const name of classes) {
-        const style = codeStyle(themes + kit + read(path.join(media, sheet)), name);
+        const style = codeStyle(themes + kit + read(path.join(media, sheet)), name, theme);
         // Code sits on the page itself, on a card, or on a callout.
         for (const behind of ["--vscode-editor-background", "--vscode-sideBar-background", "--surface", "--vscode-textBlockQuote-background"]) {
           const ground = colour(`var(${behind})`, vars);
@@ -106,6 +118,18 @@ for (const [theme, title] of Object.entries(THEMES)) {
 }
 
 test("code takes its text and its background from the same pair of the theme's colours", () => {
-  const style = codeStyle(read(path.join(media, "ui.css")), "");
-  assert.deepEqual(style, { color: "var(--vscode-textPreformat-foreground)", background: "var(--vscode-textPreformat-background)" });
+  for (const theme of Object.keys(THEMES)) {
+    const style = codeStyle(read(path.join(media, "ui.css")), "", theme);
+    assert.deepEqual(style, { color: "var(--vscode-textPreformat-foreground)", background: "var(--vscode-textPreformat-background)" });
+  }
+});
+
+test("a rule for one theme colours code only in that theme", () => {
+  const css = `code { background: #f2f2f2; }
+    body.vscode-light code { color: #000000; }
+    body[data-vscode-theme-kind="vscode-high-contrast-light"] code { color: #111111; }
+    body:not(.vscode-high-contrast) code { background: #222222; }`;
+  assert.deepEqual(codeStyle(css, "", "light"), { color: "#000000", background: "#222222" });
+  assert.deepEqual(codeStyle(css, "", "hc"), { background: "#f2f2f2" });
+  assert.deepEqual(codeStyle(css, "", "hc-light"), { color: "#111111", background: "#f2f2f2" });
 });
