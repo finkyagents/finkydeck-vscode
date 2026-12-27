@@ -2308,6 +2308,42 @@ class TasksTest(ProjectTest):
             tasks.reject(self.cfg, task)
         self.assertEqual((task["state"], mine.read_text(encoding="utf-8")), ("rejected", "mine"))
 
+    def test_a_folder_that_gains_files_after_it_was_listed_as_empty_keeps_them(self):
+        task = self.started_with_skill()
+        numbers, place = task["skills_in"][-2:], self.beside(task).parent
+        shutil.rmtree(place)
+        place.mkdir()
+        mine, listed = place / "mine.txt", system.names_in
+
+        def filled(folder):
+            found = listed(folder)
+            if not found and not mine.exists():
+                mine.write_text("mine", encoding="utf-8")
+            return found
+
+        # The new folder has the deleted copy's numbers, and gets a file right after the deck first lists it.
+        with patch("deck.system.identity", return_value=numbers), patch("deck.system.names_in", filled), \
+                contextlib.redirect_stderr(io.StringIO()):
+            tasks.reject(self.cfg, task)
+        self.assertEqual((task["state"], mine.read_text(encoding="utf-8")), ("rejected", "mine"))
+
+    def test_a_start_interrupted_as_it_marks_its_folder_is_made_again_by_the_next(self):
+        self.with_skill()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        opened = system.open_no_follow
+
+        def interrupted(path, flags, *args, **kwargs):
+            handle = opened(path, flags, *args, **kwargs)
+            if str(path).startswith("made-by-deck"):
+                os.close(handle)
+                raise OSError(errno.EIO, "Interrupted", path)
+            return handle
+
+        with patch("deck.system.open_no_follow", interrupted), self.assertRaisesRegex(tools.Hold, "could not copy"):
+            tasks.start(self.cfg, task)
+        tasks.start(self.cfg, task)
+        self.assertEqual((len(self.fake.launched), self.beside(task).is_dir()), (1, True))
+
     def test_a_removal_that_failed_partway_is_finished_by_the_next_start(self):
         task = self.started_with_skill()
         remove = system.remove_in

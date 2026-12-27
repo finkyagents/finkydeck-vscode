@@ -1844,6 +1844,28 @@ class WindowsFolderTest(unittest.TestCase):
             system.remove_in("skill", work)
         self.assertEqual(list(self.work.iterdir()), [])
 
+    def test_a_folder_put_in_place_of_the_emptied_one_is_neither_deleted_nor_made_writable(self):
+        made = self.work / "made"
+        made.mkdir()
+        work = self.hold("steps", "work")
+        with system.held_folder("made", dir_fd=work) as inner:
+            numbers = system.identity(inner)
+        create, mine = self.access.CreateFileW, made / "mine.txt"
+
+        def swap(path, access, *rest):  # as the folder is opened to be deleted, once it was looked at
+            if Path(path).name == "made" and access & system.DELETE:
+                made.rename(self.work / "moved")
+                made.mkdir()
+                mine.write_text("mine", encoding="utf-8")
+                made.chmod(0o555)
+                self.addCleanup(made.chmod, 0o755)
+            return create(path, access, *rest)
+
+        with patch.object(self.access, "CreateFileW", swap), self.assertRaises(OSError) as refused:
+            system.remove_made("made", work, numbers, "mark")
+        self.assertEqual(refused.exception.errno, errno.ELOOP)
+        self.assertEqual((mine.read_text(encoding="utf-8"), stat.S_IMODE(made.stat().st_mode)), ("mine", 0o555))
+
     def test_only_the_name_of_one_thing_in_the_folder_is_taken(self):
         work = self.hold("steps", "work")
         for name in ("", ".", "..", "..\\a.txt", "../a.txt", "a.txt:stream", "C:a.txt"):
