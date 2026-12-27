@@ -1469,7 +1469,8 @@ class FakeAccess:
 
     def GetFileInformationByHandle(self, handle, out):
         found = os.fstat(handle)
-        out[0] = (0x400 if stat.S_ISLNK(found.st_mode) else 0) | (0x10 if stat.S_ISDIR(found.st_mode) else 0)
+        out[0] = (0x400 if stat.S_ISLNK(found.st_mode) else 0) | (0x10 if stat.S_ISDIR(found.st_mode) else 0) | \
+            (0 if found.st_mode & stat.S_IWRITE else 0x1)  # FILE_ATTRIBUTE_READONLY
         out[10] = found.st_nlink
         return 1
 
@@ -1478,11 +1479,20 @@ class FakeAccess:
         return len(out.value)
 
     def SetFileInformationByHandle(self, handle, kind, info, size):
+        path, found = Path(where(handle)), os.fstat(handle)
+        if kind == 0 and info.contents.attributes == 0x80:  # FileBasicInfo: FILE_ATTRIBUTE_NORMAL, no longer read-only
+            path.chmod(stat.S_IMODE(found.st_mode) | stat.S_IWRITE)
+            return 1
         if kind != 4 or not info.contents.value:  # FileDispositionInfo: delete it
             self.error = 87
-            return 0
-        Path(where(handle)).unlink()
-        return 1
+        elif not found.st_mode & stat.S_IWRITE:
+            self.error = 5  # ERROR_ACCESS_DENIED: what is read-only is not deleted
+        elif stat.S_ISDIR(found.st_mode) and any(path.iterdir()):
+            self.error = 145  # ERROR_DIR_NOT_EMPTY
+        else:
+            path.rmdir() if stat.S_ISDIR(found.st_mode) else path.unlink()
+            return 1
+        return 0
 
     def CloseHandle(self, handle):
         self.names.pop(handle)
@@ -1812,6 +1822,27 @@ class WindowsFolderTest(unittest.TestCase):
                 self.assertRaises(OSError) as refused:
             system.open_no_follow("a.txt", os.O_RDONLY, dir_fd=work)
         self.assertEqual(refused.exception.errno, errno.ELOOP)
+
+    def test_a_removal_that_reaches_outside_the_folder_held_deletes_nothing_by_its_path(self):
+        (self.work / "skill").mkdir()
+        files = [self.work / "a.txt", self.work / "skill" / "a.txt", self.elsewhere / "a.txt"]
+        for file in files[:2]:
+            file.write_text("yours", encoding="utf-8")
+        work = self.hold("steps", "work")
+        for name in ("a.txt", "skill"):
+            with self.subTest(name), self.misled("a.txt", self.elsewhere / "a.txt"), self.assertRaises(OSError) as refused:
+                system.remove_in(name, work)
+            self.assertEqual(refused.exception.errno, errno.ELOOP)
+        self.assertEqual([file.exists() for file in files], [True, True, True])
+
+    def test_a_folder_and_the_read_only_files_in_it_are_removed_through_handles(self):
+        (self.work / "skill" / "deep").mkdir(parents=True)
+        (self.work / "skill" / "deep" / "a.txt").write_text("yours", encoding="utf-8")
+        (self.work / "skill" / "deep" / "a.txt").chmod(0o444)
+        work = self.hold("steps", "work")
+        with patch.object(system, "remove_tree", side_effect=AssertionError("removed by its path")):
+            system.remove_in("skill", work)
+        self.assertEqual(list(self.work.iterdir()), [])
 
     def test_only_the_name_of_one_thing_in_the_folder_is_taken(self):
         work = self.hold("steps", "work")

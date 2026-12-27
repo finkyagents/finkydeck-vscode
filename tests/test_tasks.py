@@ -2276,6 +2276,52 @@ class TasksTest(ProjectTest):
         tasks.reject(self.cfg, task)
         self.assertEqual((task["state"], mine.read_text(encoding="utf-8")), ("rejected", "mine"))
 
+    def test_a_folder_put_in_place_of_the_new_one_before_the_deck_opens_it_is_not_taken_for_its_own(self):
+        self.with_skill()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        make, swapped = system.make_folder_in, []
+
+        def replaced(name, folder, **kwargs):
+            make(name, folder, **kwargs)
+            if name == self.beside(task).parent.name:
+                swapped.append(self.replaced_copy(task))
+
+        with patch("deck.system.make_folder_in", replaced):
+            task, = self.tick()
+        self.assertEqual((task["state"], self.fake.launched), ("held", []))
+        self.assertIn("is there already", task["reason"])
+        tasks.reject(self.cfg, task)
+        self.assertEqual(swapped[0].read_text(encoding="utf-8"), "mine")
+        self.assertEqual([path.name for path in self.beside(task).parent.iterdir()], ["notes"])
+
+    def test_a_folder_with_the_numbers_of_the_deleted_copy_keeps_what_it_holds(self):
+        # A filesystem may give a new folder the numbers of one that was deleted, so they alone do not tell them apart.
+        task = self.started_with_skill()
+        numbers, place = task["skills_in"][-2:], self.beside(task).parent
+        shutil.rmtree(place)
+        place.mkdir()
+        mine = place / "mine.txt"
+        mine.write_text("mine", encoding="utf-8")
+        with patch("deck.system.identity", return_value=numbers):
+            with self.assertRaisesRegex(tools.Hold, "is there already"):
+                tasks.start(self.cfg, task)
+            tasks.reject(self.cfg, task)
+        self.assertEqual((task["state"], mine.read_text(encoding="utf-8")), ("rejected", "mine"))
+
+    def test_a_removal_that_failed_partway_is_finished_by_the_next_start(self):
+        task = self.started_with_skill()
+        remove = system.remove_in
+
+        def busy(name, folder):
+            if name == "deck-skills":
+                raise PermissionError(errno.EACCES, "It is in use", name)
+            remove(name, folder)
+
+        with patch("deck.system.remove_in", busy), self.assertRaisesRegex(tools.Hold, "is there already"):
+            tasks.start(self.cfg, task)
+        tasks.start(self.cfg, task)
+        self.assertEqual((len(self.fake.launched), self.beside(task).is_dir()), (2, True))
+
     @unittest.skipIf(WINDOWS, "Windows lets no one replace a folder that is held open")
     def test_a_folder_swapped_in_while_the_copy_is_removed_keeps_what_it_holds(self):
         task = self.started_with_skill()
