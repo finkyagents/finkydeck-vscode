@@ -444,14 +444,53 @@ def remove_in(name, folder):
         pass
     if WINDOWS:
         path = path_in(folder, name)
-        if is_link(os.lstat(path)):
+        found = os.lstat(path)
+        if is_link(found):
             Path(path).rmdir()  # the link: a folder put in its place meanwhile goes only when it is empty
-        else:
+        elif stat.S_ISDIR(found.st_mode):
             remove_tree(path)
+        else:  # read-only: Windows removes it only once it can be written
+            Path(path).chmod(stat.S_IWRITE)
+            Path(path).unlink()
     elif shutil.rmtree.avoids_symlink_attacks:
         shutil.rmtree(name, dir_fd=folder)
     else:
         raise OSError(errno.ENOSYS, "This Python removes no folder without following links")
+
+
+def identity(folder):
+    """What tells the folder open as `folder` from any other that is later given its name."""
+    found = os.fstat(folder)
+    return [found.st_dev, found.st_ino]
+
+
+def emptied(name, folder, made):
+    """Empty the folder `name` in the folder open as `folder` and say True, if it is the one `made` identifies
+    (identity). Anything else by that name, or nothing, is left alone and False. What goes is removed from inside the
+    folder held open, so one put at `name` meanwhile loses nothing."""
+    try:
+        with held_folder(name, dir_fd=folder) as inner:
+            if identity(inner) != made:
+                return False
+            for entry in names_in(inner):
+                remove_in(entry, inner)
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):  # gone, a file, or a link
+            return False
+        raise
+    return True
+
+
+def remove_made(name, folder, made):
+    """Remove the folder `name`, with all it holds, from the folder open as `folder`, if it is the one `made`
+    identifies."""
+    # Asked twice: the folder itself goes by its name, so another may have taken it while this one was emptied. That
+    # removal takes an empty folder alone.
+    if emptied(name, folder, made) and emptied(name, folder, made):
+        if WINDOWS:
+            Path(path_in(folder, name)).rmdir()
+        else:
+            os.rmdir(name, dir_fd=folder)
 
 
 def plain_files(folder, held, most, size):

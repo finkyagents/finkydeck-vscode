@@ -1746,19 +1746,21 @@ def worktrees_of(repo, make=False):
 
 def withdraw(task):
     """Remove the copy of a skill that the deck made in a project for the task's Claude sessions (place_beside), if
-    it made one: a folder of that name it did not make is someone else's. An OSError when it cannot be."""
-    if not (repo := task.get("skills_in")):
+    it made one: a folder of that name it did not make, one put in its place too, is someone else's. An OSError when
+    it cannot be."""
+    if not (made := task.get("skills_in")):
         return
+    repo, *identity = made
     with contextlib.suppress(FileNotFoundError), worktrees_of(repo) as held:
-        system.remove_in(beside(task), held)
+        system.remove_made(beside(task), held, identity)
     del task["skills_in"]
 
 
 def place_beside(task, project, made):
     """Copy the folder `made`, as ADDED_SKILLS, into a new folder that `beside` names in the project, and return the
-    copy's path. The folder is noted in the task, for withdraw. It is made, checked and filled through folders held
-    open, so nothing put in place of one meanwhile is written to. A Hold when something is there already, or when
-    git would not ignore it."""
+    copy's path. The folder and which one it is are noted in the task, for withdraw. It is made, checked and filled
+    through folders held open, so nothing put in place of one meanwhile is written to (on Windows, see open_no_reparse
+    for what a create by path leaves open). A Hold when something is there already, or when git would not ignore it."""
     repo = Path(project["path"]).absolute()
     name = beside(task)
     place = repo.joinpath(*WORKTREES, name)
@@ -1769,9 +1771,9 @@ def place_beside(task, project, made):
         except FileExistsError as error:
             raise Hold(f"{place} is there already, and the deck did not make it for this task: move or remove it, "
                        "then Retry") from error
-        task["skills_in"] = str(repo)
-        save(task)  # at once: a folder the task does not record is one the deck never removes
         with system.held_folder(name, dir_fd=held) as inner:
+            task["skills_in"] = [str(repo), *system.identity(inner)]
+            save(task)  # at once: a folder the task does not record is one the deck never removes
             # Asked of the folder itself, now it is there: a rule of the project's .gitignore beats the deck's own.
             try:
                 tools.git("check-ignore", "-q", "/".join((*WORKTREES, name)), cwd=repo)
@@ -1835,7 +1837,8 @@ def deliver(task, source, name=None, project=None):
     except OSError as error:
         raise Hold(f"The deck could not copy the {source.name} skill for the session: {error}") from error
     finally:
-        shutil.rmtree(added, ignore_errors=True)
+        with contextlib.suppress(OSError):  # the next start tries again, and says so if it cannot
+            system.remove_tree(added)
 
 
 def copied(skill, name, source, copy):
