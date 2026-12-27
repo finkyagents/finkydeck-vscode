@@ -58,10 +58,9 @@ tests it.
 
 - On macOS the deck also looks for its commands in Homebrew's folders, `/usr/local/bin` and `~/.local/bin`, so it finds
   them when VS Code was opened from the Dock. The new `finkydeck.path` setting names more folders.
-- In **Settings**, a project's setting that falls back to the deck's shows the deck's value. A worker or reviewer the
-  project leaves unset reads `The deck's (copilot)` when the deck runs Copilot; it used to read `claude` or `codex`
-  whatever the deck ran. A project can also be set to the worker the deck uses, so that it keeps it when the deck's
-  changes.
+- In **Settings**, a worker or reviewer the project leaves unset reads `The deck's (copilot)` when the deck runs
+  Copilot; it used to read `claude` or `codex` whatever the deck ran. A project can also be set to the worker the deck
+  uses, so that it keeps it when the deck's changes.
 - **Setup** shows each agent with its version, has a button for more of its fixes, asks GitHub again when the App's
   access may have changed, and still says why a sign-in failed after a restart.
 

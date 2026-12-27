@@ -2099,19 +2099,12 @@ function settingText(item, value) {
   return String(value);
 }
 
-// What a project that leaves a setting out runs with, where that is the deck's: the deck's own value, or
-// the deck's default. undefined where the deck has no such setting, and for a role's model when the
-// project gives that role another agent, since the deck's model names one of the deck's agent.
-function deckValue(schema, deck, item, set) {
-  const ofDeck = (key) => {
-    const own = schema.find((s) => s.scope === "deck" && s.key === key);
-    return own && Object.hasOwn(deck, key) ? deck[key] : own && own.default;
-  };
-  if (item.scope !== "project") return undefined;
-  const [role, last] = item.key.split(".");
-  const agent = `${role}.agent`;
-  if (last === "model" && set && Object.hasOwn(set, agent) && set[agent] !== ofDeck(agent)) return undefined;
-  return ofDeck(item.key);
+// What a project that names no agent for a role runs on: the deck's agent, or the deck's default.
+// undefined for every other setting.
+function deckAgent(schema, deck, item) {
+  if (item.scope !== "project" || !["worker.agent", "reviewer.agent"].includes(item.key)) return undefined;
+  if (Object.hasOwn(deck, item.key)) return deck[item.key];
+  return schema.find((s) => s.scope === "deck" && s.key === item.key)?.default;
 }
 
 /**
@@ -2119,8 +2112,8 @@ function deckValue(schema, deck, item, set) {
  * the Board status for every board and for each board the deck knows. Each field carries its value as
  * text, whether config.toml sets it, its default as a placeholder, the error `set` gave it, the
  * warning its value carries, such as a permission mode of bypassPermissions, and what an empty value
- * means where that is not unset, such as no review. A project's setting that falls back to the deck's has
- * the deck's value as its default, and deckText says it in words.
+ * means where that is not unset, such as no review. A project's agent fields have the deck's agent as
+ * their default, and deckText says it in words.
  * @param {any} held @param {{ restart?: string[], errors?: Record<string, string>, running?: boolean }} [extra]
  */
 function settingsView(held, { restart = [], errors = {}, running = false } = {}) {
@@ -2128,18 +2121,18 @@ function settingsView(held, { restart = [], errors = {}, running = false } = {})
   const values = (held && held.values) || {};
   const field = (item, set, where, options) => {
     const has = Boolean(set) && Object.hasOwn(set, item.key);
-    const fromDeck = deckValue(schema, values.deck || {}, item, set);
+    const fromDeck = deckAgent(schema, values.deck || {}, item);
     const byDefault = fromDeck === undefined ? item.default : fromDeck;
     const value = has ? set[item.key] : byDefault;
     const defaultText = settingText(item, byDefault);
     const empty = typeof item.empty === "string" ? item.empty : "";
-    const deckText = fromDeck === undefined ? "" : defaultText || empty || "empty";
+    const deckText = fromDeck === undefined ? "" : defaultText || empty;
     const choices = options || (Array.isArray(item.choices) ? item.choices.map(String) : undefined);
     const id = settingId(item.scope, where, item.key);
     return { id, scope: item.scope, where: where || "", key: item.key, label: settingLabel(item.key), type: options ? "choice" : item.type,
              help: String(item.help || ""), group: String(item.group || ""), apply: item.apply === "restart" ? "restart" : "live",
              set: has, text: settingText(item, value),
-             placeholder: has && value === "" ? "(empty)" : deckText && (defaultText || !item.example) ? `The deck's (${deckText})`
+             placeholder: has && value === "" ? "(empty)" : deckText ? `The deck's (${deckText})`
                : item.example ? `e.g. ${settingText(item, item.example)}` : defaultText,
              checked: item.type === "bool" ? Boolean(value) : undefined,
              // An entry of its own for the deck's value: a list sends nothing when the option it shows is chosen again.
