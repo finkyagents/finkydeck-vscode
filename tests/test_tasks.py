@@ -2209,6 +2209,66 @@ class TasksTest(ProjectTest):
             tasks.deliver(task, source.parent, project=self.cfg["projects"]["demo"])
         self.assertEqual(list(outside.iterdir()), [])
 
+    def on_another_volume(self):
+        """As for a project on another volume than the deck's home: no folder is moved from the one to the other."""
+        rename = system.rename_new
+
+        def apart(name, new, folder, source=None):
+            if source is not None:
+                raise OSError(errno.EXDEV, "Cross-device link", name)
+            rename(name, new, folder)
+
+        return patch("deck.system.rename_new", apart)
+
+    def watched_start(self, call):
+        """Start a task with a skill while a process that writes in the project's worktrees folder, and nowhere else,
+        puts an empty folder under any name of the copy's folder there, each time the deck is about to go on from
+        `call` of deck.system. The task and the names it found."""
+        self.with_skill()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        place, wrapped, seen = self.beside(task).parent, getattr(system, call), []
+
+        def watch():
+            for found in place.parent.glob(f"{place.name}*"):
+                seen.append(found.name)
+                found.rename(Path(self.temp.name).resolve() / f"moved-{len(seen)}")
+                found.mkdir()
+
+        def watched(*args, **kwargs):
+            if call == "rename_new":
+                watch()
+            wrapped(*args, **kwargs)
+            if call == "make_folder_in":
+                watch()
+
+        with patch(f"deck.system.{call}", watched):
+            task, = self.tick()
+        return task, seen
+
+    def test_no_new_folder_of_the_deck_is_in_the_project_for_another_to_replace_before_the_deck_opens_it(self):
+        task, seen = self.watched_start("make_folder_in")
+        self.assertEqual((seen, task["state"]), ([], "working"), task.get("reason"))
+
+    def test_no_folder_under_another_name_in_the_project_is_moved_where_the_copy_goes(self):
+        task, seen = self.watched_start("rename_new")
+        self.assertEqual((seen, task["state"]), ([], "working"), task.get("reason"))
+
+    def test_a_project_on_another_volume_than_the_decks_home_gets_the_copy_too(self):
+        with self.on_another_volume():
+            task = self.started_with_skill()
+        self.assertTrue(self.beside(task).is_dir())
+        self.assertEqual(list(tasks.folder(task).glob("*-skills*")), [])
+        self.assertEqual([path.name for path in self.beside(task).parent.parent.glob("*-skills*")], [f"deck-{task['id']}-skills"])
+
+    def test_a_folder_a_failed_start_left_in_the_decks_home_goes_with_the_task(self):
+        self.with_skill()
+        task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        with patch("deck.system.rename_new", side_effect=OSError(errno.EIO, "Interrupted")):
+            task, = self.tick()
+        self.assertEqual(task["state"], "held")
+        tasks.reject(self.cfg, task)
+        self.assertEqual(list(tasks.folder(task).glob("*-skills*")), [])
+
     @unittest.skipIf(WINDOWS, "Windows lets no one replace a folder that is held open")
     def test_a_folder_replaced_while_the_copy_is_made_gets_nothing_where_its_replacement_leads(self):
         self.with_skill()
@@ -2223,7 +2283,7 @@ class TasksTest(ProjectTest):
                 made.rmdir()
                 made.symlink_to(outside, target_is_directory=True)
 
-        with patch("deck.system.make_folder_in", replaced):
+        with self.on_another_volume(), patch("deck.system.make_folder_in", replaced):
             task, = self.tick()
         self.assertEqual((task["state"], self.fake.launched), ("held", []))
         self.assertEqual(list(outside.iterdir()), [])
@@ -2315,7 +2375,7 @@ class TasksTest(ProjectTest):
                 mine.append(made / "mine.txt")
                 mine[0].write_text("mine", encoding="utf-8")
 
-        with patch("deck.system.make_folder_in", replaced):
+        with self.on_another_volume(), patch("deck.system.make_folder_in", replaced):
             task, = self.tick()
         self.assertEqual((task["state"], self.fake.launched), ("held", []))
         self.assertIn("is there already", task["reason"])
