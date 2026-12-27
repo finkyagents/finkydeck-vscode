@@ -267,8 +267,10 @@ session's is in `tasks/<id>/`. These are instructions a session follows, so:
 - each task has a folder of its own that only you can reach (mode 0700, on Windows its access list), and its session
   is given that one alone. A session that may write anywhere you can could change another task's copy, there as in the
   deck's home;
-- the deck removes the copy and makes it again from its source at every start, and removes it with the task. It removes
-  only the folder it made for that task: one put in its place stays, and holds the next start;
+- the deck removes the copy and makes it again from its source at every start, and removes it with the task. It deletes
+  what a folder holds only when that folder is the one it made for the task, known by what identifies it and by a file
+  the deck puts in it: another put in its place stays, and holds the next start. An empty folder can go, one put there
+  just as the deck removes its own too, as no system removes a folder by what identifies it;
 - it writes the copy through folders it holds open, follows no link, and holds the task when `.claude` or
   `.claude/worktrees` is a link, or when the project's ignore rules would leave the copy in its `git status`. Windows
   creates by path, so a folder made a junction in the moment before a create gets that new file or folder where the
