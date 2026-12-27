@@ -1576,6 +1576,7 @@ class TasksTest(ProjectTest):
         settings.parent.mkdir(parents=True)
         settings.write_text(json.dumps(self.read_only(shared)), encoding="utf-8")
         self.cfg["projects"]["demo"] |= {"add_dirs": [str(shared)], "settings": str(settings)}
+        self.trust_also(shared)
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
         self.tick()
         self.assertEqual((self.fake.launched[0]["add_dirs"], self.fake.launched[0]["settings"]), ([str(shared)], str(settings.resolve())))
