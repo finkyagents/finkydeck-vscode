@@ -54,16 +54,17 @@ def knows(common, own, root):
     if own.parent != common / "worktrees":
         return False
     try:
-        back = (own / "gitdir").read_text(encoding="utf-8").rstrip()
-    except (OSError, ValueError):
+        back = (own / (own / "gitdir").read_text(encoding="utf-8").rstrip()).resolve()
+        return back.name == ".git" and back.parent.samefile(root)
+    except (OSError, ValueError, RuntimeError):  # Python 3.11 raises RuntimeError for a loop of links
         return False
-    return (own / back).resolve() == root / ".git"
 
 
 def covering(folder):
     """(main, places) for `folder`: the main checkout of its repository, None outside one, and the folders of which any
     one's trust record covers `folder`. Claude Code keeps trust for each repository, by paths with links resolved: a
-    record above a repository does not cover it, while one on the main checkout covers its worktrees."""
+    record above a repository does not cover it, while one on the main checkout covers its worktrees. A checkout the
+    repository does not know as its own stands alone."""
     place = Path(folder).resolve()
     above = [place, *place.parents]
     root = next((at for at in above if holds_git(at)), None)
@@ -75,7 +76,13 @@ def covering(folder):
         return root, places
     own, common = found
     main = common.parent if common.name == ".git" else common
-    return main, [*places, main] if knows(common, own, root) else places
+    if knows(common, own, root):
+        return main, [*places, main]
+    # Not a linked worktree: the main checkout itself, a separate git folder or a submodule, unless its .git only
+    # claims to be another repository's.
+    if own == common and (main == common or main.samefile(root)):
+        return main, places
+    return root, places
 
 
 def main_checkout(project):
