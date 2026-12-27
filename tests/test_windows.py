@@ -1469,7 +1469,8 @@ class FakeAccess:
 
     def GetFileInformationByHandle(self, handle, out):
         found = os.fstat(handle)
-        out[0] = (0x400 if stat.S_ISLNK(found.st_mode) else 0) | (0x10 if stat.S_ISDIR(found.st_mode) else 0)
+        out[0] = (0x400 if stat.S_ISLNK(found.st_mode) else 0) | (0x10 if stat.S_ISDIR(found.st_mode) else 0) | \
+            (0 if found.st_mode & stat.S_IWRITE else 0x1)  # FILE_ATTRIBUTE_READONLY
         out[10] = found.st_nlink
         return 1
 
@@ -1478,11 +1479,20 @@ class FakeAccess:
         return len(out.value)
 
     def SetFileInformationByHandle(self, handle, kind, info, size):
+        path, found = Path(where(handle)), os.fstat(handle)
+        if kind == 0 and info.contents.attributes == 0x80:  # FileBasicInfo: FILE_ATTRIBUTE_NORMAL, no longer read-only
+            path.chmod(stat.S_IMODE(found.st_mode) | stat.S_IWRITE)
+            return 1
         if kind != 4 or not info.contents.value:  # FileDispositionInfo: delete it
             self.error = 87
-            return 0
-        Path(where(handle)).unlink()
-        return 1
+        elif not found.st_mode & stat.S_IWRITE:
+            self.error = 5  # ERROR_ACCESS_DENIED: what is read-only is not deleted
+        elif stat.S_ISDIR(found.st_mode) and any(path.iterdir()):
+            self.error = 145  # ERROR_DIR_NOT_EMPTY
+        else:
+            path.rmdir() if stat.S_ISDIR(found.st_mode) else path.unlink()
+            return 1
+        return 0
 
     def CloseHandle(self, handle):
         self.names.pop(handle)
@@ -1813,6 +1823,49 @@ class WindowsFolderTest(unittest.TestCase):
             system.open_no_follow("a.txt", os.O_RDONLY, dir_fd=work)
         self.assertEqual(refused.exception.errno, errno.ELOOP)
 
+    def test_a_removal_that_reaches_outside_the_folder_held_deletes_nothing_by_its_path(self):
+        (self.work / "skill").mkdir()
+        files = [self.work / "a.txt", self.work / "skill" / "a.txt", self.elsewhere / "a.txt"]
+        for file in files[:2]:
+            file.write_text("yours", encoding="utf-8")
+        work = self.hold("steps", "work")
+        for name in ("a.txt", "skill"):
+            with self.subTest(name), self.misled("a.txt", self.elsewhere / "a.txt"), self.assertRaises(OSError) as refused:
+                system.remove_in(name, work)
+            self.assertEqual(refused.exception.errno, errno.ELOOP)
+        self.assertEqual([file.exists() for file in files], [True, True, True])
+
+    def test_a_folder_and_the_read_only_files_in_it_are_removed_through_handles(self):
+        (self.work / "skill" / "deep").mkdir(parents=True)
+        (self.work / "skill" / "deep" / "a.txt").write_text("yours", encoding="utf-8")
+        (self.work / "skill" / "deep" / "a.txt").chmod(0o444)
+        work = self.hold("steps", "work")
+        with patch.object(system, "remove_tree", side_effect=AssertionError("removed by its path")):
+            system.remove_in("skill", work)
+        self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_a_folder_put_in_place_of_the_emptied_one_is_neither_deleted_nor_made_writable(self):
+        made = self.work / "made"
+        made.mkdir()
+        work = self.hold("steps", "work")
+        with system.held_folder("made", dir_fd=work) as inner:
+            numbers = system.identity(inner)
+        create, mine = self.access.CreateFileW, made / "mine.txt"
+
+        def swap(path, access, *rest):  # as the folder is opened to be deleted, once it was looked at
+            if Path(path).name == "made" and access & system.DELETE:
+                made.rename(self.work / "moved")
+                made.mkdir()
+                mine.write_text("mine", encoding="utf-8")
+                made.chmod(0o555)
+                self.addCleanup(made.chmod, 0o755)
+            return create(path, access, *rest)
+
+        with patch.object(self.access, "CreateFileW", swap), self.assertRaises(OSError) as refused:
+            system.remove_made("made", work, numbers, "mark")
+        self.assertEqual(refused.exception.errno, errno.ELOOP)
+        self.assertEqual((mine.read_text(encoding="utf-8"), stat.S_IMODE(made.stat().st_mode)), ("mine", 0o555))
+
     def test_only_the_name_of_one_thing_in_the_folder_is_taken(self):
         work = self.hold("steps", "work")
         for name in ("", ".", "..", "..\\a.txt", "../a.txt", "a.txt:stream", "C:a.txt"):
@@ -1954,6 +2007,47 @@ class RemoveTreeTest(unittest.TestCase):
         with self.refusing(busy=10**6), self.assertRaises(PermissionError):
             system.remove_tree(self.tree, seconds=0.3)
         self.assertLess(time.monotonic() - began, 3)
+
+
+class FolderInTest(unittest.TestCase):
+    """system.make_folder_in and system.remove_in, on the system the tests run on."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root, self.outside = Path(temp.name).resolve() / "root", Path(temp.name).resolve() / "outside"
+        self.root.mkdir()
+        self.outside.mkdir()
+        (self.outside / "kept.txt").write_text("kept", encoding="utf-8")
+        self.held = system.open_folder(self.root)
+        self.addCleanup(system.close_folder, self.held)
+
+    def test_a_folder_is_made_only_where_nothing_is_not_even_a_link(self):
+        system.make_folder_in("new", self.held)
+        self.assertTrue((self.root / "new").is_dir())
+        if system.WINDOWS:  # the user's alone, whatever the folder above lets others do
+            self.assertTrue(system.user_alone(self.root / "new", folder=True), system.access_list(self.root / "new"))
+        (self.root / "link").symlink_to(self.outside, target_is_directory=True)
+        for name in ("new", "link"):
+            with self.subTest(name), self.assertRaises(FileExistsError):
+                system.make_folder_in(name, self.held)
+
+    def test_a_folder_a_file_or_a_link_is_removed_and_nothing_a_link_leads_to(self):
+        (self.root / "full" / "deep").mkdir(parents=True)
+        (self.root / "full" / "deep" / "link").symlink_to(self.outside, target_is_directory=True)
+        (self.root / "link").symlink_to(self.outside, target_is_directory=True)
+        (self.root / "file").write_text("x", encoding="utf-8")
+        for name in ("full", "link", "file", "missing"):
+            with self.subTest(name):
+                system.remove_in(name, self.held)
+                self.assertFalse(os.path.lexists(self.root / name))
+        self.assertEqual([path.name for path in self.outside.iterdir()], ["kept.txt"])
+
+    def test_a_read_only_file_is_removed(self):
+        (self.root / "file").write_text("x", encoding="utf-8")
+        (self.root / "file").chmod(0o444)
+        system.remove_in("file", self.held)
+        self.assertFalse((self.root / "file").exists())
 
 
 # A command that starts a child, which notes its pid once it runs and then waits. A `stubborn` child ignores the

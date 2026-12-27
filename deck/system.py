@@ -415,8 +415,161 @@ def unlink_in(name, folder):
     # Without FILE_FLAG_BACKUP_SEMANTICS Windows opens no folder. What is deleted is what was opened, then found here,
     # and shared with no one for deletion, so no one can move it elsewhere between the two.
     with opened(open_entry(name, folder, DELETE, FILE_SHARE_READ_WRITE, FILE_FLAG_OPEN_REPARSE_POINT)) as handle:
-        if not advapi32().SetFileInformationByHandle(handle, FILE_DISPOSITION_INFO, ctypes.pointer(ctypes.c_ubyte(1)), 1):
-            raise OSError(errno.EACCES, f"Windows did not delete it (Windows error {last_error()})", name)
+        set_information(handle, FILE_DISPOSITION_INFO, ctypes.c_ubyte(1), name)
+
+
+def delete_in(name, folder, made=None):
+    """Delete the file, link or empty folder `name` in the folder open as `folder` on Windows, through one handle that
+    is found to be in the folder. With `made`, only the folder it identifies (identity), and no link, as that handle
+    shows it: one put in its place is an OSError and is not changed. A read-only one, which Windows does not delete,
+    is first made writable through that handle."""
+    handle = open_entry(name, folder, DELETE | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ_WRITE, OPEN_AS_IS)
+    try:
+        descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY)  # for identity; closing it closes the handle
+    except BaseException:
+        advapi32().CloseHandle(handle)
+        raise
+    try:
+        attributes = file_kind(handle)[0]
+        if made is not None:
+            refuse_other(descriptor, attributes, made, name)
+        if attributes & stat.FILE_ATTRIBUTE_READONLY:
+            writable = BasicInfo(attributes=stat.FILE_ATTRIBUTE_NORMAL)  # its times, left 0, stay as they are
+            set_information(handle, FILE_BASIC_INFO, writable, name)
+        set_information(handle, FILE_DISPOSITION_INFO, ctypes.c_ubyte(1), name)
+    finally:
+        os.close(descriptor)
+
+
+def refuse_other(descriptor, attributes, made, name):
+    """An OSError unless `descriptor`, whose file has `attributes`, is the folder `made` identifies and no link."""
+    link = attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    if link or not attributes & stat.FILE_ATTRIBUTE_DIRECTORY or identity(descriptor) != made:
+        raise OSError(errno.ELOOP, "Another was put in the folder's place", name)
+
+
+def set_information(handle, kind, value, name):
+    """SetFileInformationByHandle of the ctypes `value`, on the way to deleting `name`."""
+    if not advapi32().SetFileInformationByHandle(handle, kind, ctypes.pointer(value), ctypes.sizeof(value)):
+        raise OSError(errno.EACCES, f"Windows did not delete it (Windows error {last_error()})", name)
+
+
+def make_folder_in(name, folder, private=True):
+    """Make the folder `name` in the folder open as `folder`: this user's alone, mode 0700 or on Windows user_only's
+    access list, unless not `private`. A FileExistsError when anything is there already, a link too."""
+    if not WINDOWS:
+        os.mkdir(name, 0o700 if private else 0o777, dir_fd=folder)
+    elif not private:
+        Path(path_in(folder, name)).mkdir()
+    elif code := make_private_folder(path_in(folder, name)):
+        if code == ERROR_ALREADY_EXISTS:
+            raise FileExistsError(errno.EEXIST, "It is there already", name)
+        raise OSError(errno.EACCES, f"Windows did not make it (Windows error {code})", name)
+
+
+def rename_new(name, new, folder, source=None):
+    """Rename `name`, in the folder open as `source` or else `folder`, to `new` in the folder open as `folder`, in one
+    step that never takes the place of anything: a FileExistsError when anything is at `new`, an empty folder too,
+    which a plain rename replaces except on Windows. Across volumes it is an OSError with errno EXDEV."""
+    source = folder if source is None else source
+    if WINDOWS:
+        Path(path_in(source, name)).rename(path_in(folder, new))
+        return
+    # RENAME_EXCL of macOS's renameatx_np, and RENAME_NOREPLACE of Linux's renameat2.
+    call, flag = ("renameatx_np", 0x4) if sys.platform == "darwin" else ("renameat2", 0x1)
+    rename = getattr(ctypes.CDLL(None, use_errno=True), call, None)
+    if rename is None:
+        raise OSError(errno.ENOSYS, "This system renames nothing without replacing what is there")
+    if rename(source, os.fsencode(name), folder, os.fsencode(new), flag):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), new)
+
+
+def remove_in(name, folder):
+    """Remove `name`, a file or a folder with all it holds, from the folder open as `folder`; nothing when it is not
+    there. A link there goes, and nothing it leads to."""
+    if WINDOWS:
+        retried(functools.partial(remove_held, name, folder))
+        return
+    try:
+        unlink_in(name, folder)
+        return
+    except FileNotFoundError:
+        return
+    except OSError:  # a folder
+        pass
+    if not shutil.rmtree.avoids_symlink_attacks:
+        raise OSError(errno.ENOSYS, "This Python removes no folder without following links")
+    shutil.rmtree(name, dir_fd=folder)
+
+
+def remove_held(name, folder):
+    """remove_in on Windows: a folder is emptied while held open, and everything is deleted through a handle found to
+    be in the folder held (delete_in). What is reached anywhere else is an OSError, and stays."""
+    with contextlib.suppress(FileNotFoundError):
+        try:
+            inner = open_folder(name, dir_fd=folder)
+        except OSError as error:
+            if error.errno not in (errno.ENOTDIR, errno.ELOOP):  # a file or a link, which delete_in looks at again
+                raise
+        else:
+            try:
+                for entry in names_in(inner):
+                    remove_held(entry, inner)
+            finally:
+                close_folder(inner)
+        delete_in(name, folder)
+
+
+def identity(folder):
+    """What tells the folder open as `folder` from any other that is later given its name."""
+    found = os.fstat(folder)
+    return [found.st_dev, found.st_ino]
+
+
+def remove_made(name, folder, made, mark):
+    """Remove the folder `name`, with all it holds, from the folder open as `folder`, if it is the one `made`
+    identifies (identity) and it holds the empty file `mark`: a folder made once that one was deleted can be given
+    its identity. Its name alone marks, so it is there whole or not at all. Anything else by that name, or nothing,
+    is left alone. What goes is removed from inside the folder held open, so one put at `name` meanwhile loses
+    nothing. An empty folder with that identity goes without the file, which is removed last: a removal that failed
+    is finished by the next."""
+
+    def marked(inner):
+        return identity(inner) == made and plain_file(mark, 0, inner) is not None
+
+    def empty(inner):
+        for entry in sorted(names_in(inner), key=lambda entry: entry == mark):
+            remove_in(entry, inner)
+
+    in_folder_named(name, folder, marked, empty)
+    # The folder itself goes by its name, so it is looked at again once empty: another may have taken the name. It goes
+    # only by an operation that removes nothing but an empty folder, so whatever gains a file meanwhile stays. What
+    # takes the name after that look goes only if it is an empty folder: rmdir removes nothing by what identifies it.
+    if in_folder_named(name, folder, lambda inner: identity(inner) == made and not names_in(inner)):
+        if WINDOWS:
+            delete_in(name, folder, made)
+        else:
+            os.rmdir(name, dir_fd=folder)
+
+
+def in_folder_named(name, folder, wanted, act=None):
+    """Whether the folder `name` in the folder open as `folder` is there and `wanted`, asked of it held open; then
+    `act` gets it too. A file or a link by that name is not one."""
+    try:
+        inner = open_folder(name, dir_fd=folder)
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):  # gone, a file, or a link
+            return False
+        raise
+    try:
+        if not wanted(inner):
+            return False
+        if act:
+            act(inner)
+        return True
+    finally:
+        close_folder(inner)
 
 
 def plain_files(folder, held, most, size):
@@ -509,11 +662,18 @@ def running_in(handle, cwd):
 # What is left is an empty folder, which Windows lets anyone turn into a junction, held or not: in_place.
 HELD = 0x1  # FILE_LIST_DIRECTORY, or of a file FILE_READ_DATA
 GENERIC_READ = 0x80000000
-DELETE, FILE_DISPOSITION_INFO = 0x10000, 4
+DELETE, FILE_WRITE_ATTRIBUTES = 0x10000, 0x100
+FILE_BASIC_INFO, FILE_DISPOSITION_INFO = 0, 4
 FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT = 0x02000000, 0x00200000
 OPEN_AS_IS = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT  # a folder, and a link rather than where it leads
 FILE_SHARE_READ_WRITE, FILE_SHARE_ALL, OPEN_EXISTING = 0x3, 0x7, 3  # 0x7: read, write, delete
 ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, INVALID_HANDLE = 2, 3, ctypes.c_void_p(-1).value
+
+
+class BasicInfo(ctypes.Structure):
+    """FILE_BASIC_INFO: a file's four times, then its attributes."""
+
+    _fields_ = [("times", ctypes.c_int64 * 4), ("attributes", ctypes.c_uint32)]
 
 
 class Below(int):
@@ -1204,13 +1364,16 @@ def remove_tree(path, seconds=10):
     file, and git leaves its objects read-only, so one is made writable first. Nor does it remove a file that
     a process still has open, or a folder one runs in: that removal is tried again for `seconds`, while what
     held it ends, and then raises PermissionError."""
+    handler = {"onexc" if sys.version_info >= (3, 12) else "onerror": writable_again}
+    retried(functools.partial(shutil.rmtree, path, **handler), seconds)
+
+
+def retried(remove, seconds=10):
+    """Call `remove` until it raises no PermissionError, for `seconds` at most; one that finds nothing is done."""
     deadline = time.monotonic() + seconds
     while True:
         try:
-            if sys.version_info >= (3, 12):
-                shutil.rmtree(path, onexc=writable_again)
-            else:
-                shutil.rmtree(path, onerror=writable_again)
+            remove()
             return
         except FileNotFoundError:
             return
@@ -1661,6 +1824,14 @@ def full_sid(text):
         windows.LocalFree(sid)
 
 
+def make_private_folder(path):
+    """Make the folder `path` on Windows with user_only's access list from the moment it is made: 0, or why not, as
+    Windows's error code."""
+    with user_only(folder=True) as described:
+        made = advapi32().CreateDirectoryW(str(path), ctypes.pointer(Security(ctypes.sizeof(Security), described, 0)))
+        return 0 if made else last_error()
+
+
 def private_folder(path):
     """Make the folder `path` the user's alone: mode 0700, or on Windows user_only's access list from the moment
     it is made. On Windows a folder there already is refused when it is a link or junction, and if someone else
@@ -1669,12 +1840,10 @@ def private_folder(path):
         with contextlib.suppress(FileExistsError):
             path.mkdir(mode=0o700)
         return
-    with user_only(folder=True) as described:
-        made = advapi32().CreateDirectoryW(str(path), ctypes.pointer(Security(ctypes.sizeof(Security), described, 0)))
-        code = last_error()
-    if not made and code != ERROR_ALREADY_EXISTS:
+    code = make_private_folder(path)
+    if code and code != ERROR_ALREADY_EXISTS:
         raise OSError(f"Windows could not make {path} (Windows error {code})")
-    if made:
+    if not code:
         return
     with held(path) as home:
         if file_kind(home)[0] & stat.FILE_ATTRIBUTE_REPARSE_POINT:
