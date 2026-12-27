@@ -2352,7 +2352,15 @@ class TasksTest(ProjectTest):
         self.assertEqual(list(outside.iterdir()), [])
 
     def test_a_project_rule_that_keeps_the_copy_in_git_status_holds_the_start_before_anything_is_copied(self):
-        (self.repo / ".gitignore").write_text("!.claude/worktrees/\n", encoding="utf-8")
+        self.held_by_ignore_rules(b"!.claude/worktrees/\n")
+
+    def test_a_blank_line_with_a_windows_ending_does_not_hide_the_rule_that_keeps_the_copy_in_git_status(self):
+        # git reads such a line as an empty rule, which matches any path it is asked about with a slash at its end.
+        self.held_by_ignore_rules(b"!.claude/worktrees/\r\n\r\n")
+
+    def held_by_ignore_rules(self, rules):
+        """Start a task with a skill in a project whose .gitignore is `rules`: held, with nothing copied."""
+        (self.repo / ".gitignore").write_bytes(rules)
         for args in (["add", "-A"], ["commit", "-qm", "Show worktrees"], ["push", "-q", "origin", "main"]):
             tools.git(*args, cwd=self.repo)
         self.with_skill()
