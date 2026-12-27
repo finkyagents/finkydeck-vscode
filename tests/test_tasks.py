@@ -2099,7 +2099,8 @@ class TasksTest(ProjectTest):
         self.started_with_skill()
         added, = self.fake.launched[0]["add_dirs"]
         self.assertTrue(Path(added).is_absolute())
-        self.assertTrue(preflight.trusted(added, preflight.accepted()))
+        project = self.cfg["projects"]["demo"] | {"add_dirs": [added]}
+        self.assertEqual([item["label"] for item in preflight.trust_checks("demo", project, preflight.accepted()) if not item["ok"]], [])
 
     def test_the_copy_of_a_skill_shows_in_neither_the_projects_git_status_nor_the_tasks_diff(self):
         # The project ignores its worktrees by a pattern that leaves the copy's folder out.
