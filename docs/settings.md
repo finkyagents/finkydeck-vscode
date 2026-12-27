@@ -58,8 +58,9 @@ names. A project can set any of these for itself in its own block, such as `revi
 under `[projects.<name>]`; what it leaves unset is the deck's, and an empty model or effort is the agent's
 or the model's own default, except where [a reviewer](#what-the-reviewer-runs-on) borrows the worker's model
 or `reviewer.effort`. A project that picks another agent for a role does not take the deck's model
-for that role. In the Settings tab, **Reset** unsets a field, and a field where empty means something
-else, such as **No review**, has a button that sets it empty. [Which model and effort runs](#which-model-and-effort-runs)
+for that role. In the Settings tab, a project's `worker.agent` or `reviewer.agent` left unset shows the deck's,
+such as `The deck's (copilot)`; **Reset** unsets a field, and a field where empty means something else, such
+as **No review**, has a button that sets it empty. [Which model and effort runs](#which-model-and-effort-runs)
 has the whole order, with an example.
 
 | Setting | Default | What it does |

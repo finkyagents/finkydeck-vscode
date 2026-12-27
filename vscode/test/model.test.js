@@ -1609,7 +1609,7 @@ test("the Settings tab is drawn from the schema: every setting once, with its va
   assert.deepEqual([app.merge_method.text, app.merge_method.choices, app["workflows.spec"].text], ["rebase", ["squash", "merge", "rebase"], "to-spec"]);
   // Each role is drawn for the deck and for each project; an empty reviewer agent is no review, and says so.
   assert.deepEqual([app["reviewer.agent"].text, app["reviewer.model"].text, app["worker.agent"].choices, app["worker.agent"].group],
-                   ["copilot", "gpt-6.2-sol", ["claude", "copilot"], "Roles"]);
+                   ["copilot", "gpt-6.2-sol", ["", "claude", "copilot"], "Roles"]);
   const docsReviewer = view.projects[1].fields.find((f) => f.key === "reviewer.agent");
   assert.deepEqual([docsReviewer.set, docsReviewer.text, docsReviewer.placeholder], [true, "", "(empty)"]);
   assert.equal(deckFields.find((f) => f.key === "worker.model").text, "opus");
@@ -1631,6 +1631,52 @@ test("the Settings tab is drawn from the schema: every setting once, with its va
   assert.equal(model.settingsView({ ...held, exists: false }).exists, false);
   assert.deepEqual(model.settingsView(null), { path: "", running: false, exists: true, problems: [], restart: [], deck: [], projects: [],
                                                boardStatus: { all: [], boards: [] } });
+});
+
+// The Settings tab's fields of a project called web, by key, under a deck and a project that set these.
+const webFields = (deck, web) => {
+  const view = model.settingsView({ ...held, values: { deck, projects: { web: { path: "/tmp/web", ...web } }, board_status: {} } });
+  return Object.fromEntries(view.projects[0].fields.map((f) => [f.key, f]));
+};
+
+test("a project's unset worker and reviewer read as the deck's own, not as the schema's default", () => {
+  const copilot = { "worker.agent": "copilot", "reviewer.agent": "copilot" };
+  const unset = webFields(copilot, {});
+  for (const key of ["worker.agent", "reviewer.agent"]) {
+    assert.deepEqual([unset[key].set, unset[key].text, unset[key].defaultText, unset[key].deckText, unset[key].placeholder],
+                     [false, "copilot", "copilot", "copilot", "The deck's (copilot)"], key);
+  }
+  // The list starts with an entry for the deck's, so that the agent the deck uses can be chosen as well.
+  assert.deepEqual(unset["worker.agent"].choices, ["", "claude", "copilot"]);
+  // Set, a field shows the project's own value, the same as the deck's or not, and Reset names the deck's.
+  for (const agent of ["claude", "copilot"]) {
+    const own = webFields(copilot, { "worker.agent": agent, "reviewer.agent": agent });
+    for (const key of ["worker.agent", "reviewer.agent"]) {
+      assert.deepEqual([own[key].set, own[key].text, own[key].deckText], [true, agent, "copilot"], `${key} ${agent}`);
+    }
+  }
+  // A deck that sets neither runs the schema's default, and the project with it.
+  const plain = webFields({}, {});
+  assert.deepEqual([plain["worker.agent"].deckText, plain["reviewer.agent"].deckText], ["claude", "codex"]);
+});
+
+test("a project's unset reviewer under a deck with its review off reads as no review", () => {
+  const off = { "reviewer.agent": "" };
+  const unset = webFields(off, {})["reviewer.agent"];
+  assert.deepEqual([unset.set, unset.text, unset.deckText, unset.placeholder], [false, "", "No review", "The deck's (No review)"]);
+  const own = webFields(off, { "reviewer.agent": "codex" })["reviewer.agent"];
+  assert.deepEqual([own.set, own.text, own.deckText], [true, "codex", "No review"]);
+  // Emptied, the field is no review of the project's own, whatever the deck's is; a model goes back to unset.
+  assert.deepEqual([unset.emptyUnsets, webFields({ "worker.model": "opus" }, {})["worker.model"].emptyUnsets], [false, true]);
+});
+
+test("only a project's two agent fields show the deck's value; every other setting reads as before", () => {
+  const deck = { "worker.agent": "copilot", "reviewer.agent": "copilot", "worker.model": "opus", "reviewer.effort": "high",
+                 "agents.codex.command": "/opt/bin/codex", skills_path: "~/skills" };
+  const fields = webFields(deck, {});
+  assert.deepEqual(Object.values(fields).filter((f) => f.deckText).map((f) => f.key), ["worker.agent", "reviewer.agent"]);
+  assert.deepEqual(["worker.model", "reviewer.effort", "agents.codex.command", "skills_path"].map((key) => [fields[key].text, fields[key].placeholder]),
+                   [["", "e.g. opus"], ["", "e.g. high"], ["", ""], ["", "e.g. ~/dev-skills/widgets"]]);
 });
 
 test("the Settings tab warns under a permission mode of bypassPermissions, and under no other", () => {
@@ -1713,22 +1759,34 @@ test("the Settings webview turns a field's text into a value as settingInput doe
                body(fs.readFileSync(require.resolve("../model.js"), "utf8"), "settingInput"));
 });
 
-test("the Settings webview's empty action sets a field to empty text, where Reset unsets it",
-     { skip: !require("node:fs").existsSync(settingsScript) && "media/settings.js is not here" }, () => {
-  // The script runs on stand-ins for DeckUI and the page: each button it draws is kept, to be pressed.
+// The Settings webview's script, run on stand-ins for DeckUI and the page, drawing one config get answer.
+// Every node, button and message is kept, to be read or pressed.
+function drawSettings(answer) {
   const sent = [];
   const buttons = [];
+  const nodes = [];
   /** @type {any} */
   let listen = null;
-  const node = () => ({ value: "", addEventListener() {} });
-  const ui = { el: node, append() {}, icon: node, section: node, keepFocus: (_root, draw) => draw(),
+  const el = (tag, props = {}, ...children) => {
+    const node = { tag, props, children: children.flat(), value: "", on: {}, addEventListener: (kind, run) => { node.on[kind] = run; } };
+    nodes.push(node);
+    return node;
+  };
+  const ui = { el, append() {}, icon: () => el("i"), section: () => el("section"), keepFocus: (_root, draw) => draw(),
                send: (command, body = {}) => sent.push({ command, ...body }),
-               button: (label, run) => { buttons.push({ label, run }); return node(); } };
+               button: (label, run, props = {}) => { buttons.push({ label, run, title: props.title }); return el("button"); } };
   const root = { removeAttribute() {}, replaceChildren() {}, append() {} };
   const page = require("node:vm").createContext({ document: { getElementById: () => root }, Map });
   Object.assign(page, { window: page, DeckUI: ui, addEventListener: (_kind, run) => { listen = run; } });
   require("node:vm").runInContext(require("node:fs").readFileSync(settingsScript, "utf8"), page);
-  listen({ data: { command: "render", view: model.settingsView(held) } });
+  listen({ data: { command: "render", view: model.settingsView(answer) } });
+  sent.length = 0;
+  return { sent, buttons, control: (id) => nodes.find((n) => n.props.id === id) };
+}
+const noScript = { skip: !require("node:fs").existsSync(settingsScript) && "media/settings.js is not here" };
+
+test("the Settings webview's empty action sets a field to empty text, where Reset unsets it", noScript, () => {
+  const { sent, buttons } = drawSettings(held);
   const press = (label, key, where) => {
     const found = buttons.filter((b) => b.label === label);
     for (const b of found) b.run();
@@ -1741,6 +1799,35 @@ test("the Settings webview's empty action sets a field to empty text, where Rese
   // A project's reviewer agent already empty offers no No review, only Reset, which unsets it.
   assert.deepEqual(press("Reset", "reviewer.agent", "docs"), [true, [null]]);
   assert.equal(buttons.filter((b) => b.label === "No review").length, 2); // the deck's and the app's, not the docs'
+});
+
+test("the Settings webview offers a project the deck's agent and each agent by name, and Reset names the deck's", noScript, () => {
+  const draw = (deck, web) => drawSettings({ ...held, values: { deck, projects: { web: { path: "/tmp/web", ...web } }, board_status: {} } });
+  const options = (page, id) => page.control(id).children.map((o) => [o.props.value, o.props.text, o.props.selected]);
+  const pick = (page, id, value, kind = "change") => {
+    const control = page.control(id);
+    control.value = value;
+    control.on[kind]();
+    return page.sent.splice(0).map((m) => m.value);
+  };
+  const copilot = { "worker.agent": "copilot", "reviewer.agent": "copilot" };
+  const worker = "project:web:worker.agent";
+  const unset = draw(copilot, {});
+  assert.deepEqual(options(unset, worker), [["", "The deck's (copilot)", true], ["claude", "claude", false], ["copilot", "copilot", false]]);
+  assert.deepEqual([pick(unset, worker, "copilot"), pick(unset, worker, "claude"), pick(unset, worker, "")], [["copilot"], ["claude"], [null]]);
+  assert.equal(unset.control("project:web:reviewer.agent").props.placeholder, "The deck's (copilot)");
+  assert.deepEqual(pick(unset, "project:web:reviewer.agent", "copilot"), ["copilot"]);
+  // The deck's own list has no such entry, and marks its default.
+  assert.deepEqual(options(unset, "deck::worker.agent"), [["claude", "claude (default)", false], ["copilot", "copilot", true]]);
+  const own = draw(copilot, { "worker.agent": "copilot", "reviewer.agent": "codex" });
+  assert.deepEqual(options(own, worker).filter((o) => o[2]), [["copilot", "copilot", true]]);
+  const back = own.buttons.filter((b) => b.label === "Reset" && b.title === "Back to the deck's, copilot");
+  for (const b of back) b.run();
+  assert.deepEqual(own.sent.map((m) => [m.project, m.key, m.value]), [["web", "worker.agent", null], ["web", "reviewer.agent", null]]);
+  // With the deck's review off, an emptied reviewer is still set to none, and an emptied model unset.
+  const off = draw({ "reviewer.agent": "", "worker.model": "opus" }, { "reviewer.agent": "codex", "worker.model": "sonnet" });
+  assert.deepEqual([pick(off, "project:web:reviewer.agent", ""), pick(off, "project:web:worker.model", "")], [[""], [null]]);
+  assert.ok(off.buttons.some((b) => b.title === "Back to the deck's, No review"));
 });
 
 test("a card's kind comes from the deck's labels, and Done shows finkydeck.doneShown cards", () => {
