@@ -58,6 +58,10 @@ If you cannot reach the Marketplace, download `finkydeck-<version>.vsix` from
 
 ## 2. Start the deck
 
+A folder that is new to VS Code may open in Restricted Mode with no question, only a banner at the top of the window.
+FinkyDeck is not in the Activity Bar until you trust that folder. If you trust its code, choose **Manage** in the
+banner, then **Trust**. If the banner is gone, choose **Restricted Mode** in the Status Bar, then **Trust**.
+
 Open **FinkyDeck** in the Activity Bar and press **Start the deck**. The first start writes
 `~/.finkydeck/config.toml`, picks the worker and the reviewer from the agents it finds, and pairs this window with the
 deck. The deck keeps running after you close VS Code.
@@ -70,7 +74,8 @@ To have a coding agent propose the project's settings, such as its test command,
 [the prompt for it](getting-started/agent-assisted-setup.md), not the command below. It also finds a project you already
 added.
 
-To add it yourself, open your project's folder in VS Code, trust it when VS Code asks, and run
+To add it yourself, open your project's folder in VS Code. If it opens in Restricted Mode, choose **Manage** in the
+banner, or **Restricted Mode** in the Status Bar, then **Trust**, as in [step 2](#2-start-the-deck). Then run
 **FinkyDeck: Add workspace folder as project** from the Command Palette. Accept the name it offers or type another. A
 running deck takes the project at once.
 
@@ -157,7 +162,7 @@ Nothing is lost while a task is held. Fix what the reason names, then press **Re
 
 | What you see | What to do |
 |---|---|
-| FinkyDeck's commands are missing, or its sidebar is empty | VS Code is in Restricted Mode. Trust the folder, in a local window |
+| FinkyDeck is not in the Activity Bar, its commands are missing, or its sidebar is empty | VS Code opened the folder in Restricted Mode, which it may do with no question. If this is your own project's checkout and you trust its code, choose **Manage** in the banner at the top, or **Restricted Mode** in the Status Bar, then **Trust**. The window must be a local one. Do not trust a task's worktree: use the task page and its diffs instead |
 | *The deck needs Python 3.11 or newer, and none was found* | Install one, or set `finkydeck.python` to one you have, then press **Start the deck** |
 | *… is not installed* | Run the command shown beside it. If a terminal already finds the agent, on macOS add its folder to `finkydeck.path` and restart the deck; on Windows quit VS Code, open it again and run **FinkyDeck: Restart the deck** |
 | *… older than …, the least the deck needs* | Update the agent with the command shown |
