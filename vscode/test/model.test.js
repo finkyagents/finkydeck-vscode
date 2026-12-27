@@ -1670,21 +1670,13 @@ test("a project's unset reviewer under a deck with its review off reads as no re
   assert.deepEqual([unset.emptyUnsets, webFields({ "worker.model": "opus" }, {})["worker.model"].emptyUnsets], [false, true]);
 });
 
-test("every project setting that says it falls back to the deck's shows the deck's value, and no other does", () => {
-  const fields = webFields({}, {});
-  const falls = held.schema.filter((s) => s.scope === "project" && /unset: the deck's$/.test(s.help)).map((s) => s.key);
-  assert.ok(falls.length > 0);
-  assert.deepEqual(Object.values(fields).filter((f) => f.deckText).map((f) => f.key), falls);
-  const deck = { "worker.model": "opus", "agents.codex.command": "/opt/bin/codex", skills_path: "~/skills" };
-  const own = webFields(deck, {});
-  assert.deepEqual(Object.keys(deck).map((key) => own[key].placeholder),
-                   ["The deck's (opus)", "The deck's (/opt/bin/codex)", "The deck's (~/skills)"]);
-  assert.equal(own["agents.claude.command"].placeholder, "The deck's (claude)");
-  assert.equal(own["worker.effort"].placeholder, "e.g. high"); // the deck names none either: the example helps more
-  // On another agent than the deck's, a role does not take the deck's model.
-  const other = webFields(deck, { "worker.agent": "copilot" })["worker.model"];
-  assert.deepEqual([other.text, other.deckText, other.placeholder], ["", "", "e.g. opus"]);
-  assert.equal(webFields(deck, { "worker.agent": "claude" })["worker.model"].deckText, "opus");
+test("only a project's two agent fields show the deck's value; every other setting reads as before", () => {
+  const deck = { "worker.agent": "copilot", "reviewer.agent": "copilot", "worker.model": "opus", "reviewer.effort": "high",
+                 "agents.codex.command": "/opt/bin/codex", skills_path: "~/skills" };
+  const fields = webFields(deck, {});
+  assert.deepEqual(Object.values(fields).filter((f) => f.deckText).map((f) => f.key), ["worker.agent", "reviewer.agent"]);
+  assert.deepEqual(["worker.model", "reviewer.effort", "agents.codex.command", "skills_path"].map((key) => [fields[key].text, fields[key].placeholder]),
+                   [["", "e.g. opus"], ["", "e.g. high"], ["", ""], ["", "e.g. ~/dev-skills/widgets"]]);
 });
 
 test("the Settings tab warns under a permission mode of bypassPermissions, and under no other", () => {
