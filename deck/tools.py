@@ -934,20 +934,20 @@ def asks(words):
 # Lines Markdown never reads as the next line of a paragraph, and the one kind more that ends a paragraph above it.
 NO_PARAGRAPH = re.compile(r"\s*(#{1,6}\s|```|~~~|([-*_])(\s*\2){2,}\s*$)")
 LIST_ITEM = re.compile(r"\s*([-+*]|1[.)])\s")
+# Under a paragraph, these make it a heading. Alone, they are its text.
+UNDERLINE = re.compile(r"(=+|-+)\s*$")
 
 
 def quoted(words):
     """Whether the last line is a block quote's: marked with `>`, or carrying the quoted paragraph on without it."""
-    *earlier, last = words.split("\n")
-    if last.lstrip().startswith(">"):
-        return True
-    for line in [last, *reversed(earlier)]:
+    lines, paragraph = words.split("\n"), False  # whether a quoted paragraph is open, for a line to carry on
+    for line in lines:
         if line.lstrip().startswith(">"):
             said = line.lstrip("> \t")
-            return bool(said) and not NO_PARAGRAPH.match(said)
-        if not line.strip() or NO_PARAGRAPH.match(line) or LIST_ITEM.match(line):
-            return False
-    return False
+            paragraph = bool(said) and not NO_PARAGRAPH.match(said) and not (paragraph and UNDERLINE.match(said))
+        elif not line.strip() or NO_PARAGRAPH.match(line) or LIST_ITEM.match(line):
+            paragraph = False
+    return lines[-1].lstrip().startswith(">") or paragraph
 
 
 def typed(content, blocks):
