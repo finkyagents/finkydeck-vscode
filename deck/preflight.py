@@ -37,12 +37,12 @@ def holds_git(folder):
 
 
 def git_folders(root):
-    """The git folder of the checkout at `root` and the one its repository's worktrees share, links resolved, or
-    None when git cannot say."""
+    """The git folder of the checkout at `root`, the one its repository's worktrees share, links resolved, and
+    whether git takes `root` for a bare repository, or None when git cannot say."""
     try:
-        said = tools.git("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", cwd=root)
-        own, common = said.removesuffix("\n").split("\n")
-        return Path(own).resolve(), Path(common).resolve()
+        said = tools.git("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--is-bare-repository", cwd=root)
+        own, common, bare = said.removesuffix("\n").split("\n")
+        return Path(own).resolve(), Path(common).resolve(), bare == "true"
     except (Hold, OSError, ValueError):
         return None
 
@@ -60,6 +60,19 @@ def knows(common, own, root):
         return False
 
 
+def owns(main, common, root, bare):
+    """Whether the repository with main checkout `main` is that of the checkout at `root`, which is no linked worktree
+    of it. A separate git folder or a submodule's is its own main checkout and may be anywhere. A .git file can also
+    name a .git folder or a bare repository elsewhere, so those count only when `root` is where they are. A folder
+    that has moved since git read it does not count."""
+    if main == common and not bare:
+        return True
+    try:
+        return (common.parent if main == common else main).samefile(root)
+    except OSError:
+        return False
+
+
 def covering(folder):
     """(main, places) for `folder`: the main checkout of its repository, None outside one, and the folders of which any
     one's trust record covers `folder`. Claude Code keeps trust for each repository, by paths with links resolved: a
@@ -74,13 +87,11 @@ def covering(folder):
     found = git_folders(root)
     if found is None:
         return root, places
-    own, common = found
+    own, common, bare = found
     main = common.parent if common.name == ".git" else common
     if knows(common, own, root):
         return main, [*places, main]
-    # Not a linked worktree: the main checkout itself, a separate git folder or a submodule, unless its .git only
-    # claims to be another repository's.
-    if own == common and (main == common or main.samefile(root)):
+    if own == common and owns(main, common, root, bare):
         return main, places
     return root, places
 
