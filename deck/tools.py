@@ -927,7 +927,8 @@ def asks(words):
     """Whether words to you end on a question mark, whatever Markdown emphasis or bracket closes after it. A question
     that is quoted or in code, or has more words after it, does not count: a finished task's summary often holds one,
     as the name of what it changed, or answered."""
-    return words.rstrip("*_~)] \n").endswith("?")
+    words = words.rstrip("*_~)] \n")
+    return words.endswith("?") and not words.rsplit("\n", 1)[-1].lstrip().startswith(">")  # a block quote's line
 
 
 def typed(content, blocks):
