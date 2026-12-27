@@ -1990,6 +1990,12 @@ class FolderInTest(unittest.TestCase):
                 self.assertFalse(os.path.lexists(self.root / name))
         self.assertEqual([path.name for path in self.outside.iterdir()], ["kept.txt"])
 
+    def test_a_read_only_file_is_removed(self):
+        (self.root / "file").write_text("x", encoding="utf-8")
+        (self.root / "file").chmod(0o444)
+        system.remove_in("file", self.held)
+        self.assertFalse((self.root / "file").exists())
+
 
 # A command that starts a child, which notes its pid once it runs and then waits. A `stubborn` child ignores the
 # deck's request to end, SIGTERM or on Windows a Ctrl+Break, as one on a console of its own never gets it.

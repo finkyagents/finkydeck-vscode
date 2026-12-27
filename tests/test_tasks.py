@@ -4,6 +4,7 @@ what it pushes, and the deck.system calls it makes. Claude, Codex and gh are fak
 a bare repository as origin."""
 
 import contextlib
+import errno
 import importlib.util
 import io
 import unittest
@@ -15,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -2236,18 +2238,76 @@ class TasksTest(ProjectTest):
         self.assertIn("ignore rules", task["reason"])
         self.assertEqual([path for path in self.beside(task).parent.rglob("*") if path.is_file()], [])
 
-    def test_a_link_in_place_of_the_copys_folder_is_replaced_and_never_followed(self):
+    def test_a_link_in_place_of_the_copys_folder_is_left_and_never_followed(self):
         task = self.started_with_skill()
         outside = Path(self.temp.name).resolve() / "outside"
         kept = self.skill(outside / "deck-skills" / ".claude" / "skills", "mine")
         place = self.beside(task).parent
-        for end in (tasks.start, tasks.reject):
-            shutil.rmtree(place)
-            place.symlink_to(outside, target_is_directory=True)
-            end(self.cfg, task)
-            self.assertFalse(place.is_symlink())
-            self.assertEqual([path for path in outside.rglob("*") if path.is_file()], [kept])
-        self.assertFalse(place.exists())
+        shutil.rmtree(place)
+        place.symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(tools.Hold, "is there already"):
+            tasks.start(self.cfg, task)
+        tasks.reject(self.cfg, task)
+        self.assertTrue(place.is_symlink())
+        self.assertEqual([path for path in outside.rglob("*") if path.is_file()], [kept])
+
+    def replaced_copy(self, task):
+        """Move the folder the deck made for the task's skill away, and put another with a file of yours in its
+        place. That file."""
+        place = self.beside(task).parent
+        place.rename(Path(self.temp.name).resolve() / "moved-away")
+        (place / "notes").mkdir(parents=True)
+        mine = place / "notes" / "mine.txt"
+        mine.write_text("mine", encoding="utf-8")
+        return mine
+
+    def test_a_folder_put_where_the_copy_was_outlives_a_retry_and_a_reject(self):
+        task = self.started_with_skill()
+        mine = self.replaced_copy(task)
+        with self.assertRaisesRegex(tools.Hold, "is there already"):
+            tasks.start(self.cfg, task)
+        self.assertEqual(mine.read_text(encoding="utf-8"), "mine")
+        tasks.reject(self.cfg, task)
+        self.assertEqual((task["state"], mine.read_text(encoding="utf-8")), ("rejected", "mine"))
+
+    def test_a_folder_put_where_the_copy_was_outlives_the_reject_of_its_task(self):
+        task = self.started_with_skill()
+        mine = self.replaced_copy(task)
+        tasks.reject(self.cfg, task)
+        self.assertEqual((task["state"], mine.read_text(encoding="utf-8")), ("rejected", "mine"))
+
+    @unittest.skipIf(WINDOWS, "Windows lets no one replace a folder that is held open")
+    def test_a_folder_swapped_in_while_the_copy_is_removed_keeps_what_it_holds(self):
+        task = self.started_with_skill()
+        remove, swapped = system.remove_in, []
+
+        def swap(name, folder):
+            if not swapped:
+                swapped.append(self.replaced_copy(task))
+            remove(name, folder)
+
+        with patch("deck.system.remove_in", swap), contextlib.redirect_stderr(io.StringIO()):
+            tasks.reject(self.cfg, task)
+        self.assertEqual((task["state"], swapped[0].read_text(encoding="utf-8")), ("rejected", "mine"))
+
+    def test_no_staging_copy_stays_when_the_skill_holds_a_read_only_file(self):
+        notes = self.with_skill().with_name("notes.md")
+        notes.write_text("Notes.\n", encoding="utf-8")
+        notes.chmod(0o444)
+        self.addCleanup(notes.chmod, 0o644)
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        unlink = os.unlink
+
+        def as_on_windows(path, *, dir_fd=None):  # which removes no read-only file
+            if not os.lstat(path, dir_fd=dir_fd).st_mode & stat.S_IWRITE:
+                raise PermissionError(errno.EACCES, "Access is denied", path)
+            unlink(path, dir_fd=dir_fd)
+
+        with patch("os.unlink", as_on_windows):
+            task, = self.tick()
+        self.assertEqual(task["state"], "working", task.get("reason"))
+        self.assertFalse((tasks.folder(task) / "deck-skills").exists())
+
 
     def test_a_link_on_the_way_to_the_copys_folder_holds_the_start(self):
         task = self.started_with_skill()
