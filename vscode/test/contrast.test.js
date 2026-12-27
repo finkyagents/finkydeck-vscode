@@ -30,12 +30,26 @@ const VIEWS = {
   "New task": { sheet: "form.css", classes: [""] },
 };
 
+// The selectors of a list. A comma inside `()` or `[]` belongs to one selector: cut there, the end of
+// `:not(a, b)` would read as a selector that asks for `b`.
+function selectorList(/** @type {string} */ selectors) {
+  const list = [""];
+  let depth = 0;
+  for (const char of selectors) {
+    if (char === "(" || char === "[") depth++;
+    if (char === ")" || char === "]") depth--;
+    if (char === "," && depth === 0) list.push("");
+    else list[list.length - 1] += char;
+  }
+  return list.map((selector) => selector.trim());
+}
+
 /** @returns {{ selector: string, set: Record<string, string> }[]} */
 function rules(/** @type {string} */ css) {
   return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].flatMap(([, selectors, body]) => {
     const set = Object.fromEntries(body.split(";").filter((line) => line.includes(":"))
       .map((line) => [line.slice(0, line.indexOf(":")).trim(), line.slice(line.indexOf(":") + 1).trim()]));
-    return selectors.split(",").map((selector) => ({ selector: selector.trim(), set }));
+    return selectorList(selectors).map((selector) => ({ selector, set }));
   });
 }
 
