@@ -925,33 +925,11 @@ def last_reply(session_id, session_uuid):
 
 def asks(words):
     """Whether words to you end on a question mark, whatever Markdown emphasis or bracket closes after it. A question
-    that is quoted or in code, or has more words after it, does not count: a finished task's summary often holds one,
-    as the name of what it changed, or answered."""
+    in code, on a line marked as a block quote, or with more words after it does not count: a finished task's summary
+    often holds one, as the name of what it changed, or answered. No other Markdown is read: whether an unmarked line
+    carries a quote on is easy to get wrong, and a task that waits can be answered, while one collected cannot."""
     words = words.rstrip("*_~)] \n")
-    return words.endswith("?") and not quoted(words)
-
-
-# Lines Markdown never reads as the next line of a paragraph, and the one kind more that ends a paragraph above it.
-NO_PARAGRAPH = re.compile(r"\s*(#{1,6}\s|```|~~~|([-*_])(\s*\2){2,}\s*$)")
-LIST_ITEM = re.compile(r"\s*([-+*]|1[.)])\s")
-# Under a paragraph, these make it a heading. Alone, they are its text.
-UNDERLINE = re.compile(r"(=+|-+)\s*$")
-
-
-def quoted(words):
-    """Whether the last line is a block quote's: marked with `>`, or carrying the quoted paragraph on without it."""
-    lines = words.split("\n")
-    paragraph = 0  # how many `>` deep the open quoted paragraph is, for a line to carry on; 0 when none is open
-    for line in lines:
-        if line.lstrip().startswith(">"):
-            said = line.lstrip("> \t")
-            depth = line[:len(line) - len(said)].count(">")
-            heading = depth == paragraph and UNDERLINE.match(said)  # at another depth, an underline is only text
-            # A deeper quote opens a paragraph of its own; a shallower line carries the deeper one on.
-            paragraph = 0 if not said or NO_PARAGRAPH.match(said) or heading else max(depth, paragraph)
-        elif not line.strip() or NO_PARAGRAPH.match(line) or LIST_ITEM.match(line):
-            paragraph = 0
-    return lines[-1].lstrip().startswith(">") or paragraph > 0
+    return words.endswith("?") and not words.split("\n")[-1].lstrip().startswith(">")
 
 
 def typed(content, blocks):
