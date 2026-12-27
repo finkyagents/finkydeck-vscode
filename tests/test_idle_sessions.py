@@ -153,6 +153,11 @@ class LoopTest(IdleSessionTest):
         self.talk(self.said(60, "Then it is done."))
         self.assertEqual(self.idle(tasks.IDLE_PASSES)["state"], "testing")
 
+    def test_a_turn_that_ended_on_a_quoted_question_is_collected(self):
+        self.edit(self.started(), "one\n")
+        self.talk(self.said(-60, "Updated the FAQ entry:\n\n> How do I reset my password?"))
+        self.assertEqual(self.idle(tasks.IDLE_PASSES)["state"], "testing")
+
     def test_only_idle_passes_in_a_row_on_the_same_words_count(self):
         self.edit(self.started(), "one\n")
         self.talk(self.said(-60, "Added the file."))
@@ -222,7 +227,9 @@ class RestedTest(IdleSessionTest):
     def test_last_words_that_end_on_a_question_mark_ask_the_owner(self):
         for text, asks in {"Done.\n\nShall I go on?": True, "**Shall I go on?** ": True, "(Shall I go on?)": True,
                            "Was it slow? It is fast now.": False,
-                           'Added the FAQ entry "How do I reset it?"': False, "Renamed it to `empty?`": False, "I have no questions.": False}.items():
+                           'Added the FAQ entry "How do I reset it?"': False, "Renamed it to `empty?`": False, "I have no questions.": False,
+                           "The entry:\n\n> How do I reset it?": False, "The entry:\n\n  > **How do I reset it?**": False,
+                           "> How do I reset it?\n\nShall I add it?": True, "Is the count now > 0?": True}.items():
             with self.subTest(text), patch.object(self, "rows", self.rows[:1]):
                 self.talk(self.said(-60, text))
                 self.assertEqual(self.rested()[1], asks)
