@@ -161,3 +161,11 @@ test("a theme selector the test cannot read fails it", () => {
     assert.throws(() => codeStyle(`${selector} code { color: #000000; }`, "", "light"), /cannot read/, selector);
   }
 });
+
+test("a bracket that is quoted or escaped does not join two selectors", () => {
+  for (const first of ['[data-key="["] span', "[data-key='('] span", '[data-key="\\"["] span', ".a\\[ span", ".a\\( span"]) {
+    const css = `body.vscode-high-contrast-light code { color: #000000; }
+      ${first}, code { color: #ffffff; }`;
+    assert.deepEqual(codeStyle(css, "", "hc-light"), { color: "#000000" }, first);
+  }
+});
