@@ -1758,41 +1758,59 @@ def withdraw(task):
         return
     repo, token, *identity = made
     with contextlib.suppress(FileNotFoundError), worktrees_of(repo) as held:
-        system.remove_made(beside(task), held, identity, f"{SKILLS_MARK}-{token}")
+        for name in (beside(task), staging(task, token)):  # one of the two, as the start got
+            system.remove_made(name, held, identity, f"{SKILLS_MARK}-{token}")
     del task["skills_in"]
+
+
+def staging(task, token):
+    """The name under which the deck makes the folder that `beside` names, before it moves it there."""
+    return f"{beside(task)}-{token[:8]}"
 
 
 def place_beside(task, project, made):
     """Copy the folder `made`, as ADDED_SKILLS, into a new folder that `beside` names in the project, and return the
     copy's path. Which folder it is, and the name of the SKILLS_MARK file put in it, are noted in the task, for
-    withdraw. It is made, checked and filled through folders held open, so nothing put in place of one meanwhile is
-    written to (on Windows, see open_no_reparse for what a create by path leaves open). A Hold when something is there
-    already, or when git would not ignore it."""
+    withdraw. It is made and marked under a name of its own (staging), then moved to its place only if nothing is
+    there, so a folder that another put there is never taken for it. It is checked and filled through folders held
+    open, so nothing put in place of one meanwhile is written to (on Windows, see open_no_reparse for what a create
+    by path leaves open). A Hold when something is there already, or when git would not ignore it."""
     repo = Path(project["path"]).absolute()
     name = beside(task)
     place = repo.joinpath(*WORKTREES, name)
     there = f"{place} is there already, and the deck did not make it for this task: move or remove it, then Retry"
+    token = secrets.token_hex(16)
+    mark, first = f"{SKILLS_MARK}-{token}", staging(task, token)
     with worktrees_of(repo, make=True) as held:
+        if "skills_in" in task:  # withdraw could not remove the last one, whose record a new one would take
+            raise Hold(there)
         ignore(repo, name)
-        try:
-            system.make_folder_in(name, held)
-        except FileExistsError as error:
-            raise Hold(there) from error
-        with system.held_folder(name, dir_fd=held) as inner:
-            # The new folder is empty, so one that is not was put in its place before it opened. An empty one put there
-            # cannot be told from it: the call that makes a folder here does not hand it back already open.
+        system.make_folder_in(first, held)
+        with system.held_folder(first, dir_fd=held) as inner:
+            # The new folder is empty, so one that is not was put in its place before it opened.
             if system.names_in(inner):
                 raise Hold(there)
-            token = secrets.token_hex(16)
-            task["skills_in"] = [str(repo), token, *system.identity(inner)]
+            made_as = system.identity(inner)
+            task["skills_in"] = [str(repo), token, *made_as]
             save(task)  # at once: a folder the task does not record is one the deck never removes
-            # Asked of the folder itself, now it is there: a rule of the project's .gitignore beats the deck's own.
-            try:
-                tools.git("check-ignore", "-q", "/".join((*WORKTREES, name)), cwd=repo)
-            except Hold as error:
-                raise Hold(f"The project's ignore rules leave {place} in its git status, so the deck copies no skill "
-                           "there: change the rule that includes it (git check-ignore -v names it), then Retry") from error
-            os.close(system.open_no_follow(f"{SKILLS_MARK}-{token}", os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=inner))
+            os.close(system.open_no_follow(mark, os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=inner))
+        try:
+            system.rename_new(first, name, held)  # not while it is held: Windows renames no folder held open
+        except FileExistsError as error:
+            with contextlib.suppress(OSError):  # else the next start, or the task's end, removes it
+                withdraw(task)
+            raise Hold(there) from error
+        # Asked of the folder itself, now it is there: a rule of the project's .gitignore beats the deck's own.
+        try:
+            tools.git("check-ignore", "-q", "/".join((*WORKTREES, name)), cwd=repo)
+        except Hold as error:
+            with contextlib.suppress(OSError):  # its mark would show in git status
+                withdraw(task)
+            raise Hold(f"The project's ignore rules leave {place} in its git status, so the deck copies no skill "
+                       "there: change the rule that includes it (git check-ignore -v names it), then Retry") from error
+        with system.held_folder(name, dir_fd=held) as inner:
+            if system.identity(inner) != made_as:
+                raise Hold(there)
             copy_into(made, ADDED_SKILLS, inner)
     return place / ADDED_SKILLS
 

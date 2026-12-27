@@ -467,6 +467,23 @@ def make_folder_in(name, folder, private=True):
         raise OSError(errno.EACCES, f"Windows did not make it (Windows error {code})", name)
 
 
+def rename_new(name, new, folder):
+    """Rename `name` to `new`, both in the folder open as `folder`, in one step that never takes the place of
+    anything: a FileExistsError when anything is at `new`, an empty folder too, which a plain rename replaces except on
+    Windows."""
+    if WINDOWS:
+        Path(path_in(folder, name)).rename(path_in(folder, new))
+        return
+    # RENAME_EXCL of macOS's renameatx_np, and RENAME_NOREPLACE of Linux's renameat2.
+    call, flag = ("renameatx_np", 0x4) if sys.platform == "darwin" else ("renameat2", 0x1)
+    rename = getattr(ctypes.CDLL(None, use_errno=True), call, None)
+    if rename is None:
+        raise OSError(errno.ENOSYS, "This system renames nothing without replacing what is there")
+    if rename(folder, os.fsencode(name), folder, os.fsencode(new), flag):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), new)
+
+
 def remove_in(name, folder):
     """Remove `name`, a file or a folder with all it holds, from the folder open as `folder`; nothing when it is not
     there. A link there goes, and nothing it leads to."""
