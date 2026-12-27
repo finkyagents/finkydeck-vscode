@@ -1,7 +1,7 @@
 // Dev-only (not shipped): a stand-in for VS Code around the deck's webviews (the sidebar, the board, the
 // task page, the New task form and the Settings tab), so their look can be checked in a browser with
 // Playwright. Each page names its view in this script's data-view. It sets the theme
-// (?theme=dark|light|hc), gives the page a fake acquireVsCodeApi, and answers the view's messages the way
+// (?theme=dark|light|hc|hc-light), gives the page a fake acquireVsCodeApi, and answers the view's messages the way
 // the extension host would: each view's messages pass the same check in the real model.js (loaded before
 // this file, with a `module` shim) that the extension gives them, and the board is laid out with it too.
 // ?variant= picks a made-up state (preview, paused, setup, stopped, polling, empty, restart, github, github-app, github-access, github-board, github-board-ended,
@@ -16,7 +16,7 @@
 (function () {
   const model = window.module.exports;
   const params = new URLSearchParams(location.search);
-  const theme = ["dark", "light", "hc"].includes(params.get("theme")) ? params.get("theme") : "dark";
+  const theme = ["dark", "light", "hc", "hc-light"].includes(params.get("theme")) ? params.get("theme") : "dark";
   document.documentElement.classList.add(`theme-${theme}`);
   document.documentElement.dataset.theme = theme;
   const variant = params.get("variant") || "";

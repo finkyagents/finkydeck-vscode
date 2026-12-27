@@ -1,0 +1,111 @@
+// npm test: the text of every view's code can be read in VS Code's own themes. The colours come from the
+// stylesheets the views load and the harness's copy of the themes' variables, resolved the way a browser
+// would: the most specific rule wins, a later one wins a tie, and a colour with alpha is laid over what is
+// behind it.
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const media = path.join(__dirname, "..", "media");
+const read = (/** @type {string} */ file) => fs.readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+const themes = read(path.join(__dirname, "harness", "themes.css"));
+const THEMES = { dark: "Dark Modern", light: "Light Modern", hc: "High Contrast", "hc-light": "High Contrast Light" };
+const LEAST = 4.5;
+
+// Each view: its stylesheet, and the classes its code elements carry ("" for none).
+const VIEWS = {
+  sidebar: { sheet: "sidebar.css", classes: ["", "device-code"] },
+  task: { sheet: "panel.css", classes: [""] },
+  Settings: { sheet: "settings.css", classes: ["", "setting-key", "path"] },
+  board: { sheet: "board.css", classes: [""] },
+  "New task": { sheet: "form.css", classes: [""] },
+};
+
+/** @returns {{ selector: string, set: Record<string, string> }[]} */
+function rules(/** @type {string} */ css) {
+  return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].flatMap(([, selectors, body]) => {
+    const set = Object.fromEntries(body.split(";").filter((line) => line.includes(":"))
+      .map((line) => [line.slice(0, line.indexOf(":")).trim(), line.slice(line.indexOf(":") + 1).trim()]));
+    return selectors.split(",").map((selector) => ({ selector: selector.trim(), set }));
+  });
+}
+
+// What the rules give a code element with `name` as its class, the background as `background-color`.
+function codeStyle(/** @type {string} */ css, /** @type {string} */ name) {
+  const last = (/** @type {string} */ selector) => selector.split(/\s+/).at(-1) || "";
+  const weight = (/** @type {string} */ selector) => (selector.match(/\./g) || []).length * 100 + (selector.match(/(^|\s)[a-z]/g) || []).length;
+  const wanted = ["code", ...(name ? [`.${name}`, `code.${name}`] : [])];
+  /** @type {Record<string, string>} */
+  const style = {};
+  for (const { set } of rules(css).filter((rule) => wanted.includes(last(rule.selector)))
+    .sort((a, b) => weight(a.selector) - weight(b.selector))) {
+    if (set.color) style.color = set.color;
+    const background = set["background-color"] || set.background;
+    if (background) style.background = background;
+  }
+  return style;
+}
+
+// The variables of one theme, with the kit's own (`--muted`, `--surface`) on top.
+function variables(/** @type {string} */ theme, /** @type {string} */ kit) {
+  const own = rules(themes).find((rule) => rule.selector === `html.theme-${theme}`);
+  const root = rules(kit).find((rule) => rule.selector === ":root");
+  assert.ok(own && root, `the harness has the ${theme} theme and the kit its variables`);
+  return { ...own.set, ...root.set };
+}
+
+// A colour as [r, g, b, alpha], or null where the variable is unset and there is no fallback.
+/** @returns {number[] | null} */
+function colour(/** @type {string} */ value, /** @type {Record<string, string>} */ vars) {
+  if (value === "none" || value === "transparent") return [0, 0, 0, 0];
+  const used = /^var\((--[\w-]+)(?:,\s*(.+))?\)$/.exec(value);
+  if (used) return used[1] in vars ? colour(vars[used[1]], vars) : used[2] ? colour(used[2], vars) : null;
+  const hex = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(value);
+  assert.ok(hex, `a colour this test can read: ${value}`);
+  const parts = [0, 2, 4].map((at) => parseInt(hex[1].slice(at, at + 2), 16));
+  return [...parts, hex[2] ? parseInt(hex[2], 16) / 255 : 1];
+}
+
+const over = (/** @type {number[]} */ top, /** @type {number[]} */ under) =>
+  [...[0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3])), 1];
+
+function luminance(/** @type {number[]} */ rgb) {
+  const [r, g, b] = rgb.slice(0, 3).map((part) => part / 255)
+    .map((part) => part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrast(/** @type {number[]} */ a, /** @type {number[]} */ b) {
+  const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+for (const [theme, title] of Object.entries(THEMES)) {
+  test(`code is readable in every view in ${title}`, () => {
+    const kit = read(path.join(media, "ui.css"));
+    const vars = variables(theme, kit);
+    for (const [view, { sheet, classes }] of Object.entries(VIEWS)) {
+      for (const name of classes) {
+        const style = codeStyle(themes + kit + read(path.join(media, sheet)), name);
+        // Code sits on the page itself, on a card, or on a callout.
+        for (const behind of ["--vscode-editor-background", "--vscode-sideBar-background", "--surface", "--vscode-textBlockQuote-background"]) {
+          const ground = colour(`var(${behind})`, vars);
+          assert.ok(ground, `${title} sets ${behind}`);
+          const back = over(colour(style.background, vars) || [0, 0, 0, 0], ground);
+          const text = colour(style.color, vars);
+          assert.ok(text, `${title} sets ${style.color}`);
+          const ratio = contrast(over(text, back), back);
+          assert.ok(ratio >= LEAST, `${view}: code${name && `.${name}`} on ${behind} is ${ratio.toFixed(2)}:1, under ${LEAST}:1`);
+        }
+      }
+    }
+  });
+}
+
+test("code takes its text and its background from the same pair of the theme's colours", () => {
+  const style = codeStyle(read(path.join(media, "ui.css")), "");
+  assert.deepEqual(style, { color: "var(--vscode-textPreformat-foreground)", background: "var(--vscode-textPreformat-background)" });
+});
