@@ -538,7 +538,9 @@ session with an added folder you have not trusted; your trust in the project cov
 again at every start, and removed when the task is merged, closed or rejected. It is outside the
 worktree and ignored by git, so nothing of it is committed or shows in `git status`, and a session that writes in it
 changes no skill another session runs. The deck removes only a folder it made for the task. A task is held when
-something else is at that path, or when a rule of the project's `.gitignore` leaves the folder in `git status`. A relative link in the skill is copied as the file it leads to; a link that
+something else is at that path, or when a rule of the project's `.gitignore` leaves the folder in `git status`. For a
+project on another volume than the deck's home, the deck makes the copy in the folder the project is in and moves it
+into the project; the task is held when it cannot. A relative link in the skill is copied as the file it leads to; a link that
 leads nowhere or round a loop is left out, and so is a link of a worktree's skill that leads out of the worktree. A worktree's skill whose folder or
 `SKILL.md` is a link out of the worktree holds the task. A `skills_path` that is not a folder holds the task.
 

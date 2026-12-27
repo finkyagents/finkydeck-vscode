@@ -1758,15 +1758,31 @@ def withdraw(task):
     if not (made := task.get("skills_in")):
         return
     repo, token, *identity = made
-    with contextlib.suppress(FileNotFoundError), worktrees_of(repo) as held:
-        for name in (beside(task), staging(task, token)):  # one of the two, as the start got
-            system.remove_made(name, held, identity, f"{SKILLS_MARK}-{token}")
-    system.remove_tree(folder(task).absolute() / staging(task, token))  # what a failed start left in the deck's home
+    mark, staged = f"{SKILLS_MARK}-{token}", staging(task, token)
+    above = above_project(repo)
+    # Each place is tried whatever became of the others, and the record is kept when one of them fails.
+    try:
+        with contextlib.suppress(FileNotFoundError), worktrees_of(repo) as held:
+            system.remove_made(beside(task), held, identity, mark)
+    finally:
+        try:
+            # What a failed start left there. Looked for first: the deck may not be allowed to open that folder.
+            if os.path.lexists(above / staged):
+                with system.held_folder(above) as outside:
+                    system.remove_made(staged, outside, identity, mark)
+        finally:
+            system.remove_tree(folder(task).absolute() / staged)  # and in the deck's home
     del task["skills_in"]
 
 
+def above_project(repo):
+    """The folder the project at `repo` is in, which nothing that may write only in the project can write in."""
+    return Path(repo).resolve().parent
+
+
 def staging(task, token):
-    """The name under which the deck makes the folder that `beside` names, before it moves it there (publish)."""
+    """The name under which the deck makes the folder that `beside` names, before it moves it there (publish):
+    in the task's own folder, or in the folder the project is in."""
     return f"{beside(task)}-{token[:8]}"
 
 
@@ -1785,20 +1801,21 @@ def place_beside(task, project, made):
         if "skills_in" in task:  # withdraw could not remove the last one, whose record a new one would take
             raise Hold(there)
         ignore(repo, name)
+        if os.path.lexists(place):  # git answers for a folder below, which a link there is not
+            raise Hold(there)
+        # Asked before any file is there, as of a folder: a rule of the project's .gitignore beats the deck's own,
+        # and what git does not ignore it can stage at once.
+        try:
+            tools.git("check-ignore", "-q", "/".join((*WORKTREES, name, "")), cwd=repo)
+        except Hold as error:
+            raise Hold(f"The project's ignore rules leave {place} in its git status, so the deck copies no skill "
+                       "there: change the rule that includes it (git check-ignore -v names it), then Retry") from error
         try:
             publish(task, [str(repo), token], made, held, there)
         except FileExistsError as error:
             with contextlib.suppress(OSError):  # else the next start, or the task's end, removes it
                 withdraw(task)
             raise Hold(there) from error
-        # Asked of the folder itself, now it is there: a rule of the project's .gitignore beats the deck's own.
-        try:
-            tools.git("check-ignore", "-q", "/".join((*WORKTREES, name)), cwd=repo)
-        except Hold as error:
-            with contextlib.suppress(OSError):  # its mark would show in git status
-                withdraw(task)
-            raise Hold(f"The project's ignore rules leave {place} in its git status, so the deck copies no skill "
-                       "there: change the rule that includes it (git check-ignore -v names it), then Retry") from error
         # What was moved there is whatever had the new folder's name by then, so it is looked at before a session is.
         with system.held_folder(name, dir_fd=held) as inner:
             if system.identity(inner) != task["skills_in"][2:] or f"{SKILLS_MARK}-{token}" not in system.names_in(inner):
@@ -1808,9 +1825,10 @@ def place_beside(task, project, made):
 
 def publish(task, record, made, held, there):
     """Move a new folder that holds a copy of `made` to the place `beside` names in the folder of worktrees open as
-    `held`. It is made in the task's own folder, in the deck's home, so a process that may write in the project and
-    not there can put nothing in its place before the move. No folder is moved from one volume to another: for a
-    project on another one than the deck's home, it is made in `held`."""
+    `held`. It is made outside the project, so a process that may write only in the project can put nothing in its
+    place before the move: in the task's own folder, in the deck's home. No folder is moved from one volume to
+    another, so for a project on another one than that home it is made in the folder the project is in. A Hold when
+    it cannot be moved from there either."""
     with system.held_folder(folder(task).absolute()) as own:
         first = assemble(task, record, made, own, there)
         try:
@@ -1820,7 +1838,17 @@ def publish(task, record, made, held, there):
             if error.errno != errno.EXDEV:
                 raise
         system.remove_in(first, own)
-    system.rename_new(assemble(task, record, made, held, there), beside(task), held)
+    above = above_project(record[0])
+    try:
+        with system.held_folder(above) as outside:
+            system.rename_new(assemble(task, record, made, outside, there), beside(task), held, outside)
+    except FileExistsError:
+        raise
+    except OSError as error:
+        raise Hold(f"The project is on another volume than the deck's home, so the deck makes the copy of the skill in "
+                   f"{above} and moves it into the project from there, and it could not: {error}. Make that folder "
+                   "one you can write in on the project's volume, or set FINKYDECK_HOME to a folder on that volume, "
+                   "then Retry") from error
 
 
 def assemble(task, record, made, parent, there):

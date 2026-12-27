@@ -271,15 +271,16 @@ session's is in `tasks/<id>/`. These are instructions a session follows, so:
   what a folder holds only when that folder is the one it made for the task, known by what identifies it and by a file
   the deck puts in it: another put in its place stays, and holds the next start. An empty folder can go, one put there
   just as the deck removes its own too, as no system removes a folder by what identifies it;
-- the deck makes, marks and fills a new folder in `tasks/<id>/`, then renames it into place in a step that replaces
-  nothing, so a folder put where the copy goes is never taken for the deck's, and a process that may write in the
-  project but not in the deck's home can put nothing in the new folder's place. No folder is moved between volumes:
-  for a project on another one than the deck's home, the new folder is made in `.claude/worktrees` under a name with a
-  random ending, where a process that reads that name can put its own folder under it before the deck opens it or
-  renames it. An empty one is then taken for the deck's; one that holds anything holds the task, and may have been
-  moved to where the copy goes;
+- the deck makes, marks and fills a new folder outside the project, then renames it into place in a step that
+  replaces nothing. So a folder put where the copy goes is never taken for the deck's, and a process that may write only
+  in the project can put nothing in the new folder's place. The new folder is made in `tasks/<id>/`. No folder is moved
+  between volumes, so for a project on another one than the deck's home it is made, for that moment, in the folder the
+  project is in, as `deck-<id>-skills-<random>`, readable by you alone; a process that may write in that folder could
+  put its own in its place. When it cannot be made there and moved in, as for a project that is a volume of its own,
+  the task is held: set `FINKYDECK_HOME` to a folder on the project's volume;
 - it writes the copy through folders it holds open, follows no link, and holds the task when `.claude` or
-  `.claude/worktrees` is a link, or when the project's ignore rules would leave the copy in its `git status`. Windows
+  `.claude/worktrees` is a link, or when the project's ignore rules would leave the copy in its `git status`, which it asks before it copies
+  anything. Windows
   creates by path, so a folder made a junction in the moment before a create gets that new file or folder where the
   junction leads, before the deck refuses it; nothing there is written over;
 - the test sandbox reads the project, so a project's `test`, `lint` and `prepare` commands can read the copies in it.
