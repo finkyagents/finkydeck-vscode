@@ -363,6 +363,9 @@ class ClaimsTest(unittest.TestCase):
                 self.assertRegex(after, r"Claude Code keeps trust for each repository")
                 self.assertRegex(after, r"trusted folder above[^.]* does not cover[^.]* clone inside it")
                 self.assertRegex(after, r"each repository in the project.s \[`add_dirs`\]\(\S+\) needs its own")
+                # An add_dirs folder that trust already covers passes the check, so no row is promised for each.
+                self.assertRegex(after, r"each folder that \*\*Setup\*\*( or `doctor`)? reports as untrusted")
+                self.assertNotRegex(after, r"(row|line) of its own")
 
     def test_the_row_for_an_untrusted_folder_covers_a_project_inside_a_trusted_one(self):
         row, = (line for line in section(read("docs/getting-started.md"), "When something is missing").splitlines()
