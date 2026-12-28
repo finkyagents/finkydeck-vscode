@@ -354,6 +354,22 @@ class ClaimsTest(unittest.TestCase):
         self.assertRegex(rows[0][0], r"your own project's checkout.*\*\*Trust\*\*")
         self.assertRegex(rows[0][0], r"Do not trust a task's worktree.*task page and its diffs")
 
+    def test_both_guides_say_claude_code_s_trust_is_per_repository_where_they_name_trust_folder(self):
+        for page, title in (("docs/getting-started.md", "5. Finish Setup"),
+                            ("docs/getting-started/agent-assisted-setup.md", "Check")):
+            with self.subTest(page=page):
+                _, found, after = " ".join(section(read(page), title).split()).partition("**Trust folder**")
+                self.assertTrue(found)
+                self.assertRegex(after, r"Claude Code keeps trust for each repository")
+                self.assertRegex(after, r"trusted folder above[^.]* does not cover[^.]* clone inside it")
+                self.assertRegex(after, r"each repository in the project.s \[`add_dirs`\]\(\S+\) needs its own")
+
+    def test_the_row_for_an_untrusted_folder_covers_a_project_inside_a_trusted_one(self):
+        row, = (line for line in section(read("docs/getting-started.md"), "When something is missing").splitlines()
+                if line.startswith("| *Claude Code does not trust"))
+        self.assertRegex(row, r"\*\*Trust folder\*\* under \*\*Setup\*\*")
+        self.assertRegex(row, r"project is inside a folder you already trust[^.]*each repository")
+
     def test_the_test_sandbox_reaches_loopback(self):
         self.assertNotIn("cannot reach the network", read("vscode/README.md"))
         self.assertIn("loopback", read("vscode/README.md"))
