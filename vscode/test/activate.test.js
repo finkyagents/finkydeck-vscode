@@ -19,7 +19,8 @@ const DEFAULTS = { url: "http://127.0.0.1:8770", home: "", pollSeconds: 30, noti
 
 // A vscode module in which every member the test doesn't give a value is a callable stand-in that notes its
 // name when called and returns another stand-in. `used` lists each call by name, in order. `answer` is the
-// button a warning is answered with, and `opened` holds each folder opened.
+// button a warning is answered with, `opened` holds each folder opened, `bar` is the status bar entry, and
+// `views` holds what draws each sidebar view.
 function fakeVscode({ remoteName, settings, answer = undefined }) {
   /** @type {string[]} */
   const used = [];
@@ -32,12 +33,23 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
   const shown = { warning: /** @type {string[]} */ ([]), error: /** @type {string[]} */ ([]), info: /** @type {string[]} */ ([]) };
   /** @type {any[][]} */
   const opened = [];
+  const bar = { text: "", command: "", show() {}, dispose() {} };
+  /** @type {Record<string, any>} */
+  const views = {};
   const disposable = () => ({ dispose() {} });
   /** @type {Record<string, any>} */
   const given = {
     "env.remoteName": remoteName,
     "window.onDidChangeWindowState": (/** @type {(state: { focused: boolean }) => void} */ listener) => {
       windows.push(listener);
+      return disposable();
+    },
+    "window.createStatusBarItem": () => {
+      used.push("window.createStatusBarItem");
+      return bar;
+    },
+    "window.registerWebviewViewProvider": (/** @type {string} */ id, /** @type {any} */ provider) => {
+      views[id] = provider;
       return disposable();
     },
     ExtensionMode: { Production: 1, Development: 2, Test: 3 },
@@ -92,7 +104,7 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
       },
     });
   }
-  return { vscode: stand(""), used, commands, shown, handlers, opened, windows };
+  return { vscode: stand(""), used, commands, shown, handlers, opened, windows, bar, views };
 }
 
 // activate() on a fresh copy of the extension's modules, with `vscode` the fake and no network. Returns
@@ -239,6 +251,72 @@ for (const url of [null, 8770, ["http://127.0.0.1:8770"], { host: "127.0.0.1" }]
     assert.deepEqual(fetched, []);
   });
 }
+
+// A deck whose reads of the state go as `reads.now` says, and what the sidebar was last sent.
+/** @param {import("node:test").TestContext} t @param {"answers" | "late" | "refused"} now */
+async function deckRead(t, now) {
+  const reads = { now, count: 0 };
+  const task = { id: 7, title: "Fix the login", project: "fund", kind_label: "Development", status: "Ready", state: "ready", tone: "good",
+                 needs_you: true, actions: ["accept"], updated: 1 };
+  const state = { tasks: [task], projects: [], runner: { slots: 3, in_use: 1, limits: {}, windows: [] }, deck: { version: "0.3.0", started: 1, pid: 1 } };
+  const settings = { ...DEFAULTS };
+  const fake = fakeVscode({ remoteName: undefined, settings });
+  /** @type {any[]} */
+  const sent = [];
+  await activate(fake, t, "darwin", (route) => {
+    if (reads.now === "refused") throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+    if (route !== "/api/state") return Response.json({}, { status: 404 });
+    reads.count += 1;
+    if (reads.now === "late") throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    return Response.json(state);
+  });
+  const nothing = () => ({ dispose() {} });
+  /** @type {(message: any) => void} */
+  let hear = () => {};
+  fake.views["finkydeck.home"].resolveWebviewView({ onDidChangeVisibility: nothing, onDidDispose: nothing, webview: {
+    cspSource: "", asWebviewUri: () => "", onDidReceiveMessage: (/** @type {any} */ heard) => { hear = heard; },
+    postMessage: (/** @type {any} */ message) => sent.push(message.model) } });
+  hear({ command: "ready" });
+  return { fake, reads, settings, shown: () => sent[sent.length - 1], refresh: () => fake.handlers["finkydeck.refresh"]() };
+}
+
+const listed = (/** @type {any} */ shown) => shown.sections.flatMap((/** @type {any} */ section) => section.tasks.map((/** @type {any} */ one) => one.id));
+
+test("a state read that times out keeps the tasks, says the deck is slow, and is asked again by itself", async (t) => {
+  const { fake, reads, shown, refresh } = await deckRead(t, "answers");
+  assert.deepEqual([shown().deck.status, shown().deck.slow, listed(shown())], ["running", false, [7]]);
+  reads.now = "late";
+  await refresh();
+  assert.deepEqual([shown().deck.status, shown().deck.slow, listed(shown())], ["running", true, [7]]);
+  assert.match(fake.bar.text, /^\$\(watch\) Deck slow/);
+  assert.notEqual(fake.bar.command, "finkydeck.start");
+  const { count } = reads;
+  reads.now = "answers"; // nobody presses Refresh, and the poll is 30 seconds away
+  for (const end = Date.now() + 5000; shown().deck.slow && Date.now() < end;) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual([shown().deck.slow, reads.count > count, fake.bar.text], [false, true, "$(layers) Deck 1/3  $(bell) 1"]);
+});
+
+test("a refused connection still shows a stopped deck, right after a slow one too", async (t) => {
+  const { fake, reads, shown, refresh } = await deckRead(t, "answers");
+  for (const now of /** @type {const} */ (["late", "refused"])) {
+    reads.now = now;
+    await refresh();
+  }
+  assert.deepEqual([shown().deck.status, listed(shown())], ["stopped", []]);
+  assert.deepEqual([fake.bar.text, fake.bar.command], ["$(debug-start) Deck stopped", "finkydeck.start"]);
+});
+
+test("a deck that has never answered in time is slow, not stopped, and another deck's tasks are not kept for it", async (t) => {
+  const { fake, reads, settings, shown, refresh } = await deckRead(t, "late");
+  assert.deepEqual([shown().deck.status, listed(shown())], ["slow", []]);
+  assert.notEqual(fake.bar.command, "finkydeck.start");
+  reads.now = "answers";
+  await refresh();
+  assert.deepEqual(listed(shown()), [7]);
+  [reads.now, settings.url] = ["late", "http://127.0.0.1:8771"];
+  await refresh();
+  assert.deepEqual([shown().deck.status, listed(shown())], ["slow", []]);
+});
 
 const OPEN = "Open in new window";
 
