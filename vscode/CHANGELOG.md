@@ -4,6 +4,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- The sidebar shows the tasks that need you right under the deck's state. **Usage limits**, closed until you open it,
+  **Open board** and **New task** are together at its bottom, which never covers a task. A limit that holds work says why
+  and when it resets at the top. **Setup** moves below the tasks once it holds nothing to do, and the list of boards shows
+  only where there are several.
 - A board tab now saves its grouping as `group`, and reads what an older version saved. For one release it
   also writes the old `lanes` key, so a tab opens grouped the same after a return to that version.
 - After a merge, the deck closes a parent issue whose sub-issues are now all completed, with a comment, and unblocks

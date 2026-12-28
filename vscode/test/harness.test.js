@@ -115,3 +115,15 @@ test("the harness draws the task page", async () => {
   assert.ok(task.run_notes.length && task.run_notes.length < task.notes.length, "it has notes on the run, and one that is not");
   assert.ok(task.run_notes.every((/** @type {string} */ note) => task.notes.includes(note)));
 });
+
+test("the harness's empty workspace has no usage to read, and takes no task or board it does not show", async () => {
+  const { toView, harness, send } = page("sidebar", "?variant=empty");
+  send({ command: "openTask", id: 41 });
+  send({ command: "pickBoard", key: "acme/7" });
+  send({ command: "openBoard", key: "acme/7" });
+  send({ command: "ready" });
+  await until(() => toView.some((m) => m.command === "state"));
+  const { deck, boards } = toView.find((m) => m.command === "state").model;
+  assert.equal(harness.refused, 3);
+  assert.deepEqual([deck.limits.length, deck.codexHold, deck.hold, deck.waits, boards.length], [0, "", "", "", 0]);
+});

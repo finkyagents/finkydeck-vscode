@@ -10,7 +10,7 @@ shows one message and starts nothing.
 **Start here:** [Requirements](#requirements) · [Get started](#get-started) · [Limitations](#limitations) ·
 [Help](#help)
 
-![The FinkyDeck sidebar, with the deck running, its usage limits and the tasks that need you, beside a board grouped by epic](../docs/images/overview.png)
+![The FinkyDeck sidebar, with the deck running, why work waits and the tasks that need you above its usage limits and board, beside a board grouped by epic](../docs/images/overview.png)
 
 ## What you can do
 
