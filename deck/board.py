@@ -724,8 +724,8 @@ def outdated(fields, rows):
 def land(key, began, fields, items=None, replace=False, changed=True):
     """Put what a read that began at `began` found into the cached board: `fields` over the entry, and
     `items` merged by id (or, with replace, in place of them all). A card written or dropped here after
-    the read began keeps what the write left. Returns the entry, or None, with nothing kept, when a delta's rows, or
-    the cached rows they join, do not match the fields: only a full read brings both up to date.
+    the read began keeps what the write left. Returns the entry, or None, with nothing kept, when a delta has no
+    cached board to join, or its rows or the cached ones do not match the fields: only a full read brings both up to date.
 
     A read that began before forget_gone or forget dropped the board neither caches nor saves what it
     found: the entry is only returned. One that began after it is a new read, and the board is kept again."""
@@ -745,7 +745,8 @@ def land(key, began, fields, items=None, replace=False, changed=True):
                 else:
                     rows.pop(item, None)
         # Checked under the lock: a card read again while the delta was read may be the only row to show a rename.
-        if items is not None and not replace and outdated(current["fields"], [*items.values(), *rows.values()]):
+        # A board forgotten and listed again since the delta began has no cached fields or rows for it to join.
+        if items is not None and not replace and ("fields" not in current or outdated(current["fields"], [*items.values(), *rows.values()])):
             return None
         entry = CACHE[key] = due(current | fields | {"items": rows, "written": written})
     if changed:
