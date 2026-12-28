@@ -4,9 +4,9 @@
 "use strict";
 
 (function () {
-  const { vscode, el, icon } = window.DeckUI;
+  const { vscode, el, icon, menu, closeMenu } = window.DeckUI;
   const root = /** @type {HTMLElement} */ (document.getElementById("page"));
-  let shown = null; // the last page the extension sent: { task, tabs, actions, attach, pr, worktree }
+  let shown = null; // the last page the extension sent: { task, tabs, actions, pr, worktree }
   let active = (vscode.getState() || {}).tab || "";
   let files = null; // the Changes tab's answer, or { error }
   let log = null; // the Session output tab's answer
@@ -30,12 +30,11 @@
     }
     vscode.postMessage({ command, ...extra, ...numbered });
   }
-  // Its id says what it does, so that the page, drawn again, finds the button the keyboard was on. A second
-  // button that does the same names an id of its own. An id holds no space, and each one is escaped rather
-  // than replaced, so that two file names never share an id.
+  // Its id says what it does, so that the page, drawn again, finds the button the keyboard was on. An id
+  // holds no space, and each one is escaped rather than replaced, so that two file names never share an id.
   const escaped = (text) => text.replace(/[%\s]/g, (c) => `%${c.charCodeAt(0).toString(16)};`);
-  const button = (label, command, extra, kind, glyph, id) =>
-    el("button", { type: "button", id: id || `do-${command}-${escaped(JSON.stringify([label, extra || {}]))}`,
+  const button = (label, command, extra, kind, glyph) =>
+    el("button", { type: "button", id: `do-${command}-${escaped(JSON.stringify([label, extra || {}]))}`,
                    class: CLASSES[kind || ""] || "btn", on: { click: () => send(command, extra) } }, glyph ? icon(glyph) : null, label);
   const when = (seconds) => (seconds ? new Date(seconds * 1000).toLocaleString() : "");
 
@@ -49,26 +48,48 @@
   function header(page) {
     const { task } = page;
     const tone = TONES[/^[a-z]+$/.test(task.tone || "") ? task.tone : "neutral"] || "idle";
-    const primary = page.actions.filter((a) => a.primary).map((a) => button(a.label, "act", { action: a.name }, ""));
-    const secondary = page.actions.filter((a) => !a.primary).map((a) => button(a.label, "act", { action: a.name }, "secondary"));
-    if (page.attach) primary.unshift(button("Attach in terminal", "attach", {}, task.waiting ? "" : "secondary", "terminal"));
-    if (page.pr) secondary.push(button("Open pull request", "openPullRequest", {}, "secondary", "git-pull-request"));
-    for (const linked of page.pulls || []) {
-      secondary.push(button(linked.label, "openPullRequest", { url: linked.url }, "secondary", "git-pull-request"));
-    }
-    if (page.ticketsTask) secondary.push(button(`Open tickets task #${page.ticketsTask}`, "openTicketTask", { id: page.ticketsTask }, "secondary", "go-to-file"));
-    if (page.worktree) secondary.push(button("Open worktree in new window…", "openWorktree", {}, "quiet", "folder-opened"));
-    secondary.push(button("Refresh", "refresh", {}, "quiet", "refresh"));
+    // Where the task led is a link among its facts, so that going there never looks like a decision on it.
+    const links = [
+      page.pr ? button(page.prLabel, "openPullRequest", {}, "link", "git-pull-request") : null,
+      ...page.pulls.map((linked) => button(linked.label, "openPullRequest", { url: linked.url }, "link", "git-pull-request")),
+      page.ticketsTask ? button(`Tickets task #${page.ticketsTask}`, "openTicketTask", { id: page.ticketsTask }, "link", "go-to-file") : null,
+    ];
     const facts = [task.project, task.kind_label, task.branch, task.issue ? `issue #${task.issue}` : "", task.updated ? `updated ${when(task.updated)}` : ""]
       .filter(Boolean).map((fact) => el("span", {}, fact));
     return el("header", { class: "head card", "data-tone": tone },
       el("p", { class: "number" }, `Task #${task.id}`),
       el("h1", {}, task.title),
       el("p", { class: "status", "data-tone": tone, role: "status" }, el("span", { class: "dot", "aria-hidden": "true" }), task.status),
-      el("p", { class: "facts" }, facts),
+      el("p", { class: "facts" }, facts, links),
       noteList(notes(task).other),
-      problem ? el("p", { class: "callout error", role: "alert" }, problem) : null,
-      el("div", { class: "actions" }, primary, secondary));
+      problem ? el("p", { class: "callout error", role: "alert" }, problem) : null);
+  }
+
+  // The one row of decisions, above whichever tab is shown: what the task needs now, and More for the rest.
+  const request = (action) => (action.name === "attach" ? ["attach", {}] : ["act", { action: action.name }]);
+  function decisions(page) {
+    const direct = page.actions.filter((a) => a.direct)
+      .map((a) => button(a.label, ...request(a), a.primary ? "" : "secondary", a.name === "attach" ? "terminal" : ""));
+    const more = el("button", { type: "button", id: "more", class: "btn quiet", "aria-haspopup": "menu", "aria-expanded": "false",
+                                on: { click: () => openMore(page) } }, "More", icon("chevron-down"));
+    return el("div", { id: "decisions", class: "decisions", role: "group", "aria-label": "Actions" }, direct, more);
+  }
+
+  // Each choice has an id, as a button has, so that the page, drawn again, finds the one the keyboard was on.
+  function moreItems(page) {
+    const item = (name, label, glyph, command, extra) => ({ id: `more-${name}`, label, icon: glyph, run: () => send(command, extra) });
+    const rest = page.actions.filter((a) => !a.direct).map((a) => item(a.name, a.label, a.name === "attach" ? "terminal" : "", ...request(a)));
+    const last = rest.filter((choice) => choice.id === "more-reject"); // never the choice the menu opens on
+    return [
+      ...rest.filter((choice) => !last.includes(choice)),
+      ...(page.worktree ? [item("worktree", "Open worktree in new window…", "folder-opened", "openWorktree")] : []),
+      item("refresh", "Refresh", "refresh", "refresh"),
+      ...(last.length ? [{ separator: true }, ...last] : []),
+    ];
+  }
+
+  function openMore(page) {
+    menu(/** @type {HTMLElement} */ (document.getElementById("more")), moreItems(page), "More actions");
   }
 
   // What else the deck knows about the task, one plain line each (web.notes). `run` holds those the deck says only
@@ -104,8 +125,8 @@
       return [
         el("h2", {}, asking ? (/permission/i.test(task.status) ? `${agent} needs a permission approved` : `${agent} is asking`) : `${agent}'s last message`),
         pre(asking ? task.asked : task.last, { class: "said" }),
-        page.attach
-          ? el("p", { class: "note" }, `Answer in the session: ${(task.attach || []).join(" ")}. `, button("Attach in terminal", "attach", {}, "", "", "answer-attach"))
+        page.actions.some((a) => a.name === "attach")
+          ? el("p", { class: "note" }, `Answer in the session: ${(task.attach || []).join(" ")}`)
           : el("p", { class: "note" }, "The deck never writes to a session; answer it in its terminal."),
       ];
     },
@@ -260,10 +281,16 @@
     // The browser reports a toggle a moment after it, and this drawing may come first.
     const details = document.getElementById("run-details");
     if (details) detailsOpen = details.open;
-    root.replaceChildren(...[header(shown), tabs(shown), ...body, runDetails(shown.task)].filter(Boolean));
+    // An open menu belongs to the button about to go, and may offer what the deck no longer allows. It opens again
+    // with what is allowed now if the choice the keyboard is on is still there, so that Enter never means another.
+    const inMenu = Boolean(held && held.id && held.id.startsWith("more-"));
+    const kept = inMenu && moreItems(shown).some((item) => item.id === held.id);
+    closeMenu(false);
+    root.replaceChildren(...[header(shown), tabs(shown), decisions(shown), ...body, runDetails(shown.task)].filter(Boolean));
     root.setAttribute("aria-busy", "false");
     awaited = "";
-    if (held && held.id) refocus(held, waited);
+    if (kept) openMore(shown);
+    if (held && held.id) refocus(inMenu && !kept ? { id: "more" } : held, waited);
   }
 
   // Puts the keyboard back on the control it was on, or on the shown tab when that control is gone, and

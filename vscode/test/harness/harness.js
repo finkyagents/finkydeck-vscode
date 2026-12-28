@@ -6,7 +6,8 @@
 // this file, with a `module` shim) that the extension gives them, and the board is laid out with it too.
 // ?variant= picks a made-up state (preview, paused, setup, stopped, slow, slow-start: slow since the window opened, polling, empty, one-board, restart, github, github-app, github-access, github-board, github-board-ended,
 // missing: Claude Code in use but not installed; copilot: nothing but Copilot in use; hold: Claude's window full),
-// ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves.
+// ?task= shows another of the made-up tasks on the task page, by its number or one of held, answered, merged and gone
+// (a question whose session is gone), ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves.
 // Every message the view sends is kept in window.harness.sent; VS Code's notices and modals show as a box
 // in the corner and are kept in window.harness.notices. Fixtures are made up: nothing here comes from a
 // real project. The one exception is ?data=zz-<name>.json on the board or task page, a saved answer from a
@@ -65,7 +66,7 @@
   });
   const tasks = [
     task(41, "working", { title: "Pick the auth provider for the mobile app", kind: "research", kind_label: "Research", waiting: true, needs_you: true,
-                          status: "Claude needs your answer", tone: "warn", attachable: true, session_id: "5292589e", issue: 12, updated: NOW - 120,
+                          status: "Claude needs your answer", tone: "warn", attachable: true, session_id: "5292589e", attach: ["claude", "attach", "5292589e"], issue: 12, updated: NOW - 120,
                           asked: variant === "preview" // a question with show-me views in its options' previews, as tools.questions() shows it
                             ? "Where should the rate-limit check sit? Today a request goes:\n\nhandle_request\n  authenticate\n  load_account\n  run_handler\n\n  - Before load_account: Cheapest: refused before any database read\n       handle_request\n         authenticate\n      +  check_rate_limit\n         load_account\n         run_handler\n\n  - Inside run_handler: Per endpoint limits, but each handler must call it\n       run_handler\n      +  check_rate_limit(endpoint)\n         handler(request)"
                             : "I compared three providers against the requirements in docs/auth.md.\n\nWhich should I write up as the recommendation: the hosted one (fastest to ship) or the self-hosted one (no per-user cost)?" }),
@@ -353,15 +354,25 @@
 
   // --- The task page and the form
 
+  // The states of the task page that no task in the sidebar is in.
+  const session = { attachable: true, session_id: "5292589e" };
+  const pageTasks = {
+    held: { ...tasks[1], ...session, state: "held", status: "Held: Claude Code is signed out", tone: "warn", actions: ["retry", "reject"] },
+    answered: { ...tasks[1], ...session, state: "answered", status: "Answered", last: "The limiter already exists, so I changed nothing.", actions: ["close", "reject"] },
+    merged: { ...tasks[2], state: "merged", status: "Merged", tone: "neutral", actions: [] },
+    gone: { ...tasks[0], attachable: false, actions: ["reject"] },
+  };
+  const named = params.get("task") || "";
+  const picked = (Object.hasOwn(pageTasks, named) && pageTasks[named]) || tasks.find((t) => String(t.id) === named) || tasks[variant === "preview" ? 0 : 1];
   const detail = {
-    ...tasks[variant === "preview" ? 0 : 1], prompt: "Add rate limiting to the public API (issue #18).\n\nLimit each key to 100 requests a minute; answer 429 with Retry-After.",
+    ...picked, session_id: picked.session_id || "77aa11bb", prompt: "Add rate limiting to the public API (issue #18).\n\nLimit each key to 100 requests a minute; answer 429 with Retry-After.",
     report: "# Rate limiting\n\nAdded a token bucket per API key in src/limits.ts, with a 429 and Retry-After when it is empty.\n\n<img src=x onerror=alert(1)> stays text.",
     review: { verdict: "APPROVE", round: 2, summary: "The limiter is correct; one note on the header." },
     agents: { worker: "Claude", reviewer: "Copilot", reviewed_by: "Copilot" }, findings_by: "Copilot",
     findings: [{ severity: "warning", file: "src/limits.ts", line: 41, claim: "Retry-After is sent in milliseconds", why_it_matters: "Clients read it as seconds and wait 1000x too long.", fix: "Divide by 1000 and round up." },
                { severity: "note", file: "/elsewhere/x.ts", line: 3, claim: "A file outside the worktree", why_it_matters: "Shown as text, not a link.", fix: null }],
     tests: { passed: true, round: 2, seconds: 14, command: "npm test", code: 0, output: "> app@1.0.0 test\n> node --test\n\n✔ limits (12ms)\nℹ pass 48\nℹ fail 0" },
-    answers: [{ at: NOW - 7200, text: "Use the per-key limit, not per-IP." }], tickets: [], session_id: "77aa11bb",
+    answers: [{ at: NOW - 7200, text: "Use the per-key limit, not per-IP." }], tickets: [],
     notes: ["Lines against the base after round 1: +62/\u22123 src · +91/\u22120 tests · +0/\u22120 test data · +4/\u22121 other",
       "Lines against the base after round 2: +48/\u22123 src · +91/\u22120 tests · +0/\u22120 test data · +4/\u22121 other",
       "Unblocked: #42, #48", "<b>A note</b> stays text", "Revision, round 2, Claude: requested sonnet at medium effort; observed claude-sonnet-5-5 at medium effort",
