@@ -916,10 +916,10 @@ def comment_issue(repo, number, body):
     client().rest("POST", f"{issue_path(repo, number)}/comments", {"body": body})
 
 
-def comment_once(repo, number, body):
-    """Comment `body` on an issue, unless one of its comments says just that already."""
-    if all(one.get("body") != body for one in listed(client(), f"{issue_path(repo, number)}/comments")):
-        comment_issue(repo, number, body)
+def comment_once(repo, number, body, mark):
+    """Comment `body` with `mark` under it on an issue, unless one of its comments carries the mark already."""
+    if all(mark not in (one.get("body") or "") for one in listed(client(), f"{issue_path(repo, number)}/comments")):
+        comment_issue(repo, number, f"{body}\n\n{mark}")
 
 
 def create_issue(repo, title, body):

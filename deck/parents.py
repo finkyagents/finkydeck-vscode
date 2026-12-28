@@ -8,6 +8,7 @@ from .tools import Hold, unblock
 
 LEVELS = 5  # how far up one merge goes; GitHub nests sub-issues eight deep
 LOCK = "parents.lock"  # under config.HOME; one attempt at a time comments on a parent and closes it
+MARK = "<!-- deck:parent-closed -->"  # unseen on GitHub; finds the closing comment whatever sub-issues it named
 FAMILY = """query IssueFamily($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { ...Family parent { ...Family } } } }
 fragment Family on Issue { number state stateReason repository { nameWithOwner } labels(first: 100) { nodes { name } }
@@ -88,7 +89,7 @@ def listed(issue):
 
 
 def stays(labels, issue, working):
-    """Why an issue read after its comment was posted is not to be closed, in words, or None when it still is."""
+    """Why an issue as it is now is not to be closed, in words, or None when nothing stands against it."""
     if issue["state"] == "CLOSED":
         return None if completed(issue) else "it was closed as not completed"
     if not issue["subIssues"]["totalCount"]:
@@ -96,26 +97,34 @@ def stays(labels, issue, working):
     return why_open(labels, issue, working)
 
 
-def close(labels, repo, issue, working, closed):
+def reread(labels, repo, number, working):
+    """An issue as GitHub has it now, why it is not to be closed, and whether the deck still has it to close: not
+    when another attempt, or someone by hand, closed it already."""
+    now = family(repo, number)
+    why = stays(labels, now, working)
+    return now, why, not why and now["state"] != "CLOSED"
+
+
+def close(labels, repo, number, working, closed):
     """Comment which sub-issues finished an issue, close it as completed, and add it to `closed`. Returns "", or why
-    it was left open after all. The comment comes first and is posted once, so whatever GitHub refuses, the issue is
-    still open for another try to find, and that try repeats no comment.
+    it was left open after all. The comment comes first and is posted once, so whatever GitHub or the lock file
+    refuses, the issue is still open for another try to find, and that try repeats no comment.
 
     A merge and `deck parents` may reach the same issue at once: the lock keeps both from finding no comment and
-    posting one. The issue is read again after the comment, since a sub-issue may be reopened or detached meanwhile."""
-    number = issue["number"]
+    posting one. The issue is read under the lock, since what the caller read may be out of date by then, and
+    again after the comment, since a sub-issue may be reopened or detached meanwhile."""
     try:
         config.make_home()
         with system.locked(config.HOME / LOCK):
-            github.comment_once(repo, number, f"Every sub-issue is closed as completed: {listed(issue)}.")
-            now = family(repo, number)
-            why = stays(labels, now, working)
-            if why:
-                return why
-            if now["state"] == "CLOSED":  # by the other attempt, or by hand
-                return ""
+            now, why, due = reread(labels, repo, number, working)
+            if due:
+                said = f"Every sub-issue is closed as completed: {listed(now)}."
+                github.comment_once(repo, number, said, MARK)
+                now, why, due = reread(labels, repo, number, working)
+            if not due:
+                return why or ""
             github.complete_issue(repo, number)
-    except Hold as error:
+    except (Hold, OSError) as error:
         raise Hold(f"Parent #{number} is still open: {error}") from error
     if number not in closed:
         closed.append(number)
@@ -139,7 +148,7 @@ def climb(labels, repo, number, working, closed):
                 return f"{shown}, it is in another repository"
             if any((home(sub), sub["number"], sub["state"]) == (home(child), number, "OPEN") for sub in parent["subIssues"]["nodes"]):
                 raise Hold(f"GitHub does not list #{number} as closed yet")
-            why = why_open(labels, parent, working) or close(labels, repo, parent, working, closed)
+            why = why_open(labels, parent, working) or close(labels, repo, parent["number"], working, closed)
             if why:
                 return f"{shown}, {why}"
         number = parent["number"]
@@ -177,7 +186,7 @@ def sweep(labels, repo, working, closing):
             if why or not closing:
                 yield f"{repo}#{number}: {count} of {count} sub-issues closed, {f'left open: {why}' if why else 'can close'}", True
                 continue
-            why = close(labels, repo, issue, working, closed)
+            why = close(labels, repo, number, working, closed)
             if why:
                 yield f"{repo}#{number}: left open: {why}", True
             else:
