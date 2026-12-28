@@ -806,9 +806,12 @@ class DocumentationRuleTest(unittest.TestCase):
             self.assertIn(said, policy)
         after = " ".join(section(read("CONTRIBUTING.md"), "After a release").split())
         handoff = after[after.index("5. Hand a site"):]
-        for said in ("the published tag and the full commit from step 1, always as a pair", "only once steps 1 to 3 hold",
-                     "Never hand it", "a dry run's tag", "a tag or commit alone"):
+        for said in ("the published tag and the full commit from step 1, always as a pair", "only once steps 1 to 3 hold"):
             self.assertIn(said, handoff)
+        refused = re.search(r"Never hand it [^.]*\.", handoff)
+        self.assertIsNotNone(refused)
+        for said in ("a dry run's tag", "a tag or commit alone"):  # in the refusal itself, not anywhere in the step
+            self.assertIn(said, refused[0])
 
     def test_the_check_before_the_tag_exists_is_shown_with_the_tag_it_will_have(self):
         self.assertRegex(section(read("CONTRIBUTING.md"), "Before a release"),
