@@ -104,10 +104,10 @@ class Node {
 }
 
 // A board's tab whole: board.js, and its page's scripts in the context the host's messages reach.
-function tab(/** @type {string} */ key, /** @type {(method: string, route: string, sent?: any) => Promise<any>} */ call) {
+function tab(/** @type {string} */ key, /** @type {(method: string, route: string, sent?: any) => Promise<any>} */ call, /** @type {any} */ saved = {}) {
   const root = new Node("div");
   /** @type {any} */
-  let kept = {};
+  let kept = saved;
   /** @type {any} */
   let receive;
   /** @type {any} */
@@ -289,6 +289,18 @@ test("Group by epic keeps the grouping in the tab under its value and the key an
   toggle("lanes").on.click({ stopPropagation() {} });
   await shown.settle();
   assert.deepEqual(seen(), ["false", false, "status", false]);
+});
+
+test("a tab saved with a grouping this build does not know still opens, grouped by the key beside it", async (t) => {
+  const child = { ...privateRow(2, "Art"), parent: { number: 1, title: "Engine", repo: "solo/notes" } };
+  const answer = soloBoard({ ...privateRow(1, "Engine"), sub: { total: 1, completed: 0 } }, child);
+  const shown = tab("solo/4", async (_method, route) => (route === "/api/boards" ? { boards: [], problems: [] } : structuredClone(answer)),
+    { filter: { group: "size", lanes: true } });
+  t.after(shown.dispose);
+  await shown.settle();
+  const pressed = (/** @type {any} */ node = shown.root) => (node instanceof Node
+    ? node.dataset.key === "lanes" ? node.attributes["aria-pressed"] : node.children.map(pressed).find(Boolean) : null);
+  assert.equal(pressed(), "true");
 });
 
 test("a readiness column of a board read in part counts the cards read, since a blocker past the cut moves a card out of it", async (t) => {

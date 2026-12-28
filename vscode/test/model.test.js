@@ -402,6 +402,18 @@ test("changing another filter while the board has no Priority keeps the saved Pr
   assert.deepEqual(numbers(model.boardView(rows, { ...grouped.filter, lanes: false }, { fields })), [1]);
 });
 
+test("switching the grouping while the board has no Priority keeps the saved Priority filter for when it returns", () => {
+  const rows = [card(1, { priority: "High", priority_id: "p-high" }), card(2), card(3, { priority: "Low", priority_id: "p-low" })];
+  const numbers = (view) => view.columns.flatMap((c) => c.rows.map((r) => r.number)).sort();
+  const bare = { status: fields.status, priority: null };
+  const off = model.boardView(rows, { priority: "High" }, { fields: bare });
+  const grouped = model.boardView(rows, { ...off.filter, group: "epic" }, { fields: bare });
+  assert.deepEqual(grouped.lanes.map((l) => l.key), ["none"]);
+  const flat = model.boardView(rows, { ...grouped.filter, group: "status" }, { fields: bare });
+  assert.equal(flat.lanes, null);
+  assert.deepEqual(numbers(model.boardView(rows, flat.filter, { fields })), [1]);
+});
+
 test("Done shows its twenty newest unless asked for all", () => {
   const rows = Array.from({ length: 25 }, (_, i) => card(i + 1, { status_id: "s-done", status: "Done", updated: `2026-11-01T00:00:${String(i).padStart(2, "0")}Z` }));
   const done = model.boardView(rows, {}, { fields }).columns[3];
@@ -609,9 +621,9 @@ test("a board's webview may move, prioritise and run only its own cards, as they
   assert.equal(check({ command: "filter", filter: { group: "epic" } }).filter.group, "epic");
   assert.equal(check({ command: "filter", filter: { lanes: true } }).filter.group, "epic");
   for (const group of ["size", "", "Epic", null, true, ["epic"]]) assert.equal(check({ command: "filter", filter: { group, lanes: true } }), null, String(group));
-  // A tab saved by a later build must still open, so what it saved falls back instead.
-  assert.equal(check({ command: "ready", filter: { group: "size", q: "login" } }).filter.group, "status");
-  assert.equal(check({ command: "ready", filter: { group: "size", q: "login" } }).filter.q, "login");
+  for (const group of ["size", "", "Epic", null, true, ["epic"]]) assert.equal(check({ command: "ready", filter: { group, lanes: true } }), null, String(group));
+  assert.equal(check({ command: "ready", filter: { lanes: true } }).filter.group, "epic");
+  assert.equal(check({ command: "ready", filter: {} }).filter.group, "status");
   assert.equal(check({ command: "detail", item: "PVTI_1" }).row.number, 1);
   for (const bad of [null, "move", { command: "eval" }, { command: "move" }]) assert.equal(check(bad), null);
 });
