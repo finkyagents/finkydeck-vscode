@@ -837,6 +837,34 @@ class BoardTest(ProjectTest):
                 for row in entry["items"].values():
                     self.assertEqual(row["selects"][field], {"id": f"o_{option}", "name": option})
 
+    def test_a_renamed_field_on_a_card_read_again_during_a_delta_reads_the_board_whole(self):
+        self.widgets()
+        github = self.github
+        github.selects = {"Area": ["Docs"]}
+        for number in (5, 6):
+            github.issue(number, "Card", "kind:implementation")
+        github.pick(5, "Area", "Docs")
+        self.rows()
+        github.selects = {"Track": ["Docs"]}
+        values = github.items["PVTI_5"]["fieldValues"]["nodes"]
+        values[:] = [value for value in values if (value.get("field") or {}).get("name") != "Area"]
+        github.pick(5, "Track", "Docs")
+        github.updated = "2099-01-01T00:01:00Z"
+        github.items["PVTI_6"]["content"]["updatedAt"] = github.updated  # the delta has this card only, with no such field
+        real_pages = board.pages
+
+        def read_a_card_during_the_delta(key, project_id, since=None):
+            found = real_pages(key, project_id, since)
+            if since:
+                board.refresh(key, "PVTI_5")
+            return found
+
+        with patch("deck.board.pages", read_a_card_during_the_delta):
+            entry = board.sync("acme/1")
+        self.assertEqual(entry["fields"]["selects"][-1]["name"], "Track")
+        self.assertEqual(entry["items"]["PVTI_5"]["selects"]["Track"], {"id": "o_Docs", "name": "Docs"})
+        self.assertEqual(json.loads(board.disk("acme/1").read_text(encoding="utf-8"))["fields"], entry["fields"])
+
     def test_a_card_moved_while_an_old_copy_is_read_again_keeps_the_full_read_due(self):
         self.widgets()
         github = self.github
