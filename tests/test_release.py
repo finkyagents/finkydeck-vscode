@@ -17,6 +17,7 @@ from pathlib import Path
 from test_ci import PINNED, ROOT, WORKFLOWS, jobs, needs
 
 from deck import config
+from scripts import check_docs
 
 RELEASE = WORKFLOWS / "release.yml"
 SHA = "c0ffee" * 6 + "abcd"
@@ -240,16 +241,23 @@ class ReleaseWorkflow(unittest.TestCase):
                 code, calls, _ = self.draft_from(CHANGELOG, DRY_RUN=dry_run)
                 self.assertEqual(code, 0)
                 self.assertIn(f"-F generate_release_notes=true -f body={ENTRY} --jq .id\n", "\n".join(calls))
-        # The entry this repository would release now, and none of the one before it.
+        # The entry this repository would release now, and none of the one before it. An example of a heading in
+        # that entry is no release.
         version = json.loads((ROOT / "vscode" / "package.json").read_text(encoding="utf-8"))["version"]
         changelog = (ROOT / "vscode" / "CHANGELOG.md").read_text(encoding="utf-8")
-        released = re.findall(r"^## (\d+\.\d+\.\d+)", changelog, re.MULTILINE)
-        code, calls, _ = self.draft_from(changelog, PACKAGE=f"finkydeck-{version}.vsix")
-        self.assertEqual(code, 0)
-        body = "\n".join(calls).split(" -f body=")[1].split(" --jq .id")[0]
-        self.assertTrue(body.startswith(f"## {version}"), body)
-        for older in released[released.index(version) + 1:][:1]:
-            self.assertNotIn(f"\n## {older}", body)
+        with_example = re.sub(rf"(?m)^## {re.escape(version)}\b.*$", "\\g<0>\n\n```\n## 2.0.0\n```", changelog, count=1)
+        self.assertNotEqual(with_example, changelog)
+        for name, said in (("as it is", changelog), ("with an example heading", with_example)):
+            with self.subTest(name):
+                code, calls, _ = self.draft_from(said, PACKAGE=f"finkydeck-{version}.vsix")
+                self.assertEqual(code, 0)
+                body = "\n".join(calls).split(" -f body=")[1].split(" --jq .id")[0]
+                self.assertTrue(body.startswith(f"## {version}"), body)
+                released = [heading for heading, _ in check_docs.sections(said) if re.match(r"\d+\.\d+\.\d+", heading)]
+                after = [heading for heading, _ in check_docs.sections(body)]
+                self.assertEqual(after, released[:1])
+                self.assertTrue(said[said.index(body) + len(body):].lstrip().startswith(
+                    f"## {released[1]}" if released[1:] else ""), "the entry is whole")
 
     def test_only_a_real_closing_fence_and_a_real_heading_bound_the_entry(self):
         for name, said in (
@@ -259,7 +267,10 @@ class ReleaseWorkflow(unittest.TestCase):
                 ("a comment opened after text", "- New. <!-- not yet:\n~~~\n-->"),
                 ("an indented closing fence", "```\nx\n   ```"),
                 ("a fence in a list", "- ```\n  x\n  ```"),
-                ("a fence in a quote", "> ```\n> x\n> ```")):
+                ("a fence in a quote", "> ```\n> x\n> ```"),
+                ("a fence under a list item", "- New.\n\n  ```\n  x\n     ```"),
+                ("backticks four spaces in, below an indented fence", "   ```\n    ```\n## Still the example\n   ```"),
+                ("a comment's end between backticks", "<!-- ` --> `\n\n```\n## Still the example\n```\n\n<!-- on -->")):
             entry = f"## 1.0.0 (preview)\n\n{said}"
             with self.subTest(name):
                 code, calls, _ = self.draft_from(f"# Changelog\n\n{entry}\n\n## 0.9.0 (preview)\n\n- Old.\n")
