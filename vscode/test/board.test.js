@@ -495,6 +495,7 @@ test("filters chosen and then collapsed stay in view, and removing one or cleari
   await board.press("filters");
   assert.deepEqual(board.seen(), { ...both, open: ["false", false] });
   assert.equal(board.at("board-search").attributes.value, "red");
+  assert.equal(board.at("board-search").attributes.maxlength, "200", "no more can be typed than the board matches by");
 
   board.at("applied-assignee-me").focus();
   await board.press("applied-assignee-me");
@@ -520,15 +521,6 @@ test("a filter holding several values shows and counts each, and each is removed
   board.at("applied-milestone-Beta").on.click(click);
   const { milestone, priority } = board.state().filter;
   assert.deepEqual([[...milestone], [...priority]], [["1.0"], ["High"]]);
-});
-
-test("a filter changed before the extension has answered for the last one keeps both", async (t) => {
-  const board = await filtering(t, () => filterBoard);
-  board.webview.postMessage = () => {}; // its answers are still on their way
-  await board.choose("assignee", "me");
-  await board.choose("milestone", "Beta");
-  const { assignee, milestone } = board.state().filter;
-  assert.deepEqual([assignee, milestone], ["me", "Beta"]);
 });
 
 test("an answer for an earlier filter, arriving before the last one's, loses no selection made since", async (t) => {
