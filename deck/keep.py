@@ -212,18 +212,17 @@ def epic(cfg, item, wanted, login, stopping):
         return
     rows = [row for row in entry["items"].values() if under(head)(row)]
     all_tasks = tasks.load_all()
-    working = board.open_tasks(cfg, all_tasks)
-    busy = sum(1 for row in rows if (working.get(((row.get("repo") or "").lower(), row.get("number"))) or {}).get("state") in BUSY)
+    found = board.lookups(cfg, entry, all_tasks)
+    busy = sum(1 for row in rows if (found.working.get(((row.get("repo") or "").lower(), row.get("number"))) or {}).get("state") in BUSY)
     room = cfg["max_parallel"] - busy
     # Every task an issue ever had, in whichever project it ran: matched by the issue's repository. Those
     # retire removed are read after the records, since retire writes them down before it removes any.
     had = {(tasks.issue_repo(cfg, task), task.get("issue")) for task in all_tasks if task.get("issue")}
     had |= tasks.retired_issues()
     started = set(wanted.get("started") or ())
-    states = board.states_of(entry)
     ready = sorted((row for row in rows
                     if ((row.get("repo") or "").lower(), row.get("number")) not in had and row["item"] not in started
-                    and (board.decorate(cfg, row, entry, all_tasks, states)["flow"] or {}).get("batch")),
+                    and (board.decorate(cfg, row, entry, found)["flow"] or {}).get("batch")),
                    key=lambda row: row.get("number") or 0)
     for row in ready:
         if room <= 0:
