@@ -1323,12 +1323,18 @@ function epicOptions(rows) {
     .sort((a, b) => a.key.localeCompare(b.key, "en", { numeric: true }));
 }
 
-// The board's filter as kept in the webview's state: only known keys, short text.
+// What the board's cards are grouped by: "status", its columns alone, or "epic", a band of columns per parent epic.
+const GROUPS = ["status", "epic"];
+
+// The board's filter as kept in the webview's state: only known keys, short text. An older build kept the
+// grouping as `lanes`, on or off: that is read where no `group` says better, and still written, so that a
+// tab saved by this build opens grouped the same in that one.
 function boardFilter(raw) {
   const text = (key) => (raw && typeof raw[key] === "string" ? raw[key].trim().slice(0, 200) : "");
+  const group = raw && GROUPS.includes(raw.group) ? raw.group : raw && raw.lanes === true ? "epic" : "status";
   return { q: text("q"), assignee: ASSIGNEES.includes(text("assignee")) ? text("assignee") : "", kind: text("kind"),
            priority: text("priority"), milestone: text("milestone"), epic: EPIC_KEY.test(text("epic")) ? text("epic") : "",
-           lanes: Boolean(raw && raw.lanes === true), allDone: Boolean(raw && raw.allDone === true),
+           group, lanes: group === "epic", allDone: Boolean(raw && raw.allDone === true),
            laneDone: [...new Set((raw && Array.isArray(raw.laneDone) ? raw.laneDone : [])
              .filter((key) => typeof key === "string" && (key === "none" || EPIC_KEY.test(key))))].slice(0, 100),
            finished: Boolean(raw && raw.finished === true), readiness: Boolean(raw && raw.readiness === true) };
@@ -1443,10 +1449,127 @@ function readinessOf(rows, isDone) {
   return Object.assign(place, { rounds: (row) => level(row, new Set()) });
 }
 
+const byKey = (a, b) => a.localeCompare(b, "en", { numeric: true });
+
+// One column of a band with its cards, a Done one cut to its `cap` newest unless the band is `open` (Show all).
+function bandColumn(column, cards, cap, open) {
+  const cut = column.done && !open && cards.length > cap;
+  return { ...column, total: cards.length, more: cut ? cards.length - cap : 0, shown: cap, open, rows: cut ? cards.slice(0, cap) : cards };
+}
+
+/**
+ * The cards split into bands by a key: one band per key in `order`, then "none" for the cards without one.
+ * `keyOf` is a card's key ("" for none), `heading` what a key's band is headed by, and `holds` whether a card
+ * is shown in its band at all. `columnsOf` lays out one band's cards, which keep the order of `cards`.
+ * @param {any[]} cards
+ * @param {{ keyOf: (row: any) => string, order: string[], heading: (key: string) => any, holds: (row: any) => boolean }} grouping
+ * @param {(key: string, cards: any[]) => any[]} columnsOf
+ */
+function bandsBy(cards, { keyOf, order, heading, holds }, columnsOf) {
+  const held = cards.filter(holds);
+  const band = (key) => ({ key: key || "none", parent: key ? heading(key) : null, columns: columnsOf(key, held.filter((row) => keyOf(row) === key)) });
+  return [...order, ...(held.some((row) => !keyOf(row)) ? [""] : [])].map(band);
+}
+
+// The epics that head a band, each sub-epic after its parent: `order`, and `under`, the epic each one's band
+// goes under ("" for none).
+function epicOrder(cards, all) {
+  const heads = [...new Set(cards.map(epicOf).filter(Boolean))].sort(byKey);
+  const under = new Map(heads.map((key) => {
+    const head = all.find((row) => ownKey(row) === key);
+    const up = head ? epicOf(head) : "";
+    return [key, heads.includes(up) && up !== key ? up : ""];
+  }));
+  const order = [];
+  const place = (parent, seen) => heads.filter((key) => under.get(key) === parent && !seen.has(key))
+    .forEach((key) => { order.push(key); place(key, new Set([...seen, key])); });
+  place("", new Set());
+  return { order: [...order, ...heads.filter((key) => !order.includes(key))], under };  // the last are a loop of parents
+}
+
+// Whether an epic still has open work: (key) -> true when a card under it, or under a sub-epic, is not finished.
+// It is read from every card, not only those the filter shows: a search that matches one Done card must not
+// fold away an epic that still has open work.
+function epicOpen(all, finished) {
+  const parents = new Set(all.map(epicOf).filter(Boolean));
+  const open = (key, seen) => all.some((row) => {
+    const own = ownKey(row);
+    return epicOf(row) === key && (!finished(row) || (parents.has(own) && !seen.has(own) && open(own, new Set([...seen, key]))));
+  });
+  return (key) => open(key, new Set());
+}
+
+// An epic's cards in READINESS columns, each in Priority order (`rank`), then fewest open blockers, then
+// number; Done newest first.
+function readinessColumns(cards, { place, rank, cap, open }) {
+  return READINESS.map(([id, name]) => {
+    const done = id === "done";
+    const rows = cards.filter((row) => place(row) === id).sort(done ? newestFirst
+      : (a, b) => rank(a) - rank(b) || openBlockers(a) - openBlockers(b) || (a.number || 0) - (b.number || 0));
+    return bandColumn({ id: `readiness:${id}`, name, readiness: id, done }, rows, cap, open);
+  }).filter((column) => column.total);
+}
+
+// The bands to show, in order: open epics, then finished ones, which `fold` leaves out and counts in `folded`.
+function foldEpics(bands, under, fold) {
+  // A band with no cards of its own is kept while a sub-epic's band under it has some, so the parent's
+  // heading and drawer stay above it. (Only a loop of parents leaves bands with nothing to show.)
+  const byId = new Map(bands.map((band) => [band.key, band]));
+  const shows = (id, seen) => {
+    const band = byId.get(id);
+    if (!band || seen.has(id)) return false;
+    return band.columns.some((c) => c.total) || [...under].some(([key, up]) => up === id && shows(key, new Set([...seen, id])));
+  };
+  const kept = bands.filter((band) => shows(band.key, new Set()));
+  const finished = kept.filter((band) => band.finished);
+  return { lanes: [...kept.filter((band) => !band.finished), ...(fold ? [] : finished)], folded: fold ? finished.length : 0 };
+}
+
+// How far each band is indented: under its parent's band only when that one is shown in the same group, above it.
+function indentEpics(lanes, under) {
+  const above = new Map();
+  for (const lane of lanes) {
+    const parent = above.get(under.get(lane.key));
+    lane.depth = parent && parent.finished === lane.finished ? Math.min(parent.depth + 1, 3) : 0;
+    above.set(lane.key, lane);
+  }
+}
+
+// Group by epic: a band per parent epic with its progress and its open tickets' counts, and No epic last. An
+// epic that heads a band is not also a card. `f` is the filter; `epics`, `columns`, `columnOf` and `rank` are boardView's.
+function epicBands(all, f, { epics, columns, columnOf, rank, cap }) {
+  const cards = columns.flatMap((c) => c.all);
+  const { order, under } = epicOrder(cards, all);
+  const doneIds = new Set(columns.filter((c) => c.done).map((c) => c.id));
+  const inDone = (row) => doneIds.has(columnOf(row));
+  const isDone = (row) => row.state === "CLOSED" || row.state === "MERGED" || inDone(row);
+  const place = readinessOf(all, isDone);
+  // By readiness, a card is finished by its Done column's rule (closed, or in Done); else by Status.
+  const isOpen = epicOpen(all, f.readiness ? isDone : inDone);
+  const epicRow = (key) => all.find((row) => ownKey(row) === key && row.sub && row.sub.total) || null;
+  const heading = (key) => {
+    const epic = epicRow(key);
+    return { ...epics.get(key), item: epic ? epic.item : null, sub: epic ? epic.sub : null };
+  };
+  const columnsOf = (key, mine) => {
+    const open = f.laneDone.includes(key || "none");
+    return f.readiness && key ? readinessColumns(mine, { place, rank, cap, open })
+      : columns.map(({ id, name, done }) => bandColumn({ id, name, done }, mine.filter((row) => columnOf(row) === id), cap, open));
+  };
+  const bands = bandsBy(cards, { keyOf: epicOf, order, heading, holds: (row) => !under.has(ownKey(row)) }, columnsOf).map((band) => ({
+    ...band, depth: 0,
+    finished: band.parent ? !isOpen(band.key) : false,  // No epic is not an epic: it never folds
+    tickets: band.parent && band.parent.item ? laneTickets(all.filter((row) => epicOf(row) === band.key)) : null,
+  }));
+  const shown = foldEpics(bands, under, !f.finished && !f.epic);
+  indentEpics(shown.lanes, under);
+  return shown;
+}
+
 /**
  * The board as columns, one per Status option in board order (and "No status" first when a card has
  * none), with the filter applied. Cards sort by Priority, then the newest; Done shows its `doneShown`
- * newest (finkydeck.doneShown) unless allDone. With lanes, each column is split by parent epic too, from
+ * newest (finkydeck.doneShown) unless allDone. Grouped by epic, each column is split by parent epic too, from
  * all the cards, not Done's cut: each lane's Done shows its `laneDoneShown` newest unless its key is in
  * laneDone; an epic that heads a lane is not also a card; and a lane with nothing outside Done is folded
  * away (counted in `folded`) unless `finished`, or the filter names one epic.
@@ -1491,89 +1614,7 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
       epics.set(key, { key, repo, number: row.parent.number, title: String(row.parent.title || ""), label: epicLabel(repo, row.parent.number, many) });
     }
   }
-  const byKey = (a, b) => a.localeCompare(b, "en", { numeric: true });
-  let lanes = null;
-  let folded = 0;
-  if (f.lanes) {
-    const cards = columns.flatMap((c) => c.all);
-    const heads = new Set(cards.map(epicOf).filter(Boolean));
-    // A sub-epic's lane follows its parent's lane, and its open cards keep that parent's lane open.
-    const under = new Map([...heads].map((key) => {
-      const head = all.find((row) => ownKey(row) === key);
-      const up = head ? epicOf(head) : "";
-      return [key, heads.has(up) && up !== key ? up : ""];
-    }));
-    const order = [];
-    const place = (parent, seen) => [...heads].filter((key) => under.get(key) === parent && !seen.has(key)).sort(byKey)
-      .forEach((key) => { order.push(key); place(key, new Set([...seen, key])); });
-    place("", new Set());
-    for (const key of [...heads].sort(byKey)) if (!order.includes(key)) order.push(key);  // a loop of parents
-    const keys = [...order, ...(cards.some((row) => !epicOf(row)) ? [""] : [])];
-    // Whether an epic is finished is read from every card under it, not only those the filter shows: a
-    // search that matches one Done card must not fold away an epic that still has open work.
-    const doneIds = new Set(columns.filter((c) => c.done).map((c) => c.id));
-    const parents = new Set(all.map(epicOf).filter(Boolean));
-    // By readiness: an epic's band in READINESS columns, from the cards the filter shows, each column in
-    // Priority order, then fewest open blockers, then number; Done newest first and cut as the Status one is.
-    const isDone = (row) => row.state === "CLOSED" || row.state === "MERGED" || doneIds.has(columnOf(row));
-    const readiness = readinessOf(all, isDone);
-    const readinessColumns = (key, open) => {
-      const place = readiness;
-      const mine = cards.filter((row) => epicOf(row) === key && !heads.has(ownKey(row)));
-      return READINESS.map(([id, name]) => {
-        const done = id === "done";
-        const rows = mine.filter((row) => place(row) === id).sort(done ? newestFirst
-          : (a, b) => rank(a) - rank(b) || openBlockers(a) - openBlockers(b) || (a.number || 0) - (b.number || 0));
-        const cut = done && !open && rows.length > laneCap;
-        return { id: `readiness:${id}`, name, readiness: id, done, total: rows.length, more: cut ? rows.length - laneCap : 0,
-                 shown: laneCap, open, rows: cut ? rows.slice(0, laneCap) : rows };
-      }).filter((column) => column.total);
-    };
-    // By readiness, a card is finished by its Done column's rule (closed, or in Done); else by Status.
-    const finishedCard = (row) => (f.readiness ? isDone(row) : doneIds.has(columnOf(row)));
-    const openIn = (key, seen = new Set()) => all.some((row) => epicOf(row) === key
-      && (!finishedCard(row) || (parents.has(ownKey(row)) && !seen.has(ownKey(row)) && openIn(ownKey(row), new Set([...seen, key])))));
-    const built = keys.map((key) => {
-      const id = key || "none";
-      const epic = key ? all.find((row) => ownKey(row) === key && row.sub && row.sub.total) || null : null;
-      const open = f.laneDone.includes(id);
-      const laneColumns = f.readiness && key ? readinessColumns(key, open) : columns.map((c) => {
-        const cards = c.all.filter((row) => epicOf(row) === key && !heads.has(ownKey(row)));
-        const cut = c.done && !open && cards.length > laneCap;
-        return { id: c.id, name: c.name, done: c.done, total: cards.length, more: cut ? cards.length - laneCap : 0, shown: laneCap,
-                 open, rows: cut ? cards.slice(0, laneCap) : cards };
-      });
-      return {
-        key: id,
-        parent: key ? { ...epics.get(key), item: epic ? epic.item : null, sub: epic ? epic.sub : null } : null,
-        depth: 0,
-        finished: key ? !openIn(key) : false,  // No epic is not an epic: it never folds
-        tickets: key && epic ? laneTickets(all.filter((row) => epicOf(row) === key)) : null,
-        columns: laneColumns,
-      };
-    });
-    // A lane with no cards of its own is kept while a sub-epic's lane under it has some, so the parent's
-    // heading and drawer stay above it. (Only a loop of parents leaves lanes with nothing to show.)
-    const byId = new Map(built.map((lane) => [lane.key, lane]));
-    const shows = (id, seen = new Set()) => {
-      const lane = byId.get(id);
-      if (!lane || seen.has(id)) return false;
-      return lane.columns.some((c) => c.total)
-        || (id !== "none" && [...heads].some((key) => under.get(key) === id && shows(key, new Set([...seen, id]))));
-    };
-    const kept = built.filter((lane) => shows(lane.key));
-    const fold = !f.finished && !f.epic;
-    folded = fold ? kept.filter((lane) => lane.finished).length : 0;
-    lanes = [...kept.filter((lane) => !lane.finished), ...(fold ? [] : kept.filter((lane) => lane.finished))];
-    // Indented under its parent's lane only when that lane is shown in the same group, above it.
-    const depth = new Map();
-    for (const lane of lanes) {
-      const up = lane.key === "none" ? "" : under.get(lane.key);
-      const parent = up ? lanes.find((l) => l.key === up) : null;
-      lane.depth = parent && parent.finished === lane.finished && depth.has(up) ? Math.min(depth.get(up) + 1, 3) : 0;
-      depth.set(lane.key, lane.depth);
-    }
-  }
+  const { lanes, folded } = f.group === "epic" ? epicBands(all, f, { epics, columns, columnOf, rank, cap: laneCap }) : { lanes: null, folded: 0 };
   const values = (pick) => [...new Set(all.map(pick).filter(Boolean))].sort();
   return {
     filter: saved, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, subs: subIssues(all, statuses, doneStatus),
@@ -1691,6 +1732,8 @@ const BOARD_COMMANDS = new Set(["ready", "refresh", "filter", "pick", "detail", 
 function boardMessage(message, board) {
   if (!message || typeof message !== "object" || !BOARD_COMMANDS.has(message.command)) return null;
   const { command } = message;
+  if (command === "filter" && message.filter && message.filter.group !== undefined && !GROUPS.includes(message.filter.group)) return null;
+  // A tab opens whatever its state holds: a grouping only a later build knows reads as none.
   if (command === "ready" || command === "filter") return { command, filter: boardFilter(message.filter) };
   if (["refresh", "addProject", "openProject"].includes(command)) return { command };
   if (command === "widen") return (boardHidden(board.hidden) || { widen: false }).widen ? { command } : null;

@@ -400,10 +400,12 @@
       clearTimeout(typing);
       typing = setTimeout(() => setFilter({ q: search.value }), 150);
     });
-    const lanes = button("Group by epic", () => setFilter({ lanes: !f.lanes }), { kind: "quiet", icon: "list-tree", extra: "toggle" });
-    lanes.setAttribute("aria-pressed", String(Boolean(f.lanes)));
+    const byEpic = f.group === "epic";
+    // `lanes` is how an older build reads the grouping from the tab's state.
+    const lanes = button("Group by epic", () => setFilter({ group: byEpic ? "status" : "epic", lanes: !byEpic }), { kind: "quiet", icon: "list-tree", extra: "toggle" });
+    lanes.setAttribute("aria-pressed", String(byEpic));
     lanes.dataset.key = "lanes";
-    const readiness = f.lanes ? button("By readiness", () => setFilter({ readiness: !f.readiness }),
+    const readiness = byEpic ? button("By readiness", () => setFilter({ readiness: !f.readiness }),
       { kind: "quiet", icon: "list-ordered", extra: "toggle",
         title: "Inside each epic, columns by when a ticket can start (Working, Ready, Next, then each later round) instead of Status" }) : null;
     if (readiness) {
