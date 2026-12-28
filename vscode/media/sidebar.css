@@ -1,10 +1,12 @@
 /* The FinkyDeck sidebar. Colours are theme variables only (see ui.css). */
 body {
-  padding: 0 0 calc(26px + var(--space-6));
+  padding: 0;
   background: var(--vscode-sideBar-background);
   color: var(--vscode-sideBar-foreground, var(--vscode-foreground));
 }
-#root { display: grid; }
+/* The footer has a row of its own under what scrolls, so it never covers a card or the keyboard's focus. */
+#root { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); height: 100vh; }
+.content { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; overflow-y: auto; }
 
 /* The deck strip: state, slots as pips, and the controls. */
 .deck { display: grid; gap: var(--space-3); padding: var(--space-4) var(--space-4) var(--space-3); border-bottom: 1px solid var(--line); }
@@ -68,10 +70,6 @@ body {
 .limits-empty { color: var(--muted); }
 .limit-none { grid-column: 2 / 4; color: var(--muted); }
 
-/* The board picker. */
-.picker { display: flex; gap: var(--space-2); }
-.picker select { flex: 1; min-width: 0; }
-
 /* Task cards. */
 .cards { display: grid; gap: var(--space-3); }
 .card .card-title { display: flex; gap: var(--space-2); align-items: baseline; }
@@ -112,13 +110,9 @@ body {
 .other .codicon { color: var(--muted); }
 .other-facts { grid-column: 2; color: var(--muted); font-size: 0.9em; overflow-wrap: anywhere; }
 
-/* New task, always in reach at the bottom. */
-.footer {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  padding: var(--space-3) var(--space-4);
-  background: var(--vscode-sideBar-background);
-  border-top: 1px solid var(--line);
-}
+/* Usage, the board and New task, always in reach at the bottom. Usage opened in a short window scrolls here
+   and leaves the tasks some room. */
+.footer { max-height: 60vh; overflow-y: auto; background: var(--vscode-sideBar-background); border-top: 1px solid var(--line); }
+.controls { display: grid; gap: var(--space-3); padding: var(--space-3) var(--space-4); overflow-wrap: anywhere; }
+.control-buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.control-buttons .btn { flex: 1 1 auto; }

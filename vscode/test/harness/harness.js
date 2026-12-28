@@ -4,7 +4,7 @@
 // (?theme=dark|light|hc|hc-light), gives the page a fake acquireVsCodeApi, and answers the view's messages the way
 // the extension host would: each view's messages pass the same check in the real model.js (loaded before
 // this file, with a `module` shim) that the extension gives them, and the board is laid out with it too.
-// ?variant= picks a made-up state (preview, paused, setup, stopped, slow, slow-start: slow since the window opened, polling, empty, restart, github, github-app, github-access, github-board, github-board-ended,
+// ?variant= picks a made-up state (preview, paused, setup, stopped, slow, slow-start: slow since the window opened, polling, empty, one-board, restart, github, github-app, github-access, github-board, github-board-ended,
 // missing: Claude Code in use but not installed; copilot: nothing but Copilot in use; hold: Claude's window full),
 // ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves.
 // Every message the view sends is kept in window.harness.sent; VS Code's notices and modals show as a box
@@ -57,6 +57,7 @@
 
   // --- Fixtures
 
+  const clock = (seconds) => new Date(seconds * 1000).toTimeString().slice(0, 5);
   const task = (id, state, extra = {}) => ({
     id, state, title: `Task ${id}`, project: "app", kind: "dev", kind_label: "Development", status: state,
     state_label: state, tone: "neutral", needs_you: false, waiting: false, asked: "", last: "", actions: [], attachable: false,
@@ -96,12 +97,12 @@
               limits: { claude: [{ kind: "five_hour", used: 41, limit: 75, resets: NOW + 2 * 3600 }, { kind: "seven_day", used: 78, limit: 75, resets: NOW + 3 * 86400 }],
                         codex: [{ kind: "five_hour", used: 82, limit: 75, resets: NOW + 1500 }, { kind: "seven_day", used: 30, limit: 75, resets: NOW + 5 * 86400 }],
                         read_at: { claude: NOW - 200, codex: NOW - 2400 }, stale: { claude: false, codex: true },
-                        hold: { codex: "Codex 5h window 82%, resets soon" }, error: { codex: "codex app-server did not answer in 15 s" },
+                        hold: { codex: `Codex 5h window 82%, resets ${clock(NOW + 1500)}` }, error: { codex: "codex app-server did not answer in 15 s" },
                         labels: { claude: "Claude", codex: "Codex" }, unreported: { copilot: "Copilot" } } },
   };
   if (["missing", "copilot", "hold"].includes(variant)) {
     const none = { claude: [], codex: [], read_at: {}, stale: {}, hold: {}, error: {}, labels: {}, unreported: { copilot: "Copilot" } };
-    Object.assign(state.runner, { queue_reason: "", hold: variant === "hold" ? "session window at 96% used; new work waits at 75%" : null,
+    Object.assign(state.runner, { queue_reason: "", hold: variant === "hold" ? `session window at 96% used; new work waits at 75% until it resets ${clock(NOW + 2 * 3600)}` : null,
       missing: variant === "missing" ? [{ name: "claude", label: "Claude Code", install: "brew install --cask claude-code" }] : [] },
       variant === "hold" ? {} : { limits: none });
   }
@@ -148,10 +149,12 @@
       return;
     }
     if (message.command === "pickBoard") board = message.key;
-    const live = variant === "stopped" || variant === "slow-start" ? null : state;
+    const live = variant === "stopped" || variant === "slow-start" ? null
+      : variant === "empty" ? { ...state, tasks: [], projects: [], others: [], runner: { ...state.runner, in_use: 0, idle: 0, queue_reason: "" } } : state;
+    const listed = variant === "empty" ? { boards: [], problems: [] } : variant === "one-board" ? { ...boardsAnswer, boards: boardsAnswer.boards.slice(0, 1) } : boardsAnswer;
     toView({ command: "state", model: model.sidebarModel({
       state: live, offline: variant.startsWith("slow") ? "slow" : live ? null : "stopped", error: "", url: "http://127.0.0.1:8770", now: NOW,
-      versions: { extension: "0.4.0" }, setup, link: variant === "polling" ? "polling" : "live", boards: boardsAnswer, board, github }) });
+      versions: { extension: "0.4.0" }, setup, link: variant === "polling" ? "polling" : "live", boards: listed, board, github }) });
   }
   let board = "acme/7";
 

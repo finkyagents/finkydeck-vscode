@@ -4,6 +4,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- The sidebar shows the tasks that need you right under the deck's state. **Usage limits**, closed until you open it,
+  **Open board** and **New task** are together at its bottom, which never covers a task. A limit that holds work says why
+  and when it resets at the top. **Setup** moves below the tasks once it holds nothing to do, and the list of boards shows
+  only where there are several.
 - After a merge, the deck closes a parent issue whose sub-issues are now all completed, with a comment, and unblocks
   the tickets that waited on it. The task says which parent it closed, or why it left it open. A parent labelled
   `epic` (`labels.keep_open`) or with a section label stays open. `python3 -m deck parents` lists the parents finished

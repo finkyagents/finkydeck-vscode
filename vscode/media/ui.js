@@ -188,14 +188,16 @@
                                   } } },
       icon("chevron-right", "chevron"), el("span", { class: "section-title", text: title }),
       count === undefined ? null : el("span", { class: "count", "data-tone": tone || null, text: String(count) }));
+    toggle.dataset.key = `section-${id}-toggle`;
     return el("section", { class: "section", "data-section": id },
       el("h2", { class: "section-head" }, toggle, tools.length ? el("span", { class: "section-tools" }, tools) : null), content);
   }
 
   const send = (command, extra) => vscode.postMessage({ command, ...(extra || {}) });
 
-  // Re-render without losing the keyboard's place: the element focused before, found again by its key.
-  function keepFocus(root, render) {
+  // Re-render without losing the keyboard's place: the element focused before, found again by its key. `still`
+  // leaves the page where it is scrolled, for a view whose scrolling element outlives the render.
+  function keepFocus(root, render, { still = false } = {}) {
     const active = /** @type {HTMLElement | null} */ (document.activeElement);
     const key = active && root.contains(active) ? active.dataset.key || active.id : "";
     const caret = active && "selectionStart" in active ? /** @type {any} */ (active).selectionStart : null;
@@ -203,7 +205,7 @@
     if (!key) return;
     const again = /** @type {any} */ (root.querySelector(`[data-key="${CSS.escape(key)}"]`) || document.getElementById(key));
     if (again) {
-      again.focus();
+      again.focus({ preventScroll: still });
       if (caret !== null && typeof again.setSelectionRange === "function") again.setSelectionRange(caret, caret);
     }
   }

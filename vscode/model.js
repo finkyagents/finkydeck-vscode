@@ -637,6 +637,9 @@ function deckModel({ state, offline, error, url, now, versions, setup, link }) {
     codexHold: (runner.limits && runner.limits.hold && runner.limits.hold.codex) || "",
     codexWaits: reviewsWait(runner.limits),
     waits: runner.queue_reason || runner.hold || "", waitsLabel: runner.queue_reason ? "Queue waits" : holdLabel(runner.limits),
+    // The hold beside another reason the queue waits for. A reason that is the hold says it already, without its full stop.
+    hold: runner.queue_reason && runner.hold && !runner.queue_reason.includes(runner.hold.replace(/\.$/, "")) ? runner.hold : "",
+    holdLabel: holdLabel(runner.limits),
     loopError: runner.error || "",
     others: (state.others || []).map((o) => ({ id: String(o.id), name: o.name || String(o.id), state: o.state || "", kind: o.kind || "",
                                               folder: String(o.cwd || "").split("/").pop(), cwd: o.cwd || "" })),

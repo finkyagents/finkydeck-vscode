@@ -1,5 +1,5 @@
-// The FinkyDeck sidebar inside its webview: the deck and its controls, Setup, the usage limits, the
-// board picker, the task cards, Done and the other sessions. It draws the snapshot the extension sends
+// The FinkyDeck sidebar inside its webview: the deck and its controls, Setup, the task cards, Done and the
+// other sessions, over a footer with the usage limits, the board and New task. It draws the snapshot the extension sends
 // (model.sidebarModel) and nothing else; every button sends a message the extension checks
 // (model.sidebarMessage) before a command runs, so the commands' own questions still come first.
 "use strict";
@@ -7,6 +7,9 @@
 (function () {
   const { el, icon, button, meter, relTime, fullTime, menu, section, send, save, load, keepFocus } = window.DeckUI;
   const root = /** @type {HTMLElement} */ (document.getElementById("root"));
+  // Both outlive each render, so a new snapshot leaves them where they are scrolled.
+  const content = el("div", { class: "content" });
+  const footer = el("footer", { class: "footer" });
   let model = load().model || null; // the last snapshot, so a reloaded view draws at once
   let query = load().query || "";
   const DONE_PAGE = 50;
@@ -102,10 +105,16 @@
         el("div", {}, el("p", { text: "New work is paused. Running sessions carry on." }),
           button("Resume queue", () => send("resume"), { kind: "link" }))));
     }
-    if (deck.waits) out.push(el("div", { class: "callout", "data-tone": "idle" }, icon("clock"), el("p", {}, el("strong", { text: `${deck.waitsLabel}: ` }), deck.waits)));
+    const wait = (tone, label, why) => out.push(el("div", { class: "callout", "data-tone": tone }, icon("clock"), el("p", {}, el("strong", { text: `${label}: ` }), why)));
+    if (deck.waits) wait("idle", deck.waitsLabel, deck.waits);
+    if (deck.hold) wait("ask", deck.holdLabel, deck.hold);
+    if (deck.codexHold) wait("ask", deck.codexWaits, deck.codexHold);
     if (deck.loopError) out.push(el("div", { class: "callout error" }, icon("error"), el("p", {}, el("strong", { text: "Loop error: " }), deck.loopError)));
     return el("header", { class: "deck", "aria-label": "Deck" }, out);
   }
+
+  // Whether Setup holds something to do now, and not only offers and what passed.
+  const setupUrgent = (deck) => (deck.setup || []).some((check) => !check.optional || check.holds);
 
   function setup(deck) {
     if (!deck.setup || !deck.setup.length) return null;
@@ -143,26 +152,38 @@
         [w.resets ? `resets ${w.resets}` : "", w.stale ? `${w.resets ? ", " : ""}stale` : ""].join("")),
     ]);
     const body = rows.length ? [el("div", { class: "limits" }, rows)] : [el("p", { class: "limits-empty", text: "No agent in use to read usage for." })];
-    if (deck.codexHold) body.push(el("div", { class: "callout", "data-tone": "ask" }, icon("clock"), el("p", {}, el("strong", { text: `${deck.codexWaits}: ` }), deck.codexHold)));
-    return section("limits", "Usage limits", { body });
+    return section("limits", "Usage limits", { open: false, body });
   }
 
+  // The board to open: picked from a list where there are several.
   function boardPicker(m) {
-    if (m.deck.status !== "running") return null;
-    let body;
-    if (!m.boards.length) {
-      body = [el("p", { class: "muted", text: m.projects ? "No GitHub Project lists a repository of your deck projects."
-                                                        : "Add a project whose repository is on a GitHub Project to see its board." }),
-              ...m.boardProblems.map((p) => el("p", { class: "muted", text: p }))];
-    } else {
-      const select = el("select", { class: "input", id: "board-pick", "aria-label": "Board",
-                                    on: { change: () => send("pickBoard", { key: select.value }) } },
-        m.boards.map((b) => el("option", { value: b.key, title: b.source, text: b.title })));
-      select.value = m.board;
-      body = [el("div", { class: "picker" }, select, button("Open board", () => send("openBoard", { key: select.value }), { kind: "secondary", icon: "project" })),
-              ...m.boardProblems.map((p) => el("p", { class: "muted", text: p }))];
+    if (m.deck.status !== "running" || m.boards.length < 2) return null;
+    const select = el("select", { class: "input", id: "board-pick", "aria-label": "Board",
+                                  on: { change: () => send("pickBoard", { key: select.value }) } },
+      m.boards.map((b) => el("option", { value: b.key, title: b.source, text: b.title })));
+    select.value = m.board;
+    return select;
+  }
+
+  function boardNotes(m) {
+    if (m.deck.status !== "running") return [];
+    const none = m.projects ? "No GitHub Project lists a repository of your deck projects."
+      : "Add a project whose repository is on a GitHub Project to see its board.";
+    return [...(m.boards.length ? [] : [none]), ...m.boardProblems].map((text) => el("p", { class: "muted", text }));
+  }
+
+  function controls(m) {
+    const picker = boardPicker(m);
+    const add = button("New task", () => send("newTask"), { kind: "", icon: "add" });
+    add.dataset.key = "new-task";
+    const buttons = [add];
+    if (m.deck.status === "running" && m.boards.length) {
+      const open = button("Open board", () => send("openBoard", { key: picker ? picker.value : m.board }),
+                          { kind: "secondary", icon: "project", title: picker ? undefined : `Open ${m.boards[0].title}` });
+      open.dataset.key = "open-board";
+      buttons.unshift(open);
     }
-    return section("board", "Board", { body });
+    return el("div", { class: "controls" }, boardNotes(m), picker, el("div", { class: "control-buttons" }, buttons));
   }
 
   function card(task) {
@@ -261,10 +282,13 @@
     if (!model) return;
     keepFocus(root, () => {
       const m = model;
-      root.replaceChildren(...[deckStrip(m.deck, m.github || {}), setup(m.deck), limits(m.deck), boardPicker(m), ...tasks(m), done(m), others(m.deck)].filter(Boolean),
-        el("footer", { class: "footer" }, button("New task", () => send("newTask"), { kind: "", icon: "add", extra: "wide" })));
+      const urgent = setupUrgent(m.deck);
+      if (!content.isConnected) root.replaceChildren(content, footer);
+      content.replaceChildren(...[deckStrip(m.deck, m.github || {}), urgent ? setup(m.deck) : null, ...tasks(m), done(m), others(m.deck),
+                                  urgent ? null : setup(m.deck)].filter(Boolean));
+      footer.replaceChildren(...[limits(m.deck), controls(m)].filter(Boolean));
       root.setAttribute("aria-busy", "false");
-    });
+    }, { still: true });
     // What a session asks comes last: show the end of it.
     root.querySelectorAll(".said").forEach((said) => { said.scrollTop = said.scrollHeight; });
   }
