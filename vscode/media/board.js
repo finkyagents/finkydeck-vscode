@@ -460,7 +460,7 @@
       shown.boards.map((b) => el("option", { value: b.key, text: b.title })));
     pick.value = shown.key;
     const search = el("input", { class: "input", type: "search", placeholder: "Search by number or title", "aria-label": "Search cards",
-                                 "data-key": "board-search", value: f.q || "", autocomplete: "off" });
+                                 "data-key": "board-search", value: f.q || "", maxlength: 200, autocomplete: "off" });
     let typing = null;
     search.addEventListener("input", () => {
       clearTimeout(typing);
