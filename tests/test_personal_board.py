@@ -27,7 +27,8 @@ TOKEN, RENEWED, REFRESH, NEWER, CLASSIC = ("".join(("gh", kind, "_", word * 6)) 
     ("o", "Boards"), ("o", "Later1"), ("r", "Spend1"), ("r", "Spend2"), ("p", "Pasted")))
 SECRETS = (TOKEN, RENEWED, REFRESH, NEWER, CLASSIC, DEVICE)
 PRIORITY = (("p_high", "High"), ("p_low", "Low"))
-BOARD_CALLS = {"OwnBoards", "BoardSchema", "BoardItems", "BoardItem", "BoardStamp", "BoardMove", "BoardClear", "BoardAdd", "IssueItems"}
+BOARD_CALLS = {"OwnBoards", "BoardSchema", "BoardItems", "BoardItem", "BoardItemValues", "BoardStamp",
+               "BoardMove", "BoardClear", "BoardAdd", "IssueItems"}
 MISSING = {"errors": [{"type": "NOT_FOUND", "message": "Could not resolve to a Repository with the name 'solo/notes'."}]}
 
 
@@ -273,6 +274,17 @@ class BoardTest(PersonalTest):
             self.assertIsNone(board.set_priority(self.cfg, f"PVTI_{number}", None)["priority"])
             self.assertIsNone(self.github.field(number, "Priority"))
         self.assertNotIn("BoardPriority", self.github.ops())  # which writes an organization's issue field
+
+    def test_the_boards_own_priority_is_one_of_its_single_select_fields(self):
+        self.signed("project", "repo")
+        for index in range(120):
+            self.github.pick(7, f"Field {index}", "Docs")
+        self.assertEqual(len(self.rows()[7]["selects"]), 121)  # the pages past the first are asked for with its token too
+        self.assertEqual([field["name"] for field in board.CACHE[KEY]["fields"]["selects"]], ["Status", "Priority"])
+        high = {"id": "p_high", "name": "High"}
+        self.assertEqual(board.set_priority(self.cfg, "PVTI_7", "p_high")["selects"]["Priority"], high)
+        written = board.as_written(KEY, self.rows()[8], "priority", high)  # when the card cannot be read again
+        self.assertEqual(written["selects"], {"Status": {"id": "s_backlog", "name": "Backlog"}, "Priority": high})
 
     def test_a_blank_item_is_counted_and_neither_shown_nor_written_to(self):
         self.signed("project")
