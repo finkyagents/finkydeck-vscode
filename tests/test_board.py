@@ -384,7 +384,7 @@ class BoardTest(ProjectTest):
             "parent": {"number": 2, "title": "Parent", "repo": "acme/widgets"}, "sub": {"total": 0, "completed": 0},
             "prs": [{"number": 7, "state": "MERGED", "url": "https://github.com/acme/widgets/pull/7"}],
             "updated": NOW, "trusted": True, "url": "https://github.com/acme/widgets/issues/5", "body": None,
-            "blocked_by": [], "task": None, "actions": ["research", "dev", "move", "priority"],
+            "blocked_by": [], "selects": {"Status": {"id": "s_backlog", "name": "Backlog"}}, "task": None, "actions": ["research", "dev", "move", "priority"],
             "flow": {"state": "", "guarded": False, "blockers": [], "untracked": [], "batch": False}})
         self.assertEqual(len(question["body"]), 4096)
         self.assertEqual((rows["PVTI_7"]["type"], rows["PVTI_7"]["state"], rows["PVTI_7"]["actions"]),
@@ -786,6 +786,201 @@ class BoardTest(ProjectTest):
         github.calls.clear()
         board.sync("acme/1")
         self.assertNotIn("BoardSchema", github.ops())
+
+    def test_every_single_select_field_is_in_the_schema_and_its_chosen_option_on_each_row(self):
+        self.widgets()
+        github = self.github
+        github.selects = {"Area": ["Docs", "Engine", "Art"], "Platform": ["Desktop"]}
+        github.issue(5, "Five", "kind:implementation")
+        github.issue(6, "Six", status=None)
+        github.pick(5, "Area", "Engine")
+        shown = board.view(self.cfg, "acme/1")
+        fields = shown["fields"]
+        self.assertEqual([field["name"] for field in fields["selects"]], ["Status", "Size", "Area", "Platform"])  # the board's order
+        self.assertEqual(fields["selects"][:2], [fields["status"], fields["size"]])
+        self.assertEqual(fields["selects"][2], {"id": "F_Area", "name": "Area", "options": [
+            {"id": "o_Docs", "name": "Docs"}, {"id": "o_Engine", "name": "Engine"}, {"id": "o_Art", "name": "Art"}]})
+        rows = {row["number"]: row for row in shown["items"]}
+        self.assertEqual(rows[5]["selects"], {"Status": {"id": "s_backlog", "name": "Backlog"}, "Area": {"id": "o_Engine", "name": "Engine"}})
+        self.assertEqual(rows[6]["selects"], {})
+
+    def test_a_row_keeps_every_field_value_however_many_pages_they_take(self):
+        self.widgets()
+        github = self.github
+        for number, count in ((5, 26), (6, 230)):
+            github.issue(number, "Many fields", "kind:implementation")
+            for index in range(count):
+                github.pick(number, f"Field {index}", "Docs")
+        rows = self.rows()
+        self.assertEqual([len(rows[number]["selects"]) for number in (5, 6)], [27, 231])  # the Status too
+        self.assertEqual(rows[6]["selects"]["Field 229"], {"id": "o_Docs", "name": "Docs"})
+        # Only what one page cannot hold takes further calls, and a card read again on its own keeps them all too.
+        self.assertEqual([sent for name, sent in github.calls if name == "BoardItemValues"],
+                         [{"id": "PVTI_6", "after": "100"}, {"id": "PVTI_6", "after": "200"}])
+        self.assertEqual(len(board.refresh("acme/1", "PVTI_6")["selects"]), 231)
+
+    def test_an_item_gone_while_its_field_values_are_read_is_a_hold(self):
+        self.widgets()
+        self.github.issue(5, "Many fields", "kind:implementation")
+        for index in range(120):
+            self.github.pick(5, f"Field {index}", "Docs")
+        with patch.object(FakeGitHub, "BoardItemValues", lambda github, variables: {"node": None}), \
+                self.assertRaisesRegex(tools.Hold, "no longer shows"):
+            self.rows()
+
+    def test_a_copy_saved_without_the_single_select_fields_is_read_whole_once(self):
+        self.widgets()
+        github = self.github
+        github.selects = {"Area": ["Docs"]}
+        github.issue(5, "Five", "kind:implementation")
+        github.pick(5, "Area", "Docs")
+        self.rows()
+        whole = json.loads(board.disk("acme/1").read_text(encoding="utf-8"))
+        bare_rows = [{key: kept for key, kept in row.items() if key != "selects"} for row in whole["items"]]
+        bare_fields = {key: kept for key, kept in whole["fields"].items() if key != "selects"}
+        for name, old in (("both", {"items": bare_rows, "fields": bare_fields}), ("rows", {"items": bare_rows}),
+                          ("an empty board", {"items": [], "fields": bare_fields})):
+            with self.subTest(without=name):
+                board.disk("acme/1").write_text(json.dumps(whole | old), encoding="utf-8")
+                reads = []
+                for _ in range(2):  # a restart each: the first reads the board whole, the next by its stamp
+                    board.CACHE.clear()
+                    github.calls.clear()
+                    board.sync("acme/1")
+                    reads.append(github.ops())
+                self.assertEqual(reads, [["BoardSchema", "BoardStamp", "BoardItems"], ["BoardStamp"]])
+                self.assertEqual(self.rows()[5]["selects"]["Area"], {"id": "o_Docs", "name": "Docs"})
+                self.assertIn("Area", [field["name"] for field in board.CACHE["acme/1"]["fields"]["selects"]])
+
+    def test_a_field_or_option_renamed_between_full_reads_reads_the_schema_and_rows_together(self):
+        self.widgets()
+        github = self.github
+        github.selects = {"Area": ["Docs"]}
+        for number in (5, 6):
+            github.issue(number, "Card", "kind:implementation")
+            github.pick(number, "Area", "Docs")
+        self.rows()
+        for minute, (field, option) in enumerate((("Track", "Docs"), ("Track", "Guides")), 1):
+            with self.subTest(field=field, option=option):
+                github.selects = {field: [option]}
+                for number in (5, 6):
+                    values = github.items[f"PVTI_{number}"]["fieldValues"]["nodes"]
+                    values[:] = [value for value in values if (value.get("field") or {}).get("name") in (None, "Status")]
+                    github.pick(number, field, option)
+                github.updated = f"2099-01-01T00:0{minute}:00Z"
+                github.items["PVTI_5"]["content"]["updatedAt"] = github.updated  # only this card is in the delta
+                entry = board.sync("acme/1")
+                self.assertEqual(entry["fields"]["selects"][-1]["name"], field)
+                self.assertEqual(entry["fields"]["selects"][-1]["options"], [{"id": f"o_{option}", "name": option}])
+                for row in entry["items"].values():
+                    self.assertEqual(row["selects"][field], {"id": f"o_{option}", "name": option})
+
+    def test_a_renamed_field_on_a_card_read_again_during_a_delta_reads_the_board_whole(self):
+        self.widgets()
+        github = self.github
+        github.selects = {"Area": ["Docs"]}
+        for number in (5, 6):
+            github.issue(number, "Card", "kind:implementation")
+        github.pick(5, "Area", "Docs")
+        self.rows()
+        github.selects = {"Track": ["Docs"]}
+        values = github.items["PVTI_5"]["fieldValues"]["nodes"]
+        values[:] = [value for value in values if (value.get("field") or {}).get("name") != "Area"]
+        github.pick(5, "Track", "Docs")
+        github.updated = "2099-01-01T00:01:00Z"
+        github.items["PVTI_6"]["content"]["updatedAt"] = github.updated  # the delta has this card only, with no such field
+        real_pages = board.pages
+
+        def read_a_card_during_the_delta(key, project_id, since=None):
+            found = real_pages(key, project_id, since)
+            if since:
+                board.refresh(key, "PVTI_5")
+            return found
+
+        with patch("deck.board.pages", read_a_card_during_the_delta):
+            entry = board.sync("acme/1")
+        self.assertEqual(entry["fields"]["selects"][-1]["name"], "Track")
+        self.assertEqual(entry["items"]["PVTI_5"]["selects"]["Track"], {"id": "o_Docs", "name": "Docs"})
+        self.assertEqual(json.loads(board.disk("acme/1").read_text(encoding="utf-8"))["fields"], entry["fields"])
+
+    def test_a_board_forgotten_and_listed_again_during_a_delta_is_read_whole(self):
+        self.widgets()
+        github = self.github
+        github.issue(5, "Five", "kind:implementation")
+        self.rows()
+        github.updated = "2099-01-01T00:01:00Z"
+        github.items["PVTI_5"]["content"]["updatedAt"] = github.updated
+        real_pages = board.pages
+
+        def forget_and_list_again_during_the_delta(key, project_id, since=None):
+            found = real_pages(key, project_id, since)
+            if since:
+                board.forget([key])
+                board.forget_gone({key}, board.moment())  # listed again, after the drop
+            return found
+
+        github.calls.clear()
+        with patch("deck.board.pages", forget_and_list_again_during_the_delta):
+            entry = board.sync("acme/1")
+        self.assertEqual(github.ops(), ["BoardStamp", "BoardItems", "BoardSchema", "BoardStamp", "BoardItems"])
+        self.assertEqual((entry["error"], list(entry["items"])), ("", ["PVTI_5"]))
+        saved = json.loads(board.disk("acme/1").read_text(encoding="utf-8"))
+        self.assertEqual((saved["project"], saved["fields"]), (entry["project"], entry["fields"]))
+
+    def test_a_card_moved_while_an_old_copy_is_read_again_keeps_the_full_read_due(self):
+        self.widgets()
+        github = self.github
+        github.selects = {"Area": ["Docs"]}
+        github.issue(5, "Five", "kind:implementation")
+        github.pick(5, "Area", "Docs")
+        self.rows()
+        whole = json.loads(board.disk("acme/1").read_text(encoding="utf-8"))
+        old = whole | {"items": [{key: kept for key, kept in row.items() if key != "selects"} for row in whole["items"]],
+                       "fields": {key: kept for key, kept in whole["fields"].items() if key != "selects"}}
+        real_pages, real_write = board.pages, board.write_field
+
+        def move_during_the_read(*args):
+            board.move(self.cfg, "PVTI_5", "s_ready")
+            return real_pages(*args)
+
+        def read_during_the_move(*args):
+            real_write(*args)
+            board.sync("acme/1")
+
+        def overlap_the_read():
+            with patch("deck.board.pages", move_during_the_read):
+                board.sync("acme/1")
+
+        def overlap_the_move():
+            with patch("deck.board.write_field", read_during_the_move):
+                board.move(self.cfg, "PVTI_5", "s_ready")
+
+        for name, overlap in (("the move within the read", overlap_the_read), ("the read within the move", overlap_the_move)):
+            with self.subTest(name):
+                board.disk("acme/1").write_text(json.dumps(old), encoding="utf-8")
+                board.CACHE.clear()
+                board.CACHE["acme/1"] = board.load_disk("acme/1")
+                github.fail.add("BoardItem")
+                overlap()
+                github.fail.clear()
+                self.assertEqual(board.sync("acme/1")["items"]["PVTI_5"]["selects"]["Area"], {"id": "o_Docs", "name": "Docs"})
+
+    def test_a_status_written_shows_among_the_chosen_options_when_the_card_cannot_be_read_again(self):
+        self.widgets()
+        self.github.selects = {"Area": ["Docs"]}
+        self.github.issue(5, "Five", "kind:implementation")
+        self.github.pick(5, "Area", "Docs")
+        before = self.rows()[5]
+        self.github.fail.add("BoardItem")
+        area = {"Area": {"id": "o_Docs", "name": "Docs"}}
+        row, _ = board.move(self.cfg, "PVTI_5", "s_ready")
+        self.assertEqual((row["status"], row["selects"]), ("Ready", area | {"Status": {"id": "s_ready", "name": "Ready"}}))
+        row, _ = board.move(self.cfg, "PVTI_5", None)
+        self.assertEqual((row["status"], row["selects"]), (None, area))
+        self.assertEqual(before["selects"]["Status"]["name"], "Backlog")  # a row already answered is left as it was
+        # Priority is the organization's issue field here, not one of the board's own.
+        written = board.as_written("acme/1", row, "priority", {"id": "IFSSO_low", "name": "Low"})
+        self.assertEqual((written["priority"], written["selects"]), ("Low", area))
 
     def test_a_public_projects_card_belongs_to_the_repositorys_own_project_and_finds_its_task(self):
         self.public()

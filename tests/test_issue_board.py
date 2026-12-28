@@ -59,6 +59,7 @@ class IssueBoardTest(ProjectTest):
         self.assertEqual((shown["fields"]["iteration"], shown["stale"], shown["notice"], shown["done_status"]), (None, False, "", "Done"))
         rows = {row["number"]: row for row in shown["items"]}
         self.assertEqual(set(board.CACHE[KEY]["items"]["I_note5"]), set(board.row_of(self.github.items["PVTI_1"])))
+        self.assertEqual((shown["fields"]["selects"], [row["selects"] for row in shown["items"]]), ([], [{}] * 4))  # labels, not fields
         self.assertEqual({key: rows[5][key] for key in ("item", "type", "issue_type", "kind", "repo", "project", "board", "status",
                                                         "priority", "size", "iteration", "parent", "actions")}, {
             "item": "I_note5", "type": "ISSUE", "issue_type": "Bug", "kind": "implementation", "repo": "solo/notes", "project": "notes",
@@ -75,7 +76,7 @@ class IssueBoardTest(ProjectTest):
         self.github.relabel(5, ["In review"], [])  # labelled on GitHub since the board was read
         self.fake.repo_labels.remove("Done")
         row, was = board.move(self.cfg, "I_note5", self.option("status", "Done"))
-        self.assertEqual((row["status"], was), ("Done", self.option("status", "Backlog")))
+        self.assertEqual((row["status"], was, row["selects"]), ("Done", self.option("status", "Backlog"), {}))
         self.assertEqual(self.github.note_labels(5), ["bug", "High", "Done"])
         self.assertIn("Done", self.fake.repo_labels)  # created, as the repository had none
         board.move(self.cfg, "I_note5", was)
@@ -101,6 +102,11 @@ class IssueBoardTest(ProjectTest):
         self.assertEqual((row["status"], self.github.note_labels(5)), ("Backlog", ["bug"]))
         self.github.notes[5]["state"] = "CLOSED"
         self.assertEqual(board.refresh(KEY, "I_note5")["status"], "Done")
+
+    def test_a_card_moved_but_not_read_again_still_has_no_single_select_fields(self):
+        self.github.note(5, "Fix it", "bug")
+        written = board.as_written(KEY, self.rows()[5], "status", {"id": self.option("status", "Ready"), "name": "Ready"})
+        self.assertEqual((written["status"], written["selects"]), ("Ready", {}))
 
     def test_undo_shows_the_column_of_an_unlabelled_issue_when_the_card_cannot_be_read_again(self):
         for state, column in (("OPEN", "Backlog"), ("CLOSED", "Done")):

@@ -563,6 +563,7 @@ class FakeGitHub:
         self.issue_field = True  # the board shows the organization's Priority, an issue field
         self.issue_fields = True  # the App's installation has the organization's Issue fields permission
         self.notes = {}  # issue number -> the issue GitHub returns, in solo/notes, a personal account's repository
+        self.selects = {}  # a further single-select field of the board -> its options' names; pick() sets one
 
     def project(self):
         return {"id": "PVT_acme1", "number": 1, "title": "Widgets", "url": "https://github.com/orgs/acme/projects/1",
@@ -626,6 +627,21 @@ class FakeGitHub:
             values.append({"__typename": "ProjectV2ItemFieldSingleSelectValue", "optionId": option,
                            "name": dict(self.STATUS)[option], "field": {"id": "PVTSSF_status", "name": "Status"}})
         node["fieldValues"]["nodes"] = values
+
+    def pick(self, number, field, name):
+        """Set the single-select field `field` of an issue's card to its option `name`."""
+        self.items[f"PVTI_{number}"]["fieldValues"]["nodes"].append({
+            "__typename": "ProjectV2ItemFieldSingleSelectValue", "optionId": f"o_{name}", "name": name,
+            "field": {"id": f"F_{field}", "name": field}})
+
+    def valued(self, node, after=0):
+        """An item with the page of its field values after `after`, as many as the query asks for."""
+        values = node and node["fieldValues"]["nodes"]
+        if not isinstance(values, list):
+            return node
+        size = int(re.search(r"fieldValues\(first: (\d+)", self.query)[1])
+        return node | {"fieldValues": {"nodes": values[after:after + size], "pageInfo": {
+            "hasNextPage": after + size < len(values), "endCursor": str(after + size)}}}
 
     def status(self, number):
         return next((value["name"] for value in self.items[f"PVTI_{number}"]["fieldValues"]["nodes"]
@@ -700,7 +716,10 @@ class FakeGitHub:
                    "isIssueField": True, "options": [],
                    "issueField": {"id": "IFSS_prio", "name": "Priority", "options": [{"id": id_, "name": name} for id_, name in self.PRIORITY]}},
                   {"__typename": "ProjectV2IterationField", "id": "PVTIF_iter", "name": "Iteration", "dataType": "ITERATION",
-                   "configuration": {"iterations": []}}]
+                   "configuration": {"iterations": []}},
+                  *({"__typename": "ProjectV2SingleSelectField", "id": f"F_{field}", "name": field, "dataType": "SINGLE_SELECT",
+                     "isIssueField": False, "options": [{"id": f"o_{name}", "name": name} for name in names], "issueField": None}
+                    for field, names in self.selects.items())]
         if not self.issue_field:
             fields = [field for field in fields if not field.get("isIssueField")]
         if "issueField {" in self.query:
@@ -726,12 +745,15 @@ class FakeGitHub:
             since = re.fullmatch(r"updated:>=([0-9-]{10})", variables["query"])[1]
             nodes = [node for node in nodes if node["content"]["updatedAt"][:10] >= since]
         start = int(variables.get("after") or 0)
-        shown = nodes[start:start + self.page]
+        shown = [self.valued(node) for node in nodes[start:start + self.page]]
         return {"node": {"items": {"totalCount": len(nodes), "nodes": shown,
                                    "pageInfo": {"hasNextPage": start + self.page < len(nodes), "endCursor": str(start + self.page)}}}}
 
     def BoardItem(self, variables):
-        return {"node": self.items.get(variables["id"])}
+        return {"node": self.valued(self.items.get(variables["id"]))}
+
+    def BoardItemValues(self, variables):
+        return {"node": self.valued(self.items.get(variables["id"]), int(variables["after"]))}
 
     def IssueItems(self, variables):
         found = [node for node in self.items.values() if node["content"].get("number") == variables["number"]]

@@ -160,6 +160,9 @@ minutes (`board_watch_seconds`):
 - a changed stamp reads the items updated since the day before;
 - a changed count, or 15 minutes (`board_full_minutes`), reads the whole board again.
 
+A renamed single-select field or option also reads the whole board again, as soon as a card read since shows
+the new name. A card with more than 100 field values takes 1 point more for each further 100 when it is read.
+
 A change made on github.com therefore shows within about 30 seconds. An open board tab is read at least
 once a minute (`finkydeck.boardPollSeconds`), which keeps the deck watching it. Rows are kept in
 `boards/` in the deck's home (mode 0600), so a board opens at once after a restart; a board's copy is
