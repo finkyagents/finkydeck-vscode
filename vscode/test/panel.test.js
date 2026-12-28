@@ -228,6 +228,12 @@ test("an update keeps the keyboard on the control it was on", () => {
 const row = (/** @type {any} */ view) => view.row().children.map((/** @type {any} */ node) => words(node).trim());
 const emphasized = (/** @type {any} */ view) => view.row().children.filter((/** @type {any} */ node) => node.props.class === "btn").map((/** @type {any} */ node) => words(node).trim());
 const PR = "https://github.com/acme/app/pull/88";
+// The messages one press of `control` sends.
+function press(/** @type {any} */ view, /** @type {any} */ control) {
+  const before = view.sent.length;
+  control.props.on.click();
+  return view.sent.slice(before).map((/** @type {any} */ message) => ({ ...message }));
+}
 
 test("ready work has one row: Accept, Send back and More, which holds the rest", () => {
   const view = taskPage(undefined);
@@ -246,8 +252,7 @@ test("a waiting task has one Attach in terminal on every tab, and none without a
     assert.deepEqual([row(view), emphasized(view)], [["Attach in terminal", "More"], ["Attach in terminal"]], tab);
     assert.equal(buttons({ tag: "", children: view.root.shown }, "Attach in terminal").length, 1, tab);
   }
-  view.row().children[0].props.on.click();
-  assert.deepEqual({ ...view.sent.at(-1) }, { command: "attach" });
+  assert.deepEqual(press(view, view.row().children[0]), [{ command: "attach" }]);
   for (const gone of [{ attachable: false }, { session_id: "x; rm" }]) {
     view.show(asking({ actions: ["reject"], ...gone }));
     view.find("more").props.on.click();
@@ -258,25 +263,84 @@ test("a waiting task has one Attach in terminal on every tab, and none without a
 test("each control sends one message, and a pull request's link never accepts", () => {
   const view = taskPage(undefined);
   view.show(ready({ actions: ["accept", "revise", "reject"], pr: PR, pulls: [PR.replace("88", "87")], tickets_task: 52 }));
-  const press = (/** @type {any} */ control) => {
-    const before = view.sent.length;
-    control.props.on.click();
-    return view.sent.slice(before).map((message) => ({ ...message }));
-  };
   const [header] = view.root.shown;
   const facts = header.children.find((/** @type {any} */ node) => node && node.props.class === "facts");
-  assert.deepEqual(press(buttons(facts, "Pull request #88")[0]), [{ command: "openPullRequest" }]);
-  assert.deepEqual(press(buttons(facts, "Pull request #87")[0]), [{ command: "openPullRequest", url: PR.replace("88", "87") }]);
-  assert.deepEqual(press(buttons(facts, "Tickets task #52")[0]), [{ command: "openTicketTask", id: 52 }]);
-  assert.deepEqual(press(view.row().children[0]), [{ command: "act", action: "accept" }]);
-  assert.deepEqual(press(view.row().children[1]), [{ command: "act", action: "revise" }]);
-  assert.deepEqual(press(view.find("more")), []);
-  assert.deepEqual(press(view.find("more-reject")), [{ command: "act", action: "reject" }]);
+  assert.deepEqual(press(view, buttons(facts, "Pull request #88")[0]), [{ command: "openPullRequest" }]);
+  assert.deepEqual(press(view, buttons(facts, "Pull request #87")[0]), [{ command: "openPullRequest", url: PR.replace("88", "87") }]);
+  assert.deepEqual(press(view, buttons(facts, "Tickets task #52")[0]), [{ command: "openTicketTask", id: 52 }]);
+  assert.deepEqual(press(view, view.row().children[0]), [{ command: "act", action: "accept" }]);
+  assert.deepEqual(press(view, view.row().children[1]), [{ command: "act", action: "revise" }]);
+  assert.deepEqual(press(view, view.find("more")), []);
+  assert.deepEqual(press(view, view.find("more-reject")), [{ command: "act", action: "reject" }]);
   assert.deepEqual([view.menu(), view.focused()], [null, "more"]);
   view.find("more").props.on.click();
-  assert.deepEqual(press(view.find("more-worktree")), [{ command: "openWorktree" }]);
+  assert.deepEqual(press(view, view.find("more-worktree")), [{ command: "openWorktree" }]);
   view.find("more").props.on.click();
-  assert.deepEqual(press(view.find("more-refresh")), [{ command: "refresh" }]);
+  assert.deepEqual(press(view, view.find("more-refresh")), [{ command: "refresh" }]);
+});
+
+test("the ways to a pull request and to tickets are links to a screen reader, and the actions stay buttons", () => {
+  const view = taskPage({ tab: "report" });
+  view.show(ready({ pr: PR, pulls: [PR.replace("88", "87")], tickets_task: 52, report: "All done.",
+    tickets: [{ url: "https://github.com/acme/app/issues/9", task: 53 }] }));
+  const all = { tag: "", children: view.root.shown };
+  for (const label of ["Pull request #88", "Pull request #87", "Tickets task #52", "Open task #53"]) {
+    assert.equal(buttons(all, label)[0].props.role, "link", label);
+  }
+  for (const label of ["Accept: open pull request", "Send back", "More", "Copy report"]) assert.ok(!buttons(all, label)[0].props.role, label);
+});
+
+// Every control of the states a ready or waiting task does not have: its row, then what More holds.
+const STATES = [
+  { name: "failed checks", task: { state: "pr_open", actions: ["fix", "merge"] }, direct: ["fix", "merge"], more: [] },
+  { name: "conflict", task: { state: "pr_open", actions: ["resolve", "merge"] }, direct: ["resolve", "merge"], more: [] },
+  { name: "conflict and failed checks", task: { state: "pr_open", actions: ["resolve", "fix", "merge"] }, direct: ["resolve", "fix"], more: ["merge"] },
+  { name: "held", task: { state: "held", actions: ["retry", "reject"] }, direct: ["retry"], more: ["reject"] },
+  { name: "answered", task: { state: "answered", actions: ["close", "reject"] }, direct: ["close"], more: ["reject"] },
+  { name: "merged spec", task: { state: "merged", actions: ["cut"] }, direct: ["cut"], more: [] },
+];
+
+test("each control of the other states sends its own action, once", () => {
+  for (const { name, task, direct, more } of STATES) {
+    const view = taskPage(undefined);
+    view.show(ready(task));
+    const sends = (/** @type {string} */ action) => [{ command: "act", action }];
+    assert.equal(view.row().children.length, direct.length + 1, name);
+    direct.forEach((action, n) => assert.deepEqual(press(view, view.row().children[n]), sends(action), `${name}: ${action}`));
+    for (const action of more) {
+      view.find("more").props.on.click();
+      assert.deepEqual(press(view, view.find(`more-${action}`)), sends(action), `${name}: ${action}`);
+    }
+  }
+});
+
+// The real menu of media/ui.js on a stand-in page: its button, where the keyboard is, and the keys it hears.
+function openedMenu() {
+  /** @type {any} */
+  const heard = {};
+  const node = () => ({ offsetWidth: 0, offsetHeight: 0, style: { setProperty() {} }, setAttribute() {}, append() {}, addEventListener() {},
+                        remove() {}, focus() { document.activeElement = this; } });
+  /** @type {any} */
+  const document = { activeElement: null, createElement: node, createTextNode: String, body: node(),
+                     addEventListener: (/** @type {string} */ kind, /** @type {any} */ run) => { heard[kind] = run; },
+                     removeEventListener: (/** @type {string} */ kind) => { delete heard[kind]; } };
+  const context = vm.createContext({ document, acquireVsCodeApi: () => ({}), innerWidth: 800, innerHeight: 600 });
+  context.window = context;
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "media", "ui.js"), "utf8"), context);
+  const anchor = { ...node(), isConnected: true, getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }) };
+  context.DeckUI.menu(anchor, [{ label: "Refresh", run() {} }]);
+  return { anchor, document, heard };
+}
+
+test("Tab and Shift+Tab leave a menu from its button, so the next stop is the one beside it", () => {
+  for (const shiftKey of [false, true]) {
+    const { anchor, document, heard } = openedMenu();
+    assert.notEqual(document.activeElement, anchor);
+    // The key keeps its own effect: the browser moves on from the button.
+    heard.keydown({ key: "Tab", shiftKey, preventDefault: () => assert.fail("Tab is left to the browser") });
+    assert.equal(document.activeElement, anchor);
+    assert.equal(heard.keydown, undefined, "the menu is closed");
+  }
 });
 
 test("an update keeps the open menu and the choice the keyboard is on, and closes it when that choice is gone", () => {
