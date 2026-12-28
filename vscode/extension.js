@@ -201,6 +201,7 @@ function activate(context) {
   let reading = /** @type {Promise<void> | null} */ (null);
   let again = false;
   let disposed = false;
+  let generation = 0; // goes up when the window moves to another deck, so a read begun before is dropped
   // Going live, the stream itself asks for a read; going back to polling, read now to show it. What each
   // topic reads again is model.heardReads'.
   const stream = live.create({ open: openEvents, changed: (topics) => heard(topics),
@@ -276,7 +277,7 @@ function activate(context) {
 
   async function readOnce() {
     let state = null, offline = null, problem = "";
-    const asked = target();
+    const asked = generation;
     clearTimeout(retry);
     try {
       state = await readState();
@@ -284,7 +285,7 @@ function activate(context) {
       offline = model.offlineReason(error);
       problem = error.message;
     }
-    if (target() !== asked) { // the deck asked is no longer the window's: ask the one that is
+    if (generation !== asked) { // the window has moved since: ask the deck it is on now
       again = !disposed;
       return;
     }
@@ -318,16 +319,12 @@ function activate(context) {
     announce(state);
   }
 
-  // Which deck the window is on.
-  function target() {
-    const { url, home } = settings();
-    return `${url}\n${home}`;
-  }
-
   // The window moved to another deck: nothing of the last one stays on screen for an action to act on, as every
   // deck home numbers its tasks from 1.
   function forget() {
+    generation += 1;
     Object.assign(current, { state: null, offline: "reading", problem: "" });
+    deck.update(null, "reading"); // the Settings tab asks it whether a deck runs
     side.update();
     board.stateChanged();
     config.stateChanged();

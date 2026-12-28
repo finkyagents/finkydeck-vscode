@@ -46,7 +46,8 @@ NEEDED = ("git",)  # the command lines serve cannot start without
 AGENTS = {name: system.INSTALL[name] for name in ("claude", "codex")}
 BODY_LIMIT = 1_000_000  # the largest JSON body the API reads
 SLOW = 2  # seconds a request may take before deck.log gets a line for it; the extension gives most reads 8
-# Held while a reload writes the settings and while GET /api/state copies them, so the copy is never half reloaded.
+# Held while a reload writes the settings and the agents missing for them, and while GET /api/state copies both, so
+# the copy is never half reloaded.
 SETTINGS = threading.Lock()
 
 
@@ -127,14 +128,24 @@ def absent_agents(cfg):
     return [name for name in tasks.agents_in_use(cfg) if not system.program(name)]
 
 
-def look_for_agents(cfg):
-    """absent_agents, kept for the state the API serves, with where the deck looked for each in deck.log.
-    Called under tasks.LOCK, so a reload never has its answer replaced by a look at the roles from before it."""
-    absent = absent_agents(cfg)
+def look_for_agents(cfg, written=None):
+    """absent_agents, kept for the state the API serves, with where the deck looked for each in deck.log. `written`,
+    the settings a reload read, go into `cfg` together with the answer. Called under tasks.LOCK, so a reload never has
+    its answer replaced by a look at the roles from before it."""
+    written = written or {}
+    absent = absent_agents(cfg | written)
     for name in absent:
         tools.log_searched(name, system.path_said(system.path_folders()))
-    STATUS["missing"] = absent
+    with SETTINGS:
+        for key, value in written.items():
+            cfg[key] = value
+        STATUS["missing"] = absent
     return absent
+
+
+def missing_with(cfg):
+    """The missing agents that go with these settings: those GET /api/state copied with them, else the latest."""
+    return cfg.get("missing_agents", STATUS["missing"])
 
 
 def not_installed(name):
@@ -144,7 +155,7 @@ def not_installed(name):
 def usage_hold(cfg):
     """Why new work on Claude waits for its usage, as the sidebar shows it: None while no project runs Claude, or
     while Claude is not installed, which Setup says instead."""
-    return STATUS["hold"] if "claude" in tasks.agents_in_use(cfg) and "claude" not in STATUS["missing"] else None
+    return STATUS["hold"] if "claude" in tasks.agents_in_use(cfg) and "claude" not in missing_with(cfg) else None
 
 
 def admit(cfg, absent):
@@ -334,7 +345,7 @@ def limits_view(cfg):
     installed, and `unreported` the ones that report no usage; an agent in neither has no windows and no hold."""
     now, claude, codex = time.time(), tools._admission, tools._codex
     cap = cfg["stop_at_percent"]
-    used = [name for name in tasks.agents_in_use(cfg) if name not in STATUS["missing"]]
+    used = [name for name in tasks.agents_in_use(cfg) if name not in missing_with(cfg)]
     if "claude" not in used:
         claude = claude | {"limits": [], "at": 0, "hold": None}
     codex_in_use = "codex" in used
@@ -641,7 +652,7 @@ def state_view(cfg):
             "runner": {"paused": (config.HOME / "paused").exists(), "slots": cfg["max_parallel"],
                        "in_use": sum(map(tasks.uses_slot, all_tasks)),
                        "idle": sum(task["state"] in tasks.ACTIVE and bool(task.get("waiting")) for task in all_tasks),
-                       "hold": usage_hold(cfg), "missing": missing_view(cfg, STATUS["missing"]), "queue_reason": queue_reason(cfg, all_tasks), "error": STATUS["error"],
+                       "hold": usage_hold(cfg), "missing": missing_view(cfg, missing_with(cfg)), "queue_reason": queue_reason(cfg, all_tasks), "error": STATUS["error"],
                        "windows": STATUS["windows"], "limits": limits_view(cfg)}}
 
 
@@ -717,11 +728,7 @@ def reload(cfg):
     before, after, listed = flat(cfg), flat(fresh), board.repos(cfg).keys()
     changed = sorted({key for key in before.keys() | after.keys() if before.get(key) != after.get(key)})
     restart = [key for scope, key in changed if scope == "deck" and key in config.RESTART]
-    with SETTINGS:
-        for key, value in fresh.items():
-            if key not in config.RESTART:
-                cfg[key] = value
-    look_for_agents(cfg)
+    look_for_agents(cfg, {key: value for key, value in fresh.items() if key not in config.RESTART})
     board.configure(cfg)
     events.bump("status")
     if board.repos(cfg).keys() != listed:  # the board list is read for these
@@ -1368,7 +1375,7 @@ class Handler(BaseHTTPRequestHandler):
                 # Without the lock, which an accept or a merge holds while it waits for git and GitHub: every task is
                 # read as last saved.
                 with SETTINGS:
-                    settings = dict(cfg)
+                    settings = dict(cfg) | {"missing_agents": STATUS["missing"]}
                 body = state_view(settings)
             else:
                 with tasks.LOCK:
