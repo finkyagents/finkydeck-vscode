@@ -2,6 +2,16 @@
 
 FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
+## Unreleased
+
+- The sidebar no longer shows a deck that answers late as one that does not answer. It says **Slow to answer**, keeps
+  the tasks it last read and asks again by itself.
+- The sidebar's read of the deck no longer waits while the deck accepts or merges a task, or waits for GitHub, which
+  could take longer than the extension waits.
+- `deck.log` has one line for each request that took 2 seconds or more, with its route and how long it took, and one
+  line in place of a traceback when the extension had stopped waiting. See
+  [Slow requests](../docs/api.md#slow-requests).
+
 ## 0.4.0 (preview)
 
 FinkyDeck now runs on Windows as well as macOS, has boards for personal accounts, and lints a task's work before it

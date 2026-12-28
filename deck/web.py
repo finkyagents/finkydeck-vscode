@@ -45,6 +45,7 @@ NEEDED = ("git",)  # the command lines serve cannot start without
 # (unavailable, hold_missing).
 AGENTS = {name: system.INSTALL[name] for name in ("claude", "codex")}
 BODY_LIMIT = 1_000_000  # the largest JSON body the API reads
+SLOW = 2  # seconds a request may take before deck.log gets a line for it; the extension gives most reads 8
 
 
 def version():
@@ -942,7 +943,7 @@ TASK_READS = (None, "log", "changes", "file")  # what a GET on a task reads; eve
 
 
 def deck_call(cfg, method, path, params, sent):
-    """Every call but the board's. Called under tasks.LOCK."""
+    """Every call but the board's, the sign-ins' and the state. Called under tasks.LOCK."""
     if method == "POST" and SHUTTING.is_set():
         raise Hold("The deck is stopping")
     task_path = TASK_PATH.fullmatch(path)
@@ -1023,7 +1024,7 @@ def shutdown(cfg, sent):
     return {"stopping": True, "pid": os.getpid(), "managed": DECK["managed"]}
 
 
-DECK_CALLS = {("GET", "/api/state"): lambda cfg, sent: state_view(cfg), ("GET", "/api/searched"): searched_view, ("POST", "/api/task"): new_task,
+DECK_CALLS = {("GET", "/api/searched"): searched_view, ("POST", "/api/task"): new_task,
               ("POST", "/api/config/reload"): reload_call, ("POST", "/api/pause"): lambda cfg, sent: pause(True),
               ("POST", "/api/resume"): lambda cfg, sent: pause(False), ("POST", "/api/shutdown"): shutdown}
 
@@ -1317,6 +1318,12 @@ class DeckServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
+    began = 0.0  # when this request's line had been read, by time.monotonic
+
+    def parse_request(self):
+        self.began = time.monotonic()
+        return super().parse_request()
+
     @property
     def deck_server(self):
         """The server, as serving() makes it: a DeckServer."""
@@ -1354,6 +1361,10 @@ class Handler(BaseHTTPRequestHandler):
                 body = board_answer(cfg, method, path, params, sent)
             elif (method, path) in SIGNIN_CALLS:
                 body = SIGNIN_CALLS[method, path](cfg, sent)
+            elif (method, path) == ("GET", "/api/state"):
+                # Without the lock, which an accept or a merge holds while it waits for git and GitHub: every task is
+                # read as last saved. A copy of the settings, so a reload changes none of them half way.
+                body = state_view(dict(cfg))
             else:
                 with tasks.LOCK:
                     body = deck_call(cfg, method, path, params, sent)
@@ -1446,7 +1457,19 @@ class Handler(BaseHTTPRequestHandler):
         self.respond("Not found. FinkyDeck has only its API, under /api/.\n", status=HTTPStatus.NOT_FOUND)
 
     def respond(self, content, mime="text/plain", status=HTTPStatus.OK):
-        data = content.encode()
+        """Send the whole answer. One that took SLOW seconds, or whose client went before it was written, leaves a line
+        in deck.log. A client that went is no error: what the request did stands."""
+        try:
+            self.send_answer(content.encode(), mime, status)
+            gone = ""
+        except ConnectionError:
+            self.close_connection = True
+            gone = "; the client had gone before the answer"
+        took = time.monotonic() - self.began
+        if gone or took >= SLOW:
+            self.log_message('"%s %s" %d took %.1f s%s', self.command, self.route(), status, took, gone)
+
+    def send_answer(self, data, mime, status):
         self.send_response(status)
         self.send_header("Content-Type", f"{mime}; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
@@ -1457,13 +1480,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def route(self):
+        """The request's path as deck.log shows it: without the query, so a token sent in a query string
+        (/login?key=<token>) never reaches the log. Every string of a token's shape in the path is hidden too: redact
+        knows only a token this deck has let in, and a refused request may carry one it has not."""
+        return redact.TOKEN_SHAPE.sub(redact.mark("deck-token"), getattr(self, "path", "").partition("?")[0])[:200]
+
     def log_request(self, code="-", size="-"):
-        """Refusals only, without the query, so a token sent in a query string (/login?key=<token>)
-        never reaches deck.log. Every string of a token's shape in the path is hidden too: redact knows only a
-        token this deck has let in, and a refused request may carry one it has not."""
+        """Refusals only; respond logs a slow answer, and one whose client had gone."""
         if str(code)[:1] not in "23":
-            path = redact.TOKEN_SHAPE.sub(redact.mark("deck-token"), getattr(self, "path", "").partition("?")[0])
-            self.log_message('"%s %s" %s %s', getattr(self, "command", "-"), path[:200], code, size)
+            self.log_message('"%s %s" %s %s', getattr(self, "command", "-"), self.route(), code, size)
 
 
 def stop_deck(server):

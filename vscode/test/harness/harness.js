@@ -4,7 +4,7 @@
 // (?theme=dark|light|hc|hc-light), gives the page a fake acquireVsCodeApi, and answers the view's messages the way
 // the extension host would: each view's messages pass the same check in the real model.js (loaded before
 // this file, with a `module` shim) that the extension gives them, and the board is laid out with it too.
-// ?variant= picks a made-up state (preview, paused, setup, stopped, polling, empty, restart, github, github-app, github-access, github-board, github-board-ended,
+// ?variant= picks a made-up state (preview, paused, setup, stopped, slow, slow-start: slow since the window opened, polling, empty, restart, github, github-app, github-access, github-board, github-board-ended,
 // missing: Claude Code in use but not installed; copilot: nothing but Copilot in use; hold: Claude's window full),
 // ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves.
 // Every message the view sends is kept in window.harness.sent; VS Code's notices and modals show as a box
@@ -148,9 +148,9 @@
       return;
     }
     if (message.command === "pickBoard") board = message.key;
-    const live = variant === "stopped" ? null : state;
+    const live = variant === "stopped" || variant === "slow-start" ? null : state;
     toView({ command: "state", model: model.sidebarModel({
-      state: live, offline: live ? null : "stopped", error: "", url: "http://127.0.0.1:8770", now: NOW,
+      state: live, offline: variant.startsWith("slow") ? "slow" : live ? null : "stopped", error: "", url: "http://127.0.0.1:8770", now: NOW,
       versions: { extension: "0.4.0" }, setup, link: variant === "polling" ? "polling" : "live", boards: boardsAnswer, board, github }) });
   }
   let board = "acme/7";

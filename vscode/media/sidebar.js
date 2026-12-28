@@ -12,8 +12,10 @@
   const DONE_PAGE = 50;
   let doneShown = DONE_PAGE;
 
-  const TONE = { running: "good", stopped: "idle", unanswering: "ask" };
-  const LABEL = { running: "Running", stopped: "Stopped", unanswering: "Not answering" };
+  const TONE = { running: "good", stopped: "idle", slow: "ask", unanswering: "ask" };
+  const LABEL = { running: "Running", stopped: "Stopped", slow: "Slow to answer", unanswering: "Not answering" };
+
+  const ASKING = "VS Code keeps asking. The deck's log names slow requests; Force stop ends a deck that hangs.";
 
   function deckMenu(anchor, deck, github) {
     const items = [];
@@ -65,9 +67,10 @@
     const gear = button("FinkyDeck settings", () => send("openSettings"), { kind: "icon", icon: "gear" });
     gear.dataset.key = "deck-settings";
     tools.push(gear, more);
-    const state = el("div", { class: "deck-state", "data-tone": TONE[deck.status] },
+    const status = deck.slow ? "slow" : deck.status;
+    const state = el("div", { class: "deck-state", "data-tone": TONE[status] },
       el("span", { class: "dot", "aria-hidden": "true" }),
-      el("span", { text: deck.status === "running" && deck.paused ? "Paused" : LABEL[deck.status] }),
+      el("span", { text: status === "running" && deck.paused ? "Paused" : LABEL[status] }),
       deck.status === "running" ? el("span", { class: "slots", title: "Slots in use: sessions, test runs and reviews. A session waiting on you holds none." },
         pips(deck), el("span", { text: `${deck.inUse} of ${deck.slots}` })) : null);
     const out = [el("div", { class: "deck-line" }, state, el("div", { class: "deck-tools" }, tools))];
@@ -82,9 +85,11 @@
         deck.pid ? el("span", { title: deck.path || null, text: `pid ${deck.pid}` }) : null));
     } else {
       out.push(el("p", { class: "stopped-note", text: deck.status === "stopped" ? `Nothing answers at ${deck.url}.`
+        : deck.status === "slow" ? `The deck at ${deck.url} did not answer in time. ${ASKING}`
         : `Something holds ${deck.url} but does not answer as the deck${deck.error ? `: ${deck.error}` : ""}. Force stop ends a deck that hangs.` }));
       if (deck.status === "stopped") out.push(button("Start the deck", () => send("start"), { kind: "", icon: "debug-start", extra: "wide" }));
     }
+    if (deck.slow) out.push(el("div", { class: "callout", "data-tone": "ask" }, icon("watch"), el("p", { text: `The deck did not answer in time, so this is what it last said. ${ASKING}` })));
     for (const advice of deck.advice || []) {
       out.push(el("div", { class: "callout", "data-tone": "ask" }, icon("info"),
         el("div", {}, el("p", {}, el("strong", { text: advice.label }), " ", el("span", { text: advice.text })),

@@ -121,20 +121,27 @@ function needsCount(state) {
 }
 
 // The status bar entry: slots in use, what needs you, and whether the queue is paused. With no state,
-// `offline` says why: "stopped" (nothing listens, so a click starts the deck) or "unanswering".
+// `offline` says why: "stopped" (nothing listens, so a click starts the deck), "slow" or "unanswering". With a state
+// and "slow", the state is the last one the deck gave, as its answer to the latest read came too late.
+const SLOW = "The deck is running but did not answer in time. VS Code keeps asking.";
+
 function statusBar(state, offline = "stopped", link = "", now = Date.now() / 1000) {
   if (!state && offline === "stopped") {
     return { text: "$(debug-start) Deck stopped", command: "finkydeck.start",
              tooltip: "FinkyDeck is not running. Click to start it." };
   }
+  if (!state && offline === "slow") return { text: "$(watch) Deck slow", command: "finkydeck.home.focus", tooltip: SLOW };
   if (!state) {
     return { text: "$(warning) Deck not answering", command: "finkydeck.home.focus",
              tooltip: "FinkyDeck's port is open but it does not answer. See the FinkyDeck sidebar." };
   }
   const { runner } = state;
   const needs = needsCount(state);
-  const head = runner.paused ? "$(debug-pause) Deck paused" : `$(layers) Deck ${runner.in_use}/${runner.slots}`;
+  const slow = offline === "slow";
+  const head = slow ? `$(watch) Deck slow ${runner.in_use}/${runner.slots}`
+    : runner.paused ? "$(debug-pause) Deck paused" : `$(layers) Deck ${runner.in_use}/${runner.slots}`;
   const lines = [
+    slow ? `${SLOW} This is what it last said.` : "",
     `**${runner.in_use} of ${runner.slots}** slots in use` + (runner.idle ? `, ${runner.idle} waiting on you` : ""),
     runner.paused ? "New work is paused." : "",
     runner.queue_reason || (runner.hold ? `${holdLabel(runner.limits)}: ${runner.hold}` : ""),
@@ -166,12 +173,13 @@ function fence(text, language = "text") {
 
 // The deck process: what the DECK view shows and what Start, Stop and Force stop check.
 
-// Why a call to the deck failed: nothing listens (stopped), or something does but gives no good answer.
-// Only a refused connection means stopped. A missing token says nothing about the port: the caller
+// Why a call to the deck failed: nothing listens (stopped), something took the connection and let the time run out
+// (slow), or it gives no good answer. Only a refused connection means stopped: on this machine a closed port refuses
+// at once, so a call that times out had one that is open. A missing token says nothing about the port: the caller
 // checks the port itself (extension.js readState).
 function offlineReason(error) {
   const code = error && (error.code || (error.cause && error.cause.code));
-  return code === "ECONNREFUSED" ? "stopped" : "unanswering";
+  return code === "ECONNREFUSED" ? "stopped" : error && error.name === "TimeoutError" ? "slow" : "unanswering";
 }
 
 // Whether a 200 from /api/state is the deck's state: what the views read, not an empty or foreign answer.
@@ -593,7 +601,8 @@ function missingRows(missing) {
 }
 
 // The deck's own section of the sidebar: whether it runs, its slots, what to update, Setup, the usage
-// limits, why work waits, and the agents' sessions it did not start. `offline` is null while it answers.
+// limits, why work waits, and the agents' sessions it did not start. `offline` is null while it answers, and "slow"
+// beside a state that is the last one it gave.
 /**
  * @param {{ state: any, offline: string | null, error?: string, url: string, now: number,
  *           versions: { extension?: string, checkout?: string }, setup?: any, link?: string }} input
@@ -601,7 +610,7 @@ function missingRows(missing) {
 function deckModel({ state, offline, error, url, now, versions, setup, link }) {
   const fix = setupRows(setup, { deck: deckStatus(state, offline) });
   if (!state) {
-    return { status: offline === "stopped" ? "stopped" : "unanswering", url, error: error || "", setup: fix,
+    return { status: offline === "stopped" || offline === "slow" ? offline : "unanswering", url, error: error || "", setup: fix,
              advice: [], limits: [], others: [] };
   }
   const { runner, deck } = state;
@@ -618,7 +627,7 @@ function deckModel({ state, offline, error, url, now, versions, setup, link }) {
     ...w, read: w.readAt ? resetText(w.readAt, now) : "",
     why: w.stale ? (runner.limits.error && runner.limits.error[w.source]) || "no fresh reading" : "" }));
   return {
-    status: "running", url, error: "", link: link || "", advice, limits,
+    status: "running", slow: offline === "slow", url, error: "", link: link || "", advice, limits,
     setup: [...checks.filter((row) => !row.passing), ...absent, ...checks.filter((row) => row.passing)],
     pid: deck ? deck.pid : null, version: deck ? deck.version || "" : "", path: deck ? deck.path || "" : "",
     uptime: deck && Number.isFinite(deck.started) ? uptime(now - deck.started) : "", managed: Boolean(deck && deck.managed),

@@ -24,6 +24,7 @@ const githubSignIn = require("./github");
 const SEEN = "finkydeck.announced";
 const ACTIONS = model.COMMAND_ACTIONS;
 
+const SLOW_RETRY = 1000; // ms after a read of the state that timed out, before the next one
 const LIVE_POLL_SECONDS = 60; // while the stream is up, a slow read anyway: uptime, and a safety net
 /** @type {ReturnType<typeof signin.create> | null} */
 let signIn = null; // the window's sign-in (signin.js), set up in activate
@@ -73,7 +74,10 @@ async function call(method, route, sent = undefined, { timeout = method === "GET
     });
     if (response.status === 401 && i + 1 < tokens.length) continue; // refused before it did anything
     /** @type {any} */
-    const body = await response.json().catch(() => ({}));
+    const body = await response.json().catch((error) => {
+      if (error.name === "TimeoutError") throw error; // the answer began, and its end came too late
+      return {};
+    });
     if (!response.ok) {
       throw Object.assign(new Error(model.redact(body.error || `The deck answered ${response.status}`)), { status: response.status, body });
     }
@@ -159,8 +163,9 @@ function activate(context) {
   const platform = (test && process.env.FINKYDECK_TEST_PLATFORM) || process.platform;
   const refused = model.refusal({ platform, remote: vscode.env.remoteName });
   if (refused) return unsupported(context, refused);
-  // The latest read of /api/state, or why there is none: "stopped" or "unanswering", and the error.
-  const current = { state: /** @type {any} */ (null), offline: /** @type {string | null} */ ("stopped"), problem: "" };
+  // The latest read of /api/state, or why there is none: "stopped", "slow" or "unanswering", and the error. A slow
+  // deck keeps the state it last gave, if that came from the same deck (`from`).
+  const current = { state: /** @type {any} */ (null), offline: /** @type {string | null} */ ("stopped"), problem: "", from: "" };
   const deck = daemon.create(context, { call, readState, settings, changed: () => side.update(), signIn: () => signIn });
   signIn = signin.create({ secrets: context.secrets, home: () => settings().home,
                            label: signin.profileLabel(context.globalStorageUri.fsPath),
@@ -191,9 +196,11 @@ function activate(context) {
   const terminals = new Map(); // deck home and task id -> {terminal, line}: the terminal and the attach command it typed
   const attaching = new Map(); // deck home and task id -> how many Attaches were asked for it, so only the latest acts
   let timer;
+  let retry = /** @type {NodeJS.Timeout | undefined} */ (undefined); // the next read, after one that timed out
   let updates = {}; // task id -> updated, to refresh open task pages and diffs
   let reading = /** @type {Promise<void> | null} */ (null);
   let again = false;
+  let disposed = false;
   // Going live, the stream itself asks for a read; going back to polling, read now to show it. What each
   // topic reads again is model.heardReads'.
   const stream = live.create({ open: openEvents, changed: (topics) => heard(topics),
@@ -269,15 +276,25 @@ function activate(context) {
 
   async function readOnce() {
     let state = null, offline = null, problem = "";
+    const { url, home } = settings();
+    const from = `${url}\n${home}`;
+    clearTimeout(retry);
     try {
       state = await readState();
     } catch (error) {
       offline = model.offlineReason(error);
       problem = error.message;
     }
+    if (offline === "slow" && !disposed) retry = setTimeout(refresh, SLOW_RETRY);
+    if (offline === "slow" && current.state && current.from === from) {
+      Object.assign(current, { offline, problem });
+      side.update();
+      showBar();
+      return;
+    }
     const cameUp = Boolean(state) && !current.state;
     const moved = Boolean(state) !== Boolean(current.state) || (state && current.state && state.deck.started !== current.state.deck.started);
-    Object.assign(current, { state, offline, problem });
+    Object.assign(current, { state, offline, problem, from });
     deck.update(state, offline);
     if (state) stream.kick();
     if (cameUp) board.list(true);
@@ -285,10 +302,7 @@ function activate(context) {
     side.update();
     board.stateChanged();
     if (moved) config.stateChanged(); // the deck started or stopped: what the tab says waits for a restart
-    const shown = model.statusBar(state, offline, stream.mode);
-    bar.text = shown.text;
-    bar.tooltip = new vscode.MarkdownString(shown.tooltip);
-    bar.command = shown.command;
+    showBar();
     if (!state) return;
     vscode.commands.executeCommand("setContext", "finkydeck.paused", state.runner.paused);
     for (const task of state.tasks) {
@@ -299,6 +313,13 @@ function activate(context) {
       updates[task.id] = task.updated;
     }
     announce(state);
+  }
+
+  function showBar() {
+    const shown = model.statusBar(current.state, current.offline || undefined, stream.mode);
+    bar.text = shown.text;
+    bar.tooltip = new vscode.MarkdownString(shown.tooltip);
+    bar.command = shown.command;
   }
 
   // A notice when a task newly needs you. Every VS Code window runs this; the record of what was
@@ -529,7 +550,7 @@ function activate(context) {
           || event.affectsConfiguration("finkydeck.laneDoneShown")) board.settingsChanged();
       }
     }),
-    { dispose: () => { clearInterval(timer); stream.dispose(); } },
+    { dispose: () => { disposed = true; clearInterval(timer); clearTimeout(retry); stream.dispose(); } },
   );
   schedule();
   ready.then(() => {

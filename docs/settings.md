@@ -658,4 +658,4 @@ launchctl bootout "gui/$(id -u)/local.finkydeck"
 
 Some limits are not settings, on purpose: the security bounds (the 1 MB request body, the diff, report
 and body caps, at most 8 event streams, the id patterns, listening on 127.0.0.1 only), the event stream's
-timing, and the task state machine.
+timing, the 2 seconds after which `deck.log` notes a [slow request](api.md#slow-requests), and the task state machine.

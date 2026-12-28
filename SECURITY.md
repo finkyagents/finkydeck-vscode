@@ -49,8 +49,8 @@ repository. [What FinkyDeck sends where](docs/privacy.md) lists what leaves your
 - Every API call needs a bearer token. A web page cannot send one, and the API sets no CORS headers.
 - POST bodies are JSON objects of at most 1 MB. Every answer is `no-store`, `nosniff`, and has a
   `Content-Security-Policy` of `default-src 'none'`.
-- The deck logs refused requests without their query string, so a token sent in a URL does not reach
-  the log.
+- The deck logs refused requests, slow ones and those whose client hung up, without their query string, headers or
+  body, so a token sent in a URL does not reach the log.
 
 ## Secrets
 
@@ -171,7 +171,7 @@ files keeps its original content.
 In the outputs below, the deck replaces each known secret shape with `«redacted:<kind>»`: GitHub,
 Anthropic, OpenAI, AWS, Slack and Google keys, JWTs, private key blocks, `Authorization` and `Bearer`
 values, credentials in URLs, `password=`, `secret=`, `token=` and `api_key=` values, and the deck's own
-tokens once they have signed in to it. A refused request's path, which `deck.log` notes, has every string
+tokens once they have signed in to it. A request's path, where `deck.log` notes one, has every string
 of a token's shape hidden, signed in or not. The outputs are `deck.log`, each task's history, reason and messages, the reviewer's findings and
 errors, test output, reports and the session log the task page shows. The extension redacts its notices
 and the log tab with the same patterns; both sides are tested against one shared set of cases.
