@@ -724,7 +724,8 @@ def outdated(fields, rows):
 def land(key, began, fields, items=None, replace=False, changed=True):
     """Put what a read that began at `began` found into the cached board: `fields` over the entry, and
     `items` merged by id (or, with replace, in place of them all). A card written or dropped here after
-    the read began keeps what the write left. Returns the entry.
+    the read began keeps what the write left. Returns the entry, or None, with nothing kept, when a delta's rows, or
+    the cached rows they join, do not match the fields: only a full read brings both up to date.
 
     A read that began before forget_gone or forget dropped the board neither caches nor saves what it
     found: the entry is only returned. One that began after it is a new read, and the board is kept again."""
@@ -743,6 +744,9 @@ def land(key, began, fields, items=None, replace=False, changed=True):
                     rows[item] = current["items"][item]
                 else:
                     rows.pop(item, None)
+        # Checked under the lock: a card read again while the delta was read may be the only row to show a rename.
+        if items is not None and not replace and outdated(current["fields"], [*items.values(), *rows.values()]):
+            return None
         entry = CACHE[key] = due(current | fields | {"items": rows, "written": written})
     if changed:
         with BOARD_LOCK:  # under the lock, so no forget can delete the file between the check and the write
@@ -762,6 +766,16 @@ def changes(key, entry):
     if entry["fields"].get("cut"):  # an older issue that changed is still past the cut its notice names
         rows = {item: row for item, row in rows.items() if item in entry["items"]}
     return rows, blank
+
+
+def land_delta(key, entry, stamp, began):
+    """Read what changed since the board was last synced into the cached board. Returns the entry, or None when only a
+    full read brings the board up to date: a card it holds turned blank, or a field or option was renamed."""
+    rows, blank = changes(key, entry)
+    if blank & entry["items"].keys():
+        return None
+    blank = sorted({*entry.get("blank", ()), *blank} - rows.keys())
+    return land(key, began, {"stamp": stamp, "synced": began, "checked": began, "error": "", "blank": blank}, rows)
 
 
 def sync(key, full=False, cfg=None):
@@ -788,11 +802,9 @@ def sync(key, full=False, cfg=None):
                     if stamp == entry["stamp"]:
                         return land(key, began, {"synced": began, "checked": began, "error": ""},
                                     changed=bool(entry["error"]))
-                    rows, blank = changes(key, entry)
-                    # A card that turned blank goes, and renamed fields and options reach every row, with the whole read below.
-                    if not (blank & entry["items"].keys() or outdated(entry["fields"], {**entry["items"], **rows}.values())):
-                        blank = sorted({*entry.get("blank", ()), *blank} - rows.keys())
-                        return land(key, began, {"stamp": stamp, "synced": began, "checked": began, "error": "", "blank": blank}, rows)
+                    landed = land_delta(key, entry, stamp, began)
+                    if landed is not None:
+                        return landed
             names = names_for(key)  # what read_schema reads with, kept beside the fields it finds
             project, fields = read_schema(key)
             stamp = stamp_of(key, project["id"])  # before the items, so a change made while they are read shows next time
