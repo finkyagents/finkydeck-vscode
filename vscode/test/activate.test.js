@@ -30,6 +30,8 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
   const handlers = {}; // what each command runs
   /** @type {((state: { focused: boolean }) => void)[]} */
   const windows = []; // what listens to the window's focus
+  /** @type {((event: { affectsConfiguration: (section: string) => boolean }) => void)[]} */
+  const configured = []; // what listens to a change of the settings
   const shown = { warning: /** @type {string[]} */ ([]), error: /** @type {string[]} */ ([]), info: /** @type {string[]} */ ([]) };
   /** @type {any[][]} */
   const opened = [];
@@ -42,6 +44,10 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
     "env.remoteName": remoteName,
     "window.onDidChangeWindowState": (/** @type {(state: { focused: boolean }) => void} */ listener) => {
       windows.push(listener);
+      return disposable();
+    },
+    "workspace.onDidChangeConfiguration": (/** @type {(event: any) => void} */ listener) => {
+      configured.push(listener);
       return disposable();
     },
     "window.createStatusBarItem": () => {
@@ -104,7 +110,7 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
       },
     });
   }
-  return { vscode: stand(""), used, commands, shown, handlers, opened, windows, bar, views };
+  return { vscode: stand(""), used, commands, shown, handlers, opened, windows, configured, bar, views };
 }
 
 // activate() on a fresh copy of the extension's modules, with `vscode` the fake and no network. Returns
@@ -253,9 +259,10 @@ for (const url of [null, 8770, ["http://127.0.0.1:8770"], { host: "127.0.0.1" }]
 }
 
 // A deck whose reads of the state go as `reads.now` says, and what the sidebar was last sent.
-/** @param {import("node:test").TestContext} t @param {"answers" | "late" | "refused"} now */
+/** @param {import("node:test").TestContext} t @param {"answers" | "late" | "refused" | "held"} now */
 async function deckRead(t, now) {
-  const reads = { now, count: 0 };
+  // A "held" read stays pending: `held` has what answers or times out each one.
+  const reads = { now, count: 0, held: /** @type {((outcome: "answers" | "late") => void)[]} */ ([]) };
   const task = { id: 7, title: "Fix the login", project: "fund", kind_label: "Development", status: "Ready", state: "ready", tone: "good",
                  needs_you: true, actions: ["accept"], updated: 1 };
   const state = { tasks: [task], projects: [], runner: { slots: 3, in_use: 1, limits: {}, windows: [] }, deck: { version: "0.3.0", started: 1, pid: 1 } };
@@ -267,7 +274,12 @@ async function deckRead(t, now) {
     if (reads.now === "refused") throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
     if (route !== "/api/state") return Response.json({}, { status: 404 });
     reads.count += 1;
-    if (reads.now === "late") throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    const late = () => new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    if (reads.now === "late") throw late();
+    if (reads.now === "held") {
+      return /** @type {any} */ (new Promise((resolve, reject) => reads.held.push((outcome) =>
+        (outcome === "late" ? reject(late()) : resolve(Response.json(state))))));
+    }
     return Response.json(state);
   });
   const nothing = () => ({ dispose() {} });
@@ -277,7 +289,13 @@ async function deckRead(t, now) {
     cspSource: "", asWebviewUri: () => "", onDidReceiveMessage: (/** @type {any} */ heard) => { hear = heard; },
     postMessage: (/** @type {any} */ message) => sent.push(message.model) } });
   hear({ command: "ready" });
-  return { fake, reads, settings, shown: () => sent[sent.length - 1], refresh: () => fake.handlers["finkydeck.refresh"]() };
+  // A setting changed as VS Code tells it.
+  const set = (/** @type {"url" | "home"} */ key, /** @type {string} */ value) => {
+    settings[key] = value;
+    const changed = `finkydeck.${key}`;
+    for (const listener of fake.configured) listener({ affectsConfiguration: (section) => changed === section || changed.startsWith(`${section}.`) });
+  };
+  return { fake, reads, set, shown: () => sent[sent.length - 1], refresh: () => fake.handlers["finkydeck.refresh"]() };
 }
 
 const listed = (/** @type {any} */ shown) => shown.sections.flatMap((/** @type {any} */ section) => section.tasks.map((/** @type {any} */ one) => one.id));
@@ -307,16 +325,39 @@ test("a refused connection still shows a stopped deck, right after a slow one to
 });
 
 test("a deck that has never answered in time is slow, not stopped, and another deck's tasks are not kept for it", async (t) => {
-  const { fake, reads, settings, shown, refresh } = await deckRead(t, "late");
+  const { fake, reads, set, shown, refresh } = await deckRead(t, "late");
   assert.deepEqual([shown().deck.status, listed(shown())], ["slow", []]);
   assert.notEqual(fake.bar.command, "finkydeck.start");
   reads.now = "answers";
   await refresh();
   assert.deepEqual(listed(shown()), [7]);
-  [reads.now, settings.url] = ["late", "http://127.0.0.1:8771"];
+  reads.now = "late";
+  set("url", "http://127.0.0.1:8771");
   await refresh();
   assert.deepEqual([shown().deck.status, listed(shown())], ["slow", []]);
 });
+
+for (const [key, value] of /** @type {const} */ ([["url", "http://127.0.0.1:8771"], ["home", "/test/other-home"]])) {
+  for (const outcome of /** @type {const} */ (["late", "answers"])) {
+    test(`a new finkydeck.${key} drops the tasks at once, and a pending read of the old deck that then ${outcome === "late" ? "times out" : "answers"} is not shown`, async (t) => {
+      const { fake, reads, set, shown, refresh } = await deckRead(t, "answers");
+      const until = async (/** @type {() => boolean} */ done) => {
+        for (const end = Date.now() + 5000; !done() && Date.now() < end;) await new Promise((resolve) => setTimeout(resolve, 5));
+      };
+      reads.now = "held";
+      const pending = refresh();
+      await until(() => reads.held.length === 1);
+      set(key, value);
+      assert.deepEqual([listed(shown()), shown().deck.status, fake.bar.command], [[], "reading", "finkydeck.home.focus"]);
+      reads.held[0](outcome);
+      await until(() => reads.held.length === 2); // the new deck's read, which has not answered yet
+      assert.deepEqual([listed(shown()), shown().deck.status], [[], "reading"]);
+      reads.held[1]("answers");
+      await pending;
+      assert.deepEqual([listed(shown()), shown().deck.status], [[7], "running"]);
+    });
+  }
+}
 
 const OPEN = "Open in new window";
 

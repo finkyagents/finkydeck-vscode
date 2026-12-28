@@ -1702,6 +1702,26 @@ class AgentTest(ApiTest):
 class SlowRequestTest(ApiTest):
     """The lines deck.log gets for a request that took long, and for one whose client had gone."""
 
+    def setUp(self):
+        super().setUp()
+        finished, handle = threading.Semaphore(0), web.Handler.handle_one_request
+
+        def handled(handler):
+            try:
+                handle(handler)
+            finally:
+                finished.release()
+        patcher = patch.object(web.Handler, "handle_one_request", handled)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.finished = finished
+
+    def handled(self, count):
+        """Wait until `count` requests are done with: a handler reads SLOW after its answer, which the client may read
+        first, so SLOW is changed back only after this."""
+        for _ in range(count):
+            self.assertTrue(self.finished.acquire(timeout=5))
+
     def lines(self, count):
         """The lines logged, once there are `count`: each is written after its answer, which the client may read first."""
         deadline = time.time() + 5
@@ -1715,19 +1735,19 @@ class SlowRequestTest(ApiTest):
         with patch("deck.web.SLOW", 0.05), patch("deck.web.state_view", lambda cfg: time.sleep(0.1) or {}):
             self.assertEqual(call("/api/state?key=hunter2", headers={"X-Note": "hunter3"})[0], 200)
             self.assertEqual(call("/api/state?key=hunter2")[0], 200)
+            self.handled(2)
         for line in self.lines(2):
             self.assertRegex(line, r'^"GET /api/state" 200 took [0-9]+\.[0-9] s$')
 
     def test_a_quick_request_and_an_event_stream_leave_no_line(self):
         call = self.api()
         self.assertEqual(call("/api/state")[0], 200)
+        self.handled(1)
         with patch("deck.web.SLOW", 0), patch("deck.events.PING", 0.05):
             connection = self.connect(call.server)
             connection.request("GET", "/api/events", headers={"Authorization": f"Bearer {TOKEN}"})
             connection.getresponse().close()
-            deadline = time.time() + 5
-            while events.streams() and time.time() < deadline:
-                time.sleep(0.01)
+            self.handled(1)
         self.assertEqual(self.logged, [])
 
     def test_a_slow_line_holds_no_token_or_body(self):
@@ -1735,6 +1755,7 @@ class SlowRequestTest(ApiTest):
         token = "k" * 43
         with patch("deck.web.SLOW", 0):
             self.assertEqual(call(f"/api/task/{token}?key=hunter3", "POST", {"note": "hunter2"})[0], 404)
+            self.handled(1)
         refused, slow = self.lines(2)
         self.assertEqual(refused, '"POST /api/task/«redacted:deck-token»" 404 -')  # as every refusal
         self.assertRegex(slow, r'^"POST /api/task/«redacted:deck-token»" 404 took [0-9]+\.[0-9] s$')
@@ -1783,6 +1804,31 @@ class SlowRequestTest(ApiTest):
         answered.set()
         merge.join(5)
         self.assertEqual((code, [task["id"] for task in state["tasks"]], late), (200, [1], [False]))
+
+    def test_a_state_read_during_a_reload_has_the_settings_of_before_or_of_after_it(self):
+        between, read = threading.Event(), threading.Event()
+
+        class Halting(dict):
+            def __setitem__(self, key, value):  # the reload stops with one of the two settings written
+                super().__setitem__(key, value)
+                if key in ("max_parallel", "loop_seconds") and not between.is_set():
+                    between.set()
+                    read.wait(1)
+        self.cfg = Halting(self.cfg)
+        call = self.api()
+        before = self.cfg["max_parallel"], self.cfg["loop_seconds"]
+        after = before[0] + 1, before[1] + 1
+        fresh = dict(self.cfg) | {"max_parallel": after[0], "loop_seconds": after[1]}
+        with patch("deck.web.state_view", lambda cfg: {"settings": [cfg["max_parallel"], cfg["loop_seconds"]]}), \
+                patch("deck.config.load", lambda: fresh):
+            reloading = threading.Thread(target=web.reload, args=(self.cfg,), daemon=True)
+            reloading.start()
+            self.assertTrue(between.wait(5))
+            code, state = call("/api/state")
+            read.set()
+            reloading.join(5)
+        self.assertEqual(code, 200)
+        self.assertIn(tuple(state["settings"]), (before, after))
 
 
 class EventStreamTest(ApiTest):
