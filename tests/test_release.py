@@ -2,6 +2,7 @@
 environment approves it, published to the Marketplace with no stored token, and only then made public."""
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import zipfile
 from pathlib import Path
 
 from test_ci import PINNED, ROOT, WORKFLOWS, jobs, needs
@@ -19,7 +21,27 @@ from deck import config
 RELEASE = WORKFLOWS / "release.yml"
 SHA = "c0ffee" * 6 + "abcd"
 PACKAGE = "finkydeck-1.0.0.vsix"
-DIGEST = "sha256:" + hashlib.sha256(b"package").hexdigest()
+ENTRY = """## 1.0.0 (preview)
+
+It runs on "macOS" and `Windows`; $HOME stays as written.
+
+**Windows**
+
+- No sandbox."""
+CHANGELOG = f"# Changelog\n\nNewest first.\n\n## Unreleased\n\n{ENTRY}\n\n## 0.9.0 (preview)\n\n- Old.\n"
+
+
+def package(changelog):
+    """A built .vsix, as bytes, that holds `changelog`, or no changelog when it is None."""
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, "w") as archive:
+        archive.writestr(zipfile.ZipInfo("extension/package.json"), "{}")
+        if changelog is not None:
+            archive.writestr(zipfile.ZipInfo("extension/CHANGELOG.md"), changelog)
+    return held.getvalue()
+
+
+DIGEST = "sha256:" + hashlib.sha256(package(CHANGELOG)).hexdigest()
 GOOD = f"true|v1.0.0|{PACKAGE} {DIGEST}"
 # Answers what a step asks GitHub, as gh would after its --jq: the draft $DRAFT, and the tag's commit $TAG_AT,
 # or $TAG_AFTER once the draft is published. gh run with the App's token logs "app: ", npx run with a token "npx<it>".
@@ -85,8 +107,9 @@ def step(body, text):
     return found[0]
 
 
-def run(script, **env):
-    """Runs a step's script as Actions would, with gh and npx stubbed; returns (exit code, calls, outputs)."""
+def run(script, changelog: str | None = CHANGELOG, **env):
+    """Runs a step's script as Actions would, with gh and npx stubbed and a package that holds `changelog`;
+    returns (exit code, calls, outputs)."""
     if sys.platform == "win32":
         raise unittest.SkipTest("the release runs its steps on macOS and Linux runners")
     with tempfile.TemporaryDirectory() as temp:
@@ -97,7 +120,7 @@ def run(script, **env):
             Path(bin_dir, name).chmod(0o755)
         Path(bin_dir, "python").symlink_to(sys.executable)
         Path(temp, "dist").mkdir()
-        Path(temp, "dist", PACKAGE).write_bytes(b"package")
+        Path(temp, "dist", env.get("PACKAGE", PACKAGE)).write_bytes(package(changelog))
         out.touch()
         base = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "GH_LOG": str(Path(temp, "gh.log")),
                 "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": SHA, "GITHUB_OUTPUT": str(out), "GITHUB_RUN_NUMBER": "7",
@@ -187,6 +210,36 @@ class ReleaseWorkflow(unittest.TestCase):
         code, calls, _ = run(step(body, "-F draft=true"), TAG_AT="beef")
         self.assertNotEqual(code, 0)
         self.assertEqual(len(calls), 1, "it creates no draft")
+
+    def test_the_drafts_notes_start_with_the_versions_changelog_entry(self):
+        # GitHub puts the body it is given before the list of pull requests it generates.
+        script = step(self.jobs[self.draft], "-F draft=true")
+        for dry_run in ("true", "false"):
+            with self.subTest(dry_run=dry_run):
+                code, calls, _ = run(script, DRY_RUN=dry_run)
+                self.assertEqual(code, 0)
+                self.assertIn(f"-F generate_release_notes=true -f body={ENTRY} --jq .id\n", "\n".join(calls))
+        # The entry this repository would release now, whole, so with what it says of each platform.
+        version = json.loads((ROOT / "vscode" / "package.json").read_text(encoding="utf-8"))["version"]
+        changelog = (ROOT / "vscode" / "CHANGELOG.md").read_text(encoding="utf-8")
+        start = changelog.index(f"\n## {version}") + 1
+        entry = changelog[start:].split("\n## ", 1)[0].rstrip()
+        code, calls, _ = run(script, changelog, PACKAGE=f"finkydeck-{version}.vsix")
+        self.assertEqual(code, 0)
+        self.assertIn(f" -f body={entry} --jq .id\n", "\n".join(calls))
+
+    def test_a_package_without_the_versions_changelog_entry_gets_no_draft(self):
+        script = 'exec >> "$GH_LOG"\n' + step(self.jobs[self.draft], "-F draft=true")
+        for name, changelog in (("no changelog", None), ("an empty one", ""),
+                                ("other versions", CHANGELOG.replace("## 1.0.0 ", "## 1.0.01 ")),
+                                ("a smaller heading", CHANGELOG.replace("## 1.0.0 ", "### 1.0.0 "))):
+            for dry_run in ("true", "false"):
+                with self.subTest(name, dry_run=dry_run):
+                    code, calls, outputs = run(script, changelog, DRY_RUN=dry_run)
+                    self.assertNotEqual(code, 0)
+                    self.assertFalse([call for call in calls if "/releases" in call], "it creates no draft")
+                    self.assertTrue([call for call in calls if call.startswith("::error::") and "1.0.0" in call])
+                    self.assertEqual(outputs, {})
 
     def test_only_the_approved_job_holds_the_app_key_and_no_job_writes_more_than_it_needs(self):
         body = self.jobs[self.release]
