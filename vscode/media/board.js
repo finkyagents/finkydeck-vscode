@@ -12,6 +12,7 @@
   let detail = null; // the drawer's card, with its body, or null
   let drawerItem = load().drawer || "";
   let filtersOpen = load().filtersOpen === true;
+  let asked = null; // the filter this tab last sent; only the tab changes it, so an answer to an earlier one is behind
   let adding = null; // the column the add form is open in: { id, draft, errors, busy, alert }
   let problem = "";
   const pending = new Map(); // item -> the column it was dropped in, until the extension answers
@@ -25,13 +26,12 @@
   const BADGE_ICON = { run: "circle-filled", ask: "question", good: "check", idle: "clock" };
   const KIND_NAMES = { research: "Research", implementation: "Implementation", decision: "Decision", epic: "Epic" };
 
-  const filter = () => (shown ? shown.view.filter : load().filter || {});
+  const filter = () => asked || (shown ? shown.view.filter : load().filter || {});
 
   function setFilter(patch) {
-    const next = { ...filter(), ...patch };
-    if (shown) shown.view.filter = next; // a change made before the extension answers builds on this one
-    save({ filter: next });
-    send("filter", { filter: next });
+    asked = { ...filter(), ...patch };
+    save({ filter: asked });
+    send("filter", { filter: asked });
   }
 
   const rowOf = (item) => {
@@ -324,7 +324,7 @@
       render();
     });
     form.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") { adding = null; save({ adding: null }); render(); }
+      if (event.key === "Escape") { event.preventDefault(); adding = null; save({ adding: null }); render(); }
       if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) form.requestSubmit();
     });
     return form;
@@ -414,18 +414,27 @@
     if (node) /** @type {HTMLElement} */ (node).focus();
   }
 
+  // The button and the controls change in place: a render would replace the search field, and with it text
+  // typed but not yet applied.
   function showFilters(open) {
     filtersOpen = open;
     save({ filtersOpen });
-    focusOn("filters");
-    render();
+    const toggle = /** @type {HTMLElement} */ (root.querySelector('[data-key="filters"]'));
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.lastElementChild.setAttribute("class", `codicon codicon-chevron-${open ? "up" : "down"}`);
+    root.querySelector('[data-key="filters-controls"]').toggleAttribute("hidden", !open);
+    toggle.focus();
   }
 
-  const collapseOnEscape = (event) => {
-    if (event.key !== "Escape" || !filtersOpen) return;
+  // Escape anywhere on the board puts the filters away, unless the open card, the add form or a menu has
+  // taken it, or it clears the text of the search field.
+  root.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.defaultPrevented || !filtersOpen) return;
+    const target = /** @type {any} */ (event.target);
+    if (target.dataset.key === "board-search" && target.value) return;
     event.preventDefault();
     showFilters(false);
-  };
+  });
 
   // The selections in force, one button each, which removes it. They show whether the controls do or not.
   function appliedFilters(offered) {
@@ -439,13 +448,13 @@
         setFilter({ [key]: Array.isArray(held) ? held.filter((v) => v !== value) : "" });
       };
       return el("button", { type: "button", class: "chip applied", title: `Remove filter ${text}`, "aria-label": `Remove filter ${text}`,
-                            "data-key": id, on: { click: remove, keydown: collapseOnEscape } }, el("span", { text }), icon("close"));
+                            "data-key": id, on: { click: remove } }, el("span", { text }), icon("close"));
     });
   }
 
   function header() {
     const v = shown.view;
-    const f = v.filter;
+    const f = filter();
     const pick = el("select", { class: "input", "aria-label": "Board", "data-key": "board-pick",
                                 on: { change: () => send("pick", { key: pick.value }) } },
       shown.boards.map((b) => el("option", { value: b.key, text: b.title })));
@@ -479,7 +488,6 @@
     toggle.append(icon(filtersOpen ? "chevron-up" : "chevron-down"));
     toggle.setAttribute("aria-expanded", String(filtersOpen));
     toggle.setAttribute("aria-controls", "filter-controls");
-    toggle.addEventListener("keydown", collapseOnEscape);
     const clear = f.q || applied.length ? keyed(button("Clear filters", () => {
       focusOn("filters");
       setFilter({ q: "", assignee: "", kind: "", priority: "", milestone: "", epic: "" });
@@ -496,7 +504,7 @@
           : `${counted(v.total)} card${v.total === 1 && !shown.partial ? "" : "s"}` }), synced,
         keyed(button("Refresh", () => send("refresh"), { kind: "icon", icon: "refresh" }), "refresh"),
         keyed(button("Open the board on GitHub", () => send("openProject"), { kind: "icon", icon: "link-external" }), "open-project")),
-      el("div", { class: "filters", id: "filter-controls", role: "group", "aria-label": "Filters", hidden: !filtersOpen, on: { keydown: collapseOnEscape } },
+      el("div", { class: "filters", id: "filter-controls", role: "group", "aria-label": "Filters", "data-key": "filters-controls", hidden: !filtersOpen },
         offered.map(filterSelect)),
       applied.length ? el("div", { class: "applied-row", role: "group", "aria-label": "Applied filters" }, applied, clear) : null);
   }
@@ -535,7 +543,7 @@
     const base = drawerItem && rowOf(drawerItem);
     const row = base ? { ...base, body: detail && detail.item === base.item ? detail.body : null } : detail;
     const node = el("aside", { class: "drawer", role: "dialog", "aria-modal": "false", "aria-labelledby": "drawer-title", "data-closed": row ? null : "",
-                               on: { keydown: (event) => { if (event.key === "Escape") closeDrawer(); } } });
+                               on: { keydown: (event) => { if (event.key === "Escape") { event.preventDefault(); closeDrawer(); } } } });
     if (!row) return node;
     const b = shown.badges[row.item];
     // The card's own kind is the run it offers first.
@@ -575,7 +583,7 @@
       ["Updated", row.updated ? `${relTime(row.updated)} (${fullTime(row.updated)})` : ""],
     ].filter(([, value]) => value);
     return el("aside", { class: "drawer", role: "dialog", "aria-modal": "false", "aria-labelledby": "drawer-title",
-                         on: { keydown: (event) => { if (event.key === "Escape") closeDrawer(); } } },
+                         on: { keydown: (event) => { if (event.key === "Escape") { event.preventDefault(); closeDrawer(); } } } },
       el("div", { class: "drawer-head" },
         el("h2", { id: "drawer-title" }, el("span", { class: "muted", text: row.number ? `#${row.number} ` : "Draft " }), row.title),
         Object.assign(button("Close", closeDrawer, { kind: "icon", icon: "close" }), { id: "drawer-close" })),
@@ -665,7 +673,7 @@
     const fold = count && !v.filter.epic
       ? el("div", { class: "lane-fold" },
           el("span", { class: "muted", text: `${count} epic${count === 1 ? "" : "s"} with every card ${shown.partial ? "read " : ""}in Done` }),
-          keyed(button(v.folded ? "Show" : "Hide", () => setFilter({ finished: !v.filter.finished }), { kind: "link" }), "lanes-finished"))
+          keyed(button(v.folded ? "Show" : "Hide", () => setFilter({ finished: !filter().finished }), { kind: "link" }), "lanes-finished"))
       : null;
     const nothing = !open.length && !done.length
       ? el("p", { class: "column-empty", text: !v.folded ? "No cards match."
