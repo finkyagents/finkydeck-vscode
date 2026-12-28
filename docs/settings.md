@@ -240,6 +240,7 @@ The labels the deck reads on issues and writes to them.
 | `labels.decision` | `kind:decision` | A decision for the owner |
 | `labels.owner` | `needs-owner-decision` | A decision whose `**Fed by:**` issues have all closed; the deck adds it after a merge |
 | `labels.section` | `section:` | The prefix of a research epic's section label, such as `section:C` |
+| `labels.keep_open` | `["epic"]` | A parent issue you close yourself. The deck [closes any other](board.md#parents-close-with-their-last-sub-issue) once its sub-issues are all completed, but never one with a section label |
 
 ## Projects
 

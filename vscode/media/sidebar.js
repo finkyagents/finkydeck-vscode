@@ -225,7 +225,9 @@
         open.dataset.key = `done-${t.id}`;
         return el("li", { class: "done-row", "data-tone": t.icon.rail === "done" && t.state === "merged" ? "good" : "done" },
           el("span", { class: `codicon codicon-${t.icon.id.replace(/~.*/, "")}`, title: t.stateLabel, "aria-label": t.stateLabel, role: "img" }),
-          open, el("span", { class: "when", title: fullTime(t.updated), text: relTime(t.updated) }));
+          open, el("span", { class: "when", title: fullTime(t.updated), text: relTime(t.updated) }),
+          // What its state does not say, such as the parent a merge left open and why.
+          t.status !== t.stateLabel ? el("span", { class: "done-note", text: t.status }) : null);
       }));
       if (!hits.length) list.append(el("li", { class: "empty", text: `No finished task matches "${query.trim()}".` }));
       if (hits.length > doneShown) {

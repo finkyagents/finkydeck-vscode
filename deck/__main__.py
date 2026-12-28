@@ -30,6 +30,7 @@ from . import (
     copilot,
     github,
     onboard,
+    parents,
     preflight,
     redact,
     reviewers,
@@ -496,6 +497,9 @@ def parser():
     labels.add_argument("--repo", help="the issues repository a confirm showed: nothing is created if it is another now")
     labels.add_argument("--label", action="append", help="a label a confirm showed: only those are created")
     labels.add_argument("--json", action="store_true")
+    done = sub.add_parser("parents", help="list the open issues whose sub-issues are all closed, in each project's issues repository")
+    done.add_argument("--close", action="store_true",
+                      help="close those that labels.keep_open and an open task do not hold, and unblock what waited on them")
     sub.add_parser("init", help="write a commented config.toml if there is none").add_argument("--port", type=int)
     project = sub.add_parser("add-project", help="add a git checkout to config.toml as a project")
     project.add_argument("path")
@@ -568,6 +572,23 @@ def labels_command(cfg, args):
     repo, created = preflight.create_labels(cfg, args.project, args.repo, args.label)
     print(json.dumps({"ok": True, "repo": repo, "created": created}) if args.json else
           f"Created in {repo}: {', '.join(created)}" if created else f"{repo} has every label the deck sets")
+
+
+def parents_command(cfg, args):
+    """deck parents: exits 1 when GitHub refused to show a repository or to close an issue; the others still go on."""
+    found, good = False, True
+    for repo in {repo.lower(): repo for repo in map(config.issues_of, cfg["projects"].values()) if repo}.values():
+        try:
+            for line, taken in parents.sweep(cfg["labels"], repo, tasks.at_work(cfg, repo), args.close):
+                print(line)
+                found, good = True, good and taken
+        except tools.Hold as error:
+            print(f"{repo}: {error}")
+            found, good = True, False
+    if not found:
+        print("No open issue has all its sub-issues closed")
+    if not good:
+        sys.exit(1)
 
 
 def first_run_roles():
@@ -727,6 +748,8 @@ def main():
         install()
     elif args.action == "labels":
         labels_command(cfg, args)
+    elif args.action == "parents":
+        parents_command(cfg, args)
     elif args.action == "app":
         app_command(cfg, args)
     else:

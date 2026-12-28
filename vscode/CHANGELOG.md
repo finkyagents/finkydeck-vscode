@@ -4,6 +4,11 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- After a merge, the deck closes a parent issue whose sub-issues are now all completed, with a comment, and unblocks
+  the tickets that waited on it. The task says which parent it closed, or why it left it open. A parent labelled
+  `epic` (`labels.keep_open`) or with a section label stays open. `python3 -m deck parents` lists the parents finished
+  before, and closes them with `--close`. See
+  [Parents close with their last sub-issue](../docs/board.md#parents-close-with-their-last-sub-issue).
 - The sidebar no longer shows a deck that answers late as one that does not answer. It says **Slow to answer**, keeps
   the tasks it last read and asks again by itself.
 - The sidebar's read of the deck no longer waits while the deck accepts or merges a task, or waits for GitHub, which

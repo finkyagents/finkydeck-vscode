@@ -416,9 +416,31 @@ def status(task):
     if state in tasks.ACTIVE:
         again = f", round {task['round']}" if task.get("round", 1) > 1 else ""
         return "active", tasks.state_label(task) + again
-    if state == "merged" and task.get("unblocked"):
-        return "good", "Merged, unblocked " + ", ".join(f"#{number}" for number in task["unblocked"])
+    if state == "merged":
+        return merged_status(task)
     return TONES.get(state, "neutral"), tasks.state_label(task)
+
+
+def merged_status(task):
+    """Where a merged task stands: what its merge closed and unblocked, the parent it left open and why, and what
+    of that fails."""
+    said = [f"{what} {numbers(task[key])}" for key, what in (("parents_closed", "closed parent"), ("unblocked", "unblocked"))
+            if task.get(key)]
+    if task.get("parent_left"):
+        said.append(f"left the parent open: {task['parent_left']}")
+    failed = unblock_failure(task)
+    if failed:
+        said.append(failed[0].lower() + failed[1:])
+    tone = "warn" if failed else "good" if said else TONES["merged"]
+    return tone, ", ".join([tasks.state_label(task), *said])
+
+
+def unblock_failure(task):
+    """What still keeps a merge from unblocking tickets, in words, or None."""
+    if task.get("unblock") not in ("pending", "gave up") or not task.get("unblock_error"):
+        return None
+    verb = "Unblocking tickets gave up" if task["unblock"] == "gave up" else "Unblocking tickets waits"
+    return f"{verb}: {task['unblock_error']}"
 
 
 def ready_status(task):
@@ -500,9 +522,29 @@ def fix_notes(task):
     return found
 
 
+def numbers(issues):
+    return ", ".join(f"#{number}" for number in issues)
+
+
+def merge_notes(task):
+    """What a merge moved on: the parents it closed, the one it left open and why, the tickets it unblocked, and
+    what of that still fails."""
+    found = []
+    if task.get("parents_closed"):
+        found.append(f"Closed the parent, its sub-issues all done: {numbers(task['parents_closed'])}")
+    if task.get("parent_left"):
+        found.append(f"Left the parent open: {task['parent_left']}")
+    if task.get("unblocked"):
+        found.append(f"Unblocked: {numbers(task['unblocked'])}")
+    failed = unblock_failure(task)
+    if failed:
+        found.append(failed)
+    return found
+
+
 def notes(task):
     """What else to know about a task, one plain line each: the spec it writes, a session stopped at the
-    time limit after its report, and the tickets its merge unblocked. Where the page can go (the tickets
+    time limit after its report, and what its merge moved on. Where the page can go (the tickets
     task, linked pull requests) is in fields of their own."""
     found = []
     if task.get("spec_path"):
@@ -517,11 +559,7 @@ def notes(task):
         found.append("Wakes its session, which stopped at a usage limit, once a slot is free")
     if task.get("overran"):
         found.append(f"Stopped at the {task['overran']}-minute limit after it wrote its report; its work went on")
-    if task.get("unblocked"):
-        found.append("Unblocked: " + ", ".join(f"#{number}" for number in task["unblocked"]))
-    elif task.get("unblock") in ("pending", "gave up") and task.get("unblock_error"):
-        verb = "Unblocking tickets gave up" if task["unblock"] == "gave up" else "Unblocking tickets waits"
-        found.append(f"{verb}: {task['unblock_error']}")
+    found += merge_notes(task)
     found += ledger_notes(task)
     found += pull_request_notes(task)
     found += attempts.glance(task)

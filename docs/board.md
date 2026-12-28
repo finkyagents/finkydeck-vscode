@@ -150,6 +150,33 @@ before it asked for Issue fields needs it from the App's owner first: in the App
 Permissions, set Organization permissions › Issue fields to Read-only, then accept the request on the
 installation. A board that shows no issue field reads the same with or without the permission.
 
+### Parents close with their last sub-issue
+
+A ticket split into sub-issues has no pull request of its own to close it. So after a merge, when every
+sub-issue of the task's parent is closed as completed, the deck closes the parent too, with a comment that
+names the sub-issues, and unblocks the tickets that waited on it. The comment only counts sub-issues that are
+in other repositories, since its readers may not have access to those. Closing the parent may finish its own
+parent: the deck goes on up, 5 levels at most.
+
+The deck leaves a parent open when:
+
+- a sub-issue is open, or was closed as anything but completed, such as *not planned*;
+- it carries a label in `labels.keep_open` (`epic` unless you [change it](settings.md#labels)). Give one to
+  each parent with work of its own that its sub-issues do not cover;
+- it carries a section label (`labels.section`), since **Write spec** needs a research epic that is open;
+- an open deck task is working on it;
+- it is in another repository than its sub-issue.
+
+The merged task says which parent it closed, or which it left open and why, on its task page and under its
+row in the sidebar's **Done**. A comment or close GitHub refuses is shown
+there and tried again for `unblock_give_up_minutes`; the task is not held.
+
+No later merge reaches a parent that was finished before, or whose last sub-issue you closed by hand.
+`python3 -m deck parents` lists those in each project's issues repository, with why one is left open, and
+changes nothing. `python3 -m deck parents --close` closes the ones the rules above allow, then unblocks each
+ticket whose blockers have all closed. Run it again if GitHub refused one of those: it unblocks even when no
+parent is left to close.
+
 ## Keeping in sync
 
 GitHub cannot push board changes to the deck, so the deck checks each board VS Code read in the last two
@@ -171,7 +198,8 @@ removed when the board leaves the list.
 ## What the deck writes to GitHub
 
 Only the writes behind Run, Write spec, Create issue, Move, Priority, Accept, Merge and Create ticket, the
-Status updates that follow a task, and after a merge the labels of what it unblocked:
+Status updates that follow a task, and after a merge, or `deck parents --close`, the
+[parents it finished](#parents-close-with-their-last-sub-issue), closed with a comment, and the labels of what it unblocked:
 a blocked research, implementation or spike ticket whose `**Blocked by:**` issues have all closed gets the
 `ready` label, and a blocked decision whose `**Fed by:**` issues have all closed gets the `owner` label.
 Worker sessions are told not to push. A command task writes whatever its own skill writes.
