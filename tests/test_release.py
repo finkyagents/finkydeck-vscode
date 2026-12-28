@@ -2,6 +2,7 @@
 environment approves it, published to the Marketplace with no stored token, and only then made public."""
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -10,16 +11,42 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import zipfile
 from pathlib import Path
 
 from test_ci import PINNED, ROOT, WORKFLOWS, jobs, needs
 
 from deck import config
+from scripts import check_docs
 
 RELEASE = WORKFLOWS / "release.yml"
 SHA = "c0ffee" * 6 + "abcd"
 PACKAGE = "finkydeck-1.0.0.vsix"
-DIGEST = "sha256:" + hashlib.sha256(b"package").hexdigest()
+ENTRY = """## 1.0.0 (preview)
+
+It runs on "macOS" and `Windows`; $HOME stays as written.
+
+**Windows**
+
+```markdown
+## Not the next version
+```
+
+- No sandbox."""
+CHANGELOG = f"# Changelog\n\nNewest first.\n\n## Unreleased\n\n{ENTRY}\n\n## 0.9.0 (preview)\n\n- Old.\n"
+
+
+def package(changelog):
+    """A built .vsix, as bytes, that holds `changelog`, or no changelog when it is None."""
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, "w") as archive:
+        archive.writestr(zipfile.ZipInfo("extension/package.json"), "{}")
+        if changelog is not None:
+            archive.writestr(zipfile.ZipInfo("extension/CHANGELOG.md"), changelog)
+    return held.getvalue()
+
+
+DIGEST = "sha256:" + hashlib.sha256(package(CHANGELOG)).hexdigest()
 GOOD = f"true|v1.0.0|{PACKAGE} {DIGEST}"
 # Answers what a step asks GitHub, as gh would after its --jq: the draft $DRAFT, and the tag's commit $TAG_AT,
 # or $TAG_AFTER once the draft is published. gh run with the App's token logs "app: ", npx run with a token "npx<it>".
@@ -85,8 +112,9 @@ def step(body, text):
     return found[0]
 
 
-def run(script, **env):
-    """Runs a step's script as Actions would, with gh and npx stubbed; returns (exit code, calls, outputs)."""
+def run(script, changelog: str | None = CHANGELOG, **env):
+    """Runs a step's script as Actions would, with gh and npx stubbed and a package that holds `changelog`;
+    returns (exit code, calls, outputs)."""
     if sys.platform == "win32":
         raise unittest.SkipTest("the release runs its steps on macOS and Linux runners")
     with tempfile.TemporaryDirectory() as temp:
@@ -97,19 +125,27 @@ def run(script, **env):
             Path(bin_dir, name).chmod(0o755)
         Path(bin_dir, "python").symlink_to(sys.executable)
         Path(temp, "dist").mkdir()
-        Path(temp, "dist", PACKAGE).write_bytes(b"package")
+        Path(temp, "finkydeck").mkdir()
+        for folder in ("dist", "finkydeck"):  # where a job downloads the package, and where the build job makes it
+            Path(temp, folder, env.get("PACKAGE", PACKAGE)).write_bytes(package(changelog))
         out.touch()
         base = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "GH_LOG": str(Path(temp, "gh.log")),
                 "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": SHA, "GITHUB_OUTPUT": str(out), "GITHUB_RUN_NUMBER": "7",
                 "RUNNER_TEMP": temp, "TAG": "v1.0.0", "PACKAGE": PACKAGE, "TAG_AT": "", "TAG_AFTER": SHA,
                 "GH_TOKEN": "actions", "APP_TOKEN": "app", "RELEASE": "42", "DRAFT": GOOD, "DRY_RUN": "false",
-                "VERIFY_FAILS": "0"}
-        cwd = ROOT if "vscode/package.json" in script else temp
+                "VERIFY_FAILS": "0", "NOTES": ENTRY}
+        cwd = ROOT if "vscode/package.json" in script or "scripts/" in script else temp
         done = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", script], cwd=cwd, env=base | env,
                               capture_output=True, text=True, check=False)
         log = Path(temp, "gh.log")
         calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
-        outputs = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
+        outputs, lines = {}, iter(out.read_text(encoding="utf-8").splitlines())
+        for line in lines:
+            if block := re.fullmatch(r"(\w+)<<(\w+)", line):
+                outputs[block[1]] = "\n".join(iter(lines.__next__, block[2]))
+            else:
+                name, value = line.split("=", 1)
+                outputs[name] = value
         return done.returncode, calls, outputs
 
 
@@ -187,6 +223,77 @@ class ReleaseWorkflow(unittest.TestCase):
         code, calls, _ = run(step(body, "-F draft=true"), TAG_AT="beef")
         self.assertNotEqual(code, 0)
         self.assertEqual(len(calls), 1, "it creates no draft")
+
+    def draft_from(self, changelog, **env):
+        """The step that reads the notes from the package built, then the draft step if it passed, as the jobs run."""
+        read = 'exec 3>&1 >> "$GH_LOG"\n' + step(self.jobs[self.build], "--notes")
+        code, calls, outputs = run(read, changelog, **env)
+        if code:
+            return code, calls, outputs
+        return run(step(self.jobs[self.draft], "-F draft=true"), changelog, NOTES=outputs["notes"], **env)
+
+    def test_the_drafts_notes_start_with_the_versions_changelog_entry(self):
+        self.assertIn("notes: ${{ steps.notes.outputs.notes }}", self.jobs[self.build])
+        self.assertIn(f"NOTES: ${{{{ needs.{self.build}.outputs.notes }}}}", self.jobs[self.draft])
+        # GitHub puts the body it is given before the list of pull requests it generates.
+        for dry_run in ("true", "false"):
+            with self.subTest(dry_run=dry_run):
+                code, calls, _ = self.draft_from(CHANGELOG, DRY_RUN=dry_run)
+                self.assertEqual(code, 0)
+                self.assertIn(f"-F generate_release_notes=true -f body={ENTRY} --jq .id\n", "\n".join(calls))
+        # The entry this repository would release now, and none of the one before it. An example of a heading in
+        # that entry is no release.
+        version = json.loads((ROOT / "vscode" / "package.json").read_text(encoding="utf-8"))["version"]
+        changelog = (ROOT / "vscode" / "CHANGELOG.md").read_text(encoding="utf-8")
+        with_example = re.sub(rf"(?m)^## {re.escape(version)}\b.*$", "\\g<0>\n\n```\n## 2.0.0\n```", changelog, count=1)
+        self.assertNotEqual(with_example, changelog)
+        for name, said in (("as it is", changelog), ("with an example heading", with_example)):
+            with self.subTest(name):
+                code, calls, _ = self.draft_from(said, PACKAGE=f"finkydeck-{version}.vsix")
+                self.assertEqual(code, 0)
+                body = "\n".join(calls).split(" -f body=")[1].split(" --jq .id")[0]
+                self.assertTrue(body.startswith(f"## {version}"), body)
+                released = [heading for heading, _ in check_docs.sections(said) if re.match(r"\d+\.\d+\.\d+", heading)]
+                after = [heading for heading, _ in check_docs.sections(body)]
+                self.assertEqual(after, released[:1])
+                self.assertTrue(said[said.index(body) + len(body):].lstrip().startswith(
+                    f"## {released[1]}" if released[1:] else ""), "the entry is whole")
+
+    def test_only_a_real_closing_fence_and_a_real_heading_bound_the_entry(self):
+        for name, said in (
+                ("backticks indented as code", "```\n    ```\n## Still the example\n```"),
+                ("quoted backticks in a fence", "```\n> ```\n## Still the example\n```"),
+                ("a fence marker in a comment", "<!--\n```\n-->\n\n- New."),
+                ("a comment opened after text", "- New. <!-- not yet:\n~~~\n-->"),
+                ("an indented closing fence", "```\nx\n   ```"),
+                ("a fence in a list", "- ```\n  x\n  ```"),
+                ("a fence in a quote", "> ```\n> x\n> ```"),
+                ("a fence under a list item", "- New.\n\n  ```\n  x\n     ```"),
+                ("backticks four spaces in, below an indented fence", "   ```\n    ```\n## Still the example\n   ```"),
+                ("a comment's end between backticks", "<!-- ` --> `\n\n```\n## Still the example\n```\n\n<!-- on -->")):
+            entry = f"## 1.0.0 (preview)\n\n{said}"
+            with self.subTest(name):
+                code, calls, _ = self.draft_from(f"# Changelog\n\n{entry}\n\n## 0.9.0 (preview)\n\n- Old.\n")
+                self.assertEqual(code, 0)
+                self.assertIn(f" -f body={entry} --jq .id\n", "\n".join(calls))
+
+    def test_a_package_without_the_versions_changelog_entry_gets_no_draft(self):
+        for name, changelog in (("no changelog", None), ("an empty one", ""),
+                                ("other versions", CHANGELOG.replace("## 1.0.0 ", "## 1.0.01 ")),
+                                ("a smaller heading", CHANGELOG.replace("## 1.0.0 ", "### 1.0.0 ")),
+                                ("only an example", f"# Changelog\n\n```\n{CHANGELOG.replace('```', '')}```\n")):
+            for dry_run in ("true", "false"):
+                with self.subTest(name, dry_run=dry_run):
+                    code, calls, outputs = self.draft_from(changelog, DRY_RUN=dry_run)
+                    self.assertNotEqual(code, 0)
+                    self.assertFalse([call for call in calls if "/releases" in call], "it creates no draft")
+                    self.assertTrue([call for call in calls if call.startswith("::error::") and "1.0.0" in call])
+                    self.assertEqual(outputs, {})
+        # The draft step refuses too, so that no draft holds GitHub's list alone.
+        code, calls, outputs = run(step(self.jobs[self.draft], "-F draft=true"), NOTES="")
+        self.assertNotEqual(code, 0)
+        self.assertFalse([call for call in calls if "/releases" in call])
+        self.assertEqual(outputs, {})
 
     def test_only_the_approved_job_holds_the_app_key_and_no_job_writes_more_than_it_needs(self):
         body = self.jobs[self.release]

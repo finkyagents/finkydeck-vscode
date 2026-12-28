@@ -268,12 +268,14 @@ version leaves out both lines and all between them, so keep the notice whole and
 ## Releases
 
 A maintainer releases from `main` by running the `release` workflow by hand; it never runs from a tag. It
-builds the `.vsix` once on macOS, checks it against the commit, attests it, and puts it in a draft release. Then it waits for a reviewer
-to approve the `release` environment. Once approved, it publishes that same file to the Marketplace by
-Trusted Publishing, with no stored token. Last, the release App publishes the draft, restating its tag,
-commit and prerelease flag, which creates the `v<version>` tag at the commit built; immutable releases then
-lock the tag and the file. A changed draft or a `v<version>` tag that is already there stops the run before
-the Marketplace and again before the draft is published, and the published tag must name the commit built.
+builds the `.vsix` once on macOS, checks it against the commit, attests it, and puts it in a draft release.
+The draft's notes start with the version's entry in the package's changelog, before GitHub's list of pull
+requests, and a package without that entry gets no draft. Then the run waits for a reviewer to approve the
+`release` environment. Once approved, it publishes that same file to the Marketplace by Trusted Publishing,
+with no stored token. Last, the release App publishes the draft, restating its tag, commit and prerelease
+flag, which creates the `v<version>` tag at the commit built; immutable releases then lock the tag and the
+file. A changed draft or a `v<version>` tag that is already there stops the run before the Marketplace and
+again before the draft is published, and the published tag must name the commit built.
 
 Before the first run, a repository admin sets up what the workflow cannot read:
 

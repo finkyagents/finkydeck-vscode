@@ -1,6 +1,7 @@
 """Check the documents' links, and before a release the package they go out with:
     python3 scripts/check_docs.py                          the documents as they are; the gate runs this
     python3 scripts/check_docs.py --vsix FILE [--tag TAG]  also FILE, a built .vsix, against the commit checked out
+    python3 scripts/check_docs.py --notes FILE             print the changelog entry FILE, a built .vsix, has for its version
 It reads files and local git only. A link to this repository at the version's tag is read against the checkout, since
 the tag is made only when the release is published. Each problem is one line: the page, the target and what to do."""
 
@@ -30,9 +31,11 @@ ENTRIES = ("getting-started.md", "getting-started/agent-assisted-setup.md", "fir
 NOTICE = re.compile(r"^<!-- development-notice:start -->\n(.*?)^<!-- development-notice:end -->\n", re.MULTILINE | re.DOTALL)
 
 FENCE = re.compile(r"[\s>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}(?=[^`]*$)|~{3,})")
-LIST_ITEM = re.compile(r"[ \t]*(?:[-*+]|\d+[.)])[ \t]")
+LIST_ITEM = re.compile(r"[ \t]*(?:[-*+]|\d+[.)])[ \t]+")
 CODE_SPAN = re.compile(r"(?<![`\\])(`+)(?!`)(?:(?!\n[ \t]*\n).)*?(?<!`)\1(?!`)", re.DOTALL)
 COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+# Read from left to right, so that whichever opens first holds the other: a code span, or a comment.
+SPAN_OR_COMMENT = re.compile(rf"{CODE_SPAN.pattern}|<!--(?:.*?-->)?", re.DOTALL)
 TITLE = r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))"""
 # From the end of the label, so that a picture inside a link hides neither address. One line ending may come first.
 INLINE = re.compile(rf"(?:(?P<image>!)\[[^\[\]]*)?(?<!\\)\]\([ \t]*(?:\n[ \t]*)?(?P<to>{vsix.DESTINATION})(?:\s+{TITLE})?\s*\)")
@@ -92,23 +95,61 @@ def blank(match):
     return re.sub(r"[^\n]", " ", match[0])
 
 
+def closes(line, opened, column):
+    """Whether `line` ends the fenced block that `opened`, a FENCE match, began: the same mark, no shorter, in as many
+    quotes, and indented at most three spaces past the margin of what holds the block: a list item's text, which starts
+    at `column`, or else the page or its quote. Any other line of backticks is part of the block."""
+    fence, before = opened[1], opened.string[:opened.start(1)]
+    closing = re.fullmatch(rf"([\s>]*){re.escape(fence[0])}{{{len(fence)},}}\s*", line)
+    if not closing or closing[1].count(">") != before.count(">"):
+        return False
+    opener = re.sub(r"^(?:\s*>)+ ?", "", before).expandtabs(4)
+    if opener.strip():  # a list marker on the opener's own line
+        margin = len(opener)
+    else:
+        margin = column if len(opener) >= column else 0
+        if len(opener) > margin + 3:  # deeper than a fence goes, in a list whose margin is not known
+            margin = len(opener)
+    return len(re.sub(r"^(?:\s*>)+ ?", "", closing[1]).expandtabs(4)) <= margin + 3
+
+
+def open_comment(line, inside):
+    """Whether a comment is still open where `line` ends. One quoted in a code span opens none."""
+    if inside:
+        if "-->" not in line:
+            return True
+        line = line.partition("-->")[2]
+    return any(match[0] == "<!--" for match in SPAN_OR_COMMENT.finditer(line))
+
+
 def without_blocks(text):
     """The text with its code blocks blanked out. An indented line is code only after a blank line or a heading, and
-    never in a list, where it can be the item's own text: a link there is better checked than missed."""
-    kept, fence, may_start, listed = [], "", True, False
-    for line in text.splitlines(keepends=True):
+    never in a list, where it can be the item's own text: a link there is better checked than missed. A comment's lines
+    are kept as they are, so that a fence marked in one opens no block."""
+    kept, fence, may_start, listed, commented = [], None, True, False, False
+    column = 0  # where the text of the last list item starts
+    lines = text.splitlines(keepends=True)
+    last_closed = max((number for number, line in enumerate(lines) if "-->" in line), default=0)
+    for number, line in enumerate(lines):
         code = True
-        if fence:
-            if re.fullmatch(rf"[\s>]*{re.escape(fence[0])}{{{len(fence)},}}\s*", line):
-                fence = ""
+        if commented:
+            code, commented = False, open_comment(line, True)
+        elif fence:
+            if closes(line, fence, column if listed else 0):
+                fence = None
         elif opened := FENCE.match(line):
-            fence = opened[1]
+            fence = opened
+            if len(line) - len(line.lstrip()) < column:  # it ends the list item
+                column = 0
         elif not line.strip():
             may_start = True
         elif listed or not may_start or not re.match(r" {4}|\t", line):
             code, heading = False, line.startswith("#")
-            listed = bool(LIST_ITEM.match(line)) or (listed and (line[0] in " \t" or not (may_start or heading)))
+            item = LIST_ITEM.match(line)
+            listed = bool(item) or (listed and (line[0] in " \t" or not (may_start or heading)))
+            column = len(item[0].expandtabs(4)) if item else column if listed else 0
             may_start = heading
+            commented = number < last_closed and open_comment(line, False)  # a "<!--" nothing closes is text
         kept.append(re.sub(r"[^\n]", " ", line) if code else line)
     return "".join(kept)
 
@@ -373,17 +414,41 @@ def identity(tree, file, packed, tag):
             yield f"{name}: it is not what this commit holds; build the package from this commit"
 
 
+def sections(text):
+    """Each "##" entry of a changelog: its heading, and the whole of it as written. A "##" line in a code block or in a
+    comment starts none."""
+    found = list(re.finditer(r"^ {0,3}##[ \t]+(.*?)[ \t]*$", COMMENT.sub(blank, without_blocks(text)), re.MULTILINE))
+    for heading, after in zip(found, [*found[1:], None], strict=False):
+        yield heading[1], text[heading.start():after.start() if after else len(text)].rstrip()
+
+
+def print_notes(file):
+    """Prints the entry that the changelog in the package `file` has for the version its name gives; 1 if none."""
+    version = file.stem.rpartition("-")[2]
+    with zipfile.ZipFile(file) as archive:
+        changelog = archive.read("extension/CHANGELOG.md").decode() if "extension/CHANGELOG.md" in archive.namelist() else ""
+    for heading, entry in sections(changelog):
+        if heading.split()[:1] == [version]:
+            print(entry)
+            return 0
+    print(f"{file.name}: extension/CHANGELOG.md has no entry for {version}", file=sys.stderr)
+    return 1
+
+
 def notes(tree, text):
     """Whether the packaged changelog opens with the version's own entry, that says something, and keeps nothing under
     Unreleased, wherever that is."""
     due = tree.package["version"] + (" (preview)" if tree.package.get("preview") else "")
-    entries = re.split(r"^ {0,3}##[ \t]+(.*?)[ \t]*$", COMMENT.sub(blank, without_blocks(text)), flags=re.MULTILINE)[1:]
-    if not entries or entries[0] != due:
-        yield f"extension/CHANGELOG.md: {entries[0] if entries else 'no entry'}: the newest entry must be ## {due}; finish it"
-    elif not entries[1].strip():
+    # Code and comments say nothing, so an entry that holds only those is empty.
+    entries = [(heading, COMMENT.sub(blank, without_blocks(entry)).partition("\n")[2].strip())
+               for heading, entry in sections(text)]
+    newest, said = entries[0] if entries else ("no entry", "")
+    if newest != due:
+        yield f"extension/CHANGELOG.md: {newest}: the newest entry must be ## {due}; finish it"
+    elif not said:
         yield f"extension/CHANGELOG.md: ## {due}: the entry is empty; say what a user notices"
-    for heading, body in zip(entries[::2], entries[1::2], strict=True):
-        if "unreleased" in heading.lower() and body.strip():
+    for heading, body in entries:
+        if "unreleased" in heading.lower() and body:
             yield f"extension/CHANGELOG.md: ## {heading}: it still has notes; move them into ## {due}"
 
 
@@ -404,9 +469,12 @@ def main(argv=None, root=ROOT):
     parser = argparse.ArgumentParser(description="Check the documents' links, and a built package against its commit.")
     parser.add_argument("--vsix", type=Path, metavar="FILE", help="the built package to release from this commit")
     parser.add_argument("--tag", help="the tag it is to be released under")
+    parser.add_argument("--notes", type=Path, metavar="FILE", help="print a built package's changelog entry for its version")
     args = parser.parse_args(argv)
     if args.tag is not None and not args.vsix:
         parser.error("--tag needs --vsix")
+    if args.notes:
+        return print_notes(args.notes)
     try:
         problems = list(release(root, args.vsix, args.tag) if args.vsix else documents(Tree(root)))
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
