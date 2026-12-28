@@ -72,7 +72,8 @@ def project(repo, names, fields):
     if found["owner"]["__typename"] != "User":
         raise Hold(f"{repo} belongs to an organization, whose boards are its GitHub Projects")
     def single(name):
-        return {"__typename": "ProjectV2SingleSelectField", "id": f"label-{name}", "name": fields[name], "options": options(names[name])}
+        # isLabel is the deck's own mark: such a field is not listed among the single-select fields of a Projects board.
+        return {"__typename": "ProjectV2SingleSelectField", "isLabel": True, "id": f"label-{name}", "name": fields[name], "options": options(names[name])}
     return {"id": found["id"], "number": f"{MARK}{repo.split('/')[1].lower()}", "title": found["nameWithOwner"].split("/")[1],
             "url": f"{found['url']}/issues", "closed": found["isArchived"], "updatedAt": found["updatedAt"], "owner": found["owner"]["login"],
             "repositories": {"nodes": [{"nameWithOwner": found["nameWithOwner"]}]},
@@ -119,7 +120,7 @@ def item(issue, names, fields):
     labels = labels_of(issue)
     status = column(labels, issue["state"], names)
     def values(kind, chosen):
-        return {"nodes": [{"__typename": kind, "name": name, "optionId": options([name])[0]["id"], "field": {"name": fields[field]}}
+        return {"nodes": [{"__typename": kind, "name": name, "optionId": options([name])[0]["id"], "field": {"name": fields[field], "isLabel": True}}
                           for field, name in chosen.items() if name]}
     return {"id": issue["id"], "type": "ISSUE", "isArchived": False, "project": {"id": issue["repository"]["id"]},
             "fieldValues": values("ProjectV2ItemFieldSingleSelectValue", {"status": status, "size": carried(labels, names["size"])}),

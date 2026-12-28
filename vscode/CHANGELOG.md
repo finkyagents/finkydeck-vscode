@@ -13,6 +13,9 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   [Slow requests](../docs/api.md#slow-requests).
 - Changing `finkydeck.url` or `finkydeck.home` takes the last deck's tasks off the screen at once, and nothing it
   still answers is shown.
+- A card on a board with many fields no longer loses its Status or Size: the deck read only the first 20 values of a card.
+- `GET /api/board` answers every single-select field of a Projects board, and the option each card has in it. See
+  [the API](../docs/api.md#the-board).
 
 ## 0.4.0 (preview)
 

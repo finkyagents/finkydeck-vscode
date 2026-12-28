@@ -94,7 +94,7 @@ SCHEMA = """query BoardSchema($login: String!, $number: Int!) {{
   repositoryOwner(login: $login) {{ login ... on ProjectV2Owner {{ projectV2(number: $number) {{
     {project}
     workflows(first: 30) {{ nodes {{ name number enabled }} }}
-    fields(first: 50) {{ nodes {{ __typename
+    fields(first: 100) {{ nodes {{ __typename
       ... on ProjectV2FieldCommon {{ id name dataType }}
       ... on ProjectV2SingleSelectField {{ isIssueField options {{ id name }}{issue_field} }}
       ... on ProjectV2IterationField {{ configuration {{ iterations {{ id title startDate duration }} }} }} }} }}
@@ -106,11 +106,13 @@ SCHEMA_QUERY = SCHEMA.format(project=PROJECT, issue_field=ISSUE_FIELD)
 # it the whole query: the board is then read without it, and shows no Priority.
 SCHEMA_QUERY_BARE = SCHEMA.format(project=PROJECT, issue_field="")
 NOT_ACCESSIBLE = "Resource not accessible by integration"
-ITEM_FIELDS = """fragment Item on ProjectV2Item {
-  id type updatedAt isArchived project { id }
-  fieldValues(first: 20) { nodes { __typename
+# The largest page GitHub gives: a call's points count the pages it asks for, not their size. all_values reads what is past it.
+FIELD_VALUES = """{ pageInfo { hasNextPage endCursor } nodes { __typename
     ... on ProjectV2ItemFieldSingleSelectValue { name optionId field { ... on ProjectV2FieldCommon { id name } } }
-    ... on ProjectV2ItemFieldIterationValue { title iterationId field { ... on ProjectV2FieldCommon { id name } } } } }
+    ... on ProjectV2ItemFieldIterationValue { title iterationId field { ... on ProjectV2FieldCommon { id name } } } } }"""
+ITEM_FIELDS = f"""fragment Item on ProjectV2Item {{
+  id type updatedAt isArchived project {{ id }}
+  fieldValues(first: 100) {FIELD_VALUES}""" + """
   content { __typename
     ... on DraftIssue { title body updatedAt }
     ... on Issue { """ + issue_board.ISSUE_FIELDS + """
@@ -125,6 +127,8 @@ ITEMS_QUERY = """query BoardItems($id: ID!, $after: String, $query: String) {
 }
 """ + ITEM_FIELDS
 ITEM_QUERY = "query BoardItem($id: ID!) { node(id: $id) { ...Item } }\n" + ITEM_FIELDS
+VALUES_QUERY = f"""query BoardItemValues($id: ID!, $after: String) {{
+  node(id: $id) {{ ... on ProjectV2Item {{ fieldValues(first: 100, after: $after) {FIELD_VALUES} }} }} }}"""
 STAMP_QUERY = """query BoardStamp($id: ID!) {
   node(id: $id) { ... on ProjectV2 { updatedAt closed items(first: 1) { totalCount }
     repositories(first: 20) { nodes { nameWithOwner
@@ -506,6 +510,9 @@ def schema_of(project, own=False):
         "iteration": iteration and {"id": iteration["id"], "name": iteration["name"], "options": [
             {"id": item["id"], "name": item["title"], "start": item.get("startDate"), "days": item.get("duration")}
             for item in ((iteration.get("configuration") or {}).get("iterations") or [])]},
+        # Every single-select field the board itself has, Status and Size among them. A label is no field.
+        "selects": [select(field) for field in fields if field.get("__typename") == "ProjectV2SingleSelectField"
+                    and not field.get("isIssueField") and not field.get("isLabel")],
         # Elsewhere Priority is an issue field of the organization, not of the board: setIssueFieldValue writes it.
         "priority": select(single("priority")) if own else priority and select(priority["issueField"]) | {"project_field": priority["id"]},
         "workflows": [flow["name"] for flow in ((project.get("workflows") or {}).get("nodes") or []) if flow and flow.get("enabled")],
@@ -516,11 +523,14 @@ def row_of(node, own=False):
     """One board item as a flat row: an issue, a pull request or a draft. Only an issues board reads `issue_type`.
     `own`: as in schema_of."""
     content = node.get("content") or {}
-    values = {}
+    values, selects = {}, {}
     for value in (node.get("fieldValues") or {}).get("nodes") or []:
-        name = ((value or {}).get("field") or {}).get("name")
+        field = (value or {}).get("field") or {}
+        name = field.get("name")
         if value and value.get("__typename") == "ProjectV2ItemFieldSingleSelectValue" and name:
             values[name] = (value.get("name"), value.get("optionId"))
+            if value.get("optionId") and not field.get("isLabel"):
+                selects[name] = {"id": value["optionId"], "name": value.get("name")}
         elif value and value.get("__typename") == "ProjectV2ItemFieldIterationValue":
             values[" iteration"] = (value.get("title"), value.get("iterationId"))
     issue_fields = {((value.get("field") or {}).get("name")): (value.get("name"), value.get("optionId"))
@@ -536,6 +546,7 @@ def row_of(node, own=False):
         "title": content.get("title") or "", "state": content.get("state") or ("DRAFT" if content else ""),
         "status": status, "status_id": status_id, "priority": priority, "priority_id": priority_id,
         "size": values.get(NAMES["size"], (None,))[0], "iteration": values.get(" iteration", (None,))[0],
+        "selects": selects,
         "assignees": [person["login"] for person in nodes("assignees") if person],
         "labels": [label["name"] for label in nodes("labels") if label],
         "milestone": (content.get("milestone") or {}).get("title"),
@@ -572,6 +583,17 @@ def blockers_read(row):
     return isinstance(row.get("blocked_by"), list)
 
 
+def all_values(key, node):
+    """A Projects board's item with all its field values: those past the first page take a call of 1 point for each more."""
+    values = (node or {}).get("fieldValues") or {}
+    while (values.get("pageInfo") or {}).get("hasNextPage"):
+        found = projects(key, VALUES_QUERY, id=node["id"], after=values["pageInfo"]["endCursor"]).get("node")
+        if not found:
+            raise Hold("GitHub no longer shows an item of the board; it is read again on the next check")
+        values = found["fieldValues"] | {"nodes": values["nodes"] + found["fieldValues"]["nodes"]}
+    return node and node | {"fieldValues": values}
+
+
 def pages(key, project_id, since=None):
     """Every item of a board, or those updated from the day `since` on, 100 at a time, MAX_PAGES at most: (rows by item
     id, how many there are when some were left unread, else 0, the ids of the items of a personal account's board that
@@ -598,7 +620,7 @@ def page(key, project_id, after, since):
     node = projects(key, ITEMS_QUERY, id=project_id, after=after, query=since and f"updated:>={since}").get("node")
     if not node:
         raise Hold("The board is gone, or you can no longer read it")
-    return node["items"]
+    return node["items"] | {"nodes": [all_values(key, item) for item in node["items"]["nodes"]]}
 
 
 def read_schema(key):
@@ -654,8 +676,9 @@ def load_disk(key):
     try:
         entry = json.loads(disk(key).read_text(encoding="utf-8"))
         entry["items"] = {row["item"]: row for row in entry["items"]}
-        if not all("blocked_by" in row for row in entry["items"].values()):
-            entry["full_at"] = 0  # saved before rows kept their blockers: the next sync reads the board whole
+        rows = entry["items"].values()
+        if "selects" not in (entry.get("fields") or {}) or not all("blocked_by" in row and "selects" in row for row in rows):
+            entry["full_at"] = 0  # saved before boards kept these: the next sync reads the board whole
         return {"names": FIRST_NAMES} | entry | {"checked": 0, "error": "", "written": {}}
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -963,7 +986,7 @@ def refresh(key, item):
         issue = issue_board.read(item)
         node = issue and issue_board.item(issue, label_names(key), NAMES)
     else:
-        node = projects(key, ITEM_QUERY, id=item).get("node")
+        node = all_values(key, projects(key, ITEM_QUERY, id=item).get("node"))
     same_signin(key, mark)
     with BOARD_LOCK:
         entry = CACHE.get(key)
@@ -978,15 +1001,20 @@ def refresh(key, item):
 
 def as_written(key, row, field, chosen):
     """A row with the option `chosen` written to its Status or Priority, or None: on an issues board, in its labels too,
-    where one left with no column label shows in the column a read gives it."""
-    labels = row["labels"]
+    where one left with no column label shows in the column a read gives it, and elsewhere among the options chosen in the
+    board's own fields."""
+    labels, kept = row["labels"], {}
     if issue_board.repo_of(key):
         names = label_names(key)
         add, remove = issue_board.swap(labels, names[field], chosen and chosen["name"])
         labels = [label for label in labels if label not in remove] + add
         if field == "status" and chosen is None:
             chosen = issue_board.options([issue_board.column(labels, row["state"], names)])[0]
-    return row | {field: chosen and chosen["name"], f"{field}_id": chosen and chosen["id"], "labels": labels}
+    elif "selects" in row and (field == "status" or own_board(key)):  # an organization's Priority is no field of the board
+        kept["selects"] = {name: value for name, value in row["selects"].items() if name != NAMES[field]}
+        if chosen:
+            kept["selects"][NAMES[field]] = {"id": chosen["id"], "name": chosen["name"]}
+    return row | kept | {field: chosen and chosen["name"], f"{field}_id": chosen and chosen["id"], "labels": labels}
 
 
 def refreshed(key, row, field, chosen, mark):
