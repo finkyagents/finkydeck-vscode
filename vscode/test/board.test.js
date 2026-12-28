@@ -79,7 +79,10 @@ test("Undo of a move from a column the issue had no label for takes the label of
   assert.deepEqual([moves, text], [[ready.id, null], "Moved #5 back to Backlog"]);
 });
 
-// Just enough of a page for media/ui.js and media/board.js: elements that keep their text, children and listeners.
+// Just enough of a page for media/ui.js and media/board.js: elements that keep their text, children and listeners, and
+// which of them has the keyboard's focus.
+/** @type {any} */
+let focused = null;
 class Node {
   constructor(/** @type {string} */ tag) {
     this.tag = tag;
@@ -93,13 +96,21 @@ class Node {
   }
   set textContent(text) { this.children = [text]; }
   get textContent() { return this.children.map((c) => (typeof c === "string" ? c : c.textContent)).join(" "); }
-  setAttribute(/** @type {string} */ name, /** @type {string} */ value) { this.attributes[name] = value; }
+  setAttribute(/** @type {string} */ name, /** @type {string} */ value) {
+    this.attributes[name] = value;
+    if (name === "data-key") this.dataset.key = value;
+  }
   addEventListener(/** @type {string} */ name, /** @type {Function} */ fn) { this.on[name] = fn; }
   append(/** @type {any[]} */ ...nodes) { this.children.push(...nodes); }
   replaceChildren(/** @type {any[]} */ ...nodes) { this.children = nodes; }
-  contains() { return false; }
-  querySelector() { return null; }
-  focus() {}
+  /** @returns {Node[]} */
+  within() { return this.children.flatMap((c) => (c instanceof Node ? [c, ...c.within()] : [])); }
+  contains(/** @type {any} */ node) { return this === node || this.within().includes(node); }
+  querySelector(/** @type {string} */ selector) {
+    const [, key] = /^\[data-key="(.*)"\]$/.exec(selector) || [];
+    return this.within().find((node) => key !== undefined && node.dataset.key === key) || null;
+  }
+  focus() { focused = this; }
   remove() {}
 }
 
@@ -115,7 +126,7 @@ function tab(/** @type {string} */ key, /** @type {(method: string, route: strin
   /** @type {() => void} */
   let dispose = () => {};
   const context = vm.createContext({
-    document: { createElement: (/** @type {string} */ tag) => new Node(tag), createTextNode: (/** @type {string} */ text) => text, activeElement: null,
+    document: { createElement: (/** @type {string} */ tag) => new Node(tag), createTextNode: (/** @type {string} */ text) => text, get activeElement() { return focused; },
                 getElementById: (/** @type {string} */ id) => (id === "root" ? root : null), querySelectorAll: () => [], body: new Node("body") },
     acquireVsCodeApi: () => ({ getState: () => kept, setState: (/** @type {any} */ state) => { kept = state; }, postMessage: (/** @type {any} */ message) => receive(message) }),
     addEventListener: (/** @type {string} */ _name, /** @type {any} */ heard) => { toView = heard; }, CSS: { escape: String }, setTimeout: () => 0, clearTimeout() {},
@@ -124,7 +135,7 @@ function tab(/** @type {string} */ key, /** @type {(method: string, route: strin
   const listener = () => ({ dispose() {} });
   const panel = { title: "", visible: true, onDidChangeViewState: listener, onDidDispose: (/** @type {() => void} */ end) => { dispose = end; }, webview: {
     asWebviewUri: () => "", postMessage: (/** @type {any} */ data) => toView({ data }), onDidReceiveMessage: (/** @type {any} */ heard) => { receive = heard; } } };
-  const host = boardHost.create(/** @type {any} */ ({ extensionUri: {}, subscriptions: [], globalState: { get: () => undefined } }),
+  const host = boardHost.create(/** @type {any} */ ({ extensionUri: {}, subscriptions: [], globalState: { get: () => undefined, update: async () => {} } }),
                                 { call, state: () => null, openTask() {}, attach() {}, refresh: async () => {}, changed() {} });
   vscode.serializer.deserializeWebviewPanel(panel, { key });
   for (const file of ["ui.js", "board.js"]) {
@@ -430,4 +441,127 @@ test("Run sends the place that was chosen, exactly as the deck listed it, and no
   const item = { item: "PVTI_8", kind: "dev" };
   assert.deepEqual(sent, [{ ...item, destination: code }, { ...item, destination: plans }, item].map((body) => ["/api/board/run", body]));
   assert.deepEqual(offered, ["Implement #8"]);
+});
+
+const click = { stopPropagation() {} };
+// A board's tab as a person filters it: its toolbar's controls, the filters applied and the cards shown.
+async function filtering(/** @type {any} */ t, /** @type {(route: string) => any} */ board, /** @type {any} */ saved = {}) {
+  const shown = tab("solo/4", async (_method, route) => (route === "/api/boards"
+    ? { boards: [{ key: "solo/4", title: "Lantern" }, { key: "solo/5", title: "Bare" }], problems: [] } : structuredClone(board(route))), saved);
+  t.after(shown.dispose);
+  await shown.settle();
+  const at = (/** @type {string} */ key) => /** @type {any} */ (shown.root.querySelector(`[data-key="${key}"]`));
+  const keys = (/** @type {string} */ start) => shown.root.within().map((node) => node.dataset.key || "").filter((key) => key.startsWith(start));
+  const press = async (/** @type {string} */ key) => { at(key).on.click(click); await shown.settle(); };
+  const choose = async (/** @type {string} */ key, /** @type {string} */ value) => {
+    Object.assign(at(`filter-${key}`), { value });
+    at(`filter-${key}`).on.change();
+    await shown.settle();
+  };
+  const panel = () => /** @type {any} */ (shown.root.within().find((node) => node.attributes.id === at("filters").attributes["aria-controls"]));
+  const seen = () => ({
+    cards: keys("card-").map((key) => Number(key.replace("card-PVTI_", ""))).sort(),
+    count: (/(\d+(?: of \d+)?) cards?\b/.exec(shown.root.textContent) || [])[1],
+    applied: keys("applied-").map((key) => at(key).textContent.trim()), button: at("filters").textContent.trim().replace(/\s+/g, " "),
+    open: [at("filters").attributes["aria-expanded"], !("hidden" in panel().attributes)],
+  });
+  return { ...shown, webview: shown.panel.webview, controls: panel, at, keys, press, choose, seen };
+}
+
+const filterRows = [
+  { ...privateRow(1, "Red lamp"), assignees: ["sam"], milestone: "Beta", priority: "High" },
+  { ...privateRow(2, "Red door"), milestone: "Beta", priority: "Low" },
+  { ...privateRow(3, "Red roof"), assignees: ["sam"], milestone: "1.0" },
+  { ...privateRow(4, "Blue lamp"), assignees: ["sam"], milestone: "Beta" }];
+const filterBoard = { ...soloBoard(...filterRows), viewer: "sam",
+  fields: { status: { options: [{ id: "s0", name: "Backlog" }] }, priority: { options: [{ id: "p1", name: "High" }, { id: "p2", name: "Low" }] } } };
+
+test("filters chosen and then collapsed stay in view, and removing one or clearing them keeps the cards and count agreeing", async (t) => {
+  const board = await filtering(t, () => filterBoard, { filter: { q: "red" } });
+  assert.deepEqual(board.seen(), { cards: [1, 2, 3], count: "3 of 4", applied: [], button: "Filters", open: ["false", false] });
+  await board.press("filters");
+  await board.choose("assignee", "me");
+  await board.choose("milestone", "Beta");
+  const both = { cards: [1], count: "1 of 4", applied: ["Assignee: Me (sam)", "Milestone: Beta"], button: "Filters 2" };
+  assert.deepEqual(board.seen(), { ...both, open: ["true", true] });
+  await board.press("filters");
+  assert.deepEqual(board.seen(), { ...both, open: ["false", false] });
+  assert.equal(board.at("board-search").attributes.value, "red");
+
+  board.at("applied-assignee-me").focus();
+  await board.press("applied-assignee-me");
+  assert.deepEqual(board.seen(), { cards: [1, 2], count: "2 of 4", applied: ["Milestone: Beta"], button: "Filters 1", open: ["false", false] });
+  assert.equal(focused, board.at("applied-milestone-Beta"), "the focus goes to the selection beside the one removed");
+  await board.press("filters-clear");
+  assert.deepEqual(board.seen(), { cards: [1, 2, 3, 4], count: "4", applied: [], button: "Filters", open: ["false", false] });
+  assert.equal(focused, board.at("filters"));
+  assert.equal(board.at("filters-clear"), null);
+});
+
+test("a filter holding several values shows and counts each, and each is removed by itself", async (t) => {
+  const board = await filtering(t, () => filterBoard);
+  const post = board.webview.postMessage;
+  /** @type {any} */
+  let last;
+  board.webview.postMessage = (/** @type {any} */ data) => { last = data; post(data); };
+  board.host.settingsChanged();
+  last.view.filter = { ...last.view.filter, milestone: ["Beta", "1.0"], priority: ["High"] };
+  post(last);
+  assert.deepEqual(board.seen().applied, ["Priority: High", "Milestone: Beta", "Milestone: 1.0"]);
+  assert.equal(board.seen().button, "Filters 3");
+  board.at("applied-milestone-Beta").on.click(click);
+  const { milestone, priority } = board.state().filter;
+  assert.deepEqual([[...milestone], [...priority]], [["1.0"], ["High"]]);
+});
+
+test("a filter changed before the extension has answered for the last one keeps both", async (t) => {
+  const board = await filtering(t, () => filterBoard);
+  board.webview.postMessage = () => {}; // its answers are still on their way
+  await board.choose("assignee", "me");
+  await board.choose("milestone", "Beta");
+  const { assignee, milestone } = board.state().filter;
+  assert.deepEqual([assignee, milestone], ["me", "Beta"]);
+});
+
+test("a filter the board offers no choice for is absent and hides no card, and its selection applies again where there is one", async (t) => {
+  const bare = { ...soloBoard(privateRow(5, "Plain"), privateRow(6, "Simple")), project: { key: "solo/5", title: "Bare", repos: ["solo/notes"] } };
+  const saved = { priority: "High", milestone: "Beta", epic: "solo/notes#9", kind: "research" };
+  const board = await filtering(t, (route) => (route.endsWith("number=5") ? bare : filterBoard), { filter: { milestone: "Beta" } });
+  assert.deepEqual(board.keys("filter-"), ["filter-assignee", "filter-priority", "filter-milestone"]);
+  assert.deepEqual(board.seen().cards, [1, 2, 4]);
+  await board.host.send("solo/4", { command: "filter", filter: saved });
+  assert.deepEqual(board.seen().applied, ["Priority: High", "Milestone: Beta"]);
+  assert.deepEqual(board.seen().cards, [1]);
+
+  board.at("board-pick").value = "solo/5";
+  board.at("board-pick").on.change();
+  await board.settle();
+  assert.deepEqual(board.keys("filter-"), ["filter-assignee"]);
+  assert.deepEqual(board.seen(), { cards: [5, 6], count: "2", applied: [], button: "Filters", open: ["false", false] });
+  assert.equal(board.at("filters-clear"), null);
+  await board.host.send("solo/5", { command: "pick", key: "solo/4" });
+  await board.settle();
+  assert.deepEqual([board.seen().cards, board.seen().applied], [[1], ["Priority: High", "Milestone: Beta"]]);
+});
+
+test("a selection the board has no card for stays in view, so the empty board says why", async (t) => {
+  const board = await filtering(t, () => filterBoard, { filter: { milestone: "Alpha" } });
+  assert.deepEqual([board.seen().cards, board.seen().count, board.seen().applied], [[], "0 of 4", ["Milestone: Alpha"]]);
+  assert.equal(board.at("filter-milestone").value, "Alpha");
+  assert.match(board.at("filter-milestone").textContent, /Alpha/);
+});
+
+test("Escape collapses the filters and returns the focus; a refresh and a reopened tab keep them as they were", async (t) => {
+  const board = await filtering(t, () => filterBoard);
+  await board.press("filters");
+  await board.choose("priority", "Low");
+  board.host.boardChanged("solo/4");
+  await board.settle();
+  assert.deepEqual(board.seen().open, ["true", true]);
+  const again = await filtering(t, () => filterBoard, structuredClone(board.state()));
+  assert.deepEqual(again.seen(), { cards: [2], count: "1 of 4", applied: ["Priority: Low"], button: "Filters 1", open: ["true", true] });
+  again.at("filter-priority").focus();
+  again.controls().on.keydown({ key: "Escape", preventDefault() {} });
+  assert.deepEqual(again.seen().open, ["false", false]);
+  assert.equal(focused, again.at("filters"));
 });

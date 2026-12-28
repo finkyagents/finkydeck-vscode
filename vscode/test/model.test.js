@@ -414,6 +414,19 @@ test("switching the grouping while the board has no Priority keeps the saved Pri
   assert.deepEqual(numbers(model.boardView(rows, flat.filter, { fields })), [1]);
 });
 
+test("a saved kind, milestone or epic filter is set aside while no card on the board has one, and kept for when one does", () => {
+  const plain = [card(1), card(2)];
+  const saved = { kind: "research", milestone: "M1", epic: "o/fund#9" };
+  const off = model.boardView(plain, saved, { fields });
+  assert.deepEqual([off.shown, off.total], [2, 2]);
+  assert.deepEqual([off.filter.kind, off.filter.milestone, off.filter.epic], ["research", "M1", "o/fund#9"]);
+  const parent = { number: 9, title: "Epic" };
+  const rows = [...plain, card(3, { labels: ["kind:research"], milestone: "M1", parent }), card(4, { milestone: "M2" })];
+  assert.deepEqual(model.boardView(rows, off.filter, { fields }).columns.flatMap((c) => c.rows.map((r) => r.number)), [3]);
+  // A board that has milestones, but not this one, still applies it: the webview shows the selection to remove.
+  assert.equal(model.boardView([card(4, { milestone: "M2" })], { milestone: "M1" }, { fields }).shown, 0);
+});
+
 test("Done shows its twenty newest unless asked for all", () => {
   const rows = Array.from({ length: 25 }, (_, i) => card(i + 1, { status_id: "s-done", status: "Done", updated: `2026-11-01T00:00:${String(i).padStart(2, "0")}Z` }));
   const done = model.boardView(rows, {}, { fields }).columns[3];

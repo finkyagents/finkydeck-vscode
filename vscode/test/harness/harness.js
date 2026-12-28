@@ -6,7 +6,8 @@
 // this file, with a `module` shim) that the extension gives them, and the board is laid out with it too.
 // ?variant= picks a made-up state (preview, paused, setup, stopped, slow, slow-start: slow since the window opened, polling, empty, restart, github, github-app, github-access, github-board, github-board-ended,
 // missing: Claude Code in use but not installed; copilot: nothing but Copilot in use; hold: Claude's window full),
-// ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves.
+// ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves. ?stale=1 shows a board GitHub no longer
+// answers for, and ?state=<JSON> opens a view with the state VS Code kept for it (window.harness.state() gives it).
 // Every message the view sends is kept in window.harness.sent; VS Code's notices and modals show as a box
 // in the corner and are kept in window.harness.notices. Fixtures are made up: nothing here comes from a
 // real project. The one exception is ?data=zz-<name>.json on the board or task page, a saved answer from a
@@ -252,7 +253,8 @@
       viewer: harness.viewer || "you", fields: { status: statusOptions(), priority: fields.priority ? fields.priority.options : [] },
       epics: model.epicOptions(rows),
       view: model.boardView(shown, filter, { fields, viewer: harness.viewer || "you" }), badges: model.boardBadges(rows, state.tasks),
-      keepGoing, synced: NOW - 40, stale: false, error: "", problem: "", notice: typeof boardNotice === "string" ? boardNotice : "",
+      keepGoing, synced: NOW - 40, stale: params.has("stale"),
+      error: params.has("stale") ? "GitHub did not answer: could not resolve host api.github.com" : "", problem: "", notice: typeof boardNotice === "string" ? boardNotice : "",
       hidden: model.boardHidden(boardHidden, boardPartial === true), partial: boardPartial === true,
     });
   }
@@ -451,7 +453,7 @@
   }
 
   const HOSTS = { sidebar: sidebarHost, board: boardHost, task: taskHost, form: formHost, settings: settingsHost };
-  let kept = null;
+  let kept = JSON.parse(params.get("state") || "null");
   window.acquireVsCodeApi = () => ({
     postMessage(message) {
       harness.sent.push(JSON.parse(JSON.stringify(message)));
