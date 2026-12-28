@@ -402,6 +402,18 @@ test("changing another filter while the board has no Priority keeps the saved Pr
   assert.deepEqual(numbers(model.boardView(rows, { ...grouped.filter, lanes: false }, { fields })), [1]);
 });
 
+test("switching the grouping while the board has no Priority keeps the saved Priority filter for when it returns", () => {
+  const rows = [card(1, { priority: "High", priority_id: "p-high" }), card(2), card(3, { priority: "Low", priority_id: "p-low" })];
+  const numbers = (view) => view.columns.flatMap((c) => c.rows.map((r) => r.number)).sort();
+  const bare = { status: fields.status, priority: null };
+  const off = model.boardView(rows, { priority: "High" }, { fields: bare });
+  const grouped = model.boardView(rows, { ...off.filter, group: "epic" }, { fields: bare });
+  assert.deepEqual(grouped.lanes.map((l) => l.key), ["none"]);
+  const flat = model.boardView(rows, { ...grouped.filter, group: "status" }, { fields: bare });
+  assert.equal(flat.lanes, null);
+  assert.deepEqual(numbers(model.boardView(rows, flat.filter, { fields })), [1]);
+});
+
 test("Done shows its twenty newest unless asked for all", () => {
   const rows = Array.from({ length: 25 }, (_, i) => card(i + 1, { status_id: "s-done", status: "Done", updated: `2026-11-01T00:00:${String(i).padStart(2, "0")}Z` }));
   const done = model.boardView(rows, {}, { fields }).columns[3];
@@ -428,12 +440,35 @@ test("board filters: search, me or unassigned, kind, priority, milestone and epi
   assert.equal(model.boardFilter({ epic: "9" }).epic, "");  // a bare number names no one epic
   assert.deepEqual(model.boardFilter({ q: 5, assignee: "boss", epic: "x", lanes: "yes", extra: 1, laneDone: "o/fund#4", finished: 1, readiness: "on" }),
                    { q: "", assignee: "", kind: "", priority: "", milestone: "", epic: "", lanes: false, allDone: false, laneDone: [], finished: false,
-                     readiness: false });
+                     readiness: false, group: "status" });
   assert.deepEqual(model.boardFilter({ laneDone: ["o/fund#4", "none", "o/fund#4", "4", 7, "<b>#1"] }).laneDone, ["o/fund#4", "none"]);
   const values = model.boardView(rows, {}, { fields }).values;
   assert.deepEqual([values.kind, values.priority, values.milestone, values.epic],
                    [["epic", "implementation", "research"], ["Urgent", "High", "Low"], ["M1"],
                     [{ key: "o/fund#9", repo: "o/fund", number: 9, title: "Epic", label: "#9" }]]);
+});
+
+test("a board's grouping is read from its value or from the on-off key saved before it, and both are written", () => {
+  const read = (saved) => { const { group, lanes } = model.boardFilter(saved); return [group, lanes]; };
+  for (const saved of [{ lanes: true }, { group: "epic" }, { group: "epic", lanes: false }]) assert.deepEqual(read(saved), ["epic", true], JSON.stringify(saved));
+  for (const saved of [undefined, {}, { lanes: false }, { lanes: "yes" }, { group: "status" }, { group: "status", lanes: true }]) {
+    assert.deepEqual(read(saved), ["status", false], JSON.stringify(saved));
+  }
+  // A value this build does not know falls back to the key beside it.
+  assert.deepEqual([read({ group: "size" }), read({ group: "size", lanes: true }), read({ group: 1 })], [["status", false], ["epic", true], ["status", false]]);
+  const written = model.boardFilter({ lanes: true, readiness: true });
+  assert.deepEqual(model.boardFilter(JSON.parse(JSON.stringify(written))), written);
+});
+
+test("a board is laid out alike from either saved shape of its grouping", () => {
+  const rows = [card(4, { sub: { total: 1, completed: 0 } }), card(3, { parent: { number: 4, title: "Engine" } }), card(2)];
+  const view = (filter) => model.boardView(rows, filter, { fields });
+  for (const readiness of [false, true]) {
+    assert.deepEqual(view({ group: "epic", readiness }), view({ lanes: true, readiness }));
+    assert.deepEqual(view({ group: "epic", readiness }).lanes.map((l) => l.key), ["o/fund#4", "none"]);
+    assert.deepEqual(view({ group: "status", readiness }), view({ lanes: false, readiness }));
+    assert.equal(view({ group: "status", readiness }).lanes, null);
+  }
 });
 
 test("on a board of several repositories, epics with one number in two repositories stay two epics", () => {
@@ -583,6 +618,12 @@ test("a board's webview may move, prioritise and run only its own cards, as they
   assert.deepEqual(check({ command: "pick", key: "o/3" }), { command: "pick", key: "o/3" });
   assert.equal(check({ command: "pick", key: "o/4" }), null);  // closed boards are not offered
   assert.equal(check({ command: "filter", filter: { lanes: true } }).filter.lanes, true);
+  assert.equal(check({ command: "filter", filter: { group: "epic" } }).filter.group, "epic");
+  assert.equal(check({ command: "filter", filter: { lanes: true } }).filter.group, "epic");
+  for (const group of ["size", "", "Epic", null, true, ["epic"]]) assert.equal(check({ command: "filter", filter: { group, lanes: true } }), null, String(group));
+  for (const group of ["size", "", "Epic", null, true, ["epic"]]) assert.equal(check({ command: "ready", filter: { group, lanes: true } }), null, String(group));
+  assert.equal(check({ command: "ready", filter: { lanes: true } }).filter.group, "epic");
+  assert.equal(check({ command: "ready", filter: {} }).filter.group, "status");
   assert.equal(check({ command: "detail", item: "PVTI_1" }).row.number, 1);
   for (const bad of [null, "move", { command: "eval" }, { command: "move" }]) assert.equal(check(bad), null);
 });
