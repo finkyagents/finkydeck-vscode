@@ -274,6 +274,36 @@ test("a board read in part says that its counts are of the cards read, and one r
   assert.ok(!labels().some((label) => label.includes("at least")));
 });
 
+test("a readiness column of a board read in part counts the cards read, since a blocker past the cut moves a card out of it", async (t) => {
+  const fields = { status: { options: [{ id: "s0", name: "Backlog" }, { id: "s1", name: "Done" }] } };
+  const epic = { ...privateRow(1, "Engine"), sub: { total: 2, completed: 0 } };
+  const under = { parent: { number: 1, title: "Engine", repo: "solo/notes" } };
+  const waiting = { ...privateRow(2, "Art"), ...under, flow: { state: "blocked", blockers: [{ repo: null, number: 3, state: "OPEN" }] } };
+  const blocker = { ...privateRow(3, "Docs"), ...under, flow: { state: "ready", blockers: [] } };
+  let answer = { ...soloBoard(epic, waiting), fields, partial: true };
+  const shown = tab("solo/4", async (_method, route) => (route === "/api/boards" ? { boards: [], problems: [] } : structuredClone(answer)));
+  t.after(shown.dispose);
+  await shown.settle();
+  await shown.host.send("solo/4", { command: "filter", filter: { lanes: true, readiness: true } });
+  await shown.settle();
+  const text = () => shown.root.textContent.replace(/\s+/g, " ");
+  const columns = (/** @type {any} */ node = shown.root) => (node instanceof Node
+    ? [node.attributes["aria-label"], ...node.children.flatMap(columns)].filter((label) => /, .*\bcards?\b/.test(label || "")) : []);
+  assert.deepEqual(columns(), ["Waits elsewhere, 1 card read"]);
+  assert.match(text(), /Waits elsewhere 1 read /);
+
+  answer = { ...answer, items: [epic, waiting, blocker] };
+  shown.host.boardChanged("solo/4");
+  await shown.settle();
+  assert.deepEqual(columns(), ["Ready, 1 card read", "Next, 1 card read"]);
+
+  answer = { ...answer, partial: false };
+  shown.host.boardChanged("solo/4");
+  await shown.settle();
+  assert.deepEqual(columns(), ["Ready, 1 card", "Next, 1 card"]);
+  assert.doesNotMatch(text(), /\d read\b/);
+});
+
 test("Run sends the place that was chosen, exactly as the deck listed it, and none to a deck that lists none", async (t) => {
   const code = { project: "app", path: "/src/app", repo: "o/app" }, plans = { project: "plans", path: "/src/plans", repo: "solo/notes" };
   /** @type {any[]} */
