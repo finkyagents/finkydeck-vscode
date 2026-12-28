@@ -80,7 +80,7 @@ def manifest(package):
     <GalleryFlags>{flags}</GalleryFlags>
     <Properties>
       <Property Id="Microsoft.VisualStudio.Code.Engine" Value="{escape(package['engines']['vscode'])}"/>
-      <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="workspace"/>
+      <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="{escape(",".join(package['extensionKind']))}"/>
       <Property Id="Microsoft.VisualStudio.Services.Links.Source" Value="{link['source']}"/>
       <Property Id="Microsoft.VisualStudio.Services.Links.Getstarted" Value="{link['source']}"/>
       <Property Id="Microsoft.VisualStudio.Services.Links.GitHub" Value="{link['github']}"/>
