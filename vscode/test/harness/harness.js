@@ -384,7 +384,7 @@
     const message = model.pageMessage(raw, { ...detail, changes: changes.files });
     if (!message) return;
     if (message.command === "ready" || message.command === "refresh") toView({ command: "render", page: model.taskPage(detail) });
-    else if (message.command === "changes") toView({ command: "changes", answer: changes, items: changes.files.map((c) => ({ path: c.path, old_path: c.old_path, ...model.changeItem(c) })) });
+    else if (message.command === "changes") toView({ command: "changes", request: message.request, answer: changes, items: changes.files.map((c) => ({ path: c.path, old_path: c.old_path, ...model.changeItem(c) })) });
     else if (message.command === "log") toView({ command: "log", session: detail.session_id, text: "● Reading src/limits.ts\n● Writing the token bucket\n✔ Tests pass", cut: 0 });
     else notice(`Runs ${message.command}${message.action ? ` ${message.action}` : ""}`);
   }

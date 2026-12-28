@@ -19,7 +19,9 @@
   const TONES = { good: "good", warn: "ask", bad: "bad", active: "run", neutral: "idle" };
   const CLASSES = { "": "btn", secondary: "btn secondary", link: "link-btn", quiet: "btn quiet" };
 
-  const send = (command, extra) => vscode.postMessage({ command, ...extra });
+  // Each request for the changes is numbered: their replies can arrive after a later one was asked for.
+  let asked = 0;
+  const send = (command, extra) => vscode.postMessage({ command, ...extra, ...(command === "changes" ? { request: ++asked } : {}) });
   // Its id says what it does, so that the page, drawn again, finds the button the keyboard was on. A second
   // button that does the same names an id of its own. An id holds no space, and each one is escaped rather
   // than replaced, so that two file names never share an id.
@@ -291,6 +293,7 @@
       if (shown) render();
       else root.replaceChildren(el("p", { class: "callout error", role: "alert" }, problem));
     } else if (message.command === "changes") {
+      if (message.request !== asked) return; // an earlier request's answer, which the latest one's replaces
       files = message.error ? { error: String(message.error) } : { answer: message.answer, items: message.items || [] };
       render();
     } else if (message.command === "log") {

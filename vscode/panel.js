@@ -93,7 +93,7 @@ function create(context, { call, act, attach, refresh, changes }) {
         }
         return undefined;
       case "changes":
-        return sendChanges(page, message.fresh);
+        return sendChanges(page, message.fresh, message.request);
       case "log":
         return sendLog(page, message.fresh);
       case "openChange":
@@ -117,17 +117,17 @@ function create(context, { call, act, attach, refresh, changes }) {
     }
   }
 
-  async function sendChanges(page, fresh) {
+  async function sendChanges(page, fresh, request) {
     if (fresh) changes.reread(page.id); // a session edits files without the task moving: open diffs too
     if (!page.files || fresh) {
       try {
         page.files = await changes.read(page.id);
       } catch (error) {
         page.files = null;
-        return post(page, { command: "changes", error: error.message });
+        return post(page, { command: "changes", request, error: error.message });
       }
     }
-    return post(page, { command: "changes", answer: page.files,
+    return post(page, { command: "changes", request, answer: page.files,
                         items: page.files.files.map((change) => ({ path: change.path, old_path: change.old_path, ...model.changeItem(change) })) });
   }
 

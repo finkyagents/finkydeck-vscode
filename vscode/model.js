@@ -1994,7 +1994,10 @@ function pageMessage(message, task) {
       && (task.actions || []).includes(message.action) ? { command, action: message.action } : null;
   }
   if (command === "ticket") return typeof message.title === "string" ? { command, title: message.title } : null;
-  if (command === "changes" || command === "log") return { command, fresh: message.fresh === true };
+  if (command === "changes" || command === "log") {
+    const request = Number.isSafeInteger(message.request) ? { request: message.request } : {};
+    return { command, fresh: message.fresh === true, ...request };
+  }
   if (command === "openChange") {
     const where = worktreePath(message.path);
     const change = where && (task.changes || []).find((c) => c.path === where);
