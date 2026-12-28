@@ -174,10 +174,11 @@ removed when the board leaves the list.
 The deck reads at most 5,000 items of a board, 100 at a time: the first 5,000 of a Projects board, archived items
 that GitHub lists among them included, and the newest 5,000 issues of a personal account's issues board. When there are
 more, a line above the board says how many the deck read and how many there are. The rest are in no column, and a
-ticket that one of them blocks is left out of Run ready. The counts of cards, on the columns, the header and each
-epic's band, are then of the cards read and end in `+`, as in `12+`. A column of **By readiness** says `12 read`
-instead: a card can move to another of these columns once a blocker is read, so its count can fall. The line, the `+`
-and `read` go once a full read reaches every item.
+ticket that one of them blocks is left out of Run ready. The counts of cards on the columns and the header are then of
+the cards read and end in `+`, as in `12+`. Some of what the board counts can fall as more is read, so it says it is of
+the cards read instead: a column of **By readiness** says `12 read`, an epic's band `2 ready · 1 blocked of the cards
+read`, the folded line `1 epic with every card read in Done`, and an epic's drawer `2 more not among the cards read`.
+The line about items from private repositories says `At least`. All this goes once a full read reaches every item.
 
 ## What the deck writes to GitHub
 

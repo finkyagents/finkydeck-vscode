@@ -125,8 +125,8 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       view: model.boardView(rows, page.filter, { fields: data.fields, viewer: data.viewer, doneShown: boardSettings().doneShown, laneDoneShown: boardSettings().laneDoneShown, doneStatus: data.done_status }), badges,
       keepGoing: data.keep_going && typeof data.keep_going === "object" ? data.keep_going : {},
       synced: data.synced, stale: Boolean(data.stale), error: data.error || "", problem: page.problem,
-      notice: typeof data.notice === "string" ? data.notice : "", hidden: model.boardHidden(data.hidden),
-      partial: data.partial === true, ...extra,
+      notice: typeof data.notice === "string" ? data.notice : "",
+      hidden: model.boardHidden(data.hidden, data.partial === true), partial: data.partial === true, ...extra,
     });
   }
 

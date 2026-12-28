@@ -17,7 +17,7 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 - `GET /api/board` answers every single-select field of a Projects board, and the option each card has in it. See
   [the API](../docs/api.md#the-board).
 - A Projects board of more than 5,000 items says above its cards how many of them the deck read, and the counts of
-  cards on a board read in part end in `+`, or in `read` on a column of **By readiness**. See
+  cards on a board read in part end in `+`, or say they are of the cards read where they can fall. See
   [Boards past 5,000 items](../docs/board.md#boards-past-5000-items).
 
 ## 0.4.0 (preview)

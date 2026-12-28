@@ -135,7 +135,8 @@
             flowChips(r, { short: true }),
             b ? el("span", { class: "badge", "data-tone": b.tone, title: `Deck task #${b.id}: ${b.label}`, "aria-label": `Deck task #${b.id}: ${b.label}`, text: `#${b.id}` }) : null));
       })) : null,
-      sub.missing ? el("p", { class: "muted", text: `${sub.missing} more not on this board.` }) : null,
+      // Past what was read, a sub-issue may well be on the board.
+      sub.missing ? el("p", { class: "muted", text: `${sub.missing} more not ${shown.partial ? "among the cards read" : "on this board"}.` }) : null,
     ];
   }
 
@@ -564,7 +565,9 @@
     const t = lane.tickets;
     if (!t || lane.finished) return null;
     const parts = [[t.ready, "ready"], [t.blocked, "blocked"], [t.guarded, "guarded"], [t.running, "running"]]
-      .filter(([n]) => n).map(([n, what]) => `${counted(n)} ${what}`);
+      .filter(([n]) => n).map(([n, what]) => `${n} ${what}`);
+    // A blocker read later can unblock a ticket, so none of these is a lower bound.
+    const read = shown.partial ? " of the cards read" : "";
     const n = t.batch.length;
     // Keep going: on, the deck starts this epic's ready tickets by itself; its last line says what it did.
     const kept = (shown.keepGoing || {})[lane.parent.item];
@@ -576,7 +579,7 @@
       { kind: "quiet", icon: "sync", title: keepTitle, extra: "toggle lane-keep" }), `lane-keep-${lane.key}`);
     keep.setAttribute("aria-pressed", String(Boolean(kept)));
     return [
-      parts.length ? el("span", { class: "lane-count muted", text: parts.join(" · ") }) : null,
+      parts.length ? el("span", { class: "lane-count muted", text: parts.join(" · ") + read }) : null,
       el("span", { class: "lane-actions" },
         kept && last ? el("span", { class: "lane-last muted", text: last.text, title: `${last.text} (${fullTime(last.at)})` }) : null,
         keep,
@@ -592,7 +595,7 @@
     const count = v.folded || done.length;
     const fold = count && !v.filter.epic
       ? el("div", { class: "lane-fold" },
-          el("span", { class: "muted", text: `${counted(count)} epic${count === 1 && !shown.partial ? "" : "s"} with every card ${shown.partial ? "read " : ""}in Done` }),
+          el("span", { class: "muted", text: `${count} epic${count === 1 ? "" : "s"} with every card ${shown.partial ? "read " : ""}in Done` }),
           keyed(button(v.folded ? "Show" : "Hide", () => setFilter({ finished: !v.filter.finished }), { kind: "link" }), "lanes-finished"))
       : null;
     const nothing = !open.length && !done.length

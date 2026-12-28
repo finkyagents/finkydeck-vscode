@@ -1186,12 +1186,14 @@ function boardChoices(answer) {
 }
 
 // What a board says of the items its sign-in may not read, from GET /api/board's `hidden`, and whether a sign-in that
-// covers private repositories would show them; null when there are none.
-/** @param {any} hidden @returns {{ text: string, widen: boolean } | null} */
-function boardHidden(hidden) {
+// covers private repositories would show them; null when there are none. On a board read in part (`partial`) more may
+// lie past what was read.
+/** @param {any} hidden @param {boolean} [partial] @returns {{ text: string, widen: boolean } | null} */
+function boardHidden(hidden, partial) {
   const count = hidden && Number.isInteger(hidden.count) ? hidden.count : 0;
   if (count < 1) return null;
-  return { text: count === 1 ? "1 item from a private repository can't be shown" : `${count} items from private repositories can't be shown`,
+  const items = count === 1 ? "1 item from a private repository" : `${count} items from private repositories`;
+  return { text: `${partial ? "At least " : ""}${items} can't be shown`,
            widen: hidden.widen === true };
 }
 

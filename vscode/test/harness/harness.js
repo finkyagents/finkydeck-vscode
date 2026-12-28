@@ -253,7 +253,7 @@
       epics: model.epicOptions(rows),
       view: model.boardView(shown, filter, { fields, viewer: harness.viewer || "you" }), badges: model.boardBadges(rows, state.tasks),
       keepGoing, synced: NOW - 40, stale: false, error: "", problem: "", notice: typeof boardNotice === "string" ? boardNotice : "",
-      hidden: model.boardHidden(boardHidden), partial: boardPartial === true,
+      hidden: model.boardHidden(boardHidden, boardPartial === true), partial: boardPartial === true,
     });
   }
   // Keep going, as the deck's keep_going answers it: epic item -> { since, log }.
