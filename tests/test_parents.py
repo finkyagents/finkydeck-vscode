@@ -3,6 +3,7 @@ is the fake of support.FakeTools: parents puts an issue under another, issue_sta
 
 import contextlib
 import io
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -10,7 +11,7 @@ from unittest.mock import patch
 from support import ProjectTest
 
 from deck import __main__ as cli
-from deck import config, parents, preflight, tasks, tools, web
+from deck import config, github, parents, preflight, tasks, tools, web
 
 REPO = "acme/widgets"
 
@@ -204,6 +205,44 @@ class AfterAMerge(ParentsTest):
         self.assertEqual((self.closed(), task["unblock"], task["parents_closed"]), ([81], "done", [81]))
         self.assertEqual(self.said(81), ["Every sub-issue is closed as completed: #40."])
 
+    def test_a_sub_issue_that_changes_while_the_comment_is_posted_keeps_the_parent_open(self):
+        def reopened():
+            self.fake.issue_states[39] = "OPEN"
+
+        def detached():
+            self.fake.parents = {}
+
+        comment = github.comment_once
+        for change, why in ((reopened, "sub-issue #39 is open"), (detached, "it has no sub-issues now")):
+            with self.subTest(why):
+                self.family({81: [39, 40]})
+                self.fake.issue_comments = {}
+                self.shut(39, 40)
+                task = self.merged()
+                with patch("deck.github.comment_once", side_effect=lambda *said, change=change: (comment(*said), change())):
+                    tasks.unblock(self.cfg, task)
+                self.assertEqual((self.closed(), task["unblock"], task["parent_left"]), ([], "done", f"#81, {why}"))
+
+    def test_two_attempts_that_overlap_comment_once_and_close_once(self):
+        self.family({81: [40]})
+        self.shut(40)
+        post, lines, others = github.comment_issue, [], []
+
+        def meanwhile(*said):
+            """Before the first comment is posted, `deck parents --close` starts on the same parent."""
+            if not others:
+                others.append(threading.Thread(target=lambda: lines.extend(
+                    parents.sweep(self.cfg["labels"], REPO, {}, True))))
+                others[0].start()
+                others[0].join(0.5)  # it waits for this attempt
+            post(*said)
+
+        with patch("deck.github.comment_issue", side_effect=meanwhile):
+            tasks.unblock(self.cfg, self.merged())
+            others[0].join(10)
+        self.assertEqual((others[0].is_alive(), len(self.said(81)), self.closed()), (False, 1, [81]))
+        self.assertTrue(all(taken for _, taken in lines), lines)
+
     def test_an_answer_that_lags_behind_the_close_is_asked_again(self):
         self.family({81: [40]})
         task = self.merged()
@@ -260,6 +299,14 @@ class FinishedAlready(ParentsTest):
         self.assertEqual((lines[-1], status, self.closed()), (f"{REPO}: no answer", 1, [81, 30]))
         lines, status = self.command("--close")
         self.assertEqual((lines[-1], status, self.closed()), (f"{REPO}: unblocked #82", 0, [81, 30]))
+
+    def test_a_sub_issue_reopened_during_the_comment_is_said(self):
+        self.family({81: [39, 40]})
+        self.shut(39, 40)
+        self.fake.blocked_rows.clear()
+        with patch("deck.github.comment_once", side_effect=lambda *said: self.fake.issue_states.update({39: "OPEN"})):
+            self.assertEqual(self.command("--close"), ([f"{REPO}#81: left open: sub-issue #39 is open"], 0))
+        self.assertEqual(self.closed(), [])
 
     def test_a_parent_that_lost_its_last_sub_issue_is_left_alone(self):
         self.fake.parents = {}  # detached after the open issues were listed
