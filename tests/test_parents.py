@@ -47,7 +47,7 @@ class ParentsTest(ProjectTest):
                 if call[0] == "PATCH" and call[2] == {"state": "closed", "state_reason": "completed"}]
 
     def said(self, number):
-        return [call[2]["body"] for call in self.fake.api if call[:2] == ["POST", f"/repos/{REPO}/issues/{number}/comments"]]
+        return [call[2]["body"].split("\n\n<!--")[0] for call in self.fake.api if call[:2] == ["POST", f"/repos/{REPO}/issues/{number}/comments"]]
 
     def notes(self, task):
         return [note for note in web.notes(task) if "arent" in note or "nblock" in note]
@@ -222,6 +222,61 @@ class AfterAMerge(ParentsTest):
                 with patch("deck.github.comment_once", side_effect=lambda *said, change=change: (comment(*said), change())):
                     tasks.unblock(self.cfg, task)
                 self.assertEqual((self.closed(), task["unblock"], task["parent_left"]), ([], "done", f"#81, {why}"))
+
+    def test_a_parent_that_changed_before_the_lock_is_read_again_before_any_comment(self):
+        def closed_without_one_sub_issue():
+            self.fake.parents.pop(39)
+            list(parents.sweep(self.cfg["labels"], REPO, {}, True))
+
+        def excluded():
+            self.fake.issue_labels[81] = ["epic"]
+
+        why_open = parents.why_open
+        for change, said, left in ((closed_without_one_sub_issue, 1, ""), (excluded, 0, "#81, it is labelled epic")):
+            with self.subTest(change.__name__):
+                self.family({81: [39, 40]})
+                self.fake.issue_comments, self.fake.issue_labels = {}, {}
+                self.fake.api.clear()
+                self.shut(39, 40)
+                waiting = [change]
+
+                def first_read(*read, waiting=waiting):
+                    """The change lands after this attempt judged the parent and before it takes the lock."""
+                    why = why_open(*read)
+                    if waiting:
+                        waiting.pop()()
+                    return why
+
+                task = self.merged()
+                with patch("deck.parents.why_open", side_effect=first_read):
+                    tasks.unblock(self.cfg, task)
+                self.assertEqual((len(self.said(81)), task["unblock"], task["parent_left"]), (said, "done", left))
+
+    def test_a_retry_after_the_sub_issues_changed_adds_no_second_comment(self):
+        self.family({81: [39, 40]})
+        self.shut(39, 40)
+        self.fake.unclosable = {81}
+        task = self.merged()
+        tasks.unblock(self.cfg, task)
+        self.fake.unclosable = set()
+        self.fake.parents.pop(39)
+        tasks.unblock(self.cfg, task)
+        self.assertEqual((len(self.said(81)), task["unblock"], task["parents_closed"]), (1, "done", [81]))
+
+    def test_a_lock_the_deck_cannot_open_still_unblocks_the_rest_and_is_tried_again(self):
+        self.family({81: [40]})
+        self.shut(40)
+        self.waits(41, on=40)
+        config.make_home()
+        (config.HOME / parents.LOCK).mkdir()  # no file can be opened here
+        task = self.merged()
+        tasks.unblock(self.cfg, task)
+        self.assertEqual((task["state"], task["unblock"], task["unblocked"], self.said(81)), ("merged", "pending", [41], []))
+        self.assertRegex(task["unblock_error"], "^Parent #81 is still open: ")
+        (config.HOME / parents.LOCK).rmdir()
+        self.fake.blocked_rows.clear()
+        tasks.unblock(self.cfg, task)
+        self.assertEqual((self.closed(), task["unblock"]), ([81], "done"))
 
     def test_two_attempts_that_overlap_comment_once_and_close_once(self):
         self.family({81: [40]})
