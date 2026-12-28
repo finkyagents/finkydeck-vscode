@@ -830,6 +830,7 @@ class BoardTest(ProjectTest):
                     values[:] = [value for value in values if (value.get("field") or {}).get("name") in (None, "Status")]
                     github.pick(number, field, option)
                 github.updated = f"2099-01-01T00:0{minute}:00Z"
+                github.items["PVTI_5"]["content"]["updatedAt"] = github.updated  # only this card is in the delta
                 entry = board.sync("acme/1")
                 self.assertEqual(entry["fields"]["selects"][-1]["name"], field)
                 self.assertEqual(entry["fields"]["selects"][-1]["options"], [{"id": f"o_{option}", "name": option}])
