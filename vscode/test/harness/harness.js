@@ -146,9 +146,10 @@
   }
 
   function sidebarHost(raw) {
-    const live = ["stopped", "unanswering", "slow-start"].includes(variant) ? null : variant === "empty" ? emptyWorkspace() : state;
+    // Read again after a command, as the empty workspace is a copy of the runner.
+    const read = () => (["stopped", "unanswering", "slow-start"].includes(variant) ? null : variant === "empty" ? emptyWorkspace() : state);
     const listed = variant === "empty" ? { boards: [], problems: [] } : variant === "one-board" ? { ...boardsAnswer, boards: boardsAnswer.boards.slice(0, 1) } : boardsAnswer;
-    const message = model.sidebarMessage(raw, { tasks: live ? live.tasks : [], boards: listed, github: github ? github.rows : [] });
+    const message = model.sidebarMessage(raw, { tasks: read()?.tasks ?? [], boards: listed, github: github ? github.rows : [] });
     if (!message) {
       harness.refused = (harness.refused || 0) + 1;
       return;
@@ -160,6 +161,7 @@
       if (!queue) return;
     }
     if (message.command === "pickBoard") board = message.key;
+    const live = read();
     toView({ command: "state", model: model.sidebarModel({
       state: live, offline: variant.startsWith("slow") ? "slow" : live ? null : variant === "unanswering" ? "error" : "stopped", error: "", url: "http://127.0.0.1:8770", now: NOW,
       versions: { extension: "0.4.0" }, setup, link: variant === "polling" ? "polling" : "live", boards: listed, board, github }) });

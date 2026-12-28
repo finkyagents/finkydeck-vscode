@@ -5,7 +5,7 @@
 "use strict";
 
 (function () {
-  const { el, icon, button, meter, relTime, fullTime, menu, section, send, save, load, keepFocus } = window.DeckUI;
+  const { el, icon, button, meter, relTime, fullTime, menu, closeMenu, section, send, save, load, keepFocus } = window.DeckUI;
   const root = /** @type {HTMLElement} */ (document.getElementById("root"));
   // Both outlive each render, so a new snapshot leaves them where they are scrolled.
   const content = el("div", { class: "content" });
@@ -21,7 +21,7 @@
 
   const ASKING = "VS Code keeps asking. The deck's log names slow requests; Force stop, under More, ends a deck that hangs.";
 
-  function deckMenu(anchor, deck, github) {
+  function deckItems(deck, github) {
     const items = [{ label: "Settings", icon: "gear", run: () => send("openSettings") }];
     if (deck.status === "running") {
       items.push({ label: "Restart the deck", icon: "debug-restart", run: () => send("restart") });
@@ -44,7 +44,15 @@
     // Apart from Stop, which lets the deck end by itself: this one ends its process.
     items.push({ separator: true });
     items.push({ label: "Force stop (by its pid)", icon: "close", run: () => send("forceStop") });
-    menu(anchor, items, "Deck");
+    return items;
+  }
+
+  let deckOpen = null; // the More menu last opened, and the names of what it offers
+  const names = (items) => items.map((item) => item.label || "-").join("\n");
+
+  function deckMenu(anchor, deck, github) {
+    const items = deckItems(deck, github);
+    deckOpen = { node: menu(anchor, items, "Deck"), names: names(items) };
   }
 
   function pips(deck) {
@@ -299,6 +307,8 @@
       footer.replaceChildren(...[limits(m.deck), controls(m)].filter(Boolean));
       root.setAttribute("aria-busy", "false");
     }, { panes: ".content, .footer" });
+    // An open menu offers what applied when it opened. One that no longer does is closed, onto the new More.
+    if (deckOpen?.node.isConnected && deckOpen.names !== names(deckItems(model.deck, model.github || {}))) closeMenu();
     // The notes' box is new each time: the same notes stay where they were being read.
     if (was && noted && noted.textContent === was.textContent) noted.scrollTop = at;
     // What a session asks comes last: show the end of it.
