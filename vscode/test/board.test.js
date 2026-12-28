@@ -101,6 +101,8 @@ class Node {
     if (name === "data-key") this.dataset.key = value;
   }
   addEventListener(/** @type {string} */ name, /** @type {Function} */ fn) { this.on[name] = fn; }
+  toggleAttribute(/** @type {string} */ name, /** @type {boolean} */ on) { if (on) this.attributes[name] = ""; else delete this.attributes[name]; }
+  get lastElementChild() { return this.children.filter((c) => c instanceof Node).at(-1) || null; }
   append(/** @type {any[]} */ ...nodes) { this.children.push(...nodes); }
   replaceChildren(/** @type {any[]} */ ...nodes) { this.children = nodes; }
   /** @returns {Node[]} */
@@ -465,7 +467,13 @@ async function filtering(/** @type {any} */ t, /** @type {(route: string) => any
     applied: keys("applied-").map((key) => at(key).textContent.trim()), button: at("filters").textContent.trim().replace(/\s+/g, " "),
     open: [at("filters").attributes["aria-expanded"], !("hidden" in panel().attributes)],
   });
-  return { ...shown, webview: shown.panel.webview, controls: panel, at, keys, press, choose, seen };
+  // Escape pressed with the focus on `node`: each element from it up to the root hears it, as a page bubbles it.
+  const escape = (/** @type {any} */ node) => {
+    const event = { key: "Escape", target: node, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    const above = [shown.root, ...shown.root.within()].filter((other) => other.contains(node)).reverse();
+    for (const heard of above) heard.on.keydown?.(event);
+  };
+  return { ...shown, webview: shown.panel.webview, at, keys, press, choose, seen, escape };
 }
 
 const filterRows = [
@@ -523,6 +531,61 @@ test("a filter changed before the extension has answered for the last one keeps 
   assert.deepEqual([assignee, milestone], ["me", "Beta"]);
 });
 
+test("an answer for an earlier filter, arriving before the last one's, loses no selection made since", async (t) => {
+  const board = await filtering(t, () => filterBoard);
+  const post = board.webview.postMessage;
+  /** @type {any[]} */
+  const answers = [];
+  board.webview.postMessage = (/** @type {any} */ data) => answers.push(data);
+  await board.choose("assignee", "me");
+  await board.choose("milestone", "Beta");
+  post(answers.shift()); // for the assignee alone
+  assert.deepEqual(board.seen().applied, ["Assignee: Me (sam)", "Milestone: Beta"]);
+  await board.choose("priority", "High");
+  for (const answer of answers) post(answer);
+  assert.deepEqual(board.seen().applied, ["Assignee: Me (sam)", "Priority: High", "Milestone: Beta"]);
+  assert.deepEqual(board.seen().cards, [1]);
+});
+
+test("opening or closing Filters keeps the search text not yet applied", async (t) => {
+  const board = await filtering(t, () => filterBoard);
+  const search = board.at("board-search");
+  search.value = "lamp";
+  search.on.input(); // the page's timers never fire here, so the text is still waiting
+  for (const open of ["true", "false"]) {
+    await board.press("filters");
+    assert.equal(board.seen().open[0], open);
+    assert.equal(board.at("board-search"), search);
+    assert.equal(search.value, "lamp");
+  }
+});
+
+test("Escape closes the filters from Clear filters or a card, not while it closes a card or clears the search", async (t) => {
+  const board = await filtering(t, () => filterBoard);
+  const openWithFocus = async (/** @type {string} */ key) => {
+    if (board.seen().open[0] !== "true") await board.press("filters");
+    board.at(key).focus();
+    return board.at(key);
+  };
+  await board.press("filters");
+  await board.choose("assignee", "me");
+  for (const key of ["filters-clear", "card-PVTI_1", "board-search"]) {
+    board.escape(await openWithFocus(key));
+    assert.deepEqual(board.seen().open, ["false", false], key);
+    assert.equal(focused, board.at("filters"), key);
+  }
+  const search = await openWithFocus("board-search");
+  search.value = "lamp";
+  board.escape(search); // the field's own Escape clears it
+  assert.equal(board.seen().open[0], "true");
+
+  await board.press("card-PVTI_1");
+  const drawer = board.root.within().find((node) => node.attributes.role === "dialog");
+  board.escape(drawer);
+  assert.equal(board.state().drawer, "");
+  assert.equal(board.seen().open[0], "true");
+});
+
 test("a filter the board offers no choice for is absent and hides no card, and its selection applies again where there is one", async (t) => {
   const bare = { ...soloBoard(privateRow(5, "Plain"), privateRow(6, "Simple")), project: { key: "solo/5", title: "Bare", repos: ["solo/notes"] } };
   const saved = { priority: "High", milestone: "Beta", epic: "solo/notes#9", kind: "research" };
@@ -561,7 +624,7 @@ test("Escape collapses the filters and returns the focus; a refresh and a reopen
   const again = await filtering(t, () => filterBoard, structuredClone(board.state()));
   assert.deepEqual(again.seen(), { cards: [2], count: "1 of 4", applied: ["Priority: Low"], button: "Filters 1", open: ["true", true] });
   again.at("filter-priority").focus();
-  again.controls().on.keydown({ key: "Escape", preventDefault() {} });
+  again.escape(again.at("filter-priority"));
   assert.deepEqual(again.seen().open, ["false", false]);
   assert.equal(focused, again.at("filters"));
 });
