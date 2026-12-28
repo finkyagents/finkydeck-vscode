@@ -1023,6 +1023,8 @@ test("a page's webview may send only known commands, about its own task's action
   assert.equal(model.pageMessage({ command: "act", action: "merge" }, shown), null);  // not allowed now
   assert.equal(model.pageMessage({ command: "act", action: "constructor" }, shown), null);
   assert.equal(model.pageMessage({ command: "eval", code: "x" }, shown), null);
+  assert.deepEqual(model.pageMessage({ command: "changes", request: 2 }, shown), { command: "changes", fresh: false, request: 2 });
+  assert.deepEqual(model.pageMessage({ command: "changes", request: "2" }, shown), { command: "changes", fresh: false });
   assert.equal(model.pageMessage({ command: "openInBrowser" }, shown), null);  // there is no dashboard to open
   assert.equal(model.pageMessage("ready", shown), null);
   assert.deepEqual(model.pageMessage({ command: "openChange", path: "a.py" }, shown).change, { status: "M", path: "a.py" });

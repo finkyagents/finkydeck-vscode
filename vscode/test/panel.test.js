@@ -50,7 +50,9 @@ function taskPage(/** @type {any} */ saved) {
     find: (/** @type {string} */ id) => find(root.shown, id),
     focused: () => page.activeElement && page.activeElement.id,
     show: (/** @type {any} */ page) => listen({ data: { command: "render", page } }),
-    changes: (/** @type {any} */ answer) => listen({ data: { command: "changes", ...answer } }),
+    // A reply to the last time the page asked for the changes, unless the answer names an earlier one.
+    changes: (/** @type {any} */ answer) => listen({ data: { command: "changes",
+      request: sent.filter((message) => message.command === "changes").at(-1)?.request, ...answer } }),
     log: (/** @type {any} */ answer) => listen({ data: { command: "log", ...answer } }),
     panel: () => root.shown.find((node) => node.props.role === "tabpanel"),
     tablist: () => root.shown.find((node) => node.props.role === "tablist"),
@@ -268,6 +270,16 @@ test("a changed file that is gone from the list read again leaves the keyboard o
   assert.equal(view.focused(), "tab-changes");
 });
 
+test("a reply to an earlier request does not settle where the keyboard goes", () => {
+  const { view, file } = reloading();
+  const earlier = view.sent.at(-1).request;
+  view.show(ready({ updated: 3 }));
+  view.changes({ ...listed("a.ts"), request: earlier });
+  view.changes({ error: "Too slow", request: earlier });
+  view.changes(listed("a.ts", "b.ts"));
+  assert.equal(view.focused(), file);
+});
+
 test("the list read again does not take the keyboard from where the owner moved it", () => {
   const moved = reloading().view;
   moved.find("run-details-summary").focus();
@@ -306,4 +318,33 @@ test("an update keeps the keyboard on the button that creates the ticket", () =>
   const id = view.focused();
   view.show(ready({ updated: 2 }));
   assert.equal(view.focused(), id);
+});
+
+// The extension's side, ../panel.js, requires("vscode"), which exists only inside VS Code: it gets a stand-in.
+test("the extension's reply names the request for the changes it answers", async () => {
+  const Module = /** @type {any} */ (require("node:module"));
+  const resolve = Module._resolveFilename;
+  Module._resolveFilename = function (/** @type {string} */ request, /** @type {any[]} */ ...rest) {
+    return request === "vscode" ? "vscode" : resolve.call(this, request, ...rest);
+  };
+  /** @type {any[]} */
+  const posted = [];
+  /** @type {any} */
+  let receive = null;
+  const webview = { asWebviewUri: String, cspSource: "", html: "", postMessage: (/** @type {any} */ message) => posted.push(message),
+                    onDidReceiveMessage: (/** @type {any} */ run) => { receive = run; } };
+  const vscode = { ViewColumn: { Active: 1 }, Uri: { joinPath: (/** @type {any[]} */ ...parts) => parts.join("/") },
+                   window: { createWebviewPanel: () => ({ webview, onDidDispose() {} }) } };
+  /** @type {any} */ (require.cache).vscode = { id: "vscode", filename: "vscode", loaded: true, exports: vscode };
+  let fails = false;
+  const changes = { reread() {}, read: async () => { if (fails) throw new Error("Too slow"); return { base: "4f2c", files: [] }; } };
+  const call = async () => ({ id: 7, state: "done", title: "A task", status: "Done", prompt: "Do it." });
+  require("../panel").create({ extensionUri: "ext" }, { call, act() {}, attach() {}, refresh() {}, changes }).open({ id: 7 });
+  Module._resolveFilename = resolve;
+  await receive({ command: "ready" });
+  await receive({ command: "changes", request: 3 });
+  fails = true;
+  await receive({ command: "changes", fresh: true, request: 4 });
+  assert.deepEqual(posted.filter((message) => message.command === "changes").map((message) => [message.request, message.error]),
+                   [[3, undefined], [4, "Too slow"]]);
 });
