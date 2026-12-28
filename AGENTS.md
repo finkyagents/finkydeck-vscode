@@ -55,6 +55,19 @@ The description becomes the squash commit message. Use the template's headings, 
 **Change outline** give the smallest view that shows the change's shape: a file tree, a call tree,
 pseudocode, or a diff where that shape already existed.
 
+## Documentation
+
+- A change to setup, a command, a setting or its default, the API, an agent's role, a platform's support, a workflow or
+  how a view looks updates the documents, examples and screenshots that describe it in the same pull request.
+  [CONTRIBUTING.md](CONTRIBUTING.md#what-a-change-updates) lists which.
+- What a user notices goes under **Unreleased** in `vscode/CHANGELOG.md`.
+- Open each link and run each command or example that you add or change.
+- In the pull request, answer `Documentation:` under **Acceptance checks**: which user-facing documents changed, or why
+  none needs to. A refactor that no user can notice changes none, so edit no prose for it.
+- `docs/` on `main` describes the code on `main`. There is no documentation branch, and the root `README.md` holds only
+  what a first visit needs: leave it alone unless that changes.
+- When you review a change, compare it with that list and report a document it leaves wrong or incomplete.
+
 ## Comments
 
 Comments explain why the code is the way it is, in plain words. They do not tell the history of a

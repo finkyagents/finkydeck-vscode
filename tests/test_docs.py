@@ -776,6 +776,67 @@ class ReadmeTest(unittest.TestCase):
         self.assertIn("`reviewer.agent`", read("vscode/README.md"))
 
 
+class DocumentationRuleTest(unittest.TestCase):
+    """A change's documents come in its own pull request. The rule reaches everyone who writes or reviews one: a person
+    through CONTRIBUTING.md, an agent through AGENTS.md, and both through the pull request template."""
+
+    HOME = "What a change updates"
+    TEMPLATE = ".github/PULL_REQUEST_TEMPLATE.md"
+
+    def setUp(self):
+        self.rule = section(read("CONTRIBUTING.md"), self.HOME)
+
+    def test_the_template_keeps_its_headings_and_asks_for_the_documents_under_the_checks(self):
+        text = read(self.TEMPLATE)
+        self.assertEqual(re.findall(r"^## (.+)$", text, re.MULTILINE),
+                         ["Why the change", "Special things to note", "Change outline", "Acceptance checks", "Findings not built"])
+        checks = section(text, "Acceptance checks")
+        self.assertRegex(checks, r"(?m)^Documentation: <!-- ")  # outside the comment, so that a blank answer shows
+        self.assertRegex(checks, r"docs/settings\.md")  # an answer that names pages
+        self.assertRegex(checks, r"(?m)^ *none: ")  # and one that says why there are none
+
+    def test_agents_and_contributors_are_sent_to_the_same_rule(self):
+        address = f"CONTRIBUTING.md#{next(iter(anchors(f'## {self.HOME}')))}"
+        self.assertIn(address, targets(section(read("AGENTS.md"), "Documentation")))
+        self.assertIn(address, read(self.TEMPLATE))
+        for text in (section(read("AGENTS.md"), "Documentation"), self.rule):
+            self.assertIn("same pull request", " ".join(text.split()))
+            self.assertIn("`Documentation:`", text)
+
+    def test_the_rule_names_every_guide_and_the_files_that_go_with_them(self):
+        named = {target.partition("#")[0] for target in targets(self.rule)}
+        guides = {path for path in DOCS if path.startswith("docs/")}
+        self.assertLessEqual(guides | {"README.md", "vscode/README.md", "vscode/CHANGELOG.md", "SECURITY.md",
+                                       "config.example.toml", "vscode/test/fixtures/settings.json"}, named)
+
+    def test_a_change_to_an_agents_role_is_sent_to_the_pages_that_say_which_agent_to_install(self):
+        row = next(line for line in self.rule.splitlines() if line.startswith("| What an agent can do"))
+        self.assertLessEqual({"docs/getting-started.md#before-you-start", "docs/first-task.md#accounts-and-agents"},
+                             set(targets(row)))
+
+    def test_between_releases_only_the_readmes_links_to_a_version_are_fixed(self):
+        policy = " ".join(section(read("CONTRIBUTING.md"), "One branch").split())
+        self.assertIn("links that select a published version stay as they are between releases", policy)
+        self.assertIn("essential entry information", policy)
+
+    def test_the_guides_have_one_branch_and_a_site_gets_only_a_published_tag_with_its_commit(self):
+        policy = " ".join(section(read("CONTRIBUTING.md"), "One branch").split())
+        for said in ("`main`", "**Unreleased**", "no documentation branch"):
+            self.assertIn(said, policy)
+        after = " ".join(section(read("CONTRIBUTING.md"), "After a release").split())
+        handoff = after[after.index("5. Hand a site"):]
+        for said in ("the published tag and the full commit from step 1, always as a pair", "only once steps 1 to 3 hold"):
+            self.assertIn(said, handoff)
+        refused = re.search(r"Never hand it [^.]*\.", handoff)
+        self.assertIsNotNone(refused)
+        for said in ("a dry run's tag", "a tag or commit alone"):  # in the refusal itself, not anywhere in the step
+            self.assertIn(said, refused[0])
+
+    def test_the_check_before_the_tag_exists_is_shown_with_the_tag_it_will_have(self):
+        self.assertRegex(section(read("CONTRIBUTING.md"), "Before a release"),
+                         r"(?m)^    python3 scripts/check_docs\.py --vsix \S+finkydeck-<version>\.vsix --tag v<version>$")
+
+
 class ListingTest(unittest.TestCase):
     """The extension's README and description as the Marketplace shows them, against the version they describe."""
 
