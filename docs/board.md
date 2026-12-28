@@ -175,8 +175,9 @@ The deck reads at most 5,000 items of a board, 100 at a time: the first 5,000 of
 that GitHub lists among them included, and the newest 5,000 issues of a personal account's issues board. When there are
 more, a line above the board says how many the deck read and how many there are. The rest are in no column, and a
 ticket that one of them blocks is left out of Run ready. The counts of cards, on the columns, the header and each
-epic's band, are then of the cards read and end in `+`, as in `12+`. The line and the `+` go once a full read reaches
-every item.
+epic's band, are then of the cards read and end in `+`, as in `12+`. A column of **By readiness** says `12 read`
+instead: a card can move to another of these columns once a blocker is read, so its count can fall. The line, the `+`
+and `read` go once a full read reaches every item.
 
 ## What the deck writes to GitHub
 

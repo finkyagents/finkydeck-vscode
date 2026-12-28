@@ -328,10 +328,13 @@
   }
 
   // A lane's Done shows its newest few; Show all opens that lane's alone, kept in the filter's laneDone.
+  // Reading more of a board can move a card to another readiness column, so such a column's count is no lower bound.
+  const columnCount = (column, n) => (shown.partial && column.readiness ? `${n} read` : counted(n));
+
   function laneDoneLinks(column, lane) {
     const keys = filter().laneDone || [];
     if (column.more) {
-      return button(`Show all ${counted(column.total)}`, () => setFilter({ laneDone: [...keys.filter((k) => k !== lane), lane] }),
+      return button(`Show all ${columnCount(column, column.total)}`, () => setFilter({ laneDone: [...keys.filter((k) => k !== lane), lane] }),
                     { kind: "link", extra: "show-all" });
     }
     return column.done && column.open && column.total > column.shown
@@ -354,11 +357,12 @@
     }, { kind: "icon", icon: "add" }) : null;
     if (add) add.dataset.key = `add-to-${column.id}`;
     const total = column.total ?? column.rows.length;
-    const spoken = `${shown.partial ? "at least " : ""}${total} card${total === 1 ? "" : "s"}`;
+    const cardsSpoken = `${total} card${total === 1 ? "" : "s"}`;
+    const spoken = !shown.partial ? cardsSpoken : column.readiness ? `${cardsSpoken} read` : `at least ${cardsSpoken}`;
     const node = el("section", { class: "column", "aria-label": `${column.name}, ${spoken}` },
       el("header", { class: "column-head", "data-tone": tone },
         el("h2", {}, el("span", { class: "swatch", "aria-hidden": "true" }), el("span", { text: column.name }),
-          el("span", { class: "count", text: counted(total) })), add),
+          el("span", { class: "count", text: columnCount(column, total) })), add),
       adding && adding.id === column.id && !inLane ? addForm(column) : null,
       cards,
       inLane ? laneDoneLinks(column, lane) : null,
