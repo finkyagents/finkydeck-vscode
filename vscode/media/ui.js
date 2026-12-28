@@ -140,7 +140,7 @@
       else if (event.key === "End") { event.preventDefault(); focusAt(entries.length - 1); }
       else if (event.key === "Tab") closeMenu(false);
     };
-    const onDown = (event) => { if (!node.contains(event.target) && event.target !== anchor) closeMenu(false); };
+    const onDown = (event) => { if (!node.contains(event.target) && event.target !== openMenu.anchor) closeMenu(false); };
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("mousedown", onDown, true);
     openMenu = { node, anchor, onKey, onDown };
@@ -213,9 +213,16 @@
     const key = active && root.contains(active) ? active.dataset.key || active.id : "";
     const caret = active && "selectionStart" in active ? /** @type {any} */ (active).selectionStart : null;
     const seen = Boolean(key && panes) && inSight(active, panes);
+    const keyed = (name) => root.querySelector(`[data-key="${CSS.escape(name)}"]`);
     render();
+    // A menu left open belongs to its button's successor, which gets the focus back when the menu closes.
+    const heir = openMenu && !openMenu.anchor.isConnected && openMenu.anchor.dataset.key ? keyed(openMenu.anchor.dataset.key) : null;
+    if (heir) {
+      openMenu.anchor = heir;
+      heir.setAttribute("aria-expanded", "true");
+    }
     if (!key) return;
-    const again = /** @type {any} */ (root.querySelector(`[data-key="${CSS.escape(key)}"]`) || document.getElementById(key));
+    const again = /** @type {any} */ (keyed(key) || document.getElementById(key));
     if (again) {
       again.focus({ preventScroll: Boolean(panes) });
       if (seen && !inSight(again, panes)) again.scrollIntoView({ block: "nearest" });
