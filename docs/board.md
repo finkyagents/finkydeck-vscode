@@ -80,7 +80,8 @@ then revoke the OAuth App or delete the token on GitHub. **FinkyDeck: Reset sign
   and epic.
 - **Group by epic** splits the columns into one band per parent epic, with its progress. A band's title
   opens the epic. Each band's Done shows its 3 newest (`finkydeck.laneDoneShown`). Epics whose cards are
-  all done fold into one line at the end.
+  all done fold into one line at the end. The board tab keeps this choice through a reload, an update of
+  the extension and a return to the version before it.
 - **By readiness**, with Group by epic, lays each band out by when a ticket can start instead of by
   Status: Working, Ready, Next, later rounds, Waits elsewhere, Not triaged, Parked and Done. These are
   not Statuses, so cards cannot be dropped there.
