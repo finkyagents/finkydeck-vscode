@@ -11,6 +11,7 @@
   let shown = null; // the extension's last { command: "board", ... }
   let detail = null; // the drawer's card, with its body, or null
   let drawerItem = load().drawer || "";
+  let filtersOpen = load().filtersOpen === true;
   let adding = null; // the column the add form is open in: { id, draft, errors, busy, alert }
   let problem = "";
   const pending = new Map(); // item -> the column it was dropped in, until the extension answers
@@ -28,6 +29,7 @@
 
   function setFilter(patch) {
     const next = { ...filter(), ...patch };
+    if (shown) shown.view.filter = next; // a change made before the extension answers builds on this one
     save({ filter: next });
     send("filter", { filter: next });
   }
@@ -377,13 +379,68 @@
 
   // --- The header
 
-  function filterSelect(key, label, options) {
-    const value = String(filter()[key] || "");
-    const node = el("select", { class: "input", "aria-label": label, "data-set": value || null, "data-key": `filter-${key}`,
+  // What a filter holds: nothing, one value or a list of them.
+  const chosen = (key) => [filter()[key] || []].flat();
+
+  // The filters this board has choices for: { key, label, any, choices: [value, text] }. model.boardView sets a
+  // saved selection aside where its filter is left out here. One that is not among the choices is added to them,
+  // so that it still has a name and its selector is not blank.
+  function offeredFilters() {
+    const { kind, priority, milestone, epic } = shown.view.values;
+    const offer = (key, label, any, choices, name = (value) => value) => ({ key, label, any, choices: choices.length
+      ? [...choices, ...chosen(key).filter((value) => !choices.some(([v]) => v === value)).map((value) => [value, name(value)])] : [] });
+    const kindName = (k) => KIND_NAMES[k] || k;
+    return [
+      offer("assignee", "Assignee", "Anyone", [["me", shown.viewer ? `Me (${shown.viewer})` : "Me"], ["unassigned", "Unassigned"]]),
+      offer("kind", "Kind", "Any kind", kind.map((k) => [k, kindName(k)]), kindName),
+      offer("priority", "Priority", "Any priority", priority.map((p) => [p, p])),
+      offer("milestone", "Milestone", "Any milestone", milestone.map((m) => [m, m])),
+      offer("epic", "Epic", "Any epic", epic.map((e) => [e.key, `${e.label} ${e.title}`])),
+    ].filter((f) => f.choices.length);
+  }
+
+  function filterSelect({ key, label, any, choices }) {
+    const [value = ""] = chosen(key);
+    const node = el("select", { class: "input", "data-set": value || null, "data-key": `filter-${key}`,
                                 on: { change: () => setFilter({ [key]: node.value }) } },
-      options.map(([v, text]) => el("option", { value: v, text })));
+      [["", any], ...choices].map(([v, text]) => el("option", { value: v, text })));
     node.value = value;
-    return node;
+    return el("label", { class: "field" }, el("span", { text: label }), node);
+  }
+
+  // Moves the focus before a control that has it goes: keepFocus then carries it through the re-render.
+  function focusOn(key) {
+    const node = root.querySelector(`[data-key="${CSS.escape(key)}"]`);
+    if (node) /** @type {HTMLElement} */ (node).focus();
+  }
+
+  function showFilters(open) {
+    filtersOpen = open;
+    save({ filtersOpen });
+    focusOn("filters");
+    render();
+  }
+
+  const collapseOnEscape = (event) => {
+    if (event.key !== "Escape" || !filtersOpen) return;
+    event.preventDefault();
+    showFilters(false);
+  };
+
+  // The selections in force, one button each, which removes it. They show whether the controls do or not.
+  function appliedFilters(offered) {
+    const applied = offered.flatMap(({ key, label, choices }) => chosen(key).map((value) => (
+      { key, value, id: `applied-${key}-${value}`, text: `${label}: ${choices.find(([v]) => v === value)[1]}` })));
+    return applied.map(({ key, value, id, text }, at) => {
+      const remove = () => {
+        const held = filter()[key];
+        const beside = applied[at + 1] || applied[at - 1];
+        focusOn(beside ? beside.id : "filters");
+        setFilter({ [key]: Array.isArray(held) ? held.filter((v) => v !== value) : "" });
+      };
+      return el("button", { type: "button", class: "chip applied", title: `Remove filter ${text}`, "aria-label": `Remove filter ${text}`,
+                            "data-key": id, on: { click: remove, keydown: collapseOnEscape } }, el("span", { text }), icon("close"));
+    });
   }
 
   function header() {
@@ -412,26 +469,36 @@
       readiness.setAttribute("aria-pressed", String(Boolean(f.readiness)));
       readiness.dataset.key = "readiness";
     }
-    const any = f.q || f.assignee || f.kind || (f.priority && shown.fields.priority.length) || f.milestone || f.epic;
-    const clear = any ? button("Clear filters", () => setFilter({ q: "", assignee: "", kind: "", priority: "", milestone: "", epic: "" }), { kind: "link" }) : null;
+    const offered = offeredFilters();
+    const applied = appliedFilters(offered);
+    const toggle = keyed(button("Filters", () => showFilters(!filtersOpen), { kind: "quiet", icon: "filter" }), "filters");
+    if (applied.length) {
+      toggle.append(el("span", { class: "count", text: String(applied.length) }));
+      toggle.setAttribute("aria-label", `Filters, ${applied.length} applied`);
+    }
+    toggle.append(icon(filtersOpen ? "chevron-up" : "chevron-down"));
+    toggle.setAttribute("aria-expanded", String(filtersOpen));
+    toggle.setAttribute("aria-controls", "filter-controls");
+    toggle.addEventListener("keydown", collapseOnEscape);
+    const clear = f.q || applied.length ? keyed(button("Clear filters", () => {
+      focusOn("filters");
+      setFilter({ q: "", assignee: "", kind: "", priority: "", milestone: "", epic: "" });
+    }, { kind: "link" }), "filters-clear") : null;
     const synced = el("span", { title: shown.error || (shown.synced ? `Read from GitHub ${fullTime(shown.synced)}` : ""), "data-stale": shown.stale || null },
       shown.stale ? `Stale${shown.error ? `: ${shown.error}` : ""}` : shown.synced ? `Synced ${relTime(shown.synced)}` : "");
     return el("header", { class: "bar" },
       el("div", { class: "bar-title" }, icon("project"), shown.boards.length > 1 ? pick : el("h1", { text: shown.project.title }),
         el("span", { class: "muted source", title: "Where its cards come from", text: shown.source })),
       el("div", { class: "search" }, icon("search"), search),
-      el("div", { class: "filters", role: "group", "aria-label": "Filters" },
-        filterSelect("assignee", "Assignee", [["", "Anyone"], ["me", shown.viewer ? `Me (${shown.viewer})` : "Me"], ["unassigned", "Unassigned"]]),
-        filterSelect("kind", "Kind", [["", "Any kind"], ...v.values.kind.map((k) => [k, KIND_NAMES[k] || k])]),
-        shown.fields.priority.length ? filterSelect("priority", "Priority", [["", "Any priority"], ...v.values.priority.map((p) => [p, p])]) : null,
-        v.values.milestone.length ? filterSelect("milestone", "Milestone", [["", "Any milestone"], ...v.values.milestone.map((m) => [m, m])]) : null,
-        v.values.epic.length ? filterSelect("epic", "Epic", [["", "Any epic"], ...v.values.epic.map((e) => [e.key, `${e.label} ${e.title}`])]) : null,
-        lanes, readiness, clear),
+      el("div", { class: "tools" }, toggle, lanes, readiness, applied.length ? null : clear),
       el("div", { class: "bar-end" },
         el("span", { text: v.shown !== v.total ? `${v.shown} of ${counted(v.total)} cards`
           : `${counted(v.total)} card${v.total === 1 && !shown.partial ? "" : "s"}` }), synced,
-        button("Refresh", () => send("refresh"), { kind: "icon", icon: "refresh" }),
-        button("Open the board on GitHub", () => send("openProject"), { kind: "icon", icon: "link-external" })));
+        keyed(button("Refresh", () => send("refresh"), { kind: "icon", icon: "refresh" }), "refresh"),
+        keyed(button("Open the board on GitHub", () => send("openProject"), { kind: "icon", icon: "link-external" }), "open-project")),
+      el("div", { class: "filters", id: "filter-controls", role: "group", "aria-label": "Filters", hidden: !filtersOpen, on: { keydown: collapseOnEscape } },
+        offered.map(filterSelect)),
+      applied.length ? el("div", { class: "applied-row", role: "group", "aria-label": "Applied filters" }, applied, clear) : null);
   }
 
   // --- The drawer

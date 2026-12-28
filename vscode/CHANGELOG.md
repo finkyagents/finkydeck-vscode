@@ -4,6 +4,11 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- The board's assignee, kind, priority, milestone and epic filters are now under **Filters**, beside the search. The
+  button counts what is selected, and each selection stays in view with a button that removes it, next to
+  **Clear filters**. See [Columns, cards and filters](../docs/board.md#columns-cards-and-filters).
+- A kind, milestone or epic filter kept from another board no longer hides every card of a board that has none to
+  choose from. It is set aside, as Priority's was, and applies again on a board that has it.
 - A board tab now saves its grouping as `group`, and reads what an older version saved. For one release it
   also writes the old `lanes` key, so a tab opens grouped the same after a return to that version.
 - After a merge, the deck closes a parent issue whose sub-issues are now all completed, with a comment, and unblocks

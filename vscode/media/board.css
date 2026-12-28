@@ -3,7 +3,7 @@ html, body { height: 100%; }
 body { background: var(--vscode-editor-background); overflow: hidden; }
 #root { height: 100%; display: flex; flex-direction: column; }
 
-/* The header: which board, the search and the filters. */
+/* The header: which board, the search and the tools; under them the filters' controls, and the selections in force. */
 .bar {
   flex: none;
   display: flex;
@@ -18,14 +18,20 @@ body { background: var(--vscode-editor-background); overflow: hidden; }
 .bar-title .source { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bar-title select { width: auto; max-width: 280px; font-weight: 600; }
 .bar .search { flex: 1 1 200px; max-width: 320px; }
-.filters { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
-.filters select { width: auto; max-width: 180px; }
+.tools { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.filters { flex: 1 0 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 220px)); gap: var(--space-3); }
+.applied-row { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center; min-width: 0; }
+.chip.applied { min-height: 22px; font: inherit; font-size: 0.92em; border-radius: 11px; cursor: pointer; }
+.chip.applied span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chip.applied .codicon { flex: none; font-size: 14px; }
+.chip.applied:hover { background: var(--vscode-toolbar-hoverBackground); border-color: var(--vscode-focusBorder); }
 .filters select[data-set] { border-color: var(--vscode-focusBorder); }
 .toggle[aria-pressed="true"] { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
 .toggle[aria-pressed="true"]:hover { color: var(--vscode-button-foreground);
                                      background: var(--vscode-button-hoverBackground, var(--vscode-button-background)); }
-.bar-end { margin-left: auto; display: flex; align-items: center; gap: var(--space-3); color: var(--muted); font-size: 0.92em; }
-.bar-end [data-stale] { color: var(--vscode-editorWarning-foreground, var(--state-ask)); }
+.bar-end { margin-left: auto; display: flex; align-items: center; gap: var(--space-3); min-width: 0; color: var(--muted); font-size: 0.92em; }
+.bar-end > span:first-child, .bar-end .icon-btn { flex: none; }
+.bar-end [data-stale] { min-width: 0; overflow-wrap: anywhere; color: var(--vscode-editorWarning-foreground, var(--state-ask)); }
 .notice { flex: none; margin: var(--space-3) var(--space-5) 0; }
 
 /* The columns, side by side; on a narrow tab they scroll sideways and snap. */
@@ -153,8 +159,7 @@ body { background: var(--vscode-editor-background); overflow: hidden; }
 @media (max-width: 600px) {
   .bar { padding: var(--space-3); }
   .bar .search { max-width: none; flex-basis: 100%; }
-  .filters { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; padding-bottom: var(--space-1); }
-  .filters select { flex: none; }
+  .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bar-end { margin-left: 0; }
   .board { padding: var(--space-3); scroll-snap-type: x mandatory; }
   .columns, .columns[data-readiness] { grid-auto-columns: calc(100vw - 40px); }

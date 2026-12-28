@@ -76,8 +76,12 @@ then revoke the OAuth App or delete the token on GitHub. **FinkyDeck: Reset sign
   blockers), **Parked** or **Guarded**, from its labels (see [Labels](settings.md#labels)) and from the
   `**Blocked by:**` line in its description. `owner/repo#7` there names another repository's issue. In
   every column but Done, ready tickets come first and blocked and parked ones last, dimmed.
-- **Filters:** search by number or title, assignee (anyone, you, unassigned), kind, priority, milestone
-  and epic.
+- **Search and filters:** search by number or title in the toolbar. **Filters** opens the rest: assignee
+  (anyone, you, unassigned), kind, priority, milestone and epic. Press it again, or `Escape`, to put them
+  away. The button counts the selections, and each stays below the toolbar as a button that removes it.
+  **Clear filters** removes them all, and the search. A filter the board has no choice for, such as
+  milestone where no card has one, is not offered. A selection you made for it on another board hides no
+  cards here, and applies again on a board that has it.
 - **Group by epic** splits the columns into one band per parent epic, with its progress. A band's title
   opens the epic. Each band's Done shows its 3 newest (`finkydeck.laneDoneShown`). Epics whose cards are
   all done fold into one line at the end. The board tab keeps this choice through a reload, an update of
