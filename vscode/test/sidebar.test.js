@@ -301,6 +301,27 @@ test("Escape gives the focus back to More when the deck was read again under the
   assert.equal(view.document.activeElement.attributes["aria-expanded"], "false");
 });
 
+for (const [change, after] of /** @type {const} */ ([["stops", { state: null, offline: "stopped" }],
+  ["gets another GitHub sign-in", { github: { signedIn: true, app: true, known: true, rows: [] } }]])) {
+  test(`More closes, with the focus on its button, when the deck ${change} under the open menu`, () => {
+    const view = drawn();
+    more(view);
+    press(view, "ArrowDown");
+    view.show(snapshot(after));
+    assert.ok(!openMenu(view), "no command of the deck as it was can be chosen");
+    assert.equal(view.document.activeElement, named(strip(view), "More"));
+    assert.equal(view.document.activeElement.attributes["aria-expanded"], "false");
+    assert.deepEqual(items(more(view)), items(more(drawn(after))), "opened again, it has what applies now");
+  });
+}
+
+test("More stays open while a read of the deck leaves its actions as they were", () => {
+  const view = drawn();
+  const menu = more(view);
+  view.show(snapshot({ runner: { in_use: 2 } }));
+  assert.equal(openMenu(view), menu);
+});
+
 test("the focus stays on the queue's control as Pause becomes Resume", () => {
   const view = drawn();
   named(strip(view), "Pause").focus();

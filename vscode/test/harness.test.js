@@ -129,11 +129,13 @@ test("the harness's empty workspace has no usage to read, and takes no task or b
 });
 
 test("the harness's sidebar pauses and resumes its queue, and can show a deck that does not answer", async () => {
-  const { toView, send } = page("sidebar");
-  const shown = () => toView.filter((m) => m.command === "state").map((m) => m.model.deck.paused);
-  for (const command of ["ready", "pause", "resume"]) send({ command });
-  await until(() => shown().length === 3);
-  assert.deepEqual(shown(), [false, true, false]);
+  for (const variant of ["", "?variant=empty"]) {
+    const { toView, send } = page("sidebar", variant);
+    const shown = () => toView.filter((m) => m.command === "state").map((m) => m.model.deck.paused);
+    for (const command of ["ready", "pause", "resume"]) send({ command });
+    await until(() => shown().length === 3);
+    assert.deepEqual(shown(), [false, true, false], variant || "the default workspace");
+  }
   const hung = page("sidebar", "?variant=unanswering");
   hung.send({ command: "ready" });
   await until(() => hung.toView.length);

@@ -75,6 +75,7 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
       handlers[name] = handler;
       return disposable();
     },
+    "window.withProgress": async (/** @type {unknown} */ _options, /** @type {() => unknown} */ task) => task(),
     "window.showWarningMessage": async (/** @type {string} */ message) => {
       used.push("window.showWarningMessage");
       shown.warning.push(message);
@@ -120,7 +121,7 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
 
 // activate() on a fresh copy of the extension's modules, with `vscode` the fake and no network. Returns
 // what it answered, and stops whatever it started. With `deck`, a deck that answers takes each path asked of it.
-/** @param {ReturnType<typeof fakeVscode>} fake @param {import("node:test").TestContext} t @param {string} [platform] @param {(route: string) => Response} [deck] */
+/** @param {ReturnType<typeof fakeVscode>} fake @param {import("node:test").TestContext} t @param {string} [platform] @param {(route: string, request?: any) => Response} [deck] */
 async function activate(fake, t, platform = "darwin", deck = undefined) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-activate-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -154,9 +155,9 @@ async function activate(fake, t, platform = "darwin", deck = undefined) {
     if (request === "child_process" || request === "node:child_process") return processes;
     return restore.load.call(this, request, ...rest);
   };
-  globalThis.fetch = /** @type {any} */ (async (/** @type {any} */ url) => {
+  globalThis.fetch = /** @type {any} */ (async (/** @type {any} */ url, /** @type {any} */ init) => {
     fetched.push(String(url));
-    if (deck) return deck(new URL(String(url)).pathname);
+    if (deck) return deck(new URL(String(url)).pathname, init);
     // As a stopped deck answers: nothing else follows, no pairing either.
     throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
   });
@@ -250,6 +251,32 @@ test("the deck's signin event, Setup's refresh and the way back from GitHub each
   assert.deepEqual(ran.filter((line) => line.includes(" doctor ")), [`${PYTHON} -m deck doctor --json --no-access`]);
   stream.close();
 });
+
+for (const [command, answer] of /** @type {const} */ ([["stop", undefined], ["stop", "Stop anyway"], ["restart", undefined], ["restart", "Stop anyway"]])) {
+  test(`${command} from the sidebar asks before it cuts a busy deck's run short, and ${answer ? "goes on once confirmed" : "leaves it on Cancel"}`, async (t) => {
+    const busy = [{ id: 7, state: "testing" }];
+    const state = { tasks: [], projects: [], runner: { slots: 1, in_use: 1, limits: {}, windows: [] }, deck: { version: "0.3.0", started: 1, pid: 1 } };
+    /** @type {any[]} */
+    const shutdowns = [];
+    let stopped = false;
+    const fake = fakeVscode({ remoteName: undefined, settings: { ...DEFAULTS, python: PYTHON, deckDirectory: path.join(__dirname, "..", "..") }, answer });
+    const { answer: extension } = await activate(fake, t, "darwin", (route, request) => {
+      if (stopped) throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+      if (route !== "/api/shutdown") return Response.json(route === "/api/state" ? state : {});
+      const sent = JSON.parse(request.body);
+      shutdowns.push(sent);
+      if (!sent.force) return Response.json({ busy }, { status: 409 });
+      stopped = true;
+      return Response.json({ managed: false });
+    });
+    await extension.sidebarMessage({ command });
+    assert.deepEqual(fake.shown.warning, [model.stopWarning(busy)]);
+    assert.deepEqual(shutdowns, answer ? [{}, { force: true }] : [{}]);
+    // The test runs no process, so the Start half of a Restart gets as far as saying it could not.
+    assert.equal(fake.shown.error.some((said) => said.startsWith("The deck did not start")), command === "restart" && Boolean(answer),
+                 "only a confirmed Restart goes on to Start");
+  });
+}
 
 for (const url of [null, 8770, ["http://127.0.0.1:8770"], { host: "127.0.0.1" }]) {
   test(`a finkydeck.url of ${JSON.stringify(url)} still activates, says once that it is refused, and sends nothing`, async (t) => {
