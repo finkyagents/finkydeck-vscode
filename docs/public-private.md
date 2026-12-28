@@ -145,7 +145,9 @@ Research, specs and decisions on such a card still run in the project whose own 
   is the rest of the report. It names no issue and never falls back to the task's prompt: with no such
   report, Accept holds the task.
 - After the pull request opens, the deck comments its link on the private issue. Once GitHub reports the
-  pull request merged, the deck closes the private issue and unblocks the tickets that waited on it.
+  pull request merged, the deck closes the private issue, and
+  [its parent](board.md#parents-close-with-their-last-sub-issue) when that was its last open sub-issue, and unblocks the tickets
+  that waited on them.
 
 ## The deny list
 

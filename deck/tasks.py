@@ -30,6 +30,7 @@ from . import (
     copilot,  # also adds the Copilot worker to workers.WORKERS, which the loop picks from
     events,
     github,
+    parents,
     preflight,
     redact,
     reviewers,
@@ -4024,10 +4025,10 @@ def unlocked(repo, tree):
 
 
 def unblock(cfg, task):
-    """After a merge, once GitHub has closed the task's issue, move the tickets and
-    decisions that waited on it to their next label (tools.unblock). A public project's pull request closes nothing, so the deck closes the private issue
-    itself first. Tried once a minute for unblock_give_up_minutes; a failure is shown on the card,
-    never held."""
+    """After a merge, once GitHub has closed the task's issue, close the parents it finished and move the tickets
+    and decisions that waited on any of them to their next label (move_on). A public project's pull request closes
+    nothing, so the deck closes the private issue itself first. Tried once a minute for unblock_give_up_minutes; a
+    failure is shown on the card, never held."""
     task["unblock_checked"] = time.time()
     try:
         repo = issues_of(cfg, task)
@@ -4040,7 +4041,8 @@ def unblock(cfg, task):
             github.close_issue(repo, task["issue"], f"Merged in {task.get('pr') or 'its pull request'}.")
             task["issue_closed"] = True
         if github.issue_state(repo, task["issue"]) == "CLOSED":
-            task.update(unblock="done", unblocked=tools.unblock(cfg["labels"], repo))
+            move_on(cfg, task, repo)
+            task["unblock"] = "done"
             task.pop("unblock_error", None)
             return
         task["unblock_error"] = f"Issue #{task['issue']} is still open"
@@ -4048,3 +4050,23 @@ def unblock(cfg, task):
         task["unblock_error"] = str(error)
     if time.time() - task["unblock_since"] > cfg["unblock_give_up_minutes"] * 60:
         task["unblock"] = "gave up"
+
+
+def at_work(cfg, repo):
+    """The id of the open task of each issue of `repo` that has one, a research epic's spec among them."""
+    return {task.get("issue") or task.get("epic"): task["id"] for task in load_all()
+            if task["state"] not in FINISHED and issue_repo(cfg, task) == repo.lower()}
+
+
+def move_on(cfg, task, repo):
+    """Once a merged task's issue is closed: close the parents it was the last sub-issue of, then unblock what
+    waited on any of them. A parent that could not be read or closed holds back no ticket that waited on the
+    issue itself, and what this try did stays on the task for the next one to add to."""
+    closed, failed = task.setdefault("parents_closed", []), None
+    try:
+        task["parent_left"] = parents.climb(cfg["labels"], repo, task["issue"], at_work(cfg, repo), closed)
+    except Hold as error:
+        failed = error
+    task["unblocked"] = sorted({*task.get("unblocked", ()), *tools.unblock(cfg["labels"], repo)})
+    if failed:
+        raise failed

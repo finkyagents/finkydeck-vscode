@@ -66,6 +66,7 @@
 # labels.decision = "kind:decision" # An owner decision
 # labels.owner = "needs-owner-decision" # A decision whose research has all closed, waiting for the owner
 # labels.section = "section:"      # The prefix of a research epic's section label, e.g. section:C
+# labels.keep_open = ["epic"]      # The labels of a parent issue that you close yourself; the deck closes any other once its sub-issues are all completed, but never a research epic with a section label
 
 [projects.example]
 path = "~/projects/example"        # The project's git checkout

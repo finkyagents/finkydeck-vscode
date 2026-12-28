@@ -115,8 +115,9 @@ def folders(project):
 
 
 def deck_labels(cfg):
-    """The labels the deck puts on or reads from issues: each [labels] entry but section, a prefix."""
-    return list(dict.fromkeys(value for key, value in cfg["labels"].items() if key != "section"))
+    """The labels the deck puts on or reads from issues: each [labels] entry but section, a prefix, and
+    keep_open, the labels of your own that it only heeds."""
+    return list(dict.fromkeys(value for key, value in cfg["labels"].items() if key not in ("section", "keep_open")))
 
 
 def missing_labels(cfg, repo):

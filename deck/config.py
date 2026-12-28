@@ -182,6 +182,9 @@ SCHEMA = (
             pattern=LABEL),
     Setting("labels.section", "deck", "str", "section:", "The prefix of a research epic's section label, e.g. section:C",
             "Labels", pattern=LABEL),
+    Setting("labels.keep_open", "deck", "list", ["epic"],
+            "The labels of a parent issue that you close yourself; the deck closes any other once its sub-issues are all completed, "
+            "but never a research epic with a section label", "Labels", pattern=LABEL),
     # Each project
     Setting("path", "project", "str", "", "The project's git checkout", "Project", pattern=r"[^\x00]{1,1024}"),
     Setting("base", "project", "str", "origin/main", "What a task's branch starts from, and the pull request's base", "Project",
@@ -335,7 +338,8 @@ TAKES = {"night": 'two times, "HH:MM-HH:MM", or empty', "branch_prefix": "letter
          "lint": "a command line, or empty"}
 
 
-LISTS = {"pass_env": "environment variable names", "board_labels": "labels of 1 to 50 characters, with no comma"}  # or folders
+LABEL_LIST = "labels of 1 to 50 characters, with no comma"
+LISTS = {"pass_env": "environment variable names", "board_labels": LABEL_LIST, "labels": LABEL_LIST}  # or folders
 
 
 # A key named like one of these is a secret, and config.toml keeps none: the deck needs no secret of its own,

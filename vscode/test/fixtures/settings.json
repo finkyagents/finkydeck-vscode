@@ -569,6 +569,18 @@
    "pattern": "[^\\x00-\\x1f\\x7f,]{1,50}"
   },
   {
+   "key": "labels.keep_open",
+   "scope": "deck",
+   "type": "list",
+   "default": [
+    "epic"
+   ],
+   "help": "The labels of a parent issue that you close yourself; the deck closes any other once its sub-issues are all completed, but never a research epic with a section label",
+   "group": "Labels",
+   "apply": "live",
+   "pattern": "[^\\x00-\\x1f\\x7f,]{1,50}"
+  },
+  {
    "key": "path",
    "scope": "project",
    "type": "str",

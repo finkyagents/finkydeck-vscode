@@ -928,6 +928,10 @@ def close_issue(repo, number, comment):
     if issue_state(repo, number) == "CLOSED":
         return
     comment_issue(repo, number, comment)
+    complete_issue(repo, number)
+
+
+def complete_issue(repo, number):
     client().rest("PATCH", issue_path(repo, number), {"state": "closed", "state_reason": "completed"})
 
 
