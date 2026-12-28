@@ -354,7 +354,8 @@ for (const [key, value] of /** @type {const} */ ([["url", "http://127.0.0.1:8771
       assert.deepEqual([listed(shown()), shown().deck.status], [[], "reading"]);
       reads.held[1]("answers");
       await pending;
-      assert.deepEqual([listed(shown()), shown().deck.status], [[7], "running"]);
+      // The window is not paired with another deck home, so that deck's state is not read with the last one's token.
+      assert.deepEqual([listed(shown()), shown().deck.status], key === "url" ? [[7], "running"] : [[], "unanswering"]);
     });
   }
 }

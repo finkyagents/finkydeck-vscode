@@ -121,7 +121,8 @@ function needsCount(state) {
 }
 
 // The status bar entry: slots in use, what needs you, and whether the queue is paused. With no state,
-// `offline` says why: "stopped" (nothing listens, so a click starts the deck), "slow" or "unanswering". With a state
+// `offline` says why: "stopped" (nothing listens, so a click starts the deck), "slow", "reading" (a deck not asked
+// yet) or "unanswering". With a state
 // and "slow", the state is the last one the deck gave, as its answer to the latest read came too late.
 const SLOW = "The deck is running but did not answer in time. VS Code keeps asking.";
 
@@ -130,6 +131,7 @@ function statusBar(state, offline = "stopped", link = "", now = Date.now() / 100
     return { text: "$(debug-start) Deck stopped", command: "finkydeck.start",
              tooltip: "FinkyDeck is not running. Click to start it." };
   }
+  if (!state && offline === "reading") return { text: "$(sync) Deck", command: "finkydeck.home.focus", tooltip: "Asking the deck." };
   if (!state && offline === "slow") return { text: "$(watch) Deck slow", command: "finkydeck.home.focus", tooltip: SLOW };
   if (!state) {
     return { text: "$(warning) Deck not answering", command: "finkydeck.home.focus",
@@ -610,7 +612,7 @@ function missingRows(missing) {
 function deckModel({ state, offline, error, url, now, versions, setup, link }) {
   const fix = setupRows(setup, { deck: deckStatus(state, offline) });
   if (!state) {
-    return { status: offline === "stopped" || offline === "slow" ? offline : "unanswering", url, error: error || "", setup: fix,
+    return { status: offline === "stopped" || offline === "slow" || offline === "reading" ? offline : "unanswering", url, error: error || "", setup: fix,
              advice: [], limits: [], others: [] };
   }
   const { runner, deck } = state;

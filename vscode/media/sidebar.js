@@ -12,8 +12,8 @@
   const DONE_PAGE = 50;
   let doneShown = DONE_PAGE;
 
-  const TONE = { running: "good", stopped: "idle", slow: "ask", unanswering: "ask" };
-  const LABEL = { running: "Running", stopped: "Stopped", slow: "Slow to answer", unanswering: "Not answering" };
+  const TONE = { running: "good", stopped: "idle", slow: "ask", reading: "idle", unanswering: "ask" };
+  const LABEL = { running: "Running", stopped: "Stopped", slow: "Slow to answer", reading: "Connecting", unanswering: "Not answering" };
 
   const ASKING = "VS Code keeps asking. The deck's log names slow requests; Force stop ends a deck that hangs.";
 
@@ -86,6 +86,7 @@
     } else {
       out.push(el("p", { class: "stopped-note", text: deck.status === "stopped" ? `Nothing answers at ${deck.url}.`
         : deck.status === "slow" ? `The deck at ${deck.url} did not answer in time. ${ASKING}`
+        : deck.status === "reading" ? `Asking the deck at ${deck.url}.`
         : `Something holds ${deck.url} but does not answer as the deck${deck.error ? `: ${deck.error}` : ""}. Force stop ends a deck that hangs.` }));
       if (deck.status === "stopped") out.push(button("Start the deck", () => send("start"), { kind: "", icon: "debug-start", extra: "wide" }));
     }

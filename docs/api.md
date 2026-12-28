@@ -32,8 +32,9 @@ At most 4 labels are paired at once; `python3 -m deck pair --list` names them.
 
 ### Slow requests
 
-A request that takes 2 seconds or more leaves one line in `deck.log`, in the deck's home (`~/.finkydeck`), which
-**FinkyDeck: Show the deck's log** opens:
+A request that takes 2 seconds or more leaves one line in the deck's log. A deck that VS Code or the LaunchAgent
+started writes it to `deck.log`, in the deck's home (`~/.finkydeck`), which **FinkyDeck: Show the deck's log** opens.
+A deck you run with `python3 -m deck serve` writes it to that terminal's standard error instead:
 
 ```text
 127.0.0.1 - - [05/Jan/2027 10:12:41] "POST /api/task/12/merge" 200 took 9.4 s

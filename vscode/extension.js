@@ -163,9 +163,9 @@ function activate(context) {
   const platform = (test && process.env.FINKYDECK_TEST_PLATFORM) || process.platform;
   const refused = model.refusal({ platform, remote: vscode.env.remoteName });
   if (refused) return unsupported(context, refused);
-  // The latest read of /api/state, or why there is none: "stopped", "slow" or "unanswering", and the error. A slow
-  // deck keeps the state it last gave, if that came from the same deck (`from`).
-  const current = { state: /** @type {any} */ (null), offline: /** @type {string | null} */ ("stopped"), problem: "", from: "" };
+  // The latest read of /api/state, or why there is none: "stopped", "slow", "unanswering" or, until the deck a
+  // setting just named has been asked, "reading", and the error. A slow deck keeps the state it last gave.
+  const current = { state: /** @type {any} */ (null), offline: /** @type {string | null} */ ("stopped"), problem: "" };
   const deck = daemon.create(context, { call, readState, settings, changed: () => side.update(), signIn: () => signIn });
   signIn = signin.create({ secrets: context.secrets, home: () => settings().home,
                            label: signin.profileLabel(context.globalStorageUri.fsPath),
@@ -276,8 +276,7 @@ function activate(context) {
 
   async function readOnce() {
     let state = null, offline = null, problem = "";
-    const { url, home } = settings();
-    const from = `${url}\n${home}`;
+    const asked = target();
     clearTimeout(retry);
     try {
       state = await readState();
@@ -285,8 +284,12 @@ function activate(context) {
       offline = model.offlineReason(error);
       problem = error.message;
     }
+    if (target() !== asked) { // the deck asked is no longer the window's: ask the one that is
+      again = !disposed;
+      return;
+    }
     if (offline === "slow" && !disposed) retry = setTimeout(refresh, SLOW_RETRY);
-    if (offline === "slow" && current.state && current.from === from) {
+    if (offline === "slow" && current.state) {
       Object.assign(current, { offline, problem });
       side.update();
       showBar();
@@ -294,7 +297,7 @@ function activate(context) {
     }
     const cameUp = Boolean(state) && !current.state;
     const moved = Boolean(state) !== Boolean(current.state) || (state && current.state && state.deck.started !== current.state.deck.started);
-    Object.assign(current, { state, offline, problem, from });
+    Object.assign(current, { state, offline, problem });
     deck.update(state, offline);
     if (state) stream.kick();
     if (cameUp) board.list(true);
@@ -313,6 +316,22 @@ function activate(context) {
       updates[task.id] = task.updated;
     }
     announce(state);
+  }
+
+  // Which deck the window is on.
+  function target() {
+    const { url, home } = settings();
+    return `${url}\n${home}`;
+  }
+
+  // The window moved to another deck: nothing of the last one stays on screen for an action to act on, as every
+  // deck home numbers its tasks from 1.
+  function forget() {
+    Object.assign(current, { state: null, offline: "reading", problem: "" });
+    side.update();
+    board.stateChanged();
+    config.stateChanged();
+    showBar();
   }
 
   function showBar() {
@@ -541,8 +560,10 @@ function activate(context) {
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration("finkydeck")) {
         schedule();
+        const moved = event.affectsConfiguration("finkydeck.url") || event.affectsConfiguration("finkydeck.home");
+        if (moved) forget();
         refresh();
-        if (event.affectsConfiguration("finkydeck.url") || event.affectsConfiguration("finkydeck.home")) {
+        if (moved) {
           stream.restart();
           github.read(); // another deck: its own sign-in and check, not the last one's
         }

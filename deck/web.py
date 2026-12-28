@@ -46,6 +46,8 @@ NEEDED = ("git",)  # the command lines serve cannot start without
 AGENTS = {name: system.INSTALL[name] for name in ("claude", "codex")}
 BODY_LIMIT = 1_000_000  # the largest JSON body the API reads
 SLOW = 2  # seconds a request may take before deck.log gets a line for it; the extension gives most reads 8
+# Held while a reload writes the settings and while GET /api/state copies them, so the copy is never half reloaded.
+SETTINGS = threading.Lock()
 
 
 def version():
@@ -715,9 +717,10 @@ def reload(cfg):
     before, after, listed = flat(cfg), flat(fresh), board.repos(cfg).keys()
     changed = sorted({key for key in before.keys() | after.keys() if before.get(key) != after.get(key)})
     restart = [key for scope, key in changed if scope == "deck" and key in config.RESTART]
-    for key, value in fresh.items():
-        if key not in config.RESTART:
-            cfg[key] = value
+    with SETTINGS:
+        for key, value in fresh.items():
+            if key not in config.RESTART:
+                cfg[key] = value
     look_for_agents(cfg)
     board.configure(cfg)
     events.bump("status")
@@ -1363,8 +1366,10 @@ class Handler(BaseHTTPRequestHandler):
                 body = SIGNIN_CALLS[method, path](cfg, sent)
             elif (method, path) == ("GET", "/api/state"):
                 # Without the lock, which an accept or a merge holds while it waits for git and GitHub: every task is
-                # read as last saved. A copy of the settings, so a reload changes none of them half way.
-                body = state_view(dict(cfg))
+                # read as last saved.
+                with SETTINGS:
+                    settings = dict(cfg)
+                body = state_view(settings)
             else:
                 with tasks.LOCK:
                     body = deck_call(cfg, method, path, params, sent)

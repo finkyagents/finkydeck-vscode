@@ -11,6 +11,8 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 - `deck.log` has one line for each request that took 2 seconds or more, with its route and how long it took, and one
   line in place of a traceback when the extension had stopped waiting. See
   [Slow requests](../docs/api.md#slow-requests).
+- Changing `finkydeck.url` or `finkydeck.home` takes the last deck's tasks off the screen at once, and nothing it
+  still answers is shown.
 
 ## 0.4.0 (preview)
 
