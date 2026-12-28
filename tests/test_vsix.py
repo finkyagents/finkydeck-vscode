@@ -184,7 +184,7 @@ class VsixTest(DeckTest):
 
     def test_the_manifest_escapes_what_package_json_says(self):
         package = {"name": "x", "version": "1.0.0", "publisher": "p", "displayName": "A & <B>", "description": '"quoted"',
-                   "icon": "media/icon.png", "engines": {"vscode": "^1.90.0"}, "keywords": ["a&b", "c"],
+                   "icon": "media/icon.png", "engines": {"vscode": "^1.90.0"}, "keywords": ["a&b", "c"], "extensionKind": ["ui"],
                    "repository": {"type": "git", "url": "https://github.com/o/r.git"}}
         manifest = vsix.manifest(package)
         self.assertIn("<DisplayName>A &amp; &lt;B&gt;</DisplayName>", manifest)
@@ -207,6 +207,15 @@ class VsixTest(DeckTest):
             self.assertIn(f'<Property Id="Microsoft.VisualStudio.Services.{key}" Value="{value}"/>', manifest)
         for kind, path in (("Content.License", "LICENSE.txt"), ("Content.Changelog", "CHANGELOG.md"), ("Content.Details", "README.md")):
             self.assertIn(f'<Asset Type="Microsoft.VisualStudio.Services.{kind}" Path="extension/{path}" Addressable="true"/>', manifest)
+
+    def test_the_manifest_names_the_extension_kinds_of_package_json(self):
+        with zipfile.ZipFile(vsix.build(self.out)) as archive:
+            manifest = archive.read("extension.vsixmanifest").decode()
+        package = json.loads((ROOT / "vscode" / "package.json").read_text(encoding="utf-8"))
+        kinds = re.findall(r'<Property Id="Microsoft\.VisualStudio\.Code\.ExtensionKind" Value="([^"]*)"/>', manifest)
+        self.assertEqual(kinds, ["ui"])
+        self.assertEqual(kinds[0].split(","), package["extensionKind"])
+        self.assertIn('ExtensionKind" Value="ui,workspace"/>', vsix.manifest({**package, "extensionKind": ["ui", "workspace"]}))
 
     def test_package_refuses_screenshot_placeholder(self):
         (self.source / "README.md").write_text("# FinkyDeck\n\n<!-- SCREENSHOT the board -->\n", encoding="utf-8")

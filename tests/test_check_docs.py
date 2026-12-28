@@ -51,7 +51,8 @@ PAGES = {
     "vscode/CHANGELOG.md": "# Changelog\n\n## 1.2.0\n\n- New.\n\n## 1.1.0\n\n- Old.\n",
     "vscode/package.json": json.dumps({
         "name": "widget", "publisher": "octo", "displayName": "Widget", "description": "A widget", "version": "1.2.0",
-        "repository": {"url": f"{HOME}.git"}, "engines": {"vscode": "^1.90.0"}, "icon": "media/icon.png"}),
+        "repository": {"url": f"{HOME}.git"}, "engines": {"vscode": "^1.90.0"}, "icon": "media/icon.png",
+        "extensionKind": ["ui"]}),
     "vscode/package-lock.json": json.dumps({"version": "1.2.0", "packages": {"": {"version": "1.2.0"}}}),
     "deck/__main__.py": "print('deck')\n",
     "deck/findings.schema.json": "{}",
