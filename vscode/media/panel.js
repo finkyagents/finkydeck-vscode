@@ -13,20 +13,24 @@
   let ticketDraft = (vscode.getState() || {}).ticket;
   let ticketBusy = false;
   let ticketNote = { text: "", error: false };
+  let detailsOpen = Boolean((vscode.getState() || {}).details);
   let problem = "";
   const TONES = { good: "good", warn: "ask", bad: "bad", active: "run", neutral: "idle" };
   const CLASSES = { "": "btn", secondary: "btn secondary", link: "link-btn", quiet: "btn quiet" };
 
   const send = (command, extra) => vscode.postMessage({ command, ...extra });
-  const button = (label, command, extra, kind, glyph) =>
-    el("button", { type: "button", class: CLASSES[kind || ""] || "btn", on: { click: () => send(command, extra) } }, glyph ? icon(glyph) : null, label);
+  // Its id says what it does, so that the page, drawn again, finds the button the keyboard was on. A second
+  // button that does the same names an id of its own.
+  const button = (label, command, extra, kind, glyph, id) =>
+    el("button", { type: "button", id: id || `do-${command}-${label}-${JSON.stringify(extra || {})}`.replace(/\s/g, "_"),
+                   class: CLASSES[kind || ""] || "btn", on: { click: () => send(command, extra) } }, glyph ? icon(glyph) : null, label);
   const when = (seconds) => (seconds ? new Date(seconds * 1000).toLocaleString() : "");
 
   // The session the Session output tab shows, as the extension keys it (model.logSession).
   const session = () => (shown && typeof shown.task.session_id === "string" && shown.task.session_id) || "";
 
   function save() {
-    vscode.setState({ tab: active, ticket: ticketDraft });
+    vscode.setState({ tab: active, ticket: ticketDraft, details: detailsOpen });
   }
 
   function header(page) {
@@ -49,16 +53,30 @@
       el("h1", {}, task.title),
       el("p", { class: "status", "data-tone": tone, role: "status" }, el("span", { class: "dot", "aria-hidden": "true" }), task.status),
       el("p", { class: "facts" }, facts),
-      notes(task),
+      noteList(notes(task).other),
       problem ? el("p", { class: "callout error", role: "alert" }, problem) : null,
       el("div", { class: "actions" }, primary, secondary));
   }
 
-  // What else the deck knows about the task, one plain line each (web.notes): the spec it writes and
-  // the tickets its merge unblocked. Linked pull requests and the tickets task are buttons above.
+  // What else the deck knows about the task, one plain line each (web.notes). `run` holds those the deck says only
+  // record how its rounds ran (web.run_notes). Any other line, such as an error, a warning or what a merge moved on,
+  // is in `other`, which the header shows; so is every line of a deck that does not tell them apart.
   function notes(task) {
     const lines = Array.isArray(task.notes) ? task.notes.filter((n) => typeof n === "string" && n) : [];
-    return lines.length ? el("ul", { class: "notes" }, lines.map((line) => el("li", {}, line))) : null;
+    const routine = new Set(Array.isArray(task.run_notes) ? task.run_notes : []);
+    return { run: lines.filter((line) => routine.has(line)), other: lines.filter((line) => !routine.has(line)) };
+  }
+
+  const noteList = (lines) => (lines.length ? el("ul", { class: "notes" }, lines.map((line) => el("li", {}, line))) : null);
+
+  // The routine notes, folded away after what the owner came to read.
+  function runDetails(task) {
+    const { run } = notes(task);
+    if (!run.length) return null;
+    const details = el("details", { id: "run-details", class: "run-details", open: detailsOpen },
+      el("summary", { id: "run-details-summary" }, "Run details"), noteList(run));
+    details.addEventListener("toggle", () => { detailsOpen = details.open; save(); });
+    return details;
   }
 
   function pre(text, extra) {
@@ -74,7 +92,7 @@
         el("h2", {}, asking ? (/permission/i.test(task.status) ? `${agent} needs a permission approved` : `${agent} is asking`) : `${agent}'s last message`),
         pre(asking ? task.asked : task.last, { class: "said" }),
         page.attach
-          ? el("p", { class: "note" }, `Answer in the session: ${(task.attach || []).join(" ")}. `, button("Attach in terminal", "attach"))
+          ? el("p", { class: "note" }, `Answer in the session: ${(task.attach || []).join(" ")}. `, button("Attach in terminal", "attach", {}, "", "", "answer-attach"))
           : el("p", { class: "note" }, "The deck never writes to a session; answer it in its terminal."),
       ];
     },
@@ -147,7 +165,7 @@
         el("h2", {}, "Tests"),
         el("p", {}, el("strong", {}, t.passed ? "Passed" : "Failed"), `, round ${t.round}` + (t.seconds !== undefined ? `, ${t.seconds} s` : "")),
         t.command ? el("p", {}, el("code", {}, t.command), ` exit code ${t.code}`) : null,
-        t.output !== undefined ? pre(t.output, { class: "output" }) : el("p", { class: "note" }, "The deck kept no output of this run."),
+        t.output !== undefined ? pre(t.output, { id: "output", class: "output" }) : el("p", { class: "note" }, "The deck kept no output of this run."),
       ];
     },
     session() {
@@ -156,7 +174,7 @@
       if (log.error) return [...out, el("p", { class: "callout error", role: "alert" }, log.error)];
       if (log.cut) out.push(el("p", { class: "note" }, `The first ${log.cut.toLocaleString()} characters are left out.`));
       if (!String(log.text || "").trim()) return [...out, el("p", { class: "note" }, "This turn has written no output yet.")];
-      return [...out, pre(log.text, { class: "output" })];
+      return [...out, pre(log.text, { id: "output", class: "output" })];
     },
     // What each session and review asked for and was seen to run on, newest first, in the deck's words (attempts.view).
     attempts(task) {
@@ -224,11 +242,23 @@
     if (!keys.includes(active)) active = keys[0] || "";
     const body = Object.hasOwn(PANELS, active) ? [el("section", { class: "panel", role: "tabpanel", id: `panel-${active}`, "aria-labelledby": `tab-${active}`, tabindex: "0" },
       PANELS[active](shown.task, shown))] : [];
-    const focused = document.activeElement && document.activeElement.id;
-    root.replaceChildren(header(shown), tabs(shown), ...body);
+    const held = document.activeElement;
+    // The browser reports a toggle a moment after it, and this drawing may come first.
+    const details = document.getElementById("run-details");
+    if (details) detailsOpen = details.open;
+    root.replaceChildren(...[header(shown), tabs(shown), ...body, runDetails(shown.task)].filter(Boolean));
     root.setAttribute("aria-busy", "false");
-    const again = focused && document.getElementById(focused);
-    if (again) again.focus();
+    if (held && held.id) refocus(held);
+  }
+
+  // Puts the keyboard back on the control it was on, or on the shown tab when that control is gone, and
+  // leaves the page scrolled where it was. In a text field the caret goes back too.
+  function refocus(held) {
+    const again = document.getElementById(held.id);
+    const target = again || document.getElementById(`tab-${active}`);
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    if (again && typeof held.selectionStart === "number") again.setSelectionRange(held.selectionStart, held.selectionEnd);
   }
 
   window.addEventListener("message", (event) => {
