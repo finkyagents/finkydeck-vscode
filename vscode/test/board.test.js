@@ -113,6 +113,7 @@ class Node {
     return this.within().find((node) => key !== undefined && node.dataset.key === key) || null;
   }
   focus() { focused = this; }
+  setSelectionRange(/** @type {number} */ start, /** @type {number} */ end) { Object.assign(this, { selectionStart: start, selectionEnd: end }); }
   remove() {}
 }
 
@@ -127,11 +128,13 @@ function tab(/** @type {string} */ key, /** @type {(method: string, route: strin
   let toView;
   /** @type {() => void} */
   let dispose = () => {};
+  /** @type {(() => void)[]} */
+  const timers = [];
   const context = vm.createContext({
     document: { createElement: (/** @type {string} */ tag) => new Node(tag), createTextNode: (/** @type {string} */ text) => text, get activeElement() { return focused; },
                 getElementById: (/** @type {string} */ id) => (id === "root" ? root : null), querySelectorAll: () => [], body: new Node("body") },
     acquireVsCodeApi: () => ({ getState: () => kept, setState: (/** @type {any} */ state) => { kept = state; }, postMessage: (/** @type {any} */ message) => receive(message) }),
-    addEventListener: (/** @type {string} */ _name, /** @type {any} */ heard) => { toView = heard; }, CSS: { escape: String }, setTimeout: () => 0, clearTimeout() {},
+    addEventListener: (/** @type {string} */ _name, /** @type {any} */ heard) => { toView = heard; }, CSS: { escape: String }, setTimeout: (/** @type {() => void} */ run) => timers.push(run), clearTimeout() {},
   });
   context.window = context;
   const listener = () => ({ dispose() {} });
@@ -146,7 +149,7 @@ function tab(/** @type {string} */ key, /** @type {(method: string, route: strin
   const find = (/** @type {string} */ data, /** @type {any} */ node = root) => node instanceof Node
     ? node.attributes["data-key"] === data ? node : node.children.map((c) => find(data, c)).find(Boolean) : null;
   const settle = async () => { for (let turn = 0; turn < 10; turn++) await new Promise((tick) => setImmediate(tick)); };
-  return { host, panel, root, find, settle, state: () => kept, dispose: () => dispose() };
+  return { host, panel, root, find, settle, timers, state: () => kept, dispose: () => dispose() };
 }
 
 const privateRow = (/** @type {number} */ number, /** @type {string} */ title) => ({ item: `PVTI_${number}`, number, type: "ISSUE", title, body: `Body of ${title}`,
@@ -495,7 +498,6 @@ test("filters chosen and then collapsed stay in view, and removing one or cleari
   await board.press("filters");
   assert.deepEqual(board.seen(), { ...both, open: ["false", false] });
   assert.equal(board.at("board-search").attributes.value, "red");
-  assert.equal(board.at("board-search").attributes.maxlength, "200", "no more can be typed than the board matches by");
 
   board.at("applied-assignee-me").focus();
   await board.press("applied-assignee-me");
@@ -537,6 +539,35 @@ test("an answer for an earlier filter, arriving before the last one's, loses no 
   for (const answer of answers) post(answer);
   assert.deepEqual(board.seen().applied, ["Assignee: Me (sam)", "Priority: High", "Milestone: Beta"]);
   assert.deepEqual(board.seen().cards, [1]);
+});
+
+test("the search field's limit of 200 characters does not count the spaces around the query", async (t) => {
+  const title = "a".repeat(200);
+  const board = await filtering(t, () => soloBoard(privateRow(1, `${title.slice(1)}b`), privateRow(2, title)));
+  // Text put into the field whole, with the caret after it, and the wait after it over.
+  const enter = async (/** @type {string} */ value) => {
+    const search = Object.assign(board.at("board-search"), { value, selectionStart: value.length });
+    search.on.input();
+    board.timers.at(-1)?.();
+    await board.settle();
+  };
+  await enter(` ${title}`);
+  assert.deepEqual(board.seen().cards, [2], "the last character still counts");
+  assert.equal(board.at("board-search").attributes.value.trim(), title);
+  await enter(`  ${title}tail  `);
+  assert.equal(board.state().filter.q, title);
+  const search = board.at("board-search");
+  assert.equal(search.attributes.value, title, "the field shows what the board matches by");
+  Object.assign(search, { value: `x${title}`, selectionStart: 1 }); // typed at the start of a full field
+  search.on.input();
+  assert.deepEqual([search.value, search.selectionStart], [`x${title.slice(1)}`, 1], "the caret stays where it was typed");
+});
+
+test("spaces in a query still being typed stay in the field", async (t) => {
+  const board = await filtering(t, () => filterBoard);
+  const search = Object.assign(board.at("board-search"), { value: " red " });
+  search.on.input();
+  assert.equal(search.value, " red ");
 });
 
 test("opening or closing Filters keeps the search text not yet applied", async (t) => {
