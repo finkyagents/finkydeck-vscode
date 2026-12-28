@@ -103,7 +103,7 @@ If **Setup** then shows a row about the App, its button opens the GitHub page th
 - **Trust folder** opens a terminal running Claude Code in the folder its row names. Accept its trust prompt yourself:
   the deck never does that for you. Claude Code keeps trust for each repository: a trusted folder above your project
   does not cover a clone inside it, and each repository in the project's [`add_dirs`](settings.md#projects) needs its
-  own, on a row of its own.
+  own. Press the button for each folder that **Setup** reports as untrusted.
 - **Create labels** adds the labels the deck sets on issues to the issues repository, after you confirm the list.
 
 Then run **FinkyDeck: Check setup**. It says when everything is in place. A row marked as optional can stay.
