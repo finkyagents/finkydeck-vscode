@@ -1175,11 +1175,13 @@ class BoardTest(ProjectTest):
         for number in range(1, board.MAX_PAGES + 1):
             self.github.issue(number, f"Docs {number}", "kind:implementation")
         self.github.items["PVTI_3"]["isArchived"] = True  # read, though no card shows it
-        self.assertEqual(board.view(self.cfg, "acme/1")["notice"], "")  # at the limit exactly
+        shown = board.view(self.cfg, "acme/1")
+        self.assertEqual((shown["notice"], shown["partial"]), ("", False))  # at the limit exactly
         self.github.issue(51, "Engine", "kind:implementation")
         board.sync("acme/1")
         shown = board.view(self.cfg, "acme/1")
         self.assertIn("first 50 of this board's 51 items", shown["notice"])
+        self.assertTrue(shown["partial"])
         self.assertEqual((len(shown["items"]), shown["items"][0]["priority"]), (49, "High"))  # its Priority is not off
         self.assertIn("priority", shown["items"][0]["actions"])
         # After a restart the saved copy says it too, and so does the stamp check that follows.
@@ -1209,6 +1211,43 @@ class BoardTest(ProjectTest):
         self.assertEqual({number: row["title"] for number, row in self.rows().items()}, {1: "Art 1", 2: "Renamed"})
         self.assertIn("first 2 of this board's 3 items", notice)
         self.assertEqual(board.view(self.cfg, "acme/1")["notice"], notice)
+
+    def test_a_delta_of_a_board_past_the_limit_brings_back_an_item_unarchived_within_it(self):
+        self.widgets()
+        for number in (1, 2, 3):
+            self.github.issue(number, f"Art {number}")
+        self.github.items["PVTI_1"]["isArchived"] = True
+        self.github.page = 2
+        with patch("deck.board.MAX_PAGES", 1):
+            board.sync("acme/1", full=True)
+        board.CACHE.clear()  # the saved copy keeps which items were read
+        self.github.page = 100
+        del self.github.items["PVTI_1"]["isArchived"]
+        for number in (1, 3):
+            self.github.items[f"PVTI_{number}"]["content"] |= {"title": "Renamed", "updatedAt": "2099-01-01T00:00:00Z"}
+        board.view(self.cfg, "acme/1")
+        self.github.calls.clear()
+        board.sync("acme/1")
+        self.assertEqual(self.github.ops(), ["BoardStamp", "BoardItems"])
+        self.assertEqual({number: row["title"] for number, row in self.rows().items()}, {1: "Renamed", 2: "Art 2"})
+
+    def test_a_saved_copy_that_does_not_say_what_was_read_is_read_whole_on_its_first_sync(self):
+        self.widgets()
+        for number in (1, 2, 3):
+            self.github.issue(number, f"Art {number}")
+        self.github.page = 2
+        with patch("deck.board.MAX_PAGES", 1):
+            board.sync("acme/1", full=True)
+            saved = config.HOME / "boards" / "acme-1.json"
+            old = json.loads(saved.read_text(encoding="utf-8"))
+            old.pop("archived", None)
+            old["fields"].pop("cut")  # as saved when a Projects board was cut without a word
+            saved.write_text(json.dumps(old), encoding="utf-8")
+            board.CACHE.clear()
+            self.assertFalse(board.view(self.cfg, "acme/1")["partial"])
+            board.sync("acme/1")  # the stamp has not changed
+        shown = board.view(self.cfg, "acme/1")
+        self.assertEqual((shown["partial"], "first 2 of this board's 3 items" in shown["notice"]), (True, True))
 
     def test_a_board_read_without_its_priority_and_past_the_limit_says_both(self):
         self.widgets()

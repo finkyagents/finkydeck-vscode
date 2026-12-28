@@ -244,6 +244,36 @@ test("a move under way when the sign-in changes puts no card back, and one queue
   }
 });
 
+test("a board read in part says that its counts are of the cards read, and one read whole does not", async (t) => {
+  const fields = { status: { options: [{ id: "s0", name: "Backlog" }, { id: "s1", name: "Done" }] } };
+  const parent = { number: 1, title: "Engine", repo: "solo/notes" };
+  const epic = { ...privateRow(1, "Engine"), sub: { total: 3, completed: 1 } };
+  const ready = { ...privateRow(2, "Art"), parent, flow: { state: "ready", blockers: [], batch: true } };
+  const done = { ...privateRow(3, "Docs"), parent: { ...parent, number: 4 }, status: "Done", status_id: "s1" };
+  let answer = { ...soloBoard(epic, ready, done), fields, partial: true };
+  const shown = tab("solo/4", async (_method, route) => (route === "/api/boards" ? { boards: [], problems: [] } : structuredClone(answer)));
+  t.after(shown.dispose);
+  await shown.settle();
+  const text = () => shown.root.textContent.replace(/\s+/g, " ");
+  const labels = (/** @type {any} */ node = shown.root) => (node instanceof Node
+    ? [node.attributes["aria-label"], ...node.children.flatMap(labels)].filter(Boolean) : []);
+  assert.match(text(), /\b3\+ cards\b/);
+  assert.match(text(), /Backlog 2\+ /);
+  assert.ok(labels().includes("Backlog, at least 2 cards"), labels().join("; "));
+  shown.find("lanes").on.click();
+  await shown.settle();
+  assert.match(text(), /1\+ ready/);
+  assert.match(text(), /1\+ epic with every card read in Done/);
+
+  answer = { ...answer, partial: false };
+  shown.host.boardChanged("solo/4");
+  await shown.settle();
+  assert.match(text(), /\b3 cards\b/);
+  assert.match(text(), /1 epic with every card in Done/);
+  assert.doesNotMatch(text(), /\d\+/);
+  assert.ok(!labels().some((label) => label.includes("at least")));
+});
+
 test("Run sends the place that was chosen, exactly as the deck listed it, and none to a deck that lists none", async (t) => {
   const code = { project: "app", path: "/src/app", repo: "o/app" }, plans = { project: "plans", path: "/src/plans", repo: "solo/notes" };
   /** @type {any[]} */
