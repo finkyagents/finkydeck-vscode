@@ -240,14 +240,31 @@ class ReleaseWorkflow(unittest.TestCase):
                 code, calls, _ = self.draft_from(CHANGELOG, DRY_RUN=dry_run)
                 self.assertEqual(code, 0)
                 self.assertIn(f"-F generate_release_notes=true -f body={ENTRY} --jq .id\n", "\n".join(calls))
-        # The entry this repository would release now, whole, so with what it says of each platform.
+        # The entry this repository would release now, and none of the one before it.
         version = json.loads((ROOT / "vscode" / "package.json").read_text(encoding="utf-8"))["version"]
         changelog = (ROOT / "vscode" / "CHANGELOG.md").read_text(encoding="utf-8")
-        start = changelog.index(f"\n## {version}") + 1
-        entry = changelog[start:].split("\n## ", 1)[0].rstrip()
+        released = re.findall(r"^## (\d+\.\d+\.\d+)", changelog, re.MULTILINE)
         code, calls, _ = self.draft_from(changelog, PACKAGE=f"finkydeck-{version}.vsix")
         self.assertEqual(code, 0)
-        self.assertIn(f" -f body={entry} --jq .id\n", "\n".join(calls))
+        body = "\n".join(calls).split(" -f body=")[1].split(" --jq .id")[0]
+        self.assertTrue(body.startswith(f"## {version}"), body)
+        for older in released[released.index(version) + 1:][:1]:
+            self.assertNotIn(f"\n## {older}", body)
+
+    def test_only_a_real_closing_fence_and_a_real_heading_bound_the_entry(self):
+        for name, said in (
+                ("backticks indented as code", "```\n    ```\n## Still the example\n```"),
+                ("quoted backticks in a fence", "```\n> ```\n## Still the example\n```"),
+                ("a fence marker in a comment", "<!--\n```\n-->\n\n- New."),
+                ("a comment opened after text", "- New. <!-- not yet:\n~~~\n-->"),
+                ("an indented closing fence", "```\nx\n   ```"),
+                ("a fence in a list", "- ```\n  x\n  ```"),
+                ("a fence in a quote", "> ```\n> x\n> ```")):
+            entry = f"## 1.0.0 (preview)\n\n{said}"
+            with self.subTest(name):
+                code, calls, _ = self.draft_from(f"# Changelog\n\n{entry}\n\n## 0.9.0 (preview)\n\n- Old.\n")
+                self.assertEqual(code, 0)
+                self.assertIn(f" -f body={entry} --jq .id\n", "\n".join(calls))
 
     def test_a_package_without_the_versions_changelog_entry_gets_no_draft(self):
         for name, changelog in (("no changelog", None), ("an empty one", ""),
