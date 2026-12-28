@@ -305,6 +305,11 @@ class FakeTools:
         self.lint_runs = []  # one exit code per lint run; 0 once the list is empty
         self.lints = []  # what each lint run was started with
         self.issue_states = {}  # issue number -> OPEN or CLOSED, as GitHub's REST API reads an issue
+        self.close_reasons = {}  # issue number -> the reason it was closed for, as GraphQL names it; COMPLETED when not here
+        self.issue_labels = {}  # issue number -> its labels, as an issue's family has them
+        self.parents = {}  # issue number -> its parent's number, or (repository, number) for one in another repository
+        self.sub_repos = {}  # sub-issue number -> its repository, when not acme/widgets
+        self.unclosable = set()  # the numbers of the issues GitHub refuses to close
         self.issue_comments = {}  # issue number -> its comments, as GitHub's REST API lists them
         self.api = []  # [method, path with its query, JSON body] per REST call to GitHub
         self.open_prs = []  # the open pull requests GitHub lists for a branch
@@ -326,7 +331,7 @@ class FakeTools:
         self.passes_before_auto = False  # the last required check passes after the deck read the pull request, before auto-merge
         self.login = "me"  # whom the token GitHub is called with belongs to
         self.versions = {}  # agent -> the version its command line says; unread when not here
-        self.repo_labels = [value for key, value in config.DEFAULTS["labels"].items() if key != "section"]  # the repository's
+        self.repo_labels = [value for key, value in config.DEFAULTS["labels"].items() if key not in ("section", "keep_open")]  # the repository's
 
     def launch(self, cwd, name, prompt, mode, model="", effort="", add_dirs=(), settings="", pass_env=()):
         self.launched.append({"cwd": cwd, "name": name, "prompt": prompt, "mode": mode, "model": model,
@@ -425,12 +430,41 @@ class FakeTools:
     def issue_answer(self, method, number, body):
         """One issue: its state as issue_states has it, else its body as the fake board's item has it."""
         state = self.issue_states.get(number)
+        if method == "PATCH" and number in self.unclosable:
+            return 403, {"message": "Resource not accessible by integration"}
         if method == "PATCH" and state:
             self.issue_states[number] = state = body.get("state", state.lower()).upper()
         item = (self.github.items if self.github else {}).get(f"PVTI_{number}")
         if state is None and method == "GET" and item:
             return 200, {"number": number, "state": item["content"]["state"].lower(), "body": item["content"].get("body")}
         return (200, {"number": number, "state": state.lower()}) if state else (404, {"message": "Not Found"})
+
+    def family_node(self, repo, number):
+        """An issue with its labels and sub-issues, which are those self.parents puts under it."""
+        def node(repo, number):
+            state = self.issue_states.get(number, "OPEN")
+            return {"number": number, "state": state, "repository": {"nameWithOwner": repo},
+                    "stateReason": self.close_reasons.get(number, "COMPLETED") if state == "CLOSED" else None}
+        subs = [node(self.sub_repos.get(sub, "acme/widgets"), sub) for sub, parent in self.parents.items() if parent in (number, (repo, number))]
+        return node(repo, number) | {"labels": {"nodes": [{"name": name} for name in self.issue_labels.get(number, ())]},
+                                     "subIssues": {"totalCount": len(subs), "nodes": subs}}
+
+    def IssueFamily(self, variables):
+        repo, number = f"{variables['owner']}/{variables['name']}", variables["number"]
+        parent = self.parents.get(number)
+        above = parent if isinstance(parent, tuple) else (repo, parent)
+        return {"issue": self.family_node(repo, number) | {"parent": self.family_node(*above) if parent else None}}
+
+    def OpenIssues(self, variables):
+        """The repository's open issues, one to a page, with how many of their sub-issues are closed for any reason."""
+        repo, found = f"{variables['owner']}/{variables['name']}", []
+        for number in sorted({*self.issue_states, *(one for one in self.parents.values() if isinstance(one, int))}):
+            subs = self.family_node(repo, number)["subIssues"]["nodes"]
+            if self.issue_states.get(number, "OPEN") == "OPEN":
+                found.append({"number": number, "subIssuesSummary": {
+                    "total": len(subs), "completed": sum(sub["state"] == "CLOSED" for sub in subs)}})
+        at = int(variables["after"] or 0)
+        return {"issues": {"nodes": found[at:at + 1], "pageInfo": {"hasNextPage": at + 1 < len(found), "endCursor": str(at + 1)}}}
 
     def labels_answer(self, method, body):
         """GitHub lists the repository's labels, and creates one only with a six-digit hexadecimal color."""
@@ -448,7 +482,11 @@ class FakeTools:
         return self.blocked_rows[(page - 1) * size:page * size]
 
     def graphql_answer(self, body):
-        """The fake board's answer to a GraphQL call over HTTP: an operation it fails answers with GitHub's errors."""
+        """The fake board's answer to a GraphQL call over HTTP: an operation it fails answers with GitHub's errors.
+        What it asks of parents and sub-issues is answered from this fake's own fields."""
+        operation = re.search(r"(?:query|mutation) (\w+)", body["query"])[1]
+        if operation in FAMILY_CALLS:
+            return 200, {"data": {"repository": getattr(self, operation)(body["variables"])}}
         if self.github is None:
             return 200, {"errors": [{"message": "this test has no fake board"}]}
         self.github.token = self.tokens[-1]  # whose call it is: the App's, or a personal account's board sign-in
@@ -506,6 +544,7 @@ class FakeTools:
         return None
 
 
+FAMILY_CALLS = {"IssueFamily", "OpenIssues"}  # the GraphQL operations about parents and sub-issues, which FakeTools answers itself
 PULL_CALLS = {"PullRequest", "OpenPulls", "MergePull", "AutoMergePull"}  # the GraphQL operations FakeTools answers itself
 
 

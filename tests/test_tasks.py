@@ -466,7 +466,7 @@ class TasksTest(ProjectTest):
         self.assertEqual((task["state"], task["unblock"]), ("merged", "pending"))
         self.fake.issue_states = {5: "OPEN"}
         tasks.unblock(self.cfg, task)
-        self.assertEqual([call for call in self.fake.api if call[0] != "GET"][-2:], [
+        self.assertEqual([call for call in self.fake.api if call[0] != "GET" and call[1] != "/graphql"][-2:], [
             ["POST", "/repos/acme/widgets/issues/5/comments", {"body": "Merged in https://github.com/o/r/pull/7."}],
             ["PATCH", "/repos/acme/widgets/issues/5", {"state": "closed", "state_reason": "completed"}]])
         self.assertEqual((task["unblock"], task["issue_closed"]), ("done", True))
