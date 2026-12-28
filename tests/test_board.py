@@ -814,6 +814,66 @@ class BoardTest(ProjectTest):
                 self.assertEqual(self.rows()[5]["selects"]["Area"], {"id": "o_Docs", "name": "Docs"})
                 self.assertIn("Area", [field["name"] for field in board.CACHE["acme/1"]["fields"]["selects"]])
 
+    def test_a_field_or_option_renamed_between_full_reads_reads_the_schema_and_rows_together(self):
+        self.widgets()
+        github = self.github
+        github.selects = {"Area": ["Docs"]}
+        for number in (5, 6):
+            github.issue(number, "Card", "kind:implementation")
+            github.pick(number, "Area", "Docs")
+        self.rows()
+        for minute, (field, option) in enumerate((("Track", "Docs"), ("Track", "Guides")), 1):
+            with self.subTest(field=field, option=option):
+                github.selects = {field: [option]}
+                for number in (5, 6):
+                    values = github.items[f"PVTI_{number}"]["fieldValues"]["nodes"]
+                    values[:] = [value for value in values if (value.get("field") or {}).get("name") in (None, "Status")]
+                    github.pick(number, field, option)
+                github.updated = f"2099-01-01T00:0{minute}:00Z"
+                entry = board.sync("acme/1")
+                self.assertEqual(entry["fields"]["selects"][-1]["name"], field)
+                self.assertEqual(entry["fields"]["selects"][-1]["options"], [{"id": f"o_{option}", "name": option}])
+                for row in entry["items"].values():
+                    self.assertEqual(row["selects"][field], {"id": f"o_{option}", "name": option})
+
+    def test_a_card_moved_while_an_old_copy_is_read_again_keeps_the_full_read_due(self):
+        self.widgets()
+        github = self.github
+        github.selects = {"Area": ["Docs"]}
+        github.issue(5, "Five", "kind:implementation")
+        github.pick(5, "Area", "Docs")
+        self.rows()
+        whole = json.loads(board.disk("acme/1").read_text(encoding="utf-8"))
+        old = whole | {"items": [{key: kept for key, kept in row.items() if key != "selects"} for row in whole["items"]],
+                       "fields": {key: kept for key, kept in whole["fields"].items() if key != "selects"}}
+        real_pages, real_write = board.pages, board.write_field
+
+        def move_during_the_read(*args):
+            board.move(self.cfg, "PVTI_5", "s_ready")
+            return real_pages(*args)
+
+        def read_during_the_move(*args):
+            real_write(*args)
+            board.sync("acme/1")
+
+        def overlap_the_read():
+            with patch("deck.board.pages", move_during_the_read):
+                board.sync("acme/1")
+
+        def overlap_the_move():
+            with patch("deck.board.write_field", read_during_the_move):
+                board.move(self.cfg, "PVTI_5", "s_ready")
+
+        for name, overlap in (("the move within the read", overlap_the_read), ("the read within the move", overlap_the_move)):
+            with self.subTest(name):
+                board.disk("acme/1").write_text(json.dumps(old), encoding="utf-8")
+                board.CACHE.clear()
+                board.CACHE["acme/1"] = board.load_disk("acme/1")
+                github.fail.add("BoardItem")
+                overlap()
+                github.fail.clear()
+                self.assertEqual(board.sync("acme/1")["items"]["PVTI_5"]["selects"]["Area"], {"id": "o_Docs", "name": "Docs"})
+
     def test_a_status_written_shows_among_the_chosen_options_when_the_card_cannot_be_read_again(self):
         self.widgets()
         self.github.selects = {"Area": ["Docs"]}
