@@ -1169,6 +1169,57 @@ class BoardTest(ProjectTest):
         board.set_priority(self.cfg, "PVTI_5", "IFSSO_low")
         self.assertEqual(self.rows()[5]["priority"], "Low")
 
+    def test_a_board_past_the_page_limit_says_how_many_of_its_items_were_read(self):
+        self.widgets()
+        self.github.page = 1  # so the limit is as many items as pages
+        for number in range(1, board.MAX_PAGES + 1):
+            self.github.issue(number, f"Docs {number}", "kind:implementation")
+        self.github.items["PVTI_3"]["isArchived"] = True  # read, though no card shows it
+        self.assertEqual(board.view(self.cfg, "acme/1")["notice"], "")  # at the limit exactly
+        self.github.issue(51, "Engine", "kind:implementation")
+        board.sync("acme/1")
+        shown = board.view(self.cfg, "acme/1")
+        self.assertIn("first 50 of this board's 51 items", shown["notice"])
+        self.assertEqual((len(shown["items"]), shown["items"][0]["priority"]), (49, "High"))  # its Priority is not off
+        self.assertIn("priority", shown["items"][0]["actions"])
+        # After a restart the saved copy says it too, and so does the stamp check that follows.
+        board.CACHE.clear()
+        self.github.calls.clear()
+        self.assertEqual((board.view(self.cfg, "acme/1")["notice"], self.github.ops()), (shown["notice"], []))
+        board.sync("acme/1")
+        self.assertEqual((board.view(self.cfg, "acme/1")["notice"], self.github.ops()), (shown["notice"], ["BoardStamp"]))
+        del self.github.items["PVTI_51"]
+        board.sync("acme/1")
+        self.assertEqual(board.view(self.cfg, "acme/1")["notice"], "")  # read whole again
+
+    def test_a_delta_keeps_the_notice_and_takes_no_item_past_the_limit(self):
+        self.widgets()
+        for number in (1, 2, 3):
+            self.github.issue(number, f"Art {number}")
+        self.github.page = 2
+        with patch("deck.board.MAX_PAGES", 1):
+            board.sync("acme/1", full=True)
+        notice = board.view(self.cfg, "acme/1")["notice"]
+        self.github.page = 100
+        for number in (2, 3):
+            self.github.items[f"PVTI_{number}"]["content"] |= {"title": "Renamed", "updatedAt": "2099-01-01T00:00:00Z"}
+        self.github.calls.clear()
+        board.sync("acme/1")
+        self.assertEqual(self.github.ops(), ["BoardStamp", "BoardItems"])
+        self.assertEqual({number: row["title"] for number, row in self.rows().items()}, {1: "Art 1", 2: "Renamed"})
+        self.assertIn("first 2 of this board's 3 items", notice)
+        self.assertEqual(board.view(self.cfg, "acme/1")["notice"], notice)
+
+    def test_a_board_read_without_its_priority_and_past_the_limit_says_both(self):
+        self.widgets()
+        for number in (1, 2, 3):
+            self.github.issue(number, f"Art {number}")
+        self.github.page, self.github.issue_fields = 2, False
+        with patch("deck.board.MAX_PAGES", 1):
+            notice = board.view(self.cfg, "acme/1")["notice"]
+        self.assertIn("Issue fields permission", notice)
+        self.assertIn("first 2 of this board's 3 items", notice)
+
     def test_an_item_the_app_may_not_read_is_a_card_as_before_and_offers_no_other_sign_in(self):
         """The sign-in for a personal account's boards is never used for an organization's, so it could show no more."""
         self.widgets()
