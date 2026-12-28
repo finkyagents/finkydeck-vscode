@@ -28,7 +28,8 @@ function connect(t, options) {
   return link;
 }
 
-// A Response whose body the test writes to, as the deck's stream would arrive.
+// A Response whose body the test writes to, as the deck's stream would arrive. Aborting the request
+// breaks the body, as it does for fetch, so whoever is reading it stops waiting.
 function streamed() {
   /** @type {ReadableStreamDefaultController<Uint8Array>} */
   let control;
@@ -37,7 +38,12 @@ function streamed() {
   const encoder = new TextEncoder();
   const end = () => { if (unclosed.delete(end)) control.close(); };
   unclosed.add(end);
-  return { response, send: (text) => control.enqueue(encoder.encode(text)), end };
+  /** @param {AbortSignal} signal */
+  const open = async (signal) => {
+    signal.addEventListener("abort", () => { if (unclosed.delete(end)) control.error(signal.reason); });
+    return response;
+  };
+  return { open, send: (text) => control.enqueue(encoder.encode(text)), end };
 }
 
 test("events are read as they stream and a burst asks for one read", async (t) => {
@@ -45,7 +51,7 @@ test("events are read as they stream and a burst asks for one read", async (t) =
   const modes = [];
   let reads = 0;
   const heard = [];
-  const link = connect(t, { open: async () => deck.response, changed: (topics) => { reads++; heard.push(topics.sort()); },
+  const link = connect(t, { open: deck.open, changed: (topics) => { reads++; heard.push(topics.sort()); },
                             linked: (m) => modes.push(m), debounce: 30 });
   link.start();
   await wait(10);
@@ -71,12 +77,12 @@ test("a stream that ends turns to polling and reconnects, backing off while noth
   let deck = streamed();
   const modes = [];
   const link = connect(t, {
-    open: async () => {
+    open: async (signal) => {
       opened.push(Date.now());
-      if (opened.length === 1) return deck.response;
+      if (opened.length === 1) return deck.open(signal);
       if (opened.length < 5) throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
       deck = streamed();
-      return deck.response;
+      return deck.open(signal);
     },
     changed: () => {}, linked: (m) => modes.push(m), debounce: 1, first: 20, most: 50,
   });
@@ -120,9 +126,7 @@ test("a stream with nothing at all, not even a ping, is dropped and opened again
   let opened = 0;
   const link = connect(t, { open: async (signal) => {
     opened++;
-    const deck = streamed();
-    signal.addEventListener("abort", () => deck.end());
-    return deck.response;
+    return streamed().open(signal);
   }, changed: () => {}, linked: () => {}, quiet: 30, first: 5 });
   link.start();
   await wait(120);
@@ -132,11 +136,11 @@ test("a stream with nothing at all, not even a ping, is dropped and opened again
 
 test("a stream that keeps opening and closing backs off rather than looping, even while the deck answers", async (t) => {
   let opened = 0;
-  const link = connect(t, { open: async () => {
+  const link = connect(t, { open: async (signal) => {
     opened++;
     const deck = streamed();
     setTimeout(() => deck.end(), 1);
-    return deck.response;
+    return deck.open(signal);
   }, changed: () => {}, linked: () => link.kick(), first: 40, most: 1000 });
   link.start();
   await wait(200);
