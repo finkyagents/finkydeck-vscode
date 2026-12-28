@@ -9,6 +9,7 @@ import unittest
 if importlib.util.find_spec("deck.board") is None:
     raise unittest.SkipTest("deck/board.py is not here yet")
 
+import contextlib
 import errno
 import io
 import json
@@ -633,6 +634,43 @@ class BoardTest(ProjectTest):
         self.assertEqual(github.status(2), "Ready")
         self.assertEqual(len(made["problems"]), 1)
         self.assertIn("No space left on device", made["problems"][0])
+
+    def filled(self, count):
+        """Open board acme/1 with `count` made-up issues in place of what it held."""
+        self.github.items.clear()
+        for number in range(1, count + 1):
+            self.github.issue(number, f"Ticket {number}", ("Docs", "Engine", "Art")[number % 3], "kind:implementation",
+                              "ready-for-agent", parent=9000, state="CLOSED" if number % 5 == 0 else "OPEN")
+        board.CACHE.clear()
+        board.sync("acme/1", full=True)
+
+    def test_a_board_read_builds_its_lookups_once_however_many_rows_it_has(self):
+        self.widgets()
+        board.viewer()
+        for number in range(1, 51):  # 40 open tasks and 10 finished ones
+            tasks.add(self.cfg, "widgets", "dev", f"Task {number}", "Do it", issue=number,
+                      state="merged" if number % 5 == 0 else "queued")
+
+        def read(count):
+            """A board of `count` rows and how often reading it built or walked each lookup."""
+            self.filled(count)
+            with contextlib.ExitStack() as stack:
+                spies = {name: stack.enter_context(patch.object(module, name, wraps=getattr(module, name)))
+                         for module, name in ((board, "repos"), (board, "open_tasks"), (board, "states_of"),
+                                              (tasks, "load_all"), (tasks, "issue_repo"))}
+                rows = self.rows()
+                return rows, {name: spy.call_count for name, spy in spies.items()}
+        few, small = read(20)
+        many, large = read(2000)
+        self.assertEqual((len(few), len(many)), (20, 2000))
+        self.assertEqual(large, small)  # the cost of the lookups does not grow with the board
+        self.assertEqual({name: large[name] for name in ("open_tasks", "states_of", "load_all")},
+                         {"open_tasks": 1, "states_of": 1, "load_all": 1})
+        self.assertEqual({number for number, row in many.items() if row["task"]}, {n for n in range(1, 51) if n % 5})
+        # A row of the board is the row that a client gets for one card alone, whose lookups are its own.
+        _, entry, _ = board.locate("PVTI_1")
+        for number in (1, 5, 51, 2000):
+            self.assertEqual(many[number], board.decorate(self.cfg, entry["items"][f"PVTI_{number}"], entry))
 
     def test_a_ticket_shows_where_it_stands_and_why_run_ready_leaves_it_out(self):
         self.widgets()

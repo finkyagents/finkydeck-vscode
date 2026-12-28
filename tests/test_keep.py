@@ -241,6 +241,16 @@ class KeepTest(ProjectTest):
         with self.assertRaisesRegex(tools.Hold, "^Issue #37 still waits on #32$"):
             keep.start(self.cfg, "acme/1", head, "PVTI_37", "me", None)
 
+    def test_a_pass_builds_the_boards_lookups_once_for_all_of_an_epics_tickets(self):
+        for number in range(31, 37):
+            self.ticket(number, "nothing", "guarded")  # looked at in each pass, and never started by it
+        board.view(self.cfg, "acme/1")
+        keep.switch(self.cfg, "PVTI_30", True)
+        with patch.object(board, "open_tasks", wraps=board.open_tasks) as working, \
+                patch.object(board, "states_of", wraps=board.states_of) as states:
+            keep.tick(self.cfg, self.stop)
+        self.assertEqual((working.call_count, states.call_count, self.issues()), (1, 1, []))
+
     def test_a_ticket_no_longer_under_the_epic_is_not_started(self):
         self.ticket(31)
         self.ticket(39, parent=None)  # under no epic
