@@ -260,10 +260,10 @@ test("a board read in part says that its counts are of the cards read, and one r
   assert.match(text(), /\b3\+ cards\b/);
   assert.match(text(), /Backlog 2\+ /);
   assert.ok(labels().includes("Backlog, at least 2 cards"), labels().join("; "));
-  shown.find("lanes").on.click();
+  await shown.host.send("solo/4", { command: "filter", filter: { lanes: true } });
   await shown.settle();
   assert.match(text(), /1\+ ready/);
-  assert.match(text(), /1\+ epic with every card read in Done/);
+  assert.match(text(), /1\+ epics with every card read in Done/);
 
   answer = { ...answer, partial: false };
   shown.host.boardChanged("solo/4");

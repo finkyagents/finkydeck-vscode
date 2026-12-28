@@ -597,8 +597,8 @@ def all_values(key, node):
 def pages(key, project_id, since=None):
     """Every item of a board, or those updated from the day `since` on, 100 at a time, MAX_PAGES at most: (rows by item
     id, (how many items were read, archived and blank ones too, how many there are) when some were left unread, else
-    None, the ids of the items of a personal account's board that came blank)."""
-    rows, blank, after, read, total, own = {}, set(), None, 0, 0, own_board(key)
+    None, the ids of the items of a personal account's board that came blank, the ids of the archived ones)."""
+    rows, blank, archived, after, read, total, own = {}, set(), set(), None, 0, 0, own_board(key)
     for _ in range(MAX_PAGES):
         items = page(key, project_id, after, since)
         total = items["totalCount"]
@@ -606,12 +606,14 @@ def pages(key, project_id, since=None):
         for item in items["nodes"]:
             if own and item and item.get("type") == BLANK:
                 blank.add(item["id"])
-            elif item and not item.get("isArchived"):
+            elif item and item.get("isArchived"):
+                archived.add(item["id"])
+            elif item:
                 rows[item["id"]] = row_of(item, own)
         if not items["pageInfo"]["hasNextPage"]:
-            return rows, None, blank
+            return rows, None, blank, archived
         after = items["pageInfo"]["endCursor"]
-    return rows, (read, total), blank
+    return rows, (read, total), blank, archived
 
 
 def cut_notice(key, read, total):
@@ -693,6 +695,8 @@ def load_disk(key):
         rows = entry["items"].values()
         if "selects" not in (entry.get("fields") or {}) or not all("blocked_by" in row and "selects" in row for row in rows):
             entry["full_at"] = 0  # saved before boards kept these: the next sync reads the board whole
+        if "archived" not in entry:
+            entry["full_at"] = 0  # nor does this copy say what was read: it may be cut and not say so
         return {"names": FIRST_NAMES} | entry | {"checked": 0, "error": "", "written": {}}
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -714,7 +718,7 @@ def from_disk(key, began):
 def save_disk(key, entry):
     folder = disk(key).parent
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    kept = {name: entry[name] for name in ("project", "fields", "names", "stamp", "synced", "full_at", "own", "blank") if name in entry}
+    kept = {name: entry[name] for name in ("project", "fields", "names", "stamp", "synced", "full_at", "own", "blank", "archived") if name in entry}
     try:
         config.write_private(disk(key), json.dumps(kept | {"items": list(entry["items"].values())}), replace=True)
     except OSError as error:  # the board still works from memory
@@ -777,9 +781,9 @@ def changes(key, entry):
     """The rows of a board that changed since it was last synced, and the ids of the items that came blank."""
     # GitHub filters items by day: a day back covers any time zone and a sync that ran late.
     since = (datetime.fromtimestamp(entry["synced"], UTC) - timedelta(days=1)).date().isoformat()
-    rows, _, blank = pages(key, entry["project"]["id"], since)
+    rows, _, blank, _ = pages(key, entry["project"]["id"], since)
     if entry["fields"].get("cut"):  # an item left unread that changed is still past the cut its notice names
-        held = {*entry["items"], *entry.get("blank", ())}
+        held = {*entry["items"], *entry.get("blank", ()), *entry.get("archived", ())}  # archived: read, and may come back
         rows, blank = {item: row for item, row in rows.items() if item in held}, blank & held
     return rows, blank
 
@@ -824,11 +828,12 @@ def sync(key, full=False, cfg=None):
             names = names_for(key)  # what read_schema reads with, kept beside the fields it finds
             project, fields = read_schema(key)
             stamp = stamp_of(key, project["id"])  # before the items, so a change made while they are read shows next time
-            rows, cut, blank = pages(key, project["id"])
+            rows, cut, blank, archived = pages(key, project["id"])
             if cut:
                 fields["cut"] = cut_notice(key, *cut)
             return land(key, began, {"project": project, "fields": fields, "names": names, "own": own_board(key), "stamp": stamp,
-                                     "synced": began, "full_at": began, "checked": began, "error": "", "blank": sorted(blank)}, rows, replace=True)
+                                     "synced": began, "full_at": began, "checked": began, "error": "", "blank": sorted(blank),
+                                     "archived": sorted(archived)}, rows, replace=True)
         except (Hold, AttributeError, KeyError, TypeError, ValueError) as error:
             if entry is None:
                 raise Hold(str(error)) from error
@@ -877,7 +882,7 @@ def view(cfg, key):
             "items": [decorate(cfg, row, entry, found) for row in entry["items"].values()],
             "synced": entry["synced"], "stale": stale(entry), "error": entry["error"], "hidden": hidden(key, entry),
             "signin": read_by(entry),
-            "notice": notice_of(entry["fields"] or {})}
+            "notice": notice_of(entry["fields"] or {}), "partial": bool((entry["fields"] or {}).get("cut"))}
 
 
 def hidden(key, entry):

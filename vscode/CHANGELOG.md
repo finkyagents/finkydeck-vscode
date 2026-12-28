@@ -16,7 +16,8 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 - A card on a board with many fields no longer loses its Status or Size: the deck read only the first 20 values of a card.
 - `GET /api/board` answers every single-select field of a Projects board, and the option each card has in it. See
   [the API](../docs/api.md#the-board).
-- A Projects board of more than 5,000 items says above its cards how many of them the deck read. See
+- A Projects board of more than 5,000 items says above its cards how many of them the deck read, and the counts of
+  cards on a board read in part end in `+`. See
   [Boards past 5,000 items](../docs/board.md#boards-past-5000-items).
 
 ## 0.4.0 (preview)

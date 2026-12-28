@@ -19,6 +19,8 @@
                         // By readiness (model.READINESS)
                         working: "run", next: "idle", "round 3": "idle", "round 4": "idle", "round 5": "idle", later: "idle",
                         "waits elsewhere": "bad", "not triaged": "idle", parked: "idle" };
+  // On a board read in part, a count of its cards is only of those read.
+  const counted = (n) => (shown.partial ? `${n}+` : String(n));
   const BADGE_ICON = { run: "circle-filled", ask: "question", good: "check", idle: "clock" };
   const KIND_NAMES = { research: "Research", implementation: "Implementation", decision: "Decision", epic: "Epic" };
 
@@ -329,7 +331,7 @@
   function laneDoneLinks(column, lane) {
     const keys = filter().laneDone || [];
     if (column.more) {
-      return button(`Show all ${column.total}`, () => setFilter({ laneDone: [...keys.filter((k) => k !== lane), lane] }),
+      return button(`Show all ${counted(column.total)}`, () => setFilter({ laneDone: [...keys.filter((k) => k !== lane), lane] }),
                     { kind: "link", extra: "show-all" });
     }
     return column.done && column.open && column.total > column.shown
@@ -352,14 +354,15 @@
     }, { kind: "icon", icon: "add" }) : null;
     if (add) add.dataset.key = `add-to-${column.id}`;
     const total = column.total ?? column.rows.length;
-    const node = el("section", { class: "column", "aria-label": `${column.name}, ${total} card${total === 1 ? "" : "s"}` },
+    const spoken = `${shown.partial ? "at least " : ""}${total} card${total === 1 ? "" : "s"}`;
+    const node = el("section", { class: "column", "aria-label": `${column.name}, ${spoken}` },
       el("header", { class: "column-head", "data-tone": tone },
         el("h2", {}, el("span", { class: "swatch", "aria-hidden": "true" }), el("span", { text: column.name }),
-          el("span", { class: "count", text: String(column.total ?? column.rows.length) })), add),
+          el("span", { class: "count", text: counted(total) })), add),
       adding && adding.id === column.id && !inLane ? addForm(column) : null,
       cards,
       inLane ? laneDoneLinks(column, lane) : null,
-      !inLane && column.more ? button(`Show all ${column.total}`, () => setFilter({ allDone: true }), { kind: "link", extra: "show-all" }) : null,
+      !inLane && column.more ? button(`Show all ${counted(column.total)}`, () => setFilter({ allDone: true }), { kind: "link", extra: "show-all" }) : null,
       column.done && !column.more && filter().allDone && !inLane && column.total > (column.shown || 20)
         ? button(`Show the newest ${column.shown || 20}`, () => setFilter({ allDone: false }), { kind: "link", extra: "show-all" }) : null);
     // A readiness column is not a Status: nothing is dropped in it.
@@ -418,7 +421,8 @@
         v.values.epic.length ? filterSelect("epic", "Epic", [["", "Any epic"], ...v.values.epic.map((e) => [e.key, `${e.label} ${e.title}`])]) : null,
         lanes, readiness, clear),
       el("div", { class: "bar-end" },
-        el("span", { text: v.shown === v.total ? `${v.total} card${v.total === 1 ? "" : "s"}` : `${v.shown} of ${v.total} cards` }), synced,
+        el("span", { text: v.shown !== v.total ? `${v.shown} of ${counted(v.total)} cards`
+          : `${counted(v.total)} card${v.total === 1 && !shown.partial ? "" : "s"}` }), synced,
         button("Refresh", () => send("refresh"), { kind: "icon", icon: "refresh" }),
         button("Open the board on GitHub", () => send("openProject"), { kind: "icon", icon: "link-external" })));
   }
@@ -556,7 +560,7 @@
     const t = lane.tickets;
     if (!t || lane.finished) return null;
     const parts = [[t.ready, "ready"], [t.blocked, "blocked"], [t.guarded, "guarded"], [t.running, "running"]]
-      .filter(([n]) => n).map(([n, what]) => `${n} ${what}`);
+      .filter(([n]) => n).map(([n, what]) => `${counted(n)} ${what}`);
     const n = t.batch.length;
     // Keep going: on, the deck starts this epic's ready tickets by itself; its last line says what it did.
     const kept = (shown.keepGoing || {})[lane.parent.item];
@@ -584,11 +588,12 @@
     const count = v.folded || done.length;
     const fold = count && !v.filter.epic
       ? el("div", { class: "lane-fold" },
-          el("span", { class: "muted", text: `${count} epic${count === 1 ? "" : "s"} with every card in Done` }),
+          el("span", { class: "muted", text: `${counted(count)} epic${count === 1 && !shown.partial ? "" : "s"} with every card ${shown.partial ? "read " : ""}in Done` }),
           keyed(button(v.folded ? "Show" : "Hide", () => setFilter({ finished: !v.filter.finished }), { kind: "link" }), "lanes-finished"))
       : null;
     const nothing = !open.length && !done.length
-      ? el("p", { class: "column-empty", text: v.folded ? "Every epic here has all its cards in Done." : "No cards match." }) : null;
+      ? el("p", { class: "column-empty", text: !v.folded ? "No cards match."
+        : shown.partial ? "Every card read of each epic here is in Done." : "Every epic here has all its cards in Done." }) : null;
     return [...open.map(laneNode), nothing, fold, ...done.map(laneNode)].filter(Boolean);
   }
 
