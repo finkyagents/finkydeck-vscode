@@ -45,6 +45,10 @@ NEEDED = ("git",)  # the command lines serve cannot start without
 # (unavailable, hold_missing).
 AGENTS = {name: system.INSTALL[name] for name in ("claude", "codex")}
 BODY_LIMIT = 1_000_000  # the largest JSON body the API reads
+SLOW = 2  # seconds a request may take before deck.log gets a line for it; the extension gives most reads 8
+# Held while a reload writes the settings and the agents missing for them, and while GET /api/state copies both, so
+# the copy is never half reloaded.
+SETTINGS = threading.Lock()
 
 
 def version():
@@ -124,14 +128,24 @@ def absent_agents(cfg):
     return [name for name in tasks.agents_in_use(cfg) if not system.program(name)]
 
 
-def look_for_agents(cfg):
-    """absent_agents, kept for the state the API serves, with where the deck looked for each in deck.log.
-    Called under tasks.LOCK, so a reload never has its answer replaced by a look at the roles from before it."""
-    absent = absent_agents(cfg)
+def look_for_agents(cfg, written=None):
+    """absent_agents, kept for the state the API serves, with where the deck looked for each in deck.log. `written`,
+    the settings a reload read, go into `cfg` together with the answer. Called under tasks.LOCK, so a reload never has
+    its answer replaced by a look at the roles from before it."""
+    written = written or {}
+    absent = absent_agents(cfg | written)
     for name in absent:
         tools.log_searched(name, system.path_said(system.path_folders()))
-    STATUS["missing"] = absent
+    with SETTINGS:
+        for key, value in written.items():
+            cfg[key] = value
+        STATUS["missing"] = absent
     return absent
+
+
+def missing_with(cfg):
+    """The missing agents that go with these settings: those GET /api/state copied with them, else the latest."""
+    return cfg.get("missing_agents", STATUS["missing"])
 
 
 def not_installed(name):
@@ -141,7 +155,7 @@ def not_installed(name):
 def usage_hold(cfg):
     """Why new work on Claude waits for its usage, as the sidebar shows it: None while no project runs Claude, or
     while Claude is not installed, which Setup says instead."""
-    return STATUS["hold"] if "claude" in tasks.agents_in_use(cfg) and "claude" not in STATUS["missing"] else None
+    return STATUS["hold"] if "claude" in tasks.agents_in_use(cfg) and "claude" not in missing_with(cfg) else None
 
 
 def admit(cfg, absent):
@@ -331,7 +345,7 @@ def limits_view(cfg):
     installed, and `unreported` the ones that report no usage; an agent in neither has no windows and no hold."""
     now, claude, codex = time.time(), tools._admission, tools._codex
     cap = cfg["stop_at_percent"]
-    used = [name for name in tasks.agents_in_use(cfg) if name not in STATUS["missing"]]
+    used = [name for name in tasks.agents_in_use(cfg) if name not in missing_with(cfg)]
     if "claude" not in used:
         claude = claude | {"limits": [], "at": 0, "hold": None}
     codex_in_use = "codex" in used
@@ -638,7 +652,7 @@ def state_view(cfg):
             "runner": {"paused": (config.HOME / "paused").exists(), "slots": cfg["max_parallel"],
                        "in_use": sum(map(tasks.uses_slot, all_tasks)),
                        "idle": sum(task["state"] in tasks.ACTIVE and bool(task.get("waiting")) for task in all_tasks),
-                       "hold": usage_hold(cfg), "missing": missing_view(cfg, STATUS["missing"]), "queue_reason": queue_reason(cfg, all_tasks), "error": STATUS["error"],
+                       "hold": usage_hold(cfg), "missing": missing_view(cfg, missing_with(cfg)), "queue_reason": queue_reason(cfg, all_tasks), "error": STATUS["error"],
                        "windows": STATUS["windows"], "limits": limits_view(cfg)}}
 
 
@@ -714,10 +728,7 @@ def reload(cfg):
     before, after, listed = flat(cfg), flat(fresh), board.repos(cfg).keys()
     changed = sorted({key for key in before.keys() | after.keys() if before.get(key) != after.get(key)})
     restart = [key for scope, key in changed if scope == "deck" and key in config.RESTART]
-    for key, value in fresh.items():
-        if key not in config.RESTART:
-            cfg[key] = value
-    look_for_agents(cfg)
+    look_for_agents(cfg, {key: value for key, value in fresh.items() if key not in config.RESTART})
     board.configure(cfg)
     events.bump("status")
     if board.repos(cfg).keys() != listed:  # the board list is read for these
@@ -942,7 +953,7 @@ TASK_READS = (None, "log", "changes", "file")  # what a GET on a task reads; eve
 
 
 def deck_call(cfg, method, path, params, sent):
-    """Every call but the board's. Called under tasks.LOCK."""
+    """Every call but the board's, the sign-ins' and the state. Called under tasks.LOCK."""
     if method == "POST" and SHUTTING.is_set():
         raise Hold("The deck is stopping")
     task_path = TASK_PATH.fullmatch(path)
@@ -1023,7 +1034,7 @@ def shutdown(cfg, sent):
     return {"stopping": True, "pid": os.getpid(), "managed": DECK["managed"]}
 
 
-DECK_CALLS = {("GET", "/api/state"): lambda cfg, sent: state_view(cfg), ("GET", "/api/searched"): searched_view, ("POST", "/api/task"): new_task,
+DECK_CALLS = {("GET", "/api/searched"): searched_view, ("POST", "/api/task"): new_task,
               ("POST", "/api/config/reload"): reload_call, ("POST", "/api/pause"): lambda cfg, sent: pause(True),
               ("POST", "/api/resume"): lambda cfg, sent: pause(False), ("POST", "/api/shutdown"): shutdown}
 
@@ -1317,6 +1328,12 @@ class DeckServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
+    began = 0.0  # when this request's line had been read, by time.monotonic
+
+    def parse_request(self):
+        self.began = time.monotonic()
+        return super().parse_request()
+
     @property
     def deck_server(self):
         """The server, as serving() makes it: a DeckServer."""
@@ -1354,6 +1371,12 @@ class Handler(BaseHTTPRequestHandler):
                 body = board_answer(cfg, method, path, params, sent)
             elif (method, path) in SIGNIN_CALLS:
                 body = SIGNIN_CALLS[method, path](cfg, sent)
+            elif (method, path) == ("GET", "/api/state"):
+                # Without the lock, which an accept or a merge holds while it waits for git and GitHub: every task is
+                # read as last saved.
+                with SETTINGS:
+                    settings = dict(cfg) | {"missing_agents": STATUS["missing"]}
+                body = state_view(settings)
             else:
                 with tasks.LOCK:
                     body = deck_call(cfg, method, path, params, sent)
@@ -1446,7 +1469,19 @@ class Handler(BaseHTTPRequestHandler):
         self.respond("Not found. FinkyDeck has only its API, under /api/.\n", status=HTTPStatus.NOT_FOUND)
 
     def respond(self, content, mime="text/plain", status=HTTPStatus.OK):
-        data = content.encode()
+        """Send the whole answer. One that took SLOW seconds, or whose client went before it was written, leaves a line
+        in deck.log. A client that went is no error: what the request did stands."""
+        try:
+            self.send_answer(content.encode(), mime, status)
+            gone = ""
+        except ConnectionError:
+            self.close_connection = True
+            gone = "; the client had gone before the answer"
+        took = time.monotonic() - self.began
+        if gone or took >= SLOW:
+            self.log_message('"%s %s" %d took %.1f s%s', self.command, self.route(), status, took, gone)
+
+    def send_answer(self, data, mime, status):
         self.send_response(status)
         self.send_header("Content-Type", f"{mime}; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
@@ -1457,13 +1492,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def route(self):
+        """The request's path as deck.log shows it: without the query, so a token sent in a query string
+        (/login?key=<token>) never reaches the log. Every string of a token's shape in the path is hidden too: redact
+        knows only a token this deck has let in, and a refused request may carry one it has not."""
+        return redact.TOKEN_SHAPE.sub(redact.mark("deck-token"), getattr(self, "path", "").partition("?")[0])[:200]
+
     def log_request(self, code="-", size="-"):
-        """Refusals only, without the query, so a token sent in a query string (/login?key=<token>)
-        never reaches deck.log. Every string of a token's shape in the path is hidden too: redact knows only a
-        token this deck has let in, and a refused request may carry one it has not."""
+        """Refusals only; respond logs a slow answer, and one whose client had gone."""
         if str(code)[:1] not in "23":
-            path = redact.TOKEN_SHAPE.sub(redact.mark("deck-token"), getattr(self, "path", "").partition("?")[0])
-            self.log_message('"%s %s" %s %s', getattr(self, "command", "-"), path[:200], code, size)
+            self.log_message('"%s %s" %s %s', getattr(self, "command", "-"), self.route(), code, size)
 
 
 def stop_deck(server):

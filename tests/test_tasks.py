@@ -3393,6 +3393,32 @@ class TasksTest(ProjectTest):
                         encoding="utf-8")
         self.assertEqual(tasks.retired_issues(), {("acme/widgets", 31)})
 
+    def test_a_task_removed_while_the_tasks_are_read_is_left_out(self):
+        for title in ("One", "Two"):
+            tasks.add(self.cfg, "demo", "research", title, "Look")
+        read = tasks.read
+
+        def removed(path):  # retire took the first task's folder after it was listed
+            if path.parent.name == "1":
+                shutil.rmtree(path.parent)
+            return read(path)
+        with patch("deck.tasks.read", removed):
+            self.assertEqual([task["id"] for task in tasks.load_all()], [2])
+
+    def test_a_task_is_not_replaced_while_it_is_read(self):
+        # Windows refuses to replace a file that is open, and the state is read while the loop saves tasks.
+        task = tasks.add(self.cfg, "demo", "research", "One", "Look")
+        held, steps = [], (("read_text", tasks.load_all), ("replace", lambda: tasks.save(task)))
+        for name, act in steps:
+            does = getattr(Path, name)
+
+            def noted(path, *args, does=does, **kwargs):
+                held.append(tasks.FILES.locked())
+                return does(path, *args, **kwargs)
+            with patch.object(Path, name, noted):
+                act()
+        self.assertEqual(held, [True, True])
+
     def test_a_retirement_history_that_cannot_be_read_is_an_error_and_retire_keeps_it(self):
         self.widgets()
         task = tasks.add(self.cfg, "widgets", "dev", "Fix it", "Fix", issue=31)

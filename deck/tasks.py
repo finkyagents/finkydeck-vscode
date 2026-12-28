@@ -40,6 +40,9 @@ from . import (
 from .tools import Hold
 
 LOCK = threading.RLock()
+# Held only while one task's file is read, replaced or removed, never while anything else is waited for. Some readers,
+# GET /api/state among them, do not take LOCK, and Windows refuses to replace a file that is open.
+FILES = threading.Lock()
 ACTIVE = ("working", "linting", "testing", "reviewing")
 
 
@@ -445,7 +448,9 @@ def redact_task(task):
 def read(path):
     """The task saved at `path`. One an older deck saved may say the whole PATH of a command it did not find, or the whole
     prompt of a turn that could not start: left out, so a Retry does not put that prompt into the next one."""
-    task = rewrite(json.loads(path.read_text(encoding="utf-8")), tools.without_path)
+    with FILES:
+        text = path.read_text(encoding="utf-8")
+    task = rewrite(json.loads(text), tools.without_path)
     said = [(task, "reason"), (task, "note"), *((item, "text") for item in task.get("history") or [] if isinstance(item, dict))]
     for kept, key in said:
         if key in kept:
@@ -459,13 +464,18 @@ def save(task):
     path = folder(task) / "task.json"
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(task, indent=2) + "\n", encoding="utf-8")
-    temp.replace(path)
+    with FILES:
+        temp.replace(path)
     events.bump("tasks")
 
 
 def load_all():
-    paths = (config.HOME / "tasks").glob("*/task.json")
-    return sorted(map(read, paths), key=lambda task: task["id"])
+    """Every task as last saved, by id. One that retire removes meanwhile is left out."""
+    found = []
+    for path in (config.HOME / "tasks").glob("*/task.json"):
+        with contextlib.suppress(FileNotFoundError):
+            found.append(read(path))
+    return sorted(found, key=lambda task: task["id"])
 
 
 def summary():
@@ -599,7 +609,8 @@ def retire(cfg, now=None):
     config.write_private(root / "last_id", f"{next_id(root) - 1}\n", replace=True)  # never through a link
     remember_issues(cfg, old)  # before any folder goes, so a failed write removes nothing
     for task in old:
-        shutil.rmtree(folder(task), ignore_errors=True)
+        with FILES:
+            shutil.rmtree(folder(task), ignore_errors=True)
     return [task["id"] for task in old]
 
 

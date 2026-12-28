@@ -98,14 +98,15 @@ test("a stopped deck's status bar starts it; one that holds the port without ans
   assert.deepEqual([model.statusBar(null).text, model.statusBar(null).command], ["$(debug-start) Deck stopped", "finkydeck.start"]);
   assert.deepEqual([model.statusBar(null, "unanswering").text, model.statusBar(null, "unanswering").command],
                    ["$(warning) Deck not answering", "finkydeck.home.focus"]);
+  assert.deepEqual([model.statusBar(null, "slow").text, model.statusBar(null, "slow").command], ["$(watch) Deck slow", "finkydeck.home.focus"]);
 });
 
-test("only a refused connection means stopped; a missing token or anything else, not answering", () => {
+test("only a refused connection means stopped, and a timeout slow; a missing token or anything else, not answering", () => {
   const refused = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
   const noToken = Object.assign(new Error("There is no deck token"), { code: "NO_TOKEN" });
   const timedOut = Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
   assert.deepEqual([refused, noToken, timedOut, Object.assign(new Error("401"), { status: 401 })].map(model.offlineReason),
-                   ["stopped", "unanswering", "unanswering", "unanswering"]);
+                   ["stopped", "unanswering", "slow", "unanswering"]);
 });
 
 test("only the deck's own state counts as an answer from the deck", () => {

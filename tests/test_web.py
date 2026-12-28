@@ -18,6 +18,7 @@ import os
 import re
 import shlex
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -1696,6 +1697,176 @@ class AgentTest(ApiTest):
         with self.which("claude"), patch("deck.tools.logs", absent("claude")), \
                 patch.object(workers.WORKERS["copilot"], "logs", lambda session_id, pass_env=(): "Turn 1\n"):
             self.assertEqual(call(f"/api/task/{task['id']}/log"), (200, {"text": "Turn 1\n"}))
+
+
+class SlowRequestTest(ApiTest):
+    """The lines deck.log gets for a request that took long, and for one whose client had gone."""
+
+    def setUp(self):
+        super().setUp()
+        finished, handle = threading.Semaphore(0), web.Handler.handle_one_request
+
+        def handled(handler):
+            try:
+                handle(handler)
+            finally:
+                finished.release()
+        patcher = patch.object(web.Handler, "handle_one_request", handled)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.finished = finished
+
+    def handled(self, count):
+        """Wait until `count` requests are done with: a handler reads SLOW after its answer, which the client may read
+        first, so SLOW is changed back only after this."""
+        for _ in range(count):
+            self.assertTrue(self.finished.acquire(timeout=5))
+
+    def lines(self, count):
+        """The lines logged, once there are `count`: each is written after its answer, which the client may read first."""
+        deadline = time.time() + 5
+        while len(self.logged) < count and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(len(self.logged), count, self.logged)
+        return self.logged
+
+    def test_a_slow_request_leaves_one_line_with_its_route_and_duration_alone(self):
+        call = self.api()
+        with patch("deck.web.SLOW", 0.05), patch("deck.web.state_view", lambda cfg: time.sleep(0.1) or {}):
+            self.assertEqual(call("/api/state?key=hunter2", headers={"X-Note": "hunter3"})[0], 200)
+            self.assertEqual(call("/api/state?key=hunter2")[0], 200)
+            self.handled(2)
+        for line in self.lines(2):
+            self.assertRegex(line, r'^"GET /api/state" 200 took [0-9]+\.[0-9] s$')
+
+    def test_a_quick_request_and_an_event_stream_leave_no_line(self):
+        call = self.api()
+        self.assertEqual(call("/api/state")[0], 200)
+        self.handled(1)
+        with patch("deck.web.SLOW", 0), patch("deck.events.PING", 0.05):
+            connection = self.connect(call.server)
+            connection.request("GET", "/api/events", headers={"Authorization": f"Bearer {TOKEN}"})
+            connection.getresponse().close()
+            self.handled(1)
+        self.assertEqual(self.logged, [])
+
+    def test_a_slow_line_holds_no_token_or_body(self):
+        call = self.api()
+        token = "k" * 43
+        with patch("deck.web.SLOW", 0):
+            self.assertEqual(call(f"/api/task/{token}?key=hunter3", "POST", {"note": "hunter2"})[0], 404)
+            self.handled(1)
+        refused, slow = self.lines(2)
+        self.assertEqual(refused, '"POST /api/task/«redacted:deck-token»" 404 -')  # as every refusal
+        self.assertRegex(slow, r'^"POST /api/task/«redacted:deck-token»" 404 took [0-9]+\.[0-9] s$')
+
+    def test_a_client_that_closes_before_the_answer_leaves_one_line_and_no_traceback(self):
+        self.sign_in()
+        ours, theirs = socket.socketpair()
+        # Windows makes the pair of TCP sockets: closed so, the other end hears it before it writes.
+        ours.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("HH" if system.WINDOWS else "ii", 1, 0))
+
+        def answer(cfg):
+            ours.close()
+            return {"tasks": ["x" * 100_000]}
+        ours.sendall(f"GET /api/state?key=hunter2 HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\n"
+                     f"Authorization: Bearer {TOKEN}\r\n\r\n".encode())
+        with theirs, patch("deck.web.state_view", answer):
+            web.Handler(theirs, ("127.0.0.1", 50000), FakeServer(self.cfg))  # an error here is deck.log's traceback
+        self.assertEqual(len(self.logged), 1, self.logged)
+        self.assertRegex(self.logged[0], r'^"GET /api/state" 200 took [0-9]+\.[0-9] s; the client had gone before the answer$')
+
+    def test_every_way_a_client_goes_leaves_that_line_and_a_stop_still_stops_the_deck(self):
+        call = self.api()
+        for gone in (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.logged.clear()
+            call.server.stopped.clear()
+            web.SHUTTING.clear()
+            with patch.dict(web.DECK, managed=False), patch.object(web.Handler, "end_headers", side_effect=gone), \
+                    self.assertRaises(http.client.RemoteDisconnected):
+                call("/api/shutdown", "POST", {})
+            self.assertTrue(call.server.stopped.wait(5), gone)
+            self.assertRegex(self.lines(1)[0], r'^"POST /api/shutdown" 200 took [0-9]+\.[0-9] s; the client had gone before the answer$')
+
+    def test_the_state_is_answered_while_a_task_call_or_the_loop_holds_the_lock(self):
+        call = self.api()
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        held, answered, late = threading.Event(), threading.Event(), []
+
+        def merging():  # as a merge does while it waits for GitHub
+            with tasks.LOCK:
+                held.set()
+                late.append(not answered.wait(5))
+        merge = threading.Thread(target=merging, daemon=True)
+        merge.start()
+        self.assertTrue(held.wait(5))
+        code, state = call("/api/state")
+        answered.set()
+        merge.join(5)
+        self.assertEqual((code, [task["id"] for task in state["tasks"]], late), (200, [1], [False]))
+
+    def test_a_state_read_during_a_reload_has_the_settings_of_before_or_of_after_it(self):
+        between, read = threading.Event(), threading.Event()
+
+        class Halting(dict):
+            def __setitem__(self, key, value):  # the reload stops with one of the two settings written
+                super().__setitem__(key, value)
+                if key in ("max_parallel", "loop_seconds") and not between.is_set():
+                    between.set()
+                    read.wait(1)
+        self.cfg = Halting(self.cfg)
+        call = self.api()
+        before = self.cfg["max_parallel"], self.cfg["loop_seconds"]
+        after = before[0] + 1, before[1] + 1
+        fresh = dict(self.cfg) | {"max_parallel": after[0], "loop_seconds": after[1]}
+        with patch("deck.web.state_view", lambda cfg: {"settings": [cfg["max_parallel"], cfg["loop_seconds"]]}), \
+                patch("deck.config.load", lambda: fresh):
+            reloading = threading.Thread(target=web.reload, args=(self.cfg,), daemon=True)
+            reloading.start()
+            self.assertTrue(between.wait(5))
+            code, state = call("/api/state")
+            read.set()
+            reloading.join(5)
+        self.assertEqual(code, 200)
+        self.assertIn(tuple(state["settings"]), (before, after))
+
+    def reviewed_by(self, agent):
+        """The settings as they are, with `agent` as the demo project's reviewer."""
+        demo = self.cfg["projects"]["demo"]
+        return dict(self.cfg) | {"projects": {"demo": demo | {"reviewer": demo["reviewer"] | {"agent": agent}}}}
+
+    def test_a_state_read_during_a_reload_has_the_missing_agents_that_go_with_its_roles(self):
+        call, folder = self.api(), Path(self.temp.name) / "on-path"
+        folder.mkdir()
+        fake_command(folder / "claude", "#!/bin/sh\nexit 0\n")  # Codex is not installed
+        with_codex, without = self.reviewed_by("codex"), self.reviewed_by("")
+        consistent = {"without Codex": ((), ("claude",)), "with Codex": (("codex",), ("claude",))}
+        read, load_all = [], tasks.load_all
+
+        def state():
+            runner = call("/api/state")[1]["runner"]
+            read.append((tuple(row["name"] for row in runner["missing"]), tuple(sorted(runner["limits"]["labels"]))))
+
+        def reload(fresh):
+            with patch("deck.config.load", lambda: fresh):
+                web.reload(self.cfg)
+
+        def reloading():  # the reload runs after the read has taken its settings
+            if not read:
+                read.append(None)
+                reload(without)
+                read.clear()
+            return load_all()
+        with patch.dict(os.environ, {"PATH": str(folder)}), patch.dict(web.STATUS, missing=[]):
+            self.cfg.update(without)
+            # The read comes while the reload is still looking for the agents of the roles it read.
+            with patch("deck.tools.log_searched", lambda *args: state()):
+                reload(with_codex)
+            self.assertEqual(read, [consistent["without Codex"]])
+            read.clear()
+            with patch("deck.tasks.load_all", reloading):
+                state()
+            self.assertEqual(read, [consistent["with Codex"]])
 
 
 class EventStreamTest(ApiTest):
