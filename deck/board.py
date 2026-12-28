@@ -36,7 +36,7 @@ import sys
 import threading
 import time
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import board_signin, config, events, github, issue_board, system, tasks, tools
 from .tools import Hold
@@ -801,15 +801,14 @@ def view(cfg, key):
     allowed_key(cfg, key)
     watch(key)
     entry = entry_for(key)
-    all_tasks = tasks.load_all()
-    states = states_of(entry)
+    found = lookups(cfg, entry, tasks.load_all())
     # kind_labels: the label Run puts on a card it runs as research, dev or decision. done_status: the
     # Status a merge sets on this board ([board_status] merged), where a closed issue's card belongs. destinations:
     # where a Run of each kind on each repository's issues may work, for the question before it.
     return {"project": entry["project"], "fields": entry["fields"], "kind_labels": tasks.kind_labels(cfg),
-            "destinations": {repo: {kind: tasks.destinations(cfg, repo, kind) for kind in tasks.RUN_KINDS} for repo in repos(cfg)},
+            "destinations": {repo: {kind: tasks.destinations(cfg, repo, kind) for kind in tasks.RUN_KINDS} for repo in found.projects},
             "done_status": status_name(cfg, key, "merged"),
-            "items": [decorate(cfg, row, entry, all_tasks, states) for row in entry["items"].values()],
+            "items": [decorate(cfg, row, entry, found) for row in entry["items"].values()],
             "synced": entry["synced"], "stale": stale(entry), "error": entry["error"], "hidden": hidden(key, entry),
             "signin": read_by(entry),
             "notice": (entry["fields"] or {}).get("notice") or (entry["fields"] or {}).get("cut") or ""}
@@ -842,6 +841,18 @@ def states_of(entry):
     """Each issue on a board as (repository, number) -> OPEN or CLOSED, for reading its Blocked by lines."""
     return {((row.get("repo") or "").lower(), row["number"]): row["state"]
             for row in entry["items"].values() if row.get("type") == "ISSUE" and isinstance(row.get("number"), int)}
+
+
+class Lookups(NamedTuple):
+    """What decorate looks a row up in, built once for all the rows of one board, so reading a board does not go
+    through every task and project again for each row."""
+    projects: dict  # repos
+    working: dict  # open_tasks
+    states: dict  # states_of
+
+
+def lookups(cfg, entry, all_tasks):
+    return Lookups(repos(cfg), open_tasks(cfg, all_tasks), states_of(entry))
 
 
 def flow(cfg, row, task, states):
@@ -897,13 +908,13 @@ def refusal(cfg, row, task, found):
     return None
 
 
-def decorate(cfg, row, entry, all_tasks=None, states=None):
+def decorate(cfg, row, entry, found=None):
     """A row with the deck project its repository maps to, the open task working it, what a client may
-    do with the card, and where it stands as a ticket (flow). `states` is states_of(entry), when the
-    caller decorates many rows of one board."""
-    project = repos(cfg).get((row.get("repo") or "").lower())
-    working = open_tasks(cfg, tasks.load_all() if all_tasks is None else all_tasks)
-    task = working.get((row["repo"].lower(), row["number"])) if project else None
+    do with the card, and where it stands as a ticket (flow). `found` is lookups() of this
+    board, which a caller that decorates many of its rows builds once and passes for each."""
+    found = found or lookups(cfg, entry, tasks.load_all())
+    project = found.projects.get((row.get("repo") or "").lower())
+    task = found.working.get((row["repo"].lower(), row["number"])) if project else None
     # kind: which of the [labels] kinds the card carries (research, implementation, spike or decision).
     if (entry["fields"] or {}).get("notice"):
         # Read without its issue field, the board has no Priority, so no card shows one: the item query still
@@ -913,7 +924,7 @@ def decorate(cfg, row, entry, all_tasks=None, states=None):
     return row | {"task": {"id": task["id"], "state": task["state"], "state_label": tasks.state_label(task),
                            "waiting": bool(tasks.waiting(task))} if task else None,
                   "actions": actions(cfg, row, task, entry["fields"]),
-                  "flow": flow(cfg, row, task, states_of(entry) if states is None else states)}
+                  "flow": flow(cfg, row, task, found.states)}
 
 
 def actions(cfg, row, task, fields):
