@@ -238,3 +238,72 @@ test("the links to findings and changes still ask for the one they name", () => 
   view.key("ArrowRight");
   assert.equal(view.panel().props.id, "panel-tests");
 });
+
+const listed = (/** @type {string[]} */ ...paths) => ({ answer: { base: "4f2c" },
+  items: paths.map((file) => ({ path: file, status: "modified", icon: { id: "diff" }, text: true })) });
+// The Changes tab with the keyboard on a.ts, after an update has taken the list away to read it again.
+function reloading() {
+  const view = taskPage({ tab: "changes" });
+  view.show(ready());
+  view.changes(listed("a.ts", "b.ts"));
+  buttons(view.panel(), "b.ts")[0].focus();
+  const file = view.focused();
+  view.show(ready({ updated: 2 }));
+  assert.equal(view.focused(), "tab-changes");
+  return { view, file };
+}
+
+test("a changed file gets the keyboard back once the list an update took away is read again", () => {
+  const { view, file } = reloading();
+  view.show(ready({ updated: 3 }));
+  view.changes(listed("a.ts", "b.ts"));
+  assert.equal(view.focused(), file);
+});
+
+test("a changed file that is gone from the list read again leaves the keyboard on the tab", () => {
+  const { view } = reloading();
+  view.changes(listed("a.ts"));
+  assert.equal(view.focused(), "tab-changes");
+  view.changes(listed("a.ts", "b.ts"));
+  assert.equal(view.focused(), "tab-changes");
+});
+
+test("the list read again does not take the keyboard from where the owner moved it", () => {
+  const moved = reloading().view;
+  moved.find("run-details-summary").focus();
+  moved.changes(listed("a.ts", "b.ts"));
+  assert.equal(moved.focused(), "run-details-summary");
+
+  const returned = reloading().view;
+  returned.find("tab-changes").listeners.blur(); // away from the tab, and back to it before the reply
+  returned.changes(listed("a.ts", "b.ts"));
+  assert.equal(returned.focused(), "tab-changes");
+
+  const switched = reloading().view;
+  switched.key("ArrowRight");
+  switched.key("ArrowLeft");
+  switched.changes(listed("a.ts", "b.ts"));
+  assert.equal(switched.focused(), "tab-changes");
+});
+
+test("files whose names differ only in a space are told apart", () => {
+  const view = taskPage({ tab: "changes" });
+  view.show(ready());
+  view.changes(listed("a b.ts", "a_b.ts", "a%20b.ts"));
+  const ids = ["a b.ts", "a_b.ts", "a%20b.ts"].map((file) => buttons(view.panel(), file)[0].props.id);
+  assert.equal(new Set(ids).size, 3);
+  assert.ok(ids.every((id) => !/\s/.test(id)));
+  buttons(view.panel(), "a_b.ts")[0].focus();
+  view.changes(listed("a b.ts", "a_b.ts"));
+  assert.equal(view.focused(), ids[1]);
+});
+
+test("an update keeps the keyboard on the button that creates the ticket", () => {
+  const view = taskPage({ tab: "report" });
+  view.show(ready());
+  buttons(view.panel(), "Create ticket and queue development")[0].focus();
+  assert.ok(view.focused());
+  const id = view.focused();
+  view.show(ready({ updated: 2 }));
+  assert.equal(view.focused(), id);
+});
