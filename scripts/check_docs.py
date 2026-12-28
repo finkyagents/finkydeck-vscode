@@ -93,23 +93,47 @@ def blank(match):
     return re.sub(r"[^\n]", " ", match[0])
 
 
+def closes(line, opened):
+    """Whether `line` ends the fenced block that `opened`, a FENCE match, began: the same mark, no shorter, in as many
+    quotes, and indented at most three spaces past it. Any other line of backticks is part of the block."""
+    fence, before = opened[1], opened.string[:opened.start(1)]
+    closing = re.fullmatch(rf"([\s>]*){re.escape(fence[0])}{{{len(fence)},}}\s*", line)
+    return bool(closing) and closing[1].count(">") == before.count(">") and (
+        len(closing[1].expandtabs(4)) <= len(before.expandtabs(4)) + 3)
+
+
+def open_comment(line, inside):
+    """Whether a comment is still open where `line` ends. One quoted in a code span opens none."""
+    if inside:
+        if "-->" not in line:
+            return True
+        line = line.partition("-->")[2]
+    return "<!--" in COMMENT.sub(blank, CODE_SPAN.sub(blank, line))
+
+
 def without_blocks(text):
     """The text with its code blocks blanked out. An indented line is code only after a blank line or a heading, and
-    never in a list, where it can be the item's own text: a link there is better checked than missed."""
-    kept, fence, may_start, listed = [], "", True, False
-    for line in text.splitlines(keepends=True):
+    never in a list, where it can be the item's own text: a link there is better checked than missed. A comment's lines
+    are kept as they are, so that a fence marked in one opens no block."""
+    kept, fence, may_start, listed, commented = [], None, True, False, False
+    lines = text.splitlines(keepends=True)
+    last_closed = max((number for number, line in enumerate(lines) if "-->" in line), default=0)
+    for number, line in enumerate(lines):
         code = True
-        if fence:
-            if re.fullmatch(rf"[\s>]*{re.escape(fence[0])}{{{len(fence)},}}\s*", line):
-                fence = ""
+        if commented:
+            code, commented = False, open_comment(line, True)
+        elif fence:
+            if closes(line, fence):
+                fence = None
         elif opened := FENCE.match(line):
-            fence = opened[1]
+            fence = opened
         elif not line.strip():
             may_start = True
         elif listed or not may_start or not re.match(r" {4}|\t", line):
             code, heading = False, line.startswith("#")
             listed = bool(LIST_ITEM.match(line)) or (listed and (line[0] in " \t" or not (may_start or heading)))
             may_start = heading
+            commented = number < last_closed and open_comment(line, False)  # a "<!--" nothing closes is text
         kept.append(re.sub(r"[^\n]", " ", line) if code else line)
     return "".join(kept)
 
