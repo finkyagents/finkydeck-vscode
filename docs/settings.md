@@ -215,7 +215,7 @@ See [the board](board.md) for what these change.
 |---|---|---|
 | `board_watch_seconds` | `120` | A board stays watched this long after VS Code last read it |
 | `board_check_seconds` | `30` | How often a watched board is checked for changes, at 1 GitHub API point each |
-| `board_full_minutes` | `15` | A watched board is read whole at least this often |
+| `board_full_minutes` | `15` | How often a watched board is synced in full again, up to [the item limit](board.md#boards-past-5000-items) |
 | `board_list_minutes` | `10` | How often the list of boards is read again |
 | `board_fields.status` | `Status` | The board's single-select field that holds a card's column |
 | `board_fields.priority` | `Priority` | The organization's issue field that holds Priority; on a personal account's Projects board, its single-select field |

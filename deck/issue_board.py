@@ -136,8 +136,8 @@ def page(repo, after, since, names, fields):
 
 def cut_notice(shown, total):
     """What a board says when its repository has more issues than the deck reads."""
-    return (f"This board has only the {shown:,} newest of the repository's {total:,} issues. An older one is in no column, "
-            "and a ticket it blocks is left out of Run ready.")
+    return (f"This board has only the {shown:,} newest of the repository's {total:,} issues. An older one is in no column and no "
+            "count, and a ticket it blocks is left out of Run ready.")
 
 
 def stamp(repo):

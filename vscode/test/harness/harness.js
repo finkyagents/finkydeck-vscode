@@ -226,6 +226,7 @@
   // made-up board. It is a real board's content: .gitignore keeps zz-*.json out of git.
   /** @type {unknown} what the saved answer says of a board read in part */
   let boardNotice = "";
+  let boardPartial = false;
   // ?hidden=<n>: a personal account's board whose sign-in may not read n of its items.
   /** @type {any} */
   let boardHidden = { count: Number(params.get("hidden")) || 0, widen: true };
@@ -235,6 +236,7 @@
     Object.assign(project, answer.project);
     harness.viewer = answer.viewer;
     boardNotice = answer.notice;
+    boardPartial = answer.partial;
     boardHidden = answer.hidden;
   }) : Promise.resolve();
 
@@ -251,7 +253,7 @@
       epics: model.epicOptions(rows),
       view: model.boardView(shown, filter, { fields, viewer: harness.viewer || "you" }), badges: model.boardBadges(rows, state.tasks),
       keepGoing, synced: NOW - 40, stale: false, error: "", problem: "", notice: typeof boardNotice === "string" ? boardNotice : "",
-      hidden: model.boardHidden(boardHidden),
+      hidden: model.boardHidden(boardHidden, boardPartial === true), partial: boardPartial === true,
     });
   }
   // Keep going, as the deck's keep_going answers it: epic item -> { since, log }.

@@ -244,6 +244,131 @@ test("a move under way when the sign-in changes puts no card back, and one queue
   }
 });
 
+test("a board read in part says that its counts are of the cards read, and one read whole does not", async (t) => {
+  const fields = { status: { options: [{ id: "s0", name: "Backlog" }, { id: "s1", name: "Done" }] } };
+  const parent = { number: 1, title: "Engine", repo: "solo/notes" };
+  const epic = { ...privateRow(1, "Engine"), sub: { total: 3, completed: 1 } };
+  const ready = { ...privateRow(2, "Art"), parent, flow: { state: "ready", blockers: [], batch: true } };
+  const done = { ...privateRow(3, "Docs"), parent: { ...parent, number: 4 }, status: "Done", status_id: "s1" };
+  let answer = { ...soloBoard(epic, ready, done), fields, partial: true };
+  const shown = tab("solo/4", async (_method, route) => (route === "/api/boards" ? { boards: [], problems: [] } : structuredClone(answer)));
+  t.after(shown.dispose);
+  await shown.settle();
+  const text = () => shown.root.textContent.replace(/\s+/g, " ");
+  const labels = (/** @type {any} */ node = shown.root) => (node instanceof Node
+    ? [node.attributes["aria-label"], ...node.children.flatMap(labels)].filter(Boolean) : []);
+  assert.match(text(), /\b3\+ cards\b/);
+  assert.match(text(), /Backlog 2\+ /);
+  assert.ok(labels().includes("Backlog, at least 2 cards"), labels().join("; "));
+  await shown.host.send("solo/4", { command: "filter", filter: { lanes: true } });
+  await shown.settle();
+  assert.match(text(), /1 ready of the cards read/);
+  assert.match(text(), /1 epic with every card read in Done/);
+
+  answer = { ...answer, partial: false };
+  shown.host.boardChanged("solo/4");
+  await shown.settle();
+  assert.match(text(), /\b3 cards\b/);
+  assert.match(text(), /1 epic with every card in Done/);
+  assert.doesNotMatch(text(), /\d\+/);
+  assert.ok(!labels().some((label) => label.includes("at least")));
+});
+
+test("a readiness column of a board read in part counts the cards read, since a blocker past the cut moves a card out of it", async (t) => {
+  const fields = { status: { options: [{ id: "s0", name: "Backlog" }, { id: "s1", name: "Done" }] } };
+  const epic = { ...privateRow(1, "Engine"), sub: { total: 2, completed: 0 } };
+  const under = { parent: { number: 1, title: "Engine", repo: "solo/notes" } };
+  const waiting = { ...privateRow(2, "Art"), ...under, flow: { state: "blocked", blockers: [{ repo: null, number: 3, state: "OPEN" }] } };
+  const blocker = { ...privateRow(3, "Docs"), ...under, flow: { state: "ready", blockers: [] } };
+  let answer = { ...soloBoard(epic, waiting), fields, partial: true };
+  const shown = tab("solo/4", async (_method, route) => (route === "/api/boards" ? { boards: [], problems: [] } : structuredClone(answer)));
+  t.after(shown.dispose);
+  await shown.settle();
+  await shown.host.send("solo/4", { command: "filter", filter: { lanes: true, readiness: true } });
+  await shown.settle();
+  const text = () => shown.root.textContent.replace(/\s+/g, " ");
+  const columns = (/** @type {any} */ node = shown.root) => (node instanceof Node
+    ? [node.attributes["aria-label"], ...node.children.flatMap(columns)].filter((label) => /, .*\bcards?\b/.test(label || "")) : []);
+  assert.deepEqual(columns(), ["Waits elsewhere, 1 card read"]);
+  assert.match(text(), /Waits elsewhere 1 read /);
+
+  answer = { ...answer, items: [epic, waiting, blocker] };
+  shown.host.boardChanged("solo/4");
+  await shown.settle();
+  assert.deepEqual(columns(), ["Ready, 1 card read", "Next, 1 card read"]);
+
+  answer = { ...answer, partial: false };
+  shown.host.boardChanged("solo/4");
+  await shown.settle();
+  assert.deepEqual(columns(), ["Ready, 1 card", "Next, 1 card"]);
+  assert.doesNotMatch(text(), /\d read\b/);
+});
+
+test("an epic's counts on a board read in part are of the cards read, and may fall as more of it is read", async (t) => {
+  const fields = { status: { options: [{ id: "s0", name: "Backlog" }, { id: "s1", name: "Done" }] } };
+  const epic = (/** @type {number} */ number, /** @type {string} */ title) => ({ ...privateRow(number, title), sub: { total: 2, completed: 0 } });
+  const under = (/** @type {number} */ number) => ({ parent: { number, title: "Engine", repo: "solo/notes" } });
+  const done = { status: "Done", status_id: "s1" };
+  const waiting = { ...privateRow(2, "Art"), ...under(1), flow: { state: "blocked", blockers: [] } };
+  const finished = { ...privateRow(5, "Docs"), ...under(4), ...done };
+  let answer = { ...soloBoard(epic(1, "Engine"), waiting, epic(4, "Sound"), finished), fields, partial: true };
+  const shown = tab("solo/4", async (_method, route) => (route === "/api/boards" ? { boards: [], problems: [] } : structuredClone(answer)));
+  t.after(shown.dispose);
+  await shown.settle();
+  await shown.host.send("solo/4", { command: "filter", filter: { lanes: true } });
+  await shown.settle();
+  const text = () => shown.root.textContent.replace(/\s+/g, " ");
+  assert.match(text(), /1 blocked of the cards read/);
+  assert.match(text(), /1 epic with every card read in Done/);
+
+  const ready = { ...waiting, flow: { state: "ready", blockers: [], batch: true } };
+  const open = { ...privateRow(6, "Engine"), ...under(4) };
+  answer = { ...answer, items: [epic(1, "Engine"), ready, epic(4, "Sound"), finished, open] };
+  shown.host.boardChanged("solo/4");
+  await shown.settle();
+  assert.match(text(), /1 ready of the cards read/);
+  assert.doesNotMatch(text(), /blocked|with every card/);
+
+  answer = { ...answer, partial: false };
+  shown.host.boardChanged("solo/4");
+  await shown.settle();
+  assert.match(text(), /1 ready/);
+  assert.doesNotMatch(text(), /cards read/);
+});
+
+test("an epic's drawer on a board read in part does not say that a sub-issue it has not read is off the board", async (t) => {
+  const epic = { ...privateRow(1, "Engine"), sub: { total: 3, completed: 0 } };
+  const child = { ...privateRow(2, "Art"), parent: { number: 1, title: "Engine", repo: "solo/notes" } };
+  let answer = { ...soloBoard(epic, child), partial: true };
+  const shown = tab("solo/4", async (_method, route) => (route === "/api/boards" ? { boards: [], problems: [] } : structuredClone(answer)));
+  t.after(shown.dispose);
+  await shown.settle();
+  shown.find("card-PVTI_1").on.click();
+  await shown.settle();
+  const text = () => shown.root.textContent.replace(/\s+/g, " ");
+  assert.match(text(), /2 more not among the cards read\./);
+  assert.doesNotMatch(text(), /not on this board/);
+
+  answer = { ...answer, partial: false };
+  shown.host.boardChanged("solo/4");
+  await shown.settle();
+  assert.match(text(), /2 more not on this board\./);
+});
+
+test("the count of items a sign-in may not read is a lower bound on a board read in part", async (t) => {
+  let answer = { ...soloBoard(privateRow(7, "In the open")), hidden: { count: 1, widen: false }, partial: true };
+  const shown = tab("solo/4", async (_method, route) => (route === "/api/boards" ? { boards: [], problems: [] } : structuredClone(answer)));
+  t.after(shown.dispose);
+  await shown.settle();
+  assert.match(shown.root.textContent, /At least 1 item from a private repository can't be shown\./);
+
+  answer = { ...answer, partial: false };
+  shown.host.boardChanged("solo/4");
+  await shown.settle();
+  assert.match(shown.root.textContent, /1 item from a private repository can't be shown\./);
+  assert.doesNotMatch(shown.root.textContent, /At least/);
+});
+
 test("Run sends the place that was chosen, exactly as the deck listed it, and none to a deck that lists none", async (t) => {
   const code = { project: "app", path: "/src/app", repo: "o/app" }, plans = { project: "plans", path: "/src/plans", repo: "solo/notes" };
   /** @type {any[]} */

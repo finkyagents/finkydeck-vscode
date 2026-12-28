@@ -305,6 +305,23 @@ class BoardTest(PersonalTest):
         self.assertEqual((self.rows(), board.view(self.cfg, KEY)["hidden"]["count"]), ({}, 3))
         self.assertEqual(self.github.written, [])
 
+    def test_a_delta_of_a_board_past_the_page_limit_counts_no_blank_item_past_it(self):
+        self.signed("project")
+        self.github.card(9, "Behind a door too", repo="solo/notes")
+        self.github.page = 2
+        with patch("deck.board.MAX_PAGES", 1):
+            board.sync(KEY, full=True)
+        self.github.page = 100
+        for number in (8, 9):
+            self.github.items[f"PVTI_{number}"]["content"]["updatedAt"] = "2099-01-01T00:00:00Z"
+        self.github.items["PVTI_8"]["content"]["repository"] = {"nameWithOwner": "solo/open"}  # made public
+        self.github.calls.clear()
+        board.sync(KEY)
+        self.assertEqual(self.github.ops(), ["BoardStamp", "BoardItems"])
+        shown = board.view(self.cfg, KEY)
+        self.assertEqual(({row["number"] for row in shown["items"]}, shown["hidden"]), ({7, 8}, None))
+        self.assertIn("first 2 of this board's 3 items", shown["notice"])
+
     def test_the_wider_sign_in_shows_what_was_blank(self):
         self.signed("project")
         self.assertEqual(set(self.rows()), {7})
