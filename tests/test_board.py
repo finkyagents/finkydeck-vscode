@@ -865,6 +865,30 @@ class BoardTest(ProjectTest):
         self.assertEqual(entry["items"]["PVTI_5"]["selects"]["Track"], {"id": "o_Docs", "name": "Docs"})
         self.assertEqual(json.loads(board.disk("acme/1").read_text(encoding="utf-8"))["fields"], entry["fields"])
 
+    def test_a_board_forgotten_and_listed_again_during_a_delta_is_read_whole(self):
+        self.widgets()
+        github = self.github
+        github.issue(5, "Five", "kind:implementation")
+        self.rows()
+        github.updated = "2099-01-01T00:01:00Z"
+        github.items["PVTI_5"]["content"]["updatedAt"] = github.updated
+        real_pages = board.pages
+
+        def forget_and_list_again_during_the_delta(key, project_id, since=None):
+            found = real_pages(key, project_id, since)
+            if since:
+                board.forget([key])
+                board.forget_gone({key}, board.moment())  # listed again, after the drop
+            return found
+
+        github.calls.clear()
+        with patch("deck.board.pages", forget_and_list_again_during_the_delta):
+            entry = board.sync("acme/1")
+        self.assertEqual(github.ops(), ["BoardStamp", "BoardItems", "BoardSchema", "BoardStamp", "BoardItems"])
+        self.assertEqual((entry["error"], list(entry["items"])), ("", ["PVTI_5"]))
+        saved = json.loads(board.disk("acme/1").read_text(encoding="utf-8"))
+        self.assertEqual((saved["project"], saved["fields"]), (entry["project"], entry["fields"]))
+
     def test_a_card_moved_while_an_old_copy_is_read_again_keeps_the_full_read_due(self):
         self.widgets()
         github = self.github
