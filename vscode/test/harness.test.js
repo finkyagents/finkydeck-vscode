@@ -111,5 +111,7 @@ test("the harness draws the task page", async () => {
   const { toView, send } = page("task");
   send({ command: "ready" });
   await until(() => toView.some((m) => m.command === "render"));
-  assert.ok(toView.some((m) => m.command === "render"), "the task page is drawn");
+  const { task } = toView.find((m) => m.command === "render").page;
+  assert.ok(task.run_notes.length && task.run_notes.length < task.notes.length, "it has notes on the run, and one that is not");
+  assert.ok(task.run_notes.every((/** @type {string} */ note) => task.notes.includes(note)));
 });
