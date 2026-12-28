@@ -19,7 +19,9 @@ class Node {
     /** @type {Record<string, any>} */ this.heard = {};
     this.value = "";
     /** @type {any} */ this.parent = null;
+    /** @type {any} */ this.page = null;
   }
+  get isConnected() { return this === this.page?.body || Boolean(this.parent?.isConnected); }
   set textContent(text) { this.children = [text]; }
   get textContent() { return this.children.map((c) => (typeof c === "string" ? c : c.textContent)).join(" "); }
   setAttribute(/** @type {string} */ name, /** @type {string} */ value) { this.attributes[name] = value; }
@@ -27,10 +29,23 @@ class Node {
   addEventListener(/** @type {string} */ name, /** @type {any} */ run) { this.heard[name] = run; }
   click() { this.heard.click({ stopPropagation() {}, currentTarget: this }); }
   append(/** @type {any[]} */ ...nodes) { this.children.push(...this.adopt(nodes)); }
-  replaceChildren(/** @type {any[]} */ ...nodes) { this.children = this.adopt(nodes); }
+  replaceChildren(/** @type {any[]} */ ...nodes) {
+    for (const child of this.children) if (child instanceof Node) child.parent = null;
+    this.children = this.adopt(nodes);
+  }
+  remove() {
+    this.parent.children = this.parent.children.filter((/** @type {any} */ n) => n !== this);
+    this.parent = null;
+  }
+  focus() { this.page.activeElement = this; }
+  /** @returns {any} */
+  closest(/** @type {string} */ selector) {
+    return selector.split(", ").includes(`.${this.attributes.class}`) ? this : this.parent && this.parent.closest(selector);
+  }
+  getBoundingClientRect() { return { left: 0, top: 0, bottom: 0 }; }
   adopt(/** @type {any[]} */ nodes) { return nodes.map((n) => (n instanceof Node ? Object.assign(n, { parent: this }) : n)); }
-  contains() { return false; }
-  querySelector() { return null; }
+  contains(/** @type {any} */ node) { return find(this, (n) => n === node).length > 0; }
+  querySelector(/** @type {string} */ selector) { return find(this, (n) => selector === `[data-key="${n.dataset.key}"]`)[0] || null; }
   querySelectorAll() { return []; }
 }
 
@@ -42,7 +57,8 @@ function find(/** @type {any} */ node, /** @type {(node: any) => boolean} */ wan
 const ofClass = (/** @type {any} */ node, /** @type {string} */ name) => find(node, (n) => (n.attributes.class || "").split(" ").includes(name));
 const named = (/** @type {any} */ node, /** @type {string} */ name) =>
   find(node, (n) => n.tag === "button" && (n.attributes["aria-label"] || n.textContent.trim()) === name)[0];
-const sections = (/** @type {any} */ node) => find(node, (n) => n.tag === "section").map((n) => n.dataset.section || n.attributes["data-section"]);
+// The sections right under `node`, not one inside another block of it.
+const sections = (/** @type {any} */ node) => node.children.filter((/** @type {any} */ n) => n.tag === "section").map((/** @type {any} */ n) => n.attributes["data-section"]);
 
 // The sidebar in a window of its own: its page, what it sent, and `show`, which gives it a snapshot as the extension does.
 function sidebar() {
@@ -53,12 +69,19 @@ function sidebar() {
   /** @type {any[]} */
   const sent = [];
   /** @type {any} */
-  const document = { createElement: (/** @type {string} */ tag) => new Node(tag), createTextNode: (/** @type {string} */ text) => text,
-                activeElement: null, getElementById: () => root, body: new Node("body") };
+  const document = { createElement: (/** @type {string} */ tag) => Object.assign(new Node(tag), { page: document }),
+                createTextNode: (/** @type {string} */ text) => text, activeElement: null, heard: /** @type {any} */ ({}),
+                getElementById: (/** @type {string} */ id) => (id === "root" ? root : null),
+                querySelector: (/** @type {string} */ selector) => document.body.querySelector(selector),
+                addEventListener(/** @type {string} */ name, /** @type {any} */ run) { this.heard[name] = run; },
+                removeEventListener(/** @type {string} */ name) { delete this.heard[name]; } };
+  document.body = document.createElement("body");
+  document.body.append(root);
   const context = vm.createContext({
     document,
     acquireVsCodeApi: () => ({ getState: () => kept, setState(/** @type {any} */ next) { kept = next; },
                                postMessage(/** @type {any} */ message) { sent.push({ ...message }); } }),
+    innerWidth: 300, innerHeight: 800,
     addEventListener: (/** @type {string} */ _name, /** @type {any} */ heard) => { toView = heard; }, CSS: { escape: String },
   });
   context.window = context;
@@ -183,6 +206,119 @@ test("the keyboard keeps its place on the footer's controls and a section's head
   assert.equal(new Set(keys.filter(Boolean)).size, 4, `each has a key of its own: ${keys}`);
 });
 
+// The deck's own controls: the line beside its state, and the More menu over the page.
+const strip = (/** @type {any} */ view) => ofClass(view.root, "deck")[0];
+const buttons = (/** @type {any} */ node) => find(node, (n) => n.tag === "button").map((n) => n.textContent.trim());
+const openMenu = (/** @type {any} */ view) => ofClass(view.document.body, "menu")[0];
+function more(/** @type {any} */ view) {
+  named(strip(view), "More").click();
+  return openMenu(view);
+}
+const press = (/** @type {any} */ view, /** @type {string} */ key) =>
+  view.document.heard.keydown({ key, preventDefault() {}, stopPropagation() {} });
+// What each button of a menu says, with a "-" where a line parts them.
+const items = (/** @type {any} */ menu) => menu.children.map((/** @type {any} */ n) => (n.tag === "button" ? n.textContent.trim() : "-"));
+
+for (const [paused, label, command] of /** @type {const} */ ([[false, "Pause", "pause"], [true, "Resume", "resume"]])) {
+  test(`a ${paused ? "paused" : "running"} deck has one control for its queue, ${label}, which sends ${command} once`, () => {
+    const view = drawn({ runner: { paused, queue_reason: paused ? "Paused: queued work starts after you resume the queue." : "" } });
+    assert.deepEqual(buttons(ofClass(view.root, "deck-tools")[0]), [label, "More"]);
+    const everywhere = [...buttons(view.root), ...items(more(view))];
+    assert.deepEqual(everywhere.filter((name) => /pause|resume/i.test(name)), [label]);
+    const before = view.sent.length;
+    named(strip(view), label).click();
+    assert.deepEqual(view.sent.slice(before), [{ command }]);
+    assert.deepEqual(model.sidebarMessage(view.sent.at(-1), {}), { command });
+  });
+}
+
+test("a paused deck still says what pausing does and why the queue waits", () => {
+  const view = drawn({ runner: { paused: true, queue_reason: "Paused: queued work starts after you resume the queue." } });
+  assert.match(strip(view).textContent, /Paused.*New work is paused\. Running sessions carry on\..*Queue waits: +Paused: queued work starts after you resume/s);
+});
+
+test("More holds Settings, Restart and Stop, with Force stop apart from them, and each sends its own command once", () => {
+  const view = drawn();
+  assert.deepEqual(buttons(strip(view)).filter((name) => /settings|restart|stop/i.test(name)), []);
+  const shown = items(more(view));
+  assert.deepEqual(shown.slice(0, 4), ["Settings", "Restart the deck", "Stop the deck", "-"]);
+  assert.deepEqual(shown.slice(-2), ["-", "Force stop (by its pid)"]);
+  const commands = { Settings: "openSettings", "Restart the deck": "restart", "Stop the deck": "stop", "Force stop (by its pid)": "forceStop",
+                     "Show the deck's log": "showLog", "Check setup": "doctor", "Add workspace folder as project": "addProject", Refresh: "refresh" };
+  for (const [name, command] of Object.entries(commands)) {
+    const before = view.sent.length;
+    named(more(view), name).click();
+    assert.deepEqual(view.sent.slice(before), [{ command }], name);
+    assert.deepEqual(model.sidebarMessage({ command }, {}), { command });
+    assert.equal(openMenu(view), undefined, "a choice closes the menu");
+  }
+});
+
+test("a deck that runs offers its GitHub sign-in, or what it can do once signed in, in More", () => {
+  const github = (/** @type {any} */ more) => ({ github: { signedIn: false, app: true, known: true, rows: [], ...more } });
+  assert.ok(items(more(drawn(github({})))).includes("Sign in to GitHub"));
+  const signedIn = items(more(drawn(github({ signedIn: true }))));
+  assert.ok(signedIn.includes("Check GitHub access") && signedIn.includes("Sign out of GitHub"));
+});
+
+for (const offline of ["stopped", "slow", "reading", "unanswering"]) {
+  test(`a deck that is ${offline} has no queue control, and keeps Force stop, its log, setup and projects in More`, () => {
+    const view = drawn({ state: null, offline });
+    assert.deepEqual(buttons(strip(view)), offline === "stopped" ? ["More", "Start the deck"] : ["More"]);
+    assert.deepEqual(items(more(view)), ["Settings", "-", "Show the deck's log", "Check setup", "Add workspace folder as project", "Refresh",
+                                         "-", "Force stop (by its pid)"]);
+    if (offline === "slow" || offline === "unanswering") assert.match(strip(view).textContent, /Force stop, under More, ends a deck that hangs/);
+  });
+}
+
+test("the keyboard moves through More, and Escape gives the focus back to its button", () => {
+  const view = drawn();
+  const menu = more(view);
+  const at = () => view.document.activeElement.textContent.trim();
+  assert.equal(at(), "Settings");
+  const moves = /** @type {const} */ ([["ArrowDown", "Restart the deck"], ["ArrowUp", "Settings"], ["ArrowUp", "Force stop (by its pid)"],
+                                       ["ArrowDown", "Settings"], ["End", "Force stop (by its pid)"], ["Home", "Settings"]]);
+  for (const [key, name] of moves) {
+    press(view, key);
+    assert.equal(at(), name, key);
+  }
+  assert.equal(menu.attributes.role, "menu");
+  const before = view.sent.length;
+  press(view, "Escape");
+  assert.equal(openMenu(view), undefined);
+  assert.equal(view.document.activeElement, named(strip(view), "More"));
+  assert.equal(view.document.activeElement.attributes["aria-expanded"], "false");
+  assert.equal(view.sent.length, before, "Escape sends nothing");
+});
+
+test("Escape gives the focus back to More when the deck was read again under the open menu", () => {
+  const view = drawn();
+  more(view);
+  view.show(snapshot());
+  assert.equal(named(strip(view), "More").attributes["aria-expanded"], "true", "the new button says its menu is open");
+  press(view, "Escape");
+  assert.equal(view.document.activeElement, named(strip(view), "More"));
+  assert.equal(view.document.activeElement.attributes["aria-expanded"], "false");
+});
+
+test("the focus stays on the queue's control as Pause becomes Resume", () => {
+  const view = drawn();
+  named(strip(view), "Pause").focus();
+  view.show(snapshot({ runner: { paused: true } }));
+  assert.equal(view.document.activeElement, named(strip(view), "Resume"));
+});
+
+test("the deck's version, uptime, connection and pid are in Deck details, closed until it is opened", () => {
+  const view = drawn();
+  const details = () => find(strip(view), (n) => n.attributes["data-section"] === "deck-details")[0];
+  const body = () => ofClass(details(), "section-body")[0];
+  assert.ok("hidden" in body().attributes);
+  assert.match(body().textContent, /v1.*up 1m.*live.*1 waiting on you.*pid 1/s);
+  named(details(), "Deck details").click();
+  view.show(snapshot());
+  assert.ok(!("hidden" in body().attributes), "it stays open when the deck is read again");
+});
+
 // A page laid out in blocks: each child of what scrolls is 200 high in a window of 400, and what is in it lies where
 // it does. The keyboard is on the control `name`; `scrolled` collects the ones the sidebar scrolls into view.
 function focused(/** @type {any} */ before, /** @type {string} */ name, scroll = 0) {
@@ -193,18 +329,12 @@ function focused(/** @type {any} */ before, /** @type {string} */ name, scroll =
   const block = (/** @type {any} */ node) => (node.parent === content ? node : block(node.parent));
   const proto = /** @type {any} */ (Node.prototype);
   Object.assign(proto, /** @type {ThisType<any>} */ ({
-    closest(/** @type {string} */ selector) {
-      for (let n = this; n; n = n.parent) if (selector.split(", ").includes(`.${n.attributes.class}`)) return n;
-      return null;
-    },
     getBoundingClientRect() {
       const top = this === content ? 0 : content.children.indexOf(block(this)) * 200 - scroll;
       return { top, bottom: top + (this === content ? 400 : 20) };
     },
     scrollIntoView() { scrolled.push(this.dataset.key); },
-    focus() { view.document.activeElement = this; },
   }));
-  Object.assign(root, { contains: () => true, querySelector: (/** @type {string} */ selector) => find(root, (n) => selector === `[data-key="${n.dataset.key}"]`)[0] || null });
   view.document.activeElement = named(root, name);
   return { ...view, scrolled };
 }
