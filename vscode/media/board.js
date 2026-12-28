@@ -460,9 +460,16 @@
       shown.boards.map((b) => el("option", { value: b.key, text: b.title })));
     pick.value = shown.key;
     const search = el("input", { class: "input", type: "search", placeholder: "Search by number or title", "aria-label": "Search cards",
-                                 "data-key": "board-search", value: f.q || "", maxlength: 200, autocomplete: "off" });
+                                 "data-key": "board-search", value: f.q || "", autocomplete: "off" });
     let typing = null;
     search.addEventListener("input", () => {
+      // The board matches by 200 characters of the trimmed text. A maxlength would count the spaces around it.
+      const query = search.value.trim();
+      if (query.length > 200) {
+        const caret = Math.max(0, search.selectionStart - (search.value.length - search.value.trimStart().length));
+        search.value = query.slice(0, 200);
+        search.setSelectionRange(caret, caret);
+      }
       clearTimeout(typing);
       typing = setTimeout(() => setFilter({ q: search.value }), 150);
     });
