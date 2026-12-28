@@ -1,6 +1,7 @@
 """Check the documents' links, and before a release the package they go out with:
     python3 scripts/check_docs.py                          the documents as they are; the gate runs this
     python3 scripts/check_docs.py --vsix FILE [--tag TAG]  also FILE, a built .vsix, against the commit checked out
+    python3 scripts/check_docs.py --notes FILE             print the changelog entry FILE, a built .vsix, has for its version
 It reads files and local git only. A link to this repository at the version's tag is read against the checkout, since
 the tag is made only when the release is published. Each problem is one line: the page, the target and what to do."""
 
@@ -373,17 +374,41 @@ def identity(tree, file, packed, tag):
             yield f"{name}: it is not what this commit holds; build the package from this commit"
 
 
+def sections(text):
+    """Each "##" entry of a changelog: its heading, and the whole of it as written. A "##" line in a code block or in a
+    comment starts none."""
+    found = list(re.finditer(r"^ {0,3}##[ \t]+(.*?)[ \t]*$", COMMENT.sub(blank, without_blocks(text)), re.MULTILINE))
+    for heading, after in zip(found, [*found[1:], None], strict=False):
+        yield heading[1], text[heading.start():after.start() if after else len(text)].rstrip()
+
+
+def print_notes(file):
+    """Prints the entry that the changelog in the package `file` has for the version its name gives; 1 if none."""
+    version = file.stem.rpartition("-")[2]
+    with zipfile.ZipFile(file) as archive:
+        changelog = archive.read("extension/CHANGELOG.md").decode() if "extension/CHANGELOG.md" in archive.namelist() else ""
+    for heading, entry in sections(changelog):
+        if heading.split()[:1] == [version]:
+            print(entry)
+            return 0
+    print(f"{file.name}: extension/CHANGELOG.md has no entry for {version}", file=sys.stderr)
+    return 1
+
+
 def notes(tree, text):
     """Whether the packaged changelog opens with the version's own entry, that says something, and keeps nothing under
     Unreleased, wherever that is."""
     due = tree.package["version"] + (" (preview)" if tree.package.get("preview") else "")
-    entries = re.split(r"^ {0,3}##[ \t]+(.*?)[ \t]*$", COMMENT.sub(blank, without_blocks(text)), flags=re.MULTILINE)[1:]
-    if not entries or entries[0] != due:
-        yield f"extension/CHANGELOG.md: {entries[0] if entries else 'no entry'}: the newest entry must be ## {due}; finish it"
-    elif not entries[1].strip():
+    # Code and comments say nothing, so an entry that holds only those is empty.
+    entries = [(heading, COMMENT.sub(blank, without_blocks(entry)).partition("\n")[2].strip())
+               for heading, entry in sections(text)]
+    newest, said = entries[0] if entries else ("no entry", "")
+    if newest != due:
+        yield f"extension/CHANGELOG.md: {newest}: the newest entry must be ## {due}; finish it"
+    elif not said:
         yield f"extension/CHANGELOG.md: ## {due}: the entry is empty; say what a user notices"
-    for heading, body in zip(entries[::2], entries[1::2], strict=True):
-        if "unreleased" in heading.lower() and body.strip():
+    for heading, body in entries:
+        if "unreleased" in heading.lower() and body:
             yield f"extension/CHANGELOG.md: ## {heading}: it still has notes; move them into ## {due}"
 
 
@@ -404,9 +429,12 @@ def main(argv=None, root=ROOT):
     parser = argparse.ArgumentParser(description="Check the documents' links, and a built package against its commit.")
     parser.add_argument("--vsix", type=Path, metavar="FILE", help="the built package to release from this commit")
     parser.add_argument("--tag", help="the tag it is to be released under")
+    parser.add_argument("--notes", type=Path, metavar="FILE", help="print a built package's changelog entry for its version")
     args = parser.parse_args(argv)
     if args.tag is not None and not args.vsix:
         parser.error("--tag needs --vsix")
+    if args.notes:
+        return print_notes(args.notes)
     try:
         problems = list(release(root, args.vsix, args.tag) if args.vsix else documents(Tree(root)))
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
