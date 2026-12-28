@@ -27,6 +27,10 @@ It runs on "macOS" and `Windows`; $HOME stays as written.
 
 **Windows**
 
+```markdown
+## Not the next version
+```
+
 - No sandbox."""
 CHANGELOG = f"# Changelog\n\nNewest first.\n\n## Unreleased\n\n{ENTRY}\n\n## 0.9.0 (preview)\n\n- Old.\n"
 
@@ -120,19 +124,27 @@ def run(script, changelog: str | None = CHANGELOG, **env):
             Path(bin_dir, name).chmod(0o755)
         Path(bin_dir, "python").symlink_to(sys.executable)
         Path(temp, "dist").mkdir()
-        Path(temp, "dist", env.get("PACKAGE", PACKAGE)).write_bytes(package(changelog))
+        Path(temp, "finkydeck").mkdir()
+        for folder in ("dist", "finkydeck"):  # where a job downloads the package, and where the build job makes it
+            Path(temp, folder, env.get("PACKAGE", PACKAGE)).write_bytes(package(changelog))
         out.touch()
         base = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "GH_LOG": str(Path(temp, "gh.log")),
                 "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": SHA, "GITHUB_OUTPUT": str(out), "GITHUB_RUN_NUMBER": "7",
                 "RUNNER_TEMP": temp, "TAG": "v1.0.0", "PACKAGE": PACKAGE, "TAG_AT": "", "TAG_AFTER": SHA,
                 "GH_TOKEN": "actions", "APP_TOKEN": "app", "RELEASE": "42", "DRAFT": GOOD, "DRY_RUN": "false",
-                "VERIFY_FAILS": "0"}
-        cwd = ROOT if "vscode/package.json" in script else temp
+                "VERIFY_FAILS": "0", "NOTES": ENTRY}
+        cwd = ROOT if "vscode/package.json" in script or "scripts/" in script else temp
         done = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", script], cwd=cwd, env=base | env,
                               capture_output=True, text=True, check=False)
         log = Path(temp, "gh.log")
         calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
-        outputs = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
+        outputs, lines = {}, iter(out.read_text(encoding="utf-8").splitlines())
+        for line in lines:
+            if block := re.fullmatch(r"(\w+)<<(\w+)", line):
+                outputs[block[1]] = "\n".join(iter(lines.__next__, block[2]))
+            else:
+                name, value = line.split("=", 1)
+                outputs[name] = value
         return done.returncode, calls, outputs
 
 
@@ -211,12 +223,21 @@ class ReleaseWorkflow(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertEqual(len(calls), 1, "it creates no draft")
 
+    def draft_from(self, changelog, **env):
+        """The step that reads the notes from the package built, then the draft step if it passed, as the jobs run."""
+        read = 'exec 3>&1 >> "$GH_LOG"\n' + step(self.jobs[self.build], "--notes")
+        code, calls, outputs = run(read, changelog, **env)
+        if code:
+            return code, calls, outputs
+        return run(step(self.jobs[self.draft], "-F draft=true"), changelog, NOTES=outputs["notes"], **env)
+
     def test_the_drafts_notes_start_with_the_versions_changelog_entry(self):
+        self.assertIn("notes: ${{ steps.notes.outputs.notes }}", self.jobs[self.build])
+        self.assertIn(f"NOTES: ${{{{ needs.{self.build}.outputs.notes }}}}", self.jobs[self.draft])
         # GitHub puts the body it is given before the list of pull requests it generates.
-        script = step(self.jobs[self.draft], "-F draft=true")
         for dry_run in ("true", "false"):
             with self.subTest(dry_run=dry_run):
-                code, calls, _ = run(script, DRY_RUN=dry_run)
+                code, calls, _ = self.draft_from(CHANGELOG, DRY_RUN=dry_run)
                 self.assertEqual(code, 0)
                 self.assertIn(f"-F generate_release_notes=true -f body={ENTRY} --jq .id\n", "\n".join(calls))
         # The entry this repository would release now, whole, so with what it says of each platform.
@@ -224,22 +245,27 @@ class ReleaseWorkflow(unittest.TestCase):
         changelog = (ROOT / "vscode" / "CHANGELOG.md").read_text(encoding="utf-8")
         start = changelog.index(f"\n## {version}") + 1
         entry = changelog[start:].split("\n## ", 1)[0].rstrip()
-        code, calls, _ = run(script, changelog, PACKAGE=f"finkydeck-{version}.vsix")
+        code, calls, _ = self.draft_from(changelog, PACKAGE=f"finkydeck-{version}.vsix")
         self.assertEqual(code, 0)
         self.assertIn(f" -f body={entry} --jq .id\n", "\n".join(calls))
 
     def test_a_package_without_the_versions_changelog_entry_gets_no_draft(self):
-        script = 'exec >> "$GH_LOG"\n' + step(self.jobs[self.draft], "-F draft=true")
         for name, changelog in (("no changelog", None), ("an empty one", ""),
                                 ("other versions", CHANGELOG.replace("## 1.0.0 ", "## 1.0.01 ")),
-                                ("a smaller heading", CHANGELOG.replace("## 1.0.0 ", "### 1.0.0 "))):
+                                ("a smaller heading", CHANGELOG.replace("## 1.0.0 ", "### 1.0.0 ")),
+                                ("only an example", f"# Changelog\n\n```\n{CHANGELOG.replace('```', '')}```\n")):
             for dry_run in ("true", "false"):
                 with self.subTest(name, dry_run=dry_run):
-                    code, calls, outputs = run(script, changelog, DRY_RUN=dry_run)
+                    code, calls, outputs = self.draft_from(changelog, DRY_RUN=dry_run)
                     self.assertNotEqual(code, 0)
                     self.assertFalse([call for call in calls if "/releases" in call], "it creates no draft")
                     self.assertTrue([call for call in calls if call.startswith("::error::") and "1.0.0" in call])
                     self.assertEqual(outputs, {})
+        # The draft step refuses too, so that no draft holds GitHub's list alone.
+        code, calls, outputs = run(step(self.jobs[self.draft], "-F draft=true"), NOTES="")
+        self.assertNotEqual(code, 0)
+        self.assertFalse([call for call in calls if "/releases" in call])
+        self.assertEqual(outputs, {})
 
     def test_only_the_approved_job_holds_the_app_key_and_no_job_writes_more_than_it_needs(self):
         body = self.jobs[self.release]
