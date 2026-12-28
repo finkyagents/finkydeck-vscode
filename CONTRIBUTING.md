@@ -73,6 +73,7 @@ removes again, and writes a table of timings and a short sample of each tool's o
   `read_text()` and `write_text()`.
 - Comments explain why the code is the way it is, in plain words. They do not tell the history of a
   change or name the tools, reviews or tickets behind it.
+- The documents that a change affects are part of the change: see [what a change updates](#what-a-change-updates).
 - The pull request's description becomes the squash commit message. Use the template's headings, and
   leave out tool-attribution lines.
 
@@ -189,17 +190,55 @@ files.
 
 ## Changing the guides
 
-- A change to what the deck or the extension does changes the page that describes it in the same commit.
-- Each topic has one home, which other pages link. [docs/index.md](docs/index.md) says what each guide covers. A new
-  setting goes in [docs/settings.md](docs/settings.md), a call or command in [docs/api.md](docs/api.md), what a task goes
-  through in [docs/workflows.md](docs/workflows.md), what leaves the machine in [docs/privacy.md](docs/privacy.md),
-  and what the deck trusts in [SECURITY.md](SECURITY.md).
+- Each topic has one home, which other pages link. [docs/index.md](docs/index.md) says what each guide covers.
 - [README.md](README.md) is for a first visit: what FinkyDeck is, how to install it and where to go next. Its one
   picture is the mark. Keep features, settings, screenshots and release numbers out of it; they go in a guide.
-- What a user notices goes under **Unreleased** in [vscode/CHANGELOG.md](vscode/CHANGELOG.md), with what they must do
-  to move to it. Keep no copy of a published release's guides: its tag has them.
 - When a heading that others link changes, change those links too. `scripts/check_docs.py` names the ones in this
   repository. When a page or heading in its `ENTRIES` moves, change it there too.
+
+### What a change updates
+
+A change to what a user sees or does updates the documents that describe it in the same pull request, not in a later
+one. Look for what it touches:
+
+| The change touches | Look at |
+|---|---|
+| Setup or requirements | [docs/getting-started.md](docs/getting-started.md), [its agent-assisted form](docs/getting-started/agent-assisted-setup.md), [docs/first-task.md](docs/first-task.md) and [vscode/README.md](vscode/README.md) |
+| A platform's support | The same pages, [docs/index.md](docs/index.md), and the limits in [docs/settings.md](docs/settings.md) and [SECURITY.md](SECURITY.md) |
+| A `deck` command or an API route | [docs/api.md](docs/api.md), and each page that shows it |
+| A command in VS Code | [vscode/README.md](vscode/README.md#commands), and each page that names it |
+| A deck setting or its default | [docs/settings.md](docs/settings.md), [config.example.toml](config.example.toml), the Settings tab's [test data](vscode/test/fixtures/settings.json), and [vscode/README.md](vscode/README.md#settings) if it lists the setting |
+| An extension setting or its default | [docs/settings.md](docs/settings.md#the-extension), and [vscode/README.md](vscode/README.md#settings) if it lists the setting |
+| What an agent can do as worker or reviewer | [docs/settings.md](docs/settings.md#roles) and [vscode/README.md](vscode/README.md#agents) |
+| A stage, a round, a review or what a task goes through | [docs/workflows.md](docs/workflows.md) |
+| The board, or private issues in public code | [docs/board.md](docs/board.md), [docs/public-private.md](docs/public-private.md) |
+| What leaves the machine, or what the deck trusts or keeps | [docs/privacy.md](docs/privacy.md), [SECURITY.md](SECURITY.md) |
+| How a view looks | Its [screenshots](#screenshots) |
+| Anything a user notices | **Unreleased** in [vscode/CHANGELOG.md](vscode/CHANGELOG.md), with what they must do to move to it |
+
+Change only what the change made wrong or incomplete. [README.md](README.md) changes only when what FinkyDeck is, how
+to install it, which systems it supports or where to go next does.
+
+Open each link you add or change, and run each command or example. `scripts/check_docs.py` reads links to this
+repository's files and headings; it opens no other address and runs no example.
+
+Then answer `Documentation:` under the template's **Acceptance checks**: the documents you changed, or why none needs a
+change. For example:
+
+- A new default for `max_parallel`: "Documentation: docs/settings.md, vscode/README.md, config.example.toml, the Settings
+  tab's test data and Unreleased in the changelog give the new default. I ran the `config set` example."
+- A function split in two: "Documentation: none: no behaviour, command, setting or screen changes."
+
+### One branch
+
+`docs/` on `main` describes the code on `main`, for every contributor, and there is no documentation branch. So the
+guides there can be ahead of the published extension, as the notice in [docs/index.md](docs/index.md) tells a reader.
+What the next release changes goes under **Unreleased** in the changelog until the commit that names the version. A
+setup step that the published release lacks is also named where [docs/getting-started.md](docs/getting-started.md)
+says what that release does not have.
+
+Keep no copy of a published release's guides: its tag has them. The root README leads to those, so it stays as it is
+between releases.
 
 ## Links in the guides
 
@@ -267,7 +306,10 @@ The version's own changelog entry must be the newest, headed `## <version> (prev
 with nothing left under **Unreleased**. Commit everything, build the package, and run the check that the workflow runs:
 
     FINKYDECK_HOME=/tmp/candidate python3 -m deck vscode --package-only
-    python3 scripts/check_docs.py --vsix /tmp/candidate/finkydeck-<version>.vsix
+    python3 scripts/check_docs.py --vsix /tmp/candidate/finkydeck-<version>.vsix --tag v<version>
+
+`--tag` is the name that the release will have, compared with the package's version. The tag need not exist, and you do
+not make it: the script reads each link to it from the commit checked out, and the release creates it at that commit.
 
 It reads the package without building another, and needs no network, credential or tag. The package must hold what the
 commit holds, under one version. Its Marketplace page and the guides may link this repository's files at that version's
@@ -281,15 +323,16 @@ The check cannot tell whether a guide is right. Before you approve the release, 
 
 ### After a release
 
-1. The tag must name the commit that the check printed in the run's **build and attest** job:
+1. The tag must name the commit that the check printed in the run's **build and attest** job, which this prints in full:
    `gh api repos/finkyagents/finkydeck-vscode/commits/v<version> --jq .sha`.
 2. The Marketplace must offer the version: `npx --yes @vscode/vsce@4.1.1 show finkyagents.finkydeck`. It can take some
    minutes to appear.
 3. Signed out of GitHub, open the links of the extension's Marketplace page and
    `https://github.com/finkyagents/finkydeck-vscode/tree/v<version>/docs`, with **Get started** and the first task.
 4. Move the links to the published release, as [Links in the guides](#links-in-the-guides) says.
-5. A site that shows the guides then takes them from the published tag, by a change of its own that someone reviews.
-   It never takes them from `main` or a draft. A site that is behind holds up no release.
+5. Hand a site that shows the guides the published tag and the full commit from step 1, always as a pair, and only once
+   steps 1 to 3 hold. Never hand it a branch, a draft, a dry run's tag, or a tag or commit alone. The site takes the
+   guides from that pair by a change of its own that someone reviews. A site that is behind holds up no release.
 
 ## Developer Certificate of Origin
 
