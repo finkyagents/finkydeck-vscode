@@ -176,8 +176,8 @@ change stays on the model Settings gives it. An `availableModels` list that leav
 on another. A Copilot custom agent can name a `model` in its definition too.
 
 **Where to look.** On a task's page, **Attempts** lists what each helper was seen to run on under `Helpers`, apart from
-the session's own `Observed`. The page's token totals include the helpers, so a cheap main model does not make a cheap
-task by itself. A skill that starts a reviewer of its own is told to leave that step out: the project's reviewer is
+the session's own `Observed`. The page's token totals, under its collapsed **Run details**, include the helpers, so a
+cheap main model does not make a cheap task by itself. A skill that starts a reviewer of its own is told to leave that step out: the project's reviewer is
 the only one.
 
 ## What each stage receives

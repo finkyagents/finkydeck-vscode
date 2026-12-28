@@ -17,10 +17,15 @@ function taskPage(/** @type {any} */ saved) {
   let listen = null;
   /** @type {any[]} */
   const sent = [];
+  /** @type {any[]} */
+  const kept = [];
   const root = { /** @type {any[]} */ shown: [], replaceChildren(/** @type {any[]} */ ...nodes) { this.shown = nodes; }, setAttribute() {} };
   const el = (/** @type {string} */ tag, /** @type {any} */ props, /** @type {any[]} */ ...children) => ({
     tag, props: props || {}, children: children.flat(Infinity), /** @type {any} */ listeners: {},
-    addEventListener(/** @type {string} */ kind, /** @type {any} */ run) { this.listeners[kind] = run; }, focus() {},
+    open: Boolean(props && props.open),
+    addEventListener(/** @type {string} */ kind, /** @type {any} */ run) { this.listeners[kind] = run; },
+    focus() { page.activeElement = { id: this.props.id, selectionStart: this.caret, selectionEnd: this.caret }; },
+    /** @type {any} */ caret: undefined, setSelectionRange(/** @type {number} */ start) { this.caret = start; this.focus(); },
   });
   // The element drawn with this id, searched for as the page's document would.
   const find = (/** @type {any[]} */ nodes, /** @type {string} */ id) => {
@@ -32,16 +37,22 @@ function taskPage(/** @type {any} */ saved) {
     }
     return null;
   };
-  const vscode = { getState: () => saved, setState() {}, postMessage: (/** @type {any} */ message) => sent.push(message) };
+  const vscode = { getState: () => saved, setState: (/** @type {any} */ state) => kept.push(state), postMessage: (/** @type {any} */ message) => sent.push(message) };
   /** @type {any} */
-  const context = vm.createContext({ document: {
-    getElementById: (/** @type {string} */ id) => (id === "page" ? root : find(root.shown, id)), activeElement: null } });
+  const page = { getElementById: (/** @type {string} */ id) => (id === "page" ? root : find(root.shown, id)), activeElement: null };
+  /** @type {any} */
+  const context = vm.createContext({ document: page });
   Object.assign(context, { window: context, DeckUI: { vscode, el, icon: () => null },
                            addEventListener: (/** @type {string} */ kind, /** @type {any} */ run) => { if (kind === "message") listen = run; } });
   vm.runInContext(fs.readFileSync(script, "utf8"), context, { filename: script });
   return {
-    sent,
+    sent, kept, root,
+    find: (/** @type {string} */ id) => find(root.shown, id),
+    focused: () => page.activeElement && page.activeElement.id,
     show: (/** @type {any} */ page) => listen({ data: { command: "render", page } }),
+    // A reply to the last time the page asked for the changes, unless the answer names an earlier one.
+    changes: (/** @type {any} */ answer) => listen({ data: { command: "changes",
+      request: sent.filter((message) => message.command === "changes").at(-1)?.request, ...answer } }),
     log: (/** @type {any} */ answer) => listen({ data: { command: "log", ...answer } }),
     panel: () => root.shown.find((node) => node.props.role === "tabpanel"),
     tablist: () => root.shown.find((node) => node.props.role === "tablist"),
@@ -108,4 +119,295 @@ test("the Attempts tab lists each attempt with its facts, and passes over a fact
   const facts = item.children.find((node) => node && node.tag === "dl").children;
   assert.deepEqual(facts.map((/** @type {any} */ row) => row.children.map((/** @type {any} */ cell) => cell.children[0])),
                    [["Requested", "gpt-6.2-sol at high effort"], ["Observed", "unknown"]]);
+});
+
+// Every text a drawn node holds, in the order the page shows it.
+const words = (/** @type {any} */ node) => (node && typeof node === "object" ? node.children.map(words).join(" ") : String(node || ""));
+// The button drawn with this label, in the order the page shows them.
+const buttons = (/** @type {any} */ node, /** @type {string} */ label) => (!node || typeof node !== "object" ? []
+  : [...(node.tag === "button" && words(node).trim() === label ? [node] : []), ...node.children.flatMap((/** @type {any} */ child) => buttons(child, label))]);
+const RUN = ["Lines against the base after round 1: +5/\u22120 src", "Recorded tokens: opus 9 in, 1 out"];
+const SAID = "You sent it back: <b>Add a test.</b>";
+const asking = (/** @type {any} */ more = {}) => model.taskPage({ id: 7, state: "working", title: "A task", status: "Claude needs your answer", waiting: true,
+  asked: "Which one?", prompt: "Do it.", attachable: true, session_id: "5292589e", notes: [RUN[0], SAID, RUN[1]], run_notes: RUN, ...more });
+const ready = (/** @type {any} */ more = {}) => model.taskPage({ id: 7, state: "ready", title: "A task", status: "Ready", report: "All done.", prompt: "Do it.",
+  worktree: "/tmp/t7", review: { verdict: "APPROVED", round: 1, summary: "Fine." }, tests: { passed: true, round: 1 },
+  findings: [{ severity: "note", file: "a.ts", line: 3, claim: "One" }, { severity: "note", file: "b.ts", line: 4, claim: "Two" }],
+  notes: RUN, run_notes: RUN, actions: ["accept", "revise"], ...more });
+
+test("the question comes before the notes on the run, which wait in a closed Run details", () => {
+  const view = taskPage(undefined);
+  view.show(asking());
+  assert.deepEqual(view.root.shown.map((node) => node.props.id || node.tag), ["header", "div", "panel-question", "run-details"]);
+  const details = view.find("run-details");
+  assert.deepEqual([details.tag, details.open, details.children[0].tag, words(details.children[0])], ["details", false, "summary", "Run details"]);
+  assert.deepEqual(details.children[1].children.map(words), RUN);
+});
+
+test("a note that is not on the run stays in the header, as text", () => {
+  const view = taskPage(undefined);
+  view.show(asking());
+  const [header] = view.root.shown;
+  assert.ok(words(header).includes(SAID));
+  assert.ok(!RUN.some((note) => words(header).includes(note)));
+});
+
+test("a task with no notes on its run has no Run details, and an older deck's notes all stay in the header", () => {
+  const view = taskPage(undefined);
+  for (const run_notes of [[], undefined, "odd"]) {
+    view.show(asking({ run_notes }));
+    assert.equal(view.find("run-details"), null);
+    assert.ok([...RUN, SAID].every((note) => words(view.root.shown[0]).includes(note)));
+  }
+});
+
+test("a ready task shows its report, and the way to its review and tests, before Run details", () => {
+  const view = taskPage(undefined);
+  view.show(ready());
+  assert.deepEqual(view.root.shown.map((node) => node.props.id || node.tag), ["header", "div", "panel-report", "run-details"]);
+  assert.deepEqual(view.tablist().children.map((/** @type {any} */ tab) => tab.props.id), ["tab-report", "tab-findings", "tab-changes", "tab-tests", "tab-brief"]);
+});
+
+test("Run details stays open across updates and when the page is made again", () => {
+  const view = taskPage(undefined);
+  view.show(ready());
+  view.find("run-details").open = true; // the browser opens it, and tells the page a moment later
+  const { toggle } = view.find("run-details").listeners;
+  view.show(ready({ updated: 2 }));
+  assert.equal(view.find("run-details").open, true);
+  toggle();
+  assert.equal(view.kept.at(-1).details, true);
+  const again = taskPage(view.kept.at(-1));
+  again.show(ready());
+  assert.equal(again.find("run-details").open, true);
+  again.find("run-details").open = false;
+  again.show(ready({ updated: 3 }));
+  assert.equal(again.find("run-details").open, false);
+});
+
+test("an update keeps the tab, the ticket's draft and where the owner types in it", () => {
+  const view = taskPage({ tab: "report", ticket: "My title" });
+  view.show(ready());
+  view.find("ticket-title").caret = 2;
+  view.find("ticket-title").focus();
+  view.show(ready({ updated: 2 }));
+  assert.equal(view.panel().props.id, "panel-report");
+  assert.deepEqual([view.find("ticket-title").value, view.find("ticket-title").caret, view.focused()], ["My title", 2, "ticket-title"]);
+});
+
+test("an update keeps the keyboard on the control it was on", () => {
+  const view = taskPage({ tab: "findings" });
+  view.show(ready());
+  view.find("run-details").children[0].focus();
+  view.show(ready({ updated: 2 }));
+  assert.equal(view.focused(), "run-details-summary");
+  for (const label of ["a.ts:3", "b.ts:4", "Send back for another round"]) {
+    const [control] = buttons({ tag: "", children: view.root.shown }, label);
+    control.focus();
+    const id = view.focused();
+    assert.ok(id, `${label} can be found again`);
+    view.show(ready({ updated: 3 }));
+    assert.equal(view.focused(), id);
+    assert.equal(words(view.find(id)).trim(), label);
+  }
+});
+
+test("the header's Attach and the question's are told apart", () => {
+  const view = taskPage(undefined);
+  view.show(asking());
+  const found = buttons({ tag: "", children: view.root.shown }, "Attach in terminal");
+  assert.equal(found.length, 2);
+  assert.notEqual(found[0].props.id, found[1].props.id);
+});
+
+test("when an update takes away the control the keyboard is on, the shown tab gets it", () => {
+  const view = taskPage(undefined);
+  view.show(asking());
+  view.find("tab-question").focus();
+  view.show(ready());
+  assert.equal(view.focused(), "tab-report");
+});
+
+test("the links to findings and changes still ask for the one they name", () => {
+  const view = taskPage({ tab: "findings" });
+  view.show(ready());
+  buttons(view.panel(), "b.ts:4")[0].props.on.click();
+  assert.deepEqual({ ...view.sent.at(-1) }, { command: "openFinding", index: 1 });
+  view.key("ArrowRight");
+  view.changes({ answer: { base: "4f2c" }, items: [{ path: "a b.ts", status: "modified", icon: { id: "diff" }, text: true }] });
+  buttons(view.panel(), "a b.ts")[0].props.on.click();
+  assert.deepEqual({ ...view.sent.at(-1) }, { command: "openChange", path: "a b.ts" });
+  view.key("ArrowRight");
+  assert.equal(view.panel().props.id, "panel-tests");
+});
+
+const listed = (/** @type {string[]} */ ...paths) => ({ answer: { base: "4f2c" },
+  items: paths.map((file) => ({ path: file, status: "modified", icon: { id: "diff" }, text: true })) });
+// The Changes tab with the keyboard on a.ts, after an update has taken the list away to read it again.
+function reloading() {
+  const view = taskPage({ tab: "changes" });
+  view.show(ready());
+  view.changes(listed("a.ts", "b.ts"));
+  buttons(view.panel(), "b.ts")[0].focus();
+  const file = view.focused();
+  view.show(ready({ updated: 2 }));
+  assert.equal(view.focused(), "tab-changes");
+  return { view, file };
+}
+
+test("a changed file gets the keyboard back once the list an update took away is read again", () => {
+  const { view, file } = reloading();
+  view.show(ready({ updated: 3 }));
+  view.changes(listed("a.ts", "b.ts"));
+  assert.equal(view.focused(), file);
+});
+
+test("a changed file that is gone from the list read again leaves the keyboard on the tab", () => {
+  const { view } = reloading();
+  view.changes(listed("a.ts"));
+  assert.equal(view.focused(), "tab-changes");
+  view.changes(listed("a.ts", "b.ts"));
+  assert.equal(view.focused(), "tab-changes");
+});
+
+test("a reply to an earlier request does not settle where the keyboard goes", () => {
+  const { view, file } = reloading();
+  const earlier = view.sent.at(-1).request;
+  view.show(ready({ updated: 3 }));
+  view.changes({ ...listed("a.ts"), request: earlier });
+  view.changes({ error: "Too slow", request: earlier });
+  view.changes(listed("a.ts", "b.ts"));
+  assert.equal(view.focused(), file);
+});
+
+test("the list read again does not take the keyboard from where the owner moved it", () => {
+  const moved = reloading().view;
+  moved.find("run-details-summary").focus();
+  moved.changes(listed("a.ts", "b.ts"));
+  assert.equal(moved.focused(), "run-details-summary");
+
+  const returned = reloading().view;
+  returned.find("tab-changes").listeners.blur(); // away from the tab, and back to it before the reply
+  returned.changes(listed("a.ts", "b.ts"));
+  assert.equal(returned.focused(), "tab-changes");
+
+  const switched = reloading().view;
+  switched.key("ArrowRight");
+  switched.key("ArrowLeft");
+  switched.changes(listed("a.ts", "b.ts"));
+  assert.equal(switched.focused(), "tab-changes");
+});
+
+test("files whose names differ only in a space are told apart", () => {
+  const view = taskPage({ tab: "changes" });
+  view.show(ready());
+  view.changes(listed("a b.ts", "a_b.ts", "a%20b.ts"));
+  const ids = ["a b.ts", "a_b.ts", "a%20b.ts"].map((file) => buttons(view.panel(), file)[0].props.id);
+  assert.equal(new Set(ids).size, 3);
+  assert.ok(ids.every((id) => !/\s/.test(id)));
+  buttons(view.panel(), "a_b.ts")[0].focus();
+  view.changes(listed("a b.ts", "a_b.ts"));
+  assert.equal(view.focused(), ids[1]);
+});
+
+test("an update keeps the keyboard on the button that creates the ticket", () => {
+  const view = taskPage({ tab: "report" });
+  view.show(ready());
+  buttons(view.panel(), "Create ticket and queue development")[0].focus();
+  assert.ok(view.focused());
+  const id = view.focused();
+  view.show(ready({ updated: 2 }));
+  assert.equal(view.focused(), id);
+});
+
+// The extension's side, ../panel.js, requires("vscode"), which exists only inside VS Code: it gets a stand-in.
+// Task 7's page is open and ready; `task` is what the deck says of it, `posted` what the webview was sent.
+async function extensionPage(/** @type {() => Promise<any>} */ read) {
+  const Module = /** @type {any} */ (require("node:module"));
+  const resolve = Module._resolveFilename;
+  Module._resolveFilename = function (/** @type {string} */ request, /** @type {any[]} */ ...rest) {
+    return request === "vscode" ? "vscode" : resolve.call(this, request, ...rest);
+  };
+  /** @type {any[]} */
+  const posted = [];
+  /** @type {any[]} */
+  const opened = [];
+  /** @type {any} */
+  let receive = null;
+  const webview = { asWebviewUri: String, cspSource: "", html: "", postMessage: (/** @type {any} */ message) => posted.push(message),
+                    onDidReceiveMessage: (/** @type {any} */ run) => { receive = run; } };
+  const vscode = { ViewColumn: { Active: 1 }, Uri: { joinPath: (/** @type {any[]} */ ...parts) => parts.join("/") },
+                   window: { createWebviewPanel: () => ({ webview, reveal() {}, onDidDispose() {} }) } };
+  /** @type {any} */ (require.cache).vscode = { id: "vscode", filename: "vscode", loaded: true, exports: vscode };
+  delete require.cache[require.resolve("../panel")]; // each page gets the stand-in made for it
+  const changes = { reread() {}, read, openDiff: (/** @type {number} */ id, /** @type {any} */ change) => opened.push(change.path) };
+  const task = { id: 7, state: "done", title: "A task", status: "Done", prompt: "Do it.", updated: 1 };
+  const call = async () => ({ ...task });
+  const pages = require("../panel").create({ extensionUri: "ext" }, { call, act() {}, attach() {}, refresh() {}, changes });
+  pages.open({ id: 7 });
+  Module._resolveFilename = resolve;
+  await receive({ command: "ready" });
+  const replies = () => posted.filter((message) => message.command === "changes");
+  return { task, opened, replies, moved: () => pages.moved(7), receive: (/** @type {any} */ message) => receive(message) };
+}
+
+test("the extension's reply names the request for the changes it answers", async () => {
+  let fails = false;
+  const view = await extensionPage(async () => { if (fails) throw new Error("Too slow"); return { base: "4f2c", files: [] }; });
+  await view.receive({ command: "changes", request: 3 });
+  fails = true;
+  await view.receive({ command: "changes", fresh: true, request: 4 });
+  assert.deepEqual(view.replies().map((message) => [message.request, message.error]), [[3, undefined], [4, "Too slow"]]);
+});
+
+// Reads of the changes that wait to be answered, in the order they were asked for.
+function slowReads() {
+  /** @type {{ resolve: (answer: any) => void, reject: (error: Error) => void }[]} */
+  const waiting = [];
+  return { waiting, read: () => new Promise((resolve, reject) => waiting.push({ resolve, reject })) };
+}
+const answer = (/** @type {string[]} */ ...paths) => ({ base: "4f2c", files: paths.map((file) => ({ path: file, added: 1, removed: 0 })) });
+
+test("an older read of the changes that ends late leaves the newer list's files openable", async () => {
+  for (const late of ["without the file", "refused"]) {
+    const { waiting, read } = slowReads();
+    const view = await extensionPage(read);
+    const older = view.receive({ command: "changes", request: 1 });
+    const newer = view.receive({ command: "changes", fresh: true, request: 2 });
+    waiting[1].resolve(answer("new.ts"));
+    await newer;
+    if (late === "refused") waiting[0].reject(new Error("Too slow"));
+    else waiting[0].resolve(answer("old.ts"));
+    await older;
+    await view.receive({ command: "openChange", path: "new.ts" });
+    assert.deepEqual(view.opened, ["new.ts"], late);
+    assert.deepEqual(view.replies().map((message) => message.request), [2], late);
+  }
+});
+
+test("a read of the changes begun before the task moved is dropped", async () => {
+  const { waiting, read } = slowReads();
+  const view = await extensionPage(read);
+  const older = view.receive({ command: "changes", request: 1 });
+  view.task.updated = 2;
+  view.moved();
+  await new Promise(setImmediate);
+  waiting[0].resolve(answer("old.ts"));
+  await older;
+  assert.deepEqual(view.replies(), []);
+  const newer = view.receive({ command: "changes", request: 2 });
+  assert.equal(waiting.length, 2, "the changes are read again");
+  waiting[1].resolve(answer("new.ts"));
+  await newer;
+});
+
+test("a page made again numbers its requests after the ones before it", () => {
+  const first = taskPage({ tab: "changes" });
+  first.show(ready());
+  const earlier = first.sent.at(-1).request;
+  // Hidden and shown again, with the first request still in flight.
+  const again = taskPage({ tab: "changes", ...first.kept.at(-1) });
+  again.show(ready());
+  again.changes({ ...listed("old.ts"), request: earlier });
+  assert.equal(buttons(again.panel(), "old.ts").length, 0);
 });

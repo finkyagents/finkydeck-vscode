@@ -9,6 +9,10 @@ main { max-width: 1040px; display: grid; gap: var(--space-5); }
 .status { display: flex; align-items: center; gap: var(--space-3); font-weight: 600; }
 .status .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--tone); box-shadow: 0 0 0 1px var(--hc); }
 .notes { margin: 0; padding-left: var(--space-4); color: var(--muted); overflow-wrap: anywhere; }
+.run-details { border-top: 1px solid var(--line); padding-top: var(--space-3); }
+.run-details summary { width: fit-content; color: var(--muted); cursor: pointer; }
+.run-details summary:hover { color: var(--vscode-foreground); }
+.run-details .notes { margin-top: var(--space-3); }
 .facts { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); color: var(--muted); overflow-wrap: anywhere; }
 .actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
 

@@ -110,10 +110,13 @@ def view(task):
     return found
 
 
-def glance(task):
-    """A line for each role's latest attempt, and the request of a worker that started before attempts were kept."""
+def glance(task, skipped=True):
+    """A line for each role's latest attempt, and the request of a worker that started before attempts were kept.
+    With `skipped` False, a review that was skipped gets no line."""
     found = []
     for attempt in filter(None, (latest(task, role) for role in LIVE)):
+        if attempt.get("skipped") and not skipped:
+            continue
         said = f"skipped, {attempt['skipped']}" if attempt.get("skipped") else f"requested {requested(attempt)}; observed {observed(task, attempt)}"
         found.append(f"{title(attempt)}: {said}")
     if last := unrecorded(task):

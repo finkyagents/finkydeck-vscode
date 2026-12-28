@@ -95,6 +95,12 @@ class AttemptsTest(ProjectTest):
         notes = web.task_view(task)["notes"]
         self.assertIn(f"Revision, round 2, Claude: requested sonnet at medium effort; observed {SONNET} at medium effort, "
                       f"then {OPUS} (effort unknown)", notes)
+        run = web.task_detail(self.cfg, task)["run_notes"]
+        self.assertEqual(run, [note for note in notes if note in run])  # each is one of the notes, in their order
+        self.assertEqual([note.split(":")[0] for note in run], [
+            "Lines against the base after round 1", "Lines against the base after round 2", "Revision, round 2, Claude",
+            "Recheck, round 2, Codex"])
+        self.assertNotIn("run_notes", web.task_view(task))
         self.assertNotIn("attempts", web.task_view(task))  # every task's list stays small: the task's own page has them
 
     def test_a_retry_after_a_settings_change_is_an_attempt_of_its_own(self):
@@ -119,6 +125,9 @@ class AttemptsTest(ProjectTest):
         _, _, fix, skipped = task["attempts"]
         self.assertEqual((fix["stage"], fix["model"], fix["source"]["model"]), ("fix", "opus", "models.dev"))
         self.assertEqual(self.facts(task), {"Skipped": skipped["skipped"]})
+        # A review the round did not get bears on accepting it, so it is no routine note of the run.
+        detail, said = web.task_detail(self.cfg, task), f"Review, round 2: skipped, {skipped['skipped']}"
+        self.assertEqual((said in detail["notes"], said in detail["run_notes"]), (True, False))
         self.project["reviewer"] = {"agent": ""}
         self.assertIn("off", tasks.skipped_review(self.project))
 
@@ -238,6 +247,8 @@ class AttemptsTest(ProjectTest):
         self.assertIn(f"Recorded tokens, from the worker transcripts available, helpers included: {OPUS} 9 in (0 cached), 1 out",
                       web.notes(old | {"kind": "dev", "project": "demo"}))
         self.assertIn("Requested opus at high effort; what it ran on was not recorded", attempts.glance(old))
+        self.assertEqual([note.split(",")[0] for note in web.run_notes(old)],
+                         ["Requested opus at high effort; what it ran on was not recorded", "Review", "Recorded tokens"])
         _, legacy = attempts.view(old)
         self.assertEqual((legacy["at"], legacy["title"], legacy["facts"]), (5.0, "Session from before attempts were kept, Claude", [
             ["Requested", "opus at high effort"], ["Observed", "unknown"]]))

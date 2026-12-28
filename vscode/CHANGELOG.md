@@ -9,6 +9,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   **Clear filters**. See [Columns, cards and filters](../docs/board.md#columns-cards-and-filters).
 - A kind, milestone or epic filter kept from another board no longer hides every card of a board that has none to
   choose from. It is set aside, as Priority's was, and applies again on a board that has it.
+- The sidebar shows the tasks that need you right under the deck's state. **Usage limits**, closed until you open it,
+  **Open board** and **New task** are together at its bottom, which never covers a task. A limit that holds work says why
+  and when it resets at the top. **Setup** moves below the tasks once it holds nothing to do, and the list of boards shows
+  only where there are several.
 - A board tab now saves its grouping as `group`, and reads what an older version saved. For one release it
   also writes the old `lanes` key, so a tab opens grouped the same after a return to that version.
 - After a merge, the deck closes a parent issue whose sub-issues are now all completed, with a comment, and unblocks
@@ -31,6 +35,11 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 - A Projects board of more than 5,000 items says above its cards how many of them the deck read, and the counts of
   cards on a board read in part end in `+`, or say they are of the cards read where they can fall. See
   [Boards past 5,000 items](../docs/board.md#boards-past-5000-items).
+- A task's page shows the question, or the report and the findings, sooner: the lines each round changed, the models
+  and the tokens are under **Run details**, closed at the end of the page. Errors, warnings and your own note on work
+  you sent back stay at the top. When the task moves on, the page keeps **Run details** open or closed and the keyboard
+  on the control it was on.
+- A file in the **Changes** tab still opens after an earlier, slower read of the changes ends.
 
 ## 0.4.0 (preview)
 

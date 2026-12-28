@@ -563,12 +563,13 @@ def notes(task):
     found += ledger_notes(task)
     found += pull_request_notes(task)
     found += attempts.glance(task)
-    tokens = token_totals(task)
-    if tokens:
-        found.append("Recorded tokens, from the worker transcripts available, helpers included: " + "; ".join(
-            f"{model} {short(sum(counts.values()) - counts['output'])} in ({short(counts['cache_read'])} cached), "
-            f"{short(counts['output'])} out" for model, counts in tokens.items()))
-    return found
+    return found + token_notes(task)
+
+
+def run_notes(task):
+    """The notes that only record how the rounds ran: lines changed, what each agent ran on, tokens. The page folds
+    these away. A review the round did not get is left out, because it bears on accepting the work."""
+    return ledger_notes(task) + attempts.glance(task, skipped=False) + token_notes(task)
 
 
 def pull_request_notes(task):
@@ -586,6 +587,14 @@ def ledger_notes(task):
     rounds = task.get("lines") or {}
     return [f"Lines against the base after round {number}: {tasks.ledger_line(rounds[number])}"
             for number in sorted(rounds, key=int)]
+
+
+def token_notes(task):
+    """What the task's sessions used, in one line; none when no tokens were recorded."""
+    tokens = token_totals(task)
+    return ["Recorded tokens, from the worker transcripts available, helpers included: " + "; ".join(
+        f"{model} {short(sum(counts.values()) - counts['output'])} in ({short(counts['cache_read'])} cached), "
+        f"{short(counts['output'])} out" for model, counts in tokens.items())] if tokens else []
 
 
 def token_totals(task):
@@ -713,7 +722,7 @@ def task_detail(cfg, task):
                                    "findings_by": agents["reviewer"] if findings else agents["reviewed_by"],
                                    "answers": [{"at": item["at"], "text": item["text"]} for item in task.get("messages", [])],
                                    "asked": task.get("asked") or "", "last": task.get("last") or "",
-                                   "tests": tests,
+                                   "tests": tests, "run_notes": run_notes(task),
                                    "attempts": attempts.view(task), "tickets": task.get("tickets", [])} | lint_detail(task)
 
 
