@@ -120,6 +120,7 @@ class AfterAMerge(ParentsTest):
                 tasks.unblock(self.cfg, task)
                 self.assertEqual((self.closed(), self.said(81), task["unblock"]), ([], [], "done"))
                 self.assertRegex(" ".join(self.notes(task)), f"^Left the parent open: #81, {why}$")
+                self.assertRegex(web.task_view(task)["status"], f"^Merged, left the parent open: #81, {why}$")
 
     def test_several_sub_issues_in_the_way_are_counted_and_the_settings_labels_hold(self):
         self.family({81: [37, 38, 39, 40]})
@@ -163,6 +164,14 @@ class AfterAMerge(ParentsTest):
         self.assertEqual((self.closed(), task["unblock"]), (list(range(41, top + 1)), "done"))
         self.assertEqual(task["parent_left"], f"#{top + 1}, the deck goes {parents.LEVELS} levels up at most")
 
+    def test_a_closed_ancestor_at_the_limit_is_not_called_open(self):
+        top = 40 + parents.LEVELS
+        self.family({number + 1: [number] for number in range(40, top + 1)})
+        self.shut(40, top + 1)
+        task = self.merged()
+        tasks.unblock(self.cfg, task)
+        self.assertEqual((self.closed(), task["unblock"], task["parent_left"]), (list(range(41, top + 1)), "done", ""))
+
     def test_a_refused_close_is_shown_and_tried_again_and_still_unblocks_the_rest(self):
         self.family({81: [40]})
         self.shut(40)
@@ -171,24 +180,29 @@ class AfterAMerge(ParentsTest):
         self.fake.unclosable = {81}
         task = self.merged()
         tasks.unblock(self.cfg, task)
-        self.assertEqual((task["state"], task["unblock"], task["unblocked"], self.said(81)), ("merged", "pending", [41], []))
+        self.assertEqual((task["state"], task["unblock"], task["unblocked"]), ("merged", "pending", [41]))
         self.assertRegex(task["unblock_error"], r"^Parent #81 is still open: GitHub refused PATCH \S+/81 \(403\)")
         self.assertRegex(" ".join(self.notes(task)), "Unblocked: #41 Unblocking tickets waits: Parent #81 is still open")
+        tone, text = web.status(task)
+        self.assertEqual(tone, "warn")
+        self.assertRegex(text, "^Merged, unblocked #41, unblocking tickets waits: Parent #81 is still open: GitHub refused")
         self.fake.unclosable = set()
         self.fake.blocked_rows.pop(0)  # moved already
         tasks.unblock(self.cfg, task)
         self.assertEqual((task["unblock"], task["unblocked"], task["parents_closed"]), ("done", [41, 82], [81]))
         self.assertNotIn("unblock_error", task)
+        self.assertEqual(len(self.said(81)), 1)
 
-    def test_a_parent_whose_comment_was_refused_is_not_closed_twice(self):
+    def test_a_refused_comment_is_tried_again_and_posted_once(self):
         self.family({81: [40]})
         self.shut(40)
         task = self.merged()
         with patch("deck.github.comment_issue", side_effect=tools.Hold("no answer")):
             tasks.unblock(self.cfg, task)
-        self.assertEqual((task["unblock"], task["parents_closed"]), ("pending", [81]))
+        self.assertEqual((task["unblock"], self.said(81)), ("pending", []))
         tasks.unblock(self.cfg, task)
         self.assertEqual((self.closed(), task["unblock"], task["parents_closed"]), ([81], "done", [81]))
+        self.assertEqual(self.said(81), ["Every sub-issue is closed as completed: #40."])
 
     def test_an_answer_that_lags_behind_the_close_is_asked_again(self):
         self.family({81: [40]})
@@ -238,6 +252,19 @@ class FinishedAlready(ParentsTest):
         lines, status = self.command("--close")
         self.assertRegex(lines[0], rf"^{REPO}#81: not closed: Parent #81 is still open: GitHub refused PATCH")
         self.assertEqual((lines[1:], status), ([f"{REPO}#83: closed"], 1))
+
+    def test_a_second_run_unblocks_what_the_first_could_not(self):
+        with patch("deck.github.edit_issue", side_effect=tools.Hold("no answer")):
+            lines, status = self.command("--close")
+        self.assertEqual((lines[-1], status, self.closed()), (f"{REPO}: no answer", 1, [81, 30]))
+        lines, status = self.command("--close")
+        self.assertEqual((lines[-1], status, self.closed()), (f"{REPO}: unblocked #82", 0, [81, 30]))
+
+    def test_a_parent_that_lost_its_last_sub_issue_is_left_alone(self):
+        self.fake.parents = {}  # detached after the open issues were listed
+        with patch("deck.parents.finished", return_value=[81]):
+            self.assertEqual(self.command("--close"), (["No open issue has all its sub-issues closed"], 0))
+        self.assertEqual((self.closed(), self.said(81)), ([], []))
 
     def test_nothing_finished_is_said(self):
         self.shut(81, 90)

@@ -423,13 +423,15 @@ class FakeTools:
             return 200, self.issue_comments.get(int(rest[1]), []) if dict(urllib.parse.parse_qsl(query)).get("page") == "1" else []
         if path.startswith("/repos/solo/notes/issues/") and rest[2:3] == ["labels"]:
             self.github.relabel(int(rest[1]), (body or {}).get("labels", []), [urllib.parse.unquote(name) for name in rest[3:]])
-        if rest[:1] == ["issues"] and len(rest) == 2:
+        if rest[:1] == ["issues"] and (len(rest) == 2 or (method, rest[2:]) == ("POST", ["comments"])):
             return self.issue_answer(method, int(rest[1]), body)
         return 200, {}
 
     def issue_answer(self, method, number, body):
         """One issue: its state as issue_states has it, else its body as the fake board's item has it."""
         state = self.issue_states.get(number)
+        if method == "POST":  # a comment, which the list of the issue's comments then has
+            self.issue_comments.setdefault(number, []).append({"body": (body or {}).get("body")})
         if method == "PATCH" and number in self.unclosable:
             return 403, {"message": "Resource not accessible by integration"}
         if method == "PATCH" and state:
