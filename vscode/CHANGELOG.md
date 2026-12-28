@@ -28,6 +28,7 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   and the tokens are under **Run details**, closed at the end of the page. Errors, warnings and your own note on work
   you sent back stay at the top. When the task moves on, the page keeps **Run details** open or closed and the keyboard
   on the control it was on.
+- A file in the **Changes** tab still opens after an earlier, slower read of the changes ends.
 
 ## 0.4.0 (preview)
 
