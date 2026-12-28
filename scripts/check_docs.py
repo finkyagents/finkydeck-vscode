@@ -31,9 +31,11 @@ ENTRIES = ("getting-started.md", "getting-started/agent-assisted-setup.md", "fir
 NOTICE = re.compile(r"^<!-- development-notice:start -->\n(.*?)^<!-- development-notice:end -->\n", re.MULTILINE | re.DOTALL)
 
 FENCE = re.compile(r"[\s>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}(?=[^`]*$)|~{3,})")
-LIST_ITEM = re.compile(r"[ \t]*(?:[-*+]|\d+[.)])[ \t]")
+LIST_ITEM = re.compile(r"[ \t]*(?:[-*+]|\d+[.)])[ \t]+")
 CODE_SPAN = re.compile(r"(?<![`\\])(`+)(?!`)(?:(?!\n[ \t]*\n).)*?(?<!`)\1(?!`)", re.DOTALL)
 COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+# Read from left to right, so that whichever opens first holds the other: a code span, or a comment.
+SPAN_OR_COMMENT = re.compile(rf"{CODE_SPAN.pattern}|<!--(?:.*?-->)?", re.DOTALL)
 TITLE = r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))"""
 # From the end of the label, so that a picture inside a link hides neither address. One line ending may come first.
 INLINE = re.compile(rf"(?:(?P<image>!)\[[^\[\]]*)?(?<!\\)\]\([ \t]*(?:\n[ \t]*)?(?P<to>{vsix.DESTINATION})(?:\s+{TITLE})?\s*\)")
@@ -93,13 +95,22 @@ def blank(match):
     return re.sub(r"[^\n]", " ", match[0])
 
 
-def closes(line, opened):
+def closes(line, opened, column):
     """Whether `line` ends the fenced block that `opened`, a FENCE match, began: the same mark, no shorter, in as many
-    quotes, and indented at most three spaces past it. Any other line of backticks is part of the block."""
+    quotes, and indented at most three spaces past the margin of what holds the block: a list item's text, which starts
+    at `column`, or else the page or its quote. Any other line of backticks is part of the block."""
     fence, before = opened[1], opened.string[:opened.start(1)]
     closing = re.fullmatch(rf"([\s>]*){re.escape(fence[0])}{{{len(fence)},}}\s*", line)
-    return bool(closing) and closing[1].count(">") == before.count(">") and (
-        len(closing[1].expandtabs(4)) <= len(before.expandtabs(4)) + 3)
+    if not closing or closing[1].count(">") != before.count(">"):
+        return False
+    opener = re.sub(r"^(?:\s*>)+ ?", "", before).expandtabs(4)
+    if opener.strip():  # a list marker on the opener's own line
+        margin = len(opener)
+    else:
+        margin = column if len(opener) >= column else 0
+        if len(opener) > margin + 3:  # deeper than a fence goes, in a list whose margin is not known
+            margin = len(opener)
+    return len(re.sub(r"^(?:\s*>)+ ?", "", closing[1]).expandtabs(4)) <= margin + 3
 
 
 def open_comment(line, inside):
@@ -108,7 +119,7 @@ def open_comment(line, inside):
         if "-->" not in line:
             return True
         line = line.partition("-->")[2]
-    return "<!--" in COMMENT.sub(blank, CODE_SPAN.sub(blank, line))
+    return any(match[0] == "<!--" for match in SPAN_OR_COMMENT.finditer(line))
 
 
 def without_blocks(text):
@@ -116,6 +127,7 @@ def without_blocks(text):
     never in a list, where it can be the item's own text: a link there is better checked than missed. A comment's lines
     are kept as they are, so that a fence marked in one opens no block."""
     kept, fence, may_start, listed, commented = [], None, True, False, False
+    column = 0  # where the text of the last list item starts
     lines = text.splitlines(keepends=True)
     last_closed = max((number for number, line in enumerate(lines) if "-->" in line), default=0)
     for number, line in enumerate(lines):
@@ -123,15 +135,19 @@ def without_blocks(text):
         if commented:
             code, commented = False, open_comment(line, True)
         elif fence:
-            if closes(line, fence):
+            if closes(line, fence, column if listed else 0):
                 fence = None
         elif opened := FENCE.match(line):
             fence = opened
+            if len(line) - len(line.lstrip()) < column:  # it ends the list item
+                column = 0
         elif not line.strip():
             may_start = True
         elif listed or not may_start or not re.match(r" {4}|\t", line):
             code, heading = False, line.startswith("#")
-            listed = bool(LIST_ITEM.match(line)) or (listed and (line[0] in " \t" or not (may_start or heading)))
+            item = LIST_ITEM.match(line)
+            listed = bool(item) or (listed and (line[0] in " \t" or not (may_start or heading)))
+            column = len(item[0].expandtabs(4)) if item else column if listed else 0
             may_start = heading
             commented = number < last_closed and open_comment(line, False)  # a "<!--" nothing closes is text
         kept.append(re.sub(r"[^\n]", " ", line) if code else line)
