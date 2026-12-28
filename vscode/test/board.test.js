@@ -274,6 +274,23 @@ test("a board read in part says that its counts are of the cards read, and one r
   assert.ok(!labels().some((label) => label.includes("at least")));
 });
 
+test("Group by epic keeps the grouping in the tab under its value and the key an older build reads", async (t) => {
+  const child = { ...privateRow(2, "Art"), parent: { number: 1, title: "Engine", repo: "solo/notes" } };
+  const answer = soloBoard({ ...privateRow(1, "Engine"), sub: { total: 1, completed: 0 } }, child);
+  const shown = tab("solo/4", async (_method, route) => (route === "/api/boards" ? { boards: [], problems: [] } : structuredClone(answer)));
+  t.after(shown.dispose);
+  await shown.settle();
+  const toggle = (/** @type {string} */ key, /** @type {any} */ node = shown.root) => (node instanceof Node
+    ? node.dataset.key === key ? node : node.children.map((c) => toggle(key, c)).find(Boolean) : null);
+  const seen = () => [toggle("lanes").attributes["aria-pressed"], Boolean(toggle("readiness")), shown.state().filter.group, shown.state().filter.lanes];
+  toggle("lanes").on.click({ stopPropagation() {} });
+  await shown.settle();
+  assert.deepEqual(seen(), ["true", true, "epic", true]);
+  toggle("lanes").on.click({ stopPropagation() {} });
+  await shown.settle();
+  assert.deepEqual(seen(), ["false", false, "status", false]);
+});
+
 test("a readiness column of a board read in part counts the cards read, since a blocker past the cut moves a card out of it", async (t) => {
   const fields = { status: { options: [{ id: "s0", name: "Backlog" }, { id: "s1", name: "Done" }] } };
   const epic = { ...privateRow(1, "Engine"), sub: { total: 2, completed: 0 } };
