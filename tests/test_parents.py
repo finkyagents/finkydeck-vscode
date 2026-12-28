@@ -243,6 +243,7 @@ class FinishedAlready(ParentsTest):
             f"{REPO}#81: closed", f"{REPO}#30: closed",
             f"{REPO}#90: 1 of 1 sub-issues closed, left open: it is labelled section:C", f"{REPO}: unblocked #82"], 0))
         self.assertEqual(self.closed(), [81, 30])
+        self.fake.blocked_rows.clear()  # GitHub no longer lists what moved
         self.assertEqual(self.command("--close")[0], [f"{REPO}#90: 1 of 1 sub-issues closed, left open: it is labelled section:C"])
 
     def test_a_refusal_is_said_and_the_rest_goes_on(self):

@@ -167,13 +167,15 @@ The deck leaves a parent open when:
 - an open deck task is working on it;
 - it is in another repository than its sub-issue.
 
-The merged task says which parent it closed, or which it left open and why. A close GitHub refuses is shown
+The merged task says which parent it closed, or which it left open and why, on its task page and under its
+row in the sidebar's **Done**. A comment or close GitHub refuses is shown
 there and tried again for `unblock_give_up_minutes`; the task is not held.
 
 No later merge reaches a parent that was finished before, or whose last sub-issue you closed by hand.
 `python3 -m deck parents` lists those in each project's issues repository, with why one is left open, and
-changes nothing. `python3 -m deck parents --close` closes the ones the rules above allow and unblocks what
-waited on them.
+changes nothing. `python3 -m deck parents --close` closes the ones the rules above allow, then unblocks each
+ticket whose blockers have all closed. Run it again if GitHub refused one of those: it unblocks even when no
+parent is left to close.
 
 ## Keeping in sync
 

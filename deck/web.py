@@ -416,10 +416,31 @@ def status(task):
     if state in tasks.ACTIVE:
         again = f", round {task['round']}" if task.get("round", 1) > 1 else ""
         return "active", tasks.state_label(task) + again
-    if state == "merged" and (task.get("unblocked") or task.get("parents_closed")):
-        return "good", "Merged" + "".join(f", {what} {numbers(task[key])}" for key, what in (
-            ("parents_closed", "closed parent"), ("unblocked", "unblocked")) if task.get(key))
+    if state == "merged":
+        return merged_status(task)
     return TONES.get(state, "neutral"), tasks.state_label(task)
+
+
+def merged_status(task):
+    """Where a merged task stands: what its merge closed and unblocked, the parent it left open and why, and what
+    of that fails."""
+    said = [f"{what} {numbers(task[key])}" for key, what in (("parents_closed", "closed parent"), ("unblocked", "unblocked"))
+            if task.get(key)]
+    if task.get("parent_left"):
+        said.append(f"left the parent open: {task['parent_left']}")
+    failed = unblock_failure(task)
+    if failed:
+        said.append(failed[0].lower() + failed[1:])
+    tone = "warn" if failed else "good" if said else TONES["merged"]
+    return tone, ", ".join([tasks.state_label(task), *said])
+
+
+def unblock_failure(task):
+    """What still keeps a merge from unblocking tickets, in words, or None."""
+    if task.get("unblock") not in ("pending", "gave up") or not task.get("unblock_error"):
+        return None
+    verb = "Unblocking tickets gave up" if task["unblock"] == "gave up" else "Unblocking tickets waits"
+    return f"{verb}: {task['unblock_error']}"
 
 
 def ready_status(task):
@@ -515,9 +536,9 @@ def merge_notes(task):
         found.append(f"Left the parent open: {task['parent_left']}")
     if task.get("unblocked"):
         found.append(f"Unblocked: {numbers(task['unblocked'])}")
-    if task.get("unblock") in ("pending", "gave up") and task.get("unblock_error"):
-        verb = "Unblocking tickets gave up" if task["unblock"] == "gave up" else "Unblocking tickets waits"
-        found.append(f"{verb}: {task['unblock_error']}")
+    failed = unblock_failure(task)
+    if failed:
+        found.append(failed)
     return found
 
 

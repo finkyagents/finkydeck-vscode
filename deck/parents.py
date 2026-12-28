@@ -87,16 +87,17 @@ def listed(issue):
 
 
 def close(repo, issue, closed):
-    """Close an issue as completed, add it to `closed`, then comment which sub-issues finished it. In that order a
-    close GitHub refuses, which is tried again, leaves no comment behind each time."""
+    """Comment which sub-issues finished an issue, close it as completed, and add it to `closed`. The comment comes
+    first and is posted once, so whatever GitHub refuses, the issue is still open for another try to find, and that
+    try repeats no comment."""
     number = issue["number"]
     try:
+        github.comment_once(repo, number, f"Every sub-issue is closed as completed: {listed(issue)}.")
         github.complete_issue(repo, number)
     except Hold as error:
         raise Hold(f"Parent #{number} is still open: {error}") from error
     if number not in closed:
         closed.append(number)
-    github.comment_issue(repo, number, f"Every sub-issue is closed as completed: {listed(issue)}.")
 
 
 def climb(labels, repo, number, working, closed):
@@ -110,7 +111,7 @@ def climb(labels, repo, number, working, closed):
             return ""
         shown = named(parent, home(child))
         if level == LEVELS:
-            return f"{shown}, the deck goes {LEVELS} levels up at most"
+            return "" if parent["state"] == "CLOSED" else f"{shown}, the deck goes {LEVELS} levels up at most"
         if parent["state"] != "CLOSED":
             if home(parent) != home(child):
                 return f"{shown}, it is in another repository"
@@ -140,14 +141,16 @@ def finished(repo):
 
 def sweep(labels, repo, working, closing):
     """Each finished issue of a repository that is still open, as (a line that says what the deck does with it, whether
-    GitHub took it). With `closing` it closes those it may and the parents they finish, then unblocks what waited."""
+    GitHub took it). With `closing` it closes those it may and the parents they finish, then unblocks each ticket
+    whose blockers have closed: a run that closed nothing too, since an earlier one may have failed before it did."""
     closed = []
     for number in finished(repo):
         done = len(closed)
         error = None
         try:
             issue = family(repo, number)
-            if issue["state"] == "CLOSED":  # finished by one before it in this pass
+            # Closed by one before it in this pass, or its sub-issues were detached since it was listed.
+            if issue["state"] == "CLOSED" or not issue["subIssues"]["totalCount"]:
                 continue
             why, count = why_open(labels, issue, working), issue["subIssues"]["totalCount"]
             if why or not closing:
@@ -161,7 +164,7 @@ def sweep(labels, repo, working, closing):
             yield f"{repo}#{one}: closed", True
         if error:
             yield f"{repo}#{number}: {'the rest failed' if closed[done:] else 'not closed'}: {error}", False
-    if closed:
+    if closing:
         moved = unblock(labels, repo)
         if moved:
             yield f"{repo}: unblocked {', '.join(f'#{number}' for number in moved)}", True

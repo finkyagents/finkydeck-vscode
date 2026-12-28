@@ -916,6 +916,12 @@ def comment_issue(repo, number, body):
     client().rest("POST", f"{issue_path(repo, number)}/comments", {"body": body})
 
 
+def comment_once(repo, number, body):
+    """Comment `body` on an issue, unless one of its comments says just that already."""
+    if all(one.get("body") != body for one in listed(client(), f"{issue_path(repo, number)}/comments")):
+        comment_issue(repo, number, body)
+
+
 def create_issue(repo, title, body):
     """Open an issue: its URL and number."""
     got = client().rest("POST", f"{repo_path(repo)}/issues", {"title": title, "body": body}).data
