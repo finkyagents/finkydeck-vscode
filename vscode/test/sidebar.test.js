@@ -237,3 +237,15 @@ test("long board diagnostics scroll in a short box of their own, so the closed f
   assert.match(css, /\.board-notes \{[^}]*max-height: [\d.]+em;[^}]*overflow-y: auto;/);
   assert.equal(ofClass(drawn().footer, "board-notes").length, 0, "no empty box without a note");
 });
+
+test("the same board diagnostics stay where they are scrolled when the deck is read again, and others start at the top", () => {
+  const problems = Array.from({ length: 20 }, (_, n) => `org${n}'s Projects: refused`);
+  const view = drawn({ problems });
+  const notes = () => ofClass(view.root, "board-notes")[0];
+  notes().scrollTop = 120;
+  view.show(snapshot({ problems }));
+  view.show(snapshot({ problems }));
+  assert.equal(notes().scrollTop, 120);
+  view.show(snapshot({ problems: problems.slice(1) }));
+  assert.ok(!notes().scrollTop);
+});
