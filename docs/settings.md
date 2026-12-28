@@ -596,8 +596,9 @@ at the bottom of the sidebar, closed until you open it, shows each as a bar, mar
 - **The reviewer's windows** gate new reviews. While one is that full, a finished change waits before its
   review, holding no slot; queued tasks can still start.
 
-When queued work or a review waits, the top of the sidebar says why: the pause, full slots, or a window, with when it
-resets.
+When queued work waits, the top of the sidebar says why: the pause, full slots, or a window, with when it resets. It
+also says when the reviewer's window holds reviews. A review that waits for anything else says so on its own task under
+**Working**.
 
 A session that hits a usage limit mid-task stays under Working, marked *Rate limited*. Once a later
 reading shows room, the deck resumes it under its own id. It tries again after 10 minutes, then twice as

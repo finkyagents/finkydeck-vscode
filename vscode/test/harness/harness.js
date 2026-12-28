@@ -138,8 +138,16 @@
 
   // --- The sidebar
 
+  // A deck with no project reads no agent's usage, so no window holds anything.
+  function emptyWorkspace() {
+    const limits = { claude: [], codex: [], read_at: {}, stale: {}, hold: {}, error: {}, labels: {}, unreported: {} };
+    return { ...state, tasks: [], projects: [], others: [], runner: { ...state.runner, in_use: 0, idle: 0, hold: null, queue_reason: "", limits } };
+  }
+
   function sidebarHost(raw) {
-    const message = model.sidebarMessage(raw, { tasks: state.tasks, boards: boardsAnswer, github: github ? github.rows : [] });
+    const live = variant === "stopped" || variant === "slow-start" ? null : variant === "empty" ? emptyWorkspace() : state;
+    const listed = variant === "empty" ? { boards: [], problems: [] } : variant === "one-board" ? { ...boardsAnswer, boards: boardsAnswer.boards.slice(0, 1) } : boardsAnswer;
+    const message = model.sidebarMessage(raw, { tasks: live ? live.tasks : [], boards: listed, github: github ? github.rows : [] });
     if (!message) {
       harness.refused = (harness.refused || 0) + 1;
       return;
@@ -149,9 +157,6 @@
       return;
     }
     if (message.command === "pickBoard") board = message.key;
-    const live = variant === "stopped" || variant === "slow-start" ? null
-      : variant === "empty" ? { ...state, tasks: [], projects: [], others: [], runner: { ...state.runner, in_use: 0, idle: 0, queue_reason: "" } } : state;
-    const listed = variant === "empty" ? { boards: [], problems: [] } : variant === "one-board" ? { ...boardsAnswer, boards: boardsAnswer.boards.slice(0, 1) } : boardsAnswer;
     toView({ command: "state", model: model.sidebarModel({
       state: live, offline: variant.startsWith("slow") ? "slow" : live ? null : "stopped", error: "", url: "http://127.0.0.1:8770", now: NOW,
       versions: { extension: "0.4.0" }, setup, link: variant === "polling" ? "polling" : "live", boards: listed, board, github }) });

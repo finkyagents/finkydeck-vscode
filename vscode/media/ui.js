@@ -195,17 +195,30 @@
 
   const send = (command, extra) => vscode.postMessage({ command, ...(extra || {}) });
 
-  // Re-render without losing the keyboard's place: the element focused before, found again by its key. `still`
-  // leaves the page where it is scrolled, for a view whose scrolling element outlives the render.
-  function keepFocus(root, render, { still = false } = {}) {
+  // Whether the middle of `node` shows in the scrolling element around it that `panes` names.
+  function inSight(node, panes) {
+    const pane = node.closest(panes);
+    if (!pane) return false;
+    const box = node.getBoundingClientRect();
+    const view = pane.getBoundingClientRect();
+    const middle = (box.top + box.bottom) / 2;
+    return middle >= view.top && middle <= view.bottom;
+  }
+
+  // Re-render without losing the keyboard's place: the element focused before, found again by its key. `panes`
+  // selects the scrolling elements that outlive the render: they stay where they are scrolled, unless the render
+  // moves the focused element out of sight.
+  function keepFocus(root, render, { panes = "" } = {}) {
     const active = /** @type {HTMLElement | null} */ (document.activeElement);
     const key = active && root.contains(active) ? active.dataset.key || active.id : "";
     const caret = active && "selectionStart" in active ? /** @type {any} */ (active).selectionStart : null;
+    const seen = Boolean(key && panes) && inSight(active, panes);
     render();
     if (!key) return;
     const again = /** @type {any} */ (root.querySelector(`[data-key="${CSS.escape(key)}"]`) || document.getElementById(key));
     if (again) {
-      again.focus({ preventScroll: still });
+      again.focus({ preventScroll: Boolean(panes) });
+      if (seen && !inSight(again, panes)) again.scrollIntoView({ block: "nearest" });
       if (caret !== null && typeof again.setSelectionRange === "function") again.setSelectionRange(caret, caret);
     }
   }

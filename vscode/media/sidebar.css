@@ -114,5 +114,6 @@ body {
    and leaves the tasks some room. */
 .footer { max-height: 60vh; overflow-y: auto; background: var(--vscode-sideBar-background); border-top: 1px solid var(--line); }
 .controls { display: grid; gap: var(--space-3); padding: var(--space-3) var(--space-4); overflow-wrap: anywhere; }
+.board-notes { max-height: 4.5em; overflow-y: auto; }
 .control-buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .control-buttons .btn { flex: 1 1 auto; }

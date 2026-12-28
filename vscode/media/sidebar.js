@@ -166,10 +166,15 @@
   }
 
   function boardNotes(m) {
-    if (m.deck.status !== "running") return [];
+    if (m.deck.status !== "running") return null;
     const none = m.projects ? "No GitHub Project lists a repository of your deck projects."
       : "Add a project whose repository is on a GitHub Project to see its board.";
-    return [...(m.boards.length ? [] : [none]), ...m.boardProblems].map((text) => el("p", { class: "muted", text }));
+    const notes = [...(m.boards.length ? [] : [none]), ...m.boardProblems].map((text) => el("p", { class: "muted", text }));
+    if (!notes.length) return null;
+    // What GitHub refused can run long, so it scrolls in a box of its own, which the keyboard reaches.
+    const box = el("div", { class: "board-notes", tabindex: "0", role: "group", "aria-label": "Board notes" }, notes);
+    box.dataset.key = "board-notes";
+    return box;
   }
 
   function controls(m) {
@@ -288,7 +293,7 @@
                                   urgent ? null : setup(m.deck)].filter(Boolean));
       footer.replaceChildren(...[limits(m.deck), controls(m)].filter(Boolean));
       root.setAttribute("aria-busy", "false");
-    }, { still: true });
+    }, { panes: ".content, .footer" });
     // What a session asks comes last: show the end of it.
     root.querySelectorAll(".said").forEach((said) => { said.scrollTop = said.scrollHeight; });
   }
