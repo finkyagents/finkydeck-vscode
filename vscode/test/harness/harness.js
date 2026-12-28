@@ -359,6 +359,7 @@
       "Unblocked: #42, #48", "<b>A note</b> stays text", "Revision, round 2, Claude: requested sonnet at medium effort; observed claude-sonnet-5-5 at medium effort",
       "Recheck, round 2, Codex: requested gpt-6.2-sol at low effort; observed unknown",
       "Recorded tokens, from the worker transcripts available, helpers included: claude-opus-5-5 1.2M in (1.1M cached), 42k out; claude-sonnet-5-5 310k in (280k cached), 9k out; claude-opus-5-4 80k in (60k cached), 3k out"], tickets_task: 52,
+    get run_notes() { return this.notes.filter((note) => /^(Lines against|Recorded tokens)|: requested /.test(note)); },
     attempts: [
       {"title": "Review, round 3", "at": 1796727000, "facts": [["Skipped", "a Resolve or Fix checks round is not reviewed"]]},
       {"title": "Check fix, round 3, Claude", "at": 1796726000, "facts": [["Requested", "opus at high effort"], ["Source", "model from models.dev, effort from worker.effort"], ["Observed", "unknown"], ["Profile", "Critical"], ["Escalation", "automatic, from sonnet at medium effort to opus at high effort; two failed test runs; usage 1.2M tokens"]]},
@@ -383,7 +384,7 @@
     const message = model.pageMessage(raw, { ...detail, changes: changes.files });
     if (!message) return;
     if (message.command === "ready" || message.command === "refresh") toView({ command: "render", page: model.taskPage(detail) });
-    else if (message.command === "changes") toView({ command: "changes", answer: changes, items: changes.files.map((c) => ({ path: c.path, old_path: c.old_path, ...model.changeItem(c) })) });
+    else if (message.command === "changes") toView({ command: "changes", request: message.request, answer: changes, items: changes.files.map((c) => ({ path: c.path, old_path: c.old_path, ...model.changeItem(c) })) });
     else if (message.command === "log") toView({ command: "log", session: detail.session_id, text: "● Reading src/limits.ts\n● Writing the token bucket\n✔ Tests pass", cut: 0 });
     else notice(`Runs ${message.command}${message.action ? ` ${message.action}` : ""}`);
   }
