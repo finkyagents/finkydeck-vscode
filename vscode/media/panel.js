@@ -33,8 +33,10 @@
   // Its id says what it does, so that the page, drawn again, finds the button the keyboard was on. An id
   // holds no space, and each one is escaped rather than replaced, so that two file names never share an id.
   const escaped = (text) => text.replace(/[%\s]/g, (c) => `%${c.charCodeAt(0).toString(16)};`);
+  // One that only takes the owner somewhere else is a link to a screen reader, and listed among the page's links.
+  const PLACES = new Set(["openPullRequest", "openTicketTask"]);
   const button = (label, command, extra, kind, glyph) =>
-    el("button", { type: "button", id: `do-${command}-${escaped(JSON.stringify([label, extra || {}]))}`,
+    el("button", { type: "button", role: PLACES.has(command) ? "link" : null, id: `do-${command}-${escaped(JSON.stringify([label, extra || {}]))}`,
                    class: CLASSES[kind || ""] || "btn", on: { click: () => send(command, extra) } }, glyph ? icon(glyph) : null, label);
   const when = (seconds) => (seconds ? new Date(seconds * 1000).toLocaleString() : "");
 

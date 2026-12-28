@@ -138,7 +138,8 @@
       else if (event.key === "ArrowUp") { event.preventDefault(); focusAt(at - 1); }
       else if (event.key === "Home") { event.preventDefault(); focusAt(0); }
       else if (event.key === "End") { event.preventDefault(); focusAt(entries.length - 1); }
-      else if (event.key === "Tab") closeMenu(false);
+      // The menu is at the end of the page: Tab moves on from its button, not from where the menu was.
+      else if (event.key === "Tab") closeMenu();
     };
     const onDown = (event) => { if (!node.contains(event.target) && event.target !== anchor) closeMenu(false); };
     document.addEventListener("keydown", onKey, true);
