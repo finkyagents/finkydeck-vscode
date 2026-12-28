@@ -19,9 +19,17 @@
   const TONES = { good: "good", warn: "ask", bad: "bad", active: "run", neutral: "idle" };
   const CLASSES = { "": "btn", secondary: "btn secondary", link: "link-btn", quiet: "btn quiet" };
 
-  // Each request for the changes is numbered: their replies can arrive after a later one was asked for.
-  let asked = 0;
-  const send = (command, extra) => vscode.postMessage({ command, ...extra, ...(command === "changes" ? { request: ++asked } : {}) });
+  // Each request for the changes is numbered: their replies can arrive after a later one was asked for. The number
+  // is saved, because a page that was hidden is made again and may still get a reply meant for the one before.
+  let asked = Number((vscode.getState() || {}).asked) || 0;
+  function send(command, extra) {
+    const numbered = {};
+    if (command === "changes") {
+      numbered.request = ++asked;
+      save();
+    }
+    vscode.postMessage({ command, ...extra, ...numbered });
+  }
   // Its id says what it does, so that the page, drawn again, finds the button the keyboard was on. A second
   // button that does the same names an id of its own. An id holds no space, and each one is escaped rather
   // than replaced, so that two file names never share an id.
@@ -35,7 +43,7 @@
   const session = () => (shown && typeof shown.task.session_id === "string" && shown.task.session_id) || "";
 
   function save() {
-    vscode.setState({ tab: active, ticket: ticketDraft, details: detailsOpen });
+    vscode.setState({ tab: active, ticket: ticketDraft, details: detailsOpen, asked });
   }
 
   function header(page) {

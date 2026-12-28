@@ -12,7 +12,7 @@ const webview = require("./webview");
 const VIEW_TYPE = "finkydeck.task";
 
 function create(context, { call, act, attach, refresh, changes }) {
-  /** @type {Map<number, { id: number, panel: vscode.WebviewPanel, detail: any, files: any, log: any, disposed: boolean, sending: boolean }>} */
+  /** @type {Map<number, { id: number, panel: vscode.WebviewPanel, detail: any, files: any, reads: number, log: any, disposed: boolean, sending: boolean }>} */
   const pages = new Map();
   const media = vscode.Uri.joinPath(context.extensionUri, "media");
 
@@ -25,7 +25,10 @@ function create(context, { call, act, attach, refresh, changes }) {
     try {
       const before = page.detail;
       page.detail = await call("GET", `/api/task/${page.id}`);
-      if (!before || before.updated !== page.detail.updated) page.files = null; // the task moved: its changes are read again
+      if (!before || before.updated !== page.detail.updated) {
+        page.files = null; // the task moved: its changes are read again,
+        page.reads += 1; // and a read begun before is dropped
+      }
       if (page.log && page.log.session !== model.logSession(page.detail)) page.log = null; // a new session: its own output
       page.panel.title = `#${page.id} ${page.detail.title}`;
       post(page, { command: "render", page: model.taskPage(page.detail) });
@@ -49,7 +52,7 @@ function create(context, { call, act, attach, refresh, changes }) {
     const panel = vscode.window.createWebviewPanel(VIEW_TYPE, `#${id} ${task.title || ""}`.trim(), vscode.ViewColumn.Active, {
       ...webview.options(media), enableFindWidget: true,
     });
-    const page = { id, panel, detail: null, files: null, log: null, disposed: false, sending: false };
+    const page = { id, panel, detail: null, files: null, reads: 0, log: null, disposed: false, sending: false };
     pages.set(id, page);
     panel.iconPath = webview.icon(media);
     panel.webview.html = webview.html(panel.webview, media, {
@@ -117,18 +120,25 @@ function create(context, { call, act, attach, refresh, changes }) {
     }
   }
 
+  // A click on a file is checked against the kept list, so a read that ends after a later request, or after the
+  // task moved, is dropped: it neither replaces that list nor is shown.
   async function sendChanges(page, fresh, request) {
     if (fresh) changes.reread(page.id); // a session edits files without the task moving: open diffs too
-    if (!page.files || fresh) {
+    const turn = ++page.reads;
+    let answer = fresh ? null : page.files;
+    if (!answer) {
       try {
-        page.files = await changes.read(page.id);
+        answer = await changes.read(page.id);
       } catch (error) {
+        if (turn !== page.reads) return undefined;
         page.files = null;
         return post(page, { command: "changes", request, error: error.message });
       }
+      if (turn !== page.reads) return undefined;
+      page.files = answer;
     }
-    return post(page, { command: "changes", request, answer: page.files,
-                        items: page.files.files.map((change) => ({ path: change.path, old_path: change.old_path, ...model.changeItem(change) })) });
+    return post(page, { command: "changes", request, answer,
+                        items: answer.files.map((change) => ({ path: change.path, old_path: change.old_path, ...model.changeItem(change) })) });
   }
 
   // The output is kept per session: a failing test or a Codex revision starts a new one on the same
