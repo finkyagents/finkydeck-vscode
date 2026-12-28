@@ -59,7 +59,7 @@ test("ready work offers Send back between Accept and Reject", () => {
   assert.deepEqual(model.taskCard(shown).actions.map((a) => [a.name, a.label, a.primary]),
                    [["accept", "Accept", true], ["revise", "Send back", false], ["reject", "Reject", false]]);
   assert.equal(model.sidebarMessage({ command: "act", id: 1, action: "revise" }, { tasks: [shown] }).action, "revise");
-  assert.equal(model.taskPage(shown).actions[1].label, "Send back for another round");
+  assert.equal(model.taskPage(shown).actions[1].label, "Send back");
 });
 
 test("a sidebar card offers the deck's own actions, Attach only for a sound session, and keeps what was said short", () => {
@@ -915,21 +915,42 @@ test("the page offers only the deck's own actions, Attach only for a sound sessi
   const page = model.taskPage(detail({ actions: ["accept", "reject", "drop"], attachable: true, session_id: "x; rm",
                                        pr: "javascript:alert(1)" }));
   assert.deepEqual(page.actions.map((a) => [a.name, a.primary]), [["accept", true], ["reject", false]]);
-  assert.equal(page.attach, false);
   assert.equal(page.pr, "");
   const found = model.taskPage(detail({ findings: [{ file: "a.py", line: 2 }, { file: "/etc/passwd", line: 1 }] }));
   assert.deepEqual(found.places, [{ path: "a.py", line: 2 }, null]);
   const sound = model.taskPage(detail({ attachable: true, session_id: "5292589e", pr: "https://github.com/o/r/pull/9" }));
-  assert.equal(sound.attach, true);
+  assert.deepEqual(sound.actions.map((a) => a.name), ["attach"]);
   assert.equal(sound.pr, "https://github.com/o/r/pull/9");
   assert.deepEqual([sound.pulls, sound.ticketsTask], [[], null]);
   // A command task's own pull requests, and the task Cut tickets queued, are places the page can go.
   const linked = model.taskPage(detail({ pr: "https://github.com/o/r/pull/9", tickets_task: 7,
     pulls: ["https://github.com/o/r/pull/9", "https://github.com/o/r/pull/12", "https://github.com/o/r/pull/12",
             "https://example.com/x", "javascript:alert(1)", "http://github.com/o/r/pull/3", "https://a b", 5] }));
-  assert.deepEqual(linked.pulls, [{ url: "https://github.com/o/r/pull/12", label: "Open pull request #12" }]);
+  assert.deepEqual(linked.pulls, [{ url: "https://github.com/o/r/pull/12", label: "Pull request #12" }]);
   assert.equal(linked.ticketsTask, 7);
   assert.equal(model.taskPage(detail({ tickets_task: "7; rm" })).ticketsTask, null);
+});
+
+test("the page puts at most two actions in its row, what blocks the task first, and never Reject", () => {
+  const row = (state, actions, extra = {}) => {
+    const page = model.taskPage(detail({ state, actions, ...extra }));
+    const names = (list) => list.map((a) => (a.primary ? a.name.toUpperCase() : a.name)).join(" ");
+    return [names(page.actions.filter((a) => a.direct)), names(page.actions.filter((a) => !a.direct))];
+  };
+  const session = { attachable: true, session_id: "5292589e" };
+  assert.deepEqual(row("ready", ["accept", "revise", "reject"], session), ["ACCEPT revise", "attach reject"]);
+  assert.deepEqual(row("pr_open", ["merge"]), ["MERGE", ""]);
+  assert.deepEqual(row("pr_open", ["fix", "merge"]), ["FIX merge", ""]);
+  assert.deepEqual(row("pr_open", ["resolve", "merge"]), ["RESOLVE merge", ""]);
+  assert.deepEqual(row("pr_open", ["resolve", "fix", "merge"]), ["RESOLVE fix", "merge"]);
+  assert.deepEqual(row("held", ["retry", "reject"], session), ["RETRY attach", "reject"]);
+  assert.deepEqual(row("answered", ["close", "reject"], session), ["CLOSE attach", "reject"]);
+  assert.deepEqual(row("merged", ["cut"]), ["CUT", ""]);
+  assert.deepEqual(row("merged", []), ["", ""]);
+  for (const name of Object.keys(model.TASK_ACTIONS)) assert.equal(model.taskPage(detail({ actions: [name] })).actions.length, 1, name);
+  assert.deepEqual(row("working", ["reject"], session), ["attach", "reject"]);
+  assert.deepEqual(row("working", ["reject"], { ...session, waiting: true }), ["ATTACH", "reject"]);
+  assert.deepEqual(row("working", ["reject"], { ...session, waiting: true, attachable: false }), ["", "reject"]);
 });
 
 test("a pull request link is offered and opened only when it is a GitHub pull request", () => {
@@ -944,12 +965,12 @@ test("a pull request link is offered and opened only when it is a GitHub pull re
   const card = (pr) => model.sidebarMessage({ command: "openPullRequest", id: 1 }, { tasks: [task(1, "ready", { pr })] });
   const shown = model.taskPage(detail({ pr: good, pulls: [good] }));
   assert.equal(shown.pr, good);
-  assert.deepEqual(shown.pulls, []);  // its own pr has its own button
+  assert.deepEqual(shown.pulls, []);  // its own pr has its own link
   assert.equal(model.taskCard(task(1, "ready", { pr: good })).pr, true);
   assert.equal(card(good).task.pr, good);
   assert.deepEqual(model.pageMessage({ command: "openPullRequest" }, detail({ pr: good })), { command: "openPullRequest" });
   const other = detail({ pulls: [good] });
-  assert.deepEqual(model.taskPage(other).pulls, [{ url: good, label: "Open pull request #87" }]);
+  assert.deepEqual(model.taskPage(other).pulls, [{ url: good, label: "Pull request #87" }]);
   assert.deepEqual(model.pageMessage({ command: "openPullRequest", url: good }, other), { command: "openPullRequest", url: good });
   for (const url of bad) {
     const page = model.taskPage(detail({ pr: url, pulls: [url] }));

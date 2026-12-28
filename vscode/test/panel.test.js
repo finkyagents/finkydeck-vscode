@@ -19,6 +19,8 @@ function taskPage(/** @type {any} */ saved) {
   const sent = [];
   /** @type {any[]} */
   const kept = [];
+  /** @type {any[]} the menu that is open, a node the page itself does not hold */
+  let menus = [];
   const root = { /** @type {any[]} */ shown: [], replaceChildren(/** @type {any[]} */ ...nodes) { this.shown = nodes; }, setAttribute() {} };
   const el = (/** @type {string} */ tag, /** @type {any} */ props, /** @type {any[]} */ ...children) => ({
     tag, props: props || {}, children: children.flat(Infinity), /** @type {any} */ listeners: {},
@@ -39,15 +41,25 @@ function taskPage(/** @type {any} */ saved) {
   };
   const vscode = { getState: () => saved, setState: (/** @type {any} */ state) => kept.push(state), postMessage: (/** @type {any} */ message) => sent.push(message) };
   /** @type {any} */
-  const page = { getElementById: (/** @type {string} */ id) => (id === "page" ? root : find(root.shown, id)), activeElement: null };
+  const page = { getElementById: (/** @type {string} */ id) => (id === "page" ? root : find([...root.shown, ...menus], id)), activeElement: null };
   /** @type {any} */
   const context = vm.createContext({ document: page });
-  Object.assign(context, { window: context, DeckUI: { vscode, el, icon: () => null },
+  // As ui.js does it: a choice closes the menu and gives the keyboard back to its button before it runs.
+  const closeMenu = () => { menus = []; };
+  const menu = (/** @type {any} */ anchor, /** @type {any[]} */ items, /** @type {string} */ label) => {
+    const choose = (/** @type {any} */ item) => { closeMenu(); anchor.focus(); item.run(); };
+    menus = [el("div", { role: "menu", "aria-label": label }, items.filter((item) => !item.separator)
+      .map((item) => el("button", { id: item.id, role: "menuitem", on: { click: () => choose(item) } }, item.label)))];
+    menus[0].children[0].focus();
+  };
+  Object.assign(context, { window: context, DeckUI: { vscode, el, icon: () => null, menu, closeMenu },
                            addEventListener: (/** @type {string} */ kind, /** @type {any} */ run) => { if (kind === "message") listen = run; } });
   vm.runInContext(fs.readFileSync(script, "utf8"), context, { filename: script });
   return {
     sent, kept, root,
-    find: (/** @type {string} */ id) => find(root.shown, id),
+    find: (/** @type {string} */ id) => find([...root.shown, ...menus], id),
+    row: () => root.shown.find((node) => node.props.role === "group"),
+    menu: () => (menus.length ? menus[0].children.map((/** @type {any} */ item) => item.children[0]) : null),
     focused: () => page.activeElement && page.activeElement.id,
     show: (/** @type {any} */ page) => listen({ data: { command: "render", page } }),
     // A reply to the last time the page asked for the changes, unless the answer names an earlier one.
@@ -138,7 +150,7 @@ const ready = (/** @type {any} */ more = {}) => model.taskPage({ id: 7, state: "
 test("the question comes before the notes on the run, which wait in a closed Run details", () => {
   const view = taskPage(undefined);
   view.show(asking());
-  assert.deepEqual(view.root.shown.map((node) => node.props.id || node.tag), ["header", "div", "panel-question", "run-details"]);
+  assert.deepEqual(view.root.shown.map((node) => node.props.id || node.tag), ["header", "div", "decisions", "panel-question", "run-details"]);
   const details = view.find("run-details");
   assert.deepEqual([details.tag, details.open, details.children[0].tag, words(details.children[0])], ["details", false, "summary", "Run details"]);
   assert.deepEqual(details.children[1].children.map(words), RUN);
@@ -164,7 +176,7 @@ test("a task with no notes on its run has no Run details, and an older deck's no
 test("a ready task shows its report, and the way to its review and tests, before Run details", () => {
   const view = taskPage(undefined);
   view.show(ready());
-  assert.deepEqual(view.root.shown.map((node) => node.props.id || node.tag), ["header", "div", "panel-report", "run-details"]);
+  assert.deepEqual(view.root.shown.map((node) => node.props.id || node.tag), ["header", "div", "decisions", "panel-report", "run-details"]);
   assert.deepEqual(view.tablist().children.map((/** @type {any} */ tab) => tab.props.id), ["tab-report", "tab-findings", "tab-changes", "tab-tests", "tab-brief"]);
 });
 
@@ -201,7 +213,7 @@ test("an update keeps the keyboard on the control it was on", () => {
   view.find("run-details").children[0].focus();
   view.show(ready({ updated: 2 }));
   assert.equal(view.focused(), "run-details-summary");
-  for (const label of ["a.ts:3", "b.ts:4", "Send back for another round"]) {
+  for (const label of ["a.ts:3", "b.ts:4", "Send back"]) {
     const [control] = buttons({ tag: "", children: view.root.shown }, label);
     control.focus();
     const id = view.focused();
@@ -212,12 +224,79 @@ test("an update keeps the keyboard on the control it was on", () => {
   }
 });
 
-test("the header's Attach and the question's are told apart", () => {
+// The labels on the row of decisions, the menu's button last, and those of them drawn as the one to press.
+const row = (/** @type {any} */ view) => view.row().children.map((/** @type {any} */ node) => words(node).trim());
+const emphasized = (/** @type {any} */ view) => view.row().children.filter((/** @type {any} */ node) => node.props.class === "btn").map((/** @type {any} */ node) => words(node).trim());
+const PR = "https://github.com/acme/app/pull/88";
+
+test("ready work has one row: Accept, Send back and More, which holds the rest", () => {
   const view = taskPage(undefined);
-  view.show(asking());
-  const found = buttons({ tag: "", children: view.root.shown }, "Attach in terminal");
-  assert.equal(found.length, 2);
-  assert.notEqual(found[0].props.id, found[1].props.id);
+  view.show(ready({ actions: ["accept", "revise", "reject"], attachable: true, session_id: "5292589e" }));
+  assert.deepEqual([row(view), emphasized(view)], [["Accept: open pull request", "Send back", "More"], ["Accept: open pull request"]]);
+  assert.equal(buttons(view.root.shown[0], "Accept: open pull request").length, 0);
+  view.find("more").props.on.click();
+  assert.deepEqual(view.menu(), ["Attach in terminal", "Open worktree in new window\u2026", "Refresh", "Reject, keep branch"]);
+});
+
+test("a waiting task has one Attach in terminal on every tab, and none without a session to attach to", () => {
+  const view = taskPage(undefined);
+  view.show(asking({ actions: ["reject"] }));
+  for (const tab of ["tab-question", "tab-session", "tab-brief"]) {
+    view.find(tab).props.on.click();
+    assert.deepEqual([row(view), emphasized(view)], [["Attach in terminal", "More"], ["Attach in terminal"]], tab);
+    assert.equal(buttons({ tag: "", children: view.root.shown }, "Attach in terminal").length, 1, tab);
+  }
+  view.row().children[0].props.on.click();
+  assert.deepEqual({ ...view.sent.at(-1) }, { command: "attach" });
+  for (const gone of [{ attachable: false }, { session_id: "x; rm" }]) {
+    view.show(asking({ actions: ["reject"], ...gone }));
+    view.find("more").props.on.click();
+    assert.deepEqual([row(view), view.menu()], [["More"], ["Refresh", "Reject, keep branch"]]);
+  }
+});
+
+test("each control sends one message, and a pull request's link never accepts", () => {
+  const view = taskPage(undefined);
+  view.show(ready({ actions: ["accept", "revise", "reject"], pr: PR, pulls: [PR.replace("88", "87")], tickets_task: 52 }));
+  const press = (/** @type {any} */ control) => {
+    const before = view.sent.length;
+    control.props.on.click();
+    return view.sent.slice(before).map((message) => ({ ...message }));
+  };
+  const [header] = view.root.shown;
+  const facts = header.children.find((/** @type {any} */ node) => node && node.props.class === "facts");
+  assert.deepEqual(press(buttons(facts, "Pull request #88")[0]), [{ command: "openPullRequest" }]);
+  assert.deepEqual(press(buttons(facts, "Pull request #87")[0]), [{ command: "openPullRequest", url: PR.replace("88", "87") }]);
+  assert.deepEqual(press(buttons(facts, "Tickets task #52")[0]), [{ command: "openTicketTask", id: 52 }]);
+  assert.deepEqual(press(view.row().children[0]), [{ command: "act", action: "accept" }]);
+  assert.deepEqual(press(view.row().children[1]), [{ command: "act", action: "revise" }]);
+  assert.deepEqual(press(view.find("more")), []);
+  assert.deepEqual(press(view.find("more-reject")), [{ command: "act", action: "reject" }]);
+  assert.deepEqual([view.menu(), view.focused()], [null, "more"]);
+  view.find("more").props.on.click();
+  assert.deepEqual(press(view.find("more-worktree")), [{ command: "openWorktree" }]);
+  view.find("more").props.on.click();
+  assert.deepEqual(press(view.find("more-refresh")), [{ command: "refresh" }]);
+});
+
+test("an update keeps the open menu and the choice the keyboard is on, and closes it when that choice is gone", () => {
+  const view = taskPage(undefined);
+  view.show(ready({ actions: ["accept", "revise", "reject"] }));
+  view.find("more").props.on.click();
+  view.find("more-worktree").focus();
+  view.show(ready({ actions: ["accept", "revise"], updated: 2 }));
+  assert.deepEqual([view.menu(), view.focused()], [["Open worktree in new window\u2026", "Refresh"], "more-worktree"]);
+  view.show(ready({ actions: ["accept", "revise"], worktree: null, updated: 3 }));
+  assert.deepEqual([view.menu(), view.focused()], [null, "more"]);
+});
+
+test("an update takes away the actions the deck no longer allows, and a menu the keyboard has left", () => {
+  const view = taskPage(undefined);
+  view.show(ready({ actions: ["accept", "revise", "reject"] }));
+  view.find("more").props.on.click();
+  view.find("tab-report").focus();
+  view.show(ready({ state: "merged", actions: [], pr: PR, updated: 2 }));
+  assert.deepEqual([row(view), view.menu(), view.focused()], [["More"], null, "tab-report"]);
 });
 
 test("when an update takes away the control the keyboard is on, the shown tab gets it", () => {
