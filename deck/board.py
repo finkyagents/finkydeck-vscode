@@ -707,6 +707,20 @@ def save_disk(key, entry):
         print(f"Could not save board {key}: {error}", file=sys.stderr, flush=True)
 
 
+def due(entry):
+    """A cached board, its full read still due while a row lacks its single-select options: a write can keep one from a
+    copy saved by an earlier version when the card cannot be read again, and no delta is sure to bring it."""
+    if not all("selects" in row for row in entry["items"].values()):
+        entry["full_at"] = 0
+    return entry
+
+
+def outdated(fields, rows):
+    """Whether a row names a single-select field or option that the fields do not, as one read after a rename does."""
+    known = {field["name"]: field["options"] for field in fields["selects"]}
+    return any(chosen not in known.get(name, ()) for row in rows for name, chosen in row["selects"].items())
+
+
 def land(key, began, fields, items=None, replace=False, changed=True):
     """Put what a read that began at `began` found into the cached board: `fields` over the entry, and
     `items` merged by id (or, with replace, in place of them all). A card written or dropped here after
@@ -729,7 +743,7 @@ def land(key, began, fields, items=None, replace=False, changed=True):
                     rows[item] = current["items"][item]
                 else:
                     rows.pop(item, None)
-        entry = CACHE[key] = current | fields | {"items": rows, "written": written}
+        entry = CACHE[key] = due(current | fields | {"items": rows, "written": written})
     if changed:
         with BOARD_LOCK:  # under the lock, so no forget can delete the file between the check and the write
             newest = CACHE.get(key)
@@ -775,7 +789,8 @@ def sync(key, full=False, cfg=None):
                         return land(key, began, {"synced": began, "checked": began, "error": ""},
                                     changed=bool(entry["error"]))
                     rows, blank = changes(key, entry)
-                    if not blank & entry["items"].keys():  # a card that turned blank goes, with the whole read below
+                    # A card that turned blank goes, and renamed fields and options reach every row, with the whole read below.
+                    if not (blank & entry["items"].keys() or outdated(entry["fields"], {**entry["items"], **rows}.values())):
                         blank = sorted({*entry.get("blank", ()), *blank} - rows.keys())
                         return land(key, began, {"stamp": stamp, "synced": began, "checked": began, "error": "", "blank": blank}, rows)
             names = names_for(key)  # what read_schema reads with, kept beside the fields it finds
@@ -973,7 +988,7 @@ def merge_row(key, row=None, drop=None, mark=None):
         if entry is None or read_by(entry) != mark:
             return
         rows = {**entry["items"], item: row} if row else {name: kept for name, kept in entry["items"].items() if name != item}
-        CACHE[key] = entry | {"items": rows, "written": {**entry.get("written", {}), item: moment()}}
+        CACHE[key] = due(entry | {"items": rows, "written": {**entry.get("written", {}), item: moment()}})
     events.bump(f"board:{key}")
 
 
