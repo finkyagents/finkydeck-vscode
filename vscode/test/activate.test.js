@@ -38,6 +38,8 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
   const bar = { text: "", command: "", show() {}, dispose() {} };
   /** @type {Record<string, any>} */
   const views = {};
+  /** @type {any[]} */
+  const settingsShown = []; // each view the Settings tab was sent
   const disposable = () => ({ dispose() {} });
   /** @type {Record<string, any>} */
   const given = {
@@ -58,6 +60,9 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
       views[id] = provider;
       return disposable();
     },
+    "window.createWebviewPanel": () => ({ onDidDispose: disposable, reveal() {}, dispose() {}, webview: {
+      cspSource: "", asWebviewUri: () => "", onDidReceiveMessage: disposable,
+      postMessage: (/** @type {any} */ message) => settingsShown.push(message.view) } }),
     ExtensionMode: { Production: 1, Development: 2, Test: 3 },
     StatusBarAlignment: { Left: 1, Right: 2 },
     "workspace.getConfiguration": (/** @type {string} */ section) => {
@@ -110,7 +115,7 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
       },
     });
   }
-  return { vscode: stand(""), used, commands, shown, handlers, opened, windows, configured, bar, views };
+  return { vscode: stand(""), used, commands, shown, handlers, opened, windows, configured, bar, views, settingsShown };
 }
 
 // activate() on a fresh copy of the extension's modules, with `vscode` the fake and no network. Returns
@@ -359,6 +364,34 @@ for (const [key, value] of /** @type {const} */ ([["url", "http://127.0.0.1:8771
     });
   }
 }
+
+test("a read still pending when the window has moved to another deck and back is not shown", async (t) => {
+  const { reads, set, shown, refresh } = await deckRead(t, "answers");
+  const until = async (/** @type {() => boolean} */ done) => {
+    for (const end = Date.now() + 5000; !done() && Date.now() < end;) await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  reads.now = "held";
+  const pending = refresh();
+  await until(() => reads.held.length === 1);
+  set("url", "http://127.0.0.1:8771");
+  set("url", DEFAULTS.url);
+  reads.held[0]("answers");
+  await until(() => reads.held.length === 2);
+  assert.deepEqual([reads.held.length, listed(shown()), shown().deck.status], [2, [], "reading"]);
+  reads.held[1]("answers");
+  await pending;
+  assert.deepEqual(listed(shown()), [7]);
+});
+
+test("the Settings tab no longer says a deck runs once the window moves to one that does not answer", async (t) => {
+  const { fake, reads, set, refresh } = await deckRead(t, "answers");
+  fake.handlers["finkydeck.openSettings"]();
+  await refresh();
+  reads.now = "late";
+  set("url", "http://127.0.0.1:8771");
+  await refresh();
+  assert.equal(fake.settingsShown.at(-1).running, false);
+});
 
 const OPEN = "Open in new window";
 

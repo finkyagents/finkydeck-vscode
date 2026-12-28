@@ -1830,6 +1830,44 @@ class SlowRequestTest(ApiTest):
         self.assertEqual(code, 200)
         self.assertIn(tuple(state["settings"]), (before, after))
 
+    def reviewed_by(self, agent):
+        """The settings as they are, with `agent` as the demo project's reviewer."""
+        demo = self.cfg["projects"]["demo"]
+        return dict(self.cfg) | {"projects": {"demo": demo | {"reviewer": demo["reviewer"] | {"agent": agent}}}}
+
+    def test_a_state_read_during_a_reload_has_the_missing_agents_that_go_with_its_roles(self):
+        call, folder = self.api(), Path(self.temp.name) / "on-path"
+        folder.mkdir()
+        fake_command(folder / "claude", "#!/bin/sh\nexit 0\n")  # Codex is not installed
+        with_codex, without = self.reviewed_by("codex"), self.reviewed_by("")
+        consistent = {"without Codex": ((), ("claude",)), "with Codex": (("codex",), ("claude",))}
+        read, load_all = [], tasks.load_all
+
+        def state():
+            runner = call("/api/state")[1]["runner"]
+            read.append((tuple(row["name"] for row in runner["missing"]), tuple(sorted(runner["limits"]["labels"]))))
+
+        def reload(fresh):
+            with patch("deck.config.load", lambda: fresh):
+                web.reload(self.cfg)
+
+        def reloading():  # the reload runs after the read has taken its settings
+            if not read:
+                read.append(None)
+                reload(without)
+                read.clear()
+            return load_all()
+        with patch.dict(os.environ, {"PATH": str(folder)}), patch.dict(web.STATUS, missing=[]):
+            self.cfg.update(without)
+            # The read comes while the reload is still looking for the agents of the roles it read.
+            with patch("deck.tools.log_searched", lambda *args: state()):
+                reload(with_codex)
+            self.assertEqual(read, [consistent["without Codex"]])
+            read.clear()
+            with patch("deck.tasks.load_all", reloading):
+                state()
+            self.assertEqual(read, [consistent["with Codex"]])
+
 
 class EventStreamTest(ApiTest):
     def stream(self, server, token=TOKEN):
