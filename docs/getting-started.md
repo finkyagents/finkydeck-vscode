@@ -100,9 +100,10 @@ If **Setup** then shows a row about the App, its button opens the GitHub page th
 
 ## 5. Finish Setup
 
-- **Trust folder** opens a terminal running Claude Code in the project. Accept its trust prompt yourself: the deck
-  never does that for you. Claude Code keeps trust for each repository, so trust in a folder above the project does
-  not count.
+- **Trust folder** opens a terminal running Claude Code in the folder its row names. Accept its trust prompt yourself:
+  the deck never does that for you. Claude Code keeps trust for each repository: a trusted folder above your project
+  does not cover a clone inside it, and each repository in the project's [`add_dirs`](settings.md#projects) needs its
+  own. Press the button for each folder that **Setup** reports as untrusted.
 - **Create labels** adds the labels the deck sets on issues to the issues repository, after you confirm the list.
 
 Then run **FinkyDeck: Check setup**. It says when everything is in place. A row marked as optional can stay.
@@ -168,7 +169,7 @@ Nothing is lost while a task is held. Fix what the reason names, then press **Re
 | *… is not installed* | Run the command shown beside it. If a terminal already finds the agent, on macOS add its folder to `finkydeck.path` and restart the deck; on Windows quit VS Code, open it again and run **FinkyDeck: Restart the deck** |
 | *… older than …, the least the deck needs* | Update the agent with the command shown |
 | *… is not signed in. Sign in with* | Run that command in a terminal. This is the agent's own sign-in, not GitHub's |
-| *Claude Code does not trust … yet* | **Trust folder** under **Setup** |
+| *Claude Code does not trust … yet* | **Trust folder** under **Setup**, on each row that says so. You see this also when the project is inside a folder you already trust: Claude Code keeps trust for each repository |
 | *… lacks the label … that the deck sets on issues* | **Create labels** under **Setup** |
 | *Not signed in to GitHub* | **Sign in to GitHub** under **Setup**. If GitHub refuses to give a code, tick Enable Device Flow in the App's settings |
 | *you can see no installation of the GitHub App on …* | Install the App, or ask the organization's owner to approve your request |

@@ -196,6 +196,10 @@ FIX  The deck could not read octo-org/widget's labels, so it cannot tell whether
 is a failure. The second is a check that **could not run**: it says nothing about the labels until you sign in and check
 again. The buttons are **Create GitHub App**, **Trust folder** and **Sign in to GitHub**, and each is yours to press.
 
+Claude Code keeps trust for each repository: a trusted folder above your project does not cover a clone inside it, and
+each repository in the project's [`add_dirs`](../settings.md#projects) needs its own. Follow the trust fix for
+each folder that **Setup** or `doctor` reports as untrusted.
+
 ### What the check leaves out
 
 "Everything the deck needs is in place" covers what was looked at. Count these as not checked, never as passed:
