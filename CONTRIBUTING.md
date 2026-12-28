@@ -209,7 +209,7 @@ one. Look for what it touches:
 | A command in VS Code | [vscode/README.md](vscode/README.md#commands), and each page that names it |
 | A deck setting or its default | [docs/settings.md](docs/settings.md), [config.example.toml](config.example.toml), the Settings tab's [test data](vscode/test/fixtures/settings.json), and [vscode/README.md](vscode/README.md#settings) if it lists the setting |
 | An extension setting or its default | [docs/settings.md](docs/settings.md#the-extension), and [vscode/README.md](vscode/README.md#settings) if it lists the setting |
-| What an agent can do as worker or reviewer | [docs/settings.md](docs/settings.md#roles) and [vscode/README.md](vscode/README.md#agents) |
+| What an agent can do as worker or reviewer | [docs/settings.md](docs/settings.md#roles), [vscode/README.md](vscode/README.md#agents), and which agent to install in [Get started](docs/getting-started.md#before-you-start) and [the first task](docs/first-task.md#accounts-and-agents) |
 | A stage, a round, a review or what a task goes through | [docs/workflows.md](docs/workflows.md) |
 | The board, or private issues in public code | [docs/board.md](docs/board.md), [docs/public-private.md](docs/public-private.md) |
 | What leaves the machine, or what the deck trusts or keeps | [docs/privacy.md](docs/privacy.md), [SECURITY.md](SECURITY.md) |
@@ -237,8 +237,9 @@ What the next release changes goes under **Unreleased** in the changelog until t
 setup step that the published release lacks is also named where [docs/getting-started.md](docs/getting-started.md)
 says what that release does not have.
 
-Keep no copy of a published release's guides: its tag has them. The root README leads to those, so it stays as it is
-between releases.
+Keep no copy of a published release's guides: its tag has them. The root README leads to those, and its links that
+select a published version stay as they are between releases. A change to its essential entry information, as
+[above](#what-a-change-updates), still updates it in its own pull request.
 
 ## Links in the guides
 
