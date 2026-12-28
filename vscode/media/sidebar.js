@@ -14,6 +14,7 @@
   let query = load().query || "";
   const DONE_PAGE = 50;
   let doneShown = DONE_PAGE;
+  let noted = null; // the board notes' box in the footer, where there is one
 
   const TONE = { running: "good", stopped: "idle", slow: "ask", reading: "idle", unanswering: "ask" };
   const LABEL = { running: "Running", stopped: "Stopped", slow: "Slow to answer", reading: "Connecting", unanswering: "Not answering" };
@@ -166,6 +167,7 @@
   }
 
   function boardNotes(m) {
+    noted = null;
     if (m.deck.status !== "running") return null;
     const none = m.projects ? "No GitHub Project lists a repository of your deck projects."
       : "Add a project whose repository is on a GitHub Project to see its board.";
@@ -174,6 +176,7 @@
     // What GitHub refused can run long, so it scrolls in a box of its own, which the keyboard reaches.
     const box = el("div", { class: "board-notes", tabindex: "0", role: "group", "aria-label": "Board notes" }, notes);
     box.dataset.key = "board-notes";
+    noted = box;
     return box;
   }
 
@@ -285,6 +288,8 @@
 
   function render() {
     if (!model) return;
+    // Read before the render takes the box off the page, which forgets where it was scrolled.
+    const was = noted, at = was ? was.scrollTop : 0;
     keepFocus(root, () => {
       const m = model;
       const urgent = setupUrgent(m.deck);
@@ -294,6 +299,8 @@
       footer.replaceChildren(...[limits(m.deck), controls(m)].filter(Boolean));
       root.setAttribute("aria-busy", "false");
     }, { panes: ".content, .footer" });
+    // The notes' box is new each time: the same notes stay where they were being read.
+    if (was && noted && noted.textContent === was.textContent) noted.scrollTop = at;
     // What a session asks comes last: show the end of it.
     root.querySelectorAll(".said").forEach((said) => { said.scrollTop = said.scrollHeight; });
   }
