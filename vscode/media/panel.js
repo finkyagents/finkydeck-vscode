@@ -15,14 +15,17 @@
   let ticketNote = { text: "", error: false };
   let detailsOpen = Boolean((vscode.getState() || {}).details);
   let problem = "";
+  let awaited = ""; // the changed file the keyboard was on, while the list is read again
   const TONES = { good: "good", warn: "ask", bad: "bad", active: "run", neutral: "idle" };
   const CLASSES = { "": "btn", secondary: "btn secondary", link: "link-btn", quiet: "btn quiet" };
 
   const send = (command, extra) => vscode.postMessage({ command, ...extra });
   // Its id says what it does, so that the page, drawn again, finds the button the keyboard was on. A second
-  // button that does the same names an id of its own.
+  // button that does the same names an id of its own. An id holds no space, and each one is escaped rather
+  // than replaced, so that two file names never share an id.
+  const escaped = (text) => text.replace(/[%\s]/g, (c) => `%${c.charCodeAt(0).toString(16)};`);
   const button = (label, command, extra, kind, glyph, id) =>
-    el("button", { type: "button", id: id || `do-${command}-${label}-${JSON.stringify(extra || {})}`.replace(/\s/g, "_"),
+    el("button", { type: "button", id: id || `do-${command}-${escaped(JSON.stringify([label, extra || {}]))}`,
                    class: CLASSES[kind || ""] || "btn", on: { click: () => send(command, extra) } }, glyph ? icon(glyph) : null, label);
   const when = (seconds) => (seconds ? new Date(seconds * 1000).toLocaleString() : "");
 
@@ -101,7 +104,7 @@
       const input = el("input", { id: "ticket-title", class: "input", maxlength: 120, autocomplete: "off", "aria-describedby": "ticket-note" });
       input.value = typeof ticketDraft === "string" ? ticketDraft : task.title;
       input.addEventListener("input", () => { ticketDraft = input.value; save(); });
-      const submit = el("button", { type: "submit", class: "btn", disabled: ticketBusy }, ticketBusy ? "Creating…" : "Create ticket and queue development");
+      const submit = el("button", { type: "submit", id: "ticket-submit", class: "btn", disabled: ticketBusy }, ticketBusy ? "Creating…" : "Create ticket and queue development");
       const form = el("form", { class: "ticket", novalidate: true },
         el("label", { for: "ticket-title" }, "Open a GitHub issue from this report and queue its development"),
         el("div", { class: "row" }, input, submit),
@@ -243,22 +246,29 @@
     const body = Object.hasOwn(PANELS, active) ? [el("section", { class: "panel", role: "tabpanel", id: `panel-${active}`, "aria-labelledby": `tab-${active}`, tabindex: "0" },
       PANELS[active](shown.task, shown))] : [];
     const held = document.activeElement;
+    const waited = awaited; // drawing over the focused tab blurs it, which forgets the file
     // The browser reports a toggle a moment after it, and this drawing may come first.
     const details = document.getElementById("run-details");
     if (details) detailsOpen = details.open;
     root.replaceChildren(...[header(shown), tabs(shown), ...body, runDetails(shown.task)].filter(Boolean));
     root.setAttribute("aria-busy", "false");
-    if (held && held.id) refocus(held);
+    awaited = "";
+    if (held && held.id) refocus(held, waited);
   }
 
   // Puts the keyboard back on the control it was on, or on the shown tab when that control is gone, and
-  // leaves the page scrolled where it was. In a text field the caret goes back too.
-  function refocus(held) {
-    const again = document.getElementById(held.id);
+  // leaves the page scrolled where it was. In a text field the caret goes back too. A changed file that is gone
+  // only while the list is read again gets the keyboard back with the list, unless it has left the tab since.
+  function refocus(held, waited) {
+    const onTab = held.id === `tab-${active}`;
+    const back = onTab && waited ? document.getElementById(waited) : null;
+    const again = back || document.getElementById(held.id);
     const target = again || document.getElementById(`tab-${active}`);
     if (!target) return;
     target.focus({ preventScroll: true });
     if (again && typeof held.selectionStart === "number") again.setSelectionRange(held.selectionStart, held.selectionEnd);
+    if (!files) awaited = !again && held.id.startsWith("do-openChange-") ? held.id : onTab ? waited : "";
+    if (awaited) target.addEventListener("blur", () => { awaited = ""; });
   }
 
   window.addEventListener("message", (event) => {
