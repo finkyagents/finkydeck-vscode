@@ -1231,6 +1231,27 @@ class BoardTest(ProjectTest):
         self.assertEqual(self.github.ops(), ["BoardStamp", "BoardItems"])
         self.assertEqual({number: row["title"] for number, row in self.rows().items()}, {1: "Renamed", 2: "Art 2"})
 
+    def test_a_delta_of_a_board_past_the_limit_brings_back_a_card_archived_and_dropped_since_the_full_read(self):
+        self.widgets()
+        for number in (1, 2, 3):
+            self.github.issue(number, f"Art {number}")
+        self.github.page = 2
+        with patch("deck.board.MAX_PAGES", 1):
+            board.sync("acme/1", full=True)
+        self.github.page = 100
+        self.github.items["PVTI_1"]["isArchived"] = True
+        with self.assertRaises(board.Gone):
+            board.refresh("acme/1", "PVTI_1")
+        self.assertEqual(set(self.rows()), {2})
+        board.CACHE.clear()  # the saved copy keeps which items were read, the dropped one too
+        del self.github.items["PVTI_1"]["isArchived"]
+        self.github.items["PVTI_1"]["content"] |= {"title": "Back", "updatedAt": "2099-01-01T00:00:00Z"}
+        board.view(self.cfg, "acme/1")
+        self.github.calls.clear()
+        board.sync("acme/1")
+        self.assertEqual(self.github.ops(), ["BoardStamp", "BoardItems"])
+        self.assertEqual({number: row["title"] for number, row in self.rows().items()}, {1: "Back", 2: "Art 2"})
+
     def test_a_saved_copy_that_does_not_say_what_was_read_is_read_whole_on_its_first_sync(self):
         self.widgets()
         for number in (1, 2, 3):
@@ -1240,7 +1261,7 @@ class BoardTest(ProjectTest):
             board.sync("acme/1", full=True)
             saved = config.HOME / "boards" / "acme-1.json"
             old = json.loads(saved.read_text(encoding="utf-8"))
-            old.pop("archived", None)
+            old.pop("seen", None)
             old["fields"].pop("cut")  # as saved when a Projects board was cut without a word
             saved.write_text(json.dumps(old), encoding="utf-8")
             board.CACHE.clear()

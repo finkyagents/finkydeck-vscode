@@ -817,6 +817,7 @@ test("the sidebar's snapshot keeps the picked board only while the deck lists it
 test("a board counts the items its sign-in may not read, and offers the wider sign-in where that would show them", () => {
   assert.deepEqual(model.boardHidden({ count: 3, widen: true }), { text: "3 items from private repositories can't be shown", widen: true });
   assert.deepEqual(model.boardHidden({ count: 1, widen: false }), { text: "1 item from a private repository can't be shown", widen: false });
+  assert.equal(model.boardHidden({ count: 3, widen: true }, true)?.text, "At least 3 items from private repositories can't be shown");
   for (const none of [null, undefined, { count: 0, widen: true }, { count: "3" }]) assert.equal(model.boardHidden(none), null);
   const board = (/** @type {any} */ hidden) => ({ rows: [], fields: {}, hidden });
   assert.deepEqual(model.boardMessage({ command: "widen" }, board({ count: 3, widen: true })), { command: "widen" });
