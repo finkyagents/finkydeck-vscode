@@ -18,6 +18,7 @@ class Node {
     /** @type {Record<string, string>} */ this.attributes = {};
     /** @type {Record<string, any>} */ this.heard = {};
     this.value = "";
+    /** @type {any} */ this.parent = null;
   }
   set textContent(text) { this.children = [text]; }
   get textContent() { return this.children.map((c) => (typeof c === "string" ? c : c.textContent)).join(" "); }
@@ -25,8 +26,9 @@ class Node {
   getAttribute(/** @type {string} */ name) { return this.attributes[name] ?? null; }
   addEventListener(/** @type {string} */ name, /** @type {any} */ run) { this.heard[name] = run; }
   click() { this.heard.click({ stopPropagation() {}, currentTarget: this }); }
-  append(/** @type {any[]} */ ...nodes) { this.children.push(...nodes); }
-  replaceChildren(/** @type {any[]} */ ...nodes) { this.children = nodes; }
+  append(/** @type {any[]} */ ...nodes) { this.children.push(...this.adopt(nodes)); }
+  replaceChildren(/** @type {any[]} */ ...nodes) { this.children = this.adopt(nodes); }
+  adopt(/** @type {any[]} */ nodes) { return nodes.map((n) => (n instanceof Node ? Object.assign(n, { parent: this }) : n)); }
   contains() { return false; }
   querySelector() { return null; }
   querySelectorAll() { return []; }
@@ -50,9 +52,11 @@ function sidebar() {
   let kept = {};
   /** @type {any[]} */
   const sent = [];
+  /** @type {any} */
+  const document = { createElement: (/** @type {string} */ tag) => new Node(tag), createTextNode: (/** @type {string} */ text) => text,
+                activeElement: null, getElementById: () => root, body: new Node("body") };
   const context = vm.createContext({
-    document: { createElement: (/** @type {string} */ tag) => new Node(tag), createTextNode: (/** @type {string} */ text) => text,
-                activeElement: null, getElementById: () => root, body: new Node("body") },
+    document,
     acquireVsCodeApi: () => ({ getState: () => kept, setState(/** @type {any} */ next) { kept = next; },
                                postMessage(/** @type {any} */ message) { sent.push({ ...message }); } }),
     addEventListener: (/** @type {string} */ _name, /** @type {any} */ heard) => { toView = heard; }, CSS: { escape: String },
@@ -61,7 +65,7 @@ function sidebar() {
   for (const file of ["ui.js", "sidebar.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "media", file), "utf8"), context, { filename: file });
   }
-  return { root, sent, show: (/** @type {any} */ snapshot) => toView({ data: { command: "state", model: snapshot } }) };
+  return { root, document, sent, show: (/** @type {any} */ snapshot) => toView({ data: { command: "state", model: snapshot } }) };
 }
 
 const NOW = 1_800_000_000;
@@ -177,4 +181,59 @@ test("the keyboard keeps its place on the footer's controls and a section's head
   const keys = [named(footer, "Usage limits"), named(footer, "Open board"), named(footer, "New task"), ofClass(content, "section-toggle")[0]]
     .map((button) => button.dataset.key);
   assert.equal(new Set(keys.filter(Boolean)).size, 4, `each has a key of its own: ${keys}`);
+});
+
+// A page laid out in blocks: each child of what scrolls is 200 high in a window of 400, and what is in it lies where
+// it does. The keyboard is on the control `name`; `scrolled` collects the ones the sidebar scrolls into view.
+function focused(/** @type {any} */ before, /** @type {string} */ name, scroll = 0) {
+  const view = drawn(before);
+  const { root, content } = view;
+  /** @type {string[]} */
+  const scrolled = [];
+  const block = (/** @type {any} */ node) => (node.parent === content ? node : block(node.parent));
+  const proto = /** @type {any} */ (Node.prototype);
+  Object.assign(proto, /** @type {ThisType<any>} */ ({
+    closest(/** @type {string} */ selector) {
+      for (let n = this; n; n = n.parent) if (selector.split(", ").includes(`.${n.attributes.class}`)) return n;
+      return null;
+    },
+    getBoundingClientRect() {
+      const top = this === content ? 0 : content.children.indexOf(block(this)) * 200 - scroll;
+      return { top, bottom: top + (this === content ? 400 : 20) };
+    },
+    scrollIntoView() { scrolled.push(this.dataset.key); },
+    focus() { view.document.activeElement = this; },
+  }));
+  Object.assign(root, { contains: () => true, querySelector: (/** @type {string} */ selector) => find(root, (n) => selector === `[data-key="${n.dataset.key}"]`)[0] || null });
+  view.document.activeElement = named(root, name);
+  return { ...view, scrolled };
+}
+
+const PASSING = { id: "agent-claude", label: "Agent claude", ok: true, version: "2", fix: "" };
+const checked = (/** @type {any[]} */ ...checks) => ({ setup: { report: { checks } } });
+const URGENT = checked(PASSING, { id: "gh", label: "GitHub", ok: false, fix: "sign in" });
+
+test("a focused control that a new snapshot moves out of sight is scrolled to", () => {
+  const view = focused(URGENT, "Setup 1", 0);
+  view.show(snapshot(checked(PASSING)));
+  assert.equal(view.document.activeElement.dataset.key, "section-setup-toggle");
+  assert.deepEqual(view.scrolled, ["section-setup-toggle"]);
+});
+
+test("a new snapshot leaves the scroll alone while the focused control is in sight, or was already scrolled away from", () => {
+  const still = focused(URGENT, "Setup 1");
+  still.show(snapshot(URGENT));
+  const away = focused(URGENT, "Setup 1", 600);
+  away.show(snapshot(URGENT));
+  assert.deepEqual([still.scrolled, away.scrolled], [[], []]);
+});
+
+test("long board diagnostics scroll in a short box of their own, so the closed footer stays small", () => {
+  const { footer } = drawn({ problems: Array.from({ length: 20 }, (_, n) => `org${n}'s Projects: refused`) });
+  const [notes] = ofClass(footer, "board-notes");
+  assert.match(notes.textContent, /org0's.*org19's/s);
+  assert.deepEqual([notes.attributes.tabindex, notes.attributes["aria-label"], notes.dataset.key], ["0", "Board notes", "board-notes"]);
+  const css = fs.readFileSync(path.join(__dirname, "..", "media", "sidebar.css"), "utf8");
+  assert.match(css, /\.board-notes \{[^}]*max-height: [\d.]+em;[^}]*overflow-y: auto;/);
+  assert.equal(ofClass(drawn().footer, "board-notes").length, 0, "no empty box without a note");
 });
