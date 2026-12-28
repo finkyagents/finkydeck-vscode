@@ -321,7 +321,8 @@ test("an update keeps the keyboard on the button that creates the ticket", () =>
 });
 
 // The extension's side, ../panel.js, requires("vscode"), which exists only inside VS Code: it gets a stand-in.
-test("the extension's reply names the request for the changes it answers", async () => {
+// Task 7's page is open and ready; `task` is what the deck says of it, `posted` what the webview was sent.
+async function extensionPage(/** @type {() => Promise<any>} */ read) {
   const Module = /** @type {any} */ (require("node:module"));
   const resolve = Module._resolveFilename;
   Module._resolveFilename = function (/** @type {string} */ request, /** @type {any[]} */ ...rest) {
@@ -329,22 +330,84 @@ test("the extension's reply names the request for the changes it answers", async
   };
   /** @type {any[]} */
   const posted = [];
+  /** @type {any[]} */
+  const opened = [];
   /** @type {any} */
   let receive = null;
   const webview = { asWebviewUri: String, cspSource: "", html: "", postMessage: (/** @type {any} */ message) => posted.push(message),
                     onDidReceiveMessage: (/** @type {any} */ run) => { receive = run; } };
   const vscode = { ViewColumn: { Active: 1 }, Uri: { joinPath: (/** @type {any[]} */ ...parts) => parts.join("/") },
-                   window: { createWebviewPanel: () => ({ webview, onDidDispose() {} }) } };
+                   window: { createWebviewPanel: () => ({ webview, reveal() {}, onDidDispose() {} }) } };
   /** @type {any} */ (require.cache).vscode = { id: "vscode", filename: "vscode", loaded: true, exports: vscode };
-  let fails = false;
-  const changes = { reread() {}, read: async () => { if (fails) throw new Error("Too slow"); return { base: "4f2c", files: [] }; } };
-  const call = async () => ({ id: 7, state: "done", title: "A task", status: "Done", prompt: "Do it." });
-  require("../panel").create({ extensionUri: "ext" }, { call, act() {}, attach() {}, refresh() {}, changes }).open({ id: 7 });
+  delete require.cache[require.resolve("../panel")]; // each page gets the stand-in made for it
+  const changes = { reread() {}, read, openDiff: (/** @type {number} */ id, /** @type {any} */ change) => opened.push(change.path) };
+  const task = { id: 7, state: "done", title: "A task", status: "Done", prompt: "Do it.", updated: 1 };
+  const call = async () => ({ ...task });
+  const pages = require("../panel").create({ extensionUri: "ext" }, { call, act() {}, attach() {}, refresh() {}, changes });
+  pages.open({ id: 7 });
   Module._resolveFilename = resolve;
   await receive({ command: "ready" });
-  await receive({ command: "changes", request: 3 });
+  const replies = () => posted.filter((message) => message.command === "changes");
+  return { task, opened, replies, moved: () => pages.moved(7), receive: (/** @type {any} */ message) => receive(message) };
+}
+
+test("the extension's reply names the request for the changes it answers", async () => {
+  let fails = false;
+  const view = await extensionPage(async () => { if (fails) throw new Error("Too slow"); return { base: "4f2c", files: [] }; });
+  await view.receive({ command: "changes", request: 3 });
   fails = true;
-  await receive({ command: "changes", fresh: true, request: 4 });
-  assert.deepEqual(posted.filter((message) => message.command === "changes").map((message) => [message.request, message.error]),
-                   [[3, undefined], [4, "Too slow"]]);
+  await view.receive({ command: "changes", fresh: true, request: 4 });
+  assert.deepEqual(view.replies().map((message) => [message.request, message.error]), [[3, undefined], [4, "Too slow"]]);
+});
+
+// Reads of the changes that wait to be answered, in the order they were asked for.
+function slowReads() {
+  /** @type {{ resolve: (answer: any) => void, reject: (error: Error) => void }[]} */
+  const waiting = [];
+  return { waiting, read: () => new Promise((resolve, reject) => waiting.push({ resolve, reject })) };
+}
+const answer = (/** @type {string[]} */ ...paths) => ({ base: "4f2c", files: paths.map((file) => ({ path: file, added: 1, removed: 0 })) });
+
+test("an older read of the changes that ends late leaves the newer list's files openable", async () => {
+  for (const late of ["without the file", "refused"]) {
+    const { waiting, read } = slowReads();
+    const view = await extensionPage(read);
+    const older = view.receive({ command: "changes", request: 1 });
+    const newer = view.receive({ command: "changes", fresh: true, request: 2 });
+    waiting[1].resolve(answer("new.ts"));
+    await newer;
+    if (late === "refused") waiting[0].reject(new Error("Too slow"));
+    else waiting[0].resolve(answer("old.ts"));
+    await older;
+    await view.receive({ command: "openChange", path: "new.ts" });
+    assert.deepEqual(view.opened, ["new.ts"], late);
+    assert.deepEqual(view.replies().map((message) => message.request), [2], late);
+  }
+});
+
+test("a read of the changes begun before the task moved is dropped", async () => {
+  const { waiting, read } = slowReads();
+  const view = await extensionPage(read);
+  const older = view.receive({ command: "changes", request: 1 });
+  view.task.updated = 2;
+  view.moved();
+  await new Promise(setImmediate);
+  waiting[0].resolve(answer("old.ts"));
+  await older;
+  assert.deepEqual(view.replies(), []);
+  const newer = view.receive({ command: "changes", request: 2 });
+  assert.equal(waiting.length, 2, "the changes are read again");
+  waiting[1].resolve(answer("new.ts"));
+  await newer;
+});
+
+test("a page made again numbers its requests after the ones before it", () => {
+  const first = taskPage({ tab: "changes" });
+  first.show(ready());
+  const earlier = first.sent.at(-1).request;
+  // Hidden and shown again, with the first request still in flight.
+  const again = taskPage({ tab: "changes", ...first.kept.at(-1) });
+  again.show(ready());
+  again.changes({ ...listed("old.ts"), request: earlier });
+  assert.equal(buttons(again.panel(), "old.ts").length, 0);
 });
