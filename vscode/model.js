@@ -1732,9 +1732,10 @@ const BOARD_COMMANDS = new Set(["ready", "refresh", "filter", "pick", "detail", 
 function boardMessage(message, board) {
   if (!message || typeof message !== "object" || !BOARD_COMMANDS.has(message.command)) return null;
   const { command } = message;
-  if (command === "filter" && message.filter && message.filter.group !== undefined && !GROUPS.includes(message.filter.group)) return null;
-  // A tab opens whatever its state holds: a grouping only a later build knows reads as none.
-  if (command === "ready" || command === "filter") return { command, filter: boardFilter(message.filter) };
+  if (command === "ready" || command === "filter") {
+    const group = message.filter ? message.filter.group : undefined;
+    return group === undefined || GROUPS.includes(group) ? { command, filter: boardFilter(message.filter) } : null;
+  }
   if (["refresh", "addProject", "openProject"].includes(command)) return { command };
   if (command === "widen") return (boardHidden(board.hidden) || { widen: false }).widen ? { command } : null;
   if (command === "pick") {

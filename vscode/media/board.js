@@ -696,5 +696,8 @@
 
   const kept = load();
   if (kept.adding) adding = { id: kept.adding.id, draft: kept.adding.draft || {}, errors: {}, busy: false, alert: "" };
+  // A later build may have saved a grouping this one does not know. The extension refuses it, so it is
+  // dropped here and the tab opens grouped by the key beside it.
+  if (kept.filter && !["status", "epic"].includes(kept.filter.group)) delete kept.filter.group;
   send("ready", { filter: kept.filter || {} });
 })();

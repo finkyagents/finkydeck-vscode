@@ -4,6 +4,8 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- A board tab now saves its grouping as `group`, and reads what an older version saved. For one release it
+  also writes the old `lanes` key, so a tab opens grouped the same after a return to that version.
 - After a merge, the deck closes a parent issue whose sub-issues are now all completed, with a comment, and unblocks
   the tickets that waited on it. The task says which parent it closed, or why it left it open. A parent labelled
   `epic` (`labels.keep_open`) or with a section label stays open. `python3 -m deck parents` lists the parents finished
