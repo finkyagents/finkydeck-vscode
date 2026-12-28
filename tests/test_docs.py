@@ -790,12 +790,25 @@ class DocumentationRuleTest(unittest.TestCase):
         self.assertLessEqual(guides | {"README.md", "vscode/README.md", "vscode/CHANGELOG.md", "SECURITY.md",
                                        "config.example.toml", "vscode/test/fixtures/settings.json"}, named)
 
+    def test_a_change_to_an_agents_role_is_sent_to_the_pages_that_say_which_agent_to_install(self):
+        row = next(line for line in self.rule.splitlines() if line.startswith("| What an agent can do"))
+        self.assertLessEqual({"docs/getting-started.md#before-you-start", "docs/first-task.md#accounts-and-agents"},
+                             set(targets(row)))
+
+    def test_between_releases_only_the_readmes_links_to_a_version_are_fixed(self):
+        policy = " ".join(section(read("CONTRIBUTING.md"), "One branch").split())
+        self.assertIn("links that select a published version stay as they are between releases", policy)
+        self.assertIn("essential entry information", policy)
+
     def test_the_guides_have_one_branch_and_a_site_gets_only_a_published_tag_with_its_commit(self):
         policy = " ".join(section(read("CONTRIBUTING.md"), "One branch").split())
         for said in ("`main`", "**Unreleased**", "no documentation branch"):
             self.assertIn(said, policy)
         after = " ".join(section(read("CONTRIBUTING.md"), "After a release").split())
-        self.assertRegex(after, r"the published tag and the full commit")
+        handoff = after[after.index("5. Hand a site"):]
+        for said in ("the published tag and the full commit from step 1, always as a pair", "only once steps 1 to 3 hold",
+                     "Never hand it", "a dry run's tag", "a tag or commit alone"):
+            self.assertIn(said, handoff)
 
     def test_the_check_before_the_tag_exists_is_shown_with_the_tag_it_will_have(self):
         self.assertRegex(section(read("CONTRIBUTING.md"), "Before a release"),
