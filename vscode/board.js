@@ -162,6 +162,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       }
     }
     post(page);
+    if (!page.problem) reloadEnded(page); // the answer may be older than the tasks: one can have ended on its way here
   }
 
   function setUp(panel, key, filter) {
@@ -574,16 +575,22 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     for (const page of pages.values()) if (key === "*" || page.key === key) load(page);
   }
 
-  // A new read of /api/state: the deck badges follow the tasks. Re-sent only when one changed. A task the board still
-  // names that has ended has it read again, once, so that a read that fails is not repeated with every state.
-  function stateChanged() {
+  // A task the board still names that has ended has it read again, once, so that a read that fails, or one that still
+  // names it, is not repeated.
+  function reloadEnded(page) {
     const now = state();
+    const ended = model.endedTasks(page.data.items, now ? now.tasks : []).join();
+    const news = ended && ended !== page.ended;
+    page.ended = ended;
+    if (news) load(page);
+  }
+
+  // A new read of /api/state: the deck badges follow the tasks. Re-sent only when one changed.
+  function stateChanged() {
     for (const page of pages.values()) {
       if (!page.data) continue;
       if (JSON.stringify(badgesOf(page.data.items)) !== page.badges) post(page);
-      const ended = model.endedTasks(page.data.items, now ? now.tasks : []).join();
-      if (ended && ended !== page.ended) load(page);
-      page.ended = ended;
+      reloadEnded(page);
     }
   }
 
