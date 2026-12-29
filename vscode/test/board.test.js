@@ -662,7 +662,7 @@ const epicRows = [{ ...privateRow(1, "Engine"), state: "OPEN", sub: { total: 3, 
 // That board's tab, with the questions it asked, what it posted, and `now`: what the deck answers next, and whether a question is agreed to.
 async function epicTab(/** @type {any} */ t, /** @type {any[]} */ rows, /** @type {any} */ filter = {}) {
   /** @type {any} */
-  const now = { rows, keep: {}, press: true, hold: null };
+  const now = { rows, keep: {}, skips: [], press: true, hold: null };
   const asked = /** @type {string[]} */ ([]), sent = /** @type {any[]} */ ([]);
   Object.assign(vscode, { ProgressLocation: {} });
   Object.assign(vscode.window, {
@@ -675,7 +675,7 @@ async function epicTab(/** @type {any} */ t, /** @type {any[]} */ rows, /** @typ
   });
   const shown = tab("solo/4", async (method, route, body) => {
     if (route === "/api/boards") return { boards: [], problems: [] };
-    if (method === "GET") return structuredClone({ ...soloBoard(...now.rows), keep_going: now.keep });
+    if (method === "GET") return structuredClone({ ...soloBoard(...now.rows), keep_going: now.keep, keep_skips: now.skips });
     sent.push([route, body]);
     return { started: (body.items || []).map((/** @type {string} */ item) => ({ issue: Number(item.slice(5)) })), skipped: [] };
   }, { filter });
@@ -685,7 +685,7 @@ async function epicTab(/** @type {any} */ t, /** @type {any[]} */ rows, /** @typ
   const press = async (/** @type {string} */ key) => { at(key).on.click(click); await shown.settle(); };
   const update = async (/** @type {any} */ change) => { Object.assign(now, change); shown.host.boardChanged("solo/4"); await shown.settle(); };
   const drawer = () => shown.root.within().find((node) => node.attributes.class === "drawer")?.textContent.replace(/\s+/g, " ") || "";
-  return { now, asked, sent, at, press, update, drawer, settle: shown.settle };
+  return { now, asked, sent, at, press, update, drawer, root: shown.root, settle: shown.settle };
 }
 
 test("an epic's card and drawer start its ready tickets as one confirmed batch, once however often they are pressed", async (t) => {
@@ -754,4 +754,55 @@ test("an epic outside the milestone filter is reached from its ticket, and its b
   await board.press("drawer-run-PVTI_1");
   assert.match(board.asked[0], /#3 Docs \(hidden by the filter, no milestone\)/);
   assert.deepEqual(board.sent[0][1].items, ["PVTI_2", "PVTI_3"]);
+});
+
+test("a batch too long for its question is listed whole in the drawer before anything is asked, from the card and the band", async (t) => {
+  // #14 is the 13th ticket, in no milestone, so the filter hides it.
+  const many = Array.from({ length: 14 }, (_, n) => ({ ...privateRow(n + 2, `Part ${n + 2}`), ...engine, flow: canStart, ...(n === 12 ? {} : { milestone: "Beta" }) }));
+  const rows = [{ ...epicRows[0], milestone: "Beta", sub: { total: 14, completed: 0 } }, ...many];
+  for (const [grouped, place] of /** @type {[boolean, string][]} */ ([[false, "card"], [true, "lane"]])) {
+    for (const action of ["run", "keep"]) {
+      const board = await epicTab(t, rows, { milestone: "Beta", ...(grouped ? { group: "epic", lanes: true } : {}) });
+      await board.press(`${place}-${action}-PVTI_1`);
+      assert.deepEqual([board.asked, board.sent], [[], []], `${place} ${action}`);
+      assert.match(board.drawer(), /#14 Part 14 hidden by the filter, no milestone.*#15 Part 15/);
+      await board.press(`drawer-${action}-PVTI_1`);
+      assert.equal(board.asked.length, 1, `${place} ${action}`);
+      assert.equal(board.sent.length, 1);
+    }
+  }
+});
+
+test("Keep going's question leaves out a ticket it never starts, and the drawer says which", async (t) => {
+  const board = await epicTab(t, epicRows);
+  await board.update({ skips: ["PVTI_2"] }); // its task was rejected, and the record is gone
+  await board.press("card-PVTI_1");
+  assert.match(board.drawer(), /#2 Art had a deck task: Keep going leaves it out/);
+  await board.press("drawer-keep-PVTI_1");
+  assert.match(board.asked[0], /Ready now:\n#3 Docs\n\n/);
+  await board.press("drawer-run-PVTI_1"); // Run ready still takes both
+  assert.match(board.asked[1], /#2 Art\n#3 Docs\n/);
+});
+
+test("closing a drawer puts the keyboard's focus back on the control that opened it, also where the epic has no card", async (t) => {
+  const none = [epicRows[0], epicRows[3]];
+  const board = await epicTab(t, none, { group: "epic", lanes: true });
+  const close = async () => {
+    /** @type {any} */ (board.root.within().find((node) => /** @type {any} */ (node).id === "drawer-close")).on.click(click);
+    await board.settle();
+  };
+  for (const key of ["lane-run-PVTI_1", "card-PVTI_4"]) {
+    board.at(key).focus();
+    await board.press(key);
+    assert.ok(board.drawer(), key);
+    await close();
+    assert.equal(focused, board.at(key), key);
+  }
+  // A link inside the drawer is not where the keyboard came from: it goes back to the band's button.
+  board.at("lane-run-PVTI_1").focus();
+  await board.press("lane-run-PVTI_1");
+  board.at("drawer-sub-PVTI_4").focus();
+  await board.press("drawer-sub-PVTI_4");
+  await close();
+  assert.equal(focused, board.at("lane-run-PVTI_1"));
 });

@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from support import ProjectTest, private, unreadable
 
-from deck import board, config, keep, tasks, tools
+from deck import board, config, keep, tasks, tools, web
 
 
 class KeepTest(ProjectTest):
@@ -205,6 +205,11 @@ class KeepTest(ProjectTest):
         keep.tick(self.cfg, self.stop)
         self.assertEqual(self.issues(), [32])
         self.assertEqual(keep.load()["PVTI_30"]["started"], ["PVTI_32"])
+        # The board says which tickets the switch leaves out, one with a task now or one whose record is gone, so the
+        # question before it is switched on does not name them. Run ready still takes #31.
+        shown = web.board_call(self.cfg, "GET", "/api/board", {"owner": "acme", "number": "1"}, {})
+        self.assertEqual(sorted(shown["keep_skips"]), ["PVTI_31", "PVTI_32"])
+        self.assertTrue(next(row for row in shown["items"] if row["number"] == 31)["flow"]["batch"])
         # Only that record keeps #31 out: without it, the next pass starts #31.
         (config.HOME / "tasks" / tasks.RETIRED_ISSUES).unlink()
         keep.tick(self.cfg, self.stop)
@@ -221,6 +226,9 @@ class KeepTest(ProjectTest):
         keep.tick(self.cfg, self.stop)
         self.assertEqual(self.issues(), [])
         self.assertIn("Keep going could not read this epic", keep.load()["PVTI_30"]["log"][-1]["text"])
+        # Nothing would start by itself, so the board says every ticket is left out, and still opens.
+        shown = web.board_call(self.cfg, "GET", "/api/board", {"owner": "acme", "number": "1"}, {})
+        self.assertIn("PVTI_31", shown["keep_skips"])
         kept.write_text('{"issues": []}', encoding="utf-8")
         with unreadable(kept):
             keep.tick(self.cfg, self.stop)

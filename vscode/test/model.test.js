@@ -823,6 +823,18 @@ test("an epic says what its next batch holds and why each other ticket waits, th
   assert.deepEqual([view(many).batch.length, view(many).beyond], [50, 10]);
 });
 
+test("tickets of two repositories that share a number are cut at Run ready's cap the same whatever order the board holds them in", () => {
+  const epic = card(30, { sub: { total: 51, completed: 0 } });
+  const twin = (/** @type {string} */ repo, /** @type {string} */ item) => ticket(200, flow("ready", { batch: true }), { repo, item, parent: { number: 30, title: "Phase 0", repo: "o/fund" } });
+  const rows = [epic, ...Array.from({ length: 49 }, (_, n) => ticket(100 + n, flow("ready", { batch: true }))), twin("o/web", "PVTI_A"), twin("o/api", "PVTI_B")];
+  for (const held of [rows, [...rows].reverse()]) {
+    const shown = model.boardView(held, {}, { fields }).subs.PVTI_30.run.batch.map((t) => t.item);
+    const sent = model.boardMessage({ command: "runReady", item: "PVTI_30" }, { rows: held, fields }).tickets.map((t) => t.item);
+    assert.deepEqual(sent, shown);
+    assert.deepEqual([shown.length, shown.at(-1)], [50, "PVTI_B"]); // o/api before o/web
+  }
+});
+
 test("an epic's band counts its tickets and lists the ones Run ready starts; the message takes only those", () => {
   const epic = card(30, { labels: ["kind:implementation"], sub: { total: 6, completed: 0 } });
   const rows = [epic,
