@@ -1744,6 +1744,13 @@ function boardBadges(rows, tasks) {
   return badges;
 }
 
+// The tasks the board's rows name that have ended since it was read: each row's actions are still the ones the deck
+// allowed with that task open, so only reading the board again says what it allows now.
+function endedTasks(rows, tasks) {
+  const ended = new Set((tasks || []).filter((t) => FINISHED.has(t.state)).map((t) => t.id));
+  return rows.filter((row) => row.task && ended.has(row.task.id)).map((row) => row.task.id);
+}
+
 // The rows with the deck task that now works each card, by its badge: one started since the board was read counts before
 // it is read again. The deck starts no second task on such a card, so the runs and the spec its row allowed go.
 function workedRows(rows, badges) {
@@ -2403,7 +2410,7 @@ module.exports = {
   RESTARTS, RESTART_MINUTES,
   KINDS, kindChoices, projectPlace, taskForm, specPrompt, localPath, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
   taskCard, boardChoices, boardSource, boardHidden, boardProblems, heardReads, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, INSTALL_PROBLEMS, tokenStore, githubModel, boardCode, githubRequestKey, githubRequested,
-  RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, boardFilter, boardView, epicOf, epicOptions, boardBadges, workedRows, createRepos, boardCreate,
+  RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, boardFilter, boardView, epicOf, epicOptions, boardBadges, endedTasks, workedRows, createRepos, boardCreate,
   READINESS, readinessOf, BOARD_COMMANDS, boardMessage, runDestinations, runPlaces, bulkPlaces, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, epicRun, laneTickets, takeoverConfirm,
   TASK_ACTIONS, validTaskId, taskTabs, taskPage, worktreePath, findingPlace, FILE_SCHEME, filePath, parseFilePath, fileRoute,
   diffSides, changeItem, ticketTitle, PAGE_COMMANDS, pageMessage, LOG_LIMIT, logSession, logTail,

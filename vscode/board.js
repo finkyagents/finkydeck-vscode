@@ -166,7 +166,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
 
   function setUp(panel, key, filter) {
     const page = { key, panel, data: null, filter: model.boardFilter(filter), pending: new Map(), moving: new Map(), signins: new Map(), problem: "", unreadable: false,
-                   reads: 0, disposed: false, badges: "", timer: null };
+                   reads: 0, disposed: false, badges: "", ended: "", timer: null };
     pages.set(key, page);
     panel.iconPath = webview.icon(media);
     panel.webview.options = webview.options(media);
@@ -574,11 +574,16 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     for (const page of pages.values()) if (key === "*" || page.key === key) load(page);
   }
 
-  // A new read of /api/state: the deck badges follow the tasks. Re-sent only when one changed.
+  // A new read of /api/state: the deck badges follow the tasks. Re-sent only when one changed. A task the board still
+  // names that has ended has it read again, once, so that a read that fails is not repeated with every state.
   function stateChanged() {
+    const now = state();
     for (const page of pages.values()) {
       if (!page.data) continue;
       if (JSON.stringify(badgesOf(page.data.items)) !== page.badges) post(page);
+      const ended = model.endedTasks(page.data.items, now ? now.tasks : []).join();
+      if (ended && ended !== page.ended) load(page);
+      page.ended = ended;
     }
   }
 
