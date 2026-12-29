@@ -13,6 +13,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   **Open board** and **New task** are together at its bottom, which never covers a task. A limit that holds work says why
   and when it resets at the top. **Setup** moves below the tasks once it holds nothing to do, and the list of boards shows
   only where there are several.
+- The sidebar has one **Pause** or **Resume** button beside the deck's state, where a paused deck offered **Resume**
+  three times. **Settings**, **Restart the deck** and **Stop the deck** are in the **More** menu next to it, with **Force
+  stop** apart at its end. The deck's version, uptime, connection and pid are under **Deck details**, closed until you
+  open it.
 - A board tab now saves its grouping as `group`, and reads what an older version saved. For one release it
   also writes the old `lanes` key, so a tab opens grouped the same after a return to that version.
 - After a merge, the deck closes a parent issue whose sub-issues are now all completed, with a comment, and unblocks

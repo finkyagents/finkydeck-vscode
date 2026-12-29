@@ -4,7 +4,7 @@
 // (?theme=dark|light|hc|hc-light), gives the page a fake acquireVsCodeApi, and answers the view's messages the way
 // the extension host would: each view's messages pass the same check in the real model.js (loaded before
 // this file, with a `module` shim) that the extension gives them, and the board is laid out with it too.
-// ?variant= picks a made-up state (preview, paused, setup, stopped, slow, slow-start: slow since the window opened, polling, empty, one-board, restart, github, github-app, github-access, github-board, github-board-ended,
+// ?variant= picks a made-up state (preview, paused, setup, stopped, slow, slow-start: slow since the window opened, polling, unanswering, empty, one-board, restart, github, github-app, github-access, github-board, github-board-ended,
 // missing: Claude Code in use but not installed; copilot: nothing but Copilot in use; hold: Claude's window full),
 // ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves. ?stale=1 shows a board GitHub no longer
 // answers for, and ?state=<JSON> opens a view with the state VS Code kept for it (window.harness.state() gives it).
@@ -88,13 +88,14 @@
       updated: NOW - 86400 * (n + 1) })),
   ];
   for (const t of tasks) if (t.state_label === t.state) t.state_label = t.status;
+  const waits = (paused) => (paused ? "Paused: queued work starts after you resume the queue." : "Every slot is in use");
   const state = {
     tasks,
     projects: [{ name: "app", path: "/tmp/app", repo: "acme/app", workflows: { research: "", spec: "to-spec", decision: "decide" } }],
     deck: { pid: 48213, started: NOW - 3 * 3600 - 420, path: "~/.finkydeck/runtime/current", version: "0.4.0", managed: false },
     others: [{ id: "c0ffee12", name: "fix-typo", state: "running", kind: "interactive", cwd: "/tmp/docs-site" },
              { id: "beadfeed", name: "c0ffee", state: "idle", kind: "background", cwd: "/tmp/app" }],
-    runner: { paused: variant === "paused", slots: 3, in_use: 2, idle: 1, hold: null, queue_reason: "Every slot is in use", error: "", windows: [],
+    runner: { paused: variant === "paused", slots: 3, in_use: 2, idle: 1, hold: null, queue_reason: waits(variant === "paused"), error: "", windows: [],
               limits: { claude: [{ kind: "five_hour", used: 41, limit: 75, resets: NOW + 2 * 3600 }, { kind: "seven_day", used: 78, limit: 75, resets: NOW + 3 * 86400 }],
                         codex: [{ kind: "five_hour", used: 82, limit: 75, resets: NOW + 1500 }, { kind: "seven_day", used: 30, limit: 75, resets: NOW + 5 * 86400 }],
                         read_at: { claude: NOW - 200, codex: NOW - 2400 }, stale: { claude: false, codex: true },
@@ -146,20 +147,24 @@
   }
 
   function sidebarHost(raw) {
-    const live = variant === "stopped" || variant === "slow-start" ? null : variant === "empty" ? emptyWorkspace() : state;
+    // Read again after a command, as the empty workspace is a copy of the runner.
+    const read = () => (["stopped", "unanswering", "slow-start"].includes(variant) ? null : variant === "empty" ? emptyWorkspace() : state);
     const listed = variant === "empty" ? { boards: [], problems: [] } : variant === "one-board" ? { ...boardsAnswer, boards: boardsAnswer.boards.slice(0, 1) } : boardsAnswer;
-    const message = model.sidebarMessage(raw, { tasks: live ? live.tasks : [], boards: listed, github: github ? github.rows : [] });
+    const message = model.sidebarMessage(raw, { tasks: read()?.tasks ?? [], boards: listed, github: github ? github.rows : [] });
     if (!message) {
       harness.refused = (harness.refused || 0) + 1;
       return;
     }
+    const queue = message.command === "pause" || message.command === "resume";
+    if (queue) Object.assign(state.runner, { paused: message.command === "pause", queue_reason: waits(message.command === "pause") });
     if (message.command !== "ready" && message.command !== "pickBoard") {
       notice(`Runs ${message.command}${message.task ? ` for task #${message.task.id}` : ""}${message.key ? ` ${message.key}` : ""}`);
-      return;
+      if (!queue) return;
     }
     if (message.command === "pickBoard") board = message.key;
+    const live = read();
     toView({ command: "state", model: model.sidebarModel({
-      state: live, offline: variant.startsWith("slow") ? "slow" : live ? null : "stopped", error: "", url: "http://127.0.0.1:8770", now: NOW,
+      state: live, offline: variant.startsWith("slow") ? "slow" : live ? null : variant === "unanswering" ? "error" : "stopped", error: "", url: "http://127.0.0.1:8770", now: NOW,
       versions: { extension: "0.4.0" }, setup, link: variant === "polling" ? "polling" : "live", boards: listed, board, github }) });
   }
   let board = "acme/7";

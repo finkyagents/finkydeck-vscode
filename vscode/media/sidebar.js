@@ -5,7 +5,7 @@
 "use strict";
 
 (function () {
-  const { el, icon, button, meter, relTime, fullTime, menu, section, send, save, load, keepFocus } = window.DeckUI;
+  const { el, icon, button, meter, relTime, fullTime, menu, closeMenu, section, send, save, load, keepFocus } = window.DeckUI;
   const root = /** @type {HTMLElement} */ (document.getElementById("root"));
   // Both outlive each render, so a new snapshot leaves them where they are scrolled.
   const content = el("div", { class: "content" });
@@ -19,14 +19,13 @@
   const TONE = { running: "good", stopped: "idle", slow: "ask", reading: "idle", unanswering: "ask" };
   const LABEL = { running: "Running", stopped: "Stopped", slow: "Slow to answer", reading: "Connecting", unanswering: "Not answering" };
 
-  const ASKING = "VS Code keeps asking. The deck's log names slow requests; Force stop ends a deck that hangs.";
+  const ASKING = "VS Code keeps asking. The deck's log names slow requests; Force stop, under More, ends a deck that hangs.";
 
-  function deckMenu(anchor, deck, github) {
-    const items = [];
+  function deckItems(deck, github) {
+    const items = [{ label: "Settings", icon: "gear", run: () => send("openSettings") }];
     if (deck.status === "running") {
-      items.push(deck.paused ? { label: "Resume queue", icon: "play", run: () => send("resume") }
-                             : { label: "Pause new work", icon: "debug-pause", run: () => send("pause") });
       items.push({ label: "Restart the deck", icon: "debug-restart", run: () => send("restart") });
+      items.push({ label: "Stop the deck", icon: "debug-stop", run: () => send("stop") });
       items.push({ separator: true });
       items.push(...(github.signedIn
         ? [{ label: "Check GitHub access", icon: "github", run: () => send("githubCheck") },
@@ -36,15 +35,24 @@
         : !github.known ? [] // until the deck's sign-in is read, no one can say whether a sign-in could start
         : github.app === false ? [{ label: "Create GitHub App", icon: "github", run: () => send("githubCreateApp") }]
           : [{ label: "Sign in to GitHub", icon: "github", run: () => send("githubSignIn") }]));
-      items.push({ separator: true });
     }
+    if (!items[items.length - 1].separator) items.push({ separator: true });
     items.push({ label: "Show the deck's log", icon: "output", run: () => send("showLog") });
     items.push({ label: "Check setup", icon: "tools", run: () => send("doctor") });
     items.push({ label: "Add workspace folder as project", icon: "new-folder", run: () => send("addProject") });
     items.push({ label: "Refresh", icon: "refresh", run: () => send("refresh") });
+    // Apart from Stop, which lets the deck end by itself: this one ends its process.
     items.push({ separator: true });
     items.push({ label: "Force stop (by its pid)", icon: "close", run: () => send("forceStop") });
-    menu(anchor, items, "Deck");
+    return items;
+  }
+
+  let deckOpen = null; // the More menu last opened, and the names of what it offers
+  const names = (items) => items.map((item) => item.label || "-").join("\n");
+
+  function deckMenu(anchor, deck, github) {
+    const items = deckItems(deck, github);
+    deckOpen = { node: menu(anchor, items, "Deck"), names: names(items) };
   }
 
   function pips(deck) {
@@ -56,21 +64,30 @@
                                                            "data-wait": n >= used && n < used + waiting ? "" : null })));
   }
 
+  // What the process is, for when something is wrong with it.
+  function deckDetails(deck) {
+    return section("deck-details", "Deck details", { open: false, body: el("div", { class: "deck-facts" },
+      deck.version ? el("span", { text: `v${deck.version}` }) : null,
+      deck.uptime ? el("span", { text: `up ${deck.uptime}` }) : null,
+      deck.link ? el("span", { class: "link", "data-link": deck.link,
+                               title: deck.link === "live" ? "The deck tells VS Code what changed." : "No live connection to the deck: VS Code reads it every few seconds." },
+        icon(deck.link === "live" ? "radio-tower" : "sync", "small"), deck.link) : null,
+      deck.idle ? el("span", { text: `${deck.idle} waiting on you` }) : null,
+      deck.pid ? el("span", { title: deck.path || null, text: `pid ${deck.pid}` }) : null) });
+  }
+
   function deckStrip(deck, github) {
-    const more = button("More deck actions", (event) => deckMenu(/** @type {any} */ (event.currentTarget), deck, github),
-                        { kind: "icon", icon: "ellipsis" });
+    const more = button("More", (event) => deckMenu(/** @type {any} */ (event.currentTarget), deck, github), { title: "More deck actions" });
     more.setAttribute("aria-haspopup", "menu");
     more.dataset.key = "deck-more";
     const tools = [];
     if (deck.status === "running") {
-      tools.push(button(deck.paused ? "Resume queue" : "Pause new work", () => send(deck.paused ? "resume" : "pause"),
-                        { kind: "icon", icon: deck.paused ? "play" : "debug-pause" }));
-      tools.push(button("Restart the deck", () => send("restart"), { kind: "icon", icon: "debug-restart" }));
-      tools.push(button("Stop the deck", () => send("stop"), { kind: "icon", icon: "debug-stop" }));
+      const queue = deck.paused ? button("Resume", () => send("resume"), { kind: "", title: "Resume queue" })
+                                : button("Pause", () => send("pause"), { title: "Pause new work" });
+      queue.dataset.key = "deck-queue"; // one key for both, so the keyboard stays on it as the one becomes the other
+      tools.push(queue);
     }
-    const gear = button("FinkyDeck settings", () => send("openSettings"), { kind: "icon", icon: "gear" });
-    gear.dataset.key = "deck-settings";
-    tools.push(gear, more);
+    tools.push(more);
     const status = deck.slow ? "slow" : deck.status;
     const state = el("div", { class: "deck-state", "data-tone": TONE[status] },
       el("span", { class: "dot", "aria-hidden": "true" }),
@@ -78,20 +95,11 @@
       deck.status === "running" ? el("span", { class: "slots", title: "Slots in use: sessions, test runs and reviews. A session waiting on you holds none." },
         pips(deck), el("span", { text: `${deck.inUse} of ${deck.slots}` })) : null);
     const out = [el("div", { class: "deck-line" }, state, el("div", { class: "deck-tools" }, tools))];
-    if (deck.status === "running") {
-      out.push(el("div", { class: "deck-facts" },
-        deck.version ? el("span", { text: `v${deck.version}` }) : null,
-        deck.uptime ? el("span", { text: `up ${deck.uptime}` }) : null,
-        deck.link ? el("span", { class: "link", "data-link": deck.link,
-                                 title: deck.link === "live" ? "The deck tells VS Code what changed." : "No live connection to the deck: VS Code reads it every few seconds." },
-          icon(deck.link === "live" ? "radio-tower" : "sync", "small"), deck.link) : null,
-        deck.idle ? el("span", { text: `${deck.idle} waiting on you` }) : null,
-        deck.pid ? el("span", { title: deck.path || null, text: `pid ${deck.pid}` }) : null));
-    } else {
+    if (deck.status !== "running") {
       out.push(el("p", { class: "stopped-note", text: deck.status === "stopped" ? `Nothing answers at ${deck.url}.`
         : deck.status === "slow" ? `The deck at ${deck.url} did not answer in time. ${ASKING}`
         : deck.status === "reading" ? `Asking the deck at ${deck.url}.`
-        : `Something holds ${deck.url} but does not answer as the deck${deck.error ? `: ${deck.error}` : ""}. Force stop ends a deck that hangs.` }));
+        : `Something holds ${deck.url} but does not answer as the deck${deck.error ? `: ${deck.error}` : ""}. Force stop, under More, ends a deck that hangs.` }));
       if (deck.status === "stopped") out.push(button("Start the deck", () => send("start"), { kind: "", icon: "debug-start", extra: "wide" }));
     }
     if (deck.slow) out.push(el("div", { class: "callout", "data-tone": "ask" }, icon("watch"), el("p", { text: `The deck did not answer in time, so this is what it last said. ${ASKING}` })));
@@ -103,14 +111,14 @@
     }
     if (deck.paused) {
       out.push(el("div", { class: "callout", "data-tone": "ask" }, icon("debug-pause"),
-        el("div", {}, el("p", { text: "New work is paused. Running sessions carry on." }),
-          button("Resume queue", () => send("resume"), { kind: "link" }))));
+        el("p", { text: "New work is paused. Running sessions carry on." })));
     }
     const wait = (tone, label, why) => out.push(el("div", { class: "callout", "data-tone": tone }, icon("clock"), el("p", {}, el("strong", { text: `${label}: ` }), why)));
     if (deck.waits) wait("idle", deck.waitsLabel, deck.waits);
     if (deck.hold) wait("ask", deck.holdLabel, deck.hold);
     if (deck.codexHold) wait("ask", deck.codexWaits, deck.codexHold);
     if (deck.loopError) out.push(el("div", { class: "callout error" }, icon("error"), el("p", {}, el("strong", { text: "Loop error: " }), deck.loopError)));
+    if (deck.status === "running") out.push(deckDetails(deck));
     return el("header", { class: "deck", "aria-label": "Deck" }, out);
   }
 
@@ -299,6 +307,8 @@
       footer.replaceChildren(...[limits(m.deck), controls(m)].filter(Boolean));
       root.setAttribute("aria-busy", "false");
     }, { panes: ".content, .footer" });
+    // An open menu offers what applied when it opened. One that no longer does is closed, onto the new More.
+    if (deckOpen?.node.isConnected && deckOpen.names !== names(deckItems(model.deck, model.github || {}))) closeMenu();
     // The notes' box is new each time: the same notes stay where they were being read.
     if (was && noted && noted.textContent === was.textContent) noted.scrollTop = at;
     // What a session asks comes last: show the end of it.

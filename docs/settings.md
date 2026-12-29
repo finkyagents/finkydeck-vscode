@@ -12,7 +12,7 @@ lists every deck setting it has, with its default and a one-line help. It is gen
 
 ## Changing `config.toml`
 
-- **In VS Code:** **FinkyDeck: Settings** (the gear in the sidebar) opens a tab with four parts: Deck,
+- **In VS Code:** **FinkyDeck: Settings** (**Settings** under **More** in the sidebar) opens a tab with four parts: Deck,
   Projects, Board status and Extension. A field saves when you change it. A refused value shows its
   reason under the field and nothing is written.
 - **From a terminal:** `python3 -m deck config get` prints the file's path and its problems;
