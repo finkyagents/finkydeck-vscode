@@ -750,7 +750,8 @@ class BoardCallTest(ApiTest):
         self.assertEqual(self.edits(), [["acme/widgets#5", "+labels", ["kind:research"]],
                                         ["acme/widgets#5", "-labels", ["kind:implementation"]], ["acme/widgets#5", "+assignees", ["me"]]])
         self.assertEqual(tasks.get(run["id"])["board"], {"key": "acme/1", "project_id": "PVT_acme1", "item_id": "PVTI_5"})
-        self.assertEqual(self.card(call, 5)["task"], {"id": run["id"], "state": "queued", "state_label": "Queued", "waiting": False})
+        self.assertEqual(self.card(call, 5)["task"], {"id": run["id"], "state": "queued", "state_label": "Queued", "waiting": False,
+                                                      "rate_limited": False, "review_hold": False})
         self.assertEqual(call("/api/board/run", "POST", {"item": "PVTI_5", "kind": "research"}),
                          (409, {"error": f"Task #{run['id']} is already working issue #5"}))
 
