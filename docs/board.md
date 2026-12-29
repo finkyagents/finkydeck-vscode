@@ -125,6 +125,9 @@ than 12 to start, **Run ready** and **Keep going** on the card or the band open 
 every title before you press either there. The drawer and the question mark a ticket the filter hides, and one in
 another milestone than the one you filter by or, without that filter, than the epic's. The drawer also marks a
 ticket that Keep going leaves out because it already had a deck task, and Keep going's question does not name it.
+On an epic with more than one batch holds, the drawer also lists the further ready tickets that Keep going has to
+start. While the deck cannot read its task history, the drawer and the question say that Keep going starts nothing
+until it can.
 
 With no ticket to start, the card and the band say **None ready**. Press it, or open the epic: the drawer then
 gives the reason for each open sub-issue, such as a blocker, the `guarded` label, a task that is

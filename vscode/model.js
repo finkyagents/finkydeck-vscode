@@ -1420,26 +1420,30 @@ function whyNot(row) {
 
 // What Run ready on an epic starts: `batch`, at most READY_MOST tickets, `beyond`, how many more wait for another press,
 // and `left` as laneTickets has it. The batch is the whole epic's, so each ticket's `note` says when the filter `f`
-// hides it, and its milestone when that is not the one filtered by or, without such a filter, the epic's. `skips`
-// holds the items Keep going never starts, marked `skipped`; `long` says the batch is more than a question names.
+// hides it, and its milestone when that is not the one filtered by or, without such a filter, the epic's. `keep` is
+// every ticket Keep going has to start, uncapped: all that can start but those in `skips`, the items it never starts,
+// which `batch` marks `skipped`. `unknown` says the deck cannot tell which those are (`skips` is null); `long`, that
+// the batch is more than a question names.
 function runOf(epic, children, f, viewer, skips = []) {
   const { batch, left } = laneTickets(children);
   const milestone = f.milestone || epic.milestone;
   const note = (row) => [keepsCard(row, f, viewer) ? "" : "hidden by the filter",
                          !milestone || row.milestone === milestone ? "" : row.milestone ? `milestone ${row.milestone}` : "no milestone"].filter(Boolean).join(", ");
-  const offered = batch.slice(0, READY_MOST).map((t) => ({ ...t, note: note(children.find((row) => row.item === t.item)),
-                                                          ...(skips.includes(t.item) ? { skipped: true } : {}) }));
-  return { batch: offered, beyond: Math.max(0, batch.length - READY_MOST), left, long: offered.length > NAMED_MOST };
+  const skipped = new Set(skips || []);
+  const noted = batch.map((t) => ({ ...t, note: note(children.find((row) => row.item === t.item)), ...(skipped.has(t.item) ? { skipped: true } : {}) }));
+  const offered = noted.slice(0, READY_MOST);
+  return { batch: offered, beyond: Math.max(0, batch.length - READY_MOST), keep: noted.filter((t) => !t.skipped), unknown: skips === null, left,
+           long: offered.length > NAMED_MOST };
 }
 
 /**
- * runOf for an epic of the board a panel holds; with `without`, for those of its tickets alone that are not in it.
- * @param {any} epic @param {{ rows?: any[], fields?: any, filter?: any, viewer?: string | null }} board @param {string[]} [without]
+ * runOf for an epic of the board a panel holds.
+ * @param {any} epic @param {{ rows?: any[], fields?: any, filter?: any, viewer?: string | null }} board @param {string[] | null} [skips]
  */
-function epicRun(epic, { rows, fields, filter, viewer }, without = []) {
+function epicRun(epic, { rows, fields, filter, viewer }, skips) {
   const [all, key] = [rows || [], ownKey(epic)];
-  const under = key && epic.sub && epic.sub.total ? all.filter((r) => epicOf(r) === key && !without.includes(r.item)) : [];
-  return runOf(epic, under, filterInForce(boardFilter(filter), all, fields), viewer);
+  const under = key && epic.sub && epic.sub.total ? all.filter((r) => epicOf(r) === key) : [];
+  return runOf(epic, under, filterInForce(boardFilter(filter), all, fields), viewer, skips);
 }
 
 // With Group by epic and By readiness, an epic's band has these columns in place of the Status ones, each
@@ -1625,7 +1629,7 @@ function epicBands(all, f, { epics, columns, columnOf, rank, cap }) {
  * away (counted in `folded`) unless `finished`, or the filter names one epic.
  * `doneStatus` is the Status a merge sets on this board (the deck's done_status), where a closed issue belongs.
  * @param {any[]} rows @param {any} filter
- * @param {{ fields?: any, viewer?: string | null, doneShown?: number, laneDoneShown?: number, doneStatus?: string, keepSkips?: string[] }} context
+ * @param {{ fields?: any, viewer?: string | null, doneShown?: number, laneDoneShown?: number, doneStatus?: string, keepSkips?: string[] | null }} context
  */
 function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneDoneShown = LANE_DONE_SHOWN, doneStatus, keepSkips } = {}) {
   const cap = Number.isInteger(doneShown) && doneShown > 0 ? doneShown : DONE_SHOWN;
@@ -1889,10 +1893,12 @@ function boardReadyConfirm(epic, tickets, where = "", beyond = 0) {
 }
 
 // The question before Keep going is switched on: from then on the deck starts this epic's ready tickets
-// by itself, with no question each time. `run` is epicRun's: what can start at once.
+// by itself, with no question each time. `run` is epicRun's: its `keep` is what there is to start now.
 /** @param {any} epic @param {any} max @param {string} [where] @param {any} [run] */
-function keepGoingConfirm(epic, max, where = "", run = { batch: [], beyond: 0 }) {
-  const now = run.batch.length ? `Ready now:\n${batchLines(run.batch)}${run.beyond ? `\nand ${run.beyond} after them` : ""}` : "No ticket can start now.";
+function keepGoingConfirm(epic, max, where = "", run = { keep: [], unknown: false }) {
+  const head = run.unknown ? "The deck cannot read its task history, so Keep going starts nothing until it can. It then leaves out " +
+    "each ticket that already had a deck task.\nReady now:" : "Ready now:";
+  const now = run.keep.length ? `${head}\n${batchLines(run.keep)}` : "No ticket can start now.";
   return `Keep going on ${epic.repo} #${epic.number}?\n${epic.title}\n\n` +
          "From now on the deck starts this epic's ready tickets by itself, as Run ready would, without asking each time: " +
          `it assigns each to you and queues it as a Development task, keeping at most ${max} of them queued or working. ` +

@@ -221,13 +221,15 @@
   function epicStart(item) {
     const actions = epicActions(item, "drawer");
     if (!actions) return null;
-    const { batch, beyond, left } = shown.view.subs[item].run;
+    const { batch, beyond, keep, unknown, left } = shown.view.subs[item].run;
     const kept = (shown.keepGoing || {})[item];
     const last = lastKept(kept);
     const list = (tickets, label, more) => el("ul", { class: "subs", "aria-label": label }, tickets.map((t) => el("li", { "data-start": "" },
       keyed(button(`#${t.number} ${t.title}`, () => openDrawer(t.item), { kind: "link", title: `Open #${t.number}` }), `drawer-start-${t.item}`),
       more(t) ? el("span", { class: "muted", text: more(t) }) : null)));
     const n = batch.length;
+    const listed = new Set(batch.map((t) => t.item));
+    const further = keep.filter((t) => !listed.has(t.item)); // ready, past what one Run ready names
     return el("div", { class: "epic-start" }, el("h3", { text: "Start its tickets" }),
       el("div", { class: "drawer-actions" }, actions),
       kept ? el("p", { role: "status" }, `Keep going is on. ${last ? `Last: ${last.text} (${relTime(last.at)})` : "It has started nothing yet."}`) : null,
@@ -236,6 +238,9 @@
            beyond ? el("p", { text: `${beyond} more can start with another Run ready.` }) : null]
         : left.length ? [el("p", { text: "Run ready can start no ticket of this epic now:" }), list(left, "Why each ticket cannot start", (t) => t.why)]
           : el("p", { text: `Run ready can start no ticket: no open sub-issue is ${shown.partial ? "among the cards read" : "on this board"}.` }),
+      unknown ? el("p", { text: "The deck cannot read its task history, so Keep going starts nothing until it can. It then leaves out each ticket that already had a deck task." }) : null,
+      further.length ? [el("p", { text: "Keep going also starts these, which are ready now, past Run ready's cut:" }),
+        list(further, "Further tickets Keep going starts", (t) => t.note)] : null,
       el("p", { class: "muted", text: "Keep going also starts the tickets that become ready later, such as after a merge, without asking again. You still review and merge each pull request." }));
   }
 

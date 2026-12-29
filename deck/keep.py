@@ -134,11 +134,12 @@ def had_task(cfg, all_tasks):
 
 def skipped(cfg, rows):
     """The items of the board rows Keep going never starts, for the question before it is switched on.
-    While the retired issues cannot be read it starts nothing, so then every row is one."""
+    None while the task history cannot be read: Keep going starts nothing then, and which rows had a task
+    is not known."""
     try:
         had = had_task(cfg, tasks.load_all())
     except (OSError, ValueError):
-        return [row["item"] for row in rows]
+        return None
     return [row["item"] for row in rows if ((row.get("repo") or "").lower(), row.get("number")) in had]
 
 
