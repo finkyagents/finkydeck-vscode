@@ -14,7 +14,10 @@ main { max-width: 1040px; display: grid; gap: var(--space-5); }
 .run-details summary:hover { color: var(--vscode-foreground); }
 .run-details .notes { margin-top: var(--space-3); }
 .facts { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); color: var(--muted); overflow-wrap: anywhere; }
-.actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
+.facts .codicon { margin-right: var(--space-2); }
+
+/* The one row of decisions, between the tabs and what the shown one says. */
+.decisions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 
 .panel { display: grid; gap: var(--space-3); align-content: start; }
 .panel:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 4px; }
