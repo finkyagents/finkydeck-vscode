@@ -13,7 +13,8 @@
   let drawerItem = load().drawer || "";
   // The toolbar's button whose controls show under it: "filters", "view" or "" for neither.
   let panelOpen = load().filtersOpen === true ? "filters" : load().viewOpen === true ? "view" : "";
-  let asked = null; // the filter this tab last sent; only the tab changes it, so an answer to an earlier one is behind
+  let asked = null; // the filter as this tab has changed it; only the tab does, so an answer to an earlier change is behind
+  let switching = null; // from a pick until that board's filter arrives: { key, patch: what was changed meanwhile }
   let adding = null; // the column the add form is open in: { id, draft, errors, busy, alert }
   let problem = "";
   const pending = new Map(); // item -> the column it was dropped in, until the extension answers
@@ -31,8 +32,10 @@
 
   function setFilter(patch) {
     asked = { ...filter(), ...patch };
+    if (switching) Object.assign(switching.patch, patch);
     save({ filter: asked });
-    send("filter", { filter: asked });
+    // Only the change: until a picked board's filter arrives, the rest of this tab's is the other board's.
+    send("filter", { filter: patch });
   }
 
   const rowOf = (item) => {
@@ -583,7 +586,7 @@
     const v = shown.view;
     const f = filter();
     const pick = el("select", { class: "input", "aria-label": "Board", "data-key": "board-pick",
-                                on: { change: () => send("pick", { key: pick.value }) } },
+                                on: { change: () => { switching = { key: pick.value, patch: {} }; send("pick", { key: pick.value }); } } },
       shown.boards.map((b) => el("option", { value: b.key, text: b.title })));
     pick.value = shown.key;
     const search = el("input", { class: "input", type: "search", placeholder: "Search by number or title", "aria-label": "Search cards",
@@ -874,7 +877,9 @@
       }
       render();
     } else if (message.command === "filter") { // another board was picked, with View choices of its own
-      asked = message.filter;
+      // What was changed since the pick reaches the extension after it wrote this, so it goes on top.
+      asked = switching && switching.key === message.key ? { ...message.filter, ...switching.patch } : message.filter;
+      if (switching && switching.key === message.key) switching = null;
       save({ key: message.key, filter: asked }); // both, so that a reload cannot give them to the other board
     } else if (message.command === "detail") {
       if (message.row && message.row.item === drawerItem) {

@@ -1821,6 +1821,12 @@ function boardCreate(form, { rows, fields, repos, key }) {
 const BOARD_COMMANDS = new Set(["ready", "refresh", "filter", "pick", "detail", "move", "priority", "run", "runReady", "keepGoing", "spec", "create", "openTask",
   "attach", "openUrl", "openProject", "addProject", "widen"]);
 
+function patched(filter, patch) {
+  const { group, ...rest } = filter || {};
+  // `lanes` alone says the grouping too, so the filter's own `group` must not override it.
+  return { ...rest, group: patch && patch.lanes !== undefined ? undefined : group, ...patch };
+}
+
 // A message from a board's webview, checked against the board the panel holds: an item must be one of
 // its rows and allow what is asked, an option one of its fields', a board one the deck listed.
 /** @param {{ rows: any[], fields: any, boards?: any, repos?: string[], key?: string, hidden?: any, filter?: any, viewer?: any }} board @returns {any} */
@@ -1829,7 +1835,9 @@ function boardMessage(message, board) {
   const { command } = message;
   if (command === "ready" || command === "filter") {
     const group = message.filter ? message.filter.group : undefined;
-    return group === undefined || GROUPS.includes(group) ? { command, filter: boardFilter(message.filter) } : null;
+    if (group !== undefined && !GROUPS.includes(group)) return null;
+    // "ready" sends a tab's whole filter; "filter" only what changed, which goes over the panel's own.
+    return { command, filter: boardFilter(command === "ready" ? message.filter : patched(board.filter, message.filter)) };
   }
   if (["refresh", "addProject", "openProject"].includes(command)) return { command };
   if (command === "widen") return (boardHidden(board.hidden) || { widen: false }).widen ? { command } : null;
