@@ -111,8 +111,8 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   `Alt+→`. A move changes only the card's Status: it starts, accepts and merges no task, and the card keeps its parent
   epic. While you drag, the columns that take the card are outlined. Its own column is not, nor is another epic's band
   when you group by epic. The card moves at once and goes back if GitHub refuses. One notice then says where it went,
-  also after several quick moves, and has **Undo**, which puts the card back where it was before them. Undo
-  first checks that the board tab still shows the card where the move put it. A change made on GitHub
+  also after several quick moves, and has **Undo**, which puts the card back where it was before them. Quick
+  moves that end where the card began have no **Undo**. Undo first checks that the board tab still shows the card where the move put it. A change made on GitHub
   that the tab has not read yet is not seen, and Undo can overwrite it. Priority has the same Undo.
 - **The drawer:** click a card, or press Enter. It says first which deck task works the card, why that task
   waits and when a usage limit resets, where the deck knows it, or what blocks the card. Under that is the

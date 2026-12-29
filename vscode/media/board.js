@@ -167,8 +167,12 @@
 
   // --- Moves: dropped or chosen, shown at once, sent to the extension, put back if refused.
 
-  // The column a card is in as the person sees it: the one it was dropped in, until the extension answers.
-  const columnOf = (row) => (pending.has(row.item) ? pending.get(row.item) : row.status_id) || null;
+  // The column a card is in as the person sees it: the one it was dropped in, until the extension answers. A Status
+  // the board's options lack is shown in No status.
+  const columnOf = (row) => {
+    const id = pending.has(row.item) ? pending.get(row.item) : row.status_id;
+    return shown.fields.status.some((o) => o.id === id) ? id : null;
+  };
 
   function move(item, statusId) {
     const row = rowOf(item);
@@ -182,7 +186,7 @@
   function moveMenu(row) {
     if (!row.actions.includes("move")) return [];
     const columns = [...(shown.view.columns.some((c) => c.id === null) ? [{ id: null, name: "No status" }] : []), ...shown.fields.status];
-    return columns.map((c) => ({ label: c.name, value: c.id, checked: (row.status_id || null) === c.id, run: () => move(row.item, c.id) }));
+    return columns.map((c) => ({ label: c.name, value: c.id, checked: columnOf(row) === c.id, run: () => move(row.item, c.id) }));
   }
   const moveLabel = (row) => `Move #${row.number || ""} to`;
 

@@ -322,7 +322,7 @@
         Object.assign(row, { status_id: message.statusId, status: option ? option.name : null });
         postBoard();
         toView({ command: "moved", item: row.item });
-        if (raw.undo || burst.count) return undefined;
+        if (raw.undo || burst.count || burst.back === message.statusId) return undefined;
         if (await notice(model.boardMoved(`#${row.number}`, name(message.statusId)), ["Undo"]) !== "Undo") return undefined;
         if (moving.has(row.item) || row.status_id !== message.statusId) return notice(`#${row.number} was not put back: it has changed since. It stays as the board shows it.`);
         return boardHost({ command: "move", item: row.item, status_id: burst.back, undo: true });
