@@ -99,9 +99,9 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   that the tab has not read yet is not seen, and Undo can overwrite it. Priority works the same way.
 - **The drawer:** click a card, or press Enter. It says first which deck task works the card, why that task
   waits and when a usage limit resets, where the deck knows it, or what blocks the card. Under that is the
-  likeliest action: **Attach** while the task's session asks you something, **Review task** when the work is
-  ready, which only opens the task's page, else **Open task**. A card with no task has the run of its kind
-  instead. **More** has the other runs the deck allows, **Attach** where the session can be opened,
+  likeliest action: **Attach** while the task's session asks you something and can be opened, **Review task**
+  when the work is ready, which only opens the task's page, else **Open task**. A card with no task has the run
+  of its kind instead (a spike runs as development), where the deck allows that run. **More** has the other runs the deck allows, **Attach** where the session can be opened,
   **Move to…**, **Priority…** and **Open on GitHub**. Below are the card's Status, Priority, labels, assignees,
   blockers, parent, sub-issues, pull requests and description. `Escape` closes the menu, then the drawer.
   An epic's drawer lists all its sub-issues on the board, whatever the filters hide, and starts its tickets

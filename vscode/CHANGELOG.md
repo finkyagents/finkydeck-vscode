@@ -5,7 +5,8 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 ## Unreleased
 
 - A card's drawer starts with its deck task: why it waits, and when a usage limit resets where the deck knows it. Under
-  that is one action, **Attach**, **Review task** or **Open task**, or the run of the card's kind where no task works it.
+  that is one action, **Attach**, **Review task** or **Open task**, or, where no task works it, the run of the card's kind
+  if the deck allows it.
   The other runs, **Move to…**, **Priority…** and **Open on GitHub** are now in **More**. **Attach** shows only where the
   session can be opened, and a card that a task works offers no second run. See
   [Acting on a card](../docs/board.md#acting-on-a-card).

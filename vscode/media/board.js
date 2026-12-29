@@ -170,13 +170,13 @@
   function moveMenu(row) {
     if (!row.actions.includes("move")) return [];
     const columns = [...(shown.view.columns.some((c) => c.id === null) ? [{ id: null, name: "No status" }] : []), ...shown.fields.status];
-    return columns.map((c) => ({ label: c.name, checked: (row.status_id || null) === c.id, run: () => move(row.item, c.id) }));
+    return columns.map((c) => ({ label: c.name, value: c.id, checked: (row.status_id || null) === c.id, run: () => move(row.item, c.id) }));
   }
   const moveLabel = (row) => `Move #${row.number || ""} to`;
 
   function priorityMenu(row) {
     if (!row.actions.includes("priority") || !shown.fields.priority.length) return [];
-    return [...shown.fields.priority.map((o) => ({ label: o.name, checked: row.priority_id === o.id, run: () => send("priority", { item: row.item, option: o.id }) })),
+    return [...shown.fields.priority.map((o) => ({ label: o.name, value: o.id, checked: row.priority_id === o.id, run: () => send("priority", { item: row.item, option: o.id }) })),
             { separator: true }, { label: "No priority", checked: !row.priority_id, run: () => send("priority", { item: row.item, option: null }) }];
   }
 
@@ -186,7 +186,7 @@
 
   // The menu open under a button of the drawer, its choices worked out from the card (`choices(row)`), or null.
   let opened = null;
-  const offered = (items) => JSON.stringify(items.map((item) => [item.label, item.checked]));
+  const offered = (items) => JSON.stringify(items.map((item) => [item.label, item.checked, item.value]));
   function drawerMenu(key, label, choices) {
     const row = rowOf(drawerItem), anchor = at(key);
     const items = row && anchor ? choices(row) : [];
@@ -647,7 +647,7 @@
       const attach = { name: "attach", label: "Attach", icon: "terminal", run: ask("attach"), lead: true };
       return !b || !b.attach ? [open] : b.waiting ? [attach, open] : [open, attach];
     }
-    const own = { research: "research", implementation: "dev", decision: "decision" }[row.kind] || "";
+    const own = { research: "research", implementation: "dev", spike: "dev", decision: "decision" }[row.kind] || "";
     const quiet = !own || ["blocked", "parked"].includes(standing(row));
     const runs = [["research", "Research", "search"], ["dev", "Implement", "play"], ["decision", "Decision", "law"]]
       .filter(([kind]) => row.actions.includes(kind))

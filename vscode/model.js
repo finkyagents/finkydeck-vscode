@@ -1725,8 +1725,8 @@ function subIssues(all, statuses, doneStatus, f, viewer, skips) {
 // task without reading the board again: item id -> { id, state, label, tone, ... }. tone is ui.css's:
 // "run" (a pulse), "ask" (it waits on you), "good" (ready or a PR open), "idle" (queued). For the drawer, `status`
 // is the deck's line on where the task stands, with why it waits and until when; `wait`, what the queue waits for
-// while the task is in it (`queue`, the runner's queue_reason); `attach`, whether its session can be opened now.
-function boardBadges(rows, tasks, queue = "") {
+// while the task is in the queue (its own queue_reason); `attach`, whether its session can be opened now.
+function boardBadges(rows, tasks) {
   /** @type {Record<string, { id: number, state: string, label: string, tone: string, status: string, wait: string, waiting: boolean, attach: boolean }>} */
   const badges = {};
   const open = (tasks || []).filter((t) => !FINISHED.has(t.state));
@@ -1738,7 +1738,7 @@ function boardBadges(rows, tasks, queue = "") {
       : task.state === "working" || CHECKING.has(task.state) ? "run"
         : ["ready", "pr_open"].includes(task.state) ? "good" : "idle";
     const label = task.waiting ? "Waits on you" : task.state_label || task.state;
-    badges[row.item] = { id: task.id, state: task.state, label, tone, status: task.status || label, wait: (task.state === "queued" && queue) || "",
+    badges[row.item] = { id: task.id, state: task.state, label, tone, status: task.status || label, wait: (task.state === "queued" && task.queue_reason) || "",
                          waiting: Boolean(task.waiting), attach: Boolean(task.attachable && validSession(task.session_id)) };
   }
   return badges;

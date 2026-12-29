@@ -89,7 +89,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   // The deck task that now works each card, from the latest state.
   function badgesOf(items) {
     const now = state();
-    return model.boardBadges(items, now ? now.tasks : [], now && now.runner ? now.runner.queue_reason : "");
+    return model.boardBadges(items, now ? now.tasks : []);
   }
 
   function post(page, extra = {}) {
@@ -244,6 +244,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
         return post(page);
       case "refresh":
         await list(true);
+        await refresh(); // a task held here may have ended since: it must not outlive the board read now
         return load(page);
       case "pick": {
         const other = pages.get(message.key);
