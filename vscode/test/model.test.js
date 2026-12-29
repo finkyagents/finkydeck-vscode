@@ -440,7 +440,7 @@ test("board filters: search, me or unassigned, kind, priority, milestone and epi
   assert.equal(model.boardFilter({ epic: "9" }).epic, "");  // a bare number names no one epic
   assert.deepEqual(model.boardFilter({ q: 5, assignee: "boss", epic: "x", lanes: "yes", extra: 1, laneDone: "o/fund#4", finished: 1, readiness: "on" }),
                    { q: "", assignee: "", kind: "", priority: "", milestone: "", epic: "", lanes: false, allDone: false, laneDone: [], finished: false,
-                     readiness: false, group: "status", showDone: true, needs: false });
+                     readiness: false, group: "status", showDone: true, compact: false, needs: false });
   assert.deepEqual(model.boardFilter({ laneDone: ["o/fund#4", "none", "o/fund#4", "4", 7, "<b>#1"] }).laneDone, ["o/fund#4", "none"]);
   const values = model.boardView(rows, {}, { fields }).values;
   assert.deepEqual([values.kind, values.priority, values.milestone, values.epic],
@@ -474,6 +474,7 @@ test("a board is laid out alike from either saved shape of its grouping", () => 
 test("Show done is on unless a saved view turned it off, and off marks the completed columns hidden with their cards and limits intact", () => {
   for (const saved of [undefined, {}, { showDone: true }, { showDone: "no" }, { showDone: 0 }]) assert.equal(model.boardFilter(saved).showDone, true, JSON.stringify(saved));
   assert.equal(model.boardFilter({ showDone: false }).showDone, false);
+  assert.deepEqual([undefined, "yes", 1, true].map((compact) => model.boardFilter({ compact }).compact), [false, false, false, true]);
   const done = { status_id: "s-done", status: "Done", state: "CLOSED" };
   const rows = [card(1, { sub: { total: 3, completed: 2 } }), card(2, { parent: { number: 1, title: "One" } }),
                 ...[11, 12].map((n) => card(n, { ...done, parent: { number: 1, title: "One" } })),

@@ -87,20 +87,28 @@ function rule(/** @type {string} */ css, /** @type {string} */ selector) {
   return found[1];
 }
 
-test("a board card's header shortens a long repository name and keeps the task badge whole", () => {
+test("a board card's top line shortens a long repository name on a row of its own, and cuts neither kind nor priority", () => {
   const css = read(path.join(root, "media", "board.css"));
   const top = rule(css, ".bcard-top");
-  // The name and badge share one row only in a flex header; without it the min-width and flex rules below do nothing.
-  assert.match(top, /display: flex/, "the header lays out the name and badge as one row");
-  assert.match(top, /min-width: 0/, "the header is no wider than its card");
+  // Only a flex line that wraps gives a long name its own row; without it the rules below squeeze the name to nothing.
+  assert.match(top, /display: flex/);
+  assert.match(top, /flex-wrap: wrap/);
+  assert.match(top, /min-width: 0/, "the line is no wider than its card");
   const repo = rule(css, ".bcard-top .repo");
   assert.match(repo, /min-width: 0/, "the name can shrink below its text's width");
   assert.match(repo, /overflow: hidden/, "the name's overflow is cut off at the ellipsis");
   assert.match(repo, /text-overflow: ellipsis/);
   assert.match(repo, /white-space: nowrap/);
-  assert.match(rule(css, ".bcard-top .badge"), /flex: none/, "the badge never shrinks past its border");
-  // The shortened name can still be read in full on hover.
+  assert.match(rule(css, ".bcard-top .priority"), /flex: none/, "the priority never shrinks");
+  // The shortened name can still be read in full on hover, and in the card's drawer.
   assert.match(read(path.join(root, "media", "board.js")), /el\("span", \{ class: "repo", title: row\.repo,/);
+});
+
+test("compact spacing sets only distances, so that a card says the same in both", () => {
+  const css = read(path.join(root, "media", "board.css"));
+  const rules = [...css.matchAll(/^\.board\[data-compact\][^{]*\{([^}]*)\}/gm)].flatMap(([, body]) => body.split(";").map((line) => line.split(":")[0].trim()).filter(Boolean));
+  assert.ok(rules.length);
+  assert.deepEqual(rules.filter((name) => !/^(gap|padding|margin|margin-bottom|min-height|line-height)$/.test(name)), []);
 });
 
 test("the deck's notice about a board passes from the extension to the board, which shows it as a note, not an error", () => {

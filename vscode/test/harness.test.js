@@ -133,6 +133,14 @@ test("the harness's board has a card whose long repository name sits beside a de
   assert.ok(long, "a card with a long repository name has a task badge");
 });
 
+test("the harness's board has a title too long for its card, on one with no priority", async () => {
+  const { toView, send } = page("board");
+  send({ command: "ready", filter: {} });
+  await until(() => toView.some((m) => m.command === "board"));
+  const rows = toView.find((m) => m.command === "board").view.columns.flatMap((/** @type {any} */ c) => c.rows);
+  assert.ok(rows.some((/** @type {any} */ r) => r.title.length > 150 && !r.priority));
+});
+
 test("the harness's board opens the task on a card it began after the board was read, and refuses a second run", async () => {
   const { harness, send } = page("board");
   send({ command: "run", item: "PVTI_7", kind: "dev" });

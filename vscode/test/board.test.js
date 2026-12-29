@@ -794,13 +794,13 @@ function memento() {
 
 test("another board picked in a tab opens with its own View choices, under the tab's filters", async (t) => {
   const { kept, globalState } = memento();
-  const closed = { group: "status", lanes: false, readiness: false, showDone: true };
+  const closed = { group: "status", lanes: false, readiness: false, showDone: true, compact: false };
   await globalState.update("finkydeck.boardDisplays", { "solo/5": closed });
   const board = await filtering(t, () => finishedWork(), {}, { globalState });
   await board.view("group", "epic");
   await board.view("done", false);
   await board.choose("epic", "solo/notes#1");
-  const source = { group: "epic", lanes: true, readiness: false, showDone: false };
+  const source = { group: "epic", lanes: true, readiness: false, showDone: false, compact: false };
   const pickBoard = async (/** @type {string} */ key) => {
     board.at("board-pick").value = key;
     board.at("board-pick").on.change();
@@ -818,7 +818,7 @@ test("another board picked in a tab opens with its own View choices, under the t
 
 test("a search sent before a picked board's reply arrives keeps that board's View choices, and the search", async (t) => {
   const { kept, globalState } = memento();
-  const closed = { group: "status", lanes: false, readiness: false, showDone: true };
+  const closed = { group: "status", lanes: false, readiness: false, showDone: true, compact: false };
   await globalState.update("finkydeck.boardDisplays", { "solo/5": closed });
   const board = await filtering(t, () => finishedWork(), {}, { globalState });
   await board.view("group", "epic");
@@ -1593,4 +1593,102 @@ test("an Undo writes nothing once the card has moved on or another sign-in no lo
   await board.undo(board.said[2]);
   assert.match(board.said[3].text, /^#29 was not put back: the board does not show it now/);
   assert.deepEqual([board.sent.length, board.where(5)], [2, "Backlog"]);
+});
+
+// A board of the states a card can be in, as its lines say them: `line(n)` is one card's top line, title and status line.
+const states = [
+  { ...mine(1), title: "Ready to start", labels: ["kind:implementation"], priority: "Low", flow: { state: "ready", blockers: [], batch: true } },
+  { ...mine(2), title: "A session asks", labels: ["kind:research"], priority: "Urgent", task: { id: 41, state: "working" } },
+  { ...mine(3), title: "Tests run", priority: "Medium", size: "M", issue_type: "Bug", task: { id: 42, state: "testing" }, flow: { state: "ready", blockers: [], guarded: true },
+    prs: [{ number: 90, state: "OPEN" }] },
+  { ...mine(4), title: "Waits for others", priority: "High", flow: { state: "blocked", blockers: [{ number: 1, state: "OPEN" }, { number: 2, state: "OPEN" }, { number: 3, state: "OPEN" }] } },
+  { ...mine(5), title: "Has its own run", flow: { state: "ready", blockers: [], guarded: true } },
+  { ...mine(6), title: "Set aside", flow: { state: "parked", blockers: [] } },
+  { ...mine(7), title: "Closed too early", state: "CLOSED" },
+  { ...mine(8), title: "Has parts", sub: { total: 3, completed: 1 } }];
+const stateFields = { status: day.fields.status, priority: { options: ["Urgent", "High", "Medium", "Low"].map((name, n) => ({ id: `p${n}`, name })) } };
+const stateTasks = [work({ id: 41, waiting: true }), work({ id: 42, issue: 3, state: "testing", state_label: "Running tests" })];
+async function carded(/** @type {any} */ t, /** @type {any} */ saved = {}, /** @type {any} */ project = {}, /** @type {any[]} */ rows = states, /** @type {any} */ wiring = {}) {
+  const answer = { ...soloBoard(...rows), fields: stateFields };
+  const board = await filtering(t, () => ({ ...answer, project: { ...answer.project, ...project } }), saved, { state: () => ({ tasks: stateTasks, projects: [], runner: {} }), ...wiring });
+  const text = (/** @type {any} */ node) => (node ? node.textContent.replace(/\s+/g, " ").trim() : "");
+  const part = (/** @type {number} */ number, /** @type {string} */ name) => board.at(`card-PVTI_${number}`).within().find((/** @type {any} */ node) => node.attributes.class === name);
+  return { ...board, part, line: (/** @type {number} */ number) => ["bcard-top", "bcard-title", "bcard-status"].map((name) => text(part(number, name))),
+           icons: (/** @type {number} */ number, /** @type {string} */ name) => part(number, name).within().map((/** @type {any} */ node) => /codicon-(\S+)/.exec(node.attributes.class || "")?.[1]).filter(Boolean) };
+}
+
+test("a card says its kind, priority and where it stands in words, each state beside an icon, and nothing for a priority it lacks", async (t) => {
+  const board = await carded(t);
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8].map(board.line), [
+    ["#1 Implementation Low priority", "Ready to start", "Ready"],
+    ["#2 Research Urgent priority", "A session asks", "Waits on you · task #41"],
+    ["#3 Bug Medium priority", "Tests run", "Running tests · task #42 Guarded #90"],
+    ["#4 High priority", "Waits for others", "Blocked by #1, #2 +1"],
+    ["#5", "Has its own run", "Ready Guarded"],
+    ["#6", "Set aside", "Parked"],
+    ["#7", "Closed too early", "Closed"],
+    ["#8 Epic", "Has parts", "1/3"]]);
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7].map((n) => board.icons(n, "bcard-status")), [["play"], ["question"], ["circle-filled", "shield", "git-pull-request"],
+    ["circle-slash"], ["play", "shield"], ["debug-pause"], ["issue-closed"]]);
+  assert.equal(new Set([1, 2, 3, 4].map((n) => board.icons(n, "bcard-top")[0])).size, 4, "each priority has a shape of its own");
+  assert.ok(!board.root.within().some((node) => node.attributes.class === "card bcard" && node.within().some((/** @type {any} */ inner) => /\bchip\b/.test(inner.attributes.class || ""))));
+});
+
+test("a focused card's name says what its lines show, and its drawer still has the size, the type and the pull request", async (t) => {
+  const board = await carded(t);
+  const name = (/** @type {number} */ number) => board.at(`card-PVTI_${number}`).attributes["aria-label"];
+  assert.equal(name(3), "#3 Tests run, Bug, Medium priority, Running tests · task #42, Guarded, pull request #90 open");
+  assert.equal(name(4), "#4 Waits for others, High priority, Blocked by #1, #2 +1");
+  assert.equal(name(8), "#8 Has parts, Epic, 1 of 3 sub-issues closed");
+  board.at("card-PVTI_3").on.click();
+  await board.settle();
+  assert.match(board.root.textContent.replace(/\s+/g, " "), /Type Bug Priority Medium Size M/);
+  assert.ok(board.at("drawer-pr-90"));
+});
+
+test("a card names its repository where the board has several, with the owner where two share a name", async (t) => {
+  const rows = [{ ...mine(1), repo: "solo/notes" }, { ...mine(2), number: 1, repo: "band/notes" }, { ...mine(3), number: 1, repo: "band/site" }];
+  const tops = async (/** @type {string[]} */ repos) => { const board = await carded(t, {}, { repos }, rows); return [1, 2, 3].map((n) => board.line(n)[0]); };
+  assert.deepEqual(await tops(["solo/notes"]), ["#1", "#1", "#1"]);
+  assert.deepEqual(await tops(["solo/notes", "band/notes", "band/site"]), ["#1 solo/notes", "#1 band/notes", "#1 site"]);
+});
+
+test("Compact spacing changes no card, order or count, and is kept through a refresh, a reload and a new tab", async (t) => {
+  const { globalState } = memento();
+  const open = (/** @type {any} */ saved = {}) => carded(t, saved, {}, states, { globalState });
+  const seen = (/** @type {any} */ board) => [board.keys("card-"), columnsOf(board), board.seen().count, [1, 2, 3, 4, 5, 6, 7, 8].map(board.line)];
+  const compact = (/** @type {any} */ board) => [board.at("view-compact").checked, "data-compact" in board.root.within().find((/** @type {any} */ node) => node.tag === "main").attributes];
+  const board = await open();
+  const before = seen(board);
+  assert.deepEqual(compact(board), [false, false]);
+  board.at("view-compact").focus();
+  await board.view("compact", true);
+  assert.deepEqual([compact(board), seen(board), focused === board.at("view-compact")], [[true, true], before, true]);
+  board.host.boardChanged("solo/4");
+  await board.settle();
+  await board.choose("priority", "High");
+  await board.press("filters-clear");
+  assert.deepEqual([compact(board), seen(board)], [[true, true], before]);
+  assert.deepEqual(compact(await open(structuredClone(board.state()))), [true, true]);
+  assert.deepEqual(compact(await open()), [true, true]);
+  await board.view("compact", false);
+  assert.deepEqual([compact(board), seen(board)], [[false, false], before]);
+});
+
+test("with compact spacing a card still drags, opens on Enter, offers its columns on M and moves with Alt and an arrow", async (t) => {
+  const board = await moving(t, { filter: { compact: true } });
+  assert.ok(board.root.within().some((node) => "data-compact" in node.attributes));
+  board.fire(board.card(29), "dragstart");
+  assert.deepEqual(board.targets(), ["Backlog", "In progress", "Done"]);
+  board.fire(board.card(29), "dragend");
+  const key = (/** @type {any} */ event) => { const card = board.card(29); card.on.keydown({ target: card, currentTarget: card, preventDefault() {}, ...event }); };
+  key({ key: "m" });
+  assert.equal(board.body.within().filter((node) => /^menuitem/.test(node.attributes.role)).length, 4);
+  key({ key: "ArrowRight", altKey: true });
+  await board.settle();
+  assert.deepEqual([board.where(29), board.sent], ["In progress", [["/api/board/move", "PVTI_29", "s1", "s2"]]]);
+  await board.answers[0]();
+  key({ key: "Enter" });
+  await board.settle();
+  assert.equal(board.state().drawer, "PVTI_29");
 });
