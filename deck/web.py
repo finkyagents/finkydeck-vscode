@@ -473,19 +473,25 @@ def pr_status(task):
 
 
 def queue_reason(cfg, all_tasks):
-    """Why queued work is not starting right now, in the order the loop checks it."""
-    if not any(task["state"] == "queued" for task in all_tasks):
+    """Why queued work is not starting right now, or "" with none queued."""
+    queued = [task for task in all_tasks if task["state"] == "queued"]
+    if not queued:
         return ""
+    return waits_for(cfg, queued, all_tasks) or f"Starts on the next pass, within {cfg['loop_seconds']} seconds."
+
+
+def waits_for(cfg, queued, all_tasks):
+    """What keeps the `queued` tasks from starting, in the order the loop checks it, or "" when nothing does."""
     if (config.HOME / "paused").exists():
         return "Paused: queued work starts after you resume the queue."
     in_use = sum(map(tasks.uses_slot, all_tasks))
     if in_use >= cfg["max_parallel"]:
         return f"Waiting for a free slot: {in_use} of {cfg['max_parallel']} in use."
     hold = usage_hold(cfg)
-    if any(tasks.held_back(cfg, task, hold) for task in all_tasks
-           if task["state"] == "queued" and not tasks.goes_on(task) and task.get("project") in cfg["projects"]):
+    if any(tasks.held_back(cfg, task, hold) for task in queued
+           if not tasks.goes_on(task) and task.get("project") in cfg["projects"]):
         return f"Waiting for {workers.label('claude')} usage: {hold.rstrip('.')}."
-    return f"Starts on the next pass, within {cfg['loop_seconds']} seconds."
+    return ""
 
 
 def ours(all_tasks):
@@ -686,11 +692,20 @@ def searched_view(cfg, sent):
             "folders": [redact.redact(folder) for folder in system.path_folders()]}
 
 
+def listed_view(cfg, task, all_tasks):
+    """task_view as the state lists it: a queued task also says why it, not the queue at large, is not starting.
+    With nothing in its way another queued task may still take the slot, so no pass is promised to it."""
+    if task["state"] != "queued":
+        return task_view(task, cfg)
+    turn = f"Queued tasks take free slots in order, at a pass every {cfg['loop_seconds']} seconds."
+    return task_view(task, cfg) | {"queue_reason": waits_for(cfg, [task], all_tasks) or turn}
+
+
 def state_view(cfg):
     """Every task, the runner (slots, pause, usage hold, agents not installed and why queued work waits), the
     projects, this deck process and the Claude sessions the deck did not start."""
     all_tasks = tasks.load_all()
-    return {"tasks": [task_view(task, cfg) for task in all_tasks],
+    return {"tasks": [listed_view(cfg, task, all_tasks) for task in all_tasks],
             "projects": [{"name": name, "path": str(item["path"]), "repo": item.get("repo") or "",
                           "issues": config.issues_of(item), "workflows": item["workflows"]}
                          for name, item in cfg["projects"].items()],

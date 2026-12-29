@@ -88,7 +88,6 @@ class Node {
     this.tag = tag;
     /** @type {Record<string, string>} */ this.dataset = {};
     this.style = { setProperty() {} };
-    this.isConnected = true;
     /** @type {any} */ this.parent = null;
     /** @type {any[]} */ this.children = [];
     /** @type {Record<string, string>} */ this.attributes = {};
@@ -105,7 +104,13 @@ class Node {
   toggleAttribute(/** @type {string} */ name, /** @type {boolean} */ on) { if (on) this.attributes[name] = ""; else delete this.attributes[name]; }
   get lastElementChild() { return this.children.filter((c) => c instanceof Node).at(-1) || null; }
   append(/** @type {any[]} */ ...nodes) { this.children.push(...this.adopt(nodes)); }
-  replaceChildren(/** @type {any[]} */ ...nodes) { this.children = this.adopt(nodes); }
+  replaceChildren(/** @type {any[]} */ ...nodes) {
+    for (const child of this.children) if (child instanceof Node) child.parent = null;
+    this.children = this.adopt(nodes);
+  }
+  /** @returns {boolean} */
+  get isConnected() { return this.tag === "body" || Boolean(this.parent && this.parent.isConnected); }
+  getBoundingClientRect() { return { left: 0, top: 0, bottom: 0 }; }
   adopt(/** @type {any[]} */ nodes) { return nodes.map((n) => (n instanceof Node ? Object.assign(n, { parent: this }) : n)); }
   // Only by an attribute, such as "[hidden]".
   /** @returns {any} */
@@ -119,12 +124,13 @@ class Node {
   }
   focus() { focused = this; }
   setSelectionRange(/** @type {number} */ start, /** @type {number} */ end) { Object.assign(this, { selectionStart: start, selectionEnd: end }); }
-  remove() {}
+  remove() { this.parent?.replaceChildren(...this.parent.children.filter((/** @type {any} */ c) => c !== this)); }
 }
 
 // A board's tab whole: board.js, and its page's scripts in the context the host's messages reach.
-function tab(/** @type {string} */ key, /** @type {(method: string, route: string, sent?: any) => Promise<any>} */ call, /** @type {any} */ saved = {}) {
-  const root = new Node("div");
+function tab(/** @type {string} */ key, /** @type {(method: string, route: string, sent?: any) => Promise<any>} */ call, /** @type {any} */ saved = {}, /** @type {any} */ wiring = {}) {
+  const root = new Node("body"), body = new Node("body"); // the view, and what it opens over itself
+  const heard = /** @type {Set<Function>} the page's keydown listeners, which hear a key first */ (new Set());
   /** @type {any} */
   let kept = saved;
   /** @type {any} */
@@ -137,7 +143,9 @@ function tab(/** @type {string} */ key, /** @type {(method: string, route: strin
   const timers = [];
   const context = vm.createContext({
     document: { createElement: (/** @type {string} */ tag) => new Node(tag), createTextNode: (/** @type {string} */ text) => text, get activeElement() { return focused; },
-                getElementById: (/** @type {string} */ id) => (id === "root" ? root : null), querySelectorAll: () => [], body: new Node("body") },
+                getElementById: (/** @type {string} */ id) => (id === "root" ? root : null), querySelectorAll: () => [], body,
+                addEventListener: (/** @type {string} */ name, /** @type {Function} */ fn) => name === "keydown" && heard.add(fn),
+                removeEventListener: (/** @type {string} */ _name, /** @type {Function} */ fn) => heard.delete(fn) },
     acquireVsCodeApi: () => ({ getState: () => kept, setState: (/** @type {any} */ state) => { kept = state; }, postMessage: (/** @type {any} */ message) => receive(message) }),
     addEventListener: (/** @type {string} */ _name, /** @type {any} */ heard) => { toView = heard; }, CSS: { escape: String }, setTimeout: (/** @type {() => void} */ run) => timers.push(run), clearTimeout() {},
   });
@@ -146,7 +154,7 @@ function tab(/** @type {string} */ key, /** @type {(method: string, route: strin
   const panel = { title: "", visible: true, onDidChangeViewState: listener, onDidDispose: (/** @type {() => void} */ end) => { dispose = end; }, webview: {
     asWebviewUri: () => "", postMessage: (/** @type {any} */ data) => toView({ data }), onDidReceiveMessage: (/** @type {any} */ heard) => { receive = heard; } } };
   const host = boardHost.create(/** @type {any} */ ({ extensionUri: {}, subscriptions: [], globalState: { get: () => undefined, update: async () => {} } }),
-                                { call, state: () => null, openTask() {}, attach() {}, refresh: async () => {}, changed() {} });
+                                { call, state: () => null, openTask() {}, attach() {}, refresh: async () => {}, changed() {}, ...wiring });
   vscode.serializer.deserializeWebviewPanel(panel, { key });
   for (const file of ["ui.js", "board.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "media", file), "utf8"), context, { filename: file });
@@ -154,7 +162,14 @@ function tab(/** @type {string} */ key, /** @type {(method: string, route: strin
   const find = (/** @type {string} */ data, /** @type {any} */ node = root) => node instanceof Node
     ? node.attributes["data-key"] === data ? node : node.children.map((c) => find(data, c)).find(Boolean) : null;
   const settle = async () => { for (let turn = 0; turn < 10; turn++) await new Promise((tick) => setImmediate(tick)); };
-  return { host, panel, root, find, settle, timers, state: () => kept, dispose: () => dispose() };
+  // A key pressed where the focus is: heard by the page, then the control and what holds it, until one stops it.
+  const pressKey = (/** @type {string} */ name) => {
+    let stopped = false;
+    const event = { key: name, target: focused, preventDefault() {}, stopPropagation() { stopped = true; } };
+    for (const fn of [...heard]) if (!stopped) fn(event);
+    for (let node = focused; node && !stopped; node = node.parent) node.on.keydown?.({ ...event, currentTarget: node });
+  };
+  return { host, panel, root, body, find, settle, timers, pressKey, state: () => kept, dispose: () => dispose() };
 }
 
 const privateRow = (/** @type {number} */ number, /** @type {string} */ title) => ({ item: `PVTI_${number}`, number, type: "ISSUE", title, body: `Body of ${title}`,
@@ -848,4 +863,231 @@ test("closing a drawer puts the keyboard's focus back on the control that opened
   await board.press("drawer-sub-PVTI_4");
   await close();
   assert.equal(focused, board.at("lane-run-PVTI_1"));
+});
+
+// A card's drawer as a person meets it: what it says before its row of actions, that row, and the More menu's choices.
+const day = { fields: { status: { options: [{ id: "s0", name: "Backlog" }, { id: "s1", name: "Ready" }] }, priority: { options: [{ id: "p0", name: "Urgent" }] } } };
+const mine = (/** @type {number} */ number, /** @type {any} */ more = {}) => ({ ...privateRow(number, `Card ${number}`), state: "OPEN", project: "notes",
+  url: `https://github.com/solo/notes/issues/${number}`, actions: ["research", "dev", "decision", "move", "priority"], ...more });
+const work = (/** @type {any} */ more) => ({ id: 45, project: "notes", issue: 2, state: "working", state_label: "Working", status: "Working", ...more });
+async function cardDrawer(/** @type {any} */ t, /** @type {any[]} */ rows, /** @type {any[]} */ tasks = [], /** @type {any} */ runner = {}) {
+  const now = { rows, tasks, fields: day.fields, reread: /** @type {any[] | null} */ (null), onBoardRead: () => {}, hold: /** @type {Promise<any> | null} */ (null), reads: 0 }, sent = /** @type {any[]} */ ([]), asked = /** @type {string[]} */ ([]);
+  Object.assign(vscode, { ProgressLocation: {}, Uri: { ...vscode.Uri, parse: String }, env: { openExternal: (/** @type {string} */ url) => sent.push(["open", url]) } });
+  Object.assign(vscode.window, {
+    withProgress: (/** @type {any} */ _options, /** @type {() => any} */ start) => start(), showInformationMessage: async () => undefined,
+    showWarningMessage: async (/** @type {string} */ text) => { asked.push(text); },
+  });
+  const shown = tab("solo/4", async (method, route, body) => {
+    if (route === "/api/boards") return { boards: [], problems: [] };
+    if (method === "GET") {
+      now.onBoardRead();
+      now.reads++;
+      const answer = structuredClone({ ...soloBoard(...now.rows), fields: now.fields });
+      await now.hold; // an answer already made, still on its way
+      return answer;
+    }
+    sent.push([route, body]);
+    return { row: now.rows.find((row) => row.item === body.item), id: 46 };
+  }, {}, { state: () => ({ tasks: now.tasks, projects: [], runner }), openTask: (/** @type {any} */ task) => sent.push(["task", task.id]),
+           attach: (/** @type {any} */ id) => sent.push(["attach", id]),
+           refresh: async () => {
+             now.tasks = now.reread || now.tasks;
+             shown.host.stateChanged(); // as the extension does after each read of the tasks
+           } });
+  t.after(shown.dispose);
+  await shown.settle();
+  const text = (/** @type {any} */ node) => node.textContent.replace(/\s+/g, " ").trim();
+  const named = (/** @type {string} */ name) => shown.root.within().find((node) => node.attributes.class === name);
+  const row = () => /** @type {Node[]} */ (named("drawer-actions")?.children || []);
+  const choices = () => shown.body.within().filter((node) => /^menuitem/.test(node.attributes.role));
+  const press = async (/** @type {any} */ node) => { node.focus(); node.on.click(click); await shown.settle(); };
+  const pick = (/** @type {Node[]} */ nodes, /** @type {string} */ label) => press(nodes.find((node) => text(node) === label));
+  return {
+    now, sent, asked, choices: () => choices().map(text), row: () => row().map(text), focus: () => focused && focused.dataset.key,
+    main: () => row().filter((node) => node.attributes.class === "btn").map(text),
+    drawer: () => (named("drawer") ? text(named("drawer")) : ""),
+    before: () => { const body = /** @type {any} */ (named("drawer-body")); return body.children.slice(0, body.children.indexOf(named("drawer-actions"))).map(text).join(" "); },
+    open: (/** @type {number} */ number) => press(shown.find(`card-PVTI_${number}`)),
+    act: (/** @type {string} */ label) => pick(row(), label), choose: (/** @type {string} */ label) => pick(choices(), label),
+    escape: () => shown.pressKey("Escape"), refresh: () => press(shown.root.querySelector('[data-key="refresh"]')),
+    update: async (/** @type {any} */ change) => { Object.assign(now, change); shown.host.boardChanged("solo/4"); await shown.settle(); },
+    tasksRead: async (/** @type {any[]} */ tasks) => { now.tasks = tasks; shown.host.stateChanged(); await shown.settle(); },
+  };
+}
+
+test("a card a task works leads with the task, why it waits and until when, then Open task and More", async (t) => {
+  const status = "Rate limited: You've hit your limit, resets 5:30pm (UTC); the deck wakes it after the reset";
+  const card = await cardDrawer(t, [mine(2, { labels: ["kind:decision"] })], [work({ status, attachable: true, session_id: "b6cd3481" })]);
+  await card.open(2);
+  assert.match(card.before(), /^Deck task #45 Rate limited: .*resets 5:30pm/);
+  assert.deepEqual([card.row(), card.main()], [["Open task", "More"], ["Open task"]]);
+  await card.act("More");
+  assert.deepEqual(card.choices(), ["Attach", "Move to…", "Priority…", "Open on GitHub"]); // no second run, though the board was read before the task began
+  await card.choose("Attach");
+  await card.act("Open task");
+  assert.deepEqual(card.sent, [["attach", 45], ["task", 45]]);
+  assert.match(card.drawer(), /Status Backlog.*Description Body of Card 2/);
+});
+
+test("a session that asks is attached to, ready work is reviewed on its page, and queued work says what the queue waits for", async (t) => {
+  const asks = { waiting: true, status: "Claude needs your answer", attachable: true, session_id: "b6cd3481" };
+  const card = await cardDrawer(t, [mine(2)], [work(asks)]);
+  await card.open(2);
+  assert.deepEqual([card.row(), card.before()], [["Attach", "More"], "Deck task #45 Claude needs your answer"]);
+  await card.act("Attach");
+  await card.update({ tasks: [work({ ...asks, attachable: false })] });
+  assert.deepEqual([card.row(), card.focus()], [["Open task", "More"], "drawer-more"]); // no session to open now: the button in focus is gone
+  await card.act("More");
+  assert.ok(!card.choices().includes("Attach"));
+  await card.update({ tasks: [work({ state: "ready", status: "Ready to accept, Codex approved" })] });
+  assert.match(card.before(), /Ready to accept, Codex approved/);
+  await card.act("Review task");
+  assert.deepEqual([card.sent, card.asked], [[["attach", 45], ["task", 45]], []]); // to look at: nothing is accepted
+  await card.update({ tasks: [work({ state: "queued", status: "Queued", queue_reason: "Waiting for Claude usage: it resets 15:05." })] });
+  assert.match(card.before(), /Queued Queue: Waiting for Claude usage: it resets 15:05\./);
+});
+
+test("each queued card says why its own task waits, not why another one does", async (t) => {
+  const queued = (/** @type {number} */ id, /** @type {number} */ issue, /** @type {string} */ queue_reason) => work({ id, issue, state: "queued", status: "Queued", queue_reason });
+  const card = await cardDrawer(t, [mine(2), mine(3)], [queued(45, 2, "Waiting for Claude usage: it resets 15:05."), queued(46, 3, "Starts on the next pass, within 20 seconds.")],
+    { queue_reason: "Waiting for Claude usage: it resets 15:05." });
+  await card.open(2);
+  assert.match(card.before(), /Queue: Waiting for Claude usage: it resets 15:05\./);
+  await card.open(3);
+  assert.match(card.before(), /Queue: Starts on the next pass/);
+  assert.doesNotMatch(card.before(), /Claude usage/);
+});
+
+test("Refresh reads the tasks again with the board, so a task rejected since no longer stands in the way of a run", async (t) => {
+  const card = await cardDrawer(t, [mine(2, { labels: ["kind:implementation"] })], [work({ state: "ready", status: "Ready to accept" })]);
+  await card.open(2);
+  assert.deepEqual(card.row(), ["Review task", "More"]);
+  card.sent.length = 0;
+  Object.assign(card.now, { reread: [work({ state: "rejected", status: "Rejected" })] });
+  await card.refresh();
+  assert.deepEqual(card.row(), ["Implement", "More"]);
+});
+
+test("a task rejected while Refresh reads does not outlive the board that already allows a run", async (t) => {
+  const ready = work({ state: "ready", status: "Ready to accept" });
+  const card = await cardDrawer(t, [mine(2, { labels: ["kind:implementation"] })], [ready]);
+  await card.open(2);
+  // Rejected just before the board is read: a read of the tasks made earlier still has it ready.
+  card.now.onBoardRead = () => { card.now.reread = [work({ state: "rejected", status: "Rejected" })]; };
+  await card.refresh();
+  assert.deepEqual(card.row(), ["Implement", "More"]);
+});
+
+test("a task rejected after the board is read and before the tasks are has the board read again for the run it now allows", async (t) => {
+  const labels = ["kind:implementation"];
+  const ready = { id: 45, state: "ready", state_label: "Ready", waiting: false };
+  const card = await cardDrawer(t, [mine(2, { labels, task: ready, actions: ["move", "priority"] })], [work({ state: "ready", status: "Ready to accept" })]);
+  await card.open(2);
+  assert.deepEqual(card.row(), ["Review task", "More"]);
+  card.now.onBoardRead = () => {
+    card.now.onBoardRead = () => {};
+    queueMicrotask(() => Object.assign(card.now, { rows: [mine(2, { labels })], reread: [work({ state: "rejected", status: "Rejected" })] })); // the read under way keeps the old row
+  };
+  await card.refresh();
+  assert.deepEqual(card.row(), ["Implement", "More"]);
+});
+
+test("a board answer that arrives after its task was rejected has the board read again, once", async (t) => {
+  const labels = ["kind:implementation"];
+  const stale = mine(2, { labels, task: { id: 45, state: "ready", state_label: "Ready", waiting: false }, actions: ["move", "priority"] });
+  const rejected = [work({ state: "rejected", status: "Rejected" })];
+  for (const [fresh, row] of [[mine(2, { labels }), ["Implement", "More"]], [stale, ["Review task", "More"]]]) {
+    const card = await cardDrawer(t, [mine(2, { labels })]);
+    await card.open(2);
+    let release = () => {};
+    await card.update({ rows: [stale], hold: new Promise((done) => { release = () => done(undefined); }) });
+    Object.assign(card.now, { rows: [fresh], hold: null });
+    await card.tasksRead(rejected); // the board installed names no task yet
+    card.now.reads = 0;
+    release();
+    await card.tasksRead(rejected);
+    assert.deepEqual([card.row(), card.now.reads], [row, 1]); // a board that still names it is not read over and over
+  }
+});
+
+test("a menu of columns or priorities closes when a refresh gives its choices other ids under the same names", async (t) => {
+  const card = await cardDrawer(t, [mine(2, { labels: ["kind:implementation"] })]);
+  const renumbered = { status: { options: [{ id: "s0", name: "Backlog" }, { id: "s2", name: "Ready" }] }, priority: { options: [{ id: "p9", name: "Urgent" }] } };
+  await card.open(2);
+  for (const menu of ["Move to…", "Priority…"]) {
+    Object.assign(card.now, { fields: day.fields });
+    await card.update({});
+    await card.act("More");
+    await card.choose(menu);
+    await card.update({ fields: renumbered });
+    assert.deepEqual([card.choices(), card.focus()], [[], "drawer-more"], menu);
+  }
+});
+
+test("a fresh card offers the run of its kind, and only what the deck allows", async (t) => {
+  const flow = { state: "blocked", blockers: [{ number: 9, state: "OPEN" }] };
+  const card = await cardDrawer(t, [
+    mine(2, { labels: ["kind:implementation"] }), mine(3, { labels: ["kind:research"], actions: ["dev", "research"] }),
+    mine(4, { labels: ["kind:decision"], actions: ["research", "dev", "move"] }), mine(5, { labels: ["kind:implementation"], flow, actions: ["dev", "move"] }),
+    mine(6, { labels: ["kind:implementation"], flow, actions: ["move"], url: "" }), mine(7, { project: null, actions: ["move", "priority"] }),
+    mine(8, { sub: { total: 1, completed: 0 }, actions: ["move"] }), mine(9, { sub: { total: 1, completed: 1 }, actions: ["spec", "move"] }), mine(10),
+    mine(11, { sub: { total: 2, completed: 1 }, actions: ["spec", "move"] }), mine(12, { kind: "spike" })]);
+  const rows = /** @type {any} */ ({ 2: [["Implement", "More"], ["Implement"]], 3: [["Research", "More"], ["Research"]], 4: [["More"], []], 5: [["Implement", "More"], []],
+    6: [["More"], []], 7: [["More"], []], 8: [["Run ready (0)", "Keep going", "More"], []], 9: [["Write spec", "More"], ["Write spec"]], 10: [["Research", "More"], []],
+    11: [["Write spec", "Keep going", "More"], ["Write spec"]], 12: [["Implement", "More"], ["Implement"]] });
+  for (const [number, [row, main]] of Object.entries(rows)) {
+    await card.open(Number(number));
+    assert.deepEqual([card.row(), card.main()], [row, main], number);
+  }
+  await card.open(6);
+  assert.match(card.before(), /Blocked by #9/);
+  await card.act("More");
+  assert.deepEqual(card.choices(), ["Move to…"]);
+  await card.open(7);
+  assert.match(card.before(), /No deck project works solo\/notes.*Add workspace folder as project/);
+  await card.open(4);
+  await card.act("More");
+  assert.deepEqual(card.choices(), ["Research", "Implement", "Move to…", "Open on GitHub"]);
+});
+
+test("every choice in More does what its button did: a run asks, a column and a priority are chosen, a spec takes its phase", async (t) => {
+  const card = await cardDrawer(t, [mine(2, { labels: ["kind:implementation"] }), mine(9, { sub: { total: 1, completed: 1 }, actions: ["spec"] })]);
+  await card.open(2);
+  await card.act("Implement");
+  for (const [choice, then] of [["Research", ""], ["Move to…", "Ready"], ["Priority…", "Urgent"], ["Open on GitHub", ""]]) {
+    await card.act("More");
+    await card.choose(choice);
+    if (then) await card.choose(then);
+  }
+  assert.match(card.asked.join("\n"), /a development task on solo\/notes #2[^]*a research task on solo\/notes #2/);
+  assert.deepEqual([card.asked.length, ...card.sent], [2, ["/api/board/move", { item: "PVTI_2", status_id: "s1", from: "s0" }], ["/api/board/priority", { item: "PVTI_2", option: "p0" }],
+    ["open", "https://github.com/solo/notes/issues/2"]]);
+  await card.open(9);
+  await card.act("Write spec");
+  assert.equal(card.choices().length, 7);
+  await card.choose("Phase 3");
+  assert.deepEqual(card.sent.at(-1), ["/api/board/spec", { item: "PVTI_9", phase: 3 }]);
+});
+
+test("Escape closes the menu, then the drawer, onto the card; a refresh or another card leaves no choice that no longer applies", async (t) => {
+  const card = await cardDrawer(t, [mine(2, { labels: ["kind:implementation"] }), mine(3)]);
+  await card.open(2);
+  await card.act("More");
+  card.escape();
+  assert.deepEqual([card.choices(), card.focus(), card.row()], [[], "drawer-more", ["Implement", "More"]]);
+  card.escape();
+  assert.deepEqual([card.drawer(), card.focus()], ["", "card-PVTI_2"]);
+  await card.open(2);
+  await card.act("More");
+  await card.update({}); // the same choices: the menu stays where the keyboard is
+  assert.equal(card.choices().length, 5);
+  await card.update({ tasks: [work({})] });
+  assert.deepEqual([card.choices(), card.focus(), card.row()], [[], "drawer-more", ["Open task", "More"]]);
+  await card.act("More");
+  await card.choose("Move to…");
+  await card.open(3);
+  assert.deepEqual([card.choices(), card.row()], [[], ["Research", "More"]]);
+  await card.act("More");
+  await card.update({ rows: [mine(2)] }); // the card left the board
+  assert.deepEqual([card.choices(), card.drawer()], [[], ""]);
 });

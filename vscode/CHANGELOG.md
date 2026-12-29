@@ -4,6 +4,12 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- A card's drawer starts with its deck task: why it waits, and when a usage limit resets where the deck knows it. Under
+  that is one action, **Attach**, **Review task** or **Open task**, or, where no task works it, the run of the card's kind
+  if the deck allows it.
+  The other runs, **Move to…**, **Priority…** and **Open on GitHub** are now in **More**. **Attach** shows only where the
+  session can be opened, and a card that a task works offers no second run. See
+  [Acting on a card](../docs/board.md#acting-on-a-card).
 - **Run ready** and **Keep going** are on an epic's card and in its drawer, not only on its band with **Group by epic**.
   The drawer lists the tickets a batch would start, or why each open one cannot, where the button used to disappear.
   The question before each says that it covers the whole epic, and marks tickets that the board's filter hides or that

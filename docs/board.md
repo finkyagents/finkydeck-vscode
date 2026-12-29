@@ -97,14 +97,18 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   `Alt+→`. It moves at once and goes back if GitHub refuses. The notice that follows has **Undo**, which
   first checks that the board tab still shows the card where the move put it. A change made on GitHub
   that the tab has not read yet is not seen, and Undo can overwrite it. Priority works the same way.
-- **The drawer:** click a card, or press Enter, for its Status, Priority, labels, assignees, parent,
-  sub-issues, pull requests and description, with **Run**, **Open task**, **Attach**, **Move to**,
-  **Priority** and **Open on GitHub**. An epic's drawer lists all its sub-issues on the board, whatever
-  the filters hide, and starts its tickets with
-  [Run ready and Keep going](#run-ready-and-keep-going).
-- **Run** a card as research, development or a decision. The deck asks first, because it assigns the
-  issue to you. It reads the card again, sets its `kind:` label to match, moves it to *In progress* and
-  queues the task. If someone else is assigned, it asks again before taking the issue over. The question
+- **The drawer:** click a card, or press Enter. It says first which deck task works the card, why that task
+  waits and when a usage limit resets, where the deck knows it, or what blocks the card. Under that is the
+  likeliest action: **Attach** while the task's session asks you something and can be opened, **Review task**
+  when the work is ready, which only opens the task's page, else **Open task**. A card with no task has the run
+  of its kind instead (a spike runs as development), where the deck allows that run. **More** has the other runs the deck allows, **Attach** where the session can be opened,
+  **Move to…**, **Priority…** and **Open on GitHub**. Below are the card's Status, Priority, labels, assignees,
+  blockers, parent, sub-issues, pull requests and description. `Escape` closes the menu, then the drawer.
+  An epic's drawer lists all its sub-issues on the board, whatever the filters hide, and starts its tickets
+  with [Run ready and Keep going](#run-ready-and-keep-going).
+- **Run** a card as research (**Research**), development (**Implement**) or a decision (**Decision**) from its
+  drawer. The deck asks first, because it assigns the issue to you. It reads the card again, sets its `kind:`
+  label to match, moves it to *In progress* and queues the task. If someone else is assigned, it asks again before taking the issue over. The question
   names the checkout the task works in and the repository its pull request opens in. When the issues live
   apart from public code, development can also run
   [in the private checkout](public-private.md#implementation-work-in-the-private-repository).

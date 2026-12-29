@@ -593,6 +593,16 @@ test("a card's deck badge follows the open task working it", () => {
   assert.deepEqual(model.boardBadges([card(1, { project: null })], [task(5, "working", { issue: 1 })]), {});
 });
 
+test("a badge says why its task waits and whether its session opens, and a card a task works allows no other run", () => {
+  const rows = [card(1, { actions: ["research", "dev", "decision", "spec", "move", "priority"] }), card(2)];
+  const badge = (/** @type {any} */ extra) => model.boardBadges(rows, [task(5, "queued", { issue: 1, status: "Queued", queue_reason: "Paused", ...extra })]).PVTI_1;
+  assert.deepEqual([badge({}).status, badge({}).wait, badge({}).attach], ["Queued", "Paused", false]);
+  assert.deepEqual([badge({ state: "working" }).wait, badge({ attachable: true, session_id: "b6cd3481" }).attach], ["", true]);
+  assert.equal(badge({ attachable: true, session_id: "$(id)" }).attach, false);
+  const [worked, free] = model.workedRows(rows, { PVTI_1: badge({}) });
+  assert.deepEqual([worked.task, worked.actions, free], [{ id: 5, state: "queued" }, ["move", "priority"], rows[1]]);
+});
+
 test("a board's webview may move, prioritise and run only its own cards, as they allow, with the board's options", () => {
   const rows = [card(1), card(2, { actions: [], task: { id: 3, state: "working" } }), card(3, { actions: ["spec", "move"], prs: [{ number: 7, state: "OPEN", url: "https://github.com/o/fund/pull/7" }] })];
   const board = { rows, fields, key: "o/3", repos: ["o/fund"], boards: { boards: [{ key: "o/3", title: "Fund" }, { key: "o/4", title: "Ops", closed: true }] } };
