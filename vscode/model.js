@@ -1587,11 +1587,25 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
   const all = (Array.isArray(rows) ? rows : []).map((row) => (flowOf(row) ? { ...row, standing: standing(row) } : row));
   const statuses = (fields && fields.status && fields.status.options) || [];
   const priorities = ((fields && fields.priority && fields.priority.options) || []).map((o) => o.name);
-  // A board with no Priority shows no Priority filter, so a saved one would hide cards with nothing to say why.
-  // It applies only to the cards: the filter handed back is the saved one, which the webview builds each change
-  // on, so the Priority chosen before comes back with the field.
+  const many = manyRepos(all);
+  /** @type {Map<string, { key: string, repo: string, number: number, title: string, label: string }>} */
+  const epics = new Map();
+  for (const row of all) {
+    const key = epicOf(row);
+    if (key && !epics.has(key)) {
+      const repo = key.slice(0, key.lastIndexOf("#"));
+      epics.set(key, { key, repo, number: row.parent.number, title: String(row.parent.title || ""), label: epicLabel(repo, row.parent.number, many) });
+    }
+  }
+  const distinct = (pick) => [...new Set(all.map(pick).filter(Boolean))].sort();
+  const values = { kind: distinct(cardKind), priority: priorities, milestone: distinct((row) => row.milestone),
+                   epic: [...epics.values()].sort((a, b) => byKey(a.key, b.key)) };
+  // A filter the board has no choice for, such as Priority on a board without it, is not offered, so a saved one
+  // would hide cards with nothing to say why. It is set aside for the cards only: the filter handed back is the
+  // saved one, which the webview builds each change on, so the selection comes back with the choices.
   const saved = boardFilter(filter);
-  const f = { ...saved, ...(priorities.length ? {} : { priority: "" }) };
+  const f = { ...saved };
+  for (const [key, choices] of Object.entries(values)) if (!choices.length) f[key] = "";
   const known = new Set(statuses.map((o) => o.id));
   const shown = all.filter((row) => keepsCard(row, f, viewer));
   const rank = (row) => (priorities.includes(row.priority) ? priorities.indexOf(row.priority) : priorities.length);
@@ -1607,23 +1621,10 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
     return { id: column.id, name: column.name, done, total: cards.length, more: cut ? cards.length - cap : 0, shown: cap,
              rows: cut ? cards.slice(0, cap) : cards, all: cards };
   });
-  const many = manyRepos(all);
-  /** @type {Map<string, { key: string, repo: string, number: number, title: string, label: string }>} */
-  const epics = new Map();
-  for (const row of all) {
-    const key = epicOf(row);
-    if (key && !epics.has(key)) {
-      const repo = key.slice(0, key.lastIndexOf("#"));
-      epics.set(key, { key, repo, number: row.parent.number, title: String(row.parent.title || ""), label: epicLabel(repo, row.parent.number, many) });
-    }
-  }
   const { lanes, folded } = f.group === "epic" ? epicBands(all, f, { epics, columns, columnOf, rank, cap: laneCap }) : { lanes: null, folded: 0 };
-  const values = (pick) => [...new Set(all.map(pick).filter(Boolean))].sort();
   return {
     filter: saved, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, subs: subIssues(all, statuses, doneStatus),
-    blockers: blockerCards(all), shown: shown.length, total: all.length,
-    values: { kind: values(cardKind), priority: priorities, milestone: values((row) => row.milestone),
-              epic: [...epics.values()].sort((a, b) => byKey(a.key, b.key)) },
+    blockers: blockerCards(all), shown: shown.length, total: all.length, values,
   };
 }
 
@@ -1868,7 +1869,7 @@ function takeoverConfirm(row, assignees) {
 const TASK_ACTIONS = {
   cut: { label: "Cut tickets", short: "Cut tickets", primary: true },
   accept: { label: "Accept: open pull request", short: "Accept", primary: true },
-  revise: { label: "Send back for another round", short: "Send back", primary: false },
+  revise: { label: "Send back", short: "Send back", primary: false },
   resolve: { label: "Resolve merge conflicts", short: "Resolve", primary: true },
   fix: { label: "Fix failing checks", short: "Fix checks", primary: true },
   merge: { label: "Merge pull request", short: "Merge", primary: true },
@@ -1876,6 +1877,23 @@ const TASK_ACTIONS = {
   close: { label: "Close task", short: "Close", primary: true },
   reject: { label: "Reject, keep branch", short: "Reject", primary: false },
 };
+
+// The page's row of decisions, from what the deck allows now, the likeliest first: what a waiting session needs, then
+// what blocks a pull request ahead of merging it. The first DIRECT_ACTIONS are buttons and the others are in the More
+// menu, where Reject always is. Only the first is emphasized, so that one choice stands out.
+const ROW_ORDER = ["resolve", "fix", "accept", "retry", "close", "cut", "merge", "revise"];
+const DIRECT_ACTIONS = 2;
+
+function rowActions(task) {
+  const attach = task.attachable && validSession(task.session_id) ? ["attach"] : [];
+  const allowed = ROW_ORDER.filter((name) => (task.actions || []).includes(name));
+  const row = task.waiting ? [...attach, ...allowed] : [...allowed, ...attach];
+  const main = (name) => (name === "attach" ? Boolean(task.waiting) : name === "retry" || TASK_ACTIONS[name].primary);
+  return [...row, ...(task.actions || []).filter((name) => name === "reject")].map((name, n) => ({
+    name, label: name === "attach" ? "Attach in terminal" : TASK_ACTIONS[name].label,
+    direct: n < DIRECT_ACTIONS && name !== "reject", primary: n === 0 && main(name),
+  }));
+}
 
 function validTaskId(id) {
   return /^[0-9]{1,9}$/.test(String(id)) && Number(id) > 0;
@@ -1902,10 +1920,9 @@ function taskPage(task) {
   return {
     task,
     tabs: taskTabs(task),
-    actions: (task.actions || []).filter((name) => Object.hasOwn(TASK_ACTIONS, name))
-      .map((name) => ({ name, ...TASK_ACTIONS[name] })),
-    attach: Boolean(task.attachable && validSession(task.session_id)),
+    actions: rowActions(task),
     pr: pullRequest(task.pr),
+    prLabel: pullLabel(task.pr),
     // Where else the page can go, each from the task's own data: pull requests its session linked
     // (a command task opens its own), and the task Cut tickets queued.
     pulls: linkedPulls(task),
@@ -1916,10 +1933,12 @@ function taskPage(task) {
   };
 }
 
+const pullLabel = (url) => (pullRequest(url) ? `Pull request #${PULL_REQUEST.exec(url)[1]}` : "");
+
 // The GitHub pull requests a task's session linked, other than its own pr, each with a label.
 function linkedPulls(task) {
   const urls = Array.isArray(task.pulls) ? task.pulls.filter((url) => pullRequest(url) && url !== task.pr) : [];
-  return [...new Set(urls)].map((url) => ({ url, label: `Open pull request #${PULL_REQUEST.exec(url)[1]}` }));
+  return [...new Set(urls)].map((url) => ({ url, label: pullLabel(url) }));
 }
 
 // A path inside a worktree, as the deck's file route takes it (tasks.parts_of): relative, no '..',

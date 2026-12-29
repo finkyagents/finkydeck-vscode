@@ -93,8 +93,8 @@
   }
 
   /**
-   * A menu under `anchor`: items { label, icon?, run, disabled?, checked?, separator? }. Arrows move,
-   * Enter or Space chooses, Escape or a click outside closes it.
+   * A menu under `anchor`: items { label, id?, icon?, run, disabled?, checked?, separator? }. Arrows
+   * move, Enter or Space chooses, Escape or a click outside closes it.
    * @param {HTMLElement} anchor @param {any[]} items @param {string} [label]
    */
   function menu(anchor, items, label) {
@@ -106,7 +106,7 @@
         node.append(el("div", { class: "menu-sep", role: "separator" }));
         continue;
       }
-      const entry = el("button", { type: "button", role: item.checked === undefined ? "menuitem" : "menuitemradio",
+      const entry = el("button", { type: "button", id: item.id || null, role: item.checked === undefined ? "menuitem" : "menuitemradio",
                                    "aria-disabled": item.disabled ? "true" : null, "aria-checked": item.checked === undefined ? null : String(Boolean(item.checked)),
                                    tabindex: "-1",
                                    on: { click: (event) => {
@@ -138,7 +138,8 @@
       else if (event.key === "ArrowUp") { event.preventDefault(); focusAt(at - 1); }
       else if (event.key === "Home") { event.preventDefault(); focusAt(0); }
       else if (event.key === "End") { event.preventDefault(); focusAt(entries.length - 1); }
-      else if (event.key === "Tab") closeMenu(false);
+      // The menu is at the end of the page: Tab moves on from its button, not from where the menu was.
+      else if (event.key === "Tab") closeMenu();
     };
     const onDown = (event) => { if (!node.contains(event.target) && event.target !== openMenu.anchor) closeMenu(false); };
     document.addEventListener("keydown", onKey, true);

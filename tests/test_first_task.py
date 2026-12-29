@@ -172,7 +172,7 @@ class FirstTaskWordsTest(unittest.TestCase):
 
     def test_each_button_and_tab_it_names_is_there(self):
         text, shown = prose(), read("vscode/model.js") + read("vscode/form.js") + read("vscode/media/panel.js")
-        for label in ("Accept: open pull request", "Merge pull request", "Send back for another round",
+        for label in ("Accept: open pull request", "Merge pull request", "Send back",
                       "Reject, keep branch", "Retry", "Open worktree in new window…", "Changes", "Tests", "Attempts",
                       "Report", "Workflow", "Title", "What should the agent do?", "Add to queue",
                       "Create ticket and queue development"):
