@@ -82,17 +82,14 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   function known(page) {
     const data = page.data || { items: [], fields: {}, project: { repos: [] } };
     const now = state();
-    return { rows: withTasks(data.items), fields: data.fields, filter: page.filter, viewer: data.viewer, boards: listed.answer, key: page.key, hidden: data.hidden,
+    return { rows: model.workedRows(data.items, badgesOf(data.items)), fields: data.fields, filter: page.filter, viewer: data.viewer, boards: listed.answer, key: page.key, hidden: data.hidden,
              repos: model.createRepos(data.project, now ? now.projects : []) };
   }
 
-  // The rows with the deck task that now works each card, from the latest state: a task started since
-  // the board was read has a badge, and Open task and Attach, before the board is read again.
-  function withTasks(items) {
+  // The deck task that now works each card, from the latest state.
+  function badgesOf(items) {
     const now = state();
-    const badges = model.boardBadges(items, now ? now.tasks : []);
-    return items.map((row) => (badges[row.item] && (!row.task || row.task.id !== badges[row.item].id)
-      ? { ...row, task: { id: badges[row.item].id, state: badges[row.item].state } } : row));
+    return model.boardBadges(items, now ? now.tasks : [], now && now.runner ? now.runner.queue_reason : "");
   }
 
   function post(page, extra = {}) {
@@ -104,7 +101,8 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     const { data } = page;
     const now = state();
     // A move on its way is shown where it was dropped, even if a read in between still has it where it was.
-    const rows = withTasks(data.items).map((row) => {
+    const badges = badgesOf(data.items);
+    const rows = model.workedRows(data.items, badges).map((row) => {
       const lite = { ...row, body: undefined, kind: model.cardKind(row) };
       if (page.pending.has(row.item)) {
         const id = page.pending.get(row.item);
@@ -113,7 +111,6 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       }
       return lite;
     });
-    const badges = model.boardBadges(data.items, now ? now.tasks : []);
     page.badges = JSON.stringify(badges);
     const options = (field) => (field ? field.options.map((o) => ({ id: o.id, name: o.name })) : []);
     page.panel.title = title(page);
@@ -578,10 +575,9 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
 
   // A new read of /api/state: the deck badges follow the tasks. Re-sent only when one changed.
   function stateChanged() {
-    const now = state();
     for (const page of pages.values()) {
       if (!page.data) continue;
-      if (JSON.stringify(model.boardBadges(page.data.items, now ? now.tasks : [])) !== page.badges) post(page);
+      if (JSON.stringify(badgesOf(page.data.items)) !== page.badges) post(page);
     }
   }
 

@@ -1722,10 +1722,12 @@ function subIssues(all, statuses, doneStatus, f, viewer, skips) {
 }
 
 // Which open deck task works each card, from the latest /api/state, so a card's badge follows the
-// task without reading the board again: item id -> { id, state, label, tone }. tone is ui.css's:
-// "run" (a pulse), "ask" (it waits on you), "good" (ready or a PR open), "idle" (queued).
-function boardBadges(rows, tasks) {
-  /** @type {Record<string, { id: number, state: string, label: string, tone: string }>} */
+// task without reading the board again: item id -> { id, state, label, tone, ... }. tone is ui.css's:
+// "run" (a pulse), "ask" (it waits on you), "good" (ready or a PR open), "idle" (queued). For the drawer, `status`
+// is the deck's line on where the task stands, with why it waits and until when; `wait`, what the queue waits for
+// while the task is in it (`queue`, the runner's queue_reason); `attach`, whether its session can be opened now.
+function boardBadges(rows, tasks, queue = "") {
+  /** @type {Record<string, { id: number, state: string, label: string, tone: string, status: string, wait: string, waiting: boolean, attach: boolean }>} */
   const badges = {};
   const open = (tasks || []).filter((t) => !FINISHED.has(t.state));
   for (const row of rows || []) {
@@ -1735,9 +1737,22 @@ function boardBadges(rows, tasks) {
     const tone = task.waiting || ["held", "answered"].includes(task.state) ? "ask"
       : task.state === "working" || CHECKING.has(task.state) ? "run"
         : ["ready", "pr_open"].includes(task.state) ? "good" : "idle";
-    badges[row.item] = { id: task.id, state: task.state, label: task.waiting ? "Waits on you" : task.state_label || task.state, tone };
+    const label = task.waiting ? "Waits on you" : task.state_label || task.state;
+    badges[row.item] = { id: task.id, state: task.state, label, tone, status: task.status || label, wait: (task.state === "queued" && queue) || "",
+                         waiting: Boolean(task.waiting), attach: Boolean(task.attachable && validSession(task.session_id)) };
   }
   return badges;
+}
+
+// The rows with the deck task that now works each card, by its badge: one started since the board was read counts before
+// it is read again. The deck starts no second task on such a card, so the runs and the spec its row allowed go.
+function workedRows(rows, badges) {
+  return rows.map((row) => {
+    const badge = badges[row.item];
+    if (!badge) return row;
+    return { ...row, task: row.task && row.task.id === badge.id ? row.task : { id: badge.id, state: badge.state },
+             actions: (row.actions || []).filter((name) => name !== "spec" && !RUN_KINDS.includes(name)) };
+  });
 }
 
 // The repositories a card may be created in: the board's, whose issues a deck project works. A public
@@ -2388,7 +2403,7 @@ module.exports = {
   RESTARTS, RESTART_MINUTES,
   KINDS, kindChoices, projectPlace, taskForm, specPrompt, localPath, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
   taskCard, boardChoices, boardSource, boardHidden, boardProblems, heardReads, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, INSTALL_PROBLEMS, tokenStore, githubModel, boardCode, githubRequestKey, githubRequested,
-  RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, boardFilter, boardView, epicOf, epicOptions, boardBadges, createRepos, boardCreate,
+  RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, boardFilter, boardView, epicOf, epicOptions, boardBadges, workedRows, createRepos, boardCreate,
   READINESS, readinessOf, BOARD_COMMANDS, boardMessage, runDestinations, runPlaces, bulkPlaces, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, epicRun, laneTickets, takeoverConfirm,
   TASK_ACTIONS, validTaskId, taskTabs, taskPage, worktreePath, findingPlace, FILE_SCHEME, filePath, parseFilePath, fileRoute,
   diffSides, changeItem, ticketTitle, PAGE_COMMANDS, pageMessage, LOG_LIMIT, logSession, logTail,

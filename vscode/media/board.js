@@ -6,7 +6,7 @@
 "use strict";
 
 (function () {
-  const { el, icon, button, meter, relTime, fullTime, menu, send, save, load, keepFocus, toast } = window.DeckUI;
+  const { el, icon, button, meter, relTime, fullTime, menu, closeMenu, send, save, load, keepFocus, toast } = window.DeckUI;
   const root = /** @type {HTMLElement} */ (document.getElementById("root"));
   let shown = null; // the extension's last { command: "board", ... }
   let detail = null; // the drawer's card, with its body, or null
@@ -56,6 +56,7 @@
 
   // A drawer link keeps its place through a re-render: keepFocus finds it again by data-key.
   const keyed = (node, key) => { node.dataset.key = key; return node; };
+  const at = (key) => /** @type {HTMLElement | null} */ (key ? root.querySelector(`[data-key="${CSS.escape(key)}"]`) : null);
 
   // --- Where an open ticket stands (the deck's row.flow)
 
@@ -166,21 +167,39 @@
     render();
   }
 
-  function moveMenu(anchor, row) {
+  function moveMenu(row) {
+    if (!row.actions.includes("move")) return [];
     const columns = [...(shown.view.columns.some((c) => c.id === null) ? [{ id: null, name: "No status" }] : []), ...shown.fields.status];
-    menu(anchor, columns.map((c) => ({ label: c.name, checked: (row.status_id || null) === c.id, run: () => move(row.item, c.id) })),
-         `Move #${row.number || ""} to`);
+    return columns.map((c) => ({ label: c.name, checked: (row.status_id || null) === c.id, run: () => move(row.item, c.id) }));
+  }
+  const moveLabel = (row) => `Move #${row.number || ""} to`;
+
+  function priorityMenu(row) {
+    if (!row.actions.includes("priority") || !shown.fields.priority.length) return [];
+    return [...shown.fields.priority.map((o) => ({ label: o.name, checked: row.priority_id === o.id, run: () => send("priority", { item: row.item, option: o.id }) })),
+            { separator: true }, { label: "No priority", checked: !row.priority_id, run: () => send("priority", { item: row.item, option: null }) }];
   }
 
-  function priorityMenu(anchor, row) {
-    menu(anchor, [...shown.fields.priority.map((o) => ({ label: o.name, checked: row.priority_id === o.id, run: () => send("priority", { item: row.item, option: o.id }) })),
-                  { separator: true }, { label: "No priority", checked: !row.priority_id, run: () => send("priority", { item: row.item, option: null }) }],
-         "Priority");
+  function specMenu(row) {
+    return !row.actions.includes("spec") ? [] : [0, 1, 2, 3, 4, 5, 6].map((phase) => ({ label: `Phase ${phase}`, run: () => send("spec", { item: row.item, phase }) }));
   }
 
-  function specMenu(anchor, row) {
-    menu(anchor, [0, 1, 2, 3, 4, 5, 6].map((phase) => ({ label: `Phase ${phase}`, run: () => send("spec", { item: row.item, phase }) })),
-         "Write the spec of phase");
+  // The menu open under a button of the drawer, its choices worked out from the card (`choices(row)`), or null.
+  let opened = null;
+  const offered = (items) => JSON.stringify(items.map((item) => [item.label, item.checked]));
+  function drawerMenu(key, label, choices) {
+    const row = rowOf(drawerItem), anchor = at(key);
+    const items = row && anchor ? choices(row) : [];
+    if (items.length) opened = { node: menu(anchor, items, label), item: row.item, key, choices, offered: offered(items) };
+  }
+
+  // After a render the open menu stays only over the same card with the same choices, so none is left that no longer applies.
+  function settleMenu() {
+    if (!opened || !opened.node.isConnected) return;
+    const row = opened.item === drawerItem ? rowOf(drawerItem) : null;
+    if (row && at(opened.key) && offered(opened.choices(row)) === opened.offered) return;
+    closeMenu(false);
+    if (row) (at(opened.key) || at("drawer-more"))?.focus();
   }
 
   // --- Starting an epic's tickets
@@ -190,7 +209,8 @@
   // that a batch just started does not take the keyboard's focus away with it. A batch longer than a question can name
   // (run.long) is asked about from the drawer alone, which lists it whole: elsewhere both buttons open it.
   const lastKept = (kept) => (kept && kept.log && kept.log.length ? kept.log[kept.log.length - 1] : null);
-  function epicActions(item, place) {
+  // `led`: the drawer has a likelier action before them, which is the one emphasized, and no Run ready without effect.
+  function epicActions(item, place, led = false) {
     const sub = (shown.view.subs || {})[item];
     if (!sub) return null;
     const { epic, run } = sub, n = run.batch.length;
@@ -208,19 +228,17 @@
       { kind: drawn ? "secondary" : "quiet", icon: "sync", title, extra: drawn ? "" : "toggle" }), `${place}-keep-${item}`);
     if (!drawn) keep.setAttribute("aria-pressed", String(Boolean(kept)));
     const starting = `Start ${run.batch.map((t) => `#${t.number}`).join(", ")} as Development tasks, once`;
-    const start = n || drawn ? button(`Run ready (${n})`, () => n && ask("runReady"), { kind: drawn && n ? "" : "secondary", icon: "run-all",
+    const start = n || (drawn && !led) ? button(`Run ready (${n})`, () => n && ask("runReady"), { kind: drawn && n && !led ? "" : "secondary", icon: "run-all",
       title: !n ? "No ticket of this epic can start now" : first ? `${starting}. Opens the epic to list them all first` : `${starting}; asks first` })
-      : work ? button("None ready", () => openDrawer(item), { kind: "quiet", icon: "info", title: "No ticket of this epic can start now. Open it to see why" }) : null;
+      : work && !drawn ? button("None ready", () => openDrawer(item), { kind: "quiet", icon: "info", title: "No ticket of this epic can start now. Open it to see why" }) : null;
     const shownKeep = kept || epic.state !== "CLOSED" ? keep : null;
     if (start) keyed(start, `${place}-run-${item}`).setAttribute("aria-disabled", String(drawn && !n));
     return drawn ? [start, shownKeep]
       : [last ? el("span", { class: "lane-last muted", text: last.text, title: `${last.text} (${fullTime(last.at)})` }) : null, shownKeep, start];
   }
 
-  // The drawer's part for an epic: the two buttons, what each does, the tickets Run ready starts now, or why there are none.
+  // The drawer's part for an epic, under its actions: what each does, the tickets Run ready starts now, or why there are none.
   function epicStart(item) {
-    const actions = epicActions(item, "drawer");
-    if (!actions) return null;
     const { batch, beyond, keep, unknown, left } = shown.view.subs[item].run;
     const kept = (shown.keepGoing || {})[item];
     const last = lastKept(kept);
@@ -231,7 +249,6 @@
     const listed = new Set(batch.map((t) => t.item));
     const further = keep.filter((t) => !listed.has(t.item)); // ready, past what one Run ready names
     return el("div", { class: "epic-start" }, el("h3", { text: "Start its tickets" }),
-      el("div", { class: "drawer-actions" }, actions),
       kept ? el("p", { role: "status" }, `Keep going is on. ${last ? `Last: ${last.text} (${relTime(last.at)})` : "It has started nothing yet."}`) : null,
       n ? [el("p", { text: `Run ready starts ${n === 1 ? "this ticket" : `these ${n} tickets`} once, as one batch, after you confirm. The batch is the whole epic's, whatever the board's filter shows.` }),
            list(batch, "Tickets Run ready starts", (t) => [t.note, t.skipped ? "had a deck task: Keep going leaves it out" : ""].filter(Boolean).join(", ")),
@@ -260,7 +277,7 @@
       openDrawer(row.item);
     } else if (event.key.toLowerCase() === "m" && !event.metaKey && !event.ctrlKey) {
       event.preventDefault();
-      if (row.actions.includes("move")) moveMenu(/** @type {any} */ (event.currentTarget), row);
+      if (row.actions.includes("move")) menu(/** @type {any} */ (event.currentTarget), moveMenu(row), moveLabel(row));
     }
   }
 
@@ -607,7 +624,6 @@
     detail = null;
     save({ drawer: "" });
     render();
-    const at = (key) => key && root.querySelector(`[data-key="${CSS.escape(key)}"]`);
     const back = at(opener) || at(`card-${item}`);
     if (back) /** @type {HTMLElement} */ (back).focus();
   }
@@ -620,41 +636,64 @@
       : el("p", { text });
   }
 
+  // What the deck allows on the card, the likeliest first. `lead`: it may be the row's one button; `quiet`: without
+  // emphasis. A card's task comes first: its session while that asks, else its page. A fresh card leads with the run of
+  // its kind, or the first allowed if it has none, and no run is emphasized on one that is blocked or parked.
+  function cardActions(row) {
+    const b = shown.badges[row.item];
+    const ask = (command, extra) => () => send(command, { item: row.item, ...extra });
+    if (b || row.task) {
+      const open = { name: "task", label: (b || row.task).state === "ready" ? "Review task" : "Open task", icon: "layers", run: ask("openTask"), lead: true };
+      const attach = { name: "attach", label: "Attach", icon: "terminal", run: ask("attach"), lead: true };
+      return !b || !b.attach ? [open] : b.waiting ? [attach, open] : [open, attach];
+    }
+    const own = { research: "research", implementation: "dev", decision: "decision" }[row.kind] || "";
+    const quiet = !own || ["blocked", "parked"].includes(standing(row));
+    const runs = [["research", "Research", "search"], ["dev", "Implement", "play"], ["decision", "Decision", "law"]]
+      .filter(([kind]) => row.actions.includes(kind))
+      .sort(([a], [b]) => Number(b === own) - Number(a === own))
+      .map(([kind, label, icon]) => ({ name: kind, label, icon, run: ask("run", { kind }), lead: kind === own || !row.kind, quiet }));
+    return row.actions.includes("spec")
+      ? [...runs, { name: "spec", label: "Write spec", icon: "book", lead: true, menu: true, run: () => drawerMenu("drawer-do-spec", "Write the spec of phase", specMenu) }] : runs;
+  }
+
+  const leading = (row) => cardActions(row).find((action) => action.lead);
+
+  // More: the actions beside the leading one, then what changes the card, then its page on GitHub.
+  function moreMenu(row) {
+    const under = (label, icon, title, choices) => (choices(row).length ? [{ label, icon, run: () => drawerMenu("drawer-more", title, choices) }] : []);
+    const groups = [cardActions(row).filter((action) => action.name !== leading(row)?.name),
+                    [...under("Move to…", "arrow-swap", moveLabel(row), moveMenu), ...under("Priority…", "flame", "Priority", priorityMenu)],
+                    row.url ? [{ label: "Open on GitHub", icon: "github", run: () => send("openUrl", { item: row.item }) }] : []];
+    return groups.filter((group) => group.length).flatMap((group, n) => (n ? [{ separator: true }, ...group] : group));
+  }
+
+  // The drawer's one row: the leading action, an epic's Run ready and Keep going, and More.
+  function actionRow(row, starts) {
+    const popup = (node) => { node.setAttribute("aria-haspopup", "menu"); node.setAttribute("aria-expanded", "false"); return node; };
+    const lead = leading(row);
+    const first = lead ? keyed(button(lead.label, lead.run, { kind: lead.quiet ? "secondary" : "", icon: lead.icon }), `drawer-do-${lead.name}`) : null;
+    if (lead && lead.menu) popup(first);
+    const more = moreMenu(row).length ? popup(keyed(button("More", () => drawerMenu("drawer-more", "More actions", moreMenu), { icon: "ellipsis" }), "drawer-more")) : null;
+    return first || starts || more ? el("div", { class: "drawer-actions", role: "group", "aria-label": "Actions" }, first, starts, more) : null;
+  }
+
+  // The deck task on the card: where it stands, why it waits and until when, in the deck's words.
+  function taskBox(row) {
+    const b = shown.badges[row.item];
+    if (!b && !row.task) return null;
+    const { id, tone, status, wait } = b || { ...row.task, tone: "idle", status: row.task.waiting ? "Waits on you" : row.task.state_label || row.task.state, wait: "" };
+    return el("div", { class: "callout", "data-tone": tone }, icon(BADGE_ICON[tone]),
+      el("div", {}, el("p", {}, el("strong", { text: `Deck task #${id}` })), el("p", { text: status }), wait ? el("p", { text: `Queue: ${wait}` }) : null));
+  }
+
   function drawer() {
     const base = drawerItem && rowOf(drawerItem);
     const row = base ? { ...base, body: detail && detail.item === base.item ? detail.body : null } : detail;
     const node = el("aside", { class: "drawer", role: "dialog", "aria-modal": "false", "aria-labelledby": "drawer-title", "data-closed": row ? null : "",
                                on: { keydown: (event) => { if (event.key === "Escape") { event.preventDefault(); closeDrawer(); } } } });
     if (!row) return node;
-    const b = shown.badges[row.item];
-    // The card's own kind is the run it offers first.
-    const own = { research: "research", implementation: "dev", decision: "decision" }[row.kind] || "";
-    const runs = [["research", "Research", "search"], ["dev", "Implement", "play"], ["decision", "Decision", "law"]]
-      .filter(([kind]) => row.actions.includes(kind))
-      .sort(([a], [b]) => Number(b === own) - Number(a === own))
-      .map(([kind, label, glyph], n) => button(label, () => send("run", { item: row.item, kind }), { kind: n ? "secondary" : "", icon: glyph }));
-    const actions = [...runs];
-    if (row.actions.includes("spec")) {
-      const spec = button("Write spec", (event) => specMenu(/** @type {any} */ (event.currentTarget), row), { kind: "secondary", icon: "book" });
-      spec.setAttribute("aria-haspopup", "menu");
-      actions.push(spec);
-    }
-    if (b || row.task) {
-      actions.push(button("Open task", () => send("openTask", { item: row.item }), { kind: "secondary", icon: "layers" }));
-      actions.push(button("Attach", () => send("attach", { item: row.item }), { kind: "secondary", icon: "terminal" }));
-    }
-    if (row.actions.includes("move")) {
-      const to = button("Move to", (event) => moveMenu(/** @type {any} */ (event.currentTarget), row), { kind: "secondary", icon: "arrow-swap" });
-      to.setAttribute("aria-haspopup", "menu");
-      to.dataset.key = "drawer-move";
-      actions.push(to);
-    }
-    if (row.actions.includes("priority") && shown.fields.priority.length) {
-      const p = button("Priority", (event) => priorityMenu(/** @type {any} */ (event.currentTarget), row), { kind: "secondary", icon: "flame" });
-      p.setAttribute("aria-haspopup", "menu");
-      actions.push(p);
-    }
-    if (row.url) actions.push(button("Open on GitHub", () => send("openUrl", { item: row.item }), { kind: "secondary", icon: "github" }));
+    const starts = epicActions(row.item, "drawer", Boolean(leading(row))), chips = flowChips(row);
     const facts = [
       ["Status", pending.has(row.item) ? columnName(pending.get(row.item)) : row.status || "No status"],
       ["Repository", row.repo || "Draft"],
@@ -672,14 +711,13 @@
         row.type === "ISSUE" && !row.project
           ? el("div", { class: "callout", "data-tone": "ask" }, icon("info"),
             el("div", {}, el("p", { text: `No deck project works ${row.repo}, so this card cannot run from here.` }),
-              button("Add workspace folder as project", () => send("addProject"), { kind: "link" })))
+              keyed(button("Add workspace folder as project", () => send("addProject"), { kind: "link" }), "drawer-project")))
           : null,
-        actions.length ? el("div", { class: "drawer-actions" }, actions) : null,
-        epicStart(row.item),
-        b ? el("div", { class: "task-box" }, el("span", { class: "badge", "data-tone": b.tone }, icon(BADGE_ICON[b.tone])),
-          el("span", { text: `Deck task #${b.id}: ${b.label}` })) : null,
+        taskBox(row),
+        chips.length ? el("div", { class: "chips" }, chips) : null,
+        actionRow(row, starts),
+        starts ? epicStart(row.item) : null,
         el("dl", { class: "facts" }, facts.flatMap(([name, value]) => [el("dt", { text: name }), el("dd", { text: value })])),
-        row.flow && (row.flow.guarded || row.flow.state) ? el("div", { class: "chips" }, flowChips(row)) : null,
         blockerList(row),
         row.parent ? el("div", {}, el("h3", { text: "Parent epic" }), parentLine(row)) : null,
         row.sub && row.sub.total ? el("div", {}, el("h3", { text: "Sub-issues" }),
@@ -688,7 +726,7 @@
           subList(row)) : null,
         row.prs.length ? el("div", {}, el("h3", { text: "Pull requests" }),
           el("ul", { class: "prs" }, row.prs.map((p) => el("li", {}, icon(p.state === "MERGED" ? "git-merge" : "git-pull-request"),
-            button(`#${p.number}`, () => send("openUrl", { item: row.item, pr: p.number }), { kind: "link" }),
+            keyed(button(`#${p.number}`, () => send("openUrl", { item: row.item, pr: p.number }), { kind: "link" }), `drawer-pr-${p.number}`),
             el("span", { class: "muted", text: p.state.toLowerCase() }))))) : null,
         el("div", {}, el("h3", { text: "Description" }),
           row.body === null || row.body === undefined ? el("p", { class: "muted", text: "Reading…" })
@@ -749,6 +787,7 @@
 
   function render() {
     if (!shown) {
+      closeMenu(false);
       if (problem) root.replaceChildren(el("div", { class: "empty-board" }, icon("warning"), el("p", { text: problem }),
         button("Try again", () => send("refresh"), { kind: "secondary" })));
       return;
@@ -769,7 +808,9 @@
           : el("div", { class: "empty-board" }, icon("project"), el("p", { text: "This board has no Status field yet. Add one to the project on GitHub, then refresh." }))),
         drawer()].filter(Boolean));
       root.setAttribute("aria-busy", "false");
-    });
+      // A drawer's control that is gone, such as a run once its task began, leaves the keyboard on More.
+    }, { otherwise: (node) => (String(node.dataset.key || "").startsWith("drawer-") ? at("drawer-more") || document.getElementById("drawer-close") : null) });
+    settleMenu();
   }
 
   // Nothing of the board stays: not its cards, an open card or a move on its way, nor an issue being written.
