@@ -974,6 +974,20 @@ test("a task rejected while Refresh reads does not outlive the board that alread
   assert.deepEqual(card.row(), ["Implement", "More"]);
 });
 
+test("a task rejected after the board is read and before the tasks are has the board read again for the run it now allows", async (t) => {
+  const labels = ["kind:implementation"];
+  const ready = { id: 45, state: "ready", state_label: "Ready", waiting: false };
+  const card = await cardDrawer(t, [mine(2, { labels, task: ready, actions: ["move", "priority"] })], [work({ state: "ready", status: "Ready to accept" })]);
+  await card.open(2);
+  assert.deepEqual(card.row(), ["Review task", "More"]);
+  card.now.onBoardRead = () => {
+    card.now.onBoardRead = () => {};
+    queueMicrotask(() => Object.assign(card.now, { rows: [mine(2, { labels })], reread: [work({ state: "rejected", status: "Rejected" })] })); // the read under way keeps the old row
+  };
+  await card.refresh();
+  assert.deepEqual(card.row(), ["Implement", "More"]);
+});
+
 test("a menu of columns or priorities closes when a refresh gives its choices other ids under the same names", async (t) => {
   const card = await cardDrawer(t, [mine(2, { labels: ["kind:implementation"] })]);
   const renumbered = { status: { options: [{ id: "s0", name: "Backlog" }, { id: "s2", name: "Ready" }] }, priority: { options: [{ id: "p9", name: "Urgent" }] } };
