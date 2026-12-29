@@ -83,7 +83,7 @@
                           attachable: true, session_id: "b6cd3481", issue: 24, updated: NOW - 420 }),
     task(43, "reviewing", { title: "Cache the price feed for five minutes", status: "Codex reviewing, round 2", tone: "active", updated: NOW - 900 }),
     task(44, "queued", { title: "Write the onboarding email copy", kind: "research", kind_label: "Research", status: "Queued: every slot is in use", updated: NOW - 60 }),
-    ...Array.from({ length: 34 }, (_, n) => task(36 - n, ["merged", "merged", "closed", "rejected"][n % 4], {
+    ...Array.from({ length: 34 }, (_, n) => task(35 - n, ["merged", "merged", "closed", "rejected"][n % 4], {
       title: ["Fix the login redirect loop", "Upgrade the date library", "Spec: Section B, Phase 1", "Research the export formats",
               "Remove the unused billing flag", "Tidy the error pages"][n % 6] + (n > 5 ? ` (${n})` : ""),
       status: ["Merged", "Merged", "Closed", "Rejected"][n % 4], state_label: ["Merged", "Merged", "Closed", "Rejected"][n % 4],

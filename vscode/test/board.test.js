@@ -89,6 +89,7 @@ class Node {
     /** @type {Record<string, string>} */ this.dataset = {};
     this.style = { setProperty() {} };
     this.isConnected = true;
+    /** @type {any} */ this.parent = null;
     /** @type {any[]} */ this.children = [];
     /** @type {Record<string, string>} */ this.attributes = {};
     /** @type {Record<string, Function>} */ this.on = {};
@@ -103,8 +104,12 @@ class Node {
   addEventListener(/** @type {string} */ name, /** @type {Function} */ fn) { this.on[name] = fn; }
   toggleAttribute(/** @type {string} */ name, /** @type {boolean} */ on) { if (on) this.attributes[name] = ""; else delete this.attributes[name]; }
   get lastElementChild() { return this.children.filter((c) => c instanceof Node).at(-1) || null; }
-  append(/** @type {any[]} */ ...nodes) { this.children.push(...nodes); }
-  replaceChildren(/** @type {any[]} */ ...nodes) { this.children = nodes; }
+  append(/** @type {any[]} */ ...nodes) { this.children.push(...this.adopt(nodes)); }
+  replaceChildren(/** @type {any[]} */ ...nodes) { this.children = this.adopt(nodes); }
+  adopt(/** @type {any[]} */ nodes) { return nodes.map((n) => (n instanceof Node ? Object.assign(n, { parent: this }) : n)); }
+  // Only by an attribute, such as "[hidden]".
+  /** @returns {any} */
+  closest(/** @type {string} */ selector) { return selector.slice(1, -1) in this.attributes ? this : this.parent && this.parent.closest(selector); }
   /** @returns {Node[]} */
   within() { return this.children.flatMap((c) => (c instanceof Node ? [c, ...c.within()] : [])); }
   contains(/** @type {any} */ node) { return this === node || this.within().includes(node); }
