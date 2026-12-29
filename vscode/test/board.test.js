@@ -153,8 +153,9 @@ function tab(/** @type {string} */ key, /** @type {(method: string, route: strin
   const listener = () => ({ dispose() {} });
   const panel = { title: "", visible: true, onDidChangeViewState: listener, onDidDispose: (/** @type {() => void} */ end) => { dispose = end; }, webview: {
     asWebviewUri: () => "", postMessage: (/** @type {any} */ data) => toView({ data }), onDidReceiveMessage: (/** @type {any} */ heard) => { receive = heard; } } };
-  const host = boardHost.create(/** @type {any} */ ({ extensionUri: {}, subscriptions: [], globalState: { get: () => undefined, update: async () => {} } }),
-                                { call, state: () => null, openTask() {}, attach() {}, refresh: async () => {}, changed() {}, ...wiring });
+  const { globalState = { get: () => undefined, update: async () => {} }, ...hooks } = wiring;
+  const host = boardHost.create(/** @type {any} */ ({ extensionUri: {}, subscriptions: [], globalState }),
+                                { call, state: () => null, openTask() {}, attach() {}, refresh: async () => {}, changed() {}, ...hooks });
   vscode.serializer.deserializeWebviewPanel(panel, { key });
   for (const file of ["ui.js", "board.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "media", file), "utf8"), context, { filename: file });
@@ -310,33 +311,22 @@ test("a board read in part says that its counts are of the cards read, and one r
   assert.ok(!labels().some((label) => label.includes("at least")));
 });
 
-test("Group by epic keeps the grouping in the tab under its value and the key an older build reads", async (t) => {
+test("View's grouping is kept in the tab under its value and the key an older build reads", async (t) => {
   const child = { ...privateRow(2, "Art"), parent: { number: 1, title: "Engine", repo: "solo/notes" } };
-  const answer = soloBoard({ ...privateRow(1, "Engine"), sub: { total: 1, completed: 0 } }, child);
-  const shown = tab("solo/4", async (_method, route) => (route === "/api/boards" ? { boards: [], problems: [] } : structuredClone(answer)));
-  t.after(shown.dispose);
-  await shown.settle();
-  const toggle = (/** @type {string} */ key, /** @type {any} */ node = shown.root) => (node instanceof Node
-    ? node.dataset.key === key ? node : node.children.map((c) => toggle(key, c)).find(Boolean) : null);
-  const seen = () => [toggle("lanes").attributes["aria-pressed"], Boolean(toggle("readiness")), shown.state().filter.group, shown.state().filter.lanes];
-  toggle("lanes").on.click({ stopPropagation() {} });
-  await shown.settle();
-  assert.deepEqual(seen(), ["true", true, "epic", true]);
-  toggle("lanes").on.click({ stopPropagation() {} });
-  await shown.settle();
-  assert.deepEqual(seen(), ["false", false, "status", false]);
+  const board = await filtering(t, () => soloBoard({ ...privateRow(1, "Engine"), sub: { total: 1, completed: 0 } }, child));
+  const seen = () => [board.at("view-group").value, Boolean(board.at("view-readiness")), board.state().filter.group, board.state().filter.lanes];
+  await board.view("group", "epic");
+  assert.deepEqual(seen(), ["epic", true, "epic", true]);
+  await board.view("group", "status");
+  assert.deepEqual(seen(), ["status", false, "status", false]);
 });
 
 test("a tab saved with a grouping this build does not know still opens, grouped by the key beside it", async (t) => {
   const child = { ...privateRow(2, "Art"), parent: { number: 1, title: "Engine", repo: "solo/notes" } };
-  const answer = soloBoard({ ...privateRow(1, "Engine"), sub: { total: 1, completed: 0 } }, child);
-  const shown = tab("solo/4", async (_method, route) => (route === "/api/boards" ? { boards: [], problems: [] } : structuredClone(answer)),
+  const board = await filtering(t, () => soloBoard({ ...privateRow(1, "Engine"), sub: { total: 1, completed: 0 } }, child),
     { filter: { group: "size", lanes: true } });
-  t.after(shown.dispose);
-  await shown.settle();
-  const pressed = (/** @type {any} */ node = shown.root) => (node instanceof Node
-    ? node.dataset.key === "lanes" ? node.attributes["aria-pressed"] : node.children.map(pressed).find(Boolean) : null);
-  assert.equal(pressed(), "true");
+  assert.equal(board.at("view-group").value, "epic");
+  assert.equal(board.at("view-done").checked, true, "a view saved before Show done shows Done");
 });
 
 test("a readiness column of a board read in part counts the cards read, since a blocker past the cut moves a card out of it", async (t) => {
@@ -470,9 +460,9 @@ test("Run sends the place that was chosen, exactly as the deck listed it, and no
 
 const click = { stopPropagation() {} };
 // A board's tab as a person filters it: its toolbar's controls, the filters applied and the cards shown.
-async function filtering(/** @type {any} */ t, /** @type {(route: string) => any} */ board, /** @type {any} */ saved = {}) {
+async function filtering(/** @type {any} */ t, /** @type {(route: string) => any} */ board, /** @type {any} */ saved = {}, /** @type {any} */ wiring = {}) {
   const shown = tab("solo/4", async (_method, route) => (route === "/api/boards"
-    ? { boards: [{ key: "solo/4", title: "Lantern" }, { key: "solo/5", title: "Bare" }], problems: [] } : structuredClone(board(route))), saved);
+    ? { boards: [{ key: "solo/4", title: "Lantern" }, { key: "solo/5", title: "Bare" }], problems: [] } : structuredClone(board(route))), saved, wiring);
   t.after(shown.dispose);
   await shown.settle();
   const at = (/** @type {string} */ key) => /** @type {any} */ (shown.root.querySelector(`[data-key="${key}"]`));
@@ -481,6 +471,12 @@ async function filtering(/** @type {any} */ t, /** @type {(route: string) => any
   const choose = async (/** @type {string} */ key, /** @type {string} */ value) => {
     Object.assign(at(`filter-${key}`), { value });
     at(`filter-${key}`).on.change();
+    await shown.settle();
+  };
+  // One of View's controls: its select takes a value, its checkboxes true or false.
+  const view = async (/** @type {string} */ key, /** @type {any} */ value) => {
+    Object.assign(at(`view-${key}`), typeof value === "boolean" ? { checked: value } : { value });
+    at(`view-${key}`).on.change();
     await shown.settle();
   };
   const panel = () => /** @type {any} */ (shown.root.within().find((node) => node.attributes.id === at("filters").attributes["aria-controls"]));
@@ -496,7 +492,7 @@ async function filtering(/** @type {any} */ t, /** @type {(route: string) => any
     const above = [shown.root, ...shown.root.within()].filter((other) => other.contains(node)).reverse();
     for (const heard of above) heard.on.keydown?.(event);
   };
-  return { ...shown, webview: shown.panel.webview, at, keys, press, choose, seen, escape };
+  return { ...shown, webview: shown.panel.webview, at, keys, press, choose, view, seen, escape };
 }
 
 const filterRows = [
@@ -672,6 +668,149 @@ test("Escape collapses the filters and returns the focus; a refresh and a reopen
   assert.equal(focused, again.at("filters"));
 });
 
+// Two epics, one of them finished, and more cards in the completed column than each of its limits shows. `done` names that column.
+function finishedWork(/** @type {string} */ done = "Done", /** @type {any} */ more = {}) {
+  const fields = { status: { options: [{ id: "s0", name: "Backlog" }, { id: "s1", name: done }] } };
+  const under = (/** @type {number} */ number) => ({ parent: { number, title: `Epic ${number}`, repo: "solo/notes" } });
+  const closed = { status: done, status_id: "s1", state: "CLOSED" };
+  const many = (/** @type {number} */ from, /** @type {number} */ count, /** @type {any} */ extra) =>
+    Array.from({ length: count }, (_, n) => ({ ...privateRow(from + n, "Over"), ...closed, ...extra }));
+  return { ...soloBoard({ ...privateRow(1, "Engine"), sub: { total: 6, completed: 5 } }, { ...privateRow(2, "Sound"), sub: { total: 1, completed: 1 } },
+    { ...privateRow(3, "Art"), ...under(1), state: "OPEN", flow: { state: "ready", blockers: [], batch: true, why: null } },
+    ...many(10, 5, under(1)), ...many(20, 1, under(2)), ...many(30, 17, {})), fields, ...more };
+}
+const columnsOf = (/** @type {any} */ board) => board.root.within().map((/** @type {any} */ node) => node.attributes["aria-label"] || "")
+  .filter((/** @type {string} */ label) => /, \d+ cards?$/.test(label));
+
+test("Show done hides the completed column, flat and in each epic's band, and showing it brings back its limits and what was expanded", async (t) => {
+  /** @type {string[]} */
+  const asked = [];
+  const board = await filtering(t, (route) => { asked.push(route); return finishedWork(); });
+  const done = () => board.seen().cards.filter((card) => card >= 10).length;
+  const link = (/** @type {RegExp} */ text) => /** @type {any} */ (board.root.within().find((node) => node.tag === "button" && text.test(node.textContent)));
+  const toggled = async () => {
+    await board.view("done", false);
+    const hidden = [done(), columnsOf(board).some((/** @type {string} */ label) => label.startsWith("Done")), /Done hidden/.test(board.root.textContent)];
+    await board.view("done", true);
+    assert.doesNotMatch(board.root.textContent, /Done hidden/);
+    return hidden;
+  };
+  assert.equal(done(), 20);
+  assert.deepEqual(await toggled(), [0, false, true]);
+  assert.equal(done(), 20);
+  link(/Show all 23/).on.click(click);
+  await board.settle();
+  assert.deepEqual([await toggled(), done()], [[0, false, true], 23]);
+  assert.ok(link(/Show the newest 20/));
+
+  await board.view("group", "epic");
+  const grouped = () => [columnsOf(board), done(), Boolean(link(/^Show all 5$/)), /1 epic with every card in Done/.test(board.root.textContent)];
+  const before = grouped();
+  assert.deepEqual(before.slice(1), [6, true, true]);
+  link(/^Show all 5$/).on.click(click);
+  await board.settle();
+  assert.deepEqual([await toggled(), done()], [[0, false, true], 8]);
+  await board.view("done", false);
+  assert.match(board.root.textContent, /1 epic with every card in Done is hidden/);
+  assert.match(board.root.textContent, /5\/6/, "the epic's progress still counts its finished tickets");
+  assert.ok(link(/Run ready \(1\)/) && link(/Keep going/));
+  await board.press("lanes-finished"); // Show done, from the line that says the epic is hidden
+  assert.equal(board.at("view-done").checked, true);
+  assert.equal(asked.length, 1, "nothing is read again or written");
+});
+
+test("By readiness is offered only with the board grouped, hides its Done too, and takes no drop", async (t) => {
+  const board = await filtering(t, () => finishedWork(), { filter: { readiness: true } });
+  assert.equal(board.at("view-readiness"), null);
+  await board.view("group", "epic");
+  assert.equal(board.at("view-readiness").checked, true);
+  const band = () => board.root.within().filter((node) => node.tag === "section" && node.attributes.class === "column" && /^(Ready|Done), [15] card/.test(node.attributes["aria-label"]));
+  assert.deepEqual(band().map((node) => [node.attributes["aria-label"], Object.keys(node.on)]), [["Ready, 1 card", []], ["Done, 5 cards", []]]);
+  await board.view("done", false);
+  assert.deepEqual(band().map((node) => [node.attributes["aria-label"], Object.keys(node.on)]), [["Ready, 1 card", []]]);
+  await board.view("readiness", false);
+  assert.ok(board.root.within().some((node) => node.attributes["aria-label"] === "Backlog, 1 card" && node.on.drop), "a Status column takes one");
+});
+
+test("Clear filters leaves View's choices, and a filter leaves Show done as it was", async (t) => {
+  const board = await filtering(t, () => finishedWork());
+  await board.view("group", "epic");
+  await board.view("readiness", true);
+  await board.view("done", false);
+  await board.choose("epic", "solo/notes#1");
+  await board.press("filters-clear");
+  const { epic, group, readiness, showDone } = board.state().filter;
+  assert.deepEqual([epic, group, readiness, showDone], ["", "epic", true, false]);
+  assert.equal(board.seen().button, "Filters", "View's choices are not counted as filters");
+});
+
+test("a renamed completed column is the one Show done hides, and an empty board keeps its other columns", async (t) => {
+  const board = await filtering(t, () => finishedWork("Shipped", { done_status: "Shipped" }));
+  assert.deepEqual(columnsOf(board), ["Backlog, 3 cards", "Shipped, 23 cards"]);
+  assert.equal(board.seen().cards.filter((card) => card >= 10).length, 20, "its limit applies");
+  await board.view("done", false);
+  assert.deepEqual(columnsOf(board), ["Backlog, 3 cards"]);
+  assert.match(board.root.textContent, /Shipped hidden/);
+
+  const empty = await filtering(t, () => ({ ...finishedWork(), items: [] }), { filter: { showDone: false } });
+  assert.deepEqual(columnsOf(empty), ["Backlog, 0 cards"]);
+  await empty.view("group", "epic");
+  assert.match(empty.root.textContent, /No cards outside Done match\./);
+  await empty.view("done", true);
+  await empty.view("group", "status");
+  assert.deepEqual(columnsOf(empty), ["Backlog, 0 cards", "Done, 0 cards"]);
+});
+
+test("View's choices come back after a refresh, a reload and a tab closed and opened again, for each board its own", async (t) => {
+  const kept = new Map();
+  const globalState = { get: (/** @type {string} */ key) => kept.get(key), update: async (/** @type {string} */ key, /** @type {any} */ value) => { kept.set(key, structuredClone(value)); } };
+  const open = (/** @type {any} */ saved = {}) => filtering(t, () => finishedWork(), saved, { globalState });
+  const seen = (/** @type {any} */ board) => [board.at("view-group").value, board.at("view-readiness")?.checked, board.at("view-done").checked];
+  const board = await open();
+  await board.view("group", "epic");
+  await board.view("readiness", true);
+  await board.view("done", false);
+  await board.choose("epic", "solo/notes#1");
+  board.host.boardChanged("solo/4");
+  await board.settle();
+  assert.deepEqual(seen(board), ["epic", true, false]);
+  assert.deepEqual(seen(await open(structuredClone(board.state()))), ["epic", true, false]);
+  const again = await open();
+  assert.deepEqual([seen(again), again.seen().applied], [["epic", true, false], []], "a new tab has the view, not the filters");
+  // A tab with a state of its own opens as that says, also one saved before Show done.
+  assert.deepEqual(seen(await open({ filter: { lanes: false } })), ["status", undefined, true]);
+  assert.deepEqual([...kept.values()].map((boards) => Object.keys(boards)), [["solo/4"]]);
+});
+
+test("View and Filters open one at a time, and Escape closes View onto its button", async (t) => {
+  const board = await filtering(t, () => finishedWork());
+  const open = () => ["filters", "view"].map((key) => [board.at(key).attributes["aria-expanded"], !("hidden" in board.at(`${key}-controls`).attributes)]);
+  await board.press("filters");
+  await board.press("view");
+  assert.deepEqual(open(), [["false", false], ["true", true]]);
+  await board.view("done", false);
+  assert.deepEqual(open()[1], ["true", true]);
+  const again = await filtering(t, () => finishedWork(), structuredClone(board.state()));
+  assert.equal(again.at("view").attributes["aria-expanded"], "true");
+  board.escape(board.at("view-done"));
+  assert.deepEqual(open(), [["false", false], ["false", false]]);
+  assert.equal(focused, board.at("view"));
+});
+
+test("Alt+Right does not reach the hidden column, and a card that goes there leaves the keyboard on View", async (t) => {
+  let answer = finishedWork();
+  const board = await filtering(t, () => answer, { filter: { showDone: false } });
+  const card = board.at("card-PVTI_3");
+  card.focus();
+  card.on.keydown({ key: "ArrowRight", altKey: true, target: card, currentTarget: card, preventDefault() {} });
+  assert.ok(board.at("card-PVTI_3") && !("data-pending" in board.at("card-PVTI_3").attributes));
+  answer = { ...answer, items: answer.items.map((/** @type {any} */ row) => (row.number === 3 ? { ...row, status: "Done", status_id: "s1" } : row)) };
+  board.host.boardChanged("solo/4");
+  await board.settle();
+  assert.equal(board.at("card-PVTI_3"), null);
+  assert.equal(focused, board.at("view"));
+});
+
 // An epic, #1, with two tickets that can start and one that waits, on a board not grouped by epic.
 const engine = { parent: { number: 1, title: "Engine", repo: "solo/notes" }, state: "OPEN" };
 const canStart = { state: "ready", blockers: [], batch: true, why: null };
@@ -759,7 +898,8 @@ test("Keep going is asked for, shown and switched off on an epic's card and draw
   await board.press("drawer-keep-PVTI_1");
   assert.equal(board.asked.length, 1); // switching it off asks nothing
   assert.deepEqual(board.sent.map(([, body]) => body), [{ epic: "PVTI_1", on: true }, { epic: "PVTI_1", on: false }]);
-  await board.press("lanes");
+  Object.assign(board.at("view-group"), { value: "epic" }).on.change();
+  await board.settle();
   assert.equal(board.at("lane-keep-PVTI_1").attributes["aria-pressed"], "true");
   assert.match(board.at("lane-run-PVTI_1").textContent, /Run ready \(2\)/);
   await board.update({ rows: [{ ...epicRows[0], sub: { total: 3, completed: 3 } }] }); // its last ticket closed: it can still go off
