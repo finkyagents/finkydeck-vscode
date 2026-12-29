@@ -1646,11 +1646,57 @@ test("a focused card's name says what its lines show, and its drawer still has t
   assert.ok(board.at("drawer-pr-90"));
 });
 
-test("a card names its repository where the board has several, with the owner where two share a name", async (t) => {
+test("a card names its repository where the board's cards come from several, with the owner where two share a name", async (t) => {
   const rows = [{ ...mine(1), repo: "solo/notes" }, { ...mine(2), number: 1, repo: "band/notes" }, { ...mine(3), number: 1, repo: "band/site" }];
-  const tops = async (/** @type {string[]} */ repos) => { const board = await carded(t, {}, { repos }, rows); return [1, 2, 3].map((n) => board.line(n)[0]); };
-  assert.deepEqual(await tops(["solo/notes"]), ["#1", "#1", "#1"]);
-  assert.deepEqual(await tops(["solo/notes", "band/notes", "band/site"]), ["#1 solo/notes", "#1 band/notes", "#1 site"]);
+  const named = ["#1 solo/notes", "#1 band/notes", "#1 site"];
+  const tops = (/** @type {any} */ board) => [1, 2, 3].map((n) => board.line(n)[0]);
+  // A project lists the repositories linked to it, and its cards can come from others.
+  for (const repos of [[], ["solo/notes"], ["solo/notes", "band/notes", "band/site"]]) {
+    assert.deepEqual(tops(await carded(t, {}, { repos }, rows)), named, repos.join());
+  }
+  const searched = await carded(t, { filter: { q: "Card 3" } }, { repos: [] }, rows);
+  assert.equal(searched.line(3)[0], "#1 site", "a filter does not change what a card is named");
+  assert.equal((await carded(t, {}, { repos: ["solo/notes", "band/site"] }, [rows[0]])).line(1)[0], "#1");
+});
+
+test("a task that waits on a usage limit is not said to work, and does not look as if it runs", async (t) => {
+  const limited = [work({ id: 41, tone: "warn", status: "Rate limited: resets 5:30pm (UTC); the deck wakes it after the reset" }),
+    work({ id: 42, issue: 3, state: "reviewing", state_label: "Codex reviewing", tone: "warn", review_hold: "usage limit" })];
+  const board = await carded(t, {}, {}, states, { state: () => ({ tasks: limited, projects: [], runner: {} }) });
+  assert.deepEqual([board.line(2)[2], board.line(3)[2]], ["Rate limited · task #41", "Review waits · task #42 Guarded #90"]);
+  for (const n of [2, 3]) assert.equal(board.icons(n, "bcard-status")[0], "clock");
+  for (const n of [2, 3]) assert.notEqual(board.at(`card-PVTI_${n}`).attributes["data-tone"], "run");
+});
+
+test("until the deck's tasks are read a card says its task as the board had it, then as the deck has it now", async (t) => {
+  /** @type {any} */
+  let live = null;
+  const rows = [{ ...mine(2), task: { id: 41, state: "working", state_label: "Working", waiting: true } }, { ...mine(3), task: { id: 42, state: "testing", state_label: "Running tests" } }];
+  const board = await carded(t, {}, {}, rows, { state: () => live });
+  assert.deepEqual([board.line(2)[2], board.line(3)[2]], ["Waits on you · task #41", "Running tests · task #42"]);
+  live = { tasks: [work({ id: 41 })], projects: [], runner: {} };
+  board.host.stateChanged();
+  await board.settle();
+  assert.equal(board.line(2)[2], "Working · task #41");
+  assert.doesNotMatch(board.line(3)[2], /#42/, "a task the deck no longer has is not shown");
+});
+
+test("a card with one state keeps its status on one line, and one with more may take two", async (t) => {
+  const board = await carded(t);
+  const single = (/** @type {number} */ number) => "data-single" in board.part(number, "bcard-status").attributes;
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8].map(single), [true, true, false, true, false, true, true, true]);
+});
+
+test("a board saved before Compact spacing existed is picked without it, from a tab that has it on", async (t) => {
+  const { kept, globalState } = memento();
+  await globalState.update("finkydeck.boardDisplays", { "solo/5": { group: "status", lanes: false, readiness: false, showDone: true } });
+  const board = await filtering(t, () => finishedWork(), {}, { globalState });
+  await board.view("compact", true);
+  board.at("board-pick").value = "solo/5";
+  board.at("board-pick").on.change();
+  await board.settle();
+  assert.equal(board.at("view-compact").checked, false);
+  assert.equal(kept.get("finkydeck.boardDisplays")["solo/5"].compact, false);
 });
 
 test("Compact spacing changes no card, order or count, and is kept through a refresh, a reload and a new tab", async (t) => {

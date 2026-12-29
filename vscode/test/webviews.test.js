@@ -104,6 +104,17 @@ test("a board card's top line shortens a long repository name on a row of its ow
   assert.match(read(path.join(root, "media", "board.js")), /el\("span", \{ class: "repo", title: row\.repo,/);
 });
 
+test("a card's one-line status cuts its state short and leaves out the pull request or people that do not fit", () => {
+  const css = read(path.join(root, "media", "board.css"));
+  const line = rule(css, ".bcard-status[data-single]");
+  // A line that wraps inside a height of one row hides what did not fit beside the state.
+  assert.match(line, /max-height:/);
+  assert.match(line, /overflow: hidden/);
+  const state = rule(css, ".bcard-status[data-single] .state span");
+  assert.match(state, /white-space: nowrap/);
+  assert.match(state, /text-overflow: ellipsis/);
+});
+
 test("compact spacing sets only distances, so that a card says the same in both", () => {
   const css = read(path.join(root, "media", "board.css"));
   const rules = [...css.matchAll(/^\.board\[data-compact\][^{]*\{([^}]*)\}/gm)].flatMap(([, body]) => body.split(";").map((line) => line.split(":")[0].trim()).filter(Boolean));

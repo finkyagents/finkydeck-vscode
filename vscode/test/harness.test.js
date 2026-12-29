@@ -133,6 +133,14 @@ test("the harness's board has a card whose long repository name sits beside a de
   assert.ok(long, "a card with a long repository name has a task badge");
 });
 
+test("the harness's rate-limited task is not said to work on its card", async () => {
+  const { toView, send } = page("board");
+  send({ command: "ready", filter: {} });
+  await until(() => toView.some((m) => m.command === "board"));
+  const badge = Object.values(toView.find((m) => m.command === "board").badges).find((/** @type {any} */ b) => b.id === 45);
+  assert.deepEqual([/** @type {any} */ (badge).label, /** @type {any} */ (badge).tone], ["Rate limited", "idle"]);
+});
+
 test("the harness's board has a title too long for its card, on one with no priority", async () => {
   const { toView, send } = page("board");
   send({ command: "ready", filter: {} });
