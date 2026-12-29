@@ -39,8 +39,8 @@ In `config.toml` such a board is named `<owner>/repo:<name>`, as in `[board_stat
 The account's GitHub Projects boards join the picker, beside the boards above, once the deck has a token that reaches
 them. **Setup** offers this for a project whose issues repository belongs to a personal account: press
 **Use its Projects board** and pick one of three ways. **Keep the issues board** puts the offer away for that account;
-**Use the personal account's Projects board** in the deck's menu still makes it, and the row comes back once you start a
-sign-in there or GitHub ends one.
+**Use the personal account's Projects board** under **More** in the sidebar still makes it, and the row comes back
+once you start a sign-in there or GitHub ends one.
 
 - **Sign in for this board** with an OAuth App of your own. The first time, VS Code opens GitHub's new OAuth App page
   with its name and addresses filled in: tick **Enable Device Flow**, register it, and paste its Client ID
@@ -62,8 +62,8 @@ card, also when another account owns the issue's repository.
 
 The token is used for these boards only. When GitHub refuses it and it cannot be renewed, the deck drops it, the
 boards leave the picker, an open tab of one empties, and **Setup** asks you to sign in again; the board of the repository's issues goes on. To end
-it yourself, use **Sign out of the personal account's board** in the deck's menu, or `python3 -m deck board signout`,
-then revoke the OAuth App or delete the token on GitHub. **FinkyDeck: Reset sign-in** drops it too.
+it yourself, use **Sign out of the personal account's board** under **More** in the sidebar, or
+`python3 -m deck board signout`, then revoke the OAuth App or delete the token on GitHub. **FinkyDeck: Reset sign-in** drops it too.
 
 ## Columns, cards and filters
 

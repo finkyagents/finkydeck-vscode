@@ -10,10 +10,16 @@ body {
 
 /* The deck strip: state, slots as pips, and the controls. */
 .deck { display: grid; gap: var(--space-3); padding: var(--space-4) var(--space-4) var(--space-3); border-bottom: 1px solid var(--line); }
-.deck-line { display: flex; align-items: center; gap: var(--space-3); min-height: 24px; }
-.deck-state { display: flex; align-items: center; gap: var(--space-3); flex: 1; min-width: 0; font-weight: 600; }
+.deck-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); min-height: 24px; }
+.deck-state { display: flex; align-items: center; gap: var(--space-3); flex: 1 1 auto; font-weight: 600; }
 .deck-state .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--tone, var(--state-idle)); box-shadow: 0 0 0 1px var(--hc); }
-.deck-tools { display: flex; gap: var(--space-1); }
+/* Words alone and close together: they fit beside the state in a sidebar 300px wide. A narrower one wraps them. */
+.deck-tools { display: flex; gap: var(--space-2); }
+.deck-tools .btn { padding: 2px var(--space-3); }
+/* The details close the strip, over the line it ends with, and line up with the sections below it. */
+.deck .section { margin: 0 calc(-1 * var(--space-4)) calc(-1 * var(--space-3)); border-bottom: 0; }
+.deck .section-toggle { font-weight: 400; color: var(--muted); }
+.deck .section-body { padding-top: var(--space-2); }
 .deck-facts { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); color: var(--muted); font-size: 0.92em; }
 .link { display: inline-flex; align-items: center; gap: var(--space-2); }
 .link[data-link="live"] .codicon { color: var(--state-good); }
@@ -22,7 +28,7 @@ body {
 .pip { width: 7px; height: 12px; border-radius: 2px; border: 1px solid var(--muted); opacity: 0.7; }
 .pip[data-on] { background: var(--state-run); border-color: var(--state-run); opacity: 1; }
 .pip[data-wait] { background: var(--state-ask); border-color: var(--state-ask); opacity: 1; }
-.slots { display: inline-flex; align-items: center; gap: var(--space-3); font-weight: 400; color: var(--muted); }
+.slots { display: inline-flex; align-items: center; gap: var(--space-3); font-weight: 400; color: var(--muted); white-space: nowrap; }
 .stopped-note { color: var(--muted); overflow-wrap: anywhere; }
 
 /* Sections: a heading that opens and closes, then its body. */
