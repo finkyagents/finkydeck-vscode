@@ -802,8 +802,24 @@ test("task history the deck cannot read is said to be so, not that each ticket h
   assert.match(board.drawer(), /cannot read its task history, so Keep going starts nothing until it can/);
   assert.doesNotMatch(board.drawer(), /had a deck task:/);
   await board.press("drawer-keep-PVTI_1");
-  assert.match(board.asked[0], /cannot read its task history, so Keep going starts nothing until it can.*\n#2 Art\n#3 Docs\n/s);
+  assert.match(board.asked[0], /cannot read its task history, so Keep going starts nothing until it can.*\nReady now, but Keep going may leave some out:\n#2 Art\n#3 Docs\n/s);
   assert.deepEqual(board.sent.map(([, body]) => body), [{ epic: "PVTI_1", on: true }]);
+});
+
+test("an unreadable task history is said with no ticket ready, and leaves those past Run ready's cut unpromised", async (t) => {
+  const none = await epicTab(t, [epicRows[0], epicRows[3]]);
+  await none.update({ skips: null });
+  await none.press("card-keep-PVTI_1");
+  assert.match(none.asked[0], /cannot read its task history, so Keep going starts nothing until it can.*\nNo ticket can start now\./s);
+
+  const many = Array.from({ length: 51 }, (_, n) => ({ ...privateRow(n + 2, `Part ${n + 2}`), ...engine, flow: canStart }));
+  const board = await epicTab(t, [{ ...epicRows[0], sub: { total: 51, completed: 0 } }, ...many]);
+  await board.update({ skips: null });
+  await board.press("card-keep-PVTI_1"); // too long for its question: the drawer first
+  assert.match(board.drawer(), /Ready now past Run ready's cut, but Keep going may leave some out:.*#52 Part 52/);
+  assert.doesNotMatch(board.drawer(), /Keep going also starts these/);
+  await board.press("drawer-keep-PVTI_1");
+  assert.match(board.asked[0], /Ready now, but Keep going may leave some out:\n#2 Part 2\n.*#52\n\n/s);
 });
 
 test("closing a drawer puts the keyboard's focus back on the control that opened it, also where the epic has no card", async (t) => {
