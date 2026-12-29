@@ -148,7 +148,9 @@ A board row has `item`, `type` (`ISSUE`, `PULL_REQUEST` or `DRAFT_ISSUE`), `issu
 `state`, `status`, `priority`, `size`, `iteration`, `assignees`, `labels`, `milestone`, `parent`, `sub`
 (sub-issues total and completed), `prs`, `updated`, `trusted` (written by the repository's owner, members
 or collaborators), `url` and the first 4 KB of `body`, plus the deck's own `project`, `kind`, `task`,
-`actions` and `flow` (where an open ticket stands: ready, blocked by what, parked or guarded).
+`actions` and `flow` (where an open ticket stands: ready, blocked by what, parked or guarded). In `flow`,
+`batch` says whether Run ready on its epic starts the ticket, and `why`, when it does not, gives the reason in
+words; otherwise `why` is `null`.
 
 `fields.selects` lists every single-select field the board itself has, Status and Size among them, each as
 `{id, name, options: [{id, name}]}`, the fields and their options in the board's order. A row's `selects` maps a

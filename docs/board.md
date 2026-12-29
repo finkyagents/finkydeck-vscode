@@ -71,7 +71,8 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   Done shows its 20 newest (`finkydeck.doneShown`), with **Show all** for the rest.
 - **A card** shows its number, title, priority, kind, size, sub-issue progress, assignees and pull
   request, and a badge for the deck task on it: a pulse while it works, `?` when it waits for you, and a
-  check when it is ready for review.
+  check when it is ready for review. An epic's card also has
+  [Run ready and Keep going](#run-ready-and-keep-going).
 - **Where a ticket stands.** An open ticket also shows **Ready**, **Blocked by #12, #14** (its open
   blockers), **Parked** or **Guarded**, from its labels (see [Labels](settings.md#labels)) and from the
   `**Blocked by:**` line in its description. `owner/repo#7` there names another repository's issue. In
@@ -99,7 +100,8 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
 - **The drawer:** click a card, or press Enter, for its Status, Priority, labels, assignees, parent,
   sub-issues, pull requests and description, with **Run**, **Open task**, **Attach**, **Move to**,
   **Priority** and **Open on GitHub**. An epic's drawer lists all its sub-issues on the board, whatever
-  the filters hide.
+  the filters hide, and starts its tickets with
+  [Run ready and Keep going](#run-ready-and-keep-going).
 - **Run** a card as research, development or a decision. The deck asks first, because it assigns the
   issue to you. It reads the card again, sets its `kind:` label to match, moves it to *In progress* and
   queues the task. If someone else is assigned, it asks again before taking the issue over. The question
@@ -113,7 +115,20 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
 
 ## Run ready and Keep going
 
-**Run ready** on an epic's band queues, as development, a batch of the tickets under it that are open,
+Both are on an epic's card and in its drawer, and with **Group by epic** on its band too. **Run ready**
+starts one batch, once. **Keep going** starts that batch and then the tickets that become ready later. When a
+filter hides the epic, such as a milestone it is not in, open one of its tickets and press its **Parent epic**.
+
+Both cover the whole epic: the board's filter never limits them. The drawer lists the tickets Run ready would
+start now, and the question before each names the first 12 with their titles and the rest by number. Both
+mark a ticket the filter hides, and one in another milestone than the one you filter by or, without
+that filter, than the epic's.
+
+With no ticket to start, the card and the band say **None ready**. Press it, or open the epic: the drawer then
+gives the reason for each open sub-issue, such as a blocker, the `guarded` label, a task that is
+working on it already, or a kind that has its own **Run**.
+
+**Run ready** queues, as development, a batch of the tickets under the epic that are open,
 labelled ready and `kind:implementation`, not guarded, with no open pull request, assigned to nobody but
 you, and whose Blocked by line names only issues closed on this board. A batch holds at most 50 tickets;
 on an epic with more, the rest are not in the request and not in its answer, so press Run ready again
@@ -123,7 +138,9 @@ Each ticket is read again just before it starts, and one that no longer qualifie
 the queue. The deck spends at most 90 seconds on a batch: the tickets it has not reached by then are
 skipped, named in the answer; press it again for those.
 
-**Keep going** is a switch on an epic's band. While it is on, the deck does what Run ready would every
+**Keep going** is a switch. It asks before it goes on, and not again for each ticket. Press it again to turn it
+off (**Turn off Keep going** in the drawer), which asks nothing. While it is on, the card, the drawer and the
+band show the last thing it did, and the deck does what Run ready would every
 30 seconds, from its copy of the board, so the next tickets start soon after a merge unblocks them. It
 keeps at most `max_parallel` of the epic's tickets queued, working or waiting for an answer. A task
 waiting for your review, or with its pull request open, does not count, so the epic goes on while you
@@ -131,7 +148,7 @@ review; you still accept and merge each one. Lowest numbers start first. It neve
 already had a deck task, so one you rejected or closed stays as you left it. That holds after the task's
 folder is removed (`keep_finished_days`): the deck keeps the repository and number of each removed task's
 issue in `tasks/retired_issues.json` in its home. While that file cannot be read, Keep going starts
-nothing and says why on the epic's band, and no task folder is removed. A ticket that fails to start
+nothing and says why on the epic, and no task folder is removed. A ticket that fails to start
 is tried again after 10 minutes. Nothing starts while the deck is paused or stopping. The switches are
 kept in `keep_going.json` in the deck's home, so they survive a restart.
 

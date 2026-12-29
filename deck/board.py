@@ -934,7 +934,8 @@ def flow(cfg, row, task, states):
     the guarded label; blockers: each reference on its Blocked by line, {repo, number, state}, repo
     being null for an issue of the ticket's own repository and state that issue's when it is on this
     board (OPEN or CLOSED, else None); untracked: the entries with no reference, work that has no ticket
-    yet or is the owner's own; batch: Run ready on its epic starts it (see refusal)."""
+    yet or is the owner's own; batch: Run ready on its epic starts it; why: why it does not, in words for
+    you, or None when it does (see refusal)."""
     if row.get("type") != "ISSUE" or row.get("state") != "OPEN" or (row.get("sub") or {}).get("total"):
         return None
     labels, names = set(row.get("labels") or ()), cfg["labels"]
@@ -947,7 +948,8 @@ def flow(cfg, row, task, states):
     found = {"state": state, "guarded": names["guarded"] in labels,
              "blockers": [{"repo": repo, "number": number, "state": states.get((repo or own, number))} for repo, number in refs],
              "untracked": [entry["text"][:200] for entry in entries if not entry["refs"]]}
-    return found | {"batch": refusal(cfg, row, task, found) is None}
+    why = refusal(cfg, row, task, found)
+    return found | {"batch": why is None, "why": why}
 
 
 def refusal(cfg, row, task, found):
