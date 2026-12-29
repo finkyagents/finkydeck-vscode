@@ -622,7 +622,7 @@ gets the sign-in token, which deck home it pairs with, or what Start and the ter
 | `finkydeck.startTimeoutSeconds` | `15` | How long Start waits for the deck to answer, and Stop for it to let go of its port |
 | `finkydeck.boardPollSeconds` | `60` | How often an open, visible board is read again, besides each change the deck reports |
 | `finkydeck.doneShown` | `20` | How many of the newest cards the board's Done column shows before **Show all** |
-| `finkydeck.laneDoneShown` | `3` | With **Group by epic**, how many cards each epic's Done shows before **Show all** |
+| `finkydeck.laneDoneShown` | `3` | Grouped by epic, how many cards each epic's Done shows before **Show all** |
 
 With `finkydeck.python` empty, or naming a Python older than 3.11, the extension takes the first 3.11 or
 newer among `python3.14` … `python3.11` on `PATH`, Homebrew's `python3`, uv's `~/.local/bin/python3`, and

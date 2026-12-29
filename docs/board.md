@@ -68,7 +68,8 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
 ## Columns, cards and filters
 
 - **Columns** are the board's Status options, in board order. Cards sort by Priority, then newest first.
-  Done shows its 20 newest (`finkydeck.doneShown`), with **Show all** for the rest.
+  Done shows its 20 newest (`finkydeck.doneShown`), with **Show all** for the rest. So does the column that a merge
+  moves a card to, where it has another name (`merged` under [Board status](settings.md#board-status)).
 - **A card** shows its number, title, priority, kind, size, sub-issue progress, assignees and pull
   request, and a badge for the deck task on it: a pulse while it works, `?` when it waits for you, and a
   check when it is ready for review. An epic's card also has
@@ -83,13 +84,19 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   **Clear filters** removes them all, and the search. A filter the board has no choice for, such as
   milestone where no card has one, is not offered. A selection you made for it on another board hides no
   cards here, and applies again on a board that has it.
-- **Group by epic** splits the columns into one band per parent epic, with its progress. A band's title
-  opens the epic. Each band's Done shows its 3 newest (`finkydeck.laneDoneShown`). Epics whose cards are
-  all done fold into one line at the end. The board tab keeps this choice through a reload, an update of
-  the extension and a return to the version before it.
-- **By readiness**, with Group by epic, lays each band out by when a ticket can start instead of by
-  Status: Working, Ready, Next, later rounds, Waits elsewhere, Not triaged, Parked and Done. These are
-  not Statuses, so cards cannot be dropped there.
+- **View** opens how the cards are laid out. Press it again, or `Escape`, to put it away. **Clear filters** leaves
+  these choices. The board tab keeps them through a reload and an update of the extension, and a board you
+  close and open again starts with the ones it had last.
+  - **Group by** is **Status**, the columns alone, or **Epic**: one band of columns per parent epic, with its
+    progress. A band's title opens the epic. Each band's Done shows its 3 newest (`finkydeck.laneDoneShown`).
+    Epics whose cards are all done fold into one line at the end.
+  - **By readiness**, offered when you group by epic, lays each band out by when a ticket can start instead of by
+    Status: Working, Ready, Next, later rounds, Waits elsewhere, Not triaged, Parked and Done. These are
+    not Statuses, so cards cannot be dropped there.
+  - **Show done** is on. Turn it off to hide the Done column, in each band too, and the finished epics, which one
+    line still counts. The toolbar then says **Done hidden**. Nothing changes on GitHub, an epic's progress and
+    drawer still count its finished tickets, and **Move to** still offers Done. Turn it on again and Done shows as many
+    cards as before, with what you had expanded.
 
 ## Acting on a card
 
@@ -119,7 +126,7 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
 
 ## Run ready and Keep going
 
-Both are on an epic's card and in its drawer, and with **Group by epic** on its band too. **Run ready**
+Both are on an epic's card, in its drawer and, when you group by epic, on its band. **Run ready**
 starts one batch, once. **Keep going** starts that batch and then the tickets that become ready later. When a
 filter hides the epic, such as a milestone it is not in, open one of its tickets and press its **Parent epic**.
 
