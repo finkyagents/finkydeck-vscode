@@ -136,6 +136,23 @@ for (const [theme, title] of Object.entries(THEMES)) {
   });
 }
 
+for (const [theme, title] of Object.entries(THEMES)) {
+  test(`the sidebar's selected row is readable, and marked by more than its background, in ${title}`, () => {
+    const vars = variables(theme, read(path.join(media, "ui.css")));
+    const [row] = rules(read(path.join(media, "sidebar.css"))).filter(({ selector }) => selector === "[data-selected]");
+    assert.ok(row, "a selected row has a style");
+    const page = colour("var(--vscode-sideBar-background)", vars);
+    assert.ok(page);
+    const back = over(colour(row.set.background, vars) || [0, 0, 0, 0], page);
+    for (const text of [row.set.color, row.set["--muted"]]) {
+      const ratio = contrast(over(/** @type {number[]} */ (colour(text, vars)), back), back);
+      assert.ok(ratio >= LEAST, `${text} is ${ratio.toFixed(2)}:1, under ${LEAST}:1`);
+    }
+    const edge = colour(row.set["border-left-color"], vars);
+    assert.ok(edge && contrast(over(edge, back), back) >= 3, "its edge stands out from it");
+  });
+}
+
 test("code takes its text and its background from the same pair of the theme's colours", () => {
   for (const theme of Object.keys(THEMES)) {
     const style = codeStyle(read(path.join(media, "ui.css")), "", theme);

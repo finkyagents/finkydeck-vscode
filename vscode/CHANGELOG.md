@@ -27,6 +27,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   three times. **Settings**, **Restart the deck** and **Stop the deck** are in the **More** menu next to it, with **Force
   stop** apart at its end. The deck's version, uptime, connection and pid are under **Deck details**, closed until you
   open it.
+- Each task in the sidebar is now a compact row: its title and age, where it stands, **Attach** where its session can be
+  opened, and its next step. The rest is in the row's **…** menu, **Merge** too while the pull request has a conflict or
+  failing checks. The project, the kind and the issue show when you point at the title. The task you last opened from
+  the sidebar stays marked as rows move, and a question stays where you scrolled it.
 - A board tab now saves its grouping as `group`, and reads what an older version saved. For one release it
   also writes the old `lanes` key, so a tab opens grouped the same after a return to that version.
 - After a merge, the deck closes a parent issue whose sub-issues are now all completed, with a comment, and unblocks

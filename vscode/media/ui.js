@@ -174,8 +174,9 @@
     return vscode.getState() || {};
   }
 
-  // A disclosure section: a heading button that shows and hides its body, remembered in the view state.
-  function section(id, title, { count, open = true, tools = [], body, tone } = {}) {
+  // A disclosure section: a heading button that shows and hides its body, remembered in the view state. `onClose`
+  // is given the body while it still shows, and `onOpen` once it does.
+  function section(id, title, { count, open = true, tools = [], body, tone, onClose, onOpen } = {}) {
     const kept = load().open || {};
     const shown = kept[id] === undefined ? open : Boolean(kept[id]);
     const content = el("div", { class: "section-body", id: `section-${id}`, hidden: !shown });
@@ -184,7 +185,9 @@
                                   on: { click: () => {
                                     const now = toggle.getAttribute("aria-expanded") !== "true";
                                     toggle.setAttribute("aria-expanded", String(now));
+                                    if (!now) onClose?.(content);
                                     content.hidden = !now;
+                                    if (now) onOpen?.(content);
                                     save({ open: { ...(load().open || {}), [id]: now } });
                                   } } },
       icon("chevron-right", "chevron"), el("span", { class: "section-title", text: title }),
@@ -206,10 +209,21 @@
     return middle >= view.top && middle <= view.bottom;
   }
 
-  // Re-render without losing the keyboard's place: the element focused before, found again by its key. `panes`
+  // The control that stands for `node` after a render: the one with its key; else the title of the task it acted on
+  // (`data-task`); or, where a closed section hides that, the section's heading. Where the page draws none of these,
+  // `otherwise` may name one.
+  function successor(root, node, otherwise) {
+    const keyed = (name) => (name ? root.querySelector(`[data-key="${CSS.escape(name)}"]`) : null);
+    const { key, task } = node.dataset;
+    const next = keyed(key) || keyed(task && `open-${task}`);
+    const closed = next && next.closest("[hidden]");
+    return (closed && keyed(`${closed.id}-toggle`)) || next || otherwise?.(node) || null;
+  }
+
+  // Re-render without losing the keyboard's place: the element focused before, or its successor. `panes`
   // selects the scrolling elements that outlive the render: they stay where they are scrolled, unless the render
-  // moves the focused element out of sight.
-  function keepFocus(root, render, { panes = "" } = {}) {
+  // moves the focused element out of sight. `otherwise` is successor()'s.
+  function keepFocus(root, render, { panes = "", otherwise } = {}) {
     const active = /** @type {HTMLElement | null} */ (document.activeElement);
     const key = active && root.contains(active) ? active.dataset.key || active.id : "";
     const caret = active && "selectionStart" in active ? /** @type {any} */ (active).selectionStart : null;
@@ -223,7 +237,7 @@
       heir.setAttribute("aria-expanded", "true");
     }
     if (!key) return;
-    const again = /** @type {any} */ (keyed(key) || document.getElementById(key));
+    const again = /** @type {any} */ (successor(root, active, otherwise) || document.getElementById(key));
     if (again) {
       again.focus({ preventScroll: Boolean(panes) });
       if (seen && !inSight(again, panes)) again.scrollIntoView({ block: "nearest" });
@@ -231,5 +245,5 @@
     }
   }
 
-  window.DeckUI = { vscode, el, append, icon, button, meter, relTime, fullTime, menu, closeMenu, toast, save, load, section, send, keepFocus };
+  window.DeckUI = { vscode, el, append, icon, button, meter, relTime, fullTime, menu, closeMenu, toast, save, load, section, send, keepFocus, successor };
 })();

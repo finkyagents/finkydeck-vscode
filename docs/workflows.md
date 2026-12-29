@@ -25,7 +25,7 @@ skips that step. Only development tasks are linted. The deck pushes nothing befo
 | State | What is happening | What you can do |
 |---|---|---|
 | Queued | The task waits for a free slot and room in [the usage windows](settings.md#usage-limits-and-slots) | **Reject** |
-| Working | The worker works in the task's own worktree. When it asks something, the card moves to *Needs you*: the deck never answers for you | Attach to a Claude Code session in a terminal; **Reject** |
+| Working | The worker works in the task's own worktree. When it asks something, the task moves to *Needs you*: the deck never answers for you | Attach to a Claude Code session in a terminal; **Reject** |
 | Linting | The project's `lint` command runs in the worktree, in the test sandbox. Where the system has no sandbox, as on Windows, the run is skipped and counts as passed | **Reject** |
 | Running tests | The project's `test` command runs in the worktree, in the test sandbox. Windows has none, so there a task of a project that sets `test` or `prepare` is held before it starts | **Reject** |
 | *Reviewer* reviewing | The reviewer reads the change and the test result | **Reject** |
@@ -36,6 +36,10 @@ skips that step. Only development tasks are linted. The deck pushes nothing befo
 | Merged | The pull request merged | **Cut tickets** on a spec, when the project names a tickets skill |
 | Rejected | You rejected the task, or its pull request was closed without a merge | Nothing more: the branch is still there |
 | Closed | You closed a task that had replied | Nothing more |
+
+In the sidebar a task's row shows **Attach**, where its session can be opened, and one next step, such as **Accept**,
+**Resolve**, **Fix checks** or **Merge**. The row's **…** menu has the rest; while a pull request has a conflict or failing
+checks, **Merge** is there. The task's page shows every button.
 
 What sends work back to the worker, and how often, is in [Revision rounds](#revision-rounds).
 
