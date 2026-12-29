@@ -906,6 +906,67 @@ test("Alt+Right does not reach the hidden column, and a card that goes there lea
   assert.equal(focused, board.at("view"));
 });
 
+// Four cards under two epics: #12 and #18 have a task that needs you, #24's waits for a usage limit, #30 has none.
+const under = (/** @type {number} */ number) => ({ project: "notes", parent: { number, title: `Epic ${number}`, repo: "solo/notes" } });
+const needBoard = { ...soloBoard({ ...privateRow(12, "Pick a provider"), ...under(3), kind: "research" }, { ...privateRow(18, "Add a limit"), ...under(3), kind: "implementation" },
+  { ...privateRow(24, "Rotate the key"), ...under(4), kind: "implementation" }, { ...privateRow(30, "Write the guide"), ...under(4), kind: "research" }), viewer: "sam" };
+const needTasks = () => [
+  { id: 41, project: "notes", issue: 12, state: "working", state_label: "Working", status: "Claude needs your answer", waiting: true, needs_you: true },
+  { id: 39, project: "notes", issue: 18, state: "ready", state_label: "Ready", status: "Ready", needs_you: true },
+  { id: 45, project: "notes", issue: 24, state: "working", state_label: "Working", status: "Rate limited: resets 5:30pm", needs_you: false }];
+async function needTab(/** @type {any} */ t, /** @type {any} */ saved = {}) {
+  const now = { tasks: needTasks() };
+  const board = await filtering(t, () => needBoard, saved, { state: () => ({ tasks: now.tasks, projects: [], runner: {} }) });
+  const toggle = () => [board.at("needs").textContent.trim(), board.at("needs").attributes["aria-pressed"], board.seen().cards, board.seen().count];
+  const tasksRead = async (/** @type {any[]} */ tasks) => { now.tasks = tasks; board.host.stateChanged(); await board.settle(); };
+  return { ...board, toggle, tasksRead };
+}
+
+test("the board counts the cards that need you and shows only them, with the other filters and until they are cleared", async (t) => {
+  const board = await needTab(t);
+  assert.deepEqual(board.toggle(), ["2 need you", "false", [12, 18, 24, 30], "4"]);
+  assert.equal(board.at("filters-clear"), null);
+  board.at("needs").focus();
+  await board.press("needs");
+  assert.deepEqual(board.toggle(), ["2 need you", "true", [12, 18], "2 of 4"]);
+  assert.equal(focused, board.at("needs"), "the keyboard stays on the toggle");
+  assert.equal(board.seen().button, "Filters", "it is a control of its own, not counted under Filters");
+  await board.choose("kind", "research");
+  assert.deepEqual(board.toggle(), ["1 needs you", "true", [12], "1 of 4"]);
+  await board.choose("epic", "solo/notes#4");
+  assert.deepEqual(board.toggle(), ["0 need you", "true", [], "0 of 4"]);
+  await board.press("needs");
+  assert.deepEqual(board.toggle(), ["0 need you", "false", [30], "1 of 4"]);
+  await board.press("needs");
+  await board.press("filters-clear");
+  assert.deepEqual(board.toggle(), ["2 need you", "false", [12, 18, 24, 30], "4"]);
+  await board.press("needs");
+  await board.press("filters-clear"); // offered for the toggle alone too
+  assert.deepEqual([board.toggle()[1], board.state().filter.needs, board.at("filters-clear")], ["false", false, null]);
+});
+
+test("the count follows a task's need of you though its state stays the same, and a card that leaves puts the keyboard on the toggle", async (t) => {
+  const board = await needTab(t, { filter: { needs: true } });
+  board.at("card-PVTI_18").focus();
+  await board.tasksRead(needTasks().map((task) => (task.id === 39 ? { ...task, needs_you: false } : task)));
+  assert.deepEqual(board.toggle(), ["1 needs you", "true", [12], "1 of 4"]);
+  assert.equal(focused, board.at("needs"));
+  await board.tasksRead(needTasks().map((task) => ({ ...task, needs_you: true })));
+  assert.deepEqual(board.toggle(), ["3 need you", "true", [12, 18, 24], "3 of 4"]);
+});
+
+test("only what needs you stays chosen in a restored tab, grouped by epic or not", async (t) => {
+  const board = await needTab(t);
+  await board.press("needs");
+  await board.view("group", "epic");
+  const bands = (/** @type {any} */ shown) => shown.root.within().map((/** @type {any} */ node) => node.attributes["aria-label"] || "").filter((/** @type {string} */ label) => /^Epic #/.test(label));
+  assert.deepEqual([board.toggle().slice(0, 3), bands(board)], [["2 need you", "true", [12, 18]], ["Epic #3"]]);
+  const again = await needTab(t, structuredClone(board.state()));
+  assert.deepEqual([again.toggle(), bands(again)], [board.toggle(), ["Epic #3"]]);
+  await again.press("needs");
+  assert.deepEqual(bands(again), ["Epic #3", "Epic #4"]);
+});
+
 // An epic, #1, with two tickets that can start and one that waits, on a board not grouped by epic.
 const engine = { parent: { number: 1, title: "Engine", repo: "solo/notes" }, state: "OPEN" };
 const canStart = { state: "ready", blockers: [], batch: true, why: null };

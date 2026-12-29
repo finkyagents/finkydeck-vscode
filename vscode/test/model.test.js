@@ -440,7 +440,7 @@ test("board filters: search, me or unassigned, kind, priority, milestone and epi
   assert.equal(model.boardFilter({ epic: "9" }).epic, "");  // a bare number names no one epic
   assert.deepEqual(model.boardFilter({ q: 5, assignee: "boss", epic: "x", lanes: "yes", extra: 1, laneDone: "o/fund#4", finished: 1, readiness: "on" }),
                    { q: "", assignee: "", kind: "", priority: "", milestone: "", epic: "", lanes: false, allDone: false, laneDone: [], finished: false,
-                     readiness: false, group: "status", showDone: true });
+                     readiness: false, group: "status", showDone: true, needs: false });
   assert.deepEqual(model.boardFilter({ laneDone: ["o/fund#4", "none", "o/fund#4", "4", 7, "<b>#1"] }).laneDone, ["o/fund#4", "none"]);
   const values = model.boardView(rows, {}, { fields }).values;
   assert.deepEqual([values.kind, values.priority, values.milestone, values.epic],
@@ -646,6 +646,62 @@ test("a card's deck badge follows the open task working it", () => {
                    { PVTI_1: [5, "run"], PVTI_2: [6, "ask"], PVTI_3: [7, "good"], PVTI_4: [8, "idle"] });
   assert.equal(badges.PVTI_2.label, "Waits on you");
   assert.deepEqual(model.boardBadges([card(1, { project: null })], [task(5, "working", { issue: 1 })]), {});
+});
+
+// Cards #12 and #18 have a task that needs you; #24's waits for a usage limit; #7 is in two repositories, each worked by a
+// deck project of its own, and only site's needs you; #30 names a task the deck no longer has open.
+const needing = () => {
+  const epic = { number: 3, title: "Accounts" };
+  const rows = [card(3, { sub: { total: 2, completed: 0 } }), card(12, { parent: epic, labels: ["kind:research"] }), card(18, { parent: epic, labels: ["kind:implementation"] }),
+                card(24), card(7), card(7, { item: "PVTI_site7", repo: "o/site", project: "site" }), card(30, { task: { id: 99, state: "ready", waiting: true } })];
+  const tasks = [task(41, "working", { issue: 12, waiting: true }), task(39, "ready", { issue: 18 }),
+                 task(45, "working", { issue: 24, status: "Rate limited: resets 5:30pm", tone: "warn" }), task(50, "working", { issue: 7 }),
+                 task(51, "held", { issue: 7, project: "site" })];
+  return { rows, tasks };
+};
+
+test("a card needs you only as its own live task does", () => {
+  const { rows, tasks } = needing();
+  const needs = (/** @type {any[]} */ now) => Object.entries(model.boardBadges(rows, now)).filter(([, b]) => b.needs).map(([item]) => item);
+  assert.deepEqual(needs(tasks), ["PVTI_12", "PVTI_18", "PVTI_site7"]);
+  assert.deepEqual(needs([]), []);
+  // The flag decides, not the state beside it: the badge changes with it alone.
+  const calm = tasks.map((t) => (t.id === 39 ? { ...t, needs_you: false } : t));
+  assert.deepEqual(needs(calm), ["PVTI_12", "PVTI_site7"]);
+  assert.deepEqual([model.needsYou({ needs_you: true }), model.needsYou({ state: "ready" }), model.needsYou(null)], [true, false, false]);
+});
+
+test("the board counts the cards that need you among those the other filters match, and shows only them when asked", () => {
+  const { rows, tasks } = needing();
+  const badges = model.boardBadges(rows, tasks);
+  const before = structuredClone({ rows, tasks });
+  const cards = (/** @type {any[]} */ columns) => columns.flatMap((c) => c.rows.map((/** @type {any} */ r) => r.item)).sort();
+  const view = (/** @type {any} */ filter) => model.boardView(rows, filter, { fields, badges });
+  const seen = (/** @type {any} */ filter) => { const v = view(filter); return [v.needs, v.shown, cards(v.columns)]; };
+  assert.deepEqual([view({}).needs, view({}).shown], [3, 7]);
+  assert.deepEqual(seen({ needs: true }), [3, 3, ["PVTI_12", "PVTI_18", "PVTI_site7"]]);
+  assert.deepEqual([view({ epic: "o/fund#3" }).needs, view({ epic: "o/fund#3" }).shown], [2, 3]);
+  assert.deepEqual(seen({ needs: true, epic: "o/fund#3" }), [2, 2, ["PVTI_12", "PVTI_18"]]);
+  assert.deepEqual(seen({ needs: true, epic: "o/fund#3", kind: "research" }), [1, 1, ["PVTI_12"]]);
+  assert.deepEqual(seen({ needs: true, q: "#18" }), [1, 1, ["PVTI_18"]]);
+  assert.deepEqual(seen({ needs: true, q: "#24" }), [0, 0, []]);
+  for (const readiness of [false, true]) {
+    const { lanes, needs } = view({ needs: true, group: "epic", readiness });
+    assert.deepEqual([needs, lanes.map((l) => [l.key, cards(l.columns)])], [3, [["o/fund#3", ["PVTI_12", "PVTI_18"]], ["none", ["PVTI_site7"]]]]);
+  }
+  assert.deepEqual({ rows, tasks }, before);
+  assert.deepEqual([model.boardView(rows, {}, { fields }).needs, model.boardFilter({ needs: "yes" }).needs, model.boardFilter({ needs: true }).needs], [0, false, true]);
+});
+
+test("showing only what needs you changes no epic's batch, but marks the tickets it hides", () => {
+  const parent = { number: 1, title: "Engine" };
+  const ready = { state: "ready", blockers: [], batch: true, why: null };
+  const rows = [card(1, { sub: { total: 2, completed: 0 } }), card(2, { parent, flow: ready }), card(3, { parent, flow: ready })];
+  const run = (/** @type {any} */ filter) => model.boardView(rows, filter, { fields, badges: {} }).subs.PVTI_1.run;
+  const plain = run({}), only = run({ needs: true });
+  assert.deepEqual(only.batch.map((/** @type {any} */ t) => [t.item, t.note]), [["PVTI_2", "hidden by the filter"], ["PVTI_3", "hidden by the filter"]]);
+  const bare = (/** @type {any} */ r) => ({ ...r, batch: r.batch.map((/** @type {any} */ t) => t.item), keep: r.keep.map((/** @type {any} */ t) => t.item) });
+  assert.deepEqual(bare(only), bare(plain));
 });
 
 test("a badge says why its task waits and whether its session opens, and a card a task works allows no other run", () => {

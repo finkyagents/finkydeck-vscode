@@ -115,6 +115,18 @@ test("the harness's board opens the task on a card it began after the board was 
   assert.deepEqual([harness.refused, harness.notices.at(-1).text], [1, "Runs openTask"]);
 });
 
+test("the harness's board shows the two cards that need you, and follows a task's flag", async () => {
+  const { harness, toView, send } = page("board");
+  const last = () => toView.filter((m) => m.command === "board").at(-1)?.view;
+  const numbers = () => last().columns.flatMap((/** @type {any} */ c) => c.rows.map((/** @type {any} */ r) => r.number)).sort();
+  send({ command: "ready", filter: { needs: true } });
+  await until(() => last());
+  assert.deepEqual([last().needs, Array.from(numbers())], [2, [12, 18]]);
+  harness.setTask(39, { needs_you: false });
+  await until(() => last().needs !== 2);
+  assert.deepEqual([last().needs, Array.from(numbers())], [1, [12]]);
+});
+
 test("the harness draws the task page", async () => {
   const { toView, send } = page("task");
   send({ command: "ready" });
