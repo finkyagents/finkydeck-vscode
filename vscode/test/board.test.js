@@ -900,7 +900,7 @@ async function cardDrawer(/** @type {any} */ t, /** @type {any[]} */ rows, /** @
     before: () => { const body = /** @type {any} */ (named("drawer-body")); return body.children.slice(0, body.children.indexOf(named("drawer-actions"))).map(text).join(" "); },
     open: (/** @type {number} */ number) => press(shown.find(`card-PVTI_${number}`)),
     act: (/** @type {string} */ label) => pick(row(), label), choose: (/** @type {string} */ label) => pick(choices(), label),
-    escape: () => shown.pressKey("Escape"), refresh: () => press(shown.find("refresh")),
+    escape: () => shown.pressKey("Escape"), refresh: () => press(shown.root.querySelector('[data-key="refresh"]')),
     update: async (/** @type {any} */ change) => { Object.assign(now, change); shown.host.boardChanged("solo/4"); await shown.settle(); },
   };
 }

@@ -257,7 +257,8 @@
     boardHidden = answer.hidden;
   }) : Promise.resolve();
 
-  const badges = () => model.boardBadges(rows, state.tasks, state.runner.queue_reason);
+  // A queued task says why it waits itself, as in the deck's state.
+  const badges = () => model.boardBadges(rows, state.tasks.map((t) => (t.state === "queued" ? { ...t, queue_reason: state.runner.queue_reason } : t)));
   function postBoard() {
     const shown = model.workedRows(rows, badges()).map((r) => {
       const lite = { ...r, body: undefined, kind: model.cardKind(r) };
