@@ -117,7 +117,15 @@ body { background: var(--vscode-editor-background); overflow: hidden; }
 .state .codicon { flex: none; font-size: 14px; color: var(--tone); }
 .state[data-tone="run"] .codicon { animation: pulse 1.6s ease-in-out infinite; }
 .state .meter { width: 64px; }
-.bcard-end { margin-left: auto; display: flex; align-items: center; gap: var(--space-3); }
+/* The pull request and the people, at the line's end. */
+.bcard-status > :is(.pr, .people) { margin-left: auto; }
+.bcard-status > .pr + .people { margin-left: 0; }
+/* A card with one state keeps to one line: the state is cut short, and a pull request or people with no room beside it
+   wrap out of sight. The drawer has them. */
+.bcard-status[data-single] { max-height: 22px; padding-block: 1px; overflow: hidden; }
+.bcard-status[data-single] > * { min-height: 20px; }
+.bcard-status[data-single] .state { max-width: 100%; }
+.bcard-status[data-single] .state span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* An epic's Run ready and Keep going wrap in a narrow column, under what Keep going last did. */
 .bcard-start { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .bcard-start .lane-last { flex: 1 0 100%; max-width: 100%; }

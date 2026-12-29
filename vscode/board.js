@@ -97,7 +97,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   // The deck task that now works each card, from the latest state.
   function badgesOf(items) {
     const now = state();
-    return model.boardBadges(items, now ? now.tasks : []);
+    return model.boardBadges(items, now ? now.tasks : null);
   }
 
   function post(page, extra = {}) {
@@ -272,7 +272,8 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
         pages.set(page.key, page);
         // The board picked opens with its own View choices, or the tab's when it has none, under the tab's
         // filters. The tab hears at once, so that its next change is not built on the other board's.
-        page.filter = model.boardFilter({ ...page.filter, ...displays()[page.key] });
+        const own = displays()[page.key]; // saved before a choice existed, it has that choice's default
+        page.filter = model.boardFilter({ ...page.filter, ...(own ? model.boardDisplay(own) : {}) });
         keepDisplay(page);
         page.panel.webview.postMessage({ command: "filter", key: page.key, id: message.id, filter: page.filter });
         await pick(page.key);

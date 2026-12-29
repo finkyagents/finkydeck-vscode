@@ -75,7 +75,9 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   two share a name. A card with no priority shows none. Size and issue type are in the [drawer](#acting-on-a-card).
 - **The status line** says which deck task works the card and where that task is, such as **Waits on you · task #41** or
   **Running tests · task #42**. An epic's shows how many of its sub-issues are closed. The card's pull request and
-  assignees are at the end of the line. An epic's card also has [Run ready and Keep going](#run-ready-and-keep-going).
+  assignees are at the end of the line: where a card with one state has no room for them there, they are left out, and
+  the [drawer](#acting-on-a-card) has them. A task that waits on a usage limit says **Rate limited**, and one whose
+  review waits says **Review waits**. An epic's card also has [Run ready and Keep going](#run-ready-and-keep-going).
 - **Where a ticket stands.** The status line of an open ticket also shows **Ready**, **Blocked by #12, #14** (its open
   blockers), **Parked** or **Guarded**, from its labels (see [Labels](settings.md#labels)) and from the
   `**Blocked by:**` line in its description. `owner/repo#7` there names another repository's issue. In

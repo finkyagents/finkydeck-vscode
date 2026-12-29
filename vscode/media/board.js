@@ -319,9 +319,10 @@
     return at === 0 ? "flame" : at > 0 && at === shown.fields.priority.length - 1 ? "arrow-down" : at === 1 ? "arrow-up" : "dash";
   }
 
-  // The repository a card names, on a board of several: with its owner where another here has the same name.
+  // The repository a card names, where the board's cards come from several: with its owner where another here has the
+  // same name.
   function repoName(repo) {
-    const repos = [...new Set(shown.project.repos || [])];
+    const { repos } = shown.view;
     const tail = (name) => name.split("/")[1];
     if (repos.length < 2 || !repo) return "";
     return repos.some((other) => other !== repo && tail(other) === tail(repo)) ? repo : tail(repo);
@@ -371,15 +372,14 @@
           icon(priorityIcon(row.priority)), el("span", { text: row.priority }), el("span", { class: "sr-only", text: "priority" })) : null),
       el("p", { class: "bcard-title", text: row.title }),
       parts.length || sub || row.assignees.length || pr
-        ? el("div", { class: "bcard-status" },
+        ? el("div", { class: "bcard-status", "data-single": parts.length + (sub ? 1 : 0) < 2 ? "" : null },
           sub ? el("span", { class: "state" }, meter(100 * sub.completed / sub.total, { tone: "good", label: `${sub.completed} of ${sub.total} sub-issues closed` }),
             el("span", { text: `${sub.completed}/${sub.total}` })) : null,
           parts.map((part) => el("span", { class: "state", "data-tone": part.tone, title: part.title }, icon(part.icon), el("span", { text: part.text }))),
-          pr || row.assignees.length ? el("span", { class: "bcard-end" },
-            pr ? el("span", { class: "pr", "data-tone": pr.state === "MERGED" ? "pr" : pr.state === "OPEN" ? "good" : "done", title: `Pull request #${pr.number}: ${pr.state.toLowerCase()}` },
+          pr ? el("span", { class: "pr", "data-tone": pr.state === "MERGED" ? "pr" : pr.state === "OPEN" ? "good" : "done", title: `Pull request #${pr.number}: ${pr.state.toLowerCase()}` },
               icon(pr.state === "MERGED" ? "git-merge" : pr.state === "CLOSED" ? "git-pull-request-closed" : "git-pull-request"), el("span", { text: `#${pr.number}` })) : null,
-            row.assignees.length ? el("span", { class: "people", title: `Assigned to ${row.assignees.join(", ")}` },
-              row.assignees.slice(0, 3).map((login) => el("span", { class: "person", "aria-hidden": "true", text: initials(login) }))) : null) : null)
+          row.assignees.length ? el("span", { class: "people", title: `Assigned to ${row.assignees.join(", ")}` },
+              row.assignees.slice(0, 3).map((login) => el("span", { class: "person", "aria-hidden": "true", text: initials(login) }))) : null)
         : null,
       starts ? el("div", { class: "bcard-start" }, starts) : null);
     return node;
