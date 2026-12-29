@@ -1470,6 +1470,19 @@ test("a dragged card lights only the columns that take it, and its drop sends on
   assert.deepEqual(board.targets(), []);
 });
 
+test("a card shown in No status does not take a drop there, though it names a Status the board lacks", async (t) => {
+  const board = await moving(t);
+  const [card] = board.now.items;
+  await board.reread({ items: [{ ...card, status: "Gone", status_id: "gone" }, ...board.now.items.slice(1)] });
+  assert.equal(board.where(29), "No status");
+  board.fire(board.card(29), "dragstart");
+  assert.deepEqual(board.targets(), ["Backlog", "Ready", "In progress", "Done"]);
+  assert.equal(board.fire(board.column("No status"), "dragover"), false);
+  board.fire(board.column("No status"), "drop");
+  await board.settle();
+  assert.deepEqual(board.sent, []);
+});
+
 test("the lit columns follow the board as it is read again under a drag, and go out when the drag ends", async (t) => {
   const board = await moving(t);
   board.fire(board.card(29), "dragstart");

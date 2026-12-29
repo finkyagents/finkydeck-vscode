@@ -97,6 +97,16 @@ test("the harness ends quick moves of a card in one notice, and puts a refused o
   }
 });
 
+test("the harness offers no Undo of quick moves that end where the card began", async () => {
+  const { toView, harness, send } = page("board");
+  send({ command: "ready", filter: {} });
+  await until(() => toView.length);
+  send({ command: "move", item: "PVTI_14", status_id: "PVTSSF_o4" });
+  send({ command: "move", item: "PVTI_14", status_id: "PVTSSF_o2" });
+  await until(() => toView.filter((m) => m.command === "moved").length === 2);
+  assert.equal(harness.notices.filter((/** @type {any} */ n) => n.buttons.includes("Undo")).length, 0);
+});
+
 test("the harness's sidebar checks each message the way the extension does", async () => {
   const { harness, send } = page("sidebar");
   send({ command: "openTask", id: 999 });
