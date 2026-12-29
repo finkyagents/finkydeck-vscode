@@ -871,7 +871,7 @@ const mine = (/** @type {number} */ number, /** @type {any} */ more = {}) => ({ 
   url: `https://github.com/solo/notes/issues/${number}`, actions: ["research", "dev", "decision", "move", "priority"], ...more });
 const work = (/** @type {any} */ more) => ({ id: 45, project: "notes", issue: 2, state: "working", state_label: "Working", status: "Working", ...more });
 async function cardDrawer(/** @type {any} */ t, /** @type {any[]} */ rows, /** @type {any[]} */ tasks = [], /** @type {any} */ runner = {}) {
-  const now = { rows, tasks }, sent = /** @type {any[]} */ ([]), asked = /** @type {string[]} */ ([]);
+  const now = { rows, tasks, fields: day.fields, reread: /** @type {any[] | null} */ (null) }, sent = /** @type {any[]} */ ([]), asked = /** @type {string[]} */ ([]);
   Object.assign(vscode, { ProgressLocation: {}, Uri: { ...vscode.Uri, parse: String }, env: { openExternal: (/** @type {string} */ url) => sent.push(["open", url]) } });
   Object.assign(vscode.window, {
     withProgress: (/** @type {any} */ _options, /** @type {() => any} */ start) => start(), showInformationMessage: async () => undefined,
@@ -879,11 +879,12 @@ async function cardDrawer(/** @type {any} */ t, /** @type {any[]} */ rows, /** @
   });
   const shown = tab("solo/4", async (method, route, body) => {
     if (route === "/api/boards") return { boards: [], problems: [] };
-    if (method === "GET") return structuredClone({ ...soloBoard(...now.rows), ...day });
+    if (method === "GET") return structuredClone({ ...soloBoard(...now.rows), fields: now.fields });
     sent.push([route, body]);
     return { row: now.rows.find((row) => row.item === body.item), id: 46 };
   }, {}, { state: () => ({ tasks: now.tasks, projects: [], runner }), openTask: (/** @type {any} */ task) => sent.push(["task", task.id]),
-           attach: (/** @type {any} */ id) => sent.push(["attach", id]) });
+           attach: (/** @type {any} */ id) => sent.push(["attach", id]),
+           refresh: async () => { now.tasks = now.reread || now.tasks; } });
   t.after(shown.dispose);
   await shown.settle();
   const text = (/** @type {any} */ node) => node.textContent.replace(/\s+/g, " ").trim();
@@ -893,13 +894,13 @@ async function cardDrawer(/** @type {any} */ t, /** @type {any[]} */ rows, /** @
   const press = async (/** @type {any} */ node) => { node.focus(); node.on.click(click); await shown.settle(); };
   const pick = (/** @type {Node[]} */ nodes, /** @type {string} */ label) => press(nodes.find((node) => text(node) === label));
   return {
-    sent, asked, choices: () => choices().map(text), row: () => row().map(text), focus: () => focused && focused.dataset.key,
+    now, sent, asked, choices: () => choices().map(text), row: () => row().map(text), focus: () => focused && focused.dataset.key,
     main: () => row().filter((node) => node.attributes.class === "btn").map(text),
     drawer: () => (named("drawer") ? text(named("drawer")) : ""),
     before: () => { const body = /** @type {any} */ (named("drawer-body")); return body.children.slice(0, body.children.indexOf(named("drawer-actions"))).map(text).join(" "); },
     open: (/** @type {number} */ number) => press(shown.find(`card-PVTI_${number}`)),
     act: (/** @type {string} */ label) => pick(row(), label), choose: (/** @type {string} */ label) => pick(choices(), label),
-    escape: () => shown.pressKey("Escape"),
+    escape: () => shown.pressKey("Escape"), refresh: () => press(shown.find("refresh")),
     update: async (/** @type {any} */ change) => { Object.assign(now, change); shown.host.boardChanged("solo/4"); await shown.settle(); },
   };
 }
@@ -920,7 +921,7 @@ test("a card a task works leads with the task, why it waits and until when, then
 
 test("a session that asks is attached to, ready work is reviewed on its page, and queued work says what the queue waits for", async (t) => {
   const asks = { waiting: true, status: "Claude needs your answer", attachable: true, session_id: "b6cd3481" };
-  const card = await cardDrawer(t, [mine(2)], [work(asks)], { queue_reason: "Waiting for Claude usage: it resets 15:05." });
+  const card = await cardDrawer(t, [mine(2)], [work(asks)]);
   await card.open(2);
   assert.deepEqual([card.row(), card.before()], [["Attach", "More"], "Deck task #45 Claude needs your answer"]);
   await card.act("Attach");
@@ -932,8 +933,43 @@ test("a session that asks is attached to, ready work is reviewed on its page, an
   assert.match(card.before(), /Ready to accept, Codex approved/);
   await card.act("Review task");
   assert.deepEqual([card.sent, card.asked], [[["attach", 45], ["task", 45]], []]); // to look at: nothing is accepted
-  await card.update({ tasks: [work({ state: "queued", status: "Queued" })] });
+  await card.update({ tasks: [work({ state: "queued", status: "Queued", queue_reason: "Waiting for Claude usage: it resets 15:05." })] });
   assert.match(card.before(), /Queued Queue: Waiting for Claude usage: it resets 15:05\./);
+});
+
+test("each queued card says why its own task waits, not why another one does", async (t) => {
+  const queued = (/** @type {number} */ id, /** @type {number} */ issue, /** @type {string} */ queue_reason) => work({ id, issue, state: "queued", status: "Queued", queue_reason });
+  const card = await cardDrawer(t, [mine(2), mine(3)], [queued(45, 2, "Waiting for Claude usage: it resets 15:05."), queued(46, 3, "Starts on the next pass, within 20 seconds.")],
+    { queue_reason: "Waiting for Claude usage: it resets 15:05." });
+  await card.open(2);
+  assert.match(card.before(), /Queue: Waiting for Claude usage: it resets 15:05\./);
+  await card.open(3);
+  assert.match(card.before(), /Queue: Starts on the next pass/);
+  assert.doesNotMatch(card.before(), /Claude usage/);
+});
+
+test("Refresh reads the tasks again with the board, so a task rejected since no longer stands in the way of a run", async (t) => {
+  const card = await cardDrawer(t, [mine(2, { labels: ["kind:implementation"] })], [work({ state: "ready", status: "Ready to accept" })]);
+  await card.open(2);
+  assert.deepEqual(card.row(), ["Review task", "More"]);
+  card.sent.length = 0;
+  Object.assign(card.now, { reread: [work({ state: "rejected", status: "Rejected" })] });
+  await card.refresh();
+  assert.deepEqual(card.row(), ["Implement", "More"]);
+});
+
+test("a menu of columns or priorities closes when a refresh gives its choices other ids under the same names", async (t) => {
+  const card = await cardDrawer(t, [mine(2, { labels: ["kind:implementation"] })]);
+  const renumbered = { status: { options: [{ id: "s0", name: "Backlog" }, { id: "s2", name: "Ready" }] }, priority: { options: [{ id: "p9", name: "Urgent" }] } };
+  await card.open(2);
+  for (const menu of ["Move to…", "Priority…"]) {
+    Object.assign(card.now, { fields: day.fields });
+    await card.update({});
+    await card.act("More");
+    await card.choose(menu);
+    await card.update({ fields: renumbered });
+    assert.deepEqual([card.choices(), card.focus()], [[], "drawer-more"], menu);
+  }
 });
 
 test("a fresh card offers the run of its kind, and only what the deck allows", async (t) => {
@@ -943,10 +979,10 @@ test("a fresh card offers the run of its kind, and only what the deck allows", a
     mine(4, { labels: ["kind:decision"], actions: ["research", "dev", "move"] }), mine(5, { labels: ["kind:implementation"], flow, actions: ["dev", "move"] }),
     mine(6, { labels: ["kind:implementation"], flow, actions: ["move"], url: "" }), mine(7, { project: null, actions: ["move", "priority"] }),
     mine(8, { sub: { total: 1, completed: 0 }, actions: ["move"] }), mine(9, { sub: { total: 1, completed: 1 }, actions: ["spec", "move"] }), mine(10),
-    mine(11, { sub: { total: 2, completed: 1 }, actions: ["spec", "move"] })]);
+    mine(11, { sub: { total: 2, completed: 1 }, actions: ["spec", "move"] }), mine(12, { kind: "spike" })]);
   const rows = /** @type {any} */ ({ 2: [["Implement", "More"], ["Implement"]], 3: [["Research", "More"], ["Research"]], 4: [["More"], []], 5: [["Implement", "More"], []],
     6: [["More"], []], 7: [["More"], []], 8: [["Run ready (0)", "Keep going", "More"], []], 9: [["Write spec", "More"], ["Write spec"]], 10: [["Research", "More"], []],
-    11: [["Write spec", "Keep going", "More"], ["Write spec"]] });
+    11: [["Write spec", "Keep going", "More"], ["Write spec"]], 12: [["Implement", "More"], ["Implement"]] });
   for (const [number, [row, main]] of Object.entries(rows)) {
     await card.open(Number(number));
     assert.deepEqual([card.row(), card.main()], [row, main], number);

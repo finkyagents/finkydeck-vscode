@@ -1288,6 +1288,20 @@ class UsageTest(ApiTest):
             tasks.save(tasks.get(1) | {"collect": True})  # it goes on with the session it has
             self.assertIn("Starts on the next pass", web.queue_reason(self.cfg, tasks.load_all()))
 
+    def test_each_queued_task_says_why_it_waits_itself(self):
+        self.roles("claude", "codex")
+        demo = self.cfg["projects"]["demo"]
+        self.cfg["projects"]["other"] = demo | {"worker": demo["worker"] | {"agent": "copilot"}}
+        tasks.add(self.cfg, "demo", "dev", "On Claude", "Do it")
+        tasks.add(self.cfg, "other", "dev", "On Copilot", "Do it")
+        with patch.dict(web.STATUS, hold="session window at 96% used", missing=[]):
+            said = {task["title"]: task["queue_reason"] for task in web.state_view(self.cfg)["tasks"]}
+            self.assertEqual(said, {"On Claude": "Waiting for Claude usage: session window at 96% used.",
+                                    "On Copilot": "Starts on the next pass, within 20 seconds."})
+            self.cfg["max_parallel"] = 0
+            said = [task["queue_reason"] for task in web.state_view(self.cfg)["tasks"]]
+            self.assertEqual(said, ["Waiting for a free slot: 0 of 0 in use."] * 2)
+
     def test_a_task_waits_held_while_the_only_copy_of_its_agent_cannot_be_given_a_prompt(self):
         self.roles("copilot", "")
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")

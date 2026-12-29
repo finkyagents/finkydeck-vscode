@@ -595,7 +595,7 @@ test("a card's deck badge follows the open task working it", () => {
 
 test("a badge says why its task waits and whether its session opens, and a card a task works allows no other run", () => {
   const rows = [card(1, { actions: ["research", "dev", "decision", "spec", "move", "priority"] }), card(2)];
-  const badge = (/** @type {any} */ extra) => model.boardBadges(rows, [task(5, "queued", { issue: 1, status: "Queued", ...extra })], "Paused").PVTI_1;
+  const badge = (/** @type {any} */ extra) => model.boardBadges(rows, [task(5, "queued", { issue: 1, status: "Queued", queue_reason: "Paused", ...extra })]).PVTI_1;
   assert.deepEqual([badge({}).status, badge({}).wait, badge({}).attach], ["Queued", "Paused", false]);
   assert.deepEqual([badge({ state: "working" }).wait, badge({ attachable: true, session_id: "b6cd3481" }).attach], ["", true]);
   assert.equal(badge({ attachable: true, session_id: "$(id)" }).attach, false);
