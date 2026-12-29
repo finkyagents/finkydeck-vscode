@@ -5,12 +5,15 @@
 const FINISHED = new Set(["merged", "rejected", "closed"]);
 const CHECKING = new Set(["linting", "testing", "reviewing"]);
 
+// Whether a task needs a person, by the deck's own flag: the one rule behind every count, notice and filter of such tasks.
+const needsYou = (task) => Boolean(task && task.needs_you);
+
 // The sidebar's task sections, in the order the work needs you. Done holds every finished task, newest
 // first: the sidebar searches it rather than cutting it short.
 function taskSections(tasks) {
   const byUpdate = (a, b) => (b.updated || 0) - (a.updated || 0);
-  const needs = tasks.filter((t) => t.needs_you).sort((a, b) => urgency(a) - urgency(b) || byUpdate(a, b));
-  const working = tasks.filter((t) => !t.needs_you && (t.state === "working" || CHECKING.has(t.state))).sort(byUpdate);
+  const needs = tasks.filter(needsYou).sort((a, b) => urgency(a) - urgency(b) || byUpdate(a, b));
+  const working = tasks.filter((t) => !needsYou(t) && (t.state === "working" || CHECKING.has(t.state))).sort(byUpdate);
   const queued = tasks.filter((t) => t.state === "queued").sort((a, b) => a.id - b.id);
   const done = tasks.filter((t) => FINISHED.has(t.state)).sort(byUpdate);
   return [
@@ -117,7 +120,7 @@ function attachTerminal(id, cwd, env, platform = process.platform) {
 }
 
 function needsCount(state) {
-  return state.tasks.filter((t) => t.needs_you).length;
+  return state.tasks.filter(needsYou).length;
 }
 
 // The status bar entry: slots in use, what needs you, and whether the queue is paused. With no state,
@@ -159,7 +162,7 @@ function statusBar(state, offline = "stopped", link = "", now = Date.now() / 100
 
 // Which tasks to announce: each time a task newly needs you, once per state it reaches.
 function announcements(tasks, seen) {
-  return tasks.filter((t) => t.needs_you && !seen.has(seenKey(t)));
+  return tasks.filter((t) => needsYou(t) && !seen.has(seenKey(t)));
 }
 
 function seenKey(task) {
@@ -1341,7 +1344,7 @@ function boardFilter(raw) {
            laneDone: [...new Set((raw && Array.isArray(raw.laneDone) ? raw.laneDone : [])
              .filter((key) => typeof key === "string" && (key === "none" || EPIC_KEY.test(key))))].slice(0, 100),
            finished: Boolean(raw && raw.finished === true), readiness: Boolean(raw && raw.readiness === true),
-           showDone: !(raw && raw.showDone === false) };
+           showDone: !(raw && raw.showDone === false), needs: Boolean(raw && raw.needs === true) };
 }
 
 // The part of a board's filter that lays the cards out rather than choosing among them: the choices under View.
@@ -1434,7 +1437,8 @@ function whyNot(row) {
 function runOf(epic, children, f, viewer, skips = []) {
   const { batch, left } = laneTickets(children);
   const milestone = f.milestone || epic.milestone;
-  const note = (row) => [keepsCard(row, f, viewer) ? "" : "hidden by the filter",
+  // No ticket here has a task, so none needs you: a board showing only what does hides them all.
+  const note = (row) => [!f.needs && keepsCard(row, f, viewer) ? "" : "hidden by the filter",
                          !milestone || row.milestone === milestone ? "" : row.milestone ? `milestone ${row.milestone}` : "no milestone"].filter(Boolean).join(", ");
   const skipped = new Set(skips || []);
   const noted = batch.map((t) => ({ ...t, note: note(children.find((row) => row.item === t.item)), ...(skipped.has(t.item) ? { skipped: true } : {}) }));
@@ -1644,10 +1648,12 @@ function epicBands(all, f, { epics, columns, columnOf, rank, cap }) {
  * `doneStatus` is the Status a merge sets on this board (the deck's done_status), where a closed issue belongs: its
  * column is a Done one, as is one named Done. `done` names them. With showDone off they are still sent, `hidden`, so
  * that a card in one can be opened from a link, and finished lanes stay folded.
+ * `badges` is boardBadges' for these rows. `needs` counts the cards whose task needs you among those the other filters
+ * match, whether or not the filter's own `needs` then shows only them.
  * @param {any[]} rows @param {any} filter
- * @param {{ fields?: any, viewer?: string | null, doneShown?: number, laneDoneShown?: number, doneStatus?: string, keepSkips?: string[] | null }} context
+ * @param {{ fields?: any, viewer?: string | null, doneShown?: number, laneDoneShown?: number, doneStatus?: string, keepSkips?: string[] | null, badges?: Record<string, { needs: boolean }> }} context
  */
-function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneDoneShown = LANE_DONE_SHOWN, doneStatus, keepSkips } = {}) {
+function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneDoneShown = LANE_DONE_SHOWN, doneStatus, keepSkips, badges = {} } = {}) {
   const cap = Number.isInteger(doneShown) && doneShown > 0 ? doneShown : DONE_SHOWN;
   const laneCap = Number.isInteger(laneDoneShown) && laneDoneShown > 0 ? laneDoneShown : LANE_DONE_SHOWN;
   // Each open ticket carries `standing` for the webview, which has no model of its own.
@@ -1672,7 +1678,9 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
   const saved = boardFilter(filter);
   const f = filterInForce(saved, all, fields);
   const known = new Set(statuses.map((o) => o.id));
-  const shown = all.filter((row) => keepsCard(row, f, viewer));
+  const matched = all.filter((row) => keepsCard(row, f, viewer));
+  const needing = matched.filter((row) => badges[row.item] && badges[row.item].needs);
+  const shown = f.needs ? needing : matched;
   const rank = (row) => (priorities.includes(row.priority) ? priorities.indexOf(row.priority) : priorities.length);
   const columnOf = (row) => (known.has(row.status_id) ? row.status_id : null);
   const named = [...(all.some((row) => !known.has(row.status_id)) ? [{ id: null, name: "No status" }] : []),
@@ -1690,7 +1698,7 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
   const { lanes, folded } = f.group === "epic" ? epicBands(all, f, { epics, columns, columnOf, rank, cap: laneCap }) : { lanes: null, folded: 0 };
   return {
     filter: saved, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, done: columns.filter((c) => c.done).map((c) => c.name), subs: subIssues(all, statuses, doneStatus, f, viewer, keepSkips),
-    blockers: blockerCards(all), shown: shown.length, total: all.length, values,
+    blockers: blockerCards(all), needs: needing.length, shown: shown.length, total: all.length, values,
   };
 }
 
@@ -1745,9 +1753,10 @@ function subIssues(all, statuses, doneStatus, f, viewer, skips) {
 // task without reading the board again: item id -> { id, state, label, tone, ... }. tone is ui.css's:
 // "run" (a pulse), "ask" (it waits on you), "good" (ready or a PR open), "idle" (queued). For the drawer, `status`
 // is the deck's line on where the task stands, with why it waits and until when; `wait`, what the queue waits for
-// while the task is in the queue (its own queue_reason); `attach`, whether its session can be opened now.
+// while the task is in the queue (its own queue_reason); `attach`, whether its session can be opened now; `needs`,
+// whether it needs you, which its tone does not say.
 function boardBadges(rows, tasks) {
-  /** @type {Record<string, { id: number, state: string, label: string, tone: string, status: string, wait: string, waiting: boolean, attach: boolean }>} */
+  /** @type {Record<string, { id: number, state: string, label: string, tone: string, status: string, wait: string, waiting: boolean, attach: boolean, needs: boolean }>} */
   const badges = {};
   const open = (tasks || []).filter((t) => !FINISHED.has(t.state));
   for (const row of rows || []) {
@@ -1759,7 +1768,7 @@ function boardBadges(rows, tasks) {
         : ["ready", "pr_open"].includes(task.state) ? "good" : "idle";
     const label = task.waiting ? "Waits on you" : task.state_label || task.state;
     badges[row.item] = { id: task.id, state: task.state, label, tone, status: task.status || label, wait: (task.state === "queued" && task.queue_reason) || "",
-                         waiting: Boolean(task.waiting), attach: Boolean(task.attachable && validSession(task.session_id)) };
+                         waiting: Boolean(task.waiting), attach: Boolean(task.attachable && validSession(task.session_id)), needs: needsYou(task) };
   }
   return badges;
 }
@@ -2439,7 +2448,7 @@ module.exports = {
   RESTARTS, RESTART_MINUTES,
   KINDS, kindChoices, projectPlace, taskForm, specPrompt, localPath, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
   taskCard, boardChoices, boardSource, boardHidden, boardProblems, heardReads, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, INSTALL_PROBLEMS, tokenStore, githubModel, boardCode, githubRequestKey, githubRequested,
-  RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, boardFilter, boardDisplay, boardView, epicOf, epicOptions, boardBadges, endedTasks, workedRows, createRepos, boardCreate,
+  RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, needsYou, boardFilter, boardDisplay, boardView, epicOf, epicOptions, boardBadges, endedTasks, workedRows, createRepos, boardCreate,
   READINESS, readinessOf, BOARD_COMMANDS, boardMessage, runDestinations, runPlaces, bulkPlaces, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, epicRun, laneTickets, takeoverConfirm,
   TASK_ACTIONS, validTaskId, taskTabs, taskPage, worktreePath, findingPlace, FILE_SCHEME, filePath, parseFilePath, fileRoute,
   diffSides, changeItem, ticketTitle, PAGE_COMMANDS, pageMessage, LOG_LIMIT, logSession, logTail,

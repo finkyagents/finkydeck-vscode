@@ -9,7 +9,7 @@
 // ?task= shows another of the made-up tasks on the task page, by its number or one of held, answered, merged and gone
 // (a question whose session is gone), ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves.
 // ?stale=1 shows a board GitHub no longer answers for, and ?state=<JSON> opens a view with the state VS Code kept for
-// it (window.harness.state() gives it).
+// it (window.harness.state() gives it). window.harness.setTask(39, { needs_you: false }) changes a task under a board.
 // Every message the view sends is kept in window.harness.sent; VS Code's notices and modals show as a box
 // in the corner and are kept in window.harness.notices. Fixtures are made up: nothing here comes from a
 // real project. The one exception is ?data=zz-<name>.json on the board or task page, a saved answer from a
@@ -274,7 +274,7 @@
       command: "board", key: project.key, project, source: model.boardSource(project), boards: model.boardChoices(boardsAnswer), repos: model.createRepos(project, state.projects),
       viewer: harness.viewer || "you", fields: { status: statusOptions(), priority: fields.priority ? fields.priority.options : [] },
       epics: model.epicOptions(rows),
-      view: model.boardView(shown, filter, { fields, viewer: harness.viewer || "you", doneStatus }), badges: badges(),
+      view: model.boardView(shown, filter, { fields, viewer: harness.viewer || "you", doneStatus, badges: badges() }), badges: badges(),
       keepGoing, synced: NOW - 40, stale: params.has("stale"),
       error: params.has("stale") ? "GitHub did not answer: could not resolve host api.github.com" : "", problem: "", notice: typeof boardNotice === "string" ? boardNotice : "",
       hidden: model.boardHidden(boardHidden, boardPartial === true), partial: boardPartial === true,
@@ -497,4 +497,6 @@
     setState: (next) => { kept = next; },
   });
   harness.state = () => kept;
+  // A task changed on the deck, as a later read of /api/state brings it to the board.
+  harness.setTask = (id, change) => { Object.assign(state.tasks.find((t) => t.id === id), change); postBoard(); };
 })();
