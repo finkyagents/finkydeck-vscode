@@ -784,6 +784,28 @@ test("Keep going's question leaves out a ticket it never starts, and the drawer 
   assert.match(board.asked[1], /#2 Art\n#3 Docs\n/);
 });
 
+test("Keep going previews its own tickets, past Run ready's cut too, marked as the filter hides them", async (t) => {
+  // #52 is the 51st ticket, in no milestone. #2 had a task, so Keep going has #3 to #52.
+  const many = Array.from({ length: 51 }, (_, n) => ({ ...privateRow(n + 2, `Part ${n + 2}`), ...engine, flow: canStart, ...(n === 50 ? {} : { milestone: "Beta" }) }));
+  const board = await epicTab(t, [{ ...epicRows[0], milestone: "Beta", sub: { total: 51, completed: 0 } }, ...many], { milestone: "Beta" });
+  await board.update({ skips: ["PVTI_2"] });
+  await board.press("card-keep-PVTI_1");
+  assert.match(board.drawer(), /1 more can start with another Run ready.*Keep going also starts.*past Run ready's cut.*#52 Part 52 hidden by the filter, no milestone/);
+  await board.press("drawer-keep-PVTI_1");
+  assert.match(board.asked[0], /Ready now:\n#3 Part 3\n.*and 38 more: #15, .*#51, #52\n\n/s);
+});
+
+test("task history the deck cannot read is said to be so, not that each ticket had a task", async (t) => {
+  const board = await epicTab(t, epicRows);
+  await board.update({ skips: null });
+  await board.press("card-PVTI_1");
+  assert.match(board.drawer(), /cannot read its task history, so Keep going starts nothing until it can/);
+  assert.doesNotMatch(board.drawer(), /had a deck task:/);
+  await board.press("drawer-keep-PVTI_1");
+  assert.match(board.asked[0], /cannot read its task history, so Keep going starts nothing until it can.*\n#2 Art\n#3 Docs\n/s);
+  assert.deepEqual(board.sent.map(([, body]) => body), [{ epic: "PVTI_1", on: true }]);
+});
+
 test("closing a drawer puts the keyboard's focus back on the control that opened it, also where the epic has no card", async (t) => {
   const none = [epicRows[0], epicRows[3]];
   const board = await epicTab(t, none, { group: "epic", lanes: true });

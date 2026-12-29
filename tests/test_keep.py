@@ -226,9 +226,9 @@ class KeepTest(ProjectTest):
         keep.tick(self.cfg, self.stop)
         self.assertEqual(self.issues(), [])
         self.assertIn("Keep going could not read this epic", keep.load()["PVTI_30"]["log"][-1]["text"])
-        # Nothing would start by itself, so the board says every ticket is left out, and still opens.
+        # Which tickets had a task is then unknown, which is not that each had one, and the board still opens.
         shown = web.board_call(self.cfg, "GET", "/api/board", {"owner": "acme", "number": "1"}, {})
-        self.assertIn("PVTI_31", shown["keep_skips"])
+        self.assertIsNone(shown["keep_skips"])
         kept.write_text('{"issues": []}', encoding="utf-8")
         with unreadable(kept):
             keep.tick(self.cfg, self.stop)
