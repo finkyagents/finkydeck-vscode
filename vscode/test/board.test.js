@@ -839,6 +839,26 @@ test("a search sent before a picked board's reply arrives keeps that board's Vie
   assert.deepEqual([viewed(board), board.at("board-search").attributes.value, board.state().filter.q, board.state().filter.showDone], [["status", undefined, true], "a", "a", true]);
 });
 
+test("a search sent while a board is picked twice over stays in the field, the saved filter and the cards", async (t) => {
+  const board = await filtering(t, () => finishedWork());
+  const post = board.webview.postMessage;
+  /** @type {any[]} */
+  const held = [];
+  board.webview.postMessage = (/** @type {any} */ data) => held.push(data);
+  for (const key of ["solo/5", "solo/4", "solo/5"]) {
+    board.at("board-pick").value = key;
+    board.at("board-pick").on.change();
+  }
+  board.at("board-search").value = "Art";
+  board.at("board-search").on.input();
+  board.timers.at(-1)?.(); // the search's pause ends
+  await board.settle();
+  board.webview.postMessage = post;
+  for (const data of held) post(data);
+  await board.settle();
+  assert.deepEqual([board.at("board-search").attributes.value, board.state().filter.q, columnsOf(board)], ["Art", "Art", ["Backlog, 1 card", "Done, 0 cards"]]);
+});
+
 test("a restored tab's View choices are kept for the board's next tab, with no control changed", async (t) => {
   const { globalState } = memento();
   const restored = await filtering(t, () => finishedWork(), { filter: { lanes: true, readiness: true } }, { globalState });
