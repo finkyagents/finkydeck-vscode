@@ -1842,7 +1842,8 @@ function boardMessage(message, board) {
   if (["refresh", "addProject", "openProject"].includes(command)) return { command };
   if (command === "widen") return (boardHidden(board.hidden) || { widen: false }).widen ? { command } : null;
   if (command === "pick") {
-    return typeof message.key === "string" && boardChoices(board.boards).some((b) => b.key === message.key) ? { command, key: message.key } : null;
+    if (typeof message.key !== "string" || !boardChoices(board.boards).some((b) => b.key === message.key)) return null;
+    return { command, key: message.key, ...(Number.isInteger(message.id) && { id: message.id }) }; // the reply names the pick by it
   }
   if (command === "create") {
     const { errors, body } = boardCreate(message.form, { rows: board.rows, fields: board.fields, repos: board.repos || [], key: board.key || "" });

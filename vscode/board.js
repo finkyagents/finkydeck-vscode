@@ -274,7 +274,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
         // filters. The tab hears at once, so that its next change is not built on the other board's.
         page.filter = model.boardFilter({ ...page.filter, ...displays()[page.key] });
         keepDisplay(page);
-        page.panel.webview.postMessage({ command: "filter", key: page.key, filter: page.filter });
+        page.panel.webview.postMessage({ command: "filter", key: page.key, id: message.id, filter: page.filter });
         await pick(page.key);
         return load(page);
       }

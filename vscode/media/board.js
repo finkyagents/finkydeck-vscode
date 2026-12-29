@@ -14,7 +14,8 @@
   // The toolbar's button whose controls show under it: "filters", "view" or "" for neither.
   let panelOpen = load().filtersOpen === true ? "filters" : load().viewOpen === true ? "view" : "";
   let asked = null; // the filter as this tab has changed it; only the tab does, so an answer to an earlier change is behind
-  let switching = null; // from a pick until that board's filter arrives: { key, patch: what was changed meanwhile }
+  let switching = null; // from a pick until its own filter arrives: { id, patch: what was changed meanwhile }
+  let picks = 0; // numbers each pick, for its reply to be told from an earlier one of the same board
   let adding = null; // the column the add form is open in: { id, draft, errors, busy, alert }
   let problem = "";
   const pending = new Map(); // item -> the column it was dropped in, until the extension answers
@@ -586,7 +587,7 @@
     const v = shown.view;
     const f = filter();
     const pick = el("select", { class: "input", "aria-label": "Board", "data-key": "board-pick",
-                                on: { change: () => { switching = { key: pick.value, patch: {} }; send("pick", { key: pick.value }); } } },
+                                on: { change: () => { switching = { id: ++picks, patch: {} }; send("pick", { key: pick.value, id: picks }); } } },
       shown.boards.map((b) => el("option", { value: b.key, text: b.title })));
     pick.value = shown.key;
     const search = el("input", { class: "input", type: "search", placeholder: "Search by number or title", "aria-label": "Search cards",
@@ -878,8 +879,8 @@
       render();
     } else if (message.command === "filter") { // another board was picked, with View choices of its own
       // What was changed since the pick reaches the extension after it wrote this, so it goes on top.
-      asked = switching && switching.key === message.key ? { ...message.filter, ...switching.patch } : message.filter;
-      if (switching && switching.key === message.key) switching = null;
+      asked = switching ? { ...message.filter, ...switching.patch } : message.filter;
+      if (switching && switching.id === message.id) switching = null; // an earlier pick's reply leaves them for this one's
       save({ key: message.key, filter: asked }); // both, so that a reload cannot give them to the other board
     } else if (message.command === "detail") {
       if (message.row && message.row.item === drawerItem) {
