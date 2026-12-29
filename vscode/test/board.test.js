@@ -1668,6 +1668,21 @@ test("a task that waits on a usage limit is not said to work, and does not look 
   for (const n of [2, 3]) assert.notEqual(board.at(`card-PVTI_${n}`).attributes["data-tone"], "run");
 });
 
+test("a card read before the deck's tasks says that a paused task waits, as it does after", async (t) => {
+  /** @type {any} */
+  let live = null;
+  const rows = [{ ...mine(2), task: { id: 41, state: "working", state_label: "Working", waiting: false, rate_limited: true, review_hold: false } },
+    { ...mine(3), task: { id: 42, state: "reviewing", state_label: "Codex reviewing", waiting: false, rate_limited: false, review_hold: true } }];
+  const board = await carded(t, {}, {}, rows, { state: () => live });
+  const said = () => [2, 3].map((n) => [board.line(n)[2], board.icons(n, "bcard-status")[0], board.at(`card-PVTI_${n}`).attributes["data-tone"]]);
+  const paused = [["Rate limited · task #41", "clock", "idle"], ["Review waits · task #42", "clock", "idle"]];
+  assert.deepEqual(said(), paused);
+  live = { tasks: [work({ id: 41, tone: "warn" }), work({ id: 42, issue: 3, state: "reviewing", state_label: "Codex reviewing", tone: "warn", review_hold: "usage limit" })], projects: [], runner: {} };
+  board.host.stateChanged();
+  await board.settle();
+  assert.deepEqual(said(), paused);
+});
+
 test("until the deck's tasks are read a card says its task as the board had it, then as the deck has it now", async (t) => {
   /** @type {any} */
   let live = null;
