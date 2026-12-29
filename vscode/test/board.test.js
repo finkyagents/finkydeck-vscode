@@ -1399,3 +1399,198 @@ test("Escape closes the menu, then the drawer, onto the card; a refresh or anoth
   await card.update({ rows: [mine(2)] }); // the card left the board
   assert.deepEqual([card.choices(), card.drawer()], [[], ""]);
 });
+
+// A board of four Status columns whose moves the test answers. #29 is Ready, under epic #3, with a task; #5 is under
+// epic #4. `said` holds each notice with its buttons, and answers it when the test calls its `choose`.
+const ladder = ["Backlog", "Ready", "In progress", "Done"].map((name, n) => ({ id: `s${n}`, name }));
+const standing = (/** @type {number} */ n) => ({ status: ladder[n].name, status_id: ladder[n].id });
+const STATUS_ONLY = "Only its Status changed: no task was started, accepted or merged.";
+async function moving(/** @type {any} */ t, /** @type {any} */ saved = {}) {
+  const parent = (/** @type {number} */ number) => ({ number, title: `Epic ${number}`, repo: "solo/notes" });
+  const now = { signin: "wide", items: [{ ...mine(29), ...standing(1), actions: ["dev", "move"], parent: parent(3), task: { id: 45, state: "working" } },
+    { ...mine(5), ...standing(0), parent: parent(4) }, { ...mine(6), ...standing(2), actions: [] }] };
+  const sent = /** @type {any[]} */ ([]), said = /** @type {any[]} */ ([]), errors = /** @type {string[]} */ ([]), bar = /** @type {string[]} */ ([]);
+  const answers = /** @type {((refusal?: string) => Promise<void>)[]} */ ([]);
+  Object.assign(vscode.window, {
+    showInformationMessage: (/** @type {string} */ text, /** @type {string[]} */ ...buttons) => new Promise((choose) => said.push({ text, buttons, choose })),
+    showErrorMessage: async (/** @type {string} */ text) => { errors.push(text); }, setStatusBarMessage: (/** @type {string} */ text) => bar.push(text),
+  });
+  const shown = tab("solo/4", async (method, route, body) => {
+    if (route === "/api/boards") return { boards: [], problems: [] };
+    if (method === "GET") return structuredClone({ ...soloBoard(...now.items), fields: { status: { options: ladder } }, signin: now.signin });
+    sent.push([route, body.item, body.from, body.status_id]);
+    return new Promise((done, refuse) => answers.push(async (refusal) => {
+      const row = /** @type {any} */ (now.items.find((r) => r.item === body.item));
+      const from = row.status_id;
+      if (refusal) refuse(new Error(refusal));
+      else done({ row: structuredClone(Object.assign(row, standing(ladder.findIndex((o) => o.id === body.status_id)))), from });
+      await shown.settle();
+    }));
+  }, saved, { state: () => ({ tasks: [work({ issue: 29 })], projects: [], runner: {} }) });
+  t.after(shown.dispose);
+  await shown.settle();
+  const columns = () => shown.root.within().filter((node) => node.attributes.class === "column");
+  const column = (/** @type {string} */ name, band = 0) => /** @type {any} */ (columns().filter((node) => node.attributes["aria-label"].startsWith(`${name}, `))[band]);
+  const card = (/** @type {number} */ number) => shown.find(`card-PVTI_${number}`);
+  const data = new Map();
+  const event = () => ({ prevented: false, preventDefault() { this.prevented = true; }, relatedTarget: null,
+                         dataTransfer: { types: ["text/x-deck-item"], setData: data.set.bind(data), getData: data.get.bind(data) } });
+  // Fires a drag event at a node, and says whether the node took it.
+  const fire = (/** @type {any} */ node, /** @type {string} */ name) => { const e = event(); node.on[name]?.(e); return e.prevented; };
+  const where = (/** @type {number} */ number) => columns().find((node) => node.contains(card(number)))?.attributes["aria-label"].split(",")[0];
+  return { ...shown, now, sent, said, errors, bar, answers, column, card, fire, where,
+           targets: () => columns().filter((node) => "drop" in node.dataset).map((node) => node.attributes["aria-label"].split(",")[0]),
+           move: (/** @type {number} */ to, number = 29) => { shown.host.send("solo/4", { command: "move", item: `PVTI_${number}`, status_id: `s${to}` }); },
+           reread: async (/** @type {any} */ change) => { Object.assign(now, change); shown.host.boardChanged("solo/4"); await shown.settle(); },
+           undo: async (/** @type {any} */ notice) => { notice.choose("Undo"); await shown.settle(); } };
+}
+
+test("a dragged card lights only the columns that take it, and its drop sends one move and nothing else", async (t) => {
+  const board = await moving(t);
+  const before = structuredClone(board.now.items[0]);
+  board.fire(board.card(29), "dragstart");
+  assert.deepEqual(board.targets(), ["Backlog", "In progress", "Done"]);
+  assert.equal(board.fire(board.column("Ready"), "dragover"), false, "its own column takes no drop");
+  board.fire(board.column("Ready"), "drop");
+  assert.deepEqual([board.sent, "over" in board.column("Ready").dataset], [[], false]);
+
+  board.fire(board.card(29), "dragstart");
+  assert.equal(board.fire(board.column("In progress"), "dragover"), true);
+  assert.ok("over" in board.column("In progress").dataset);
+  board.fire(board.column("In progress"), "drop");
+  assert.deepEqual([board.targets(), board.where(29)], [[], "In progress"]);
+  await board.settle();
+  await board.answers[0]();
+  assert.deepEqual(board.sent, [["/api/board/move", "PVTI_29", "s1", "s2"]]);
+  assert.deepEqual(board.said.map(({ text, buttons }) => [text, buttons]), [[`Moved #29 to In progress. ${STATUS_ONLY}`, ["Undo"]]]);
+  assert.deepEqual(board.now.items[0], { ...before, ...standing(2) });
+  assert.match(board.card(29).textContent, /#45/, "the card keeps its task");
+
+  board.fire(board.card(6), "dragstart"); // a card the deck lets nobody move
+  assert.deepEqual(board.targets(), []);
+});
+
+test("a card shown in No status does not take a drop there, though it names a Status the board lacks", async (t) => {
+  const board = await moving(t);
+  const [card] = board.now.items;
+  await board.reread({ items: [{ ...card, status: "Gone", status_id: "gone" }, ...board.now.items.slice(1)] });
+  assert.equal(board.where(29), "No status");
+  board.fire(board.card(29), "dragstart");
+  assert.deepEqual(board.targets(), ["Backlog", "Ready", "In progress", "Done"]);
+  assert.equal(board.fire(board.column("No status"), "dragover"), false);
+  board.fire(board.column("No status"), "drop");
+  await board.settle();
+  assert.deepEqual(board.sent, []);
+});
+
+test("the lit columns follow the board as it is read again under a drag, and go out when the drag ends", async (t) => {
+  const board = await moving(t);
+  board.fire(board.card(29), "dragstart");
+  const [card] = board.now.items;
+  await board.reread({ items: [{ ...card, ...standing(3) }, ...board.now.items.slice(1)] });
+  assert.deepEqual(board.targets(), ["Backlog", "Ready", "In progress"]);
+  assert.equal(board.fire(board.column("Done"), "dragover"), false);
+  board.fire(board.card(29), "dragend");
+  assert.deepEqual([board.targets(), board.fire(board.column("Ready"), "dragover")], [[], false]);
+});
+
+test("grouped by epic, a card is dropped in its own epic's band alone, and nowhere by readiness", async (t) => {
+  const board = await moving(t, { filter: { group: "epic" } });
+  board.fire(board.card(29), "dragstart");
+  assert.deepEqual(board.targets(), ["Backlog", "In progress", "Done"]); // one band of the three
+  const taken = [0, 1, 2].map((band) => board.fire(board.column("In progress", band), "dragover"));
+  assert.equal(taken.filter(Boolean).length, 1);
+  board.fire(board.column("In progress", (taken.indexOf(true) + 1) % 3), "drop");
+  await board.settle();
+  assert.deepEqual(board.sent, []);
+
+  const ready = await moving(t, { filter: { group: "epic", readiness: true } });
+  ready.fire(ready.card(29), "dragstart");
+  assert.deepEqual(ready.targets(), []);
+});
+
+test("a refused move puts the card back with the reason, and offers no Undo", async (t) => {
+  const board = await moving(t);
+  board.move(2);
+  await board.settle();
+  assert.equal(board.where(29), "In progress");
+  await board.answers[0]("GitHub refused the change");
+  assert.deepEqual([board.where(29), board.errors, board.said], ["Ready", ["#29 did not move: GitHub refused the change"], []]);
+});
+
+test("quick moves of one card are written in order and end in one notice, whose Undo goes back to where they began", async (t) => {
+  const board = await moving(t);
+  board.move(2);
+  board.move(3);
+  await board.settle();
+  assert.equal(board.sent.length, 1, "the second waits for the first");
+  await board.answers[0]();
+  assert.deepEqual(board.said, []);
+  await board.answers[1]();
+  assert.deepEqual(board.said.map(({ text }) => text), [`Moved #29 to Done. ${STATUS_ONLY}`]);
+  await board.undo(board.said[0]);
+  await board.answers[2]();
+  assert.deepEqual(board.sent.map((move) => move.slice(2)), [["s1", "s2"], ["s2", "s3"], ["s3", "s1"]]);
+  assert.deepEqual([board.where(29), board.bar, board.said.length], ["Ready", ["Moved #29 back to Ready"], 1]);
+
+  board.move(2); // there and back again: nothing is left to undo
+  board.move(1);
+  await board.settle();
+  await board.answers[3]();
+  await board.answers[4]();
+  assert.deepEqual([board.where(29), board.bar.length, board.said.length], ["Ready", 2, 1]);
+
+  board.move(2); // the last of two is refused: the first stands, and can be undone
+  board.move(3);
+  await board.settle();
+  await board.answers[5]();
+  await board.answers[6]("GitHub refused the change");
+  assert.deepEqual([board.where(29), board.errors.length, board.said[1].text], ["In progress", 1, `Moved #29 to In progress. ${STATUS_ONLY}`]);
+});
+
+test("a move made while an Undo is written has an Undo of its own, to where that one put the card", async (t) => {
+  const board = await moving(t);
+  board.move(2);
+  await board.settle();
+  await board.answers[0]();
+  await board.undo(board.said[0]);
+  board.move(3);
+  await board.settle();
+  await board.answers[1]();
+  await board.answers[2]();
+  await board.undo(board.said[1]);
+  assert.deepEqual(board.sent.map((move) => move.slice(2)), [["s1", "s2"], ["s2", "s1"], ["s1", "s3"], ["s3", "s1"]]);
+});
+
+test("a move back pressed before the first one is drawn is sent too", async (t) => {
+  const board = await moving(t);
+  const post = board.panel.webview.postMessage, held = /** @type {any[]} */ ([]);
+  board.panel.webview.postMessage = (message) => held.push(message);
+  const press = (/** @type {string} */ key) => board.card(29).on.keydown({ key, altKey: true, target: board.card(29), currentTarget: board.card(29), preventDefault() {} });
+  press("ArrowRight");
+  press("ArrowLeft");
+  board.panel.webview.postMessage = post;
+  held.forEach((message) => post(message));
+  await board.settle();
+  await board.answers[0]();
+  await board.answers[1]?.();
+  assert.deepEqual([board.sent.map((move) => move.slice(2)), board.where(29)], [[["s1", "s2"], ["s2", "s1"]], "Ready"]);
+});
+
+test("an Undo writes nothing once the card has moved on or another sign-in no longer shows it", async (t) => {
+  const board = await moving(t);
+  board.move(2);
+  await board.settle();
+  await board.answers[0]();
+  await board.reread({ items: [{ ...board.now.items[0], ...standing(3) }, ...board.now.items.slice(1)] });
+  await board.undo(board.said[0]);
+  assert.match(board.said[1].text, /^#29 was not put back: it has changed since/);
+
+  board.move(1);
+  await board.settle();
+  await board.answers[1]();
+  await board.reread({ signin: "narrow", items: board.now.items.slice(1) });
+  await board.undo(board.said[2]);
+  assert.match(board.said[3].text, /^#29 was not put back: the board does not show it now/);
+  assert.deepEqual([board.sent.length, board.where(5)], [2, "Backlog"]);
+});

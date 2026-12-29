@@ -341,7 +341,8 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     if (page.disposed) return null;
     const now = rowNow(page, key, item);
     if (!now) {
-      vscode.window.showInformationMessage(`${name} was not put back: this tab shows another board now. Open ${key} to change it.`);
+      vscode.window.showInformationMessage(`${name} was not put back: ${page.key === key ? "the board does not show it now."
+        : `this tab shows another board now. Open ${key} to change it.`}`);
       return null;
     }
     if (page.moving.has(item) || !holds(now)) {
@@ -353,7 +354,8 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
 
   // A move: shown at once, then written; put back, with the deck's reason, if it is refused. Moves of one
   // card are written one after another, each from where the one before left it, so the last one wins.
-  // Undo moves the card back to the Status the deck had for it, only while it is still where this put it.
+  // Moves made before the last one is written end in one notice. Its Undo moves the card back to the Status the
+  // deck had for it before the first of them, only while it is still where the last one put it.
   function move(page, row, statusId, offerUndo) {
     const item = row.item;
     const target = statusId || null;
@@ -362,8 +364,8 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     const signin = readWith(page, key);
     page.pending.set(item, target);
     post(page);
-    // moving: item -> { chain: the last write queued, count: the writes not settled yet }
-    const queue = page.moving.get(item) || { chain: Promise.resolve(), count: 0 };
+    // moving: item -> { chain: the last write queued, count: the writes not settled yet, landed: what its notice says }
+    const queue = page.moving.get(item) || { chain: Promise.resolve(), count: 0, landed: null };
     queue.count += 1;
     queue.chain = queue.chain.then(() => write(page, key, signin, row, target, offerUndo, queue)).catch(() => undefined);
     page.moving.set(item, queue);
@@ -383,6 +385,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       if (page.moving.get(item) !== queue) return; // a sign-in since then ended this one, and a newer move may wait
       page.moving.delete(item);
       if (page.key === key) page.pending.delete(item);
+      if (queue.landed && !page.disposed) moved(page, key, item, name, queue.landed);
     };
     if (readWith(page, key) !== signin) {
       settle();
@@ -399,29 +402,35 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     try {
       const answer = await call("POST", "/api/board/move", { item, status_id: target, from });
       replace(page, key, answer.row, signin);
+      // Named from the answer: a card moved to no Status still has a column on a personal account's board.
+      const column = page.key === key ? statusName(page, answer.row ? answer.row.status_id : target) : "its new column";
+      const back = queue.landed && queue.landed.offerUndo ? queue.landed.back : answer.from === undefined ? from : answer.from;
+      // No notice, and so no Undo, of a card this tab may not show.
+      if (readWith(page, key) === signin) queue.landed = { target, column, back, offerUndo };
       settle();
       post(page);
       page.panel.webview.postMessage({ command: "moved", item });
-      if (readWith(page, key) !== signin) return; // no Undo of a card this tab may not show
-      // Named from the answer: a card moved to no Status still has a column on a personal account's board.
-      const column = page.key === key ? statusName(page, answer.row ? answer.row.status_id : target) : "its new column";
-      if (!offerUndo) {
-        vscode.window.setStatusBarMessage(`Moved ${name} back to ${column}`, 4000);
-        return;
-      }
-      const back = answer.from === undefined ? from : answer.from;
-      // Not awaited: the notice stays until it is dismissed, and the move is done already.
-      vscode.window.showInformationMessage(`Moved ${name} to ${column}`, "Undo").then((choice) => {
-        if (choice !== "Undo") return;
-        const still = undoable(page, key, item, (r) => (r.status_id || null) === target, name);
-        if (still) move(page, still, back, false);
-      });
     } catch (error) {
       settle();
       post(page);
       page.panel.webview.postMessage({ command: "moved", item, number: row.number, error: error.message });
       vscode.window.showErrorMessage(`${name} did not move: ${error.message}`);
     }
+  }
+
+  // Says where a card's moves left it, once the last of them is written. An Undo, and moves that end where they
+  // began, leave nothing to undo.
+  function moved(page, key, item, name, { target, column, back, offerUndo }) {
+    if (!offerUndo || back === target) {
+      vscode.window.setStatusBarMessage(`Moved ${name} back to ${column}`, 4000);
+      return;
+    }
+    // Not awaited: the notice stays until it is dismissed, and the move is done already.
+    vscode.window.showInformationMessage(model.boardMoved(name, column), "Undo").then((choice) => {
+      if (choice !== "Undo") return;
+      const still = undoable(page, key, item, (r) => (r.status_id || null) === target, name);
+      if (still) move(page, still, back, false);
+    });
   }
 
   async function priority(page, row, option) {

@@ -78,7 +78,33 @@ test("the harness moves a card to No status and acknowledges the move", async ()
   send({ command: "move", item: "PVTI_1", status_id: null });
   await until(() => harness.notices.length && toView.some((m) => m.command === "moved"));
   assert.ok(toView.some((m) => m.command === "moved" && m.item === "PVTI_1" && !m.error), "the move is acknowledged");
-  assert.equal(harness.notices.at(-1).text, "Moved #3 to No status");
+  assert.match(harness.notices.at(-1).text, /^Moved #3 to No status\. Only its Status changed/);
+});
+
+test("the harness ends quick moves of a card in one notice, and puts a refused one back", async () => {
+  const last = (/** @type {any} */ board) => board.toView.filter((/** @type {any} */ m) => m.command === "board").at(-1)
+    .view.columns.find((/** @type {any} */ c) => c.rows.some((/** @type {any} */ r) => r.item === "PVTI_14")).name;
+  for (const [search, said, column] of [["", /^Moved #29 to In progress\./, "In progress"], ["?move=fail", /^#29 did not move/, "Ready"]]) {
+    const board = page("board", String(search));
+    board.send({ command: "ready", filter: {} });
+    await until(() => board.toView.length);
+    assert.equal(last(board), "Ready");
+    board.send({ command: "move", item: "PVTI_14", status_id: "PVTSSF_o4" });
+    board.send({ command: "move", item: "PVTI_14", status_id: "PVTSSF_o3" });
+    await until(() => board.toView.filter((m) => m.command === "moved").length === 2 && board.harness.notices.length);
+    assert.match(board.harness.notices.at(-1).text, /** @type {RegExp} */ (said));
+    assert.deepEqual([last(board), board.harness.notices.length], [column, search ? 2 : 1]);
+  }
+});
+
+test("the harness offers no Undo of quick moves that end where the card began", async () => {
+  const { toView, harness, send } = page("board");
+  send({ command: "ready", filter: {} });
+  await until(() => toView.length);
+  send({ command: "move", item: "PVTI_14", status_id: "PVTSSF_o4" });
+  send({ command: "move", item: "PVTI_14", status_id: "PVTSSF_o2" });
+  await until(() => toView.filter((m) => m.command === "moved").length === 2);
+  assert.equal(harness.notices.filter((/** @type {any} */ n) => n.buttons.includes("Undo")).length, 0);
 });
 
 test("the harness's sidebar checks each message the way the extension does", async () => {
