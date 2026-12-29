@@ -328,7 +328,7 @@
     if (!model) return;
     // Read before the render takes the box off the page, which forgets where it was scrolled.
     const was = noted, at = was ? was.scrollTop : 0;
-    const read = new Map([...root.querySelectorAll(".said")].filter((said) => !said.closest("[hidden]"))
+    const read = new Map([...root.querySelectorAll(".said")].filter((said) => said.dataset.placed)
       .map((said) => [said.dataset.key, { text: said.textContent, top: said.scrollTop }]));
     if (selected && !taskOf(selected)) {
       selected = null;
@@ -354,6 +354,7 @@
     root.querySelectorAll(".said").forEach((said) => {
       const before = read.get(said.dataset.key);
       said.scrollTop = before && before.text === said.textContent ? before.top : said.scrollHeight;
+      if (!said.closest("[hidden]")) said.dataset.placed = "yes"; // a hidden box takes no scroll: place it once it shows
     });
   }
 
