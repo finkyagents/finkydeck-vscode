@@ -1921,6 +1921,9 @@ function bulkPlaces(data, epic) {
     ? "\n\nGive a ticket whose change belongs in the private checkout the guarded label first, and run it from its card." : "");
 }
 
+// The notice after a move. Dropped in In progress or Done, a card can look started or shipped; only its Status was set.
+const boardMoved = (name, column) => `Moved ${name} to ${column}. Only its Status changed: no task was started, accepted or merged.`;
+
 // The question before Run on a card: it assigns the issue, may relabel it, and moves it. `labels` is the
 // board's kind_labels, the deck's own label for each kind, and `places` its runDestinations.
 function boardRunConfirm(row, kind, labels = KIND_LABELS, places = []) {
@@ -2449,7 +2452,7 @@ module.exports = {
   KINDS, kindChoices, projectPlace, taskForm, specPrompt, localPath, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
   taskCard, boardChoices, boardSource, boardHidden, boardProblems, heardReads, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, INSTALL_PROBLEMS, tokenStore, githubModel, boardCode, githubRequestKey, githubRequested,
   RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, needsYou, boardFilter, boardDisplay, boardView, epicOf, epicOptions, boardBadges, endedTasks, workedRows, createRepos, boardCreate,
-  READINESS, readinessOf, BOARD_COMMANDS, boardMessage, runDestinations, runPlaces, bulkPlaces, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, epicRun, laneTickets, takeoverConfirm,
+  READINESS, readinessOf, BOARD_COMMANDS, boardMessage, boardMoved, runDestinations, runPlaces, bulkPlaces, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, epicRun, laneTickets, takeoverConfirm,
   TASK_ACTIONS, validTaskId, taskTabs, taskPage, worktreePath, findingPlace, FILE_SCHEME, filePath, parseFilePath, fileRoute,
   diffSides, changeItem, ticketTitle, PAGE_COMMANDS, pageMessage, LOG_LIMIT, logSession, logTail,
   SETTINGS_COMMANDS, settingsMessage, settingsView, settingId, settingInput, settingBoards,

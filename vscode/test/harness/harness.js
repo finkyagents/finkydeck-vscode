@@ -220,7 +220,7 @@
     card(28, "Password reset emails land in spam", "ready", { parent: epicA, priority: "Urgent", assignees: ["kim-l"], labels: ["kind:implementation", "blocked"],
       flow: flow("blocked", { blockers: [{ number: 29, state: "OPEN" }, { number: 31, state: "CLOSED" }], untracked: ["Your own test sessions on the staging mail relay (owner-run, no ticket)"], why: "Issue #28 is blocked or parked" }),
       more: { actions: ["move", "priority"] } }),
-    card(29, "Session timeout is too short on mobile", "backlog", { parent: epicA, labels: ["kind:implementation", "ready-for-agent"], flow: flow("ready", { batch: true }) }),
+    card(29, "Session timeout is too short on mobile", "ready", { parent: epicA, labels: ["kind:implementation", "ready-for-agent"], flow: flow("ready", { batch: true }) }),
     card(32, "Store the payment provider's API key in the keychain", "backlog", { parent: epicA, priority: "High", labels: ["kind:implementation", "ready-for-agent", "guarded"],
       flow: flow("ready", { guarded: true, why: "Issue #32 is guarded; run it from its card" }) }),
     card(33, "Show the signed-in devices on the account page", "backlog", { parent: epicA, priority: "Low", labels: ["kind:implementation", "ready-for-agent"], flow: flow("ready", { batch: true }) }),
@@ -240,6 +240,7 @@
                     repos: ["acme/app", "acme/site", "acme/customer-billing-dashboard-service"] };
   let filter = {};
   const pending = new Map();
+  const moving = new Map(); // item -> { count: its moves under way, back: the Status before the first of them }
   // A board need not have a Status field, and a card can have no status: as board.js reads them.
   const statusOptions = () => (fields.status ? fields.status.options : []);
   const statusOption = (id) => statusOptions().find((o) => o.id === id);
@@ -302,11 +303,16 @@
         return toView({ command: "detail", row: { ...message.row, kind: model.cardKind(message.row) } });
       case "move": {
         const row = message.row;
-        const from = row.status_id;
+        const burst = moving.get(row.item) || { count: 0, back: row.status_id };
+        burst.count++;
+        moving.set(row.item, burst);
         pending.set(row.item, message.statusId);
         postBoard();
         await new Promise((r) => setTimeout(r, 250));
-        pending.delete(row.item);
+        if (--burst.count === 0) {
+          pending.delete(row.item);
+          moving.delete(row.item);
+        }
         if (params.get("move") === "fail") {
           postBoard();
           toView({ command: "moved", item: row.item, number: row.number, error: "GitHub refused the change" });
@@ -316,10 +322,10 @@
         Object.assign(row, { status_id: message.statusId, status: option ? option.name : null });
         postBoard();
         toView({ command: "moved", item: row.item });
-        if (raw.undo) return undefined;
-        const choice = await notice(`Moved #${row.number} to ${name(message.statusId)}`, ["Undo"]);
-        if (choice === "Undo") return boardHost({ command: "move", item: row.item, status_id: from, undo: true });
-        return undefined;
+        if (raw.undo || burst.count) return undefined;
+        if (await notice(model.boardMoved(`#${row.number}`, name(message.statusId)), ["Undo"]) !== "Undo") return undefined;
+        if (moving.has(row.item) || row.status_id !== message.statusId) return notice(`#${row.number} was not put back: it has changed since. It stays as the board shows it.`);
+        return boardHost({ command: "move", item: row.item, status_id: burst.back, undo: true });
       }
       case "priority": {
         const option = fields.priority.options.find((o) => o.id === message.option);

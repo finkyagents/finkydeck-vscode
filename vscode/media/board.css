@@ -47,7 +47,13 @@ body { background: var(--vscode-editor-background); overflow: hidden; }
 .columns { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(232px, 1fr); gap: var(--space-4); align-items: start; }
 .column { display: grid; gap: var(--space-3); align-content: start; min-height: 120px; padding: var(--space-2); border-radius: var(--radius-m);
           border: 1px dashed transparent; }
-.column[data-over] { border-color: var(--vscode-focusBorder); background: var(--vscode-list-dropBackground, var(--hover)); }
+/* While a card is dragged: the columns that take it, and the one it is over. */
+.column[data-drop] { border-color: var(--hc-active); }
+.column[data-drop][data-over] { border-style: solid; background: var(--vscode-list-dropBackground, var(--hover)); outline: 1px solid var(--hc-active); }
+/* Tinted like its column, over a background of its own: cards scroll under it. */
+.column[data-over] .column-head { background-image: linear-gradient(var(--vscode-list-dropBackground, var(--hover)) 0 100%); }
+.drop-hint { display: none; flex: none; font-size: 0.85em; color: var(--vscode-foreground); }
+.column[data-over] .drop-hint { display: inline; }
 .column-head { position: sticky; top: calc(-1 * var(--space-4)); z-index: 2; display: flex; align-items: center; gap: var(--space-3);
                padding: var(--space-2) var(--space-1); background: var(--vscode-editor-background); }
 .column-head h2 { font-size: 1em; flex: 1; display: flex; align-items: center; gap: var(--space-3); }

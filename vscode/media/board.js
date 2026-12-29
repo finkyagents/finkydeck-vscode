@@ -167,10 +167,13 @@
 
   // --- Moves: dropped or chosen, shown at once, sent to the extension, put back if refused.
 
+  // The column a card is in as the person sees it: the one it was dropped in, until the extension answers.
+  const columnOf = (row) => (pending.has(row.item) ? pending.get(row.item) : row.status_id) || null;
+
   function move(item, statusId) {
     const row = rowOf(item);
     if (!row || !row.actions.includes("move")) return;
-    if ((row.status_id || null) === (statusId || null)) return;
+    if (columnOf(row) === (statusId || null)) return;
     pending.set(item, statusId);
     send("move", { item, status_id: statusId });
     render();
@@ -276,7 +279,7 @@
   function cardKeys(event, row) {
     if (event.target !== event.currentTarget) return;
     const ids = shown.view.columns.filter((c) => !c.hidden).map((c) => c.id);
-    const at = ids.indexOf(pending.has(row.item) ? pending.get(row.item) : row.status_id || null);
+    const at = ids.indexOf(columnOf(row));
     if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
       event.preventDefault();
       const next = ids[at + (event.key === "ArrowLeft" ? -1 : 1)];
@@ -321,8 +324,12 @@
           event.dataTransfer.setData("text/x-deck-item", row.item);
           event.dataTransfer.effectAllowed = "move";
           node.dataset.dragging = "";
+          setDragged(row.item);
         },
-        dragend: () => delete node.dataset.dragging,
+        dragend: () => {
+          delete node.dataset.dragging;
+          setDragged("");
+        },
       },
     },
       el("div", { class: "bcard-top" },
@@ -353,9 +360,37 @@
 
   // --- Columns and the add form
 
-  function dropZone(node, columnId) {
+  let dragged = ""; // the item of the card being dragged
+  let zones = []; // the drawn columns that are a Status: { node, takes: whether the dragged card may be dropped there }
+
+  function setDragged(item) {
+    dragged = item;
+    for (const { node, takes } of zones) {
+      delete node.dataset.over;
+      if (takes()) node.dataset.drop = "";
+      else delete node.dataset.drop;
+    }
+  }
+  // A card drawn again during its drag is another element, and the browser tells the old one nothing when the drag
+  // ends. It reports no mouse moves during a drag, so the next one says that it is over.
+  document.addEventListener("mousemove", () => dragged && setDragged(""));
+
+  // The key of the epic's band a card is drawn in, "" on a board not grouped by epic.
+  const bandOf = (item) => {
+    const band = (shown.view.lanes || []).find((lane) => lane.columns.some((c) => c.rows.some((r) => r.item === item)));
+    return band ? band.key : "";
+  };
+
+  // A drop changes the Status alone, so another epic's band takes none: it would look like a new parent.
+  function dropZone(node, columnId, band) {
+    const takes = () => {
+      const row = dragged && rowOf(dragged);
+      return Boolean(row) && row.actions.includes("move") && columnOf(row) !== columnId && bandOf(dragged) === band;
+    };
+    zones.push({ node, takes });
+    if (takes()) node.dataset.drop = "";
     node.addEventListener("dragover", (event) => {
-      if (!event.dataTransfer.types.includes("text/x-deck-item")) return;
+      if (!takes()) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
       node.dataset.over = "";
@@ -365,8 +400,8 @@
     });
     node.addEventListener("drop", (event) => {
       event.preventDefault();
-      delete node.dataset.over;
-      const item = event.dataTransfer.getData("text/x-deck-item");
+      const item = takes() ? dragged : "";
+      setDragged("");
       if (item) move(item, columnId);
     });
   }
@@ -457,7 +492,8 @@
     const node = el("section", { class: "column", "aria-label": `${column.name}, ${spoken}` },
       el("header", { class: "column-head", "data-tone": tone },
         el("h2", {}, el("span", { class: "swatch", "aria-hidden": "true" }), el("span", { text: column.name }),
-          el("span", { class: "count", text: columnCount(column, total) })), add),
+          el("span", { class: "count", text: columnCount(column, total) })),
+        column.readiness ? null : el("span", { class: "drop-hint", "aria-hidden": "true", text: "Status only" }), add),
       adding && adding.id === column.id && !inLane ? addForm(column) : null,
       cards,
       inLane ? laneDoneLinks(column, lane) : null,
@@ -465,7 +501,7 @@
       column.done && !column.more && filter().allDone && !inLane && column.total > (column.shown || 20)
         ? button(`Show the newest ${column.shown || 20}`, () => setFilter({ allDone: false }), { kind: "link", extra: "show-all" }) : null);
     // A readiness column is not a Status: nothing is dropped in it.
-    if (!column.readiness) dropZone(node, column.id);
+    if (!column.readiness) dropZone(node, column.id, lane);
     return node;
   }
 
@@ -840,6 +876,7 @@
       return;
     }
     keepFocus(root, () => {
+      zones = [];
       const v = shown.view;
       const body = v.lanes ? lanes(v) : [el("div", { class: "columns" }, v.columns.filter((c) => !c.hidden).map((c) => columnNode(c)))];
       root.replaceChildren(...[
@@ -849,7 +886,7 @@
         shown.notice ? el("div", { class: "callout notice", "data-tone": "ask", role: "status" }, icon("info"), el("p", { text: shown.notice })) : null,
         shown.hidden ? el("div", { class: "callout notice", "data-tone": "ask", role: "status" }, icon("lock"), el("p", {}, `${shown.hidden.text}. `,
           shown.hidden.widen ? button("Sign in for private repositories too", () => send("widen"), { kind: "link" }) : null)) : null,
-        el("p", { class: "sr-only", id: "card-keys", text: "Enter opens the card. M moves it to a column; Alt with the left or right arrow moves it a column over." }),
+        el("p", { class: "sr-only", id: "card-keys", text: "Enter opens the card. M moves it to a column; Alt with the left or right arrow moves it a column over. A move changes only its Status." }),
         // A new board with no cards still shows its columns, so the first issue can be added to one.
         el("main", { class: "board", "aria-label": shown.project.title }, v.total || v.columns.length ? body
           : el("div", { class: "empty-board" }, icon("project"), el("p", { text: "This board has no Status field yet. Add one to the project on GitHub, then refresh." }))),

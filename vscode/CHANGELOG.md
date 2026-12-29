@@ -4,6 +4,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- Dragging a card on the board outlines the columns that take it. On a board grouped by epic those are its own epic's:
+  dropping it in another epic's band does nothing now, where it changed the Status and left the epic as it was. The
+  notice after a move says that only the Status changed. Several quick moves of a card end in one notice, whose **Undo**
+  puts it back where it was before them. See [Acting on a card](../docs/board.md#acting-on-a-card).
 - The board says how many of its cards have a task that needs you, beside the number of cards: **2 need you**. Press it to
   see only those cards. It works with the search and filters, and **Clear filters** turns it off. See
   [Columns, cards and filters](../docs/board.md#columns-cards-and-filters).
