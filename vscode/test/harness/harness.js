@@ -67,19 +67,19 @@
     session_id: null, pr: null, issue: null, branch: `deck/${id}`, updated: NOW - id * 600, worktree: null, ...extra,
   });
   const tasks = [
-    task(41, "working", { title: "Pick the auth provider for the mobile app", kind: "research", kind_label: "Research", waiting: true, needs_you: true,
+    task(41, "working", { title: "Pick the auth provider for the mobile app", kind: "research", kind_label: "Research", waiting: true, needs_you: true, state_label: "Working",
                           status: "Claude needs your answer", tone: "warn", attachable: true, session_id: "5292589e", attach: ["claude", "attach", "5292589e"], issue: 12, updated: NOW - 120,
                           asked: variant === "preview" // a question with show-me views in its options' previews, as tools.questions() shows it
                             ? "Where should the rate-limit check sit? Today a request goes:\n\nhandle_request\n  authenticate\n  load_account\n  run_handler\n\n  - Before load_account: Cheapest: refused before any database read\n       handle_request\n         authenticate\n      +  check_rate_limit\n         load_account\n         run_handler\n\n  - Inside run_handler: Per endpoint limits, but each handler must call it\n       run_handler\n      +  check_rate_limit(endpoint)\n         handler(request)"
                             : "I compared three providers against the requirements in docs/auth.md.\n\nWhich should I write up as the recommendation: the hosted one (fastest to ship) or the self-hosted one (no per-user cost)?" }),
-    task(39, "ready", { title: "Add rate limiting to the public API", status: "Ready: tests pass and Codex approves", tone: "good", needs_you: true,
+    task(39, "ready", { title: "Add rate limiting to the public API", state_label: "Ready for you", status: "Ready: tests pass and Codex approves", tone: "good", needs_you: true,
                         actions: ["accept", "revise", "reject"], worktree: "/tmp/app/.claude/worktrees/t39", issue: 18, updated: NOW - 1500 }),
     task(37, "pr_open", { title: "Retry failed webhook deliveries", status: "Pull request conflicts with its base", tone: "warn", needs_you: true, actions: ["resolve", "merge"],
                           pr: "https://github.com/acme/app/pull/88", updated: NOW - 5400 }),
     task(36, "pr_open", { title: "Link the runbook from the on-call page", status: "Pull request open, checks failing", tone: "warn", needs_you: true, actions: ["fix", "merge"],
                           pr: "https://github.com/acme/app/pull/87", updated: NOW - 6000 }),
     task(42, "working", { title: "Move the settings page to the new layout", status: "Working", tone: "active", attachable: true, session_id: "aa8b4bdc", issue: 21, updated: NOW - 300 }),
-    task(45, "working", { title: "Refuse a record that carries an account identifier", status: "Rate limited: You've hit your 5-hour limit · resets 5:30pm (UTC); the deck wakes it after the reset", tone: "warn",
+    task(45, "working", { title: "Refuse a record that carries an account identifier", state_label: "Working", status: "Rate limited: You've hit your 5-hour limit · resets 5:30pm (UTC); the deck wakes it after the reset", tone: "warn",
                           attachable: true, session_id: "b6cd3481", issue: 24, updated: NOW - 420 }),
     task(43, "reviewing", { title: "Cache the price feed for five minutes", status: "Codex reviewing, round 2", tone: "active", updated: NOW - 900 }),
     task(44, "queued", { title: "Write the onboarding email copy", kind: "research", kind_label: "Research", status: "Queued: every slot is in use", updated: NOW - 60 }),
@@ -228,6 +228,8 @@
       flow: flow("blocked", { blockers: [{ number: 33, state: "OPEN" }], why: "Issue #34 is blocked or parked" }) }),
     // Closed on GitHub, but a later pull request's link moved its card back: the epic's drawer flags it.
     card(31, "Lock the account after five failed sign-ins", "progress", { parent: epicA, ago: 90000, more: { state: "CLOSED" } }),
+    // A title longer than its card shows, and no priority.
+    card(36, "When a customer changes the billing address while an invoice is still open, keep the old address on that invoice, use the new one from the next, and say so in the confirmation email", "progress"),
     ...Array.from({ length: 24 }, (_, n) => card(100 + n, ["Fix the login redirect loop", "Upgrade the date library", "Tidy the error pages", "Remove the billing flag"][n % 4] + ` (${n + 1})`, "done",
       { ago: 86400 * (n + 1), prs: [{ number: 60 + n, state: "MERGED", url: `https://github.com/acme/app/pull/${60 + n}` }], assignees: n % 3 ? ["you"] : ["kim-l"], more: { actions: ["move", "priority"] } })),
   ];

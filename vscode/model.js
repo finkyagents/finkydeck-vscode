@@ -1344,13 +1344,13 @@ function boardFilter(raw) {
            laneDone: [...new Set((raw && Array.isArray(raw.laneDone) ? raw.laneDone : [])
              .filter((key) => typeof key === "string" && (key === "none" || EPIC_KEY.test(key))))].slice(0, 100),
            finished: Boolean(raw && raw.finished === true), readiness: Boolean(raw && raw.readiness === true),
-           showDone: !(raw && raw.showDone === false), needs: Boolean(raw && raw.needs === true) };
+           showDone: !(raw && raw.showDone === false), compact: Boolean(raw && raw.compact === true), needs: Boolean(raw && raw.needs === true) };
 }
 
 // The part of a board's filter that lays the cards out rather than choosing among them: the choices under View.
 function boardDisplay(filter) {
-  const { group, lanes, readiness, showDone } = boardFilter(filter);
-  return { group, lanes, readiness, showDone };
+  const { group, lanes, readiness, showDone, compact } = boardFilter(filter);
+  return { group, lanes, readiness, showDone, compact };
 }
 
 function keepsCard(row, f, viewer) {

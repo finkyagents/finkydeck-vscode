@@ -4,6 +4,11 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- Board cards are easier to scan: the number, kind and priority on one line, then the title, then one status line that
+  says in words where the card stands, such as **Waits on you · task #41** or **Blocked by #12**, where a task was only a
+  number in a badge. A card's size, and its issue type where it has a kind, are now only in its drawer. **Compact
+  spacing**, under **View**, fits more cards in the tab and is kept with the other View choices. See
+  [Columns, cards and filters](../docs/board.md#columns-cards-and-filters).
 - Dragging a card on the board outlines the columns that take it. On a board grouped by epic those are its own epic's:
   dropping it in another epic's band does nothing now, where it changed the Status and left the epic as it was. The
   notice after a move says that only the Status changed. Several quick moves of a card end in one notice, whose **Undo**
