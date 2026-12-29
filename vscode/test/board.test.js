@@ -69,7 +69,7 @@ test("Undo of a move from a column the issue had no label for takes the label of
   const listener = () => ({ dispose() {} });
   const panel = { visible: true, onDidChangeViewState: listener, onDidDispose: (/** @type {() => void} */ end) => { dispose = end; }, webview: {
     asWebviewUri: () => "", postMessage() {}, onDidReceiveMessage: (/** @type {any} */ heard) => { receive = heard; } } };
-  const context = /** @type {any} */ ({ extensionUri: {}, subscriptions: [], globalState: { get: () => undefined } });
+  const context = /** @type {any} */ ({ extensionUri: {}, subscriptions: [], globalState: { get: () => undefined, update: async () => {} } });
   boardHost.create(context, { call, state: () => null, openTask() {}, attach() {}, refresh: async () => {}, changed() {} });
   await vscode.serializer.deserializeWebviewPanel(panel, { key: "solo/repo:notes" });
   await receive({ command: "ready", filter: {} });
@@ -780,6 +780,57 @@ test("View's choices come back after a refresh, a reload and a tab closed and op
   // A tab with a state of its own opens as that says, also one saved before Show done.
   assert.deepEqual(seen(await open({ filter: { lanes: false } })), ["status", undefined, true]);
   assert.deepEqual([...kept.values()].map((boards) => Object.keys(boards)), [["solo/4"]]);
+});
+
+// What a board's View controls show: the grouping, By readiness where it is offered, and Show done.
+const viewed = (/** @type {any} */ board) => [board.at("view-group").value, board.at("view-readiness")?.checked, board.at("view-done").checked];
+// globalState as VS Code keeps it, and what is in it.
+function memento() {
+  const kept = new Map();
+  return { kept, globalState: { get: (/** @type {string} */ key) => kept.get(key),
+                                update: async (/** @type {string} */ key, /** @type {any} */ value) => { kept.set(key, structuredClone(value)); } } };
+}
+
+test("another board picked in a tab opens with its own View choices, under the tab's filters", async (t) => {
+  const { kept, globalState } = memento();
+  const closed = { group: "status", lanes: false, readiness: false, showDone: true };
+  await globalState.update("finkydeck.boardDisplays", { "solo/5": closed });
+  const board = await filtering(t, () => finishedWork(), {}, { globalState });
+  await board.view("group", "epic");
+  await board.view("done", false);
+  await board.choose("epic", "solo/notes#1");
+  const source = { group: "epic", lanes: true, readiness: false, showDone: false };
+  const pickBoard = async (/** @type {string} */ key) => {
+    board.at("board-pick").value = key;
+    board.at("board-pick").on.change();
+    await board.settle();
+  };
+  await pickBoard("solo/5");
+  assert.deepEqual([viewed(board), board.seen().applied.length], [["status", undefined, true], 1]);
+  assert.deepEqual([board.state().key, board.state().filter.showDone, board.state().filter.epic], ["solo/5", true, "solo/notes#1"]);
+  await board.press("filters-clear"); // the next change the tab sends is built on this board's choices
+  const views = () => Object.values(kept.get("finkydeck.boardDisplays"));
+  assert.deepEqual(views(), [closed, source]);
+  await pickBoard("solo/4");
+  assert.deepEqual([viewed(board), views()], [["epic", false, false], [closed, source]]);
+});
+
+test("a restored tab's View choices are kept for the board's next tab, with no control changed", async (t) => {
+  const { globalState } = memento();
+  const restored = await filtering(t, () => finishedWork(), { filter: { lanes: true, readiness: true } }, { globalState });
+  restored.dispose();
+  assert.deepEqual(viewed(await filtering(t, () => finishedWork(), {}, { globalState })), ["epic", true, true]);
+});
+
+test("by readiness, the line for finished epics says Done, not the Status a closed card may not have", async (t) => {
+  const under = { parent: { number: 1, title: "Engine", repo: "solo/notes" } };
+  const items = [{ ...privateRow(1, "Engine"), sub: { total: 1, completed: 1 } }, { ...privateRow(2, "Art"), ...under, state: "CLOSED" }];
+  const board = await filtering(t, () => finishedWork("Shipped", { done_status: "Shipped", items }), { filter: { group: "epic", readiness: true } });
+  assert.match(board.root.textContent, /Every epic here has all its cards in Done\..*1 epic with every card in Done(?! is)/);
+  await board.view("done", false);
+  assert.match(board.root.textContent, /Every epic here has all its cards in Done\..*1 epic with every card in Done is hidden/);
+  await board.view("readiness", false); // by Status the card is still in Backlog, so its epic is not finished
+  assert.doesNotMatch(board.root.textContent, /with every card/);
 });
 
 test("View and Filters open one at a time, and Escape closes View onto its button", async (t) => {

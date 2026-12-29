@@ -497,6 +497,23 @@ test("Show done is on unless a saved view turned it off, and off marks the compl
   }
 });
 
+test("with Done hidden, an open sub-epic whose tickets are all done stays a card in its parent's band", () => {
+  const done = { status_id: "s-done", status: "Done", state: "CLOSED" };
+  const head = (n, more = {}) => card(n, { sub: { total: 1, completed: 0 }, ...more });
+  const under = (n) => ({ parent: { number: n, title: `Epic ${n}` } });
+  const two = [head(1), head(2, under(1)), card(21, { ...done, ...under(2) })];
+  const three = [head(1), head(2, under(1)), head(3, under(2)), card(31, { ...done, ...under(3) })];
+  for (const readiness of [false, true]) {
+    for (const [rows, bands] of [[two, [["o/fund#1", [2]]]], [three, [["o/fund#1", []], ["o/fund#2", [3]]]]]) {
+      const view = (showDone) => model.boardView(rows, { group: "epic", readiness, showDone }, { fields });
+      const seen = (v) => v.lanes.map((l) => [l.key, l.columns.filter((c) => !c.hidden).flatMap((c) => c.rows).map((r) => r.number)]);
+      assert.deepEqual([seen(view(false)), view(false).folded], [bands, 1], `readiness ${readiness}`);
+      // With Done shown the sub-epic's band folds as before, and it is not also a card.
+      assert.ok(seen(view(true)).every(([, numbers]) => !numbers.length));
+    }
+  }
+});
+
 test("the completed column is the one the deck moves merged work to, or one named Done", () => {
   const status = (...names) => ({ ...fields, status: { options: names.map((name) => ({ id: `s-${name}`, name })) } });
   const completed = (names, doneStatus) => model.boardView([], {}, { fields: status(...names), doneStatus }).done;
