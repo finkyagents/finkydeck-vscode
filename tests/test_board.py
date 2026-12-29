@@ -1003,7 +1003,10 @@ class BoardTest(ProjectTest):
         self.github.issue(5, "Build it", "kind:implementation")
         self.rows()
         task = self.run_card(5, "dev")
-        paused = lambda: [self.rows()[5]["task"][key] for key in ("rate_limited", "review_hold")]
+
+        def paused():
+            return [self.rows()[5]["task"][key] for key in ("rate_limited", "review_hold")]
+
         self.assertEqual(paused(), [False, False])
         for state, key, expected in (("working", "rate_limited", [True, False]), ("reviewing", "review_hold", [False, True])):
             tasks.save(tasks.get(task["id"]) | {"state": state, "rate_limited": None, key: "usage limit"})
