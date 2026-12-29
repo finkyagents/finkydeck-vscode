@@ -815,6 +815,30 @@ test("another board picked in a tab opens with its own View choices, under the t
   assert.deepEqual([viewed(board), views()], [["epic", false, false], [closed, source]]);
 });
 
+test("a search sent before a picked board's reply arrives keeps that board's View choices, and the search", async (t) => {
+  const { kept, globalState } = memento();
+  const closed = { group: "status", lanes: false, readiness: false, showDone: true };
+  await globalState.update("finkydeck.boardDisplays", { "solo/5": closed });
+  const board = await filtering(t, () => finishedWork(), {}, { globalState });
+  await board.view("group", "epic");
+  await board.view("done", false);
+  const post = board.webview.postMessage;
+  /** @type {any[]} */
+  const held = [];
+  board.webview.postMessage = (/** @type {any} */ data) => held.push(data);
+  board.at("board-pick").value = "solo/5";
+  board.at("board-pick").on.change();
+  board.at("board-search").value = "a";
+  board.at("board-search").on.input();
+  board.timers.at(-1)?.(); // the search's pause ends
+  await board.settle();
+  board.webview.postMessage = post;
+  for (const data of held) post(data);
+  await board.settle();
+  assert.deepEqual(kept.get("finkydeck.boardDisplays")["solo/5"], closed);
+  assert.deepEqual([viewed(board), board.at("board-search").attributes.value, board.state().filter.q, board.state().filter.showDone], [["status", undefined, true], "a", "a", true]);
+});
+
 test("a restored tab's View choices are kept for the board's next tab, with no control changed", async (t) => {
   const { globalState } = memento();
   const restored = await filtering(t, () => finishedWork(), { filter: { lanes: true, readiness: true } }, { globalState });
