@@ -1355,6 +1355,13 @@ function keepsCard(row, f, viewer) {
     && (!f.epic || epicOf(row) === f.epic || ownKey(row) === f.epic);
 }
 
+// A filter the board has no choice for, such as Priority on a board without it, is not offered, so a saved one
+// would hide cards with nothing to say why: it is set aside. The rest of the saved filter is in force.
+function filterInForce(saved, rows, fields) {
+  const offered = { kind: rows.some(cardKind), priority: optionIds(fields && fields.priority).size, milestone: rows.some((row) => row.milestone), epic: rows.some(epicOf) };
+  return { ...saved, ...Object.fromEntries(Object.entries(offered).filter(([, any]) => !any).map(([key]) => [key, ""])) };
+}
+
 const newestFirst = (a, b) => String(b.updated || "").localeCompare(String(a.updated || ""));
 
 // Where an open ticket stands, as the deck read it (row.flow): ready ones first in a column, then the
@@ -1379,20 +1386,64 @@ function flowRank(row) {
 
 // What an epic's band says about its open tickets, from every card under it whatever the filter hides:
 // how many are ready (and not yet worked), blocked, guarded and worked by a deck task, and `batch`, the
-// tickets Run ready would start (the deck's flow.batch, none a task works yet).
+// tickets Run ready would start (the deck's flow.batch, none a task works yet), and `left`, the open sub-issues it
+// would not, each with the deck's reason (flow.why).
 // A ticket someone works already: a deck task, or an open pull request made in or outside the deck.
 const worked = (row) => Boolean(row.task) || (row.prs || []).some((p) => p && p.state === "OPEN");
 
+// By number, then repository and item: tickets of two repositories can share a number, and Run ready's cap must cut
+// them the same whatever order the rows came in.
+const textOrder = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const ticketOrder = (a, b) => a.number - b.number || textOrder(String(a.repo), String(b.repo)) || textOrder(a.item, b.item);
+
 function laneTickets(rows) {
   const open = rows.filter((row) => flowOf(row));
+  const starts = (row) => Boolean(flowOf(row)) && flowOf(row).batch === true && !worked(row);
   return {
     ready: open.filter((row) => standing(row) === "ready" && !worked(row)).length,
     blocked: open.filter((row) => standing(row) === "blocked").length,
     guarded: open.filter((row) => flowOf(row).guarded).length,
     running: rows.filter((row) => row.task).length,
-    batch: open.filter((row) => flowOf(row).batch === true && !worked(row))
-      .sort((a, b) => a.number - b.number).map((row) => ({ item: row.item, number: row.number, title: String(row.title || "") })),
+    batch: open.filter(starts)
+      .sort(ticketOrder).map((row) => ({ item: row.item, number: row.number, title: String(row.title || "") })),
+    left: rows.filter((row) => row.type === "ISSUE" && !["CLOSED", "MERGED"].includes(row.state) && !starts(row))
+      .sort(ticketOrder).map((row) => ({ item: row.item, number: row.number, title: String(row.title || ""), why: whyNot(row) })),
   };
+}
+
+// The deck's reason, unless a task started since the board was read, or the sub-issue has its own, which has no flow.
+function whyNot(row) {
+  if (row.task) return `Task #${row.task.id} is already working issue #${row.number}`;
+  if (row.sub && row.sub.total) return `Issue #${row.number} is an epic; start its tickets from its own card`;
+  return (flowOf(row) && flowOf(row).why) || "The deck gives no reason. Restart it if it is older than the extension.";
+}
+
+// What Run ready on an epic starts: `batch`, at most READY_MOST tickets, `beyond`, how many more wait for another press,
+// and `left` as laneTickets has it. The batch is the whole epic's, so each ticket's `note` says when the filter `f`
+// hides it, and its milestone when that is not the one filtered by or, without such a filter, the epic's. `keep` is
+// every ticket Keep going has to start, uncapped: all that can start but those in `skips`, the items it never starts,
+// which `batch` marks `skipped`. `unknown` says the deck cannot tell which those are (`skips` is null); `long`, that
+// the batch is more than a question names.
+function runOf(epic, children, f, viewer, skips = []) {
+  const { batch, left } = laneTickets(children);
+  const milestone = f.milestone || epic.milestone;
+  const note = (row) => [keepsCard(row, f, viewer) ? "" : "hidden by the filter",
+                         !milestone || row.milestone === milestone ? "" : row.milestone ? `milestone ${row.milestone}` : "no milestone"].filter(Boolean).join(", ");
+  const skipped = new Set(skips || []);
+  const noted = batch.map((t) => ({ ...t, note: note(children.find((row) => row.item === t.item)), ...(skipped.has(t.item) ? { skipped: true } : {}) }));
+  const offered = noted.slice(0, READY_MOST);
+  return { batch: offered, beyond: Math.max(0, batch.length - READY_MOST), keep: noted.filter((t) => !t.skipped), unknown: skips === null, left,
+           long: offered.length > NAMED_MOST };
+}
+
+/**
+ * runOf for an epic of the board a panel holds.
+ * @param {any} epic @param {{ rows?: any[], fields?: any, filter?: any, viewer?: string | null }} board @param {string[] | null} [skips]
+ */
+function epicRun(epic, { rows, fields, filter, viewer }, skips) {
+  const [all, key] = [rows || [], ownKey(epic)];
+  const under = key && epic.sub && epic.sub.total ? all.filter((r) => epicOf(r) === key) : [];
+  return runOf(epic, under, filterInForce(boardFilter(filter), all, fields), viewer, skips);
 }
 
 // With Group by epic and By readiness, an epic's band has these columns in place of the Status ones, each
@@ -1578,9 +1629,9 @@ function epicBands(all, f, { epics, columns, columnOf, rank, cap }) {
  * away (counted in `folded`) unless `finished`, or the filter names one epic.
  * `doneStatus` is the Status a merge sets on this board (the deck's done_status), where a closed issue belongs.
  * @param {any[]} rows @param {any} filter
- * @param {{ fields?: any, viewer?: string | null, doneShown?: number, laneDoneShown?: number, doneStatus?: string }} context
+ * @param {{ fields?: any, viewer?: string | null, doneShown?: number, laneDoneShown?: number, doneStatus?: string, keepSkips?: string[] | null }} context
  */
-function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneDoneShown = LANE_DONE_SHOWN, doneStatus } = {}) {
+function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneDoneShown = LANE_DONE_SHOWN, doneStatus, keepSkips } = {}) {
   const cap = Number.isInteger(doneShown) && doneShown > 0 ? doneShown : DONE_SHOWN;
   const laneCap = Number.isInteger(laneDoneShown) && laneDoneShown > 0 ? laneDoneShown : LANE_DONE_SHOWN;
   // Each open ticket carries `standing` for the webview, which has no model of its own.
@@ -1600,12 +1651,10 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
   const distinct = (pick) => [...new Set(all.map(pick).filter(Boolean))].sort();
   const values = { kind: distinct(cardKind), priority: priorities, milestone: distinct((row) => row.milestone),
                    epic: [...epics.values()].sort((a, b) => byKey(a.key, b.key)) };
-  // A filter the board has no choice for, such as Priority on a board without it, is not offered, so a saved one
-  // would hide cards with nothing to say why. It is set aside for the cards only: the filter handed back is the
-  // saved one, which the webview builds each change on, so the selection comes back with the choices.
+  // The filter handed back is the saved one, which the webview builds each change on, so a selection set aside here
+  // comes back with the choices.
   const saved = boardFilter(filter);
-  const f = { ...saved };
-  for (const [key, choices] of Object.entries(values)) if (!choices.length) f[key] = "";
+  const f = filterInForce(saved, all, fields);
   const known = new Set(statuses.map((o) => o.id));
   const shown = all.filter((row) => keepsCard(row, f, viewer));
   const rank = (row) => (priorities.includes(row.priority) ? priorities.indexOf(row.priority) : priorities.length);
@@ -1623,7 +1672,7 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
   });
   const { lanes, folded } = f.group === "epic" ? epicBands(all, f, { epics, columns, columnOf, rank, cap: laneCap }) : { lanes: null, folded: 0 };
   return {
-    filter: saved, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, subs: subIssues(all, statuses, doneStatus),
+    filter: saved, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, subs: subIssues(all, statuses, doneStatus, f, viewer, keepSkips),
     blockers: blockerCards(all), shown: shown.length, total: all.length, values,
   };
 }
@@ -1649,7 +1698,7 @@ const blockerKey = (row, b) => `${String(b.repo || row.repo || "").toLowerCase()
 // closed ones last, newest first. `missing` counts the sub-issues GitHub has that are not on this board.
 // `closedEarly` marks a closed issue whose card is not in `doneStatus` (the board's merged Status, "Done"
 // from a deck that does not send it): a Status a pull request's link moved back.
-function subIssues(all, statuses, doneStatus) {
+function subIssues(all, statuses, doneStatus, f, viewer, skips) {
   const done = (typeof doneStatus === "string" && doneStatus.trim() ? doneStatus.trim() : "Done").toLowerCase();
   const order = new Map((statuses || []).map((o, i) => [o.id, i]));
   const isClosed = (row) => row.state === "CLOSED" || row.state === "MERGED";
@@ -1659,14 +1708,14 @@ function subIssues(all, statuses, doneStatus) {
     const key = epicOf(row);
     if (key) children.set(key, [...(children.get(key) || []), row]);
   }
-  /** @type {Record<string, { epic: any, rows: any[], missing: number }>} */
+  /** @type {Record<string, { epic: any, rows: any[], missing: number, run: any }>} `run` is runOf's */
   const subs = {};
   for (const epic of all) {
     const key = ownKey(epic);
     if (!key || !epic.sub || !epic.sub.total) continue;
     const rows = (children.get(key) || []).slice().sort((a, b) => Number(isClosed(a)) - Number(isClosed(b))
       || (isClosed(a) ? newestFirst(a, b) : (order.get(a.status_id) ?? -1) - (order.get(b.status_id) ?? -1) || a.number - b.number));
-    subs[epic.item] = { epic, missing: Math.max(0, epic.sub.total - rows.length),
+    subs[epic.item] = { epic, run: runOf(epic, rows, f, viewer, skips), missing: Math.max(0, epic.sub.total - rows.length),
                         rows: rows.map((row) => ({ ...row, closedEarly: isClosed(row) && String(row.status || "").toLowerCase() !== done })) };
   }
   return subs;
@@ -1732,7 +1781,7 @@ const BOARD_COMMANDS = new Set(["ready", "refresh", "filter", "pick", "detail", 
 
 // A message from a board's webview, checked against the board the panel holds: an item must be one of
 // its rows and allow what is asked, an option one of its fields', a board one the deck listed.
-/** @param {{ rows: any[], fields: any, boards?: any, repos?: string[], key?: string, hidden?: any }} board @returns {any} */
+/** @param {{ rows: any[], fields: any, boards?: any, repos?: string[], key?: string, hidden?: any, filter?: any, viewer?: any }} board @returns {any} */
 function boardMessage(message, board) {
   if (!message || typeof message !== "object" || !BOARD_COMMANDS.has(message.command)) return null;
   const { command } = message;
@@ -1766,9 +1815,8 @@ function boardMessage(message, board) {
   if (command === "run") return RUN_KINDS.includes(message.kind) && allows(message.kind) ? { command, row, kind: message.kind } : null;
   if (command === "runReady") {
     // An epic's Run ready: the tickets under it the deck says it starts, from the rows the panel holds.
-    const key = ownKey(row);
-    const batch = row.sub && row.sub.total && key ? laneTickets((board.rows || []).filter((r) => epicOf(r) === key)).batch : [];
-    return batch.length ? { command, row, tickets: batch.slice(0, READY_MOST) } : null;
+    const { batch, beyond } = epicRun(row, board);
+    return batch.length ? { command, row, tickets: batch, beyond } : null;
   }
   if (command === "keepGoing") {
     // An epic's Keep going switch: on or off, for an epic on this board only.
@@ -1827,24 +1875,38 @@ function boardRunConfirm(row, kind, labels = KIND_LABELS, places = []) {
 
 // The question before Run ready on an epic: it starts each ticket listed, as its own Run would.
 const READY_MOST = 50; // web.READY_MOST, the tickets one Run ready may name
-function boardReadyConfirm(epic, tickets, where = "") {
-  const shown = tickets.slice(0, 12).map((t) => `#${t.number} ${t.title}`);
-  const more = tickets.length > shown.length ? [`and ${tickets.length - shown.length} more`] : [];
+const NAMED_MOST = 12; // the tickets a question names with their titles: a longer dialog may not fit the screen
+function batchLines(tickets) {
+  const rest = tickets.slice(NAMED_MOST).map((t) => `#${t.number}`);
+  return [...tickets.slice(0, NAMED_MOST).map((t) => `#${t.number} ${t.title}${t.note ? ` (${t.note})` : ""}`),
+          ...(rest.length ? [`and ${rest.length} more: ${rest.join(", ")}`] : [])].join("\n");
+}
+function boardReadyConfirm(epic, tickets, where = "", beyond = 0) {
+  const hidden = tickets.filter((t) => /^hidden/.test(t.note || "")).length;
+  const scope = `${beyond ? `These are the first ${tickets.length} of the epic's tickets that` : "These are all the epic's tickets that"} can start now, ` +
+    `whatever the board's filter shows${hidden ? `; it hides ${hidden} of them` : ""}. ${beyond ? `The other ${beyond} wait for another Run ready. ` : ""}` +
+    "They start as one batch: a ticket that becomes ready later waits for another Run ready, or for Keep going.";
   return `Start ${tickets.length} ready ticket${tickets.length === 1 ? "" : "s"} of ${epic.repo} #${epic.number}?\n${epic.title}\n\n` +
-         `${[...shown, ...more].join("\n")}\n\nEach is assigned to you on GitHub, moved to the Status set for queued work and ` +
+         `${batchLines(tickets)}\n\n${scope}\n\nEach is assigned to you on GitHub, moved to the Status set for queued work and ` +
          "queued as a Development task; at most max_parallel run at once, the rest wait. Guarded tickets, spikes and " +
          "decisions are left to their own Run. One that no longer qualifies, or that someone else took, is skipped." + where;
 }
 
 // The question before Keep going is switched on: from then on the deck starts this epic's ready tickets
-// by itself, with no question each time.
-function keepGoingConfirm(epic, max, where = "") {
+// by itself, with no question each time. `run` is epicRun's: its `keep` is what there is to start now.
+/** @param {any} epic @param {any} max @param {string} [where] @param {any} [run] */
+function keepGoingConfirm(epic, max, where = "", run = { keep: [], unknown: false }) {
+  const unread = run.unknown ? "The deck cannot read its task history, so Keep going starts nothing until it can. It then leaves out " +
+    "each ticket that already had a deck task.\n" : "";
+  const head = run.unknown ? "Ready now, but Keep going may leave some out:" : "Ready now:";
+  const now = unread + (run.keep.length ? `${head}\n${batchLines(run.keep)}` : "No ticket can start now.");
   return `Keep going on ${epic.repo} #${epic.number}?\n${epic.title}\n\n` +
          "From now on the deck starts this epic's ready tickets by itself, as Run ready would, without asking each time: " +
          `it assigns each to you and queues it as a Development task, keeping at most ${max} of them queued or working. ` +
          "A ticket waiting for your review does not count, and you still accept and merge every pull request. Guarded " +
          "tickets, spikes and decisions are left to their own Run. Nothing starts while the deck is paused. Switch it " +
-         "off on the epic's band." + where;
+         `off on the epic's card, drawer or band.\n\n${now}\n\nIt covers the whole epic, whatever the board's filter shows, ` +
+         "tickets added to it later included. It never starts one that already had a deck task." + where;
 }
 
 // What Run ready did, for the notice after it.
@@ -2327,7 +2389,7 @@ module.exports = {
   KINDS, kindChoices, projectPlace, taskForm, specPrompt, localPath, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
   taskCard, boardChoices, boardSource, boardHidden, boardProblems, heardReads, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, INSTALL_PROBLEMS, tokenStore, githubModel, boardCode, githubRequestKey, githubRequested,
   RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, boardFilter, boardView, epicOf, epicOptions, boardBadges, createRepos, boardCreate,
-  READINESS, readinessOf, BOARD_COMMANDS, boardMessage, runDestinations, runPlaces, bulkPlaces, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, laneTickets, takeoverConfirm,
+  READINESS, readinessOf, BOARD_COMMANDS, boardMessage, runDestinations, runPlaces, bulkPlaces, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, epicRun, laneTickets, takeoverConfirm,
   TASK_ACTIONS, validTaskId, taskTabs, taskPage, worktreePath, findingPlace, FILE_SCHEME, filePath, parseFilePath, fileRoute,
   diffSides, changeItem, ticketTitle, PAGE_COMMANDS, pageMessage, LOG_LIMIT, logSession, logTail,
   SETTINGS_COMMANDS, settingsMessage, settingsView, settingId, settingInput, settingBoards,

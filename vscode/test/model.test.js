@@ -780,6 +780,61 @@ test("Keep going switches on or off for an epic of this board only, and says fir
   assert.match(asked, /you still accept and merge every pull request/);
 });
 
+test("an epic says what its next batch holds and why each other ticket waits, the same grouped or not and whatever the filter hides", () => {
+  const epic = card(30, { sub: { total: 9, completed: 1 }, milestone: "Later" });
+  const blocked = ticket(33, flow("blocked", { why: "Issue #33 is blocked or parked", blockers: [{ repo: null, number: 31, state: "OPEN" }] }));
+  const rows = [epic,
+    ticket(31, flow("ready", { batch: true, why: null }), { milestone: "Beta" }),
+    ticket(32, flow("ready", { guarded: true, why: "Issue #32 is guarded; run it from its card" }), { milestone: "Beta" }), blocked,
+    ticket(34, flow("ready", { why: "Issue #34 still waits on o/site#7", blockers: [{ repo: "o/site", number: 7, state: null }] })),
+    ticket(35, flow("ready", { batch: true, why: null })),  // in no milestone, so the filter hides it
+    ticket(36, flow("ready", { batch: true, why: null }), { task: { id: 8, state: "working" } }),  // started since the board was read
+    ticket(37, flow("ready", { why: "Issue #37 is not an implementation ticket; run it from its card" }), { labels: ["kind:decision"] }),
+    ticket(38, flow("ready")),  // a deck that gives no reason
+    ticket(39, null, { sub: { total: 2, completed: 0 } }), ticket(40, null, { state: "CLOSED" })];
+  const view = (/** @type {any[]} */ now, filter = {}) => model.boardView(now, filter, { fields }).subs.PVTI_30.run;
+  const run = view(rows, { milestone: "Beta" });
+  assert.deepEqual(run, view(rows, { milestone: "Beta", group: "epic" }));
+  assert.deepEqual(run.batch.map((t) => [t.number, t.note]), [[31, ""], [35, "hidden by the filter, no milestone"]]);
+  assert.deepEqual(view(rows).batch.map((t) => t.note), ["milestone Beta", "no milestone"]);  // set apart from the epic's own
+  assert.deepEqual(run.left.map((t) => t.why), [
+    "Issue #32 is guarded; run it from its card", "Issue #33 is blocked or parked", "Issue #34 still waits on o/site#7",
+    "Task #8 is already working issue #36", "Issue #37 is not an implementation ticket; run it from its card",
+    "The deck gives no reason. Restart it if it is older than the extension.", "Issue #39 is an epic; start its tickets from its own card"]);
+  // A filter the board has no choice for hides nothing, so it is not said to.
+  const bare = model.boardView(rows, { priority: "High" }, { fields: { status: fields.status } }).subs.PVTI_30.run;
+  assert.deepEqual(bare.batch, view(rows).batch);
+
+  const board = { rows, fields, filter: { milestone: "Beta" } };
+  const sent = model.boardMessage({ command: "runReady", item: "PVTI_30" }, board);
+  assert.deepEqual(sent.tickets, run.batch);
+  const ask = model.boardReadyConfirm(epic, sent.tickets, "", sent.beyond);
+  assert.match(ask, /\n#31 Issue 31\n#35 Issue 35 \(hidden by the filter, no milestone\)\n\n.*whatever the board's filter shows; it hides 1 of them\./);
+  assert.match(model.keepGoingConfirm(epic, 3, "", model.epicRun(epic, board)), /Ready now:\n#31 Issue 31\n#35 Issue 35 \(hidden.*\n\n.*whole epic, whatever the board's filter shows/);
+
+  // The batch merges: what it held back is the next one, and with nothing left to start, nothing is taken.
+  const merged = rows.map((r) => (r === blocked ? ticket(33, flow("ready", { batch: true, why: null }))
+    : [31, 35].includes(r.number) ? { ...r, state: "CLOSED", flow: null } : r));
+  assert.deepEqual(view(merged).batch.map((t) => t.number), [33]);
+  const none = merged.filter((r) => r.number !== 33);
+  assert.equal(model.boardMessage({ command: "runReady", item: "PVTI_30" }, { rows: none, fields }), null);
+  assert.match(model.keepGoingConfirm(epic, 3, "", model.epicRun(epic, { rows: none, fields })), /No ticket can start now/);
+  const many = [epic, ...Array.from({ length: 60 }, (_, n) => ticket(100 + n, flow("ready", { batch: true })))];
+  assert.deepEqual([view(many).batch.length, view(many).beyond], [50, 10]);
+});
+
+test("tickets of two repositories that share a number are cut at Run ready's cap the same whatever order the board holds them in", () => {
+  const epic = card(30, { sub: { total: 51, completed: 0 } });
+  const twin = (/** @type {string} */ repo, /** @type {string} */ item) => ticket(200, flow("ready", { batch: true }), { repo, item, parent: { number: 30, title: "Phase 0", repo: "o/fund" } });
+  const rows = [epic, ...Array.from({ length: 49 }, (_, n) => ticket(100 + n, flow("ready", { batch: true }))), twin("o/web", "PVTI_A"), twin("o/api", "PVTI_B")];
+  for (const held of [rows, [...rows].reverse()]) {
+    const shown = model.boardView(held, {}, { fields }).subs.PVTI_30.run.batch.map((t) => t.item);
+    const sent = model.boardMessage({ command: "runReady", item: "PVTI_30" }, { rows: held, fields }).tickets.map((t) => t.item);
+    assert.deepEqual(sent, shown);
+    assert.deepEqual([shown.length, shown.at(-1)], [50, "PVTI_B"]); // o/api before o/web
+  }
+});
+
 test("an epic's band counts its tickets and lists the ones Run ready starts; the message takes only those", () => {
   const epic = card(30, { labels: ["kind:implementation"], sub: { total: 6, completed: 0 } });
   const rows = [epic,
@@ -793,7 +848,9 @@ test("an epic's band counts its tickets and lists the ones Run ready starts; the
   const view = model.boardView(rows, { lanes: true, q: "#33" }, { fields });
   const lane = view.lanes.find((l) => l.key === "o/fund#30");
   // From every card under the epic, not only those the search shows; #37 counts as blocked, not ready.
-  assert.deepEqual(lane.tickets, { ready: 3, blocked: 2, guarded: 2, running: 1,
+  const { left, ...counts } = lane.tickets;
+  assert.deepEqual(left.map((t) => t.number), [32, 33, 34, 37]);
+  assert.deepEqual(counts, { ready: 3, blocked: 2, guarded: 2, running: 1,
                                    batch: [{ item: "PVTI_31", number: 31, title: "Issue 31" }, { item: "PVTI_35", number: 35, title: "Issue 35" }] });
   const other = model.boardView(rows, { lanes: true }, { fields }).lanes.find((l) => l.key === "o/fund#99");
   assert.equal(other.tickets, null);  // its epic is not on this board
@@ -806,9 +863,11 @@ test("an epic's band counts its tickets and lists the ones Run ready starts; the
   assert.equal(model.boardMessage({ command: "runReady", item: "PVTI_30" }, { rows: many, fields }).tickets.length, 50);
 
   const asked = model.boardReadyConfirm(epic, sent.tickets);
-  assert.match(asked, /^Start 2 ready tickets of o\/fund #30\?\nIssue 30\n\n#31 Issue 31\n#35 Issue 35\n\nEach is assigned to you on GitHub/);
+  assert.match(asked, /^Start 2 ready tickets of o\/fund #30\?\nIssue 30\n\n#31 Issue 31\n#35 Issue 35\n\nThese are all the epic's tickets that can start now, whatever the board's filter shows\./);
+  assert.match(asked, /one batch.*later.*Keep going\.\n\nEach is assigned to you on GitHub/);
   assert.match(asked, /Guarded tickets, spikes and decisions are left to their own Run/);
-  assert.match(model.boardReadyConfirm(epic, many.slice(1).map((r) => ({ number: r.number, title: r.title }))), /\nand 48 more\n/);
+  assert.match(model.boardReadyConfirm(epic, many.slice(1, 51).map((r) => ({ number: r.number, title: r.title })), "", 10),
+               /\nand 38 more: #112, .*#149\n\nThese are the first 50 of the epic's tickets that can start now, .*The other 10 wait for another Run ready/);
   assert.deepEqual(model.boardReadySummary({ started: [{ issue: 31 }], skipped: [{ number: 35, reason: "Issue #35 is guarded; run it from its card" }] }),
                    { started: 1, text: "Queued 1 ticket: #31. Skipped 1: #35: Issue #35 is guarded; run it from its card" });
   assert.deepEqual(model.boardReadySummary({ started: [], skipped: [] }), { started: 0, text: "No ticket was queued." });

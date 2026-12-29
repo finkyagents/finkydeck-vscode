@@ -82,7 +82,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   function known(page) {
     const data = page.data || { items: [], fields: {}, project: { repos: [] } };
     const now = state();
-    return { rows: withTasks(data.items), fields: data.fields, boards: listed.answer, key: page.key, hidden: data.hidden,
+    return { rows: withTasks(data.items), fields: data.fields, filter: page.filter, viewer: data.viewer, boards: listed.answer, key: page.key, hidden: data.hidden,
              repos: model.createRepos(data.project, now ? now.projects : []) };
   }
 
@@ -122,7 +122,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       repos: model.createRepos(data.project, now ? now.projects : []), viewer: data.viewer || null,
       fields: { status: options(data.fields.status), priority: options(data.fields.priority) },
       epics: model.epicOptions(data.items),
-      view: model.boardView(rows, page.filter, { fields: data.fields, viewer: data.viewer, doneShown: boardSettings().doneShown, laneDoneShown: boardSettings().laneDoneShown, doneStatus: data.done_status }), badges,
+      view: model.boardView(rows, page.filter, { fields: data.fields, viewer: data.viewer, doneShown: boardSettings().doneShown, laneDoneShown: boardSettings().laneDoneShown, doneStatus: data.done_status, keepSkips: data.keep_skips }), badges,
       keepGoing: data.keep_going && typeof data.keep_going === "object" ? data.keep_going : {},
       synced: data.synced, stale: Boolean(data.stale), error: data.error || "", problem: page.problem,
       notice: typeof data.notice === "string" ? data.notice : "",
@@ -271,9 +271,10 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       case "run":
         return run(page, message.row, message.kind);
       case "runReady":
-        return runReady(page, message.row, message.tickets);
+        return once(message.row, () => runReady(page, message.row, message.tickets, message.beyond));
       case "keepGoing":
-        return keepGoing(page, message.row, message.on);
+        // Switching off is never held back by a question or a batch under way.
+        return message.on ? once(message.row, () => keepGoing(page, message.row, true)) : keepGoing(page, message.row, false);
       case "spec":
         return spec(page, message.row, message.phase);
       case "create":
@@ -475,11 +476,20 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     await load(page);
   }
 
-  // Run ready on an epic's band assigns every ticket it lists, so it asks first, naming them. The deck
+  // One Run ready or Keep going at a time for an epic, from its question until the board is read again: another click on
+  // it meanwhile would ask about tickets that are being started.
+  const asking = new Set();
+  async function once(epic, work) {
+    if (asking.has(epic.item)) return;
+    asking.add(epic.item);
+    await work().finally(() => asking.delete(epic.item));
+  }
+
+  // Run ready on an epic assigns every ticket it lists, so it asks first, naming them. The deck
   // checks each again and starts only those still ready; the notice names any it skipped.
-  async function runReady(page, epic, tickets) {
+  async function runReady(page, epic, tickets, beyond) {
     const label = `Start ${tickets.length}`;
-    const answer = await vscode.window.showWarningMessage(model.boardReadyConfirm(epic, tickets, model.bulkPlaces(page.data, epic)), { modal: true }, label);
+    const answer = await vscode.window.showWarningMessage(model.boardReadyConfirm(epic, tickets, model.bulkPlaces(page.data, epic), beyond), { modal: true }, label);
     if (answer !== label) return;
     try {
       const done = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Run ready on #${epic.number}…` },
@@ -500,7 +510,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       const now = state();
       const max = (now && now.runner && Number(now.runner.slots)) || "max_parallel";
       const label = "Keep going";
-      const answer = await vscode.window.showWarningMessage(model.keepGoingConfirm(epic, max, model.bulkPlaces(page.data, epic)), { modal: true }, label);
+      const answer = await vscode.window.showWarningMessage(model.keepGoingConfirm(epic, max, model.bulkPlaces(page.data, epic), model.epicRun(epic, known(page), page.data.keep_skips)), { modal: true }, label);
       if (answer !== label) return;
     }
     try {

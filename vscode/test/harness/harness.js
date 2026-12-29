@@ -192,11 +192,12 @@
       parent: extra.parent || null, sub: extra.sub || { total: 0, completed: 0 }, prs: extra.prs || [], updated: iso(extra.ago || number * 3000),
       trusted: true, url: `https://github.com/${extra.repo || "acme/app"}/issues/${number}`,
       body: extra.body || "## Why\nUsers on slow networks see the spinner for too long.\n\n## Done when\n- the page loads in under 2 s on 3G\n- <script>alert('not run')</script> shows as text",
-      task: null, actions: ["research", "dev", ...(extra.decision ? ["decision"] : []), "move", "priority"], flow: extra.flow || null, ...(extra.more || {}),
+      task: null, actions: ["research", "dev", ...(extra.decision ? ["decision"] : []), "move", "priority"], ...(extra.more || {}),
+      flow: extra.flow || (status === "done" || extra.sub || (extra.more || {}).state ? null : flow("", { why: `Issue #${number} is not labelled ready-for-agent` })),
     };
   };
   // Where a ticket stands, as the deck's flow says.
-  const flow = (state, more = {}) => ({ state, guarded: false, blockers: [], untracked: [], batch: false, ...more });
+  const flow = (state, more = {}) => ({ state, guarded: false, blockers: [], untracked: [], batch: false, why: null, ...more });
   const epicA = { number: 3, title: "Accounts and sign-in" };
   const epicB = { number: 4, title: "Billing" };
   let rows = [
@@ -217,14 +218,14 @@
     card(7, "Cache the price feed for five minutes", "review", { repo: "acme/customer-billing-dashboard-service", priority: "Medium",
                                                                more: { task: { id: 43, state: "reviewing" }, actions: ["move", "priority"] } }),
     card(28, "Password reset emails land in spam", "ready", { parent: epicA, priority: "Urgent", assignees: ["kim-l"], labels: ["kind:implementation", "blocked"],
-      flow: flow("blocked", { blockers: [{ number: 29, state: "OPEN" }, { number: 31, state: "CLOSED" }], untracked: ["Your own test sessions on the staging mail relay (owner-run, no ticket)"] }),
+      flow: flow("blocked", { blockers: [{ number: 29, state: "OPEN" }, { number: 31, state: "CLOSED" }], untracked: ["Your own test sessions on the staging mail relay (owner-run, no ticket)"], why: "Issue #28 is blocked or parked" }),
       more: { actions: ["move", "priority"] } }),
     card(29, "Session timeout is too short on mobile", "backlog", { parent: epicA, labels: ["kind:implementation", "ready-for-agent"], flow: flow("ready", { batch: true }) }),
     card(32, "Store the payment provider's API key in the keychain", "backlog", { parent: epicA, priority: "High", labels: ["kind:implementation", "ready-for-agent", "guarded"],
-      flow: flow("ready", { guarded: true }) }),
+      flow: flow("ready", { guarded: true, why: "Issue #32 is guarded; run it from its card" }) }),
     card(33, "Show the signed-in devices on the account page", "backlog", { parent: epicA, priority: "Low", labels: ["kind:implementation", "ready-for-agent"], flow: flow("ready", { batch: true }) }),
     card(34, "Sign out every device after a password change", "backlog", { parent: epicA, labels: ["kind:implementation", "blocked"],
-      flow: flow("blocked", { blockers: [{ number: 33, state: "OPEN" }] }) }),
+      flow: flow("blocked", { blockers: [{ number: 33, state: "OPEN" }], why: "Issue #34 is blocked or parked" }) }),
     // Closed on GitHub, but a later pull request's link moved its card back: the epic's drawer flags it.
     card(31, "Lock the account after five failed sign-ins", "progress", { parent: epicA, ago: 90000, more: { state: "CLOSED" } }),
     ...Array.from({ length: 24 }, (_, n) => card(100 + n, ["Fix the login redirect loop", "Upgrade the date library", "Tidy the error pages", "Remove the billing flag"][n % 4] + ` (${n + 1})`, "done",
@@ -278,7 +279,7 @@
 
   async function boardHost(raw) {
     await saved;
-    const message = model.boardMessage(raw, { rows, fields, boards: boardsAnswer, key: project.key, repos: model.createRepos(project, state.projects), hidden: boardHidden });
+    const message = model.boardMessage(raw, { rows, fields, boards: boardsAnswer, key: project.key, repos: model.createRepos(project, state.projects), hidden: boardHidden, filter, viewer: harness.viewer || "you" });
     if (!message) {
       harness.refused = (harness.refused || 0) + 1;
       return;
@@ -327,13 +328,13 @@
       }
       case "runReady": {
         const label = `Start ${message.tickets.length}`;
-        if (await notice(model.boardReadyConfirm(message.row, message.tickets), [label], true) !== label) return undefined;
+        if (await notice(model.boardReadyConfirm(message.row, message.tickets, "", message.beyond), [label], true) !== label) return undefined;
         message.tickets.forEach((t, n) => Object.assign(rows.find((r) => r.item === t.item), { task: { id: 50 + n, state: "queued" } }));
         postBoard();
         return notice(model.boardReadySummary({ started: message.tickets.map((t) => ({ issue: t.number })), skipped: [] }).text);
       }
       case "keepGoing": {
-        if (message.on && await notice(model.keepGoingConfirm(message.row, 3), ["Keep going"], true) !== "Keep going") return undefined;
+        if (message.on && await notice(model.keepGoingConfirm(message.row, 3, "", model.epicRun(message.row, { rows, fields, filter, viewer: harness.viewer || "you" })), ["Keep going"], true) !== "Keep going") return undefined;
         if (message.on) keepGoing[message.row.item] = { since: NOW, log: [{ at: NOW - 30, text: "Started #29 as task #50" }] };
         else delete keepGoing[message.row.item];
         postBoard();

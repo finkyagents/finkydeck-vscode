@@ -96,6 +96,9 @@ body { background: var(--vscode-editor-background); overflow: hidden; }
 .bcard-foot { display: flex; align-items: center; gap: var(--space-3); color: var(--muted); font-size: 0.9em; }
 .bcard-foot .meter { flex: 1; max-width: 90px; }
 .bcard-foot .spacer { flex: 1; }
+/* An epic's Run ready and Keep going wrap in a narrow column, under what Keep going last did. */
+.bcard-start { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.bcard-start .lane-last { flex: 1 0 100%; max-width: 100%; }
 .people { display: flex; }
 .person {
   display: inline-grid;
@@ -153,6 +156,10 @@ body { background: var(--vscode-editor-background); overflow: hidden; }
 .subs li[data-untracked] > span:nth-child(2) { overflow-wrap: anywhere; }
 .prs { display: grid; gap: var(--space-2); }
 .prs li { display: flex; gap: var(--space-2); align-items: center; }
+/* A ticket to start, or why it cannot: its reason goes under it, however narrow the drawer. */
+.subs li[data-start] { grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 0; overflow-wrap: anywhere; }
+.epic-start { display: grid; gap: var(--space-3); }
+.epic-start h3, .epic-start .subs { margin: 0; }
 .task-box { display: flex; gap: var(--space-3); align-items: center; flex-wrap: wrap; }
 .empty-board { display: grid; place-items: center; gap: var(--space-3); padding: 64px var(--space-5); color: var(--muted); text-align: center; }
 

@@ -124,6 +124,25 @@ def note(item, text, started=None):
     events.bump(f"board:{entry['board']}")
 
 
+def had_task(cfg, all_tasks):
+    """{(repository lower-cased, number)}: every issue that has or had a deck task, in whichever project
+    it ran, matched by the issue's repository. Keep going starts none of them. Load `all_tasks` before
+    this: retire writes down the issues of the records it removes before it removes any."""
+    had = {(tasks.issue_repo(cfg, task), task.get("issue")) for task in all_tasks if task.get("issue")}
+    return had | tasks.retired_issues()
+
+
+def skipped(cfg, rows):
+    """The items of the board rows Keep going never starts, for the question before it is switched on.
+    None while the task history cannot be read: Keep going starts nothing then, and which rows had a task
+    is not known."""
+    try:
+        had = had_task(cfg, tasks.load_all())
+    except (OSError, ValueError):
+        return None
+    return [row["item"] for row in rows if ((row.get("repo") or "").lower(), row.get("number")) in had]
+
+
 def start(cfg, key, head, item, login, guard):
     """Start one ticket of the epic `head` as development, as Run ready does. The ticket is read again,
     and so is each blocker its Blocked by line names that is on this board (1 point each), so a blocker
@@ -215,10 +234,7 @@ def epic(cfg, item, wanted, login, stopping):
     found = board.lookups(cfg, entry, all_tasks)
     busy = sum(1 for row in rows if (found.working.get(((row.get("repo") or "").lower(), row.get("number"))) or {}).get("state") in BUSY)
     room = cfg["max_parallel"] - busy
-    # Every task an issue ever had, in whichever project it ran: matched by the issue's repository. Those
-    # retire removed are read after the records, since retire writes them down before it removes any.
-    had = {(tasks.issue_repo(cfg, task), task.get("issue")) for task in all_tasks if task.get("issue")}
-    had |= tasks.retired_issues()
+    had = had_task(cfg, all_tasks)
     started = set(wanted.get("started") or ())
     ready = sorted((row for row in rows
                     if ((row.get("repo") or "").lower(), row.get("number")) not in had and row["item"] not in started

@@ -183,8 +183,72 @@
          "Write the spec of phase");
   }
 
-  // Alt+Left and Alt+Right move a focused card a column over; M opens Move to; Enter opens the drawer.
+  // --- Starting an epic's tickets
+
+  // Run ready and Keep going, the same on an epic's card, its drawer and its band (`place`). With no ticket to start,
+  // the button on the card and the band opens the drawer, which says why. The drawer's stays there without effect, so
+  // that a batch just started does not take the keyboard's focus away with it. A batch longer than a question can name
+  // (run.long) is asked about from the drawer alone, which lists it whole: elsewhere both buttons open it.
+  const lastKept = (kept) => (kept && kept.log && kept.log.length ? kept.log[kept.log.length - 1] : null);
+  function epicActions(item, place) {
+    const sub = (shown.view.subs || {})[item];
+    if (!sub) return null;
+    const { epic, run } = sub, n = run.batch.length;
+    const kept = (shown.keepGoing || {})[item];
+    const last = lastKept(kept);
+    const work = n || run.left.length || epic.sub.completed < epic.sub.total;
+    if (!work && !kept) return null;
+    const drawn = place === "drawer";
+    const title = kept
+      ? `Keep going is on: the deck starts this epic's ready tickets by itself.${last ? `\nLast: ${last.text} (${relTime(last.at)})` : ""}\nClick to switch it off.`
+      : "Start this epic's ready tickets by itself after each merge; asks first";
+    const first = run.long && !drawn;
+    const ask = (command, more) => (first ? openDrawer(item) : send(command, { item, ...more }));
+    const keep = keyed(button(drawn && kept ? "Turn off Keep going" : "Keep going", () => (kept ? send("keepGoing", { item, on: false }) : ask("keepGoing", { on: true })),
+      { kind: drawn ? "secondary" : "quiet", icon: "sync", title, extra: drawn ? "" : "toggle" }), `${place}-keep-${item}`);
+    if (!drawn) keep.setAttribute("aria-pressed", String(Boolean(kept)));
+    const starting = `Start ${run.batch.map((t) => `#${t.number}`).join(", ")} as Development tasks, once`;
+    const start = n || drawn ? button(`Run ready (${n})`, () => n && ask("runReady"), { kind: drawn && n ? "" : "secondary", icon: "run-all",
+      title: !n ? "No ticket of this epic can start now" : first ? `${starting}. Opens the epic to list them all first` : `${starting}; asks first` })
+      : work ? button("None ready", () => openDrawer(item), { kind: "quiet", icon: "info", title: "No ticket of this epic can start now. Open it to see why" }) : null;
+    const shownKeep = kept || epic.state !== "CLOSED" ? keep : null;
+    if (start) keyed(start, `${place}-run-${item}`).setAttribute("aria-disabled", String(drawn && !n));
+    return drawn ? [start, shownKeep]
+      : [last ? el("span", { class: "lane-last muted", text: last.text, title: `${last.text} (${fullTime(last.at)})` }) : null, shownKeep, start];
+  }
+
+  // The drawer's part for an epic: the two buttons, what each does, the tickets Run ready starts now, or why there are none.
+  function epicStart(item) {
+    const actions = epicActions(item, "drawer");
+    if (!actions) return null;
+    const { batch, beyond, keep, unknown, left } = shown.view.subs[item].run;
+    const kept = (shown.keepGoing || {})[item];
+    const last = lastKept(kept);
+    const list = (tickets, label, more) => el("ul", { class: "subs", "aria-label": label }, tickets.map((t) => el("li", { "data-start": "" },
+      keyed(button(`#${t.number} ${t.title}`, () => openDrawer(t.item), { kind: "link", title: `Open #${t.number}` }), `drawer-start-${t.item}`),
+      more(t) ? el("span", { class: "muted", text: more(t) }) : null)));
+    const n = batch.length;
+    const listed = new Set(batch.map((t) => t.item));
+    const further = keep.filter((t) => !listed.has(t.item)); // ready, past what one Run ready names
+    return el("div", { class: "epic-start" }, el("h3", { text: "Start its tickets" }),
+      el("div", { class: "drawer-actions" }, actions),
+      kept ? el("p", { role: "status" }, `Keep going is on. ${last ? `Last: ${last.text} (${relTime(last.at)})` : "It has started nothing yet."}`) : null,
+      n ? [el("p", { text: `Run ready starts ${n === 1 ? "this ticket" : `these ${n} tickets`} once, as one batch, after you confirm. The batch is the whole epic's, whatever the board's filter shows.` }),
+           list(batch, "Tickets Run ready starts", (t) => [t.note, t.skipped ? "had a deck task: Keep going leaves it out" : ""].filter(Boolean).join(", ")),
+           beyond ? el("p", { text: `${beyond} more can start with another Run ready.` }) : null]
+        : left.length ? [el("p", { text: "Run ready can start no ticket of this epic now:" }), list(left, "Why each ticket cannot start", (t) => t.why)]
+          : el("p", { text: `Run ready can start no ticket: no open sub-issue is ${shown.partial ? "among the cards read" : "on this board"}.` }),
+      unknown ? el("p", { text: "The deck cannot read its task history, so Keep going starts nothing until it can. It then leaves out each ticket that already had a deck task." }) : null,
+      further.length ? [el("p", { text: unknown ? "Ready now past Run ready's cut, but Keep going may leave some out:"
+        : "Keep going also starts these, which are ready now, past Run ready's cut:" }),
+        list(further, unknown ? "Further ready tickets" : "Further tickets Keep going starts", (t) => t.note)] : null,
+      el("p", { class: "muted", text: "Keep going also starts the tickets that become ready later, such as after a merge, without asking again. You still review and merge each pull request." }));
+  }
+
+  // Alt+Left and Alt+Right move a focused card a column over; M opens Move to; Enter opens the drawer. A key pressed on
+  // a button of the card is that button's.
   function cardKeys(event, row) {
+    if (event.target !== event.currentTarget) return;
     const ids = shown.view.columns.map((c) => c.id);
     const at = ids.indexOf(pending.has(row.item) ? pending.get(row.item) : row.status_id || null);
     if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
@@ -217,6 +281,7 @@
     const tone = shown.badges[row.item] ? shown.badges[row.item].tone : STATUS_TONE[String(row.status || "").toLowerCase()] || "idle";
     const unmapped = row.type === "ISSUE" && !row.project;
     const label = `${row.number ? `#${row.number} ` : "Draft "}${row.title}`;
+    const starts = epicActions(row.item, "card");
     const node = el("article", {
       class: "card bcard", tabindex: "0", draggable: row.actions.includes("move") ? "true" : "false", "data-key": `card-${row.item}`,
       "data-tone": tone, "data-pending": pending.has(row.item) || null, "data-unmapped": unmapped || null,
@@ -255,7 +320,8 @@
             icon(pr.state === "MERGED" ? "git-merge" : "git-pull-request"), el("span", { text: `#${pr.number}` })) : null,
           row.assignees.length ? el("span", { class: "people", title: `Assigned to ${row.assignees.join(", ")}` },
             row.assignees.slice(0, 3).map((login) => el("span", { class: "person", "aria-hidden": "true", text: initials(login) }))) : null)
-        : null);
+        : null,
+      starts ? el("div", { class: "bcard-start" }, starts) : null);
     return node;
   }
 
@@ -518,7 +584,14 @@
 
   // --- The drawer
 
+  // The data-key of the control outside the drawer that opened it, where the focus returns when it closes: a band's
+  // button has no card to go back to.
+  let opener = "";
+
   function openDrawer(item) {
+    const from = /** @type {any} */ (document.activeElement);
+    const key = (from && from.dataset && from.dataset.key) || "";
+    if (!drawerItem || (key && !key.startsWith("drawer-"))) opener = key.startsWith("drawer-") ? "" : key;
     drawerItem = item;
     detail = null;
     save({ drawer: item });
@@ -534,7 +607,8 @@
     detail = null;
     save({ drawer: "" });
     render();
-    const back = root.querySelector(`[data-key="card-${CSS.escape(item)}"]`);
+    const at = (key) => key && root.querySelector(`[data-key="${CSS.escape(key)}"]`);
+    const back = at(opener) || at(`card-${item}`);
     if (back) /** @type {HTMLElement} */ (back).focus();
   }
 
@@ -601,6 +675,7 @@
               button("Add workspace folder as project", () => send("addProject"), { kind: "link" })))
           : null,
         actions.length ? el("div", { class: "drawer-actions" }, actions) : null,
+        epicStart(row.item),
         b ? el("div", { class: "task-box" }, el("span", { class: "badge", "data-tone": b.tone }, icon(BADGE_ICON[b.tone])),
           el("span", { text: `Deck task #${b.id}: ${b.label}` })) : null,
         el("dl", { class: "facts" }, facts.flatMap(([name, value]) => [el("dt", { text: name }), el("dd", { text: value })])),
@@ -643,33 +718,17 @@
     return node;
   }
 
-  // A band's open tickets in one line (ready, blocked, guarded, running; none left out but zeros), and
-  // Run ready while the deck says some can start.
+  // A band's open tickets in one line (ready, blocked, guarded, running; none left out but zeros), and its epic's actions.
   function laneTickets(lane) {
     const t = lane.tickets;
-    if (!t || lane.finished) return null;
+    if (!t || (lane.finished && !(shown.keepGoing || {})[lane.parent.item])) return null;
     const parts = [[t.ready, "ready"], [t.blocked, "blocked"], [t.guarded, "guarded"], [t.running, "running"]]
       .filter(([n]) => n).map(([n, what]) => `${n} ${what}`);
     // A blocker read later can unblock a ticket, so none of these is a lower bound.
     const read = shown.partial ? " of the cards read" : "";
-    const n = t.batch.length;
-    // Keep going: on, the deck starts this epic's ready tickets by itself; its last line says what it did.
-    const kept = (shown.keepGoing || {})[lane.parent.item];
-    const last = kept && kept.log && kept.log.length ? kept.log[kept.log.length - 1] : null;
-    const keepTitle = kept
-      ? `Keep going is on: the deck starts this epic's ready tickets by itself.${last ? `\nLast: ${last.text} (${relTime(last.at)})` : ""}\nClick to switch it off.`
-      : "Start this epic's ready tickets by itself after each merge; asks first";
-    const keep = keyed(button("Keep going", () => send("keepGoing", { item: lane.parent.item, on: !kept }),
-      { kind: "quiet", icon: "sync", title: keepTitle, extra: "toggle lane-keep" }), `lane-keep-${lane.key}`);
-    keep.setAttribute("aria-pressed", String(Boolean(kept)));
     return [
       parts.length ? el("span", { class: "lane-count muted", text: parts.join(" · ") + read }) : null,
-      el("span", { class: "lane-actions" },
-        kept && last ? el("span", { class: "lane-last muted", text: last.text, title: `${last.text} (${fullTime(last.at)})` }) : null,
-        keep,
-        n ? keyed(button(`Run ready (${n})`, () => send("runReady", { item: lane.parent.item }),
-          { kind: "secondary", icon: "run-all", title: `Start ${t.batch.map((x) => `#${x.number}`).join(", ")} as Development tasks; asks first`,
-            extra: "lane-run" }), `lane-run-${lane.key}`) : null),
+      el("span", { class: "lane-actions" }, epicActions(lane.parent.item, "lane")),
     ];
   }
 

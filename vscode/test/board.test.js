@@ -656,3 +656,196 @@ test("Escape collapses the filters and returns the focus; a refresh and a reopen
   assert.deepEqual(again.seen().open, ["false", false]);
   assert.equal(focused, again.at("filters"));
 });
+
+// An epic, #1, with two tickets that can start and one that waits, on a board not grouped by epic.
+const engine = { parent: { number: 1, title: "Engine", repo: "solo/notes" }, state: "OPEN" };
+const canStart = { state: "ready", blockers: [], batch: true, why: null };
+const epicRows = [{ ...privateRow(1, "Engine"), state: "OPEN", sub: { total: 3, completed: 0 } },
+  { ...privateRow(2, "Art"), ...engine, milestone: "Beta", flow: canStart }, { ...privateRow(3, "Docs"), ...engine, flow: canStart },
+  { ...privateRow(4, "Ship"), ...engine, flow: { state: "ready", guarded: true, blockers: [], batch: false, why: "Issue #4 is guarded; run it from its card" } }];
+
+// That board's tab, with the questions it asked, what it posted, and `now`: what the deck answers next, and whether a question is agreed to.
+async function epicTab(/** @type {any} */ t, /** @type {any[]} */ rows, /** @type {any} */ filter = {}) {
+  /** @type {any} */
+  const now = { rows, keep: {}, skips: [], press: true, hold: null };
+  const asked = /** @type {string[]} */ ([]), sent = /** @type {any[]} */ ([]);
+  Object.assign(vscode, { ProgressLocation: {} });
+  Object.assign(vscode.window, {
+    withProgress: (/** @type {any} */ _options, /** @type {() => any} */ work) => work(), showInformationMessage: async () => undefined,
+    showWarningMessage: async (/** @type {string} */ text, /** @type {any} */ _modal, /** @type {string} */ label) => {
+      asked.push(text);
+      await now.hold;
+      return now.press ? label : undefined;
+    },
+  });
+  const shown = tab("solo/4", async (method, route, body) => {
+    if (route === "/api/boards") return { boards: [], problems: [] };
+    if (method === "GET") return structuredClone({ ...soloBoard(...now.rows), keep_going: now.keep, keep_skips: now.skips });
+    sent.push([route, body]);
+    return { started: (body.items || []).map((/** @type {string} */ item) => ({ issue: Number(item.slice(5)) })), skipped: [] };
+  }, { filter });
+  t.after(shown.dispose);
+  await shown.settle();
+  const at = (/** @type {string} */ key) => /** @type {any} */ (shown.root.querySelector(`[data-key="${key}"]`));
+  const press = async (/** @type {string} */ key) => { at(key).on.click(click); await shown.settle(); };
+  const update = async (/** @type {any} */ change) => { Object.assign(now, change); shown.host.boardChanged("solo/4"); await shown.settle(); };
+  const drawer = () => shown.root.within().find((node) => node.attributes.class === "drawer")?.textContent.replace(/\s+/g, " ") || "";
+  return { now, asked, sent, at, press, update, drawer, root: shown.root, settle: shown.settle };
+}
+
+test("an epic's card and drawer start its ready tickets as one confirmed batch, once however often they are pressed", async (t) => {
+  const board = await epicTab(t, epicRows);
+  assert.match(board.at("card-run-PVTI_1").textContent, /Run ready \(2\)/);
+  assert.equal(board.at("card-run-PVTI_2"), null); // a ticket has no batch of its own
+  const card = board.at("card-PVTI_1");
+  const enter = (/** @type {any} */ target) => card.on.keydown({ key: "Enter", target, currentTarget: card, preventDefault() {} });
+  enter(board.at("card-run-PVTI_1")); // the button's own key, not the card's
+  assert.equal(board.drawer(), "");
+  enter(card);
+  assert.match(board.drawer(), /starts these 2 tickets once.*whatever the board's filter shows.*#2 Art.*#3 Docs/);
+  board.now.press = false;
+  await board.press("drawer-run-PVTI_1"); // Cancel
+  assert.deepEqual([board.asked.length, board.sent], [1, []]);
+
+  let agree = () => {};
+  Object.assign(board.now, { press: true, hold: new Promise((done) => { agree = () => done(undefined); }) });
+  await board.press("drawer-run-PVTI_1");
+  await board.press("card-run-PVTI_1");
+  agree();
+  await board.settle();
+  assert.match(board.asked[1], /^Start 2 ready tickets of solo\/notes #1\?\nEngine\n\n#2 Art\n#3 Docs\n/);
+  assert.deepEqual([board.asked.length, board.sent], [2, [["/api/board/run-ready", { epic: "PVTI_1", items: ["PVTI_2", "PVTI_3"] }]]]);
+});
+
+test("an epic with nothing ready says why on its drawer, and its next tickets are offered once a merge unblocks them", async (t) => {
+  const none = [epicRows[0], epicRows[3], { ...epicRows[2], flow: { ...canStart, batch: false, blockers: [{ repo: "o/site", number: 7, state: null }], why: "Issue #3 still waits on o/site#7" } }];
+  const board = await epicTab(t, none);
+  await board.press("card-run-PVTI_1");
+  assert.match(board.drawer(), /can start no ticket.*#3 Docs Issue #3 still waits on o\/site#7.*#4 Ship Issue #4 is guarded; run it from its card/);
+  await board.press("drawer-run-PVTI_1"); // still there for the keyboard's focus, but it starts nothing
+  assert.equal(board.at("drawer-run-PVTI_1").attributes["aria-disabled"], "true");
+  assert.deepEqual([board.asked, board.sent], [[], []]);
+  await board.update({ rows: [epicRows[0], epicRows[3], epicRows[2]] });
+  assert.match(board.at("drawer-run-PVTI_1").textContent, /Run ready \(1\)/);
+  await board.update({ rows: [{ ...epicRows[0], sub: { total: 3, completed: 3 } }] });
+  assert.deepEqual([board.at("card-run-PVTI_1"), board.at("card-keep-PVTI_1")], [null, null]); // nothing left to start
+});
+
+test("Keep going is asked for, shown and switched off on an epic's card and drawer as on its band", async (t) => {
+  const board = await epicTab(t, epicRows);
+  await board.press("card-PVTI_1");
+  assert.match(board.drawer(), /become ready later.*without asking again.*still review and merge/);
+  await board.press("drawer-keep-PVTI_1");
+  assert.match(board.asked[0], /^Keep going on solo\/notes #1\?.*Ready now:\n#2 Art\n#3 Docs\n/s);
+  await board.update({ keep: { PVTI_1: { since: 1, log: [{ at: 2, text: "Started #2 as task #9" }] } } });
+  assert.match(board.drawer(), /Turn off Keep going.*Keep going is on.*Last: Started #2 as task #9/);
+  assert.equal(board.at("card-keep-PVTI_1").attributes["aria-pressed"], "true");
+  assert.match(board.at("card-PVTI_1").textContent, /Started #2 as task #9/);
+  await board.press("drawer-keep-PVTI_1");
+  assert.equal(board.asked.length, 1); // switching it off asks nothing
+  assert.deepEqual(board.sent.map(([, body]) => body), [{ epic: "PVTI_1", on: true }, { epic: "PVTI_1", on: false }]);
+  await board.press("lanes");
+  assert.equal(board.at("lane-keep-PVTI_1").attributes["aria-pressed"], "true");
+  assert.match(board.at("lane-run-PVTI_1").textContent, /Run ready \(2\)/);
+  await board.update({ rows: [{ ...epicRows[0], sub: { total: 3, completed: 3 } }] }); // its last ticket closed: it can still go off
+  assert.ok(board.at("drawer-keep-PVTI_1"));
+});
+
+test("an epic outside the milestone filter is reached from its ticket, and its batch says which tickets the filter hides", async (t) => {
+  const board = await epicTab(t, epicRows, { milestone: "Beta" });
+  assert.equal(board.at("card-PVTI_1"), null);
+  for (const key of ["card-PVTI_2", "drawer-parent"]) await board.press(key);
+  assert.match(board.drawer(), /#3 Docs hidden by the filter, no milestone/);
+  await board.press("drawer-run-PVTI_1");
+  assert.match(board.asked[0], /#3 Docs \(hidden by the filter, no milestone\)/);
+  assert.deepEqual(board.sent[0][1].items, ["PVTI_2", "PVTI_3"]);
+});
+
+test("a batch too long for its question is listed whole in the drawer before anything is asked, from the card and the band", async (t) => {
+  // #14 is the 13th ticket, in no milestone, so the filter hides it.
+  const many = Array.from({ length: 14 }, (_, n) => ({ ...privateRow(n + 2, `Part ${n + 2}`), ...engine, flow: canStart, ...(n === 12 ? {} : { milestone: "Beta" }) }));
+  const rows = [{ ...epicRows[0], milestone: "Beta", sub: { total: 14, completed: 0 } }, ...many];
+  for (const [grouped, place] of /** @type {[boolean, string][]} */ ([[false, "card"], [true, "lane"]])) {
+    for (const action of ["run", "keep"]) {
+      const board = await epicTab(t, rows, { milestone: "Beta", ...(grouped ? { group: "epic", lanes: true } : {}) });
+      await board.press(`${place}-${action}-PVTI_1`);
+      assert.deepEqual([board.asked, board.sent], [[], []], `${place} ${action}`);
+      assert.match(board.drawer(), /#14 Part 14 hidden by the filter, no milestone.*#15 Part 15/);
+      await board.press(`drawer-${action}-PVTI_1`);
+      assert.equal(board.asked.length, 1, `${place} ${action}`);
+      assert.equal(board.sent.length, 1);
+    }
+  }
+});
+
+test("Keep going's question leaves out a ticket it never starts, and the drawer says which", async (t) => {
+  const board = await epicTab(t, epicRows);
+  await board.update({ skips: ["PVTI_2"] }); // its task was rejected, and the record is gone
+  await board.press("card-PVTI_1");
+  assert.match(board.drawer(), /#2 Art had a deck task: Keep going leaves it out/);
+  await board.press("drawer-keep-PVTI_1");
+  assert.match(board.asked[0], /Ready now:\n#3 Docs\n\n/);
+  await board.press("drawer-run-PVTI_1"); // Run ready still takes both
+  assert.match(board.asked[1], /#2 Art\n#3 Docs\n/);
+});
+
+test("Keep going previews its own tickets, past Run ready's cut too, marked as the filter hides them", async (t) => {
+  // #52 is the 51st ticket, in no milestone. #2 had a task, so Keep going has #3 to #52.
+  const many = Array.from({ length: 51 }, (_, n) => ({ ...privateRow(n + 2, `Part ${n + 2}`), ...engine, flow: canStart, ...(n === 50 ? {} : { milestone: "Beta" }) }));
+  const board = await epicTab(t, [{ ...epicRows[0], milestone: "Beta", sub: { total: 51, completed: 0 } }, ...many], { milestone: "Beta" });
+  await board.update({ skips: ["PVTI_2"] });
+  await board.press("card-keep-PVTI_1");
+  assert.match(board.drawer(), /1 more can start with another Run ready.*Keep going also starts.*past Run ready's cut.*#52 Part 52 hidden by the filter, no milestone/);
+  await board.press("drawer-keep-PVTI_1");
+  assert.match(board.asked[0], /Ready now:\n#3 Part 3\n.*and 38 more: #15, .*#51, #52\n\n/s);
+});
+
+test("task history the deck cannot read is said to be so, not that each ticket had a task", async (t) => {
+  const board = await epicTab(t, epicRows);
+  await board.update({ skips: null });
+  await board.press("card-PVTI_1");
+  assert.match(board.drawer(), /cannot read its task history, so Keep going starts nothing until it can/);
+  assert.doesNotMatch(board.drawer(), /had a deck task:/);
+  await board.press("drawer-keep-PVTI_1");
+  assert.match(board.asked[0], /cannot read its task history, so Keep going starts nothing until it can.*\nReady now, but Keep going may leave some out:\n#2 Art\n#3 Docs\n/s);
+  assert.deepEqual(board.sent.map(([, body]) => body), [{ epic: "PVTI_1", on: true }]);
+});
+
+test("an unreadable task history is said with no ticket ready, and leaves those past Run ready's cut unpromised", async (t) => {
+  const none = await epicTab(t, [epicRows[0], epicRows[3]]);
+  await none.update({ skips: null });
+  await none.press("card-keep-PVTI_1");
+  assert.match(none.asked[0], /cannot read its task history, so Keep going starts nothing until it can.*\nNo ticket can start now\./s);
+
+  const many = Array.from({ length: 51 }, (_, n) => ({ ...privateRow(n + 2, `Part ${n + 2}`), ...engine, flow: canStart }));
+  const board = await epicTab(t, [{ ...epicRows[0], sub: { total: 51, completed: 0 } }, ...many]);
+  await board.update({ skips: null });
+  await board.press("card-keep-PVTI_1"); // too long for its question: the drawer first
+  assert.match(board.drawer(), /Ready now past Run ready's cut, but Keep going may leave some out:.*#52 Part 52/);
+  assert.doesNotMatch(board.drawer(), /Keep going also starts these/);
+  await board.press("drawer-keep-PVTI_1");
+  assert.match(board.asked[0], /Ready now, but Keep going may leave some out:\n#2 Part 2\n.*#52\n\n/s);
+});
+
+test("closing a drawer puts the keyboard's focus back on the control that opened it, also where the epic has no card", async (t) => {
+  const none = [epicRows[0], epicRows[3]];
+  const board = await epicTab(t, none, { group: "epic", lanes: true });
+  const close = async () => {
+    /** @type {any} */ (board.root.within().find((node) => /** @type {any} */ (node).id === "drawer-close")).on.click(click);
+    await board.settle();
+  };
+  for (const key of ["lane-run-PVTI_1", "card-PVTI_4"]) {
+    board.at(key).focus();
+    await board.press(key);
+    assert.ok(board.drawer(), key);
+    await close();
+    assert.equal(focused, board.at(key), key);
+  }
+  // A link inside the drawer is not where the keyboard came from: it goes back to the band's button.
+  board.at("lane-run-PVTI_1").focus();
+  await board.press("lane-run-PVTI_1");
+  board.at("drawer-sub-PVTI_4").focus();
+  await board.press("drawer-sub-PVTI_4");
+  await close();
+  assert.equal(focused, board.at("lane-run-PVTI_1"));
+});
