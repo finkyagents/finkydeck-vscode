@@ -1750,10 +1750,10 @@ function subIssues(all, statuses, doneStatus, f, viewer, skips) {
 }
 
 // What a task that looks busy waits for, or "". The deck warns about a working task only while it waits on a usage
-// limit or on you.
+// limit or on you; the task a board row was read with says the limit itself, as it has no tone.
 function pausedLabel(task) {
   if (task.waiting) return "";
-  if (task.state === "working" && task.tone === "warn") return "Rate limited";
+  if (task.state === "working" && (task.tone === "warn" || task.rate_limited)) return "Rate limited";
   return task.state === "reviewing" && task.review_hold ? "Review waits" : "";
 }
 
