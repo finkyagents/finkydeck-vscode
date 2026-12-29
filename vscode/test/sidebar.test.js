@@ -467,6 +467,22 @@ test("a task's menu closes when its task finishes into a row that has no More", 
   assert.equal(view.document.activeElement.dataset.key, "section-done-toggle");
 });
 
+test("the keyboard moves to Done's heading when a task finishes into a row its search leaves out", () => {
+  const other = merged(7, "Merged");
+  const finished = { ...PR, ...merged(37, "Merged"), actions: [], needs_you: false };
+  for (const [from, use] of /** @type {const} */ ([["its menu", (/** @type {any} */ view) => taskMenu(view, 37)],
+    ["its title", (/** @type {any} */ view) => titleOf(view, 37).focus()]])) {
+    const view = drawn({ tasks: [{ ...PR, actions: ["merge"] }, other] });
+    const search = find(view.root, (n) => n.attributes.id === "done-search")[0];
+    search.value = "#7";
+    search.heard.input();
+    use(view);
+    view.show(snapshot({ tasks: [finished, other] }));
+    assert.ok(!openMenu(view), from);
+    assert.equal(view.document.activeElement?.dataset.key, "section-done-toggle", from);
+  }
+});
+
 test("a question can be scrolled by keyboard, and stays where it is being read until it changes", () => {
   const view = drawn();
   const said = () => ofClass(view.root, "said")[0];
@@ -509,6 +525,18 @@ test("a question stays where it was being read while its section is closed, thro
   view.show(snapshot());
   heading(view).click();
   assert.equal(question(view).scrollTop, 7, "read again while closed");
+});
+
+test("a question that returns after it changed or went, its section closed meanwhile, opens at its end", () => {
+  for (const [between, tasks] of /** @type {const} */ ([["changed", [{ ...WAITING, asked: "Another?" }]], ["gone", [BUSY]]])) {
+    const view = drawn();
+    question(view).scrollTop = 7;
+    heading(view).click();
+    view.show(snapshot({ tasks: [...tasks] }));
+    view.show(snapshot());
+    heading(view).click();
+    assert.equal(question(view).scrollTop, 100, between);
+  }
 });
 
 test("rows keep the order of urgency, each section its count, and Done its search", () => {
