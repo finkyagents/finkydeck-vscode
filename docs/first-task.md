@@ -178,7 +178,7 @@ Press **Add to queue**. The task moves through *Queued*, *Working*, *Running tes
 If it stops earlier as *Held* or waits for an answer, its page says why: see
 [What each button does](#what-each-button-does).
 
-![A task's page with made-up data: its status, the Accept, Send back and Reject buttons, and tabs for the report, findings, changes, tests, session output, attempts and brief](images/task-page.png)
+![A task's page with made-up data: its status, links to a pull request and a tickets task, tabs for the report, findings, changes, tests, session output, attempts and brief, and under them the Accept, Send back and More buttons](images/task-page.png)
 
 The picture shows another, made-up task, reviewed by Codex. Yours has a findings tab only if you chose a reviewer.
 
@@ -251,7 +251,7 @@ git diff --exit-code origin/main..."$branch" -- slug.py && echo "slug.py has no 
 The last line prints `slug.py has no net committed changes since the merge base`, or the change to it. These commands
 see only what is committed on the branch, not an edit left in the worktree, so they do not replace **Changes**.
 
-The task's page also has **Open worktree in new window…**, but do not use it in this walkthrough. VS Code trusts a
+The task's page also has **Open worktree in new window…** under **More**, but do not use it in this walkthrough. VS Code trusts a
 folder inside a trusted one too, and you trusted `first-task` in step 2, so the new window would not be in Restricted
 Mode: your extensions could run what the agent wrote. The diffs in **Changes** are read-only.
 
@@ -275,19 +275,21 @@ If one is not, send the task back and say which. Nothing of the task is in the r
 commits are on your machine only. Do not press **Accept: open pull request** unless you want a pull request in your `first-task`
 repository.
 
-To clear up, press **Reject, keep branch**, then **Remove** the project in **FinkyDeck: Settings**. You can then delete
+To clear up, choose **Reject, keep branch** under **More**, then **Remove** the project in **FinkyDeck: Settings**. You can then delete
 the folder, and the repository on GitHub.
 
 ## What each button does
 
-Each is a step of its own, and none leads to the next.
+Each is a step of its own, and none leads to the next. The page shows at most two of them, the likeliest first, in one
+row under its tabs. **More** beside them has the rest, with **Open worktree in new window…** and **Refresh**. A link to
+a pull request, among the facts under the title, only opens it on GitHub.
 
 | What | When | What happens |
 |---|---|---|
 | *Held* | The deck cannot go on, such as with an agent signed out or a label missing | Nothing runs. The page gives the reason, and most often the command that fixes it |
 | **Retry** | On a held task, once you have fixed the cause | The task goes on from where it stopped. It keeps a finished session's work and a finished test run. Otherwise a new session starts in the same worktree, and that is more use of the agent |
-| **Send back for another round** | On a ready task | You say what to change. The note may be blank only when there are failed tests or findings to pass on. A new session works on the same branch, the tests run again and, if they pass, the reviewer reads it again. Then it comes back to you, whatever they show |
-| **Reject, keep branch** | Until there is a pull request | The task ends. Its session is stopped and its worktree removed, with anything not committed in it. The branch stays on your machine, and nothing goes to GitHub |
+| **Send back** | On a ready task | You say what to change. The note may be blank only when there are failed tests or findings to pass on. A new session works on the same branch, the tests run again and, if they pass, the reviewer reads it again. Then it comes back to you, whatever they show |
+| **Reject, keep branch**, under **More** | Until there is a pull request | The task ends. Its session is stopped and its worktree removed, with anything not committed in it. The branch stays on your machine, and nothing goes to GitHub |
 | **Accept: open pull request** | On a ready task | After you confirm, the deck pushes the branch and opens a pull request, with the agent's report as its text. `main` does not change |
 | **Merge pull request** | Only once the pull request is open, as a second decision | After you confirm, the deck merges it into `main` on GitHub, or, where the repository allows auto-merge, has GitHub merge it once its required checks pass. Then the worktree and your local copy of the branch are removed |
 

@@ -27,7 +27,7 @@ shows one message and starts nothing.
 
 ![A board grouped by epic: each epic's band shows its progress, Keep going and Run ready, above columns of cards with priority, kind, readiness and the deck task on each](../docs/images/board-grouped.png)
 
-![A task page ready for review: its status, the Accept, Send back and Reject buttons, and the reviewer's two findings, each with a file and line](../docs/images/task-page.png)
+![A task page ready for review: its status, the Accept, Send back and More buttons, and the reviewer's two findings, each with a file and line](../docs/images/task-page.png)
 
 ## Agents
 

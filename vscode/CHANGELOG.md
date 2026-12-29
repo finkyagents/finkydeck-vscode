@@ -4,6 +4,11 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- A task's page has one row of actions, under its tabs whichever is open: at most two buttons, with what the task needs
+  first, and **More**. **Attach in terminal** shows once, and **Resolve merge conflicts** and **Fix failing checks** come
+  before **Merge pull request**. **Reject, keep branch**, **Open worktree in new window…** and **Refresh** are now in
+  **More**. Pull requests and the tickets task are links among the task's facts.
+- Tab and Shift+Tab in an open menu now move on from the button that opened it.
 - The sidebar shows the tasks that need you right under the deck's state. **Usage limits**, closed until you open it,
   **Open board** and **New task** are together at its bottom, which never covers a task. A limit that holds work says why
   and when it resets at the top. **Setup** moves below the tasks once it holds nothing to do, and the list of boards shows
