@@ -49,7 +49,14 @@ class Node {
   querySelector(/** @type {string} */ selector) { return find(this, (n) => selector === `[data-key="${n.dataset.key}"]`)[0] || null; }
   querySelectorAll(/** @type {string} */ selector) { return ofClass(this, selector.slice(1)); }
   get id() { return this.attributes.id || ""; }
-  set hidden(/** @type {boolean} */ on) { if (on) this.attributes.hidden = ""; else delete this.attributes.hidden; }
+  // A box that is not shown forgets where it was scrolled, and takes no scroll until it shows.
+  get scrollTop() { return this.scrolledTo || 0; }
+  set scrollTop(/** @type {number} */ top) { if (!this.closest("[hidden]")) this.scrolledTo = top; }
+  get scrollHeight() { return 100; }
+  set hidden(/** @type {boolean} */ on) {
+    if (on) for (const node of find(this, () => true)) node.scrolledTo = 0;
+    if (on) this.attributes.hidden = ""; else delete this.attributes.hidden;
+  }
 }
 
 // Every element under `node` that `wanted` accepts, in the order of the page.
@@ -442,6 +449,24 @@ test("a task's menu stays open while its commands stay the same, and closes onto
   assert.equal(view.document.activeElement, titleOf(view, 37), "a row with nothing more to offer has no More");
 });
 
+test("a task's menu closes onto the heading when its row moves into a closed section, its commands unchanged", () => {
+  const view = drawn({ tasks: [BUSY] });
+  heading(view).click(); // Needs you, empty, starts closed
+  heading(view).click();
+  taskMenu(view, 42);
+  view.show(snapshot({ tasks: [{ ...BUSY, state: "ready", needs_you: true }] }));
+  assert.ok(!openMenu(view));
+  assert.equal(view.document.activeElement, heading(view));
+});
+
+test("a task's menu closes when its task finishes into a row that has no More", () => {
+  const view = drawn({ tasks: [{ ...PR, actions: ["merge"] }] });
+  taskMenu(view, 37);
+  view.show(snapshot({ tasks: [{ ...PR, ...merged(37, "Merged"), actions: [] }] }));
+  assert.ok(!openMenu(view));
+  assert.equal(view.document.activeElement.dataset.key, "section-done-toggle");
+});
+
 test("a question can be scrolled by keyboard, and stays where it is being read until it changes", () => {
   const view = drawn();
   const said = () => ofClass(view.root, "said")[0];
@@ -455,15 +480,33 @@ test("a question can be scrolled by keyboard, and stays where it is being read u
   assert.notEqual(said().scrollTop, 7);
 });
 
-test("a question drawn in a closed section shows its end at the next snapshot after the section opens", () => {
+// The Needs you section's heading, and the question in it.
+const heading = (/** @type {any} */ view) => ofClass(view.content, "section-toggle").find((n) => n.dataset.key === "section-needs-toggle");
+const question = (/** @type {any} */ view) => ofClass(view.root, "said")[0];
+
+test("a question drawn in a closed section, new or changed, shows its end as soon as the section opens", () => {
+  const view = drawn({ tasks: [] });
+  view.show(snapshot({ tasks: [WAITING] }));
+  heading(view).click();
+  assert.equal(question(view).scrollTop, 100, "a new one");
+  question(view).scrollTop = 7;
+  heading(view).click();
+  view.show(snapshot({ tasks: [{ ...WAITING, asked: "Another?" }] }));
+  heading(view).click();
+  assert.equal(question(view).scrollTop, 100, "a changed one");
+});
+
+test("a question stays where it was being read while its section is closed, through reads of the deck or none", () => {
   const view = drawn();
-  const toggle = () => ofClass(view.content, "section-toggle").find((n) => n.dataset.key === "section-needs-toggle");
-  toggle().click();
+  question(view).scrollTop = 7;
+  heading(view).click();
+  heading(view).click();
+  assert.equal(question(view).scrollTop, 7, "closed and opened");
+  heading(view).click();
   view.show(snapshot());
-  toggle().click();
-  ofClass(view.root, "said")[0].scrollTop = 0; // a hidden box takes no scroll
   view.show(snapshot());
-  assert.notEqual(ofClass(view.root, "said")[0].scrollTop, 0);
+  heading(view).click();
+  assert.equal(question(view).scrollTop, 7, "read again while closed");
 });
 
 test("rows keep the order of urgency, each section its count, and Done its search", () => {
