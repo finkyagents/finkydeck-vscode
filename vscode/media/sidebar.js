@@ -218,6 +218,10 @@
     return items;
   }
 
+  // A search, or the length of the list, can leave a finished task's row out of Done: its heading stands for it then.
+  const doneHeading = (node) => (model.sections.find((s) => s.id === "done")?.tasks.some((t) => String(t.id) === node.dataset.task)
+    ? root.querySelector('[data-key="section-done-toggle"]') : null);
+
   // A control of one task: a new snapshot finds it again by its key, wherever the task's row has moved.
   function keyedTo(task, name, control) {
     control.dataset.key = `${name}-${task.id}`;
@@ -267,10 +271,14 @@
   // The questions in `box` that show: a hidden one has no scroll to keep or set.
   const shownSaid = (box) => [...box.querySelectorAll(".said")].filter((said) => !said.closest("[hidden]"));
   const keepPlaces = (box) => shownSaid(box).forEach((said) => read.set(said.dataset.key, { text: said.textContent, top: said.scrollTop }));
+  // A place belongs to one question: once that changes or goes, the same words asked again are a new one.
+  function forgetPlaces() {
+    const drawn = new Map([...root.querySelectorAll(".said")].map((said) => [said.dataset.key, said.textContent]));
+    for (const [key, place] of read) if (drawn.get(key) !== place.text) read.delete(key);
+  }
   // What a session asks comes last: show the end of it, unless it was being read.
   const placeSaid = (box) => shownSaid(box).forEach((said) => {
-    const before = read.get(said.dataset.key);
-    said.scrollTop = before && before.text === said.textContent ? before.top : said.scrollHeight;
+    said.scrollTop = read.get(said.dataset.key)?.top ?? said.scrollHeight;
   });
 
   const EMPTY = {
@@ -351,14 +359,15 @@
                                   urgent ? null : setup(m.deck)].filter(Boolean));
       footer.replaceChildren(...[limits(m.deck), controls(m)].filter(Boolean));
       root.setAttribute("aria-busy", "false");
-    }, { panes: ".content, .footer" });
+    }, { panes: ".content, .footer", otherwise: doneHeading });
+    forgetPlaces();
     // An open menu offers what applied when it opened, under a button that shows. Otherwise it is closed, onto that
     // button or what stands for it.
     if (opened?.node.isConnected) {
       const under = root.querySelector(`[data-key="${CSS.escape(opened.anchor.dataset.key)}"]`);
       if (!under || under.closest("[hidden]") || opened.names !== names(opened.items())) {
         closeMenu(false);
-        successor(root, opened.anchor)?.focus();
+        successor(root, opened.anchor, doneHeading)?.focus();
       }
     }
     // The notes' box is new each time: the same notes stay where they were being read.

@@ -209,19 +209,20 @@
   }
 
   // The control that stands for `node` after a render: the one with its key; else the title of the task it acted on
-  // (`data-task`); or, where a closed section hides that, the section's heading.
-  function successor(root, node) {
+  // (`data-task`); or, where a closed section hides that, the section's heading. Where the page draws none of these,
+  // `otherwise` may name one.
+  function successor(root, node, otherwise) {
     const keyed = (name) => (name ? root.querySelector(`[data-key="${CSS.escape(name)}"]`) : null);
     const { key, task } = node.dataset;
     const next = keyed(key) || keyed(task && `open-${task}`);
     const closed = next && next.closest("[hidden]");
-    return (closed && keyed(`${closed.id}-toggle`)) || next;
+    return (closed && keyed(`${closed.id}-toggle`)) || next || otherwise?.(node) || null;
   }
 
   // Re-render without losing the keyboard's place: the element focused before, or its successor. `panes`
   // selects the scrolling elements that outlive the render: they stay where they are scrolled, unless the render
-  // moves the focused element out of sight.
-  function keepFocus(root, render, { panes = "" } = {}) {
+  // moves the focused element out of sight. `otherwise` is successor()'s.
+  function keepFocus(root, render, { panes = "", otherwise } = {}) {
     const active = /** @type {HTMLElement | null} */ (document.activeElement);
     const key = active && root.contains(active) ? active.dataset.key || active.id : "";
     const caret = active && "selectionStart" in active ? /** @type {any} */ (active).selectionStart : null;
@@ -235,7 +236,7 @@
       heir.setAttribute("aria-expanded", "true");
     }
     if (!key) return;
-    const again = /** @type {any} */ (successor(root, active) || document.getElementById(key));
+    const again = /** @type {any} */ (successor(root, active, otherwise) || document.getElementById(key));
     if (again) {
       again.focus({ preventScroll: Boolean(panes) });
       if (seen && !inSight(again, panes)) again.scrollIntoView({ block: "nearest" });
