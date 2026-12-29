@@ -12,11 +12,12 @@ const webview = require("./webview");
 
 const VIEW_TYPE = "finkydeck.board";
 const PICKED = "finkydeck.board"; // the last board opened or picked, in globalState
+const DISPLAYS = "finkydeck.boardDisplays"; // board -> its choices under View (model.boardDisplay), in globalState
 const LIST_MS = 5 * 60 * 1000; // the board list is read again after this long
 
 // finkydeck.boardPollSeconds: a visible board is read at least this often, which keeps the deck watching
 // it; finkydeck.doneShown: how many of Done's newest cards show before "Show all"; and
-// finkydeck.laneDoneShown: the same for each epic's Done with Group by epic.
+// finkydeck.laneDoneShown: the same for each epic's Done on a board grouped by epic.
 function boardSettings() {
   const cfg = vscode.workspace.getConfiguration("finkydeck");
   const poll = Number(cfg.get("boardPollSeconds"));
@@ -71,6 +72,13 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   async function pick(key) {
     await context.globalState.update(PICKED, key);
     changed();
+  }
+
+  // A board's choices under View outlive its tab: a new tab of it starts with them, and with no filter.
+  const displays = () => ({ ...context.globalState.get(DISPLAYS) });
+  async function keepDisplay(page) {
+    const kept = displays(), now = model.boardDisplay(page.filter);
+    if (JSON.stringify(kept[page.key]) !== JSON.stringify(now)) await context.globalState.update(DISPLAYS, { ...kept, [page.key]: now });
   }
 
   function title(page) {
@@ -165,7 +173,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     if (!page.problem) reloadEnded(page); // the answer may be older than the tasks: one can have ended on its way here
   }
 
-  function setUp(panel, key, filter) {
+  function setUp(panel, key, filter = displays()[key]) {
     const page = { key, panel, data: null, filter: model.boardFilter(filter), pending: new Map(), moving: new Map(), signins: new Map(), problem: "", unreadable: false,
                    reads: 0, disposed: false, badges: "", ended: "", timer: null };
     pages.set(key, page);
@@ -209,7 +217,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       return;
     }
     const panel = vscode.window.createWebviewPanel(VIEW_TYPE, `Board: ${key}`, vscode.ViewColumn.Active, { ...webview.options(media), enableFindWidget: true });
-    setUp(panel, key, {});
+    setUp(panel, key);
   }
 
   // FinkyDeck: Pick board: the boards the deck lists, then that one opens.
@@ -237,11 +245,15 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     if (!message) return undefined;
     switch (message.command) {
       case "ready":
-        page.filter = message.filter;
+        if (raw.filter) { // a new tab has none of its own; a restored one's View is this board's last
+          page.filter = message.filter;
+          keepDisplay(page);
+        }
         if (page.data) post(page);
         return load(page);
       case "filter":
         page.filter = message.filter;
+        keepDisplay(page);
         return post(page);
       case "refresh":
         await list(true);
@@ -258,6 +270,11 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
         [page.data, page.problem, page.unreadable] = [null, "", false];
         page.pending.clear(); // a move on its way still lands on its own board; its answer is not shown here
         pages.set(page.key, page);
+        // The board picked opens with its own View choices, or the tab's when it has none, under the tab's
+        // filters. The tab hears at once, so that its next change is not built on the other board's.
+        page.filter = model.boardFilter({ ...page.filter, ...displays()[page.key] });
+        keepDisplay(page);
+        page.panel.webview.postMessage({ command: "filter", key: page.key, id: message.id, filter: page.filter });
         await pick(page.key);
         return load(page);
       }

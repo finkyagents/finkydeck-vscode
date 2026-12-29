@@ -232,6 +232,10 @@
       { ago: 86400 * (n + 1), prs: [{ number: 60 + n, state: "MERGED", url: `https://github.com/acme/app/pull/${60 + n}` }], assignees: n % 3 ? ["you"] : ["kim-l"], more: { actions: ["move", "priority"] } })),
   ];
   if (variant === "empty") rows = []; // a new board: its columns, no cards
+  // ?done=<name>: the completed column under another name, as a board and [board_status] can have it.
+  const doneStatus = params.get("done") || "Done";
+  Object.assign(fields.status.options.find((o) => o.id === S.done), { name: doneStatus });
+  for (const row of rows) if (row.status_id === S.done) row.status = doneStatus;
   const project = { key: "acme/7", id: "PVT_x", owner: "acme", number: 7, title: "Launch plan", url: "https://github.com/orgs/acme/projects/7", closed: false,
                     repos: ["acme/app", "acme/site", "acme/customer-billing-dashboard-service"] };
   let filter = {};
@@ -270,7 +274,7 @@
       command: "board", key: project.key, project, source: model.boardSource(project), boards: model.boardChoices(boardsAnswer), repos: model.createRepos(project, state.projects),
       viewer: harness.viewer || "you", fields: { status: statusOptions(), priority: fields.priority ? fields.priority.options : [] },
       epics: model.epicOptions(rows),
-      view: model.boardView(shown, filter, { fields, viewer: harness.viewer || "you" }), badges: badges(),
+      view: model.boardView(shown, filter, { fields, viewer: harness.viewer || "you", doneStatus }), badges: badges(),
       keepGoing, synced: NOW - 40, stale: params.has("stale"),
       error: params.has("stale") ? "GitHub did not answer: could not resolve host api.github.com" : "", problem: "", notice: typeof boardNotice === "string" ? boardNotice : "",
       hidden: model.boardHidden(boardHidden, boardPartial === true), partial: boardPartial === true,

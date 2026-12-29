@@ -440,7 +440,7 @@ test("board filters: search, me or unassigned, kind, priority, milestone and epi
   assert.equal(model.boardFilter({ epic: "9" }).epic, "");  // a bare number names no one epic
   assert.deepEqual(model.boardFilter({ q: 5, assignee: "boss", epic: "x", lanes: "yes", extra: 1, laneDone: "o/fund#4", finished: 1, readiness: "on" }),
                    { q: "", assignee: "", kind: "", priority: "", milestone: "", epic: "", lanes: false, allDone: false, laneDone: [], finished: false,
-                     readiness: false, group: "status" });
+                     readiness: false, group: "status", showDone: true });
   assert.deepEqual(model.boardFilter({ laneDone: ["o/fund#4", "none", "o/fund#4", "4", 7, "<b>#1"] }).laneDone, ["o/fund#4", "none"]);
   const values = model.boardView(rows, {}, { fields }).values;
   assert.deepEqual([values.kind, values.priority, values.milestone, values.epic],
@@ -469,6 +469,61 @@ test("a board is laid out alike from either saved shape of its grouping", () => 
     assert.deepEqual(view({ group: "status", readiness }), view({ lanes: false, readiness }));
     assert.equal(view({ group: "status", readiness }).lanes, null);
   }
+});
+
+test("Show done is on unless a saved view turned it off, and off marks the completed columns hidden with their cards and limits intact", () => {
+  for (const saved of [undefined, {}, { showDone: true }, { showDone: "no" }, { showDone: 0 }]) assert.equal(model.boardFilter(saved).showDone, true, JSON.stringify(saved));
+  assert.equal(model.boardFilter({ showDone: false }).showDone, false);
+  const done = { status_id: "s-done", status: "Done", state: "CLOSED" };
+  const rows = [card(1, { sub: { total: 3, completed: 2 } }), card(2, { parent: { number: 1, title: "One" } }),
+                ...[11, 12].map((n) => card(n, { ...done, parent: { number: 1, title: "One" } })),
+                card(4, { sub: { total: 1, completed: 1 } }), card(41, { ...done, parent: { number: 4, title: "Four" } }), card(5, done)];
+  const strip = (columns) => columns.map(({ hidden: _hidden, ...column }) => column);
+  const hidden = (columns) => columns.filter((c) => c.hidden).map((c) => c.name);
+  for (const readiness of [false, true]) {
+    const view = (filter) => model.boardView(rows, { group: "epic", readiness, ...filter }, { fields, doneShown: 2, laneDoneShown: 1 });
+    const all = view({}), open = view({ showDone: false });
+    assert.deepEqual([hidden(all.columns), hidden(open.columns)], [[], ["Done"]]);
+    assert.deepEqual(strip(open.columns), strip(all.columns));
+    // An epic with open work keeps its band and progress; No epic, with a finished card alone, has nothing left to show.
+    assert.deepEqual([all.lanes.map((l) => l.key), open.lanes.map((l) => l.key)], [["o/fund#1", "none"], ["o/fund#1"]]);
+    assert.deepEqual([open.lanes[0].parent, strip(open.lanes[0].columns), hidden(open.lanes[0].columns)], [all.lanes[0].parent, strip(all.lanes[0].columns), ["Done"]]);
+    // A finished epic stays folded, though the filter names it or finished ones were expanded.
+    for (const filter of [{}, { finished: true }, { epic: "o/fund#4" }]) {
+      const v = view({ showDone: false, ...filter });
+      assert.deepEqual([v.folded, v.lanes.some((l) => l.finished)], [1, false], JSON.stringify(filter));
+    }
+    assert.deepEqual([open.subs, open.shown], [all.subs, all.shown]);
+  }
+});
+
+test("with Done hidden, an open sub-epic whose tickets are all done stays a card in its parent's band", () => {
+  const done = { status_id: "s-done", status: "Done", state: "CLOSED" };
+  const head = (n, more = {}) => card(n, { sub: { total: 1, completed: 0 }, ...more });
+  const under = (n) => ({ parent: { number: n, title: `Epic ${n}` } });
+  const two = [head(1), head(2, under(1)), card(21, { ...done, ...under(2) })];
+  const three = [head(1), head(2, under(1)), head(3, under(2)), card(31, { ...done, ...under(3) })];
+  for (const readiness of [false, true]) {
+    for (const [rows, bands] of [[two, [["o/fund#1", [2]]]], [three, [["o/fund#1", []], ["o/fund#2", [3]]]]]) {
+      const view = (showDone) => model.boardView(rows, { group: "epic", readiness, showDone }, { fields });
+      const seen = (v) => v.lanes.map((l) => [l.key, l.columns.filter((c) => !c.hidden).flatMap((c) => c.rows).map((r) => r.number)]);
+      assert.deepEqual([seen(view(false)), view(false).folded], [bands, 1], `readiness ${readiness}`);
+      // With Done shown the sub-epic's band folds as before, and it is not also a card.
+      assert.ok(seen(view(true)).every(([, numbers]) => !numbers.length));
+    }
+  }
+});
+
+test("the completed column is the one the deck moves merged work to, or one named Done", () => {
+  const status = (...names) => ({ ...fields, status: { options: names.map((name) => ({ id: `s-${name}`, name })) } });
+  const completed = (names, doneStatus) => model.boardView([], {}, { fields: status(...names), doneStatus }).done;
+  assert.deepEqual(completed(["Ready", "Shipped"], " shipped "), ["Shipped"]);
+  assert.deepEqual(completed(["Ready", "Shipped", "Done"], "Shipped"), ["Shipped", "Done"]);
+  assert.deepEqual(completed(["Ready", "done"], undefined), ["done"]);
+  assert.deepEqual(completed(["Ready", "Shipped"], "Done"), []);
+  const rows = Array.from({ length: 3 }, (_, n) => card(n + 1, { status_id: "s-Shipped", status: "Shipped" }));
+  const [column] = model.boardView(rows, {}, { fields: status("Shipped"), doneShown: 2, doneStatus: "Shipped" }).columns;
+  assert.deepEqual([column.rows.length, column.more], [2, 1]);
 });
 
 test("on a board of several repositories, epics with one number in two repositories stay two epics", () => {

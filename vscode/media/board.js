@@ -11,8 +11,11 @@
   let shown = null; // the extension's last { command: "board", ... }
   let detail = null; // the drawer's card, with its body, or null
   let drawerItem = load().drawer || "";
-  let filtersOpen = load().filtersOpen === true;
-  let asked = null; // the filter this tab last sent; only the tab changes it, so an answer to an earlier one is behind
+  // The toolbar's button whose controls show under it: "filters", "view" or "" for neither.
+  let panelOpen = load().filtersOpen === true ? "filters" : load().viewOpen === true ? "view" : "";
+  let asked = null; // the filter as this tab has changed it; only the tab does, so an answer to an earlier change is behind
+  let switching = null; // from a pick until its own filter arrives: { id, patch: what was changed meanwhile }
+  let picks = 0; // numbers each pick, for its reply to be told from an earlier one of the same board
   let adding = null; // the column the add form is open in: { id, draft, errors, busy, alert }
   let problem = "";
   const pending = new Map(); // item -> the column it was dropped in, until the extension answers
@@ -30,14 +33,16 @@
 
   function setFilter(patch) {
     asked = { ...filter(), ...patch };
+    if (switching) Object.assign(switching.patch, patch);
     save({ filter: asked });
-    send("filter", { filter: asked });
+    // Only the change: until a picked board's filter arrives, the rest of this tab's is the other board's.
+    send("filter", { filter: patch });
   }
 
   const rowOf = (item) => {
     if (!shown) return null;
     for (const column of shown.view.columns) for (const row of column.rows) if (row.item === item) return row;
-    // Group by epic shows cards past Done's board-wide cut.
+    // Grouped by epic, a board shows cards past Done's board-wide cut.
     for (const lane of shown.view.lanes || []) for (const column of lane.columns) for (const row of column.rows) if (row.item === item) return row;
     // A card the filter or Done's cut hides can still be opened from its epic's drawer.
     for (const sub of Object.values(shown.view.subs || {})) {
@@ -142,6 +147,10 @@
       sub.missing ? el("p", { class: "muted", text: `${sub.missing} more not ${shown.partial ? "among the cards read" : "on this board"}.` }) : null,
     ];
   }
+
+  // The completed columns, as the board names them, and whether View hides them now.
+  const doneName = () => shown.view.done.join(" and ") || "Done";
+  const doneHidden = () => !shown.view.filter.showDone;
 
   const columnName = (id) => (shown.fields.status.find((o) => o.id === id) || { name: "No status" }).name;
 
@@ -266,7 +275,7 @@
   // a button of the card is that button's.
   function cardKeys(event, row) {
     if (event.target !== event.currentTarget) return;
-    const ids = shown.view.columns.map((c) => c.id);
+    const ids = shown.view.columns.filter((c) => !c.hidden).map((c) => c.id);
     const at = ids.indexOf(pending.has(row.item) ? pending.get(row.item) : row.status_id || null);
     if (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
       event.preventDefault();
@@ -326,7 +335,7 @@
         row.issue_type ? el("span", { class: "chip", title: "Issue type", text: row.issue_type }) : null,
         kind ? el("span", { class: "chip", text: KIND_NAMES[kind] || kind }) : null,
         row.size ? el("span", { class: "chip", text: row.size }) : null,
-        row.state === "CLOSED" && !/^done$/i.test(row.status || "") ? el("span", { class: "chip", "data-tone": "done", text: "Closed" }) : null,
+        row.state === "CLOSED" && !shown.view.done.includes(row.status) ? el("span", { class: "chip", "data-tone": "done", text: "Closed" }) : null,
         flowChips(row)),
       (row.sub && row.sub.total) || row.assignees.length || pr
         ? el("div", { class: "bcard-foot" },
@@ -433,7 +442,7 @@
     if (!column.rows.length && !(adding && adding.id === column.id && !inLane)) {
       cards.append(el("p", { class: "column-empty", text: inLane ? "" : "No cards" }));
     }
-    const tone = STATUS_TONE[String(column.name).toLowerCase()] || "idle";
+    const tone = column.done ? "good" : STATUS_TONE[String(column.name).toLowerCase()] || "idle";
     const canAdd = !inLane && column.id !== null && shown.repos.length;
     const add = canAdd ? button(`Add an issue to ${column.name}`, () => {
       adding = { id: column.id, draft: {}, errors: {}, busy: false, alert: "" };
@@ -497,26 +506,65 @@
     if (node) /** @type {HTMLElement} */ (node).focus();
   }
 
-  // The button and the controls change in place: a render would replace the search field, and with it text
-  // typed but not yet applied.
-  function showFilters(open) {
-    filtersOpen = open;
-    save({ filtersOpen });
-    const toggle = /** @type {HTMLElement} */ (root.querySelector('[data-key="filters"]'));
-    toggle.setAttribute("aria-expanded", String(open));
-    toggle.lastElementChild.setAttribute("class", `codicon codicon-chevron-${open ? "up" : "down"}`);
-    root.querySelector('[data-key="filters-controls"]').toggleAttribute("hidden", !open);
-    toggle.focus();
+  // The buttons and their controls change in place: a render would replace the search field, and with it text
+  // typed but not yet applied. Opening Filters closes View, and the other way round.
+  function togglePanel(name) {
+    panelOpen = panelOpen === name ? "" : name;
+    save({ filtersOpen: panelOpen === "filters", viewOpen: panelOpen === "view" });
+    for (const key of ["filters", "view"]) {
+      const open = panelOpen === key;
+      const toggle = at(key);
+      toggle.setAttribute("aria-expanded", String(open));
+      toggle.lastElementChild.setAttribute("class", `codicon codicon-chevron-${open ? "up" : "down"}`);
+      at(`${key}-controls`).toggleAttribute("hidden", !open);
+    }
+    at(name).focus();
   }
 
-  // Escape anywhere on the board puts the filters away, unless the open card, the add form or a menu has
+  // A toolbar button that shows and hides its controls, and those controls. `count`: how many of them are set.
+  function panelToggle(name, label, glyph, count = 0) {
+    const toggle = keyed(button(label, () => togglePanel(name), { kind: "quiet", icon: glyph }), name);
+    if (count) {
+      toggle.append(el("span", { class: "count", text: String(count) }));
+      toggle.setAttribute("aria-label", `${label}, ${count} applied`);
+    }
+    toggle.append(icon(panelOpen === name ? "chevron-up" : "chevron-down"));
+    toggle.setAttribute("aria-expanded", String(panelOpen === name));
+    toggle.setAttribute("aria-controls", `${name}-controls`);
+    return toggle;
+  }
+  const panel = (name, label, controls) => el("div", { class: `controls ${name}`, id: `${name}-controls`, role: "group", "aria-label": label,
+    "data-key": `${name}-controls`, hidden: panelOpen !== name }, controls);
+
+  // How the cards are laid out, whatever the filters choose. Clear filters leaves these.
+  function viewControls() {
+    const f = filter();
+    const group = el("select", { class: "input", "data-key": "view-group",
+      // `lanes` is how an older build reads the grouping from the tab's state.
+      on: { change: () => setFilter({ group: group.value, lanes: group.value === "epic" }) } },
+      [["status", "Status"], ["epic", "Epic"]].map(([value, text]) => el("option", { value, text })));
+    group.value = f.group;
+    const check = (key, label, title, on, change) => {
+      const box = el("input", { type: "checkbox", "data-key": `view-${key}`, on: { change: () => change(box.checked) } });
+      box.checked = on;
+      return el("label", { class: "check", title }, box, el("span", { text: label }));
+    };
+    return [el("label", { class: "field" }, el("span", { text: "Group by" }), group),
+      f.group === "epic" ? check("readiness", "By readiness",
+        "Inside each epic, columns by when a ticket can start (Working, Ready, Next, then each later round) instead of Status",
+        f.readiness, (readiness) => setFilter({ readiness })) : null,
+      check("done", "Show done", `Show the cards in ${doneName()}, and the epics with nothing else. Hiding them changes nothing on GitHub`,
+        f.showDone, (showDone) => setFilter({ showDone }))];
+  }
+
+  // Escape anywhere on the board puts the open controls away, unless the open card, the add form or a menu has
   // taken it, or it clears the text of the search field.
   root.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || event.defaultPrevented || !filtersOpen) return;
+    if (event.key !== "Escape" || event.defaultPrevented || !panelOpen) return;
     const target = /** @type {any} */ (event.target);
     if (target.dataset.key === "board-search" && target.value) return;
     event.preventDefault();
-    showFilters(false);
+    togglePanel(panelOpen);
   });
 
   // The selections in force, one button each, which removes it. They show whether the controls do or not.
@@ -539,7 +587,7 @@
     const v = shown.view;
     const f = filter();
     const pick = el("select", { class: "input", "aria-label": "Board", "data-key": "board-pick",
-                                on: { change: () => send("pick", { key: pick.value }) } },
+                                on: { change: () => { switching = { id: ++picks, patch: {} }; send("pick", { key: pick.value, id: picks }); } } },
       shown.boards.map((b) => el("option", { value: b.key, text: b.title })));
     pick.value = shown.key;
     const search = el("input", { class: "input", type: "search", placeholder: "Search by number or title", "aria-label": "Search cards",
@@ -556,28 +604,8 @@
       clearTimeout(typing);
       typing = setTimeout(() => setFilter({ q: search.value }), 150);
     });
-    const byEpic = f.group === "epic";
-    // `lanes` is how an older build reads the grouping from the tab's state.
-    const lanes = button("Group by epic", () => setFilter({ group: byEpic ? "status" : "epic", lanes: !byEpic }), { kind: "quiet", icon: "list-tree", extra: "toggle" });
-    lanes.setAttribute("aria-pressed", String(byEpic));
-    lanes.dataset.key = "lanes";
-    const readiness = byEpic ? button("By readiness", () => setFilter({ readiness: !f.readiness }),
-      { kind: "quiet", icon: "list-ordered", extra: "toggle",
-        title: "Inside each epic, columns by when a ticket can start (Working, Ready, Next, then each later round) instead of Status" }) : null;
-    if (readiness) {
-      readiness.setAttribute("aria-pressed", String(Boolean(f.readiness)));
-      readiness.dataset.key = "readiness";
-    }
     const offered = offeredFilters();
     const applied = appliedFilters(offered);
-    const toggle = keyed(button("Filters", () => showFilters(!filtersOpen), { kind: "quiet", icon: "filter" }), "filters");
-    if (applied.length) {
-      toggle.append(el("span", { class: "count", text: String(applied.length) }));
-      toggle.setAttribute("aria-label", `Filters, ${applied.length} applied`);
-    }
-    toggle.append(icon(filtersOpen ? "chevron-up" : "chevron-down"));
-    toggle.setAttribute("aria-expanded", String(filtersOpen));
-    toggle.setAttribute("aria-controls", "filter-controls");
     const clear = f.q || applied.length ? keyed(button("Clear filters", () => {
       focusOn("filters");
       setFilter({ q: "", assignee: "", kind: "", priority: "", milestone: "", epic: "" });
@@ -588,14 +616,14 @@
       el("div", { class: "bar-title" }, icon("project"), shown.boards.length > 1 ? pick : el("h1", { text: shown.project.title }),
         el("span", { class: "muted source", title: "Where its cards come from", text: shown.source })),
       el("div", { class: "search" }, icon("search"), search),
-      el("div", { class: "tools" }, toggle, lanes, readiness, applied.length ? null : clear),
+      el("div", { class: "tools" }, panelToggle("filters", "Filters", "filter", applied.length), panelToggle("view", "View", "layout"), applied.length ? null : clear),
       el("div", { class: "bar-end" },
         el("span", { text: v.shown !== v.total ? `${v.shown} of ${counted(v.total)} cards`
-          : `${counted(v.total)} card${v.total === 1 && !shown.partial ? "" : "s"}` }), synced,
+          : `${counted(v.total)} card${v.total === 1 && !shown.partial ? "" : "s"}` }),
+        doneHidden() ? el("span", { title: "Show done, under View, shows it again", text: `${doneName()} hidden` }) : null, synced,
         keyed(button("Refresh", () => send("refresh"), { kind: "icon", icon: "refresh" }), "refresh"),
         keyed(button("Open the board on GitHub", () => send("openProject"), { kind: "icon", icon: "link-external" }), "open-project")),
-      el("div", { class: "filters", id: "filter-controls", role: "group", "aria-label": "Filters", "data-key": "filters-controls", hidden: !filtersOpen },
-        offered.map(filterSelect)),
+      panel("filters", "Filters", offered.map(filterSelect)), panel("view", "View", viewControls()),
       applied.length ? el("div", { class: "applied-row", role: "group", "aria-label": "Applied filters" }, applied, clear) : null);
   }
 
@@ -751,7 +779,7 @@
              el("span", { class: "muted", text: `${lane.parent.sub.completed}/${lane.parent.sub.total}` })] : null,
         laneTickets(lane)),
       el("div", { class: "columns", "data-readiness": lane.columns.some((c) => c.readiness) || null },
-        lane.columns.map((c) => columnNode(c, { inLane: true, lane: lane.key }))));
+        lane.columns.filter((c) => !c.hidden).map((c) => columnNode(c, { inLane: true, lane: lane.key }))));
     if (lane.depth) node.dataset.depth = String(lane.depth);
     return node;
   }
@@ -774,14 +802,19 @@
     const open = v.lanes.filter((lane) => !lane.finished);
     const done = v.lanes.filter((lane) => lane.finished);
     const count = v.folded || done.length;
-    const fold = count && !v.filter.epic
-      ? el("div", { class: "lane-fold" },
-          el("span", { class: "muted", text: `${count} epic${count === 1 ? "" : "s"} with every card ${shown.partial ? "read " : ""}in Done` }),
-          keyed(button(v.folded ? "Show" : "Hide", () => setFilter({ finished: !filter().finished }), { kind: "link" }), "lanes-finished"))
+    // While Done is hidden this line stands for a finished epic the filter names, too.
+    const hidden = doneHidden();
+    // By readiness, a closed card is in the Done column whatever Status it has, so no Status is named.
+    const name = v.filter.readiness ? "Done" : doneName();
+    const said = `${count} epic${count === 1 ? "" : "s"} with every card ${shown.partial ? "read " : ""}in ${name}`;
+    const fold = count && (hidden || !v.filter.epic)
+      ? el("div", { class: "lane-fold" }, el("span", { class: "muted", text: hidden ? `${said} ${count === 1 ? "is" : "are"} hidden` : said }),
+          keyed(hidden ? button("Show done", () => { focusOn("view"); setFilter({ showDone: true }); }, { kind: "link" })
+            : button(v.folded ? "Show" : "Hide", () => setFilter({ finished: !filter().finished }), { kind: "link" }), "lanes-finished"))
       : null;
     const nothing = !open.length && !done.length
-      ? el("p", { class: "column-empty", text: !v.folded ? "No cards match."
-        : shown.partial ? "Every card read of each epic here is in Done." : "Every epic here has all its cards in Done." }) : null;
+      ? el("p", { class: "column-empty", text: !v.folded ? `No cards ${hidden ? `outside ${name} ` : ""}match.`
+        : shown.partial ? `Every card read of each epic here is in ${name}.` : `Every epic here has all its cards in ${name}.` }) : null;
     return [...open.map(laneNode), nothing, fold, ...done.map(laneNode)].filter(Boolean);
   }
 
@@ -794,7 +827,7 @@
     }
     keepFocus(root, () => {
       const v = shown.view;
-      const body = v.lanes ? lanes(v) : [el("div", { class: "columns" }, v.columns.map((c) => columnNode(c)))];
+      const body = v.lanes ? lanes(v) : [el("div", { class: "columns" }, v.columns.filter((c) => !c.hidden).map((c) => columnNode(c)))];
       root.replaceChildren(...[
         header(),
         problem ? el("div", { class: "callout error notice", role: "alert" }, icon("error"), el("p", { text: problem })) : null,
@@ -808,8 +841,10 @@
           : el("div", { class: "empty-board" }, icon("project"), el("p", { text: "This board has no Status field yet. Add one to the project on GitHub, then refresh." }))),
         drawer()].filter(Boolean));
       root.setAttribute("aria-busy", "false");
-      // A drawer's control that is gone, such as a run once its task began, leaves the keyboard on More.
-    }, { otherwise: (node) => (String(node.dataset.key || "").startsWith("drawer-") ? at("drawer-more") || document.getElementById("drawer-close") : null) });
+      // A drawer's control that is gone, such as a run once its task began, leaves the keyboard on More. A card that
+      // went to a hidden column, and the drawer open on it, leave it on View.
+    }, { otherwise: (node) => (String(node.dataset.key || "").startsWith("drawer-") && (at("drawer-more") || document.getElementById("drawer-close")))
+      || (doneHidden() ? at("view") : null) });
     settleMenu();
   }
 
@@ -842,6 +877,11 @@
         detail = null; // else the drawer would still show the card
       }
       render();
+    } else if (message.command === "filter") { // another board was picked, with View choices of its own
+      // What was changed since the pick reaches the extension after it wrote this, so it goes on top.
+      asked = switching ? { ...message.filter, ...switching.patch } : message.filter;
+      if (switching && switching.id === message.id) switching = null; // an earlier pick's reply leaves them for this one's
+      save({ key: message.key, filter: asked }); // both, so that a reload cannot give them to the other board
     } else if (message.command === "detail") {
       if (message.row && message.row.item === drawerItem) {
         detail = message.row;
@@ -881,5 +921,5 @@
   // A later build may have saved a grouping this one does not know. The extension refuses it, so it is
   // dropped here and the tab opens grouped by the key beside it.
   if (kept.filter && !["status", "epic"].includes(kept.filter.group)) delete kept.filter.group;
-  send("ready", { filter: kept.filter || {} });
+  send("ready", kept.filter ? { filter: kept.filter } : {}); // with none, the extension has this board's last View
 })();

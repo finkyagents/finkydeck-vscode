@@ -162,7 +162,7 @@
         },
         "finkydeck.laneDoneShown": {
           "type": "integer", "default": 3, "minimum": 1, "maximum": 100,
-          "description": "With Group by epic, how many of the newest cards each epic's Done shows before Show all."
+          "description": "Grouped by epic, how many of the newest cards each epic's Done shows before Show all."
         }
       }
     }

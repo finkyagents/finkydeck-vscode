@@ -4,13 +4,19 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- **Group by epic** and **By readiness** are now under **View**, beside **Filters**, with a new **Show done**. Turn it off
+  to hide the Done column and the finished epics; nothing changes on GitHub. **Clear filters** leaves these choices, and
+  a board you close and open again starts with the ones it had last. See
+  [Columns, cards and filters](../docs/board.md#columns-cards-and-filters).
+- The column a merge moves cards to counts as completed when it is not named Done (`merged` under Board status in
+  Settings): it shows its newest cards with **Show all**, and epics with every card in it fold.
 - A card's drawer starts with its deck task: why it waits, and when a usage limit resets where the deck knows it. Under
   that is one action, **Attach**, **Review task** or **Open task**, or, where no task works it, the run of the card's kind
   if the deck allows it.
   The other runs, **Move to…**, **Priority…** and **Open on GitHub** are now in **More**. **Attach** shows only where the
   session can be opened, and a card that a task works offers no second run. See
   [Acting on a card](../docs/board.md#acting-on-a-card).
-- **Run ready** and **Keep going** are on an epic's card and in its drawer, not only on its band with **Group by epic**.
+- **Run ready** and **Keep going** are on an epic's card and in its drawer, not only on its band on a board grouped by epic.
   The drawer lists the tickets a batch would start, or why each open one cannot, where the button used to disappear.
   The question before each says that it covers the whole epic, and marks tickets that the board's filter hides or that
   are in another milestone. With more than 12 tickets to start, the card and the band open the drawer, which lists them
