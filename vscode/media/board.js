@@ -800,15 +800,17 @@
     const count = v.folded || done.length;
     // While Done is hidden this line stands for a finished epic the filter names, too.
     const hidden = doneHidden();
-    const said = `${count} epic${count === 1 ? "" : "s"} with every card ${shown.partial ? "read " : ""}in ${doneName()}`;
+    // By readiness, a closed card is in the Done column whatever Status it has, so no Status is named.
+    const name = v.filter.readiness ? "Done" : doneName();
+    const said = `${count} epic${count === 1 ? "" : "s"} with every card ${shown.partial ? "read " : ""}in ${name}`;
     const fold = count && (hidden || !v.filter.epic)
       ? el("div", { class: "lane-fold" }, el("span", { class: "muted", text: hidden ? `${said} ${count === 1 ? "is" : "are"} hidden` : said }),
           keyed(hidden ? button("Show done", () => { focusOn("view"); setFilter({ showDone: true }); }, { kind: "link" })
             : button(v.folded ? "Show" : "Hide", () => setFilter({ finished: !filter().finished }), { kind: "link" }), "lanes-finished"))
       : null;
     const nothing = !open.length && !done.length
-      ? el("p", { class: "column-empty", text: !v.folded ? `No cards ${hidden ? `outside ${doneName()} ` : ""}match.`
-        : shown.partial ? `Every card read of each epic here is in ${doneName()}.` : `Every epic here has all its cards in ${doneName()}.` }) : null;
+      ? el("p", { class: "column-empty", text: !v.folded ? `No cards ${hidden ? `outside ${name} ` : ""}match.`
+        : shown.partial ? `Every card read of each epic here is in ${name}.` : `Every epic here has all its cards in ${name}.` }) : null;
     return [...open.map(laneNode), nothing, fold, ...done.map(laneNode)].filter(Boolean);
   }
 
@@ -871,6 +873,9 @@
         detail = null; // else the drawer would still show the card
       }
       render();
+    } else if (message.command === "filter") { // another board was picked, with View choices of its own
+      asked = message.filter;
+      save({ key: message.key, filter: asked }); // both, so that a reload cannot give them to the other board
     } else if (message.command === "detail") {
       if (message.row && message.row.item === drawerItem) {
         detail = message.row;

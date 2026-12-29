@@ -86,7 +86,7 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   cards here, and applies again on a board that has it.
 - **View** opens how the cards are laid out. Press it again, or `Escape`, to put it away. **Clear filters** leaves
   these choices. The board tab keeps them through a reload and an update of the extension, and a board you
-  close and open again starts with the ones it had last.
+  close and open again starts with the ones it had last. So does one you pick in another board's tab.
   - **Group by** is **Status**, the columns alone, or **Epic**: one band of columns per parent epic, with its
     progress. A band's title opens the epic. Each band's Done shows its 3 newest (`finkydeck.laneDoneShown`).
     Epics whose cards are all done fold into one line at the end.
@@ -96,7 +96,8 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   - **Show done** is on. Turn it off to hide the Done column, in each band too, and the finished epics, which one
     line still counts. The toolbar then says **Done hidden**. Nothing changes on GitHub, an epic's progress and
     drawer still count its finished tickets, and **Move to** still offers Done. Turn it on again and Done shows as many
-    cards as before, with what you had expanded.
+    cards as before, with what you had expanded. While it is off, a sub-epic that is still open but whose tickets are all
+    done stays as a card in its parent's band.
 
 ## Acting on a card
 

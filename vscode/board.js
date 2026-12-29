@@ -245,7 +245,10 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     if (!message) return undefined;
     switch (message.command) {
       case "ready":
-        if (raw.filter) page.filter = message.filter; // a new tab has none of its own
+        if (raw.filter) { // a new tab has none of its own; a restored one's View is this board's last
+          page.filter = message.filter;
+          keepDisplay(page);
+        }
         if (page.data) post(page);
         return load(page);
       case "filter":
@@ -267,7 +270,11 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
         [page.data, page.problem, page.unreadable] = [null, "", false];
         page.pending.clear(); // a move on its way still lands on its own board; its answer is not shown here
         pages.set(page.key, page);
+        // The board picked opens with its own View choices, or the tab's when it has none, under the tab's
+        // filters. The tab hears at once, so that its next change is not built on the other board's.
+        page.filter = model.boardFilter({ ...page.filter, ...displays()[page.key] });
         keepDisplay(page);
+        page.panel.webview.postMessage({ command: "filter", key: page.key, filter: page.filter });
         await pick(page.key);
         return load(page);
       }

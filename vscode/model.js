@@ -1608,7 +1608,12 @@ function epicBands(all, f, { epics, columns, columnOf, rank, cap }) {
   const isDone = (row) => row.state === "CLOSED" || row.state === "MERGED" || inDone(row);
   const place = readinessOf(all, isDone);
   // By readiness, a card is finished by its Done column's rule (closed, or in Done); else by Status.
-  const isOpen = epicOpen(all, f.readiness ? isDone : inDone);
+  const finished = f.readiness ? isDone : inDone;
+  const isOpen = epicOpen(all, finished);
+  // With Done hidden a finished epic's band is folded away, so a sub-epic whose own card is still open stays a card
+  // in its parent's band.
+  const folded = (row) => !f.showDone && !finished(row) && !isOpen(ownKey(row));
+  const holds = (row) => !under.has(ownKey(row)) || (Boolean(under.get(ownKey(row))) && folded(row));
   const epicRow = (key) => all.find((row) => ownKey(row) === key && row.sub && row.sub.total) || null;
   const heading = (key) => {
     const epic = epicRow(key);
@@ -1619,7 +1624,7 @@ function epicBands(all, f, { epics, columns, columnOf, rank, cap }) {
     return f.readiness && key ? readinessColumns(mine, { place, rank, band })
       : columns.map(({ id, name, done }) => bandColumn({ id, name, done }, mine.filter((row) => columnOf(row) === id), band));
   };
-  const bands = bandsBy(cards, { keyOf: epicOf, order, heading, holds: (row) => !under.has(ownKey(row)) }, columnsOf).map((band) => ({
+  const bands = bandsBy(cards, { keyOf: epicOf, order, heading, holds }, columnsOf).map((band) => ({
     ...band, depth: 0,
     finished: band.parent ? !isOpen(band.key) : false,  // No epic is not an epic: it never folds
     tickets: band.parent && band.parent.item ? laneTickets(all.filter((row) => epicOf(row) === band.key)) : null,
