@@ -244,8 +244,8 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
         return post(page);
       case "refresh":
         await list(true);
-        await refresh(); // a task held here may have ended since: it must not outlive the board read now
-        return load(page);
+        await load(page);
+        return refresh(); // after the board: an older read of the tasks must not override what it now allows
       case "pick": {
         const other = pages.get(message.key);
         if (other) {
