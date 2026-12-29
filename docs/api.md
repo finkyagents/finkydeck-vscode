@@ -150,7 +150,8 @@ A board row has `item`, `type` (`ISSUE`, `PULL_REQUEST` or `DRAFT_ISSUE`), `issu
 or collaborators), `url` and the first 4 KB of `body`, plus the deck's own `project`, `kind`, `task`,
 `actions` and `flow` (where an open ticket stands: ready, blocked by what, parked or guarded). In `flow`,
 `batch` says whether Run ready on its epic starts the ticket, and `why`, when it does not, gives the reason in
-words; otherwise `why` is `null`.
+words; otherwise `why` is `null`. Beside the rows, `keep_skips` lists the items Keep going never starts,
+because the issue already had a deck task.
 
 `fields.selects` lists every single-select field the board itself has, Status and Size among them, each as
 `{id, name, options: [{id, name}]}`, the fields and their options in the board's order. A row's `selects` maps a

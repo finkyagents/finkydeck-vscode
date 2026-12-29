@@ -894,7 +894,8 @@ def board_call(cfg, method, path, params, sent):
             # The deck answers such a board from its own copy while the sign-in may read it, so there is none.
             raise Answer(HTTPStatus.CONFLICT, {"error": str(problem), "unreadable": True}) from None
         # keep_going: the epics of this board switched on, with what Keep going last did in each.
-        return shown | {"viewer": login, "keep_going": keep.on_board(key)}
+        # keep_skips: the items Keep going never starts, an issue that already had a deck task.
+        return shown | {"viewer": login, "keep_going": keep.on_board(key), "keep_skips": keep.skipped(cfg, shown["items"])}
     return BOARD_WRITES[path](cfg, sent)
 
 

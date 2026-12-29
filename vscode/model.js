@@ -1391,6 +1391,11 @@ function flowRank(row) {
 // A ticket someone works already: a deck task, or an open pull request made in or outside the deck.
 const worked = (row) => Boolean(row.task) || (row.prs || []).some((p) => p && p.state === "OPEN");
 
+// By number, then repository and item: tickets of two repositories can share a number, and Run ready's cap must cut
+// them the same whatever order the rows came in.
+const textOrder = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const ticketOrder = (a, b) => a.number - b.number || textOrder(String(a.repo), String(b.repo)) || textOrder(a.item, b.item);
+
 function laneTickets(rows) {
   const open = rows.filter((row) => flowOf(row));
   const starts = (row) => Boolean(flowOf(row)) && flowOf(row).batch === true && !worked(row);
@@ -1400,9 +1405,9 @@ function laneTickets(rows) {
     guarded: open.filter((row) => flowOf(row).guarded).length,
     running: rows.filter((row) => row.task).length,
     batch: open.filter(starts)
-      .sort((a, b) => a.number - b.number).map((row) => ({ item: row.item, number: row.number, title: String(row.title || "") })),
+      .sort(ticketOrder).map((row) => ({ item: row.item, number: row.number, title: String(row.title || "") })),
     left: rows.filter((row) => row.type === "ISSUE" && !["CLOSED", "MERGED"].includes(row.state) && !starts(row))
-      .sort((a, b) => a.number - b.number).map((row) => ({ item: row.item, number: row.number, title: String(row.title || ""), why: whyNot(row) })),
+      .sort(ticketOrder).map((row) => ({ item: row.item, number: row.number, title: String(row.title || ""), why: whyNot(row) })),
   };
 }
 
@@ -1415,19 +1420,26 @@ function whyNot(row) {
 
 // What Run ready on an epic starts: `batch`, at most READY_MOST tickets, `beyond`, how many more wait for another press,
 // and `left` as laneTickets has it. The batch is the whole epic's, so each ticket's `note` says when the filter `f`
-// hides it, and its milestone when that is not the one filtered by or, without such a filter, the epic's.
-function runOf(epic, children, f, viewer) {
+// hides it, and its milestone when that is not the one filtered by or, without such a filter, the epic's. `skips`
+// holds the items Keep going never starts, marked `skipped`; `long` says the batch is more than a question names.
+function runOf(epic, children, f, viewer, skips = []) {
   const { batch, left } = laneTickets(children);
   const milestone = f.milestone || epic.milestone;
   const note = (row) => [keepsCard(row, f, viewer) ? "" : "hidden by the filter",
                          !milestone || row.milestone === milestone ? "" : row.milestone ? `milestone ${row.milestone}` : "no milestone"].filter(Boolean).join(", ");
-  return { batch: batch.slice(0, READY_MOST).map((t) => ({ ...t, note: note(children.find((row) => row.item === t.item)) })), beyond: Math.max(0, batch.length - READY_MOST), left };
+  const offered = batch.slice(0, READY_MOST).map((t) => ({ ...t, note: note(children.find((row) => row.item === t.item)),
+                                                          ...(skips.includes(t.item) ? { skipped: true } : {}) }));
+  return { batch: offered, beyond: Math.max(0, batch.length - READY_MOST), left, long: offered.length > NAMED_MOST };
 }
 
-/** runOf for an epic of the board a panel holds. @param {any} epic @param {{ rows?: any[], fields?: any, filter?: any, viewer?: string | null }} board */
-function epicRun(epic, { rows, fields, filter, viewer }) {
+/**
+ * runOf for an epic of the board a panel holds; with `without`, for those of its tickets alone that are not in it.
+ * @param {any} epic @param {{ rows?: any[], fields?: any, filter?: any, viewer?: string | null }} board @param {string[]} [without]
+ */
+function epicRun(epic, { rows, fields, filter, viewer }, without = []) {
   const [all, key] = [rows || [], ownKey(epic)];
-  return runOf(epic, key && epic.sub && epic.sub.total ? all.filter((r) => epicOf(r) === key) : [], filterInForce(boardFilter(filter), all, fields), viewer);
+  const under = key && epic.sub && epic.sub.total ? all.filter((r) => epicOf(r) === key && !without.includes(r.item)) : [];
+  return runOf(epic, under, filterInForce(boardFilter(filter), all, fields), viewer);
 }
 
 // With Group by epic and By readiness, an epic's band has these columns in place of the Status ones, each
@@ -1613,9 +1625,9 @@ function epicBands(all, f, { epics, columns, columnOf, rank, cap }) {
  * away (counted in `folded`) unless `finished`, or the filter names one epic.
  * `doneStatus` is the Status a merge sets on this board (the deck's done_status), where a closed issue belongs.
  * @param {any[]} rows @param {any} filter
- * @param {{ fields?: any, viewer?: string | null, doneShown?: number, laneDoneShown?: number, doneStatus?: string }} context
+ * @param {{ fields?: any, viewer?: string | null, doneShown?: number, laneDoneShown?: number, doneStatus?: string, keepSkips?: string[] }} context
  */
-function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneDoneShown = LANE_DONE_SHOWN, doneStatus } = {}) {
+function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneDoneShown = LANE_DONE_SHOWN, doneStatus, keepSkips } = {}) {
   const cap = Number.isInteger(doneShown) && doneShown > 0 ? doneShown : DONE_SHOWN;
   const laneCap = Number.isInteger(laneDoneShown) && laneDoneShown > 0 ? laneDoneShown : LANE_DONE_SHOWN;
   // Each open ticket carries `standing` for the webview, which has no model of its own.
@@ -1656,7 +1668,7 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
   });
   const { lanes, folded } = f.group === "epic" ? epicBands(all, f, { epics, columns, columnOf, rank, cap: laneCap }) : { lanes: null, folded: 0 };
   return {
-    filter: saved, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, subs: subIssues(all, statuses, doneStatus, f, viewer),
+    filter: saved, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, subs: subIssues(all, statuses, doneStatus, f, viewer, keepSkips),
     blockers: blockerCards(all), shown: shown.length, total: all.length, values,
   };
 }
@@ -1682,7 +1694,7 @@ const blockerKey = (row, b) => `${String(b.repo || row.repo || "").toLowerCase()
 // closed ones last, newest first. `missing` counts the sub-issues GitHub has that are not on this board.
 // `closedEarly` marks a closed issue whose card is not in `doneStatus` (the board's merged Status, "Done"
 // from a deck that does not send it): a Status a pull request's link moved back.
-function subIssues(all, statuses, doneStatus, f, viewer) {
+function subIssues(all, statuses, doneStatus, f, viewer, skips) {
   const done = (typeof doneStatus === "string" && doneStatus.trim() ? doneStatus.trim() : "Done").toLowerCase();
   const order = new Map((statuses || []).map((o, i) => [o.id, i]));
   const isClosed = (row) => row.state === "CLOSED" || row.state === "MERGED";
@@ -1699,7 +1711,7 @@ function subIssues(all, statuses, doneStatus, f, viewer) {
     if (!key || !epic.sub || !epic.sub.total) continue;
     const rows = (children.get(key) || []).slice().sort((a, b) => Number(isClosed(a)) - Number(isClosed(b))
       || (isClosed(a) ? newestFirst(a, b) : (order.get(a.status_id) ?? -1) - (order.get(b.status_id) ?? -1) || a.number - b.number));
-    subs[epic.item] = { epic, run: runOf(epic, rows, f, viewer), missing: Math.max(0, epic.sub.total - rows.length),
+    subs[epic.item] = { epic, run: runOf(epic, rows, f, viewer, skips), missing: Math.max(0, epic.sub.total - rows.length),
                         rows: rows.map((row) => ({ ...row, closedEarly: isClosed(row) && String(row.status || "").toLowerCase() !== done })) };
   }
   return subs;

@@ -187,7 +187,8 @@
 
   // Run ready and Keep going, the same on an epic's card, its drawer and its band (`place`). With no ticket to start,
   // the button on the card and the band opens the drawer, which says why. The drawer's stays there without effect, so
-  // that a batch just started does not take the keyboard's focus away with it.
+  // that a batch just started does not take the keyboard's focus away with it. A batch longer than a question can name
+  // (run.long) is asked about from the drawer alone, which lists it whole: elsewhere both buttons open it.
   const lastKept = (kept) => (kept && kept.log && kept.log.length ? kept.log[kept.log.length - 1] : null);
   function epicActions(item, place) {
     const sub = (shown.view.subs || {})[item];
@@ -201,11 +202,14 @@
     const title = kept
       ? `Keep going is on: the deck starts this epic's ready tickets by itself.${last ? `\nLast: ${last.text} (${relTime(last.at)})` : ""}\nClick to switch it off.`
       : "Start this epic's ready tickets by itself after each merge; asks first";
-    const keep = keyed(button(drawn && kept ? "Turn off Keep going" : "Keep going", () => send("keepGoing", { item, on: !kept }),
+    const first = run.long && !drawn;
+    const ask = (command, more) => (first ? openDrawer(item) : send(command, { item, ...more }));
+    const keep = keyed(button(drawn && kept ? "Turn off Keep going" : "Keep going", () => (kept ? send("keepGoing", { item, on: false }) : ask("keepGoing", { on: true })),
       { kind: drawn ? "secondary" : "quiet", icon: "sync", title, extra: drawn ? "" : "toggle" }), `${place}-keep-${item}`);
     if (!drawn) keep.setAttribute("aria-pressed", String(Boolean(kept)));
-    const start = n || drawn ? button(`Run ready (${n})`, () => n && send("runReady", { item }), { kind: drawn && n ? "" : "secondary", icon: "run-all",
-      title: n ? `Start ${run.batch.map((t) => `#${t.number}`).join(", ")} as Development tasks, once; asks first` : "No ticket of this epic can start now" })
+    const starting = `Start ${run.batch.map((t) => `#${t.number}`).join(", ")} as Development tasks, once`;
+    const start = n || drawn ? button(`Run ready (${n})`, () => n && ask("runReady"), { kind: drawn && n ? "" : "secondary", icon: "run-all",
+      title: !n ? "No ticket of this epic can start now" : first ? `${starting}. Opens the epic to list them all first` : `${starting}; asks first` })
       : work ? button("None ready", () => openDrawer(item), { kind: "quiet", icon: "info", title: "No ticket of this epic can start now. Open it to see why" }) : null;
     const shownKeep = kept || epic.state !== "CLOSED" ? keep : null;
     if (start) keyed(start, `${place}-run-${item}`).setAttribute("aria-disabled", String(drawn && !n));
@@ -228,7 +232,7 @@
       el("div", { class: "drawer-actions" }, actions),
       kept ? el("p", { role: "status" }, `Keep going is on. ${last ? `Last: ${last.text} (${relTime(last.at)})` : "It has started nothing yet."}`) : null,
       n ? [el("p", { text: `Run ready starts ${n === 1 ? "this ticket" : `these ${n} tickets`} once, as one batch, after you confirm. The batch is the whole epic's, whatever the board's filter shows.` }),
-           list(batch, "Tickets Run ready starts", (t) => t.note),
+           list(batch, "Tickets Run ready starts", (t) => [t.note, t.skipped ? "had a deck task: Keep going leaves it out" : ""].filter(Boolean).join(", ")),
            beyond ? el("p", { text: `${beyond} more can start with another Run ready.` }) : null]
         : left.length ? [el("p", { text: "Run ready can start no ticket of this epic now:" }), list(left, "Why each ticket cannot start", (t) => t.why)]
           : el("p", { text: `Run ready can start no ticket: no open sub-issue is ${shown.partial ? "among the cards read" : "on this board"}.` }),
@@ -574,7 +578,14 @@
 
   // --- The drawer
 
+  // The data-key of the control outside the drawer that opened it, where the focus returns when it closes: a band's
+  // button has no card to go back to.
+  let opener = "";
+
   function openDrawer(item) {
+    const from = /** @type {any} */ (document.activeElement);
+    const key = (from && from.dataset && from.dataset.key) || "";
+    if (!drawerItem || (key && !key.startsWith("drawer-"))) opener = key.startsWith("drawer-") ? "" : key;
     drawerItem = item;
     detail = null;
     save({ drawer: item });
@@ -590,7 +601,8 @@
     detail = null;
     save({ drawer: "" });
     render();
-    const back = root.querySelector(`[data-key="card-${CSS.escape(item)}"]`);
+    const at = (key) => key && root.querySelector(`[data-key="${CSS.escape(key)}"]`);
+    const back = at(opener) || at(`card-${item}`);
     if (back) /** @type {HTMLElement} */ (back).focus();
   }
 

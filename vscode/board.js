@@ -122,7 +122,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       repos: model.createRepos(data.project, now ? now.projects : []), viewer: data.viewer || null,
       fields: { status: options(data.fields.status), priority: options(data.fields.priority) },
       epics: model.epicOptions(data.items),
-      view: model.boardView(rows, page.filter, { fields: data.fields, viewer: data.viewer, doneShown: boardSettings().doneShown, laneDoneShown: boardSettings().laneDoneShown, doneStatus: data.done_status }), badges,
+      view: model.boardView(rows, page.filter, { fields: data.fields, viewer: data.viewer, doneShown: boardSettings().doneShown, laneDoneShown: boardSettings().laneDoneShown, doneStatus: data.done_status, keepSkips: data.keep_skips }), badges,
       keepGoing: data.keep_going && typeof data.keep_going === "object" ? data.keep_going : {},
       synced: data.synced, stale: Boolean(data.stale), error: data.error || "", problem: page.problem,
       notice: typeof data.notice === "string" ? data.notice : "",
@@ -510,7 +510,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       const now = state();
       const max = (now && now.runner && Number(now.runner.slots)) || "max_parallel";
       const label = "Keep going";
-      const answer = await vscode.window.showWarningMessage(model.keepGoingConfirm(epic, max, model.bulkPlaces(page.data, epic), model.epicRun(epic, known(page))), { modal: true }, label);
+      const answer = await vscode.window.showWarningMessage(model.keepGoingConfirm(epic, max, model.bulkPlaces(page.data, epic), model.epicRun(epic, known(page), page.data.keep_skips)), { modal: true }, label);
       if (answer !== label) return;
     }
     try {

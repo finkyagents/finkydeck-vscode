@@ -120,9 +120,11 @@ starts one batch, once. **Keep going** starts that batch and then the tickets th
 filter hides the epic, such as a milestone it is not in, open one of its tickets and press its **Parent epic**.
 
 Both cover the whole epic: the board's filter never limits them. The drawer lists the tickets Run ready would
-start now, and the question before each names the first 12 with their titles and the rest by number. Both
-mark a ticket the filter hides, and one in another milestone than the one you filter by or, without
-that filter, than the epic's.
+start now, and the question before each names the first 12 with their titles and the rest by number. With more
+than 12 to start, **Run ready** and **Keep going** on the card or the band open the drawer first, so you see
+every title before you press either there. The drawer and the question mark a ticket the filter hides, and one in
+another milestone than the one you filter by or, without that filter, than the epic's. The drawer also marks a
+ticket that Keep going leaves out because it already had a deck task, and Keep going's question does not name it.
 
 With no ticket to start, the card and the band say **None ready**. Press it, or open the epic: the drawer then
 gives the reason for each open sub-issue, such as a blocker, the `guarded` label, a task that is

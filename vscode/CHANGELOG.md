@@ -7,7 +7,8 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 - **Run ready** and **Keep going** are on an epic's card and in its drawer, not only on its band with **Group by epic**.
   The drawer lists the tickets a batch would start, or why each open one cannot, where the button used to disappear.
   The question before each says that it covers the whole epic, and marks tickets that the board's filter hides or that
-  are in another milestone. See [Run ready and Keep going](../docs/board.md#run-ready-and-keep-going).
+  are in another milestone. With more than 12 tickets to start, the card and the band open the drawer, which lists them
+  all, before anything is asked. See [Run ready and Keep going](../docs/board.md#run-ready-and-keep-going).
 - The board's assignee, kind, priority, milestone and epic filters are now under **Filters**, beside the search. The
   button counts what is selected, and each selection stays in view with a button that removes it, next to
   **Clear filters**. See [Columns, cards and filters](../docs/board.md#columns-cards-and-filters).
