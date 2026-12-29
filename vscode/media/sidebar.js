@@ -16,6 +16,7 @@
   const DONE_PAGE = 50;
   let doneShown = DONE_PAGE;
   let noted = null; // the board notes' box in the footer, where there is one
+  const read = new Map(); // where each question was being read, kept while its section is closed
 
   const TONE = { running: "good", stopped: "idle", slow: "ask", reading: "idle", unanswering: "ask" };
   const LABEL = { running: "Running", stopped: "Stopped", slow: "Slow to answer", reading: "Connecting", unanswering: "Not answering" };
@@ -263,6 +264,15 @@
       task.said ? keyedTo(task, "said", el("pre", { class: "said", tabindex: "0", role: "group", "aria-label": `What task #${task.id} said`, text: task.said })) : null);
   }
 
+  // The questions in `box` that show: a hidden one has no scroll to keep or set.
+  const shownSaid = (box) => [...box.querySelectorAll(".said")].filter((said) => !said.closest("[hidden]"));
+  const keepPlaces = (box) => shownSaid(box).forEach((said) => read.set(said.dataset.key, { text: said.textContent, top: said.scrollTop }));
+  // What a session asks comes last: show the end of it, unless it was being read.
+  const placeSaid = (box) => shownSaid(box).forEach((said) => {
+    const before = read.get(said.dataset.key);
+    said.scrollTop = before && before.text === said.textContent ? before.top : said.scrollHeight;
+  });
+
   const EMPTY = {
     needs: "Nothing waits on you.",
     working: "No session is working.",
@@ -274,7 +284,7 @@
     return m.sections.filter((s) => s.id !== "done").map((s) => {
       // An empty section stays, closed, so the order of the sidebar never shifts.
       if (!s.tasks.length) return section(s.id, s.label, { count: 0, open: false, body: [el("p", { class: "empty", text: EMPTY[s.id] })] });
-      return section(s.id, s.label, { count: s.tasks.length, tone: s.id === "needs" ? "ask" : null,
+      return section(s.id, s.label, { count: s.tasks.length, tone: s.id === "needs" ? "ask" : null, onClose: keepPlaces, onOpen: placeSaid,
                                       body: [el("ul", { class: "tasks" }, s.tasks.map(row))] });
     });
   }
@@ -328,8 +338,7 @@
     if (!model) return;
     // Read before the render takes the box off the page, which forgets where it was scrolled.
     const was = noted, at = was ? was.scrollTop : 0;
-    const read = new Map([...root.querySelectorAll(".said")].filter((said) => said.dataset.placed)
-      .map((said) => [said.dataset.key, { text: said.textContent, top: said.scrollTop }]));
+    keepPlaces(root);
     if (selected && !taskOf(selected)) {
       selected = null;
       save({ selected });
@@ -343,19 +352,18 @@
       footer.replaceChildren(...[limits(m.deck), controls(m)].filter(Boolean));
       root.setAttribute("aria-busy", "false");
     }, { panes: ".content, .footer" });
-    // An open menu offers what applied when it opened. One that no longer does is closed, onto its button.
-    if (opened?.node.isConnected && opened.names !== names(opened.items())) {
-      closeMenu(false);
-      successor(root, opened.anchor)?.focus();
+    // An open menu offers what applied when it opened, under a button that shows. Otherwise it is closed, onto that
+    // button or what stands for it.
+    if (opened?.node.isConnected) {
+      const under = root.querySelector(`[data-key="${CSS.escape(opened.anchor.dataset.key)}"]`);
+      if (!under || under.closest("[hidden]") || opened.names !== names(opened.items())) {
+        closeMenu(false);
+        successor(root, opened.anchor)?.focus();
+      }
     }
     // The notes' box is new each time: the same notes stay where they were being read.
     if (was && noted && noted.textContent === was.textContent) noted.scrollTop = at;
-    // What a session asks comes last: show the end of it, unless it was being read.
-    root.querySelectorAll(".said").forEach((said) => {
-      const before = read.get(said.dataset.key);
-      said.scrollTop = before && before.text === said.textContent ? before.top : said.scrollHeight;
-      if (!said.closest("[hidden]")) said.dataset.placed = "yes"; // a hidden box takes no scroll: place it once it shows
-    });
+    placeSaid(root);
   }
 
   window.addEventListener("message", (event) => {

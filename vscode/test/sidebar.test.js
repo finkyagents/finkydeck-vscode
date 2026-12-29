@@ -462,7 +462,7 @@ test("a task's menu closes onto the heading when its row moves into a closed sec
 test("a task's menu closes when its task finishes into a row that has no More", () => {
   const view = drawn({ tasks: [{ ...PR, actions: ["merge"] }] });
   taskMenu(view, 37);
-  view.show(snapshot({ tasks: [{ ...PR, ...merged(37, "Merged"), actions: [] }] }));
+  view.show(snapshot({ tasks: [{ ...PR, ...merged(37, "Merged"), actions: [], needs_you: false }] }));
   assert.ok(!openMenu(view));
   assert.equal(view.document.activeElement.dataset.key, "section-done-toggle");
 });
@@ -486,6 +486,8 @@ const question = (/** @type {any} */ view) => ofClass(view.root, "said")[0];
 
 test("a question drawn in a closed section, new or changed, shows its end as soon as the section opens", () => {
   const view = drawn({ tasks: [] });
+  heading(view).click(); // Needs you, empty, starts closed: open it and close it, so that it stays closed
+  heading(view).click();
   view.show(snapshot({ tasks: [WAITING] }));
   heading(view).click();
   assert.equal(question(view).scrollTop, 100, "a new one");

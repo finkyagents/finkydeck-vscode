@@ -173,8 +173,9 @@
     return vscode.getState() || {};
   }
 
-  // A disclosure section: a heading button that shows and hides its body, remembered in the view state.
-  function section(id, title, { count, open = true, tools = [], body, tone } = {}) {
+  // A disclosure section: a heading button that shows and hides its body, remembered in the view state. `onClose`
+  // is given the body while it still shows, and `onOpen` once it does.
+  function section(id, title, { count, open = true, tools = [], body, tone, onClose, onOpen } = {}) {
     const kept = load().open || {};
     const shown = kept[id] === undefined ? open : Boolean(kept[id]);
     const content = el("div", { class: "section-body", id: `section-${id}`, hidden: !shown });
@@ -183,7 +184,9 @@
                                   on: { click: () => {
                                     const now = toggle.getAttribute("aria-expanded") !== "true";
                                     toggle.setAttribute("aria-expanded", String(now));
+                                    if (!now) onClose?.(content);
                                     content.hidden = !now;
+                                    if (now) onOpen?.(content);
                                     save({ open: { ...(load().open || {}), [id]: now } });
                                   } } },
       icon("chevron-right", "chevron"), el("span", { class: "section-title", text: title }),
