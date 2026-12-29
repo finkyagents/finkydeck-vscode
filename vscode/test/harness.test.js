@@ -107,6 +107,14 @@ test("the harness's board has a card whose long repository name sits beside a de
   assert.ok(long, "a card with a long repository name has a task badge");
 });
 
+test("the harness's board opens the task on a card it began after the board was read, and refuses a second run", async () => {
+  const { harness, send } = page("board");
+  send({ command: "run", item: "PVTI_7", kind: "dev" });
+  send({ command: "openTask", item: "PVTI_7" });
+  await until(() => harness.notices.length);
+  assert.deepEqual([harness.refused, harness.notices.at(-1).text], [1, "Runs openTask"]);
+});
+
 test("the harness draws the task page", async () => {
   const { toView, send } = page("task");
   send({ command: "ready" });

@@ -192,7 +192,7 @@
       parent: extra.parent || null, sub: extra.sub || { total: 0, completed: 0 }, prs: extra.prs || [], updated: iso(extra.ago || number * 3000),
       trusted: true, url: `https://github.com/${extra.repo || "acme/app"}/issues/${number}`,
       body: extra.body || "## Why\nUsers on slow networks see the spinner for too long.\n\n## Done when\n- the page loads in under 2 s on 3G\n- <script>alert('not run')</script> shows as text",
-      task: null, actions: ["research", "dev", ...(extra.decision ? ["decision"] : []), "move", "priority"], ...(extra.more || {}),
+      task: null, actions: [...(extra.repo === "acme/site" ? [] : ["research", "dev"]), ...(extra.decision ? ["decision"] : []), "move", "priority"], ...(extra.more || {}),
       flow: extra.flow || (status === "done" || extra.sub || (extra.more || {}).state ? null : flow("", { why: `Issue #${number} is not labelled ready-for-agent` })),
     };
   };
@@ -257,8 +257,9 @@
     boardHidden = answer.hidden;
   }) : Promise.resolve();
 
+  const badges = () => model.boardBadges(rows, state.tasks, state.runner.queue_reason);
   function postBoard() {
-    const shown = rows.map((r) => {
+    const shown = model.workedRows(rows, badges()).map((r) => {
       const lite = { ...r, body: undefined, kind: model.cardKind(r) };
       const option = statusOption(pending.get(r.item));
       if (pending.has(r.item)) Object.assign(lite, { status_id: pending.get(r.item), status: option ? option.name : null });
@@ -268,7 +269,7 @@
       command: "board", key: project.key, project, source: model.boardSource(project), boards: model.boardChoices(boardsAnswer), repos: model.createRepos(project, state.projects),
       viewer: harness.viewer || "you", fields: { status: statusOptions(), priority: fields.priority ? fields.priority.options : [] },
       epics: model.epicOptions(rows),
-      view: model.boardView(shown, filter, { fields, viewer: harness.viewer || "you" }), badges: model.boardBadges(rows, state.tasks),
+      view: model.boardView(shown, filter, { fields, viewer: harness.viewer || "you" }), badges: badges(),
       keepGoing, synced: NOW - 40, stale: params.has("stale"),
       error: params.has("stale") ? "GitHub did not answer: could not resolve host api.github.com" : "", problem: "", notice: typeof boardNotice === "string" ? boardNotice : "",
       hidden: model.boardHidden(boardHidden, boardPartial === true), partial: boardPartial === true,
@@ -279,11 +280,12 @@
 
   async function boardHost(raw) {
     await saved;
-    const message = model.boardMessage(raw, { rows, fields, boards: boardsAnswer, key: project.key, repos: model.createRepos(project, state.projects), hidden: boardHidden, filter, viewer: harness.viewer || "you" });
+    const message = model.boardMessage(raw, { rows: model.workedRows(rows, badges()), fields, boards: boardsAnswer, key: project.key, repos: model.createRepos(project, state.projects), hidden: boardHidden, filter, viewer: harness.viewer || "you" });
     if (!message) {
       harness.refused = (harness.refused || 0) + 1;
       return;
     }
+    if (message.row) message.row = rows.find((r) => r.item === message.row.item); // the harness's own, which a move changes
     const name = (id) => (statusOption(id) || { name: "No status" }).name;
     switch (message.command) {
       case "ready": case "filter":
