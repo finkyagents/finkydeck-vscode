@@ -32,11 +32,13 @@ body { background: var(--vscode-editor-background); overflow: hidden; }
 .chip.applied .codicon { flex: none; font-size: 14px; }
 .chip.applied:hover { background: var(--vscode-toolbar-hoverBackground); border-color: var(--vscode-focusBorder); }
 .filters select[data-set] { border-color: var(--vscode-focusBorder); }
-.toggle[aria-pressed="true"] { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
+/* The high contrast theme's button is as black as the page, so there a double border says that it is pressed. */
+.toggle[aria-pressed="true"] { color: var(--vscode-button-foreground); background: var(--vscode-button-background);
+                               border-color: var(--vscode-contrastActiveBorder, transparent); box-shadow: inset 0 0 0 1px var(--vscode-contrastActiveBorder, transparent); }
 .toggle[aria-pressed="true"]:hover { color: var(--vscode-button-foreground);
                                      background: var(--vscode-button-hoverBackground, var(--vscode-button-background)); }
-.bar-end { margin-left: auto; display: flex; align-items: center; gap: var(--space-3); min-width: 0; color: var(--muted); font-size: 0.92em; }
-.bar-end > span:first-child, .bar-end .icon-btn { flex: none; }
+.bar-end { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); min-width: 0; color: var(--muted); font-size: 0.92em; }
+.bar-end > span:first-child, .bar-end .icon-btn, .bar-end .btn { flex: none; }
 .bar-end [data-stale] { min-width: 0; overflow-wrap: anywhere; color: var(--vscode-editorWarning-foreground, var(--state-ask)); }
 .notice { flex: none; margin: var(--space-3) var(--space-5) 0; }
 

@@ -4,6 +4,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- The board says how many of its cards have a task that needs you, beside the number of cards: **2 need you**. Press it to
+  see only those cards. It works with the search and filters, and **Clear filters** turns it off. See
+  [Columns, cards and filters](../docs/board.md#columns-cards-and-filters).
+- In the dark high contrast theme, a **Keep going** that is on has a border that tells it from one that is off.
 - **Group by epic** and **By readiness** are now under **View**, beside **Filters**, with a new **Show done**. Turn it off
   to hide the Done column and the finished epics; nothing changes on GitHub. **Clear filters** leaves these choices, and
   a board you close and open again starts with the ones it had last. See

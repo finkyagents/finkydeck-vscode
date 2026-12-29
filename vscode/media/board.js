@@ -583,6 +583,15 @@
     });
   }
 
+  // How many cards the other filters match have a task that needs you, on a button that shows only those.
+  function needsToggle(n) {
+    const only = filter().needs === true;
+    const toggle = keyed(button(`${counted(n)} ${n === 1 && !shown.partial ? "needs" : "need"} you`, () => setFilter({ needs: !only }),
+      { kind: "quiet", icon: n ? "bell-dot" : "bell", title: "Show only the cards whose deck task needs you", extra: "toggle" }), "needs");
+    toggle.setAttribute("aria-pressed", String(only));
+    return toggle;
+  }
+
   function header() {
     const v = shown.view;
     const f = filter();
@@ -606,9 +615,9 @@
     });
     const offered = offeredFilters();
     const applied = appliedFilters(offered);
-    const clear = f.q || applied.length ? keyed(button("Clear filters", () => {
+    const clear = f.q || f.needs || applied.length ? keyed(button("Clear filters", () => {
       focusOn("filters");
-      setFilter({ q: "", assignee: "", kind: "", priority: "", milestone: "", epic: "" });
+      setFilter({ q: "", assignee: "", kind: "", priority: "", milestone: "", epic: "", needs: false });
     }, { kind: "link" }), "filters-clear") : null;
     const synced = el("span", { title: shown.error || (shown.synced ? `Read from GitHub ${fullTime(shown.synced)}` : ""), "data-stale": shown.stale || null },
       shown.stale ? `Stale${shown.error ? `: ${shown.error}` : ""}` : shown.synced ? `Synced ${relTime(shown.synced)}` : "");
@@ -620,6 +629,7 @@
       el("div", { class: "bar-end" },
         el("span", { text: v.shown !== v.total ? `${v.shown} of ${counted(v.total)} cards`
           : `${counted(v.total)} card${v.total === 1 && !shown.partial ? "" : "s"}` }),
+        needsToggle(v.needs),
         doneHidden() ? el("span", { title: "Show done, under View, shows it again", text: `${doneName()} hidden` }) : null, synced,
         keyed(button("Refresh", () => send("refresh"), { kind: "icon", icon: "refresh" }), "refresh"),
         keyed(button("Open the board on GitHub", () => send("openProject"), { kind: "icon", icon: "link-external" }), "open-project")),
@@ -842,9 +852,9 @@
         drawer()].filter(Boolean));
       root.setAttribute("aria-busy", "false");
       // A drawer's control that is gone, such as a run once its task began, leaves the keyboard on More. A card that
-      // went to a hidden column, and the drawer open on it, leave it on View.
+      // no longer needs you, on a board of those alone, leaves it on that toggle; one that went to a hidden column, on View.
     }, { otherwise: (node) => (String(node.dataset.key || "").startsWith("drawer-") && (at("drawer-more") || document.getElementById("drawer-close")))
-      || (doneHidden() ? at("view") : null) });
+      || (filter().needs ? at("needs") : doneHidden() ? at("view") : null) });
     settleMenu();
   }
 

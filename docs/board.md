@@ -84,6 +84,12 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   **Clear filters** removes them all, and the search. A filter the board has no choice for, such as
   milestone where no card has one, is not offered. A selection you made for it on another board hides no
   cards here, and applies again on a board that has it.
+- **2 need you**, beside the number of cards, counts the cards whose deck task the sidebar lists under **Needs you**:
+  it asks you something, is held, has an answer for you, is ready for review or has its pull request open. A task that
+  waits for a usage limit or a free slot does not count. The count covers the cards that the search and filters match,
+  so it can be lower than the sidebar's, which also has tasks with no card here. Press it to see only those cards, and
+  again, or **Clear filters**, to see the rest. It follows the tasks as they change, and the board tab keeps your choice
+  through a reload.
 - **View** opens how the cards are laid out. Press it again, or `Escape`, to put it away. **Clear filters** leaves
   these choices. The board tab keeps them through a reload and an update of the extension, and a board you
   close and open again starts with the ones it had last. So does one you pick in another board's tab.

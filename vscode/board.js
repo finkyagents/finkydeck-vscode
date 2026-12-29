@@ -127,7 +127,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       repos: model.createRepos(data.project, now ? now.projects : []), viewer: data.viewer || null,
       fields: { status: options(data.fields.status), priority: options(data.fields.priority) },
       epics: model.epicOptions(data.items),
-      view: model.boardView(rows, page.filter, { fields: data.fields, viewer: data.viewer, doneShown: boardSettings().doneShown, laneDoneShown: boardSettings().laneDoneShown, doneStatus: data.done_status, keepSkips: data.keep_skips }), badges,
+      view: model.boardView(rows, page.filter, { fields: data.fields, viewer: data.viewer, doneShown: boardSettings().doneShown, laneDoneShown: boardSettings().laneDoneShown, doneStatus: data.done_status, keepSkips: data.keep_skips, badges }), badges,
       keepGoing: data.keep_going && typeof data.keep_going === "object" ? data.keep_going : {},
       synced: data.synced, stale: Boolean(data.stale), error: data.error || "", problem: page.problem,
       notice: typeof data.notice === "string" ? data.notice : "",
@@ -602,7 +602,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     if (news) load(page);
   }
 
-  // A new read of /api/state: the deck badges follow the tasks. Re-sent only when one changed.
+  // A new read of /api/state: the deck badges, and the count of cards that need you, follow the tasks. Re-sent only when one changed.
   function stateChanged() {
     for (const page of pages.values()) {
       if (!page.data) continue;
