@@ -998,6 +998,20 @@ class BoardTest(ProjectTest):
         self.assertEqual(board.repos(self.cfg), {"acme/widgets": "demo"})
         self.assertEqual(board.owners(self.cfg), ["acme"])
 
+    def test_a_cards_task_says_whether_it_waits_on_a_usage_limit_or_for_its_reviewer(self):
+        self.widgets()
+        self.github.issue(5, "Build it", "kind:implementation")
+        self.rows()
+        task = self.run_card(5, "dev")
+
+        def paused():
+            return [self.rows()[5]["task"][key] for key in ("rate_limited", "review_hold")]
+
+        self.assertEqual(paused(), [False, False])
+        for state, key, expected in (("working", "rate_limited", [True, False]), ("reviewing", "review_hold", [False, True])):
+            tasks.save(tasks.get(task["id"]) | {"state": state, "rate_limited": None, key: "usage limit"})
+            self.assertEqual(paused(), expected)
+
     def test_status_follows_queue_accept_and_merge_and_a_failure_never_blocks_the_task(self):
         self.widgets()
         self.cfg["board_status"] = {"merged": "Shipped", "acme/1": {"accepted": "Review"}}

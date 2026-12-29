@@ -1344,13 +1344,13 @@ function boardFilter(raw) {
            laneDone: [...new Set((raw && Array.isArray(raw.laneDone) ? raw.laneDone : [])
              .filter((key) => typeof key === "string" && (key === "none" || EPIC_KEY.test(key))))].slice(0, 100),
            finished: Boolean(raw && raw.finished === true), readiness: Boolean(raw && raw.readiness === true),
-           showDone: !(raw && raw.showDone === false), needs: Boolean(raw && raw.needs === true) };
+           showDone: !(raw && raw.showDone === false), compact: Boolean(raw && raw.compact === true), needs: Boolean(raw && raw.needs === true) };
 }
 
 // The part of a board's filter that lays the cards out rather than choosing among them: the choices under View.
 function boardDisplay(filter) {
-  const { group, lanes, readiness, showDone } = boardFilter(filter);
-  return { group, lanes, readiness, showDone };
+  const { group, lanes, readiness, showDone, compact } = boardFilter(filter);
+  return { group, lanes, readiness, showDone, compact };
 }
 
 function keepsCard(row, f, viewer) {
@@ -1698,7 +1698,7 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
   const { lanes, folded } = f.group === "epic" ? epicBands(all, f, { epics, columns, columnOf, rank, cap: laneCap }) : { lanes: null, folded: 0 };
   return {
     filter: saved, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, done: columns.filter((c) => c.done).map((c) => c.name), subs: subIssues(all, statuses, doneStatus, f, viewer, keepSkips),
-    blockers: blockerCards(all), needs: needing.length, shown: shown.length, total: all.length, values,
+    blockers: blockerCards(all), repos: distinct((row) => row.repo), needs: needing.length, shown: shown.length, total: all.length, values,
   };
 }
 
@@ -1749,24 +1749,34 @@ function subIssues(all, statuses, doneStatus, f, viewer, skips) {
   return subs;
 }
 
+// What a task that looks busy waits for, or "". The deck warns about a working task only while it waits on a usage
+// limit or on you; the task a board row was read with says the limit itself, as it has no tone.
+function pausedLabel(task) {
+  if (task.waiting) return "";
+  if (task.state === "working" && (task.tone === "warn" || task.rate_limited)) return "Rate limited";
+  return task.state === "reviewing" && task.review_hold ? "Review waits" : "";
+}
+
 // Which open deck task works each card, from the latest /api/state, so a card's badge follows the
 // task without reading the board again: item id -> { id, state, label, tone, ... }. tone is ui.css's:
 // "run" (a pulse), "ask" (it waits on you), "good" (ready or a PR open), "idle" (queued). For the drawer, `status`
 // is the deck's line on where the task stands, with why it waits and until when; `wait`, what the queue waits for
 // while the task is in the queue (its own queue_reason); `attach`, whether its session can be opened now; `needs`,
-// whether it needs you, which its tone does not say.
+// whether it needs you, which its tone does not say. `tasks` is null until the deck's are read: a card's task is then
+// the one the board was read with.
 function boardBadges(rows, tasks) {
   /** @type {Record<string, { id: number, state: string, label: string, tone: string, status: string, wait: string, waiting: boolean, attach: boolean, needs: boolean }>} */
   const badges = {};
   const open = (tasks || []).filter((t) => !FINISHED.has(t.state));
   for (const row of rows || []) {
-    const task = open.find((t) => row.task && t.id === row.task.id)
+    const task = !tasks ? row.task : open.find((t) => row.task && t.id === row.task.id)
       || open.find((t) => row.project && t.project === row.project && t.issue === row.number);
     if (!task) continue;
+    const paused = pausedLabel(task);
     const tone = task.waiting || ["held", "answered"].includes(task.state) ? "ask"
-      : task.state === "working" || CHECKING.has(task.state) ? "run"
+      : paused ? "idle" : task.state === "working" || CHECKING.has(task.state) ? "run"
         : ["ready", "pr_open"].includes(task.state) ? "good" : "idle";
-    const label = task.waiting ? "Waits on you" : task.state_label || task.state;
+    const label = task.waiting ? "Waits on you" : paused || task.state_label || task.state;
     badges[row.item] = { id: task.id, state: task.state, label, tone, status: task.status || label, wait: (task.state === "queued" && task.queue_reason) || "",
                          waiting: Boolean(task.waiting), attach: Boolean(task.attachable && validSession(task.session_id)), needs: needsYou(task) };
   }

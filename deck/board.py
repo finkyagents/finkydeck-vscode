@@ -995,7 +995,8 @@ def decorate(cfg, row, entry, found=None):
         row = row | {"priority": None, "priority_id": None}
     row = row | {"project": project, "board": entry["project"]["key"], "kind": tasks.kind_name(cfg, row.get("labels"))}
     return row | {"task": {"id": task["id"], "state": task["state"], "state_label": tasks.state_label(task),
-                           "waiting": bool(tasks.waiting(task))} if task else None,
+                           "waiting": bool(tasks.waiting(task)), "rate_limited": bool(task.get("rate_limited")),
+                           "review_hold": bool(task.get("review_hold"))} if task else None,
                   "actions": actions(cfg, row, task, entry["fields"]),
                   "flow": flow(cfg, row, task, found.states)}
 

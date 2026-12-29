@@ -70,11 +70,15 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
 - **Columns** are the board's Status options, in board order. Cards sort by Priority, then newest first.
   Done shows its 20 newest (`finkydeck.doneShown`), with **Show all** for the rest. So does the column that a merge
   moves a card to, where it has another name (`merged` under [Board status](settings.md#board-status)).
-- **A card** shows its number, title, priority, kind, size, sub-issue progress, assignees and pull
-  request, and a badge for the deck task on it: a pulse while it works, `?` when it waits for you, and a
-  check when it is ready for review. An epic's card also has
-  [Run ready and Keep going](#run-ready-and-keep-going).
-- **Where a ticket stands.** An open ticket also shows **Ready**, **Blocked by #12, #14** (its open
+- **A card** has a top line with its number, its kind (or its issue type, where it has no kind) and its priority, then
+  its title and one status line. On a board of several repositories the top line names the card's, with the owner where
+  two share a name. A card with no priority shows none. Size and issue type are in the [drawer](#acting-on-a-card).
+- **The status line** says which deck task works the card and where that task is, such as **Waits on you · task #41** or
+  **Running tests · task #42**. An epic's shows how many of its sub-issues are closed. The card's pull request and
+  assignees are at the end of the line: where a card with one state has no room for them there, they are left out, and
+  the [drawer](#acting-on-a-card) has them. A task that waits on a usage limit says **Rate limited**, and one whose
+  review waits says **Review waits**. An epic's card also has [Run ready and Keep going](#run-ready-and-keep-going).
+- **Where a ticket stands.** The status line of an open ticket also shows **Ready**, **Blocked by #12, #14** (its open
   blockers), **Parked** or **Guarded**, from its labels (see [Labels](settings.md#labels)) and from the
   `**Blocked by:**` line in its description. `owner/repo#7` there names another repository's issue. In
   every column but Done, ready tickets come first and blocked and parked ones last, dimmed.
@@ -104,6 +108,8 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
     drawer still count its finished tickets, and **Move to** still offers Done. Turn it on again and Done shows as many
     cards as before, with what you had expanded. While it is off, a sub-epic that is still open but whose tickets are all
     done stays as a card in its parent's band.
+  - **Compact spacing** puts the cards closer together, so that more fit in the tab. They say the same, in the same
+    order.
 
 ## Acting on a card
 

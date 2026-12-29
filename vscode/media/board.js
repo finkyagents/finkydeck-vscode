@@ -82,28 +82,33 @@
     return untracked ? `${head} · ${untracked} with no ticket` : head;
   }
 
-  // Ready, Blocked by (its open blockers, and entries with no ticket yet), Parked and Guarded. Ready is
-  // left off while a deck task or an open pull request works the ticket: its badge says more. `short`: one word each, for lists.
-  function flowChips(row, { short = false } = {}) {
+  // Ready, Blocked by (its open blockers, and entries with no ticket yet), Parked and Guarded, each { text, icon, tone,
+  // title }. Ready is left off while a deck task or an open pull request works the ticket: its badge says more.
+  // `short`: one word each, for lists.
+  function flowParts(row, short = false) {
     const flow = row.flow;
     if (!flow) return [];
-    const chips = [];
+    const parts = [];
     const state = standing(row);
     // Ready says it can start: not once a deck task or an open pull request works it.
     const worked = row.task || (row.prs || []).some((p) => p.state === "OPEN");
-    if (state === "ready" && !worked) chips.push(el("span", { class: "chip", "data-tone": "good", text: "Ready",
-      title: flow.batch ? "Ready: Run ready on its epic starts it" : "Ready" }));
+    if (state === "ready" && !worked) parts.push({ text: "Ready", icon: "play", tone: "good", title: flow.batch ? "Ready: Run ready on its epic starts it" : "Ready" });
     if (state === "blocked") {
       const labelled = flow.state === "ready" ? "Labelled ready, but its Blocked by line still waits on:" : "Waits on:";
       const why = [...openBlockers(flow).map((b) => `${ref(b)}${b.state ? "" : " (not on this board)"}`),
                    ...(flow.untracked || []).map((text) => `No ticket: ${text}`)];
-      chips.push(el("span", { class: "chip", "data-tone": "bad", text: blockedText(flow, short),
-                              title: why.length ? `${labelled}\n${why.join("\n")}` : "Its blockers are closed; the deck moves it to ready after the next merge" }));
+      parts.push({ text: blockedText(flow, short), icon: "circle-slash", tone: "bad",
+                   title: why.length ? `${labelled}\n${why.join("\n")}` : "Its blockers are closed; the deck moves it to ready after the next merge" });
     }
-    if (state === "parked") chips.push(el("span", { class: "chip", "data-tone": "idle", text: "Parked" }));
-    if (flow.guarded) chips.push(el("span", { class: "chip guarded", title: GUARDED, "aria-label": GUARDED }, icon("shield"), el("span", { text: "Guarded" })));
-    return chips;
+    if (state === "parked") parts.push({ text: "Parked", icon: "debug-pause", tone: "idle" });
+    if (flow.guarded) parts.push({ text: "Guarded", icon: "shield", tone: "ask", title: GUARDED });
+    return parts;
   }
+
+  // The same as chips, for the drawer and its lists.
+  const flowChips = (row, { short = false } = {}) => flowParts(row, short).map((part) => (part.icon === "shield"
+    ? el("span", { class: "chip guarded", title: part.title, "aria-label": part.title }, icon(part.icon), el("span", { text: part.text }))
+    : el("span", { class: "chip", "data-tone": part.tone, title: part.title, text: part.text })));
 
   // The drawer's Blocked by: each blocker, a link to its card when it is on this board, then the entries
   // with no ticket, as the issue's text has them.
@@ -299,21 +304,44 @@
 
   // --- Cards
 
-  function badge(row) {
+  // What a card's status line says: the deck task on it, then where its ticket stands, each in words beside an icon.
+  function statusParts(row) {
     const b = shown.badges[row.item];
-    if (!b) return null;
-    return el("span", { class: "badge", "data-tone": b.tone, title: `Deck task #${b.id}: ${b.label}` },
-      icon(BADGE_ICON[b.tone] || "circle-filled"), el("span", { text: `#${b.id}` }));
+    return [
+      b ? { text: `${b.label} · task #${b.id}`, icon: BADGE_ICON[b.tone] || "circle-filled", tone: b.tone, title: `Deck task #${b.id}: ${b.label}` } : null,
+      row.state === "CLOSED" && !shown.view.done.includes(row.status) ? { text: "Closed", icon: "issue-closed", tone: "done" } : null,
+      ...flowParts(row)].filter(Boolean);
+  }
+
+  // Priority's shape by its place in the board's order, so that it does not depend on its colour.
+  function priorityIcon(name) {
+    const at = shown.fields.priority.findIndex((o) => o.name === name);
+    return at === 0 ? "flame" : at > 0 && at === shown.fields.priority.length - 1 ? "arrow-down" : at === 1 ? "arrow-up" : "dash";
+  }
+
+  // The repository a card names, where the board's cards come from several: with its owner where another here has the
+  // same name.
+  function repoName(repo) {
+    const { repos } = shown.view;
+    const tail = (name) => name.split("/")[1];
+    if (repos.length < 2 || !repo) return "";
+    return repos.some((other) => other !== repo && tail(other) === tail(repo)) ? repo : tail(repo);
   }
 
   function card(row) {
     const kind = row.kind;
-    const repos = new Set(shown.project.repos || []);
+    const kindText = KIND_NAMES[kind] || kind || row.issue_type;
+    const repo = repoName(row.repo);
+    const sub = row.sub && row.sub.total ? row.sub : null;
     const prs = row.prs || [];
     const pr = prs.find((p) => p.state === "OPEN") || prs[0];
     const tone = shown.badges[row.item] ? shown.badges[row.item].tone : STATUS_TONE[String(row.status || "").toLowerCase()] || "idle";
     const unmapped = row.type === "ISSUE" && !row.project;
-    const label = `${row.number ? `#${row.number} ` : "Draft "}${row.title}`;
+    const parts = statusParts(row);
+    // A screen reader says a focused card's name, not what is in it: so the name says what its lines show.
+    const label = [`${row.number ? `#${row.number} ` : "Draft "}${row.title}`, repo, kindText, row.priority ? `${row.priority} priority` : "",
+                   ...parts.map((part) => part.text), sub ? `${sub.completed} of ${sub.total} sub-issues closed` : "",
+                   pr ? `pull request #${pr.number} ${pr.state.toLowerCase()}` : ""].filter(Boolean).join(", ");
     const starts = epicActions(row.item, "card");
     const node = el("article", {
       class: "card bcard", tabindex: "0", draggable: row.actions.includes("move") ? "true" : "false", "data-key": `card-${row.item}`,
@@ -338,25 +366,20 @@
     },
       el("div", { class: "bcard-top" },
         el("span", { class: "num", text: row.number ? `#${row.number}` : "Draft" }),
-        repos.size > 1 && row.repo ? el("span", { class: "repo", title: row.repo, text: row.repo.split("/")[1] }) : null,
-        badge(row)),
+        repo ? el("span", { class: "repo", title: row.repo, text: repo }) : null,
+        kindText ? el("span", { class: "kind", text: kindText }) : null,
+        row.priority ? el("span", { class: "priority", "data-tone": priorityTone(row.priority) },
+          icon(priorityIcon(row.priority)), el("span", { text: row.priority }), el("span", { class: "sr-only", text: "priority" })) : null),
       el("p", { class: "bcard-title", text: row.title }),
-      el("div", { class: "chips" },
-        row.priority ? el("span", { class: "chip", "data-tone": priorityTone(row.priority), text: row.priority }) : null,
-        row.issue_type ? el("span", { class: "chip", title: "Issue type", text: row.issue_type }) : null,
-        kind ? el("span", { class: "chip", text: KIND_NAMES[kind] || kind }) : null,
-        row.size ? el("span", { class: "chip", text: row.size }) : null,
-        row.state === "CLOSED" && !shown.view.done.includes(row.status) ? el("span", { class: "chip", "data-tone": "done", text: "Closed" }) : null,
-        flowChips(row)),
-      (row.sub && row.sub.total) || row.assignees.length || pr
-        ? el("div", { class: "bcard-foot" },
-          row.sub && row.sub.total ? [meter(100 * row.sub.completed / row.sub.total, { tone: "good", label: `${row.sub.completed} of ${row.sub.total} sub-issues closed` }),
-                                      el("span", { text: `${row.sub.completed}/${row.sub.total}` })] : null,
-          el("span", { class: "spacer" }),
+      parts.length || sub || row.assignees.length || pr
+        ? el("div", { class: "bcard-status", "data-single": parts.length + (sub ? 1 : 0) < 2 ? "" : null },
+          sub ? el("span", { class: "state" }, meter(100 * sub.completed / sub.total, { tone: "good", label: `${sub.completed} of ${sub.total} sub-issues closed` }),
+            el("span", { text: `${sub.completed}/${sub.total}` })) : null,
+          parts.map((part) => el("span", { class: "state", "data-tone": part.tone, title: part.title }, icon(part.icon), el("span", { text: part.text }))),
           pr ? el("span", { class: "pr", "data-tone": pr.state === "MERGED" ? "pr" : pr.state === "OPEN" ? "good" : "done", title: `Pull request #${pr.number}: ${pr.state.toLowerCase()}` },
-            icon(pr.state === "MERGED" ? "git-merge" : "git-pull-request"), el("span", { text: `#${pr.number}` })) : null,
+              icon(pr.state === "MERGED" ? "git-merge" : pr.state === "CLOSED" ? "git-pull-request-closed" : "git-pull-request"), el("span", { text: `#${pr.number}` })) : null,
           row.assignees.length ? el("span", { class: "people", title: `Assigned to ${row.assignees.join(", ")}` },
-            row.assignees.slice(0, 3).map((login) => el("span", { class: "person", "aria-hidden": "true", text: initials(login) }))) : null)
+              row.assignees.slice(0, 3).map((login) => el("span", { class: "person", "aria-hidden": "true", text: initials(login) }))) : null)
         : null,
       starts ? el("div", { class: "bcard-start" }, starts) : null);
     return node;
@@ -594,7 +617,8 @@
         "Inside each epic, columns by when a ticket can start (Working, Ready, Next, then each later round) instead of Status",
         f.readiness, (readiness) => setFilter({ readiness })) : null,
       check("done", "Show done", `Show the cards in ${doneName()}, and the epics with nothing else. Hiding them changes nothing on GitHub`,
-        f.showDone, (showDone) => setFilter({ showDone }))];
+        f.showDone, (showDone) => setFilter({ showDone })),
+      check("compact", "Compact spacing", "Put the cards closer together. They say the same", f.compact, (compact) => setFilter({ compact }))];
   }
 
   // Escape anywhere on the board puts the open controls away, unless the open card, the add form or a menu has
@@ -892,7 +916,7 @@
           shown.hidden.widen ? button("Sign in for private repositories too", () => send("widen"), { kind: "link" }) : null)) : null,
         el("p", { class: "sr-only", id: "card-keys", text: "Enter opens the card. M moves it to a column; Alt with the left or right arrow moves it a column over. A move changes only its Status." }),
         // A new board with no cards still shows its columns, so the first issue can be added to one.
-        el("main", { class: "board", "aria-label": shown.project.title }, v.total || v.columns.length ? body
+        el("main", { class: "board", "aria-label": shown.project.title, "data-compact": filter().compact || null }, v.total || v.columns.length ? body
           : el("div", { class: "empty-board" }, icon("project"), el("p", { text: "This board has no Status field yet. Add one to the project on GitHub, then refresh." }))),
         drawer()].filter(Boolean));
       root.setAttribute("aria-busy", "false");
