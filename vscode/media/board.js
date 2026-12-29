@@ -239,8 +239,9 @@
         : left.length ? [el("p", { text: "Run ready can start no ticket of this epic now:" }), list(left, "Why each ticket cannot start", (t) => t.why)]
           : el("p", { text: `Run ready can start no ticket: no open sub-issue is ${shown.partial ? "among the cards read" : "on this board"}.` }),
       unknown ? el("p", { text: "The deck cannot read its task history, so Keep going starts nothing until it can. It then leaves out each ticket that already had a deck task." }) : null,
-      further.length ? [el("p", { text: "Keep going also starts these, which are ready now, past Run ready's cut:" }),
-        list(further, "Further tickets Keep going starts", (t) => t.note)] : null,
+      further.length ? [el("p", { text: unknown ? "Ready now past Run ready's cut, but Keep going may leave some out:"
+        : "Keep going also starts these, which are ready now, past Run ready's cut:" }),
+        list(further, unknown ? "Further ready tickets" : "Further tickets Keep going starts", (t) => t.note)] : null,
       el("p", { class: "muted", text: "Keep going also starts the tickets that become ready later, such as after a merge, without asking again. You still review and merge each pull request." }));
   }
 

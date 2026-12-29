@@ -127,7 +127,7 @@ another milestone than the one you filter by or, without that filter, than the e
 ticket that Keep going leaves out because it already had a deck task, and Keep going's question does not name it.
 On an epic with more than one batch holds, the drawer also lists the further ready tickets that Keep going has to
 start. While the deck cannot read its task history, the drawer and the question say that Keep going starts nothing
-until it can.
+until it can, also with no ticket ready, and that it may then leave out some of the ready tickets they list.
 
 With no ticket to start, the card and the band say **None ready**. Press it, or open the epic: the drawer then
 gives the reason for each open sub-issue, such as a blocker, the `guarded` label, a task that is

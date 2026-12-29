@@ -1896,9 +1896,10 @@ function boardReadyConfirm(epic, tickets, where = "", beyond = 0) {
 // by itself, with no question each time. `run` is epicRun's: its `keep` is what there is to start now.
 /** @param {any} epic @param {any} max @param {string} [where] @param {any} [run] */
 function keepGoingConfirm(epic, max, where = "", run = { keep: [], unknown: false }) {
-  const head = run.unknown ? "The deck cannot read its task history, so Keep going starts nothing until it can. It then leaves out " +
-    "each ticket that already had a deck task.\nReady now:" : "Ready now:";
-  const now = run.keep.length ? `${head}\n${batchLines(run.keep)}` : "No ticket can start now.";
+  const unread = run.unknown ? "The deck cannot read its task history, so Keep going starts nothing until it can. It then leaves out " +
+    "each ticket that already had a deck task.\n" : "";
+  const head = run.unknown ? "Ready now, but Keep going may leave some out:" : "Ready now:";
+  const now = unread + (run.keep.length ? `${head}\n${batchLines(run.keep)}` : "No ticket can start now.");
   return `Keep going on ${epic.repo} #${epic.number}?\n${epic.title}\n\n` +
          "From now on the deck starts this epic's ready tickets by itself, as Run ready would, without asking each time: " +
          `it assigns each to you and queues it as a Development task, keeping at most ${max} of them queued or working. ` +
