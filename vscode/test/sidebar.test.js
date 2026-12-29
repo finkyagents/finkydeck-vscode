@@ -49,6 +49,7 @@ class Node {
   querySelector(/** @type {string} */ selector) { return find(this, (n) => selector === `[data-key="${n.dataset.key}"]`)[0] || null; }
   querySelectorAll(/** @type {string} */ selector) { return ofClass(this, selector.slice(1)); }
   get id() { return this.attributes.id || ""; }
+  set hidden(/** @type {boolean} */ on) { if (on) this.attributes.hidden = ""; else delete this.attributes.hidden; }
 }
 
 // Every element under `node` that `wanted` accepts, in the order of the page.
@@ -452,6 +453,17 @@ test("a question can be scrolled by keyboard, and stays where it is being read u
   assert.equal(view.document.activeElement, said());
   view.show(snapshot({ tasks: [{ ...WAITING, asked: "Another?" }] }));
   assert.notEqual(said().scrollTop, 7);
+});
+
+test("a question drawn in a closed section shows its end at the next snapshot after the section opens", () => {
+  const view = drawn();
+  const toggle = () => ofClass(view.content, "section-toggle").find((n) => n.dataset.key === "section-needs-toggle");
+  toggle().click();
+  view.show(snapshot());
+  toggle().click();
+  ofClass(view.root, "said")[0].scrollTop = 0; // a hidden box takes no scroll
+  view.show(snapshot());
+  assert.notEqual(ofClass(view.root, "said")[0].scrollTop, 0);
 });
 
 test("rows keep the order of urgency, each section its count, and Done its search", () => {
