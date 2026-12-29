@@ -385,7 +385,8 @@ class BoardTest(ProjectTest):
             "prs": [{"number": 7, "state": "MERGED", "url": "https://github.com/acme/widgets/pull/7"}],
             "updated": NOW, "trusted": True, "url": "https://github.com/acme/widgets/issues/5", "body": None,
             "blocked_by": [], "selects": {"Status": {"id": "s_backlog", "name": "Backlog"}}, "task": None, "actions": ["research", "dev", "move", "priority"],
-            "flow": {"state": "", "guarded": False, "blockers": [], "untracked": [], "batch": False}})
+            "flow": {"state": "", "guarded": False, "blockers": [], "untracked": [], "batch": False,
+                     "why": "Issue #5 is not an implementation ticket; run it from its card"}})
         self.assertEqual(len(question["body"]), 4096)
         self.assertEqual((rows["PVTI_7"]["type"], rows["PVTI_7"]["state"], rows["PVTI_7"]["actions"]),
                          ("PULL_REQUEST", "MERGED", ["move"]))
@@ -699,11 +700,12 @@ class BoardTest(ProjectTest):
         flows = {number: row["flow"] for number, row in rows.items()}
         self.assertIsNone(flows[30])  # an epic is not a ticket
         self.assertIsNone(flows[29])  # nor is a closed issue
-        self.assertEqual(flows[31], {"state": "ready", "guarded": False, "blockers": [], "untracked": [], "batch": True})
-        self.assertEqual(flows[32], {"state": "ready", "guarded": True, "blockers": [], "untracked": [], "batch": False})
+        self.assertEqual(flows[31], {"state": "ready", "guarded": False, "blockers": [], "untracked": [], "batch": True, "why": None})
+        self.assertEqual(flows[32], {"state": "ready", "guarded": True, "blockers": [], "untracked": [], "batch": False,
+                                     "why": "Issue #32 is guarded; run it from its card"})
         self.assertEqual(flows[33], {"state": "blocked", "guarded": False, "blockers": [{"repo": None, "number": 31, "state": "OPEN"}],
                                      "untracked": ["Area D, phase 1 work", "The owner's sessions (owner-run, no ticket)"],
-                                     "batch": False})
+                                     "batch": False, "why": "Issue #33 is blocked or parked"})
         self.assertEqual(flows[37]["blockers"], [{"repo": None, "number": 29, "state": "CLOSED"}])
         self.assertEqual(flows[40]["blockers"], [{"repo": None, "number": 12, "state": None}])
         self.assertEqual(flows[41]["blockers"], [{"repo": "acme/site", "number": 29, "state": None}])
@@ -724,6 +726,9 @@ class BoardTest(ProjectTest):
             41: "Issue #41 still waits on acme/site#29",
             42: None,
             43: "Issue #43 still waits on work with no ticket"})
+        # A client shows these words, so it never works the reasons out by itself.
+        self.assertEqual({number: flow["why"] for number, flow in flows.items() if flow},
+                         {number: reason for number, reason in reasons.items() if number not in (29, 30)})
         # A ticket with an open pull request is worked already, in or outside the deck.
         github.items["PVTI_31"]["content"]["closedByPullRequestsReferences"]["nodes"] = [
             {"number": 88, "state": "OPEN", "url": "https://github.com/acme/widgets/pull/88"}]
