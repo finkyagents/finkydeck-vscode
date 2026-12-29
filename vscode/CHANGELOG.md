@@ -4,6 +4,11 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- The board's assignee, kind, priority, milestone and epic filters are now under **Filters**, beside the search. The
+  button counts what is selected, and each selection stays in view with a button that removes it, next to
+  **Clear filters**. See [Columns, cards and filters](../docs/board.md#columns-cards-and-filters).
+- A kind, milestone or epic filter kept from another board no longer hides every card of a board that has none to
+  choose from. It is set aside, as Priority's was, and applies again on a board that has it.
 - A task's page has one row of actions, under its tabs whichever is open: at most two buttons, with what the task needs
   first, and **More**. **Attach in terminal** shows once, and **Resolve merge conflicts** and **Fix failing checks** come
   before **Merge pull request**. **Reject, keep branch**, **Open worktree in new window…** and **Refresh** are now in

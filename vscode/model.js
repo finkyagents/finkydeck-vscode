@@ -1587,11 +1587,25 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
   const all = (Array.isArray(rows) ? rows : []).map((row) => (flowOf(row) ? { ...row, standing: standing(row) } : row));
   const statuses = (fields && fields.status && fields.status.options) || [];
   const priorities = ((fields && fields.priority && fields.priority.options) || []).map((o) => o.name);
-  // A board with no Priority shows no Priority filter, so a saved one would hide cards with nothing to say why.
-  // It applies only to the cards: the filter handed back is the saved one, which the webview builds each change
-  // on, so the Priority chosen before comes back with the field.
+  const many = manyRepos(all);
+  /** @type {Map<string, { key: string, repo: string, number: number, title: string, label: string }>} */
+  const epics = new Map();
+  for (const row of all) {
+    const key = epicOf(row);
+    if (key && !epics.has(key)) {
+      const repo = key.slice(0, key.lastIndexOf("#"));
+      epics.set(key, { key, repo, number: row.parent.number, title: String(row.parent.title || ""), label: epicLabel(repo, row.parent.number, many) });
+    }
+  }
+  const distinct = (pick) => [...new Set(all.map(pick).filter(Boolean))].sort();
+  const values = { kind: distinct(cardKind), priority: priorities, milestone: distinct((row) => row.milestone),
+                   epic: [...epics.values()].sort((a, b) => byKey(a.key, b.key)) };
+  // A filter the board has no choice for, such as Priority on a board without it, is not offered, so a saved one
+  // would hide cards with nothing to say why. It is set aside for the cards only: the filter handed back is the
+  // saved one, which the webview builds each change on, so the selection comes back with the choices.
   const saved = boardFilter(filter);
-  const f = { ...saved, ...(priorities.length ? {} : { priority: "" }) };
+  const f = { ...saved };
+  for (const [key, choices] of Object.entries(values)) if (!choices.length) f[key] = "";
   const known = new Set(statuses.map((o) => o.id));
   const shown = all.filter((row) => keepsCard(row, f, viewer));
   const rank = (row) => (priorities.includes(row.priority) ? priorities.indexOf(row.priority) : priorities.length);
@@ -1607,23 +1621,10 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
     return { id: column.id, name: column.name, done, total: cards.length, more: cut ? cards.length - cap : 0, shown: cap,
              rows: cut ? cards.slice(0, cap) : cards, all: cards };
   });
-  const many = manyRepos(all);
-  /** @type {Map<string, { key: string, repo: string, number: number, title: string, label: string }>} */
-  const epics = new Map();
-  for (const row of all) {
-    const key = epicOf(row);
-    if (key && !epics.has(key)) {
-      const repo = key.slice(0, key.lastIndexOf("#"));
-      epics.set(key, { key, repo, number: row.parent.number, title: String(row.parent.title || ""), label: epicLabel(repo, row.parent.number, many) });
-    }
-  }
   const { lanes, folded } = f.group === "epic" ? epicBands(all, f, { epics, columns, columnOf, rank, cap: laneCap }) : { lanes: null, folded: 0 };
-  const values = (pick) => [...new Set(all.map(pick).filter(Boolean))].sort();
   return {
     filter: saved, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, subs: subIssues(all, statuses, doneStatus),
-    blockers: blockerCards(all), shown: shown.length, total: all.length,
-    values: { kind: values(cardKind), priority: priorities, milestone: values((row) => row.milestone),
-              epic: [...epics.values()].sort((a, b) => byKey(a.key, b.key)) },
+    blockers: blockerCards(all), shown: shown.length, total: all.length, values,
   };
 }
 
