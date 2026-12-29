@@ -1,17 +1,18 @@
-// The FinkyDeck sidebar inside its webview: the deck and its controls, Setup, the task cards, Done and the
+// The FinkyDeck sidebar inside its webview: the deck and its controls, Setup, the task rows, Done and the
 // other sessions, over a footer with the usage limits, the board and New task. It draws the snapshot the extension sends
 // (model.sidebarModel) and nothing else; every button sends a message the extension checks
 // (model.sidebarMessage) before a command runs, so the commands' own questions still come first.
 "use strict";
 
 (function () {
-  const { el, icon, button, meter, relTime, fullTime, menu, closeMenu, section, send, save, load, keepFocus } = window.DeckUI;
+  const { el, icon, button, meter, relTime, fullTime, menu, closeMenu, section, send, save, load, keepFocus, successor } = window.DeckUI;
   const root = /** @type {HTMLElement} */ (document.getElementById("root"));
   // Both outlive each render, so a new snapshot leaves them where they are scrolled.
   const content = el("div", { class: "content" });
   const footer = el("footer", { class: "footer" });
   let model = load().model || null; // the last snapshot, so a reloaded view draws at once
   let query = load().query || "";
+  let selected = load().selected || null; // the id of the task last opened here, whose row is marked
   const DONE_PAGE = 50;
   let doneShown = DONE_PAGE;
   let noted = null; // the board notes' box in the footer, where there is one
@@ -47,12 +48,12 @@
     return items;
   }
 
-  let deckOpen = null; // the More menu last opened, and the names of what it offers
+  let opened = null; // the menu last opened: its button, what it offers as the deck is now, and what it offered then
   const names = (items) => items.map((item) => item.label || "-").join("\n");
 
-  function deckMenu(anchor, deck, github) {
-    const items = deckItems(deck, github);
-    deckOpen = { node: menu(anchor, items, "Deck"), names: names(items) };
+  function openMenu(anchor, items, label) {
+    const offered = items();
+    opened = { anchor, items, names: names(offered), node: menu(anchor, offered, label) };
   }
 
   function pips(deck) {
@@ -76,8 +77,8 @@
       deck.pid ? el("span", { title: deck.path || null, text: `pid ${deck.pid}` }) : null) });
   }
 
-  function deckStrip(deck, github) {
-    const more = button("More", (event) => deckMenu(/** @type {any} */ (event.currentTarget), deck, github), { title: "More deck actions" });
+  function deckStrip(deck) {
+    const more = button("More", (event) => openMenu(event.currentTarget, () => deckItems(model.deck, model.github || {}), "Deck"), { title: "More deck actions" });
     more.setAttribute("aria-haspopup", "menu");
     more.dataset.key = "deck-more";
     const tools = [];
@@ -202,34 +203,64 @@
     return el("div", { class: "controls" }, boardNotes(m), picker, el("div", { class: "control-buttons" }, buttons));
   }
 
-  function card(task) {
-    const tone = task.icon.rail;
-    const extra = [];
+  const taskOf = (id) => model.sections.flatMap((s) => s.tasks).find((task) => task.id === id);
+  // The one command a row shows beside Attach. The deck lists a conflict or failing checks ahead of Merge.
+  const nextStep = (task) => task.actions.find((action) => action.primary);
+
+  // What a task offers under More: the rest of what the deck allows, and where else it can be opened.
+  function taskItems(task) {
+    if (!task) return [];
+    const items = task.actions.filter((action) => action !== nextStep(task))
+      .map((action) => ({ label: action.label, run: () => send("act", { id: task.id, action: action.name }) }));
+    if (task.pr) items.push({ label: "Open pull request", icon: "git-pull-request", run: () => send("openPullRequest", { id: task.id }) });
+    if (task.worktree) items.push({ label: "Open worktree in new window…", icon: "folder-opened", run: () => send("openWorktree", { id: task.id }) });
+    return items;
+  }
+
+  // A control of one task: a new snapshot finds it again by its key, wherever the task's row has moved.
+  function keyedTo(task, name, control) {
+    control.dataset.key = `${name}-${task.id}`;
+    control.dataset.task = String(task.id);
+    return control;
+  }
+
+  // A task's title, which opens its page and marks its row.
+  function opener(task, title) {
+    const open = keyedTo(task, "open", button(`#${task.id} ${task.title}`, () => {
+      selected = task.id;
+      save({ selected });
+      send("openTask", { id: task.id });
+      render();
+    }, { kind: "link", title }));
+    if (task.id === selected) open.setAttribute("aria-current", "true");
+    return open;
+  }
+
+  function taskButtons(task) {
     const buttons = [];
-    if (task.attach) buttons.push(button("Attach", () => send("attach", { id: task.id }), { kind: task.waiting ? "" : "secondary", icon: "terminal" }));
-    for (const action of task.actions) {
-      if (action.primary) buttons.push(button(action.label, () => send("act", { id: task.id, action: action.name }), { kind: "secondary" }));
-      else extra.push({ label: action.label, run: () => send("act", { id: task.id, action: action.name }) });
-    }
-    if (task.pr) extra.push({ label: "Open pull request", icon: "git-pull-request", run: () => send("openPullRequest", { id: task.id }) });
-    if (task.worktree) extra.push({ label: "Open worktree in new window…", icon: "folder-opened", run: () => send("openWorktree", { id: task.id }) });
-    if (extra.length) {
-      const more = button(`More for task #${task.id}`, (event) => menu(/** @type {any} */ (event.currentTarget), extra, `Task #${task.id}`),
-                          { kind: "icon", icon: "ellipsis" });
+    if (task.attach) buttons.push(keyedTo(task, "attach", button("Attach", () => send("attach", { id: task.id }),
+      { kind: task.waiting ? "" : "secondary", icon: "terminal", title: `Attach to task #${task.id} in a terminal` })));
+    const next = nextStep(task);
+    if (next) buttons.push(keyedTo(task, `act-${next.name}`, button(next.label, () => send("act", { id: task.id, action: next.name }))));
+    if (taskItems(task).length) {
+      const name = `More for task #${task.id}`;
+      const more = keyedTo(task, "more", button(name, (event) => openMenu(event.currentTarget, () => taskItems(taskOf(task.id)), `Task #${task.id}`),
+                                                { kind: "icon", icon: "ellipsis" }));
       more.setAttribute("aria-haspopup", "menu");
-      more.dataset.key = `more-${task.id}`;
       buttons.push(more);
     }
-    const open = button(task.title, () => send("openTask", { id: task.id }), { kind: "link" });
-    open.dataset.key = `open-${task.id}`;
-    return el("li", { class: "card", "data-tone": tone },
-      el("p", { class: "card-title" }, el("span", { class: "num", text: `#${task.id}` }), open),
-      el("p", { class: "card-status", "data-tone": tone }, icon(task.icon.id), el("span", { text: task.status })),
-      el("p", { class: "card-facts" }, el("span", { text: task.project }), el("span", { text: task.kind }),
-        task.issue ? el("span", { text: `issue #${task.issue}` }) : null,
-        el("span", { title: fullTime(task.updated), text: relTime(task.updated) })),
-      task.said ? el("pre", { class: "said", "data-tone": tone, tabindex: "0", "aria-label": `What task #${task.id} said`, text: task.said }) : null,
-      buttons.length ? el("div", { class: "card-actions" }, buttons) : null);
+    return buttons;
+  }
+
+  function row(task) {
+    const tone = task.icon.rail;
+    const buttons = taskButtons(task);
+    const facts = [task.project, task.kind, task.issue ? `issue #${task.issue}` : ""].filter(Boolean).join(", ");
+    return el("li", { class: "task-row", "data-tone": tone, "data-selected": task.id === selected },
+      icon(task.icon.id), opener(task, facts), el("span", { class: "when", title: fullTime(task.updated), text: relTime(task.updated) }),
+      el("div", { class: "task-line" }, el("span", { class: "task-status", text: task.status }),
+        buttons.length ? el("span", { class: "task-actions" }, buttons) : null),
+      task.said ? keyedTo(task, "said", el("pre", { class: "said", tabindex: "0", role: "group", "aria-label": `What task #${task.id} said`, text: task.said })) : null);
   }
 
   const EMPTY = {
@@ -244,7 +275,7 @@
       // An empty section stays, closed, so the order of the sidebar never shifts.
       if (!s.tasks.length) return section(s.id, s.label, { count: 0, open: false, body: [el("p", { class: "empty", text: EMPTY[s.id] })] });
       return section(s.id, s.label, { count: s.tasks.length, tone: s.id === "needs" ? "ask" : null,
-                                      body: [el("ul", { class: "cards" }, s.tasks.map(card))] });
+                                      body: [el("ul", { class: "tasks" }, s.tasks.map(row))] });
     });
   }
 
@@ -258,9 +289,8 @@
       const q = query.trim().toLowerCase();
       const hits = finished.filter((t) => !q || `#${t.id} ${t.title} ${t.project} ${t.stateLabel}`.toLowerCase().includes(q));
       list.replaceChildren(...hits.slice(0, doneShown).map((t) => {
-        const open = button(`#${t.id} ${t.title}`, () => send("openTask", { id: t.id }), { kind: "link", title: `${t.stateLabel}: ${t.title}` });
-        open.dataset.key = `done-${t.id}`;
-        return el("li", { class: "done-row", "data-tone": t.icon.rail === "done" && t.state === "merged" ? "good" : "done" },
+        const open = opener(t, `${t.stateLabel}: ${t.title}`);
+        return el("li", { class: "done-row", "data-selected": t.id === selected, "data-tone": t.icon.rail === "done" && t.state === "merged" ? "good" : "done" },
           el("span", { class: `codicon codicon-${t.icon.id.replace(/~.*/, "")}`, title: t.stateLabel, "aria-label": t.stateLabel, role: "img" }),
           open, el("span", { class: "when", title: fullTime(t.updated), text: relTime(t.updated) }),
           // What its state does not say, such as the parent a merge left open and why.
@@ -298,21 +328,33 @@
     if (!model) return;
     // Read before the render takes the box off the page, which forgets where it was scrolled.
     const was = noted, at = was ? was.scrollTop : 0;
+    const read = new Map([...root.querySelectorAll(".said")].filter((said) => !said.closest("[hidden]"))
+      .map((said) => [said.dataset.key, { text: said.textContent, top: said.scrollTop }]));
+    if (selected && !taskOf(selected)) {
+      selected = null;
+      save({ selected });
+    }
     keepFocus(root, () => {
       const m = model;
       const urgent = setupUrgent(m.deck);
       if (!content.isConnected) root.replaceChildren(content, footer);
-      content.replaceChildren(...[deckStrip(m.deck, m.github || {}), urgent ? setup(m.deck) : null, ...tasks(m), done(m), others(m.deck),
+      content.replaceChildren(...[deckStrip(m.deck), urgent ? setup(m.deck) : null, ...tasks(m), done(m), others(m.deck),
                                   urgent ? null : setup(m.deck)].filter(Boolean));
       footer.replaceChildren(...[limits(m.deck), controls(m)].filter(Boolean));
       root.setAttribute("aria-busy", "false");
     }, { panes: ".content, .footer" });
-    // An open menu offers what applied when it opened. One that no longer does is closed, onto the new More.
-    if (deckOpen?.node.isConnected && deckOpen.names !== names(deckItems(model.deck, model.github || {}))) closeMenu();
+    // An open menu offers what applied when it opened. One that no longer does is closed, onto its button.
+    if (opened?.node.isConnected && opened.names !== names(opened.items())) {
+      closeMenu(false);
+      successor(root, opened.anchor)?.focus();
+    }
     // The notes' box is new each time: the same notes stay where they were being read.
     if (was && noted && noted.textContent === was.textContent) noted.scrollTop = at;
-    // What a session asks comes last: show the end of it.
-    root.querySelectorAll(".said").forEach((said) => { said.scrollTop = said.scrollHeight; });
+    // What a session asks comes last: show the end of it, unless it was being read.
+    root.querySelectorAll(".said").forEach((said) => {
+      const before = read.get(said.dataset.key);
+      said.scrollTop = before && before.text === said.textContent ? before.top : said.scrollHeight;
+    });
   }
 
   window.addEventListener("message", (event) => {

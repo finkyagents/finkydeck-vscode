@@ -205,7 +205,17 @@
     return middle >= view.top && middle <= view.bottom;
   }
 
-  // Re-render without losing the keyboard's place: the element focused before, found again by its key. `panes`
+  // The control that stands for `node` after a render: the one with its key; else the title of the task it acted on
+  // (`data-task`); or, where a closed section hides that, the section's heading.
+  function successor(root, node) {
+    const keyed = (name) => (name ? root.querySelector(`[data-key="${CSS.escape(name)}"]`) : null);
+    const { key, task } = node.dataset;
+    const next = keyed(key) || keyed(task && `open-${task}`);
+    const closed = next && next.closest("[hidden]");
+    return (closed && keyed(`${closed.id}-toggle`)) || next;
+  }
+
+  // Re-render without losing the keyboard's place: the element focused before, or its successor. `panes`
   // selects the scrolling elements that outlive the render: they stay where they are scrolled, unless the render
   // moves the focused element out of sight.
   function keepFocus(root, render, { panes = "" } = {}) {
@@ -222,7 +232,7 @@
       heir.setAttribute("aria-expanded", "true");
     }
     if (!key) return;
-    const again = /** @type {any} */ (keyed(key) || document.getElementById(key));
+    const again = /** @type {any} */ (successor(root, active) || document.getElementById(key));
     if (again) {
       again.focus({ preventScroll: Boolean(panes) });
       if (seen && !inSight(again, panes)) again.scrollIntoView({ block: "nearest" });
@@ -230,5 +240,5 @@
     }
   }
 
-  window.DeckUI = { vscode, el, append, icon, button, meter, relTime, fullTime, menu, closeMenu, toast, save, load, section, send, keepFocus };
+  window.DeckUI = { vscode, el, append, icon, button, meter, relTime, fullTime, menu, closeMenu, toast, save, load, section, send, keepFocus, successor };
 })();
