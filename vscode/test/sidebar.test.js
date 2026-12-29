@@ -40,13 +40,15 @@ class Node {
   focus() { this.page.activeElement = this; }
   /** @returns {any} */
   closest(/** @type {string} */ selector) {
-    return selector.split(", ").includes(`.${this.attributes.class}`) ? this : this.parent && this.parent.closest(selector);
+    const fits = (/** @type {string} */ one) => (one === "[hidden]" ? "hidden" in this.attributes : one === `.${this.attributes.class}`);
+    return selector.split(", ").some(fits) ? this : this.parent && this.parent.closest(selector);
   }
   getBoundingClientRect() { return { left: 0, top: 0, bottom: 0 }; }
   adopt(/** @type {any[]} */ nodes) { return nodes.map((n) => (n instanceof Node ? Object.assign(n, { parent: this }) : n)); }
   contains(/** @type {any} */ node) { return find(this, (n) => n === node).length > 0; }
   querySelector(/** @type {string} */ selector) { return find(this, (n) => selector === `[data-key="${n.dataset.key}"]`)[0] || null; }
-  querySelectorAll() { return []; }
+  querySelectorAll(/** @type {string} */ selector) { return ofClass(this, selector.slice(1)); }
+  get id() { return this.attributes.id || ""; }
 }
 
 // Every element under `node` that `wanted` accepts, in the order of the page.
@@ -135,7 +137,7 @@ test("the tasks come right after the deck's state, and usage, the board and New 
   assert.deepEqual(sections(content), ["needs", "working", "queued"]);
   assert.deepEqual(sections(footer), ["limits"]);
   assert.ok(named(footer, "Open board") && named(footer, "New task"));
-  assert.match(ofClass(content, "card")[0].textContent, /Pick a provider.*Claude needs your answer.*Attach/s);
+  assert.match(ofClass(content, "task-row")[0].textContent, /Pick a provider.*Claude needs your answer.*Attach/s);
 });
 
 test("usage starts closed, shows every reading when opened, and stays as it was left when the deck is read again", () => {
@@ -338,6 +340,129 @@ test("the deck's version, uptime, connection and pid are in Deck details, closed
   named(details(), "Deck details").click();
   view.show(snapshot());
   assert.ok(!("hidden" in body().attributes), "it stays open when the deck is read again");
+});
+
+// Rows of made-up tasks: one that asks, one to accept, one at work.
+const READY = { id: 39, title: "Add rate limiting", project: "app", kind_label: "Development", issue: 18, state: "ready", needs_you: true,
+                status: "Ready: tests pass", updated: NOW - 1500, actions: ["accept", "revise", "reject"], worktree: "/tmp/t39" };
+const BUSY = { id: 42, title: "Move the settings page", state: "working", status: "Working", attachable: true, session_id: "aa8b4bdc",
+               updated: NOW - 300, actions: ["reject"] };
+const PR = { id: 37, title: "Retry deliveries", state: "pr_open", needs_you: true, status: "Pull request open", updated: NOW - 5400,
+             pr: "https://github.com/acme/app/pull/88" };
+const rowOf = (/** @type {any} */ view, /** @type {number} */ id) =>
+  [...ofClass(view.root, "task-row"), ...ofClass(view.root, "done-row")].find((row) => row.textContent.includes(`#${id} `));
+const titleOf = (/** @type {any} */ view, /** @type {number} */ id) => ofClass(rowOf(view, id), "link-btn")[0];
+const marked = (/** @type {any} */ view) => find(view.root, (n) => "data-selected" in n.attributes)
+  .map((row) => [Number(row.textContent.match(/#(\d+)/)[1]), find(row, (n) => n.attributes["aria-current"] === "true").length]);
+const taskMenu = (/** @type {any} */ view, /** @type {number} */ id) => {
+  named(rowOf(view, id), `More for task #${id}`).click();
+  return items(openMenu(view));
+};
+
+test("a task's row has its title, age, status and icon, and leaves the rest to the title's tooltip", () => {
+  const view = drawn({ tasks: [READY] });
+  const row = rowOf(view, 39);
+  assert.match(row.textContent, /#39 Add rate limiting .*Ready: tests pass/s);
+  assert.doesNotMatch(row.textContent, /Development|issue #18/);
+  assert.equal(titleOf(view, 39).attributes.title, "app, Development, issue #18");
+  assert.equal(ofClass(row, "codicon-pass").length, 1);
+  assert.equal(ofClass(row, "when").length, 1);
+});
+
+test("a title opens its task and marks that row alone; Attach and More do neither", () => {
+  const view = drawn({ tasks: [WAITING, READY, BUSY] });
+  assert.deepEqual(marked(view), []);
+  for (const id of [41, 39, 42]) {
+    const before = view.sent.length;
+    titleOf(view, id).click();
+    assert.deepEqual(view.sent.slice(before), [{ command: "openTask", id }]);
+    assert.deepEqual(marked(view), [[id, 1]]);
+  }
+  const before = view.sent.length;
+  named(rowOf(view, 41), "Attach").click();
+  taskMenu(view, 39);
+  assert.deepEqual(view.sent.slice(before), [{ command: "attach", id: 41 }]);
+  assert.deepEqual(marked(view), [[42, 1]]);
+});
+
+test("the mark and the keyboard stay on a task as rows move, and a row that goes takes its mark along", () => {
+  const view = drawn({ tasks: [WAITING, { ...WAITING, id: 40, updated: NOW - 90 }] });
+  titleOf(view, 40).click();
+  named(rowOf(view, 40), "Attach").focus();
+  view.show(snapshot({ tasks: [WAITING, { ...WAITING, id: 40, updated: NOW }] }));
+  assert.match(ofClass(view.root, "task-row")[0].textContent, /#40/, "it is first now");
+  assert.deepEqual(marked(view), [[40, 1]]);
+  assert.equal(view.document.activeElement, named(rowOf(view, 40), "Attach"));
+  view.show(snapshot({ tasks: [{ ...merged(40, "Merged"), updated: NOW }] }));
+  assert.deepEqual(marked(view), [[40, 1]], "in Done it is still the task that was opened");
+  view.show(snapshot({ tasks: [WAITING] }));
+  view.show(snapshot({ tasks: [WAITING, { ...WAITING, id: 40 }] }));
+  assert.deepEqual(marked(view), []);
+});
+
+test("the keyboard moves to a task's title when its control goes, and to the heading of a closed section it moved to", () => {
+  const view = drawn({ tasks: [WAITING, READY] });
+  named(rowOf(view, 41), "Attach").focus();
+  view.show(snapshot({ tasks: [{ ...WAITING, attachable: false }, READY] }));
+  assert.equal(view.document.activeElement, titleOf(view, 41));
+  view.show(snapshot({ tasks: [merged(41, "Merged"), READY] }));
+  assert.equal(view.document.activeElement.dataset.key, "section-done-toggle");
+});
+
+for (const [actions, direct, rest] of /** @type {const} */ ([[["resolve", "fix", "merge"], "Resolve", ["Fix checks", "Merge"]],
+  [["fix", "merge"], "Fix checks", ["Merge"]], [["merge"], "Merge", []]])) {
+  test(`a pull request that allows ${actions.join(", ")} shows ${direct} on its row and the rest under More`, () => {
+    const view = drawn({ tasks: [{ ...PR, actions }] });
+    assert.deepEqual(buttons(ofClass(rowOf(view, 37), "task-actions")[0]).filter(Boolean), [direct]);
+    assert.deepEqual(taskMenu(view, 37), [...rest, "Open pull request"]);
+  });
+}
+
+test("each command of a task's menu sends what the extension allows, and no other is offered", () => {
+  const view = drawn({ tasks: [READY, BUSY] });
+  assert.deepEqual(taskMenu(view, 39), ["Send back", "Reject", "Open worktree in new window…"]);
+  named(openMenu(view), "Reject").click();
+  assert.deepEqual(view.sent.at(-1), { command: "act", id: 39, action: "reject" });
+  assert.ok(model.sidebarMessage(view.sent.at(-1), { tasks: [READY] }));
+  assert.deepEqual(taskMenu(view, 42), ["Reject"]);
+});
+
+test("a task's menu stays open while its commands stay the same, and closes onto its row when they change", () => {
+  const view = drawn({ tasks: [{ ...PR, actions: ["fix", "merge"] }] });
+  taskMenu(view, 37);
+  const menu = openMenu(view);
+  view.show(snapshot({ tasks: [{ ...PR, actions: ["fix", "merge"], updated: NOW }] }));
+  assert.equal(openMenu(view), menu);
+  view.show(snapshot({ tasks: [{ ...PR, actions: ["merge"] }] }));
+  assert.ok(!openMenu(view));
+  assert.equal(view.document.activeElement, named(rowOf(view, 37), "More for task #37"));
+  taskMenu(view, 37);
+  view.show(snapshot({ tasks: [{ ...PR, pr: null, actions: ["merge"] }] }));
+  assert.equal(view.document.activeElement, titleOf(view, 37), "a row with nothing more to offer has no More");
+});
+
+test("a question can be scrolled by keyboard, and stays where it is being read until it changes", () => {
+  const view = drawn();
+  const said = () => ofClass(view.root, "said")[0];
+  assert.deepEqual([said().attributes.tabindex, said().attributes.role, said().attributes["aria-label"]], ["0", "group", "What task #41 said"]);
+  said().scrollTop = 7;
+  said().focus();
+  view.show(snapshot());
+  assert.equal(said().scrollTop, 7);
+  assert.equal(view.document.activeElement, said());
+  view.show(snapshot({ tasks: [{ ...WAITING, asked: "Another?" }] }));
+  assert.notEqual(said().scrollTop, 7);
+});
+
+test("rows keep the order of urgency, each section its count, and Done its search", () => {
+  const view = drawn({ tasks: [PR, READY, BUSY, WAITING, merged(7, "Merged"), merged(8, "Merged")].map((t) => ({ actions: [], ...t })) });
+  assert.deepEqual(ofClass(view.root, "task-row").map((row) => Number(row.textContent.match(/#(\d+)/)[1])), [41, 39, 37, 42]);
+  assert.deepEqual(ofClass(view.content, "count").map((n) => n.textContent), ["3", "1", "0", "2"]);
+  assert.match(view.content.textContent, /Nothing is queued/);
+  const search = find(view.root, (n) => n.attributes.id === "done-search")[0];
+  search.value = "#8";
+  search.heard.input();
+  assert.deepEqual(ofClass(view.root, "done-row").map((row) => row.textContent.match(/#\d+/)[0]), ["#8"]);
 });
 
 // A page laid out in blocks: each child of what scrolls is 200 high in a window of 400, and what is in it lies where

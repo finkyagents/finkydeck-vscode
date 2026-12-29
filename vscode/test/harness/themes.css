@@ -55,6 +55,7 @@ html.theme-dark {
   --vscode-list-activeSelectionBackground: #04395e;
   --vscode-list-activeSelectionForeground: #ffffff;
   --vscode-list-dropBackground: #383b3d;
+  --vscode-list-inactiveSelectionBackground: #37373d;
   --vscode-menu-background: #1f1f1f;
   --vscode-menu-border: #454545;
   --vscode-menu-foreground: #cccccc;
@@ -122,6 +123,7 @@ html.theme-light {
   --vscode-list-activeSelectionBackground: #e8e8e8;
   --vscode-list-activeSelectionForeground: #000000;
   --vscode-list-dropBackground: #d6ebff;
+  --vscode-list-inactiveSelectionBackground: #e4e6f1;
   --vscode-menu-background: #ffffff;
   --vscode-menu-border: #cecece;
   --vscode-menu-foreground: #3b3b3b;
@@ -269,6 +271,7 @@ html.theme-hc-light {
   --vscode-dropdown-foreground: #292929;
   --vscode-list-hoverBackground: #0f4a851a;
   --vscode-list-activeSelectionBackground: #0f4a851a;
+  --vscode-list-inactiveSelectionBackground: #0f4a851a;
   --vscode-menu-background: #ffffff;
   --vscode-menu-border: #0f4a85;
   --vscode-menu-foreground: #292929;
