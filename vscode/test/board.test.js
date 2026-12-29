@@ -147,7 +147,8 @@ function tab(/** @type {string} */ key, /** @type {(method: string, route: strin
                 addEventListener: (/** @type {string} */ name, /** @type {Function} */ fn) => name === "keydown" && heard.add(fn),
                 removeEventListener: (/** @type {string} */ _name, /** @type {Function} */ fn) => heard.delete(fn) },
     acquireVsCodeApi: () => ({ getState: () => kept, setState: (/** @type {any} */ state) => { kept = state; }, postMessage: (/** @type {any} */ message) => receive(message) }),
-    addEventListener: (/** @type {string} */ _name, /** @type {any} */ heard) => { toView = heard; }, CSS: { escape: String }, setTimeout: (/** @type {() => void} */ run) => timers.push(run), clearTimeout() {},
+    addEventListener: (/** @type {string} */ _name, /** @type {any} */ heard) => { toView = heard; }, CSS: { escape: String }, setTimeout: (/** @type {() => void} */ run) => timers.push(run),
+    clearTimeout: (/** @type {number} */ id) => { if (id) timers[id - 1] = () => {}; },
   });
   context.window = context;
   const listener = () => ({ dispose() {} });
@@ -943,6 +944,17 @@ test("the board counts the cards that need you and shows only them, with the oth
   await board.press("needs");
   await board.press("filters-clear"); // offered for the toggle alone too
   assert.deepEqual([board.toggle()[1], board.state().filter.needs, board.at("filters-clear")], ["false", false, null]);
+});
+
+test("Clear filters drops a search still waiting to be applied", async (t) => {
+  const board = await needTab(t, { filter: { needs: true } });
+  const search = board.at("board-search");
+  search.value = "rotate";
+  search.on.input();
+  await board.press("filters-clear");
+  for (const run of board.timers) run();
+  await board.settle();
+  assert.deepEqual([board.state().filter.q, board.toggle()], ["", ["2 need you", "false", [12, 18, 24, 30], "4"]]);
 });
 
 test("the count follows a task's need of you though its state stays the same, and a card that leaves puts the keyboard on the toggle", async (t) => {
