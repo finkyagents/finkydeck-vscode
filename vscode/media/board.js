@@ -592,6 +592,10 @@
     return toggle;
   }
 
+  // The search's pause before it applies. It outlives the toolbar, so that Clear filters can end one begun on a field
+  // that a render has since replaced.
+  let typing = null;
+
   function header() {
     const v = shown.view;
     const f = filter();
@@ -601,7 +605,6 @@
     pick.value = shown.key;
     const search = el("input", { class: "input", type: "search", placeholder: "Search by number or title", "aria-label": "Search cards",
                                  "data-key": "board-search", value: f.q || "", autocomplete: "off" });
-    let typing = null;
     search.addEventListener("input", () => {
       // The board matches by 200 characters of the trimmed text. A maxlength would count the spaces around it.
       const query = search.value.trim();
@@ -617,6 +620,7 @@
     const applied = appliedFilters(offered);
     const clear = f.q || f.needs || applied.length ? keyed(button("Clear filters", () => {
       focusOn("filters");
+      clearTimeout(typing);
       setFilter({ q: "", assignee: "", kind: "", priority: "", milestone: "", epic: "", needs: false });
     }, { kind: "link" }), "filters-clear") : null;
     const synced = el("span", { title: shown.error || (shown.synced ? `Read from GitHub ${fullTime(shown.synced)}` : ""), "data-stale": shown.stale || null },
