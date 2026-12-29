@@ -871,7 +871,7 @@ const mine = (/** @type {number} */ number, /** @type {any} */ more = {}) => ({ 
   url: `https://github.com/solo/notes/issues/${number}`, actions: ["research", "dev", "decision", "move", "priority"], ...more });
 const work = (/** @type {any} */ more) => ({ id: 45, project: "notes", issue: 2, state: "working", state_label: "Working", status: "Working", ...more });
 async function cardDrawer(/** @type {any} */ t, /** @type {any[]} */ rows, /** @type {any[]} */ tasks = [], /** @type {any} */ runner = {}) {
-  const now = { rows, tasks, fields: day.fields, reread: /** @type {any[] | null} */ (null) }, sent = /** @type {any[]} */ ([]), asked = /** @type {string[]} */ ([]);
+  const now = { rows, tasks, fields: day.fields, reread: /** @type {any[] | null} */ (null), onBoardRead: () => {} }, sent = /** @type {any[]} */ ([]), asked = /** @type {string[]} */ ([]);
   Object.assign(vscode, { ProgressLocation: {}, Uri: { ...vscode.Uri, parse: String }, env: { openExternal: (/** @type {string} */ url) => sent.push(["open", url]) } });
   Object.assign(vscode.window, {
     withProgress: (/** @type {any} */ _options, /** @type {() => any} */ start) => start(), showInformationMessage: async () => undefined,
@@ -879,12 +879,18 @@ async function cardDrawer(/** @type {any} */ t, /** @type {any[]} */ rows, /** @
   });
   const shown = tab("solo/4", async (method, route, body) => {
     if (route === "/api/boards") return { boards: [], problems: [] };
-    if (method === "GET") return structuredClone({ ...soloBoard(...now.rows), fields: now.fields });
+    if (method === "GET") {
+      now.onBoardRead();
+      return structuredClone({ ...soloBoard(...now.rows), fields: now.fields });
+    }
     sent.push([route, body]);
     return { row: now.rows.find((row) => row.item === body.item), id: 46 };
   }, {}, { state: () => ({ tasks: now.tasks, projects: [], runner }), openTask: (/** @type {any} */ task) => sent.push(["task", task.id]),
            attach: (/** @type {any} */ id) => sent.push(["attach", id]),
-           refresh: async () => { now.tasks = now.reread || now.tasks; } });
+           refresh: async () => {
+             now.tasks = now.reread || now.tasks;
+             shown.host.stateChanged(); // as the extension does after each read of the tasks
+           } });
   t.after(shown.dispose);
   await shown.settle();
   const text = (/** @type {any} */ node) => node.textContent.replace(/\s+/g, " ").trim();
@@ -954,6 +960,16 @@ test("Refresh reads the tasks again with the board, so a task rejected since no 
   assert.deepEqual(card.row(), ["Review task", "More"]);
   card.sent.length = 0;
   Object.assign(card.now, { reread: [work({ state: "rejected", status: "Rejected" })] });
+  await card.refresh();
+  assert.deepEqual(card.row(), ["Implement", "More"]);
+});
+
+test("a task rejected while Refresh reads does not outlive the board that already allows a run", async (t) => {
+  const ready = work({ state: "ready", status: "Ready to accept" });
+  const card = await cardDrawer(t, [mine(2, { labels: ["kind:implementation"] })], [ready]);
+  await card.open(2);
+  // Rejected just before the board is read: a read of the tasks made earlier still has it ready.
+  card.now.onBoardRead = () => { card.now.reread = [work({ state: "rejected", status: "Rejected" })]; };
   await card.refresh();
   assert.deepEqual(card.row(), ["Implement", "More"]);
 });

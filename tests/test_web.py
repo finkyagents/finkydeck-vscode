@@ -1297,10 +1297,20 @@ class UsageTest(ApiTest):
         with patch.dict(web.STATUS, hold="session window at 96% used", missing=[]):
             said = {task["title"]: task["queue_reason"] for task in web.state_view(self.cfg)["tasks"]}
             self.assertEqual(said, {"On Claude": "Waiting for Claude usage: session window at 96% used.",
-                                    "On Copilot": "Starts on the next pass, within 20 seconds."})
+                                    "On Copilot": "Queued tasks take free slots in order, at a pass every 20 seconds."})
             self.cfg["max_parallel"] = 0
             said = [task["queue_reason"] for task in web.state_view(self.cfg)["tasks"]]
             self.assertEqual(said, ["Waiting for a free slot: 0 of 0 in use."] * 2)
+
+    def test_a_queued_task_is_not_promised_the_next_pass_while_another_may_take_the_slot(self):
+        self.cfg["max_parallel"] = 1
+        tasks.add(self.cfg, "demo", "dev", "First", "Do it")
+        tasks.add(self.cfg, "demo", "dev", "Second", "Do it")
+        with patch.dict(web.STATUS, hold=None, missing=[]):
+            view = web.state_view(self.cfg)
+        self.assertEqual([task["queue_reason"] for task in view["tasks"]],
+                         ["Queued tasks take free slots in order, at a pass every 20 seconds."] * 2)
+        self.assertEqual(view["runner"]["queue_reason"], "Starts on the next pass, within 20 seconds.")
 
     def test_a_task_waits_held_while_the_only_copy_of_its_agent_cannot_be_given_a_prompt(self):
         self.roles("copilot", "")
