@@ -110,6 +110,26 @@ class ApiTest(ProjectTest):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def watch_requests(self):
+        """Count the requests the handler is done with, for handled()."""
+        finished, handle = threading.Semaphore(0), web.Handler.handle_one_request
+
+        def done(handler):
+            try:
+                handle(handler)
+            finally:
+                finished.release()
+        patcher = patch.object(web.Handler, "handle_one_request", done)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.finished = finished
+
+    def handled(self, count):
+        """Wait until `count` requests are done with: a handler logs some lines, and reads SLOW, after its answer, which
+        the client may read first."""
+        for _ in range(count):
+            self.assertTrue(self.finished.acquire(timeout=5))
+
     def connect(self, server):
         """An HTTP connection to web.Handler, which answers on the other end of a socket pair in a thread
         of its own, as the server would on a connection to 127.0.0.1."""
@@ -1729,7 +1749,15 @@ class RefusedActionTest(ApiTest):
 
     def setUp(self):
         super().setUp()
-        self.call = self.api()
+        self.watch_requests()
+        call = self.api()
+
+        def done(*args, **kwargs):
+            answer = call(*args, **kwargs)
+            self.handled(1)  # a refusal's line is written after its answer
+            return answer
+        done.server = call.server
+        self.call = done
         self.task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
 
     def deny(self, project, *lines):
@@ -1762,6 +1790,19 @@ class RefusedActionTest(ApiTest):
                          "`git push` failed: remote: no remote: rules end")
         self.assertEqual(self.refused("one\n" + "x" * 400), "one " + "x" * 296)
         self.assertEqual(self.refused("y" * 300), "y" * 300)
+
+    def test_a_slow_refusal_is_still_one_line(self):
+        with patch("deck.web.SLOW", 0):
+            self.assertRegex(self.refused("too slow"), r"^too slow \(took [0-9]+\.[0-9] s\)$")
+
+    def test_a_refusal_whose_client_had_gone_is_still_one_line(self):
+        with patch.object(web.Handler, "end_headers", side_effect=BrokenPipeError), \
+                self.assertRaises(http.client.RemoteDisconnected):
+            self.call("/api/task/1/accept", "POST")
+        self.handled(1)
+        line, = self.logged
+        self.assertRegex(line, r'^"POST /api/task/1/accept" 409 Task 1 is queued; this needs ready '
+                               r"\(took [0-9]+\.[0-9] s; the client had gone before the answer\)$")
 
     def test_every_refused_post_says_why_and_a_refused_read_or_unknown_call_stays_as_it_was(self):
         self.assertEqual(self.refused("No such card", "/api/board/move", "deck.board.move"), "No such card")
@@ -1812,6 +1853,24 @@ class RefusedActionTest(ApiTest):
         self.deny("other", "acme")
         self.assertEqual(self.refused("no acme/secret-repo here"), "no «redacted:deny-list demo.txt» here")
 
+    def test_a_deny_list_match_that_overlaps_a_secret_is_hidden_whole(self):
+        mark = "«redacted:deny-list demo.txt»"
+        self.deny("demo", "acme/secret-repo password=hunter2")
+        self.assertEqual(self.refused("no acme/secret-repo password=hunter2 here"), f"no {mark} here")
+        self.deny("demo", "secret-repo password=hun")  # it ends inside the secret
+        self.assertEqual(self.refused("no acme/secret-repo password=hunter2 here"),
+                         f"no acme/{mark}«redacted:assignment» here")
+        self.deny("demo", "ter2 at acme")  # it starts inside one
+        self.assertEqual(self.refused("password=hunter2 at acme"), f"password=«redacted:assignment»{mark}")
+        secret = "ghp_" + "a1B2" * 9
+        self.deny("demo", f"secret-repo {secret}")
+        self.assertEqual(self.refused(f"no secret-repo {secret}"), f"no {mark}")
+
+    def test_a_pattern_that_cannot_be_compiled_does_not_stop_the_answer(self):
+        for broken in ("a{99999999999}", "(" * 100_000 + ")" * 100_000):
+            self.deny("demo", "secret-repo", broken)
+            self.assertEqual(self.refused("no secret-repo"), "no «redacted:deny-list demo.txt»")
+
     def test_a_pattern_that_matches_no_text_of_its_own_hides_the_reason(self):
         self.deny("demo", "(?=.*secret-repo)")
         self.assertEqual(self.refused("to secret-repo\nfailed"), "«redacted:deny-list demo.txt»")
@@ -1832,13 +1891,10 @@ class RefusedActionTest(ApiTest):
         path = config.HOME / "deny" / "demo.txt"
         self.assertEqual(self.refused(held.exception), f"Line 2 of the deny list {path} is not a regular expression"[:300])
 
-    def test_a_reason_that_cannot_be_checked_is_left_out(self):
+    def test_a_reason_that_cannot_be_checked_is_left_out_and_no_path_is_logged(self):
         self.deny("demo", "")
-        path = config.HOME / "deny" / "demo.txt"
-        path.write_bytes(b"secret-repo\n\xff\n")
-        logged = self.refused("no secret-repo")
-        self.assertTrue(logged.startswith("Reason left out. Could not read the deny list "), logged)
-        self.assertNotIn("secret-repo", logged)
+        (config.HOME / "deny" / "demo.txt").write_bytes(b"secret-repo\n\xff\n")
+        self.assertEqual(self.refused("no secret-repo"), "Reason left out. The deny lists could not be checked")
 
     def test_a_public_project_without_a_deny_list_logs_that_it_has_none(self):
         self.public()
@@ -1850,23 +1906,7 @@ class SlowRequestTest(ApiTest):
 
     def setUp(self):
         super().setUp()
-        finished, handle = threading.Semaphore(0), web.Handler.handle_one_request
-
-        def handled(handler):
-            try:
-                handle(handler)
-            finally:
-                finished.release()
-        patcher = patch.object(web.Handler, "handle_one_request", handled)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        self.finished = finished
-
-    def handled(self, count):
-        """Wait until `count` requests are done with: a handler reads SLOW after its answer, which the client may read
-        first, so SLOW is changed back only after this."""
-        for _ in range(count):
-            self.assertTrue(self.finished.acquire(timeout=5))
+        self.watch_requests()
 
     def lines(self, count):
         """The lines logged, once there are `count`: each is written after its answer, which the client may read first."""
