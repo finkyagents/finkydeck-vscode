@@ -107,6 +107,9 @@ body { background: var(--vscode-editor-background); overflow: hidden; }
 .bcard-top { display: flex; flex-wrap: wrap; min-width: 0; align-items: center; gap: 0 var(--space-2); color: var(--muted); font-size: 0.9em; }
 .bcard-top .repo { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bcard-top .kind { min-width: 0; overflow-wrap: anywhere; }
+/* The area's chip is a block, not the kit's flex box, so that a long name ends in an ellipsis. Its title and the drawer
+   have it whole. */
+.bcard-top .area { display: inline-block; min-width: 0; max-width: min(100%, 14em); }
 .bcard-top .priority { flex: none; max-width: 100%; margin-left: auto; display: inline-flex; align-items: center; gap: var(--space-1); color: var(--vscode-foreground); }
 .bcard-top .priority .codicon { font-size: 14px; color: var(--tone); }
 .bcard-title { font-weight: 600; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }

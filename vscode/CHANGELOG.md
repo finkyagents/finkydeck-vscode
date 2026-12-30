@@ -18,8 +18,9 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   the tests are.
   See [The review beside the tests](../docs/workflows.md#the-review-beside-the-tests).
 - A Projects board can name the single-select field that holds a ticket's area, in a `[board_area."<owner>/<number>"]`
-  table of `config.toml`. `GET /api/board` then gives each card's area, and `POST /api/board/area` sets or clears it. The
-  board tab does not show areas yet, but says so when the board has no field of that name. See
+  table of `config.toml`. Each card on the board then shows its area as a chip, and its drawer lists it, with **No area**
+  for a ticket that has none. A board that names no such field looks as before, and one that has no field of the name says
+  so above its cards. `GET /api/board` gives each card's area, and `POST /api/board/area` sets or clears it. See
   [Board area](../docs/settings.md#board-area) and [A ticket's area](../docs/board.md#a-tickets-area).
 - With more than one project in the deck, every task in the sidebar names its project, and **Working** and **Queued** group
   their tasks under a heading for each project, with a line in the project's colour. **Needs you** stays one list, the most

@@ -74,7 +74,8 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   moves a card to, where it has another name (`merged` under [Board status](settings.md#board-status)).
 - **A card** has a top line with its number, its kind (or its issue type, where it has no kind) and its priority, then
   its title and one status line. On a board of several repositories the top line names the card's, with the owner where
-  two share a name. A card with no priority shows none. Size and issue type are in the [drawer](#acting-on-a-card).
+  two share a name. A card with no priority shows none. On a board that [names an area field](#a-tickets-area) the
+  top line also has the card's area. Size and issue type are in the [drawer](#acting-on-a-card).
 - **The status line** says which deck task works the card and where that task is, such as **Waits on you · task #41** or
   **Running tests · task #42**. An epic's shows how many of its sub-issues are closed. The card's pull request and
   assignees are at the end of the line: where a card with one state has no room for them there, they are left out, and
@@ -130,7 +131,7 @@ again, so on a board that large a change of grouping can take a moment.
   likeliest action: **Attach** while the task's session asks you something and can be opened, **Review task**
   when the work is ready, which only opens the task's page, else **Open task**. A card with no task has the run
   of its kind instead (a spike runs as development), where the deck allows that run. **More** has the other runs the deck allows, **Attach** where the session can be opened,
-  **Move to…**, **Priority…** and **Open on GitHub**. Below are the card's Status, Priority, labels, assignees,
+  **Move to…**, **Priority…** and **Open on GitHub**. Below are the card's Status, Priority, [area](#a-tickets-area), labels, assignees,
   blockers, parent, sub-issues, pull requests and description. `Escape` closes the menu, then the drawer.
   An epic's drawer lists all its sub-issues on the board, whatever the filters hide, and starts its tickets
   with [Run ready and Keep going](#run-ready-and-keep-going).
@@ -240,12 +241,17 @@ parent is left to close.
 ## A ticket's area
 
 A Projects board can have a single-select field for the part of the project a ticket belongs to, with options such as
-Docs, Engine and Art. Name that field for the board under [Board area](settings.md#board-area), and
-[the API](api.md#the-board) gives each card's area, and can set, change or clear it. That writes this one field of the
-card and nothing else: no label, no assignee and no Status. The deck reads the card and the board's fields again first.
+Docs, Engine and Art. Name that field for the board under [Board area](settings.md#board-area), and each card shows its
+area as a chip on its top line, however the board is grouped. A long name is cut short: point at the chip, or open the
+[drawer](#acting-on-a-card), to read it whole. A card with no area has no chip, and its drawer says **No area**. The chip
+looks the same for every area: the colors GitHub gives the options are not used. A board that names no area field shows
+neither.
+
+The board tab does not set areas yet. [The API](api.md#the-board) gives each card's area, and can set, change or clear
+it. That writes this one field of the card and nothing else: no label, no assignee and no Status. The deck reads the card
+and the board's fields again first.
 When the card has another area than the one the caller saw, the field was renamed or removed on GitHub, or the field you
-named is the one that holds the Status, the deck says so and writes nothing. The board tab does not show or set areas
-yet.
+named is the one that holds the Status, the deck says so and writes nothing.
 
 When the board has no single-select field of that name, as after someone renames it on GitHub, the board opens as if
 none were named. A line above its cards then names the setting and the fields it could be. A change of the setting

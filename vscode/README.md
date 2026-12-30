@@ -25,7 +25,7 @@ shows one message and starts nothing.
   repository allows auto-merge, it merges once its required checks pass; elsewhere it is a plain merge,
   which fails while they still run.
 
-![A board grouped by epic: each epic's band shows its progress, Keep going and Run ready, above columns of cards with priority, kind, readiness and the deck task on each](../docs/images/board-grouped.png)
+![A board grouped by epic: each epic's band shows its progress, Keep going and Run ready, above columns of cards with priority, kind, area, readiness and the deck task on each](../docs/images/board-grouped.png)
 
 ![A task page ready for review: its status, the Accept, Send back and More buttons, and the reviewer's two findings, each with a file and line](../docs/images/task-page.png)
 

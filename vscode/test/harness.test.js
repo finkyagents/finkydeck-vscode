@@ -46,6 +46,17 @@ test("a board read without its Priority passes on the deck's notice of why", asy
   assert.equal(board.fields.priority.length, 0, "the board offers no Priority to set");
 });
 
+test("a saved board that names no area field has none, whatever the harness was asked to make up", async () => {
+  const answer = { items: [], fields: { status: null, priority: null, size: null, iteration: null, workflows: [] },
+                   project: { key: "acme/7", title: "Launch plan" }, viewer: "you" };
+  for (const search of ["&areas=1", "&cards=2000"]) {
+    const { toView, send } = page("board", `?data=zz-board.json${search}`, { "zz-board.json": answer });
+    send({ command: "ready", filter: {} });
+    await until(() => toView.some((m) => m.command === "board"));
+    assert.equal(toView.find((m) => m.command === "board").view.area, false, search);
+  }
+});
+
 test("the harness moves a card to No status and acknowledges the move", async () => {
   const { toView, harness, send } = page("board");
   send({ command: "move", item: "PVTI_1", status_id: null });
@@ -120,6 +131,24 @@ test("the harness's board has a title too long for its card, on one with no prio
   await until(() => toView.some((m) => m.command === "board"));
   const rows = cardsIn(toView.find((m) => m.command === "board").view);
   assert.ok(rows.some((/** @type {any} */ r) => r.title.length > 150 && !r.priority));
+});
+
+test("the harness's board has areas on request: a long one, a card without, and one beside a priority, kind, size and blocker", async () => {
+  const shown = async (/** @type {string} */ search) => {
+    const { toView, send } = page("board", search);
+    send({ command: "ready", filter: {} });
+    await until(() => toView.some((m) => m.command === "board"));
+    const { view } = toView.find((m) => m.command === "board");
+    return { area: view.area, rows: cardsIn(view) };
+  };
+  const { area, rows } = await shown("?areas=1");
+  assert.equal(area, true);
+  assert.ok(rows.some((/** @type {any} */ r) => r.area && r.area.length > 40) && rows.some((/** @type {any} */ r) => !r.area));
+  assert.ok(rows.some((/** @type {any} */ r) => r.area && r.priority && r.kind && r.size && r.flow && r.flow.blockers.length));
+  const plain = await shown("");
+  assert.deepEqual([plain.area, plain.rows.filter((/** @type {any} */ r) => r.area).length], [false, 0]);
+  const large = await shown("?cards=2000");
+  assert.deepEqual([large.area, new Set(large.rows.map((/** @type {any} */ r) => r.area)).size], [true, 12]);
 });
 
 test("the harness's board opens the task on a card it began after the board was read, and refuses a second run", async () => {
