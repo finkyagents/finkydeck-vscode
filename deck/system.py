@@ -937,6 +937,33 @@ def start_group(args, **options):
     return child
 
 
+# Leaves a process in the command's group, then becomes the command. It waits, with no output of its own, for the end of
+# the pipe the deck holds: until then the group is not empty, so no other process is given its id. It is started by a
+# process that ends at once, so the command has no child that it did not start itself.
+KEEP_GROUP = """exec 3<&0 </dev/null
+( (trap '' HUP INT TERM; read -r line <&3) >/dev/null 2>&1 & )
+exec 3<&-
+exec "$@"
+"""
+
+
+def start_reserved(args, **options):
+    """start_group, with the group's id reserved after the command ends, so a later end_group of it reaches nothing but
+    what the command started. Returns the Popen and what to call, once, to let the id go. On Windows the job the Popen
+    holds does this."""
+    if WINDOWS:
+        return start_group(args, **options), lambda: None
+    read, write = os.pipe()
+    try:
+        child = start_group(["/bin/sh", "-c", KEEP_GROUP, "sh", *args], **options | {"stdin": read})
+    except BaseException:
+        os.close(write)
+        raise
+    finally:
+        os.close(read)
+    return child, functools.partial(os.close, write)
+
+
 # Runs a command and writes its exit status to a file when it ends: only a process's parent learns how it
 # ended, and a deck that restarted is no longer the parent of what it started. It notes its own pid first, so
 # the pid is there whenever the command runs. A command that cannot start gets 127, as in a shell; one a

@@ -64,20 +64,43 @@ def read_so_far(data, output):
     return data.decode(output.get("encoding") or "utf-8", "replace").replace("\r\n", "\n")
 
 
-def spawn(args, cwd=None, timeout=60, env=None, **output):
+class Run:
+    """A test or lint run under way, for stop_tests: its commands, and whether it was stopped. Each command's group id
+    stays its own until the run ends (system.start_reserved), so what an ended command left running is still found."""
+    stopped = False
+
+    def __init__(self):
+        self.children: list[subprocess.Popen] = []
+        self.releases: list[Callable[[], None]] = []
+
+
+RUNS: dict[str, Run] = {}  # by the path of the result it will leave; read and changed with CHILDREN_LOCK held
+
+
+def spawn(args, cwd=None, timeout=60, env=None, during=None, **output):
     """Run a command to its end, as subprocess.run(capture_output=True) does, in folder_of(cwd) and a process group of
-    its own, so a timeout or the deck stopping ends the command and whatever it started (stop_children)."""
+    its own, so a timeout or the deck stopping ends the command and whatever it started (stop_children). `during` is
+    the Run it is part of, which stop_tests can stop alone."""
     with CHILDREN_LOCK:
-        if STOPPING.is_set():
-            raise Stopping("The deck is stopping")
-        child = system.start_group(args, cwd=folder_of(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, **output)
+        if STOPPING.is_set() or (during and during.stopped):
+            raise Stopping("The deck is stopping" if STOPPING.is_set() else "The deck stopped this run")
+        options = dict(cwd=folder_of(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, **output)
+        if during:
+            child, release = system.start_reserved(args, **options)
+            during.children.append(child)
+            during.releases.append(release)
+        else:
+            child = system.start_group(args, **options)
         CHILDREN[child] = time.time()
         list_children()
     try:
         out, err = child.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        end_group(child, system.KILL)
+        with CHILDREN_LOCK:
+            end_group(child, system.KILL)
+            if during:  # once the command is reaped its group's id can be a stranger's, so stop_tests must not have it
+                during.children.remove(child)
         try:
             out, err = child.communicate(timeout=5)
         except subprocess.TimeoutExpired as late:
@@ -92,7 +115,7 @@ def spawn(args, cwd=None, timeout=60, env=None, **output):
         with CHILDREN_LOCK:
             CHILDREN.pop(child, None)
             list_children()
-    if STOPPING.is_set():
+    if STOPPING.is_set() or (during and during.stopped):
         raise Stopping("The deck stopped this command")
     return subprocess.CompletedProcess(args, child.returncode, out, err)
 
@@ -155,6 +178,24 @@ def stop_children(grace=5):
         with contextlib.suppress(subprocess.TimeoutExpired):
             child.wait(max(0, deadline - time.monotonic()))
         end_group(child, system.KILL)  # anything it started is gone too, even when it already exited
+
+
+def stop_tests(result, wait=5):
+    """End the test run that writes `result`, with what it started, and nothing else the deck runs. It then leaves no
+    result. False when no such run is under way: one that has just ended keeps its result. What it started has `wait`
+    seconds to be gone, so that it does not write to the worktree beside the next session."""
+    with CHILDREN_LOCK:
+        run = RUNS.pop(str(result), None)
+        if run is None:
+            return False
+        run.stopped = True
+        children = [child for child in run.children if system.group_alive(child.pid)]
+        for child in children:  # with the lock held: spawn neither adds to the list nor lets go of a command meanwhile
+            end_group(child, system.KILL)
+    deadline = time.monotonic() + wait
+    while any(system.group_alive(child.pid) for child in children) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return True
 
 
 def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None):
@@ -1302,12 +1343,12 @@ def gathered(folder, held, gather, kept):
         return {"problem": f"Could not read what the command wrote to its output folder: {error!r}"}
 
 
-def run_sandboxed(line, cwd, env, rules, timeout, began):
-    """The exit code and output of one command line of a run that `began` then and has `timeout` seconds in all, under the
-    sandbox profile `rules`. The code is None for one that could not start, or was stopped."""
+def run_sandboxed(line, cwd, env, rules, timeout, began, during):
+    """The exit code and output of one command line of the Run `during`, which `began` then and has `timeout` seconds in
+    all, under the sandbox profile `rules`. The code is None for one that could not start, or was stopped."""
     left = max(1, timeout - (time.monotonic() - began))
     try:
-        done = spawn(system.sandboxed(rules, shlex.split(line)), cwd, left, env,
+        done = spawn(system.sandboxed(rules, shlex.split(line)), cwd, left, env, during,
                      text=True, encoding="utf-8", errors="replace")
         return done.returncode, done.stdout + done.stderr
     except subprocess.TimeoutExpired as error:
@@ -1333,6 +1374,7 @@ def start_tests(cwd, command, result, readable=(), timeout=1200, prepare="", env
     extra = dict(env or {})
     refuse_own(extra)
     kept, above = (out_of_reach(folder, cwd) for folder in (result.parent, tempfile.gettempdir())) if gather else (None, None)
+    during = Run()
 
     def work():
         began = time.monotonic()
@@ -1347,9 +1389,9 @@ def start_tests(cwd, command, result, readable=(), timeout=1200, prepare="", env
             # Both are worked out before either command runs: the first could put a link where the rules let it
             # write, and rules worked out after that would let the second write where the link leads.
             online, offline = (sandbox_profile([cwd, scratch], readable, network) for network in (True, False))
-            code, output = run_sandboxed(prepare, cwd, variables, online, timeout, began) if prepare else (0, "")
+            code, output = run_sandboxed(prepare, cwd, variables, online, timeout, began, during) if prepare else (0, "")
             if code == 0:
-                code, ran = run_sandboxed(command, cwd, variables, offline, timeout, began)
+                code, ran = run_sandboxed(command, cwd, variables, offline, timeout, began, during)
                 output += ran
                 if gather and not STOPPING.is_set():
                     handed = gathered(out, held, gather, kept)
@@ -1357,16 +1399,36 @@ def start_tests(cwd, command, result, readable=(), timeout=1200, prepare="", env
                         code, output = None, f"{output}\n{handed.pop('problem')}"
             else:
                 output = f"`{prepare}` failed before {what} ran (exit code {code}).\n{output}"
-        if STOPPING.is_set():
-            return  # cut short by a stop, not a result: the deck runs the tests again after it starts
+        if STOPPING.is_set() or during.stopped:
+            return  # cut short by a stop, not a result: a deck that stopped runs the tests again after it starts
         temp = result.with_suffix(".tmp")
         # The output is the project's own, and can print what the code under test read: redacted.
         temp.write_text(json.dumps({"command": command, "passed": code == 0, "code": code,
                                     "seconds": round(time.monotonic() - began), "output": redact(output)[-50_000:]} | handed),
                         encoding="utf-8")
-        temp.replace(result)
+        with CHILDREN_LOCK:  # so stop_tests either finds the run and there is no result, or finds none and there is one
+            if not during.stopped:
+                temp.replace(result)
+                RUNS.pop(str(result), None)
 
-    threading.Thread(target=work, daemon=True, name=str(result)).start()
+    run_in_thread(result, during, work)
+
+
+def run_in_thread(result, during, work):
+    """Run `work`, which carries out the Run `during`, in a thread named for `result`, where stop_tests finds it."""
+    def run_it():
+        try:
+            work()
+        finally:
+            with CHILDREN_LOCK:
+                if RUNS.get(str(result)) is during:
+                    del RUNS[str(result)]
+                for release in during.releases:  # the run is out of stop_tests' reach, or it has ended what it found
+                    release()
+
+    with CHILDREN_LOCK:
+        RUNS[str(result)] = during
+    threading.Thread(target=run_it, daemon=True, name=str(result)).start()
 
 
 def running(result):

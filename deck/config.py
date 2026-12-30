@@ -115,6 +115,8 @@ SCHEMA = (
     Setting("revise_on", "deck", "choice", "warning",
             "The least serious finding that sends work back for a revision; the rest come to you with the work", "Work",
             choices=("warning", "critical")),
+    Setting("review_beside_tests", "deck", "bool", False,
+            "Start a round's review with its tests, and stop the tests when the review sends the work back", "Work"),
     Setting("skills_path", "deck", "str", "",
             "A folder of skills, each in <name>/SKILL.md, that a stage's skill comes from first; a session gets a copy, "
             "outside its worktree", "Work", pattern=r"[^\x00]{0,1024}", example="~/dev-skills"),

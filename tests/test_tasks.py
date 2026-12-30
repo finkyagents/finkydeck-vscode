@@ -4549,6 +4549,276 @@ def junction(path, target):
     _winapi.CreateJunction(str(target), str(path))
 
 
+class ReviewBesideTestsTest(ProjectTest):
+    """A round's review that runs beside its tests (review_beside_tests). Each goes on until the test ends it."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg["review_beside_tests"] = True
+        self.fake.goes_on = {"tests", "review"}
+
+    def begin(self):
+        """A task whose first round's work is done, a pass after its session finished."""
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        return self.work("one\n")
+
+    def work(self, text):
+        """The task a pass after its session has written `text` and finished."""
+        task, = self.tick()
+        self.edit(task, text)
+        return self.tick("done")[0]
+
+    def end(self, task, *which):
+        """End the task's test run, its review or both, and give the task as two passes leave it, or as the first does
+        when that starts a session, which the second would find done."""
+        for result in which:
+            self.fake.end(result(task))
+        task, = self.tick("done")
+        return task if task["state"] == "working" else self.tick("done")[0]
+
+    def full_window(self):
+        tools._codex.update(windows=[{"source": "codex", "kind": "five_hour", "model": None, "name": "5h", "used": 82,
+                                      "resets": time.time() + 3600}])
+
+    def test_a_review_that_sends_the_work_back_stops_the_tests_and_starts_one_revision(self):
+        self.fake.verdicts = ["REVISE"]
+        task = self.begin()
+        self.assertEqual((task["state"], len(self.fake.pending), tasks.uses_slot(task)), ("reviewing", 2, True))
+        self.assertEqual(web.status(task), ("active", "Codex reviewing, tests still running"))
+        self.assertIn("The deck is still running `make test` on these commits", self.fake.reviews[0])
+        self.assertNotIn("exited 0", self.fake.reviews[0])
+        task = self.end(task, tasks.review_file)
+        self.assertEqual((task["state"], task["round"], self.fake.cut, len(self.fake.launched)), ("working", 2, ["tests-1.json"], 2))
+        self.assertNotIn("tests", task)
+        stopped = "The tests of round 1 were stopped, with no result: its review sent the work back"
+        self.assertIn(stopped, web.notes(task))
+        brief = self.fake.launched[1]["prompt"]
+        self.assertIn('"claim": "Wrong"', brief)
+        self.assertIn("stopped its test run", brief)
+        task = self.end(self.work("two\n"), tasks.review_file, tasks.tests_file)
+        self.assertEqual((task["state"], task["tests"]["round"], task["review"]["round"]), ("ready", 2, 2))
+        self.assertNotIn(stopped, web.notes(task))
+
+    def test_an_approval_before_the_tests_end_waits_for_them_and_accept_is_refused(self):
+        task = self.end(self.begin(), tasks.review_file)
+        self.assertEqual((task["state"], task["review"]["verdict"]), ("testing", "APPROVED"))
+        with self.assertRaisesRegex(tools.Hold, "is testing; this needs ready"):
+            tasks.accept(self.cfg, task)
+        task = self.end(task, tasks.tests_file)
+        self.assertEqual((task["state"], task["tests"]["passed"], len(self.fake.reviews), self.fake.cut), ("ready", True, 1, []))
+
+    def test_failed_tests_and_findings_reach_the_worker_in_one_note(self):
+        self.fake.verdicts, self.fake.test_runs = ["REVISE"], [1]
+        task = self.end(self.begin(), tasks.tests_file)
+        self.assertEqual((task["state"], len(self.fake.launched)), ("reviewing", 1))  # the review finishes first
+        self.assertEqual(web.status(task), ("active", "Codex reviewing, tests failed"))
+        task = self.end(task, tasks.review_file)
+        self.assertEqual((task["state"], task["round"], task["tests"]["passed"], len(self.fake.launched)), ("working", 2, False, 2))
+        for words in ('"claim": "Wrong"', "FAILED: test_a"):
+            self.assertEqual(self.fake.launched[1]["prompt"].count(words), 1, words)
+
+    def test_tests_that_end_before_the_review_are_saved_while_it_runs(self):
+        self.fake.test_runs = [1]
+        task = self.begin()
+        self.fake.end(tasks.tests_file(task))
+        saved, = self.tick("done")
+        self.assertEqual((saved["state"], saved["tests"]["passed"], saved["tests"]["round"]), ("reviewing", False, 1))
+        self.assertGreater(saved["updated"], task["updated"])  # what an open task page watches
+        self.assertEqual(self.tick("done")[0]["updated"], saved["updated"])
+
+    def test_tests_that_end_while_the_review_waits_for_a_slot_are_saved(self):
+        self.full_window()
+        task = self.begin()
+        self.fake.end(tasks.tests_file(task))
+        self.cfg["max_parallel"] = 0
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["tests"]["passed"]), ("reviewing", True))
+
+    def test_findings_that_send_nothing_back_go_to_the_worker_with_the_tests_that_fail_later(self):
+        self.cfg["revise_on"] = "critical"
+        self.fake.verdicts, self.fake.test_runs = ["REVISE"], [1]
+        task = self.end(self.begin(), tasks.review_file)
+        self.assertEqual((task["state"], self.fake.cut), ("testing", []))
+        self.fake.end(tasks.tests_file(task))
+        self.assertEqual(web.role_for(self.cfg, task), "worker")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["round"]), ("working", 2))
+        for words in ('"claim": "Wrong"', "FAILED: test_a"):
+            self.assertIn(words, self.fake.launched[1]["prompt"])
+
+    def test_past_the_last_round_the_work_comes_to_you_with_both_results_and_send_back_carries_them(self):
+        self.cfg["review_rounds"] = 1
+        self.fake.verdicts, self.fake.test_runs = ["REVISE"], [1]
+        task = self.end(self.begin(), tasks.review_file)
+        self.assertEqual((task["state"], self.fake.cut), ("testing", []))  # no revision starts, so the tests go on
+        task = self.end(task, tasks.tests_file)
+        self.assertEqual((task["state"], len(self.fake.launched)), ("ready", 1))
+        tasks.revise(self.cfg, task)
+        for words in ('"claim": "Wrong"', "FAILED: test_a"):
+            self.assertIn(words, task["revision"])
+
+    def test_a_restart_with_both_running_starts_both_again_on_the_same_commit(self):
+        task = self.begin()
+        head = task["head"]
+        self.fake.pending.clear()
+        self.cfg["review_beside_tests"] = False  # a round goes on as it began
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["head"], len(self.fake.pending), len(self.fake.prepares)), ("reviewing", head, 2, 2))
+        self.assertIn(f"commits {task['base']}..{head}", self.fake.reviews[1])
+        self.assertIn("still running", self.fake.reviews[1])
+        self.assertEqual(self.end(task, tasks.review_file, tasks.tests_file)["state"], "ready")
+
+    def test_a_restart_keeps_what_had_ended_and_tests_no_other_commit(self):
+        task = self.end(self.begin(), tasks.review_file)
+        self.fake.pending.clear()  # the tests were cut short after the approval
+        tree = tasks.work(task)
+        tools.git("commit", "-q", "--allow-empty", "-m", "Later", cwd=tree)
+        held, = self.tick("done")
+        self.assertEqual((held["state"], len(self.fake.prepares)), ("held", 1))
+        self.assertIn(f"not on {task['head'][:12]}", held["reason"])
+        tools.git("reset", "-q", "--hard", task["head"], cwd=tree)
+        tasks.save(task)
+        task, = self.tick("done")
+        self.assertEqual((task["state"], len(self.fake.prepares), len(self.fake.reviews)), ("testing", 2, 1))
+
+    def test_a_review_that_waits_for_its_window_leaves_the_tests_running_in_the_tasks_slot(self):
+        self.cfg["max_parallel"] = 1
+        self.full_window()
+        task = self.begin()
+        tasks.add(self.cfg, "demo", "dev", "Second", "Create b.txt")
+        task, second = self.tick("done")
+        self.assertEqual((task["state"], bool(task["review_hold"]), list(self.fake.pending), second["state"]),
+                         ("reviewing", True, [tasks.tests_file(task)], "queued"))
+        self.assertTrue(web.status(task)[1].endswith("; tests still running"), web.status(task))
+        tools._codex["windows"][0]["used"] = 50
+        task, second = self.tick("done")  # its own slot is free for its review
+        self.assertEqual((len(self.fake.reviews), second["state"]), (1, "queued"))
+
+    def test_tests_that_fail_while_the_review_waits_start_a_revision_without_it(self):
+        self.full_window()
+        self.fake.test_runs = [1]
+        task = self.end(self.begin(), tasks.tests_file)
+        self.assertEqual((task["state"], task["round"], self.fake.reviews, "review_hold" in task), ("working", 2, [], False))
+
+    def test_failed_tests_need_the_worker_and_not_the_reviewer_the_review_waits_for(self):
+        self.full_window()
+        self.fake.test_runs = [1]
+        task = self.begin()
+        self.fake.end(tasks.tests_file(task))
+        self.cfg["review_rounds"] = 1  # past the last round nothing starts, so no agent is needed
+        self.assertIsNone(web.role_for(self.cfg, task))
+        self.cfg["review_rounds"] = 3
+        self.assertEqual(web.role_for(self.cfg, task), "worker")
+        web.hold_missing(self.cfg, {"codex": "Codex is signed out"})
+        task, = self.tick("done")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["round"], self.fake.reviews), ("working", 2, []))
+
+    def test_failed_tests_revise_a_task_held_for_the_reviewer_its_review_waited_for(self):
+        self.full_window()
+        self.fake.test_runs = [1]
+        task = self.begin()
+        web.hold_missing(self.cfg, {"codex": "Codex is signed out"})
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["held_from"]), ("held", "reviewing"))  # the tests may still pass
+        self.fake.end(tasks.tests_file(task))
+        task, = self.tick("done")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["round"], self.fake.reviews, "reason" in task), ("working", 2, [], False))
+        self.assertIn("FAILED: test_a", self.fake.launched[1]["prompt"])
+
+    def test_a_task_held_for_its_review_takes_a_free_slot_for_the_revision(self):
+        self.full_window()
+        self.fake.test_runs = [1]
+        task = self.begin()
+        web.hold_missing(self.cfg, {"codex": "Codex is signed out"})
+        self.fake.end(tasks.tests_file(task))
+        self.cfg["max_parallel"] = 0
+        self.assertEqual(self.tick("done")[0]["state"], "held")
+        self.cfg["max_parallel"] = 1
+        self.assertEqual(self.tick("done")[0]["state"], "testing")
+
+    def handed_over_with_no_slot_free(self, held):
+        """A task whose review waits for its reviewer, `held` for it or not, after its tests fail in the last round while
+        no slot is free: nothing starts, so there is no slot to wait for."""
+        self.cfg["review_rounds"], self.fake.test_runs = 1, [1]
+        self.full_window()
+        task = self.begin()
+        if held:
+            web.hold_missing(self.cfg, {"codex": "Codex is signed out"})
+            self.tick("done")
+        self.fake.end(tasks.tests_file(task))
+        self.cfg["max_parallel"] = 0
+        self.tick("done")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["tests"]["passed"], "review_hold" in task, "reason" in task),
+                         ("ready", False, False, False))
+
+    def test_failed_tests_past_the_last_round_need_no_slot_while_the_review_waits(self):
+        self.handed_over_with_no_slot_free(held=False)
+
+    def test_failed_tests_past_the_last_round_need_no_slot_for_a_task_held_for_its_reviewer(self):
+        self.handed_over_with_no_slot_free(held=True)
+
+    def test_passed_tests_leave_a_task_held_for_its_reviewer(self):
+        self.full_window()
+        task = self.begin()
+        web.hold_missing(self.cfg, {"codex": "Codex is signed out"})
+        self.fake.end(tasks.tests_file(task))
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["reason"]), ("held", "Codex is signed out"))
+
+    def test_a_review_that_failed_holds_the_task_and_retry_keeps_the_test_run(self):
+        task = self.begin()
+        del self.fake.pending[tasks.review_file(task)]
+        tasks.review_file(task).with_suffix(".error").write_text("Codex broke", encoding="utf-8")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["reason"], tasks.uses_slot(task)), ("held", "Codex broke", True))
+        tasks.retry(self.cfg, task)
+        self.assertEqual((task["state"], len(self.fake.reviews), len(self.fake.prepares)), ("reviewing", 2, 1))
+
+    def test_a_round_run_again_reads_no_result_of_its_earlier_commit(self):
+        task = self.end(self.begin(), tasks.review_file, tasks.tests_file)
+        self.assertEqual(task["state"], "ready")
+        with self.assertRaises(tools.Hold):
+            tasks.hold_ready(task, "Refused")
+        tasks.retry(self.cfg, task)
+        task = self.work("two\n")
+        self.assertEqual((task["round"], task["state"], len(self.fake.pending)), (1, "reviewing", 2))
+        self.assertIsNone(web.task_detail(self.cfg, task)["tests"])  # the earlier commit's summary is gone too
+        self.assertNotIn("exited 0", self.fake.reviews[1])
+
+    def test_reject_stops_the_tests(self):
+        task = self.begin()
+        tasks.reject(self.cfg, task)
+        self.assertEqual((task["state"], self.fake.cut), ("rejected", ["tests-1.json"]))
+
+    def test_lint_still_runs_first_and_a_round_with_no_review_or_no_tests_is_as_before(self):
+        demo = self.cfg["projects"]["demo"]
+        demo["lint"], self.cfg["lint_rounds"], self.fake.lint_runs = "make lint", 0, [1]
+        task = self.begin()
+        task, = self.tick("done")
+        self.assertEqual((task["state"], self.fake.pending, self.fake.reviews), ("ready", {}, []))
+        demo["lint"], reviewer = "", demo["reviewer"]
+        for project, state, runs in (({"reviewer": {"agent": ""}}, "testing", 1), ({"reviewer": reviewer, "test": ""}, "reviewing", 1)):
+            demo |= project
+            self.fake.pending.clear()
+            tasks.after_lint(self.cfg, task)
+            self.assertEqual((task["state"], len(self.fake.pending), "beside" in task), (state, runs, False))
+
+    def test_with_the_setting_off_the_review_starts_once_the_tests_have_passed(self):
+        self.assertIs(config.DEFAULTS["review_beside_tests"], False)
+        self.cfg["review_beside_tests"] = False
+        task = self.begin()
+        self.assertEqual((task["state"], self.fake.reviews, web.status(task)), ("testing", [], ("active", "Running tests")))
+        self.fake.end(tasks.tests_file(task))
+        task, = self.tick("done")
+        self.assertEqual((task["state"], len(self.fake.reviews), web.status(task)), ("reviewing", 1, ("active", "Codex reviewing")))
+        self.assertIn("exited 0 (passed)", self.fake.reviews[0])
+        self.fake.end(tasks.review_file(task))
+        self.assertEqual(self.tick("done")[0]["state"], "ready")
+
+
 class WorktreeLinkTest(ProjectTest):
     """A link a session put on the way to what the deck reads in its worktree is refused with the same Hold on every
     system: a symbolic link, and on Windows a junction too, which anyone may make there."""

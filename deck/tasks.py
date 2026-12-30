@@ -4,6 +4,8 @@ queued -> working -> linting -> testing -> reviewing -> ready -> pr_open -> merg
 A dev task is linted only when its project names a lint command, and tested only when it names a test command.
 Failed tests and the reviewer's REVISE send the task back to working, up to the round limit; a failed lint run does
 too, up to a limit of its own.
+With review_beside_tests a round's tests and review start together. The task is reviewing while the review runs, then
+testing until the tests end, and ready only after both.
 Anything unexpected parks the task as held, with the reason.
 """
 import codecs
@@ -53,8 +55,9 @@ def uses_slot(task):
     sessions may run than there are slots. A Codex review held for Codex's own usage window runs
     nothing yet, so it holds none either. A session stopped at a usage limit keeps its slot: the deck
     wakes it once the limit resets, before any queued work starts in its place. One held before its wake gave
-    its slot up, so Retry queues it for another (move)."""
-    return task["state"] in ACTIVE and not task.get("waiting") and not task.get("review_hold")
+    its slot up, so Retry queues it for another (move). Tests that run beside a review use the task's slot,
+    also while that review waits or has failed and holds the task."""
+    return tests_beside(task) or (task["state"] in ACTIVE and not task.get("waiting") and not task.get("review_hold"))
 
 # research and dev run the deck's own brief, Codex review and Accept. A spec runs the project's spec
 # skill the same way, and a decision its decision skill, which first brings the owner a brief and
@@ -419,8 +422,35 @@ def test_run(task):
     return run_outcome(tests_file(task))
 
 
+def failed_while_waiting(task):
+    """Whether the tests beside a review that waits for its reviewer have failed. There is nothing left to wait for:
+    they alone start the revision, as they do before a review, and the reviewer is not needed."""
+    return with_tests(task) and bool(task.get("review_hold")) and (test_run(task) or {}).get("passed") is False
+
+
 def review_file(task):
     return folder(task) / f"review-{task['round']}.json"
+
+
+def held_without_review(task):
+    """Whether the task is held for a review that neither runs nor left a result, while the tests beside it failed. The
+    revision they start needs no reviewer, so the hold must not keep it waiting."""
+    if task["state"] != "held" or task.get("held_from") != "reviewing" or not with_tests(task):
+        return False
+    result = review_file(task)
+    ran = tools.running(result) or (result.is_file() and result.stat().st_size)
+    return not ran and (test_run(task) or {}).get("passed") is False
+
+
+def with_tests(task):
+    """Whether this round's review runs beside its tests. Kept from the round's start, so that a setting changed since,
+    or a restart, does not change what the round still waits for."""
+    return task.get("beside") is not None and task["beside"] == task.get("round")
+
+
+def tests_beside(task):
+    """Whether the tests of a round that is reviewed beside them run now."""
+    return with_tests(task) and tools.running(tests_file(task))
 
 
 # The text a task keeps that came from somewhere else: errors, what a session said and what you told it.
@@ -2409,10 +2439,26 @@ def next_stage(cfg, task):
 
 
 def after_lint(cfg, task):
-    if cfg["projects"][task["project"]]["test"]:
-        begin_tests(cfg, task)
-    else:
+    task.pop("beside", None)
+    if not cfg["projects"][task["project"]]["test"]:
         after_tests(cfg, task)
+    elif cfg["review_beside_tests"] and gets_review(cfg, task):
+        begin_beside(cfg, task)
+    else:
+        begin_tests(cfg, task)
+
+
+def begin_beside(cfg, task):
+    """Start the round's tests and its review together. A Retry can run a round again, on another commit: what an
+    earlier attempt at it left goes first, so that neither result is taken for this commit's."""
+    tools.stop_tests(tests_file(task))
+    for left in (tests_file(task), review_file(task)):
+        left.unlink(missing_ok=True)
+    for key in ("review", "tests"):  # and the summaries the task keeps of them
+        if (task.get(key) or {}).get("round") == task["round"]:
+            del task[key]
+    task["beside"] = task["round"]
+    begin_review(cfg, task)
 
 
 def unmerged(cfg, task):
@@ -2470,16 +2516,23 @@ def begin_lint(cfg, task):
             "skipped": "This system has no sandbox to run the lint command in, so the deck did not run it."}), encoding="utf-8")
         step_linting(cfg, task)
         return
-    now = tree_git(cfg, task, "rev-parse", "HEAD", tree=False).strip()
-    if now != task["head"]:
-        raise Hold(f"The worktree is on commit {now[:12]}, not on {task['head'][:12]}, which this round was to be linted "
-                   "on; nothing was linted. Retry starts a session that goes on from what is there now")
+    if why := moved_off(cfg, task, "linted"):
+        raise Hold(why)
     # A project that is itself a linked worktree keeps its commits elsewhere, in the git folder it shares. That folder is
     # worked out from what git recorded before the task's session ran, as a session can write the files that name it.
     common = Path(task["gitdir"]).parents[1]  # git keeps a worktree's own folder in <shared folder>/worktrees
     tools.start_tests(work(task), project["lint"], lint_file(task), [project["path"], common, *project["sandbox_read"]],
                       timeout=cfg["lint_timeout_minutes"] * 60, prepare=project["prepare"],
                       env={"DECK_BASE": task["base"], "DECK_HEAD": task["head"]}, what="lint")
+
+
+def moved_off(cfg, task, done):
+    """Why the worktree cannot be `done` ("linted" or "tested") for this round: it has left the round's commit, which
+    the result would name. "" when it is still on it."""
+    now = tree_git(cfg, task, "rev-parse", "HEAD", tree=False).strip()
+    return "" if now == task["head"] else (
+        f"The worktree is on commit {now[:12]}, not on {task['head'][:12]}, which this round was to be {done} "
+        f"on; nothing was {done}. Retry starts a session that goes on from what is there now")
 
 
 def tests_file(task):
@@ -2491,6 +2544,11 @@ def begin_tests(cfg, task):
     refused = preflight.sandbox_check(task["project"], project)  # set since the task started
     if refused:
         raise Hold(preflight.held(refused))
+    if with_tests(task) and (why := moved_off(cfg, task, "tested")):
+        # Held as tests that have not run, whichever stage began them: the review reads the round's commit, and Ready
+        # must not say that the tests of another one passed.
+        task.update(held_from="testing", state="held", reason=why)
+        return
     tools.start_tests(work(task), project["test"], tests_file(task), [project["path"], *project["sandbox_read"]],
                       timeout=cfg["test_timeout_minutes"] * 60, prepare=project["prepare"])
     task["state"] = "testing"
@@ -2500,12 +2558,18 @@ def after_tests(cfg, task):
     # A Resolve's round and a Fix checks round are not reviewed: Codex reviewed the change before its pull
     # request opened, and a whole new review of it for a merge or a small fix would start the revision
     # rounds again. GitHub's checks run again on the push. A later round is reviewed.
-    project = cfg["projects"][task["project"]]
-    if project["reviewer"]["agent"] and task.get("unreviewed") != task["round"]:
+    if with_tests(task) and (task.get("review") or {}).get("round") == task["round"]:
+        task["state"] = "ready"
+    elif gets_review(cfg, task):
         begin_review(cfg, task)
     else:
-        attempts.skip(task, skipped_review(project))
+        attempts.skip(task, skipped_review(cfg["projects"][task["project"]]))
         task["state"] = "ready"
+
+
+def gets_review(cfg, task):
+    """Whether this round of the task is reviewed."""
+    return bool(cfg["projects"][task["project"]]["reviewer"]["agent"]) and task.get("unreviewed") != task["round"]
 
 
 def skipped_review(project):
@@ -2514,14 +2578,36 @@ def skipped_review(project):
             else "the project's reviewer.agent is empty, which turns reviews off")
 
 
-def test_summary(task):
-    """What the deck's own test run showed, for the Codex prompt."""
+def test_summary(cfg, task):
+    """What the deck's own test run showed, for the Codex prompt, or that it has not ended."""
     if not tests_file(task).is_file():
-        return ""
+        return (f"\n\nThe deck is still running `{cfg['projects'][task['project']]['test']}` on these commits, so nothing "
+                "is known of its result yet: do not take the tests to pass. You do not need to run it.") if with_tests(task) else ""
     result = json.loads(tests_file(task).read_text(encoding="utf-8"))
     # Only what the deck itself observed. The output is written by code under review, so it stays out.
+    if not result["passed"]:  # the review was cut short or failed, and starts again after tests that ran beside it
+        return (f"\n\nThe deck ran `{result['command']}` on these commits and it failed (exit code {result['code']}). "
+                "The author is told so with your findings. You do not need to run it again.")
     return (f"\n\nThe deck ran `{result['command']}` on these commits and it exited 0 (passed). "
             "You do not need to run it again.")
+
+
+def ready_for_review(cfg, task):
+    """Whether the round's review may begin; the task has moved on when it may not. The tests it runs beside start
+    first, unless they run or have ended."""
+    project = cfg["projects"][task["project"]]
+    if not reviewers.enabled(project):  # turned off while the review waited, or was held before it started
+        task.pop("review_hold", None)
+        if with_tests(task):
+            task["state"] = "testing"  # the tests decide, and after them the review is skipped
+        else:
+            attempts.skip(task, skipped_review(project))
+            task["state"] = "ready"
+        return False
+    if with_tests(task) and not (tools.running(tests_file(task)) or tests_file(task).is_file()):
+        begin_tests(cfg, task)
+        return task["state"] == "testing"
+    return True
 
 
 def begin_review(cfg, task):
@@ -2539,12 +2625,9 @@ def begin_review(cfg, task):
                 "contradicts the glossary or an accepted decision record.",
     }.get(task["kind"], "- the change is correct and does what the task asks, and no more;\n"
                         "- the tests cover the behaviour the task asks for.")
-    project = cfg["projects"][task["project"]]
-    if not reviewers.enabled(project):  # turned off while the review waited, or was held before it started
-        attempts.skip(task, skipped_review(project))
-        task["state"] = "ready"
-        task.pop("review_hold", None)
+    if not ready_for_review(cfg, task):
         return
+    project = cfg["projects"][task["project"]]
     reviewer, settings = reviewers.chosen(project)
     settings, source = worker_model(cfg, task, reviewer.name, settings)
     task["reviewer"] = reviewer.name
@@ -2576,7 +2659,7 @@ def begin_review(cfg, task):
                     "CLAUDE.md), and any file that diff depends on.")
         prompt = f"""Goal: check a revision. An earlier review of commits {task['base']}..{was} of this repository, against the task below, returned the findings under "Earlier findings". {revision} A revision that closes them and adds no defect is a valid result with no findings.
 
-Context: {read} Do not run the test suite: your sandbox is read-only.{test_summary(task)}{owner}
+Context: {read} Do not run the test suite: your sandbox is read-only.{test_summary(cfg, task)}{owner}
 
 What to check:
 - each earlier finding: the revision closes it, or the author's report below declines it for a reason that holds (the finding was wrong, or it asks for more than the task states). Report one that is still open, with its severity;
@@ -2599,7 +2682,7 @@ The author's report on the revision (written by the session whose work you are c
         commits = (task["base"], task["head"])
         prompt = f"""Goal: give an independent review of commits {task['base']}..{task['head']} of this repository against the task below. Report only findings that affect correctness or the task's stated requirements. A clean change with no findings is a valid result.
 
-Context: read the diff and the repository's own instructions (AGENTS.md or CLAUDE.md), and any file the diff depends on. Do not run the test suite: your sandbox is read-only.{test_summary(task)}{owner}
+Context: read the diff and the repository's own instructions (AGENTS.md or CLAUDE.md), and any file the diff depends on. Do not run the test suite: your sandbox is read-only.{test_summary(cfg, task)}{owner}
 
 What to check, for every changed file:
 {checks}
@@ -2719,6 +2802,14 @@ def tests_note(outcome, kept):
             f"The last lines of its output:\n{tail}")
 
 
+def failed_note(cfg, task, outcome):
+    """The note for a round whose tests failed, with the findings of the review that ran beside them, if it had any: the
+    next review checks the revision against those."""
+    review = task.get("review") or {}
+    findings = tools.read_review(review_file(task))["findings"] if with_tests(task) and review.get("round") == task["round"] else []
+    return (findings_note(findings, task) if findings else "") + tests_note(outcome, kept_answers(cfg, task))
+
+
 def lint_note(outcome, kept):
     """The note of a revision round that fixes a failed lint run; `kept`: kept_answers of the round that failed."""
     tail = "\n".join(outcome["output"].splitlines()[-80:])
@@ -2752,13 +2843,13 @@ def lint_revises(cfg, task):
 
 def came_with(cfg, task):
     """The note for what ready work came to you with: this round's failed lint run or test run, or the
-    findings of this round's review; "" when none."""
+    findings of this round's review, or both of the last two where they ran beside each other; "" when none."""
     lint, tests, review = (task.get(key) or {} for key in ("lint", "tests", "review"))
     try:
         if lint.get("round") == task["round"] and not lint.get("passed"):
             return lint_note(json.loads(lint_file(task).read_text(encoding="utf-8")), kept_answers(cfg, task))
         if tests.get("round") == task["round"] and not tests.get("passed"):
-            return tests_note(json.loads(tests_file(task).read_text(encoding="utf-8")), kept_answers(cfg, task))
+            return failed_note(cfg, task, json.loads(tests_file(task).read_text(encoding="utf-8")))
         if review.get("round") == task["round"]:
             findings = tools.read_review(review_file(task))["findings"]
             return findings_note(findings, task) if findings else ""
@@ -3038,8 +3129,34 @@ def working_again(task):
         task.pop(key, None)
 
 
+def end_tests(task):
+    """For a round its review sends back: stop the tests that still run beside it. Returns what the revision's note says
+    of them: that they were stopped, or how they failed."""
+    result = tests_file(task)
+    if tools.stop_tests(result) or not result.is_file():
+        task.pop("tests", None)  # an earlier round's: this one has none
+        task["tests_stopped"] = task["round"]
+        return "\nThe deck stopped its test run on these commits when that review came in, so the tests have no result."
+    outcome = json.loads(result.read_text(encoding="utf-8"))
+    keep_tests(task, outcome)
+    return "" if outcome["passed"] else tests_note(outcome, "")
+
+
+def keep_tests(task, outcome):
+    """Keep the summary of this round's finished test run on the task."""
+    task["tests"] = {"passed": outcome["passed"], "round": task["round"], "seconds": outcome["seconds"]}
+    task.pop("tests_stopped", None)
+
+
+def keep_ended_tests(task):
+    """Keep the summary of tests that end while their review is not in, whatever that review does: an open task page
+    reads the task again only once it has changed."""
+    if task["state"] == "reviewing" and with_tests(task) and (ended := test_run(task)):
+        keep_tests(task, ended)
+
+
 def step_reviewing(cfg, task):
-    """Read a finished Codex review: hand the task over, or start a revision round."""
+    """Read a finished Codex review: hand the task over, to its tests when it ran beside them, or start a revision round."""
     result = review_file(task)
     error = result.with_suffix(".error")
     if tools.running(result):
@@ -3049,20 +3166,25 @@ def step_reviewing(cfg, task):
         reason = redact.redact(error.read_text(encoding="utf-8"))
         error.unlink()
         raise Hold(reason)
-    if not result.exists() or not result.stat().st_size:  # the deck restarted in the middle of a review
-        begin_review(cfg, task)
+    if not result.exists() or not result.stat().st_size:  # the deck restarted in the middle of a review, or it waits
+        if failed_while_waiting(task):
+            del task["review_hold"]
+            task["state"] = "testing"
+        else:
+            begin_review(cfg, task)
         return
     review = tools.read_review(result)
     task["review"] = {"verdict": review["verdict"], "summary": review["summary"], "round": task["round"],
                       "reviewer": task.get("reviewer", ""), "worker": task.get("worker", ""), "head": task["head"]}
     task["reviewed"] = {"round": task["round"], "head": task["head"]}
     if not sends_back(cfg, review) or not revises(cfg, task):
-        task["state"] = "ready"
+        task["state"] = "testing" if with_tests(task) else "ready"
         return
+    tests = end_tests(task) if with_tests(task) else ""
     need_worker(cfg, task)
     leave(cfg, task)  # before the round moves on: a session that won't stop holds the task in this round
     task["round"] += 1
-    task["revision"] = findings_note(review["findings"], task)
+    task["revision"] = findings_note(review["findings"], task) + tests
     start(cfg, task, task["revision"])
 
 
@@ -3093,7 +3215,8 @@ def step_linting(cfg, task):
 
 
 def step_testing(cfg, task):
-    """Read a finished test run: go on to review, hand the task over, or start a round that fixes it."""
+    """Read a finished test run: go on to review, hand the task over, or start a round that fixes it. The review of
+    tests it ran beside has ended by now, or did not start."""
     result = tests_file(task)
     if tools.running(result):
         return
@@ -3101,7 +3224,7 @@ def step_testing(cfg, task):
         begin_tests(cfg, task)
         return
     outcome = json.loads(result.read_text(encoding="utf-8"))
-    task["tests"] = {"passed": outcome["passed"], "round": task["round"], "seconds": outcome["seconds"]}
+    keep_tests(task, outcome)
     if outcome["passed"]:
         after_tests(cfg, task)
     elif not revises(cfg, task):
@@ -3109,9 +3232,9 @@ def step_testing(cfg, task):
     else:
         need_worker(cfg, task)
         leave(cfg, task)
-        kept = kept_answers(cfg, task)  # before the round moves on: it reads the round that failed
+        note = failed_note(cfg, task, outcome)  # before the round moves on: it reads the round that failed
         task["round"] += 1
-        task["revision"] = tests_note(outcome, kept)
+        task["revision"] = note
         start(cfg, task, task["revision"])
 
 
@@ -3205,6 +3328,7 @@ def tick(cfg, listing, hold=None, listed_at=None, labels=None, unread=()):
 def move(cfg, task, run):
     """Move one task in a pass of tick. `run` is the pass: Claude's session listing, when it was read, the
     hold on new work, whether the queue is paused, and the slots still free, which work started here takes."""
+    keep_ended_tests(task)
     if task["project"] not in cfg["projects"]:
         orphaned(task)
     elif task["state"] == "working" and (task["launched"] >= run["listed_at"] or worker(task).name in run["unread"]):
@@ -3212,18 +3336,8 @@ def move(cfg, task, run):
         # seen at a usage limit does not wait for a listing an agent no project names, uninstalled say, may never give.
         if task.get("rate_limited"):
             need_reading(cfg, task, task["rate_limited"])
-    elif (task.get("review_hold") and task["state"] == "reviewing" and run["slots"] <= 0
-          and reviewers.enabled(cfg["projects"][task["project"]])):
-        # A held review holds no slot, so queued work may have taken them all. It starts
-        # only once one is free again, and claims it, so two held reviews never share one.
-        reviewer, _ = reviewers.chosen(cfg["projects"][task["project"]])
-        task["review_hold"] = reviewer.hold(cfg) or (
-            f"no free slot, {cfg['max_parallel']} of {cfg['max_parallel']} in use")
     elif task["state"] != "queued":
-        resuming = task.get("review_hold") and task["state"] == "reviewing"
-        step(cfg, task, run["listing"], run["listed_at"])
-        if resuming and uses_slot(task):
-            run["slots"] -= 1
+        move_started(cfg, task, run)
     elif (run["slots"] > 0 and not run["paused"] and (goes_on(task) or not held_back(cfg, task, run["hold"]))
           and labels_read(cfg, task, run)):
         # Collecting a stopped session's report runs tests and Codex, never Claude, so a Claude
@@ -3238,6 +3352,31 @@ def move(cfg, task, run):
         else:
             need_worker(cfg, task)
             start(cfg, task, task.pop("note", ""), run["labels"])
+
+
+def move_started(cfg, task, run):
+    """move for a task whose work has started."""
+    unreviewed = held_without_review(task)
+    # Failed tests of a task whose review is waiting start a revision, or past the last round only hand it over.
+    hands_over = (unreviewed or failed_while_waiting(task)) and not revises(cfg, task)
+    if unreviewed:
+        if hands_over or run["slots"] > 0:  # its tests have ended, so it gave its slot up
+            run["slots"] -= not hands_over
+            for key in ("review_hold", "held_from", "reason"):
+                task.pop(key, None)
+            task["state"] = "testing"  # the next pass starts the revision, once its worker is known to be there
+    elif (task.get("review_hold") and task["state"] == "reviewing" and not uses_slot(task) and run["slots"] <= 0
+          and not hands_over and reviewers.enabled(cfg["projects"][task["project"]])):
+        # A held review holds no slot, so queued work may have taken them all. It starts
+        # only once one is free again, and claims it, so two held reviews never share one.
+        reviewer, _ = reviewers.chosen(cfg["projects"][task["project"]])
+        task["review_hold"] = reviewer.hold(cfg) or (
+            f"no free slot, {cfg['max_parallel']} of {cfg['max_parallel']} in use")
+    else:
+        resuming = task.get("review_hold") and task["state"] == "reviewing" and not (uses_slot(task) or hands_over)
+        step(cfg, task, run["listing"], run["listed_at"])
+        if resuming and uses_slot(task):
+            run["slots"] -= 1
 
 
 def goes_on(task):
@@ -3956,6 +4095,8 @@ def reject(cfg, task):
     """Stop the work and remove the worktree. The branch stays, so nothing committed is lost."""
     require(task, "queued", "working", "linting", "testing", "reviewing", "ready", "held", "answered")
     halt_stray(cfg, task)
+    if with_tests(task):
+        tools.stop_tests(tests_file(task))
     # A session held before its wake was never stopped, and you may have attached to it since and told it to go on.
     # While it still works, its worktree stays.
     if task.get("session_id") and task.get("unwoken"):

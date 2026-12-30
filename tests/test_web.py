@@ -505,6 +505,15 @@ class TaskCallTest(ApiTest):
             web.loop(self.cfg)
         self.assertEqual(ticked, [])
 
+    def test_shutdown_asks_before_it_cuts_short_tests_whose_review_waits(self):
+        call = self.api()
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task = tasks.get(1) | {"state": "reviewing", "beside": 1, "review_hold": "Codex 5h window 82%"}
+        tasks.save(task)
+        self.fake.pending[tasks.tests_file(task)] = "{}"
+        code, refused = call("/api/shutdown", "POST")
+        self.assertEqual((code, [(row["id"], row["state"]) for row in refused["busy"]]), (409, [(1, "testing")]))
+
     def test_a_task_that_lints_is_shown_stops_the_deck_only_when_forced_and_can_be_rejected(self):
         call = self.api()
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")

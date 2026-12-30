@@ -28,7 +28,7 @@ skips that step. Only development tasks are linted. The deck pushes nothing befo
 | Working | The worker works in the task's own worktree. When it asks something, the task moves to *Needs you*: the deck never answers for you | Attach to a Claude Code session in a terminal; **Reject** |
 | Linting | The project's `lint` command runs in the worktree, in the test sandbox. Where the system has no sandbox, as on Windows, the run is skipped and counts as passed | **Reject** |
 | Running tests | The project's `test` command runs in the worktree, in the test sandbox. Windows has none, so there a task of a project that sets `test` or `prepare` is held before it starts | **Reject** |
-| *Reviewer* reviewing | The reviewer reads the change and the test result | **Reject** |
+| *Reviewer* reviewing | The reviewer reads the change and the test result. With [`review_beside_tests`](#the-review-beside-the-tests) the tests still run meanwhile | **Reject** |
 | Ready for you | The report, the findings and the diff are on the task's page. This does not say that tests passed or ran | **Accept** opens a pull request; **Send back** asks for another round; **Reject** drops the task |
 | *Worker* replied | A decision's first turn, or a tickets command, ended with words for you | Answer in the session; **Close task**; **Reject** |
 | Held | Something needs a person; the reason is shown, most often with the command that fixes it | **Retry** once it is fixed; **Reject** |
@@ -123,12 +123,34 @@ lint round: a new session with the end of the command's output, told to fix the 
 a round you sent back, a failed lint run comes to you as Ready, neither tested nor reviewed.
 
 A round's work is tested when the project has a `test` command. It is then reviewed when the project has a
-reviewer, `reviewer.agent` (see [Roles](settings.md#roles)), and the tests passed or there were none to run.
-A failed run is not reviewed: it starts a revision round or comes to you as Ready. When the test run fails, or
+reviewer, `reviewer.agent` (see [Roles](settings.md#roles)), and the tests passed or there were none to run,
+unless [the review runs beside the tests](#the-review-beside-the-tests).
+A failed run is not reviewed in this order: it starts a revision round or comes to you as Ready. When the test run fails, or
 the reviewer's findings include one at least as serious as `revise_on`, the deck starts a revision round by
 itself while the task has run fewer rounds than `review_rounds`, lint rounds not counted. Past that, and after a round you sent back,
 the work comes to you as Ready, with the failed run or the findings. **Send back** on Ready work starts one
 more round with your note and what the work came with: the failed lint run or tests, or the findings (see [Work](settings.md#work)).
+
+### The review beside the tests
+
+Where the tests are slow and the review often sends work back, set `review_beside_tests = true` (see
+[Work](settings.md#work)). A round's review then starts with its test run, on the same commit, after any lint run:
+
+| What happens | What the deck does |
+|---|---|
+| The review sends the work back while the tests run | It stops that test run and what it started, and starts the revision round. The round has no test result, and the task's page says that its tests were stopped |
+| The review approves, or starts no revision, while the tests run | The task goes on as *Running tests*, and is Ready only once they have ended. **Accept** is refused until then |
+| The tests fail while the review runs | The review finishes, and one revision round gets the failed run and the findings |
+| The review waits for the reviewer's usage window | The tests go on. If they fail before it starts, the revision round starts without a review, or past the last round the work comes to you |
+| The reviewer cannot start, or its review fails, while the tests run | The task is held. If the tests then fail, the revision round starts without a review, once a slot is free. Past the last round the work comes to you, with no slot needed |
+| The deck restarts | What had not ended starts again on the same commit |
+
+The task holds one of the `max_parallel` slots for both. The reviewer is told that the tests are still running, not that
+they passed, and its verdict can come before their result: an approval alone never makes the work Ready. A round
+whose tests fail has then used a review too, where the usual order uses none.
+A round that gets no review, such as **Resolve** or **Fix checks**, is tested as usual.
+A stopped run gets no chance to clean up, as one past `test_timeout_minutes` gets none: files the tests write into the
+worktree and git does not ignore stay there for the next session.
 
 A revision round is a new session told that the work is already committed on the branch, to keep to the
 skill's conventions, to run none of its steps again and to do only what the note at the end of the brief

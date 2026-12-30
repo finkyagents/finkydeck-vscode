@@ -185,6 +185,8 @@ def role_for(cfg, task):
     if task["state"] != "reviewing" or tools.running(tasks.review_file(task)):
         return None
     if not tasks.review_file(task).is_file():
+        if tasks.failed_while_waiting(task):
+            return "worker" if tasks.revises(cfg, task) else None
         return "reviewer"
     try:
         review = tools.read_review(tasks.review_file(task))
@@ -412,13 +414,21 @@ def status(task):
     if state == "pr_open":
         return pr_status(task)
     if state == "reviewing" and task.get("review_hold"):
-        return "warn", tasks.sentence(f"{tasks.agents_of(task)['reviewer']} review waits: {task['review_hold']}")
+        held = tasks.sentence(f"{tasks.agents_of(task)['reviewer']} review waits: {task['review_hold']}")
+        return "warn", f"{held.rstrip('.')}; {beside_tests(task)}" if tasks.with_tests(task) else held
     if state in tasks.ACTIVE:
         again = f", round {task['round']}" if task.get("round", 1) > 1 else ""
-        return "active", tasks.state_label(task) + again
+        return "active", tasks.state_label(task) + again + (
+            f", {beside_tests(task)}" if state == "reviewing" and tasks.with_tests(task) else "")
     if state == "merged":
         return merged_status(task)
     return TONES.get(state, "neutral"), tasks.state_label(task)
+
+
+def beside_tests(task):
+    """How far the tests are that run beside the task's review."""
+    run = tasks.test_run(task)
+    return "tests still running" if run is None else "tests passed" if run["passed"] else "tests failed"
 
 
 def merged_status(task):
@@ -559,6 +569,8 @@ def notes(task):
     if task.get("resolving"):
         found.append(f"Merges {task['resolving']['ref']} into the branch to resolve the pull request's conflicts")
     found += fix_notes(task)
+    if task.get("tests_stopped"):
+        found.append(f"The tests of round {task['tests_stopped']} were stopped, with no result: its review sent the work back")
     if task.get("collect"):
         found.append("Collects the report its stopped session wrote, once a slot is free")
     if task["state"] == "queued" and task.get("unwoken"):
@@ -1101,10 +1113,17 @@ def pause(paused):
     return {"paused": paused}
 
 
+def cut_short(task):
+    """The task as a stop would cut it short, or None. A review held for its reviewer's window runs nothing yet, so only
+    the tests that run beside it would be cut, and the task is given as testing."""
+    if task["state"] in STOPPING and not task.get("review_hold"):
+        return task
+    return task | {"state": "testing"} if tasks.tests_beside(task) else None
+
+
 def shutdown(cfg, sent):
     """POST /api/shutdown. A stop that would cut work short is refused, naming it, unless `force` is true."""
-    # A review held for its reviewer's window runs nothing yet, so a stop cuts nothing short.
-    busy = [task for task in tasks.load_all() if task["state"] in STOPPING and not task.get("review_hold")]
+    busy = [cut for task in tasks.load_all() if (cut := cut_short(task))]
     if busy and sent.get("force") is not True:
         named = ", ".join(f"#{task['id']} {tasks.state_label(task).lower()}" for task in busy)
         raise Answer(HTTPStatus.CONFLICT, {
