@@ -1029,8 +1029,8 @@ def reason_line(cfg, path, problem):
             with contextlib.suppress(Hold):  # no such task, which is then the reason itself
                 task = tasks.get(task_path[1])
         said = tasks.one_line(cfg, getattr(problem, "logged", "") or str(problem), task)
-    except (Hold, OSError, ValueError) as error:
-        said = " ".join(f"Reason left out. {error}".split())
+    except (Hold, OSError, ValueError):  # the error names a path, which nothing has been able to check
+        said = "Reason left out. The deny lists could not be checked"
     return said[:REASON_MOST]
 
 
@@ -1559,17 +1559,27 @@ class Handler(BaseHTTPRequestHandler):
         self.respond("Not found. FinkyDeck has only its API, under /api/.\n", status=HTTPStatus.NOT_FOUND)
 
     def respond(self, content, mime="text/plain", status=HTTPStatus.OK):
-        """Send the whole answer. One that took SLOW seconds, or whose client went before it was written, leaves a line
-        in deck.log. A client that went is no error: what the request did stands."""
+        """Send the whole answer. A refusal with a reason, one that took SLOW seconds, or one whose client went before it
+        was written leaves a line in deck.log. A client that went is no error: what the request did stands."""
+        gone = ""
         try:
             self.send_answer(content.encode(), mime, status)
-            gone = ""
         except ConnectionError:
             self.close_connection = True
             gone = "; the client had gone before the answer"
+        finally:
+            self.log_answer(status, gone)
+
+    def log_answer(self, status, gone):
+        """The line an answer leaves once it is written, or could not be: a refusal's reason, how long a slow one took
+        and that its client had gone, on one line."""
         took = time.monotonic() - self.began
-        if gone or took >= SLOW:
-            self.log_message('"%s %s" %d took %.1f s%s', self.command, self.route(), status, took, gone)
+        timing = f"took {took:.1f} s{gone}" if gone or took >= SLOW else ""
+        if self.reason:
+            said = f"{self.reason} ({timing})" if timing else self.reason
+            self.log_message('"%s %s" %d %s', self.command, self.route(), status, said)
+        elif timing:
+            self.log_message('"%s %s" %d %s', self.command, self.route(), status, timing)
 
     def send_answer(self, data, mime, status):
         self.send_response(status)
@@ -1589,9 +1599,9 @@ class Handler(BaseHTTPRequestHandler):
         return redact.TOKEN_SHAPE.sub(redact.mark("deck-token"), getattr(self, "path", "").partition("?")[0])[:200]
 
     def log_request(self, code="-", size="-"):
-        """Refusals only, a POST's 409 with its reason; respond logs a slow answer, and one whose client had gone."""
-        if str(code)[:1] not in "23":
-            self.log_message('"%s %s" %s %s', getattr(self, "command", "-"), self.route(), code, self.reason or size)
+        """Refusals only; log_answer writes a POST's 409 with its reason, a slow answer and one whose client had gone."""
+        if str(code)[:1] not in "23" and not self.reason:
+            self.log_message('"%s %s" %s %s', getattr(self, "command", "-"), self.route(), code, size)
 
 
 def stop_deck(server):

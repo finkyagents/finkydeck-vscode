@@ -60,6 +60,19 @@ def redact(text):
     return text
 
 
+def spans(text):
+    """Where redact(text) finds each secret, in `text` as it is: (start, end, kind), for a caller that has to hide
+    other text as well, which a mark already put in could stop it from matching."""
+    for kind, pattern in COMPILED:
+        for match in pattern.finditer(text):
+            yield *match.span(1 if pattern.groups else 0), kind
+    known = KNOWN
+    if known is not None:
+        for match in TOKEN_SHAPE.finditer(text):
+            if known(match[0]):
+                yield *match.span(), "deck-token"
+
+
 def found(text):
     """The kinds of secret in text, in pattern order; empty when there are none."""
     if not isinstance(text, str):

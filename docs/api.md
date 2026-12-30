@@ -49,10 +49,13 @@ Merge, the line ends with the reason:
 - A secret in it is shown as `«redacted:<kind>»`, and text that matches a project's
   [deny list](public-private.md#the-deny-list) as `«redacted:deny-list <project>.txt»`. The answer itself is not changed.
 - *Reason left out* means that a deny list could not be read, so the deck could not check the reason against it.
+- A refused POST that was also [slow](#slow-requests), or whose client had gone, still has one line, which ends with
+  that in brackets: `(took 9.4 s; the client had gone before the answer)`.
 
 ### Slow requests
 
-A request that takes 2 seconds or more leaves one line in [the deck's log](#the-decks-log):
+A request that takes 2 seconds or more leaves one line in [the deck's log](#the-decks-log) (a POST that got 409 has it on
+its [refusal's line](#refused-requests)):
 
 ```text
 127.0.0.1 - - [05/Jan/2027 10:12:41] "POST /api/task/12/merge" 200 took 9.4 s

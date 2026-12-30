@@ -3397,7 +3397,8 @@ def deny_lists(cfg, task=None):
         own = task if task and task["project"] == project else {"project": project}
         found = known_private(cfg, own) if project in cfg["projects"] else []
         for _, line in deny_lines(project) or []:
-            with contextlib.suppress(re.error):
+            # A repeat count too large, or groups nested too deep, is not a re.error.
+            with contextlib.suppress(re.error, OverflowError, RecursionError):
                 found.append(re.compile(line))
         yield project, found
 
@@ -3415,25 +3416,26 @@ def private_spans(patterns, line):
 def one_line(cfg, text, task=None):
     """`text` on one line for deck.log: each secret, and each match of any project's deny list, replaced by a mark
     that names its kind and file. A Hold when a deny list cannot be read, as nothing can then vouch for the text."""
-    text = redact.redact(text)
     words = list(re.finditer(r"\S+", text))
     joined = " ".join(word[0] for word in words)
     came_from = [at for word in words for at in range(word.start(), word.end() + 1)]  # joined's characters, in text
     # Every match is found before any is replaced: a mark put in for one could break up a longer one around it.
-    hidden = {}  # position in text -> the project whose list matches there
+    hidden = {}  # position in text -> the mark that stands for it
     for project, patterns in deny_lists(cfg, task):
         start = 0
         for line, ended in zip(text.splitlines(), text.splitlines(keepends=True), strict=True):  # ^ and $ mean a line's
             for first, last in private_spans(patterns, line):
                 for at in range(start + first, start + last):
-                    hidden.setdefault(at, project)
+                    hidden.setdefault(at, redact.mark(f"deny-list {project}.txt"))
             start += len(ended)
         for first, last in private_spans(patterns, joined):  # and what the log would show, once the lines are joined
             for at in came_from[first:last]:
-                hidden.setdefault(at, project)
+                hidden.setdefault(at, redact.mark(f"deny-list {project}.txt"))
+    for first, last, kind in redact.spans(text):  # after the lists: a match that holds a secret is named as theirs
+        for at in range(first, last):
+            hidden.setdefault(at, redact.mark(kind))
     parts = itertools.groupby(zip(joined, came_from, strict=False), lambda one: hidden.get(one[1]))
-    return "".join(redact.mark(f"deny-list {project}.txt") if project else "".join(char for char, _ in part)
-                   for project, part in parts)
+    return "".join(mark or "".join(char for char, _ in part) for mark, part in parts)
 
 
 HUNK = re.compile(r"@@ -[0-9,]+ \+([0-9]+)(?:,[0-9]+)? @@")
