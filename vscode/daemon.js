@@ -26,6 +26,9 @@ const MOVED = "The window moved to another deck, so nothing was changed";
 const stays = () => true; // a command for whichever deck the window is on as it runs
 const REVIVE_WAIT = 5000; // ms a window waits before it starts a deck again: a Force stop elsewhere removes deck.pid by then
 
+// Why a command failed: what it printed to stderr, or else the error's own message.
+const commandError = (/** @type {unknown} */ error) => String(model.errorFields(error).stderr || model.messageOf(error)).trim();
+
 // finkydeck.startTimeoutSeconds: how long Start and Stop wait for the deck to answer, or to let go of its port.
 function startSeconds() {
   const seconds = Number(vscode.workspace.getConfiguration("finkydeck").get("startTimeoutSeconds"));
@@ -181,7 +184,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
           const { stdout } = await doctorReport();
           setup = { report: JSON.parse(stdout) };
         } catch (error) {
-          setup = error.code === "NO_PYTHON" ? { missing: true, platform: process.platform } : { error: model.redact(String(error.stderr || error.message).trim()).slice(0, 400) };
+          setup = model.errorFields(error).code === "NO_PYTHON" ? { missing: true, platform: process.platform } : { error: model.redact(commandError(error)).slice(0, 400) };
         } finally {
           checking = null;
         }
@@ -270,13 +273,13 @@ function create(context, { call, readState, settings, changed, signIn }) {
       vscode.window.showInformationMessage("The deck is already running.");
       return true;
     }
-    if (now.error && now.error.code === "BAD_URL") {
-      vscode.window.showErrorMessage(now.error.message); // a deck started for that URL could not be reached
+    if (model.errorFields(now.error).code === "BAD_URL") {
+      vscode.window.showErrorMessage(model.messageOf(now.error)); // a deck started for that URL could not be reached
       return false;
     }
     if (now.offline !== "stopped") {
       vscode.window.showErrorMessage(`Something holds ${settings().url} but does not answer as the deck ` +
-        `(${now.error.message}). Use Force stop if it is a deck that hangs.`);
+        `(${model.messageOf(now.error)}). Use Force stop if it is a deck that hangs.`);
       return false;
     }
     return null;
@@ -347,14 +350,14 @@ function create(context, { call, readState, settings, changed, signIn }) {
       if (now.mode !== at.mode || now.root !== at.root || now.directory !== at.directory) throw new Error(MOVED);
       options = await deckOptions(true);
     } catch (error) {
-      vscode.window.showErrorMessage(`The deck did not start: ${error.message}`);
+      vscode.window.showErrorMessage(`The deck did not start: ${model.messageOf(error)}`);
       return not();
     }
     // Pair this window first: the deck signs in no one without.
     try {
       await signIn().ensure();
     } catch (error) {
-      return not(`The deck did not start: pairing with it failed: ${error.message}`);
+      return not(`The deck did not start: pairing with it failed: ${model.messageOf(error)}`);
     }
     // serve needs a config.toml, under launchd as when started here: `deck init` writes a commented one, and
     // leaves one already there alone.
@@ -363,7 +366,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     try {
       await run(python, ["-m", "deck", "init", ...(port ? ["--port", String(port)] : [])], { ...options, timeout: 30000 });
     } catch (error) {
-      return not(`\`deck init\` failed: ${String(error.stderr || error.message).trim()}`);
+      return not(`\`deck init\` failed: ${commandError(error)}`);
     }
     // The deck, started here or by launchd, outlives a window that closes before the claim names it: until then the
     // claim holds by itself for as long as Start and its stopping of an unnamed deck may take.
@@ -395,7 +398,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
             await run(python, ["-m", "deck", "install"], { ...options, timeout: 60000 });
             switched = true;
           } catch (error) {
-            return not(`\`deck install\` failed: ${String(error.stderr || error.message).trim()}`);
+            return not(`\`deck install\` failed: ${commandError(error)}`);
           }
         }
       }
@@ -403,7 +406,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
         try {
           await run("launchctl", ["bootstrap", `gui/${os.userInfo().uid}`, plist], { timeout: 30000 });
         } catch (error) {
-          return not(`launchctl could not load ${plist}: ${String(error.stderr || error.message).trim()}`);
+          return not(`launchctl could not load ${plist}: ${commandError(error)}`);
         }
       }
     } else {
@@ -514,7 +517,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
         await refreshView();
       }
     } catch (error) {
-      vscode.window.showErrorMessage(`Deck: ${model.redact(error.message)}`);
+      vscode.window.showErrorMessage(`Deck: ${model.redact(model.messageOf(error))}`);
     } finally {
       reviving = false;
     }
@@ -536,7 +539,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     try {
       fs.renameSync(file, taken);
     } catch (error) {
-      if (error.code === "ENOENT") return null;
+      if (model.errorFields(error).code === "ENOENT") return null;
       throw error;
     }
     if (model.parsePid(readText(taken)) === pid) return taken;
@@ -563,17 +566,18 @@ function create(context, { call, readState, settings, changed, signIn }) {
     try {
       answer = await call("POST", "/api/shutdown", {});
     } catch (error) {
-      if (error.status === 409 && error.body && Array.isArray(error.body.busy)) {
-        const choice = await vscode.window.showWarningMessage(model.stopWarning(error.body.busy), { modal: true }, "Stop anyway");
+      const { status, body } = model.errorFields(error);
+      if (status === 409 && body && Array.isArray(body.busy)) {
+        const choice = await vscode.window.showWarningMessage(model.stopWarning(body.busy), { modal: true }, "Stop anyway");
         if (choice !== "Stop anyway") return false;
         answer = await call("POST", "/api/shutdown", { force: true });
       } else if (model.offlineReason(error) === "stopped") {
         return true;
-      } else if (error.status === 404) {
+      } else if (status === 404) {
         vscode.window.showErrorMessage(model.MANUAL_RESTART);
         return false;
       } else {
-        vscode.window.showErrorMessage(`The deck did not stop: ${error.message}. Force stop ends it by its pid.`);
+        vscode.window.showErrorMessage(`The deck did not stop: ${model.messageOf(error)}. Force stop ends it by its pid.`);
         return false;
       }
     }
@@ -630,7 +634,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     try {
       taken = take(file, pid, "stop");
     } catch (error) {
-      vscode.window.showErrorMessage(`Could not take ${file} before stopping the deck (${model.redact(String(error.message)).slice(0, 200)}); ` +
+      vscode.window.showErrorMessage(`Could not take ${file} before stopping the deck (${model.redact(model.messageOf(error)).slice(0, 200)}); ` +
                                      "nothing was stopped. Try Force stop again.");
       return false;
     }
@@ -657,7 +661,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
         process.kill(pid, "SIGTERM");
       }
     } catch (error) {
-      vscode.window.showErrorMessage(`Could not stop pid ${pid}: ${model.redact(String(error.stderr || error.message).trim())}`);
+      vscode.window.showErrorMessage(`Could not stop pid ${pid}: ${model.redact(commandError(error))}`);
       return false;
     }
     if (!(await waitFor(() => !alive(pid), 10))) {
@@ -674,7 +678,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     try {
       return await processOf(pid);
     } catch (error) {
-      vscode.window.showErrorMessage(`Could not tell whether pid ${pid} is the deck: ${model.redact(String(error.message)).slice(0, 300)}. ` +
+      vscode.window.showErrorMessage(`Could not tell whether pid ${pid} is the deck: ${model.redact(model.messageOf(error)).slice(0, 300)}. ` +
                                      "Nothing was stopped.");
       return undefined;
     }
@@ -686,7 +690,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     try {
       await deckCommand(["reap"], { timeout: 30000 });
     } catch (error) {
-      vscode.window.showWarningMessage(`The deck stopped, but \`deck reap\` failed: ${model.redact(String(error.stderr || error.message).trim())}. ` +
+      vscode.window.showWarningMessage(`The deck stopped, but \`deck reap\` failed: ${model.redact(commandError(error))}. ` +
         "The deck ends what it left running when it next starts.");
     }
   }
@@ -720,7 +724,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
       process.kill(pid, 0);
       return true;
     } catch (error) {
-      return error.code === "EPERM";
+      return model.errorFields(error).code === "EPERM";
     }
   }
 
@@ -820,7 +824,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
       vscode.window.showInformationMessage(made.created.length ? `Created in ${made.repo}: ${made.created.join(", ")}.`
                                                                : `${made.repo} has every label the deck sets.`);
     } catch (error) {
-      vscode.window.showErrorMessage(`The labels were not created: ${model.redact(String(error.stderr || error.message).trim()).slice(0, 400)}`);
+      vscode.window.showErrorMessage(`The labels were not created: ${model.redact(commandError(error)).slice(0, 400)}`);
     }
     await checkSetup();
     return made;
@@ -836,12 +840,12 @@ function create(context, { call, readState, settings, changed, signIn }) {
       /** @type {any} */
       let said = null;
       try {
-        said = JSON.parse(String(error.stdout || ""));
+        said = JSON.parse(String(model.errorFields(error).stdout || ""));
       } catch {
         // not the deck's JSON: the command did not run
       }
       if (said && said.ok === false && typeof said.error === "string") throw Object.assign(new Error(said.error), { refused: true });
-      throw new Error(model.redact(String(error.stderr || error.message).trim()).slice(0, 400) || "deck config did not run");
+      throw new Error(model.redact(commandError(error)).slice(0, 400) || "deck config did not run");
     }
   }
   const configGet = () => config(["get"]);
@@ -887,7 +891,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     try {
       added = JSON.parse((await deckCommand(["add-project", folder.fsPath, "--name", name, "--json"])).stdout);
     } catch (error) {
-      vscode.window.showErrorMessage(`The project was not added: ${model.redact(String(error.stderr || error.message).trim())}`);
+      vscode.window.showErrorMessage(`The project was not added: ${model.redact(commandError(error))}`);
       return null;
     }
     checkSetup();
@@ -896,7 +900,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
     try {
       reloaded = await reloadConfig();
     } catch (error) {
-      vscode.window.showWarningMessage(`Added the project ${added.name}, but the deck did not load it: ${error.message}`);
+      vscode.window.showWarningMessage(`Added the project ${added.name}, but the deck did not load it: ${model.messageOf(error)}`);
       return added;
     }
     vscode.window.showInformationMessage(`Added the project ${added.name} (${added.path}), ${place}. ` +
@@ -916,7 +920,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
       try {
         await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title }, fn);
       } catch (error) {
-        vscode.window.showErrorMessage(`Deck: ${model.redact(error.message)}`);
+        vscode.window.showErrorMessage(`Deck: ${model.redact(model.messageOf(error))}`);
       } finally {
         working = false;
         await after();

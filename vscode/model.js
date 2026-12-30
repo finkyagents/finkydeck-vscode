@@ -187,6 +187,29 @@ function offlineReason(error) {
   return code === "ECONNREFUSED" ? "stopped" : error && error.name === "TimeoutError" ? "slow" : "unanswering";
 }
 
+// What to show for a caught value: JavaScript can throw anything, not only an Error.
+/** @param {unknown} error @returns {string} */
+function messageOf(error) {
+  if (typeof error === "string" && error) return error;
+  if (typeof error === "object" && error && "message" in error && typeof error.message === "string") return error.message;
+  return "unknown error";
+}
+
+// The fields the extension reads from a caught value: the system's or its own `code`, the deck's `status` and `body`, a
+// form's `fields`, a command's output. One of another type than its reader expects is left out.
+/** @param {unknown} error
+ *  @returns {{ code?: string, status?: number, body?: Record<string, unknown>, fields?: Record<string, unknown>, stderr?: unknown, stdout?: unknown }} */
+function errorFields(error) {
+  if (typeof error !== "object" || !error) return {};
+  /** @type {{ code?: unknown, status?: unknown, body?: unknown, fields?: unknown, stderr?: unknown, stdout?: unknown }} */
+  const { code, status, body, fields, stderr, stdout } = error;
+  const record = (/** @type {unknown} */ value) => (value && typeof value === "object" ? /** @type {Record<string, unknown>} */ (value) : undefined);
+  return {
+    code: typeof code === "string" ? code : undefined, status: typeof status === "number" ? status : undefined,
+    body: record(body), fields: record(fields), stderr, stdout,
+  };
+}
+
 // Whether a 200 from /api/state is the deck's state: what the views read, not an empty or foreign answer.
 function isState(body) {
   const runner = body && typeof body === "object" ? body.runner : null;
@@ -2456,7 +2479,7 @@ module.exports = {
   readsTokenHash, UNSUPPORTED, runsHere, REMOTE_WINDOW, refusal, URL_REFUSED, loopbackUrl,
   REDACTION_KINDS, redact,
   taskSections, icon, validSession, attachLine, shellKind, attachTerminal, needsCount, statusBar, announcements, seenKey, fence,
-  offlineReason, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, forceStopWarning, COMMAND_ACTIONS, parsePid,
+  offlineReason, messageOf, errorFields, isState, MANUAL_RESTART, windowName, resetText, limitRows, parseSse, uptime, versionAdvice, deckModel, stopWarning, forceStopWarning, COMMAND_ACTIONS, parsePid,
   pythonCandidates, deckPath, PYTHON_PROBE, PYTHON_MIN, parsePythonProbe, projectName, projectNameProblem, pythonInstall, deckStatus, setupRows, setupNotice, searchedFor, setupWantsSignIn, labelsCommand, plistWorkingDirectory,
   isDeckServe, parseProcess, sameProcess, launchdPid, portOf, windowsProcessQuery, parseWindowsProcess, restartDecision, restartAllowed, recentRestarts, parseRestarts,
   RESTARTS, RESTART_MINUTES,

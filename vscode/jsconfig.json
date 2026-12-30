@@ -6,7 +6,6 @@
     "strict": true,
     "noImplicitAny": false,
     "strictNullChecks": false,
-    "useUnknownInCatchVariables": false,
     "checkJs": true,
     "allowJs": true,
     "noEmit": true,

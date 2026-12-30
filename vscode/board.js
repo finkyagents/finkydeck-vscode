@@ -53,7 +53,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       try {
         listed = { answer: await call("GET", "/api/boards", undefined, { timeout: 60000 }), at: Date.now(), error: "" };
       } catch (error) {
-        listed = { answer: listed.answer, at: Date.now(), error: model.offlineReason(error) === "stopped" ? "" : `The deck could not list boards: ${error.message}` };
+        listed = { answer: listed.answer, at: Date.now(), error: model.offlineReason(error) === "stopped" ? "" : `The deck could not list boards: ${model.messageOf(error)}` };
       } finally {
         listing = null;
       }
@@ -161,8 +161,9 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       Object.assign(page, { data, problem: "", unreadable: false });
     } catch (error) {
       if (mine !== page.reads || page.disposed) return;
-      page.problem = `The deck could not show board ${page.key}: ${error.message}`;
-      page.unreadable = Boolean(error.body && error.body.unreadable === true);
+      const { body } = model.errorFields(error);
+      page.problem = `The deck could not show board ${page.key}: ${model.messageOf(error)}`;
+      page.unreadable = Boolean(body && body.unreadable === true);
       if (page.unreadable) {
         page.data = null;
         signedWith(page, undefined);
@@ -414,8 +415,8 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     } catch (error) {
       settle();
       post(page);
-      page.panel.webview.postMessage({ command: "moved", item, number: row.number, error: error.message });
-      vscode.window.showErrorMessage(`${name} did not move: ${error.message}`);
+      page.panel.webview.postMessage({ command: "moved", item, number: row.number, error: model.messageOf(error) });
+      vscode.window.showErrorMessage(`${name} did not move: ${model.messageOf(error)}`);
     }
   }
 
@@ -454,11 +455,11 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
           replace(page, key, undone.row, now);
           post(page);
         } catch (error) {
-          vscode.window.showErrorMessage(`${name} was not put back: ${error.message}`);
+          vscode.window.showErrorMessage(`${name} was not put back: ${model.messageOf(error)}`);
         }
       });
     } catch (error) {
-      vscode.window.showErrorMessage(`${name} was not set: ${error.message}`);
+      vscode.window.showErrorMessage(`${name} was not set: ${model.messageOf(error)}`);
     }
   }
 
@@ -486,7 +487,8 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
         queued(created);
         break;
       } catch (error) {
-        const assignees = error.status === 409 && error.body && Array.isArray(error.body.assignees) ? error.body.assignees : null;
+        const { status, body } = model.errorFields(error);
+        const assignees = status === 409 && body && Array.isArray(body.assignees) ? body.assignees : null;
         if (assignees && assignees.length && !takeover) {
           const take = "Take it over";
           const again = await vscode.window.showWarningMessage(model.takeoverConfirm(row, assignees), { modal: true }, take);
@@ -494,7 +496,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
           takeover = assignees;
           continue;
         }
-        vscode.window.showErrorMessage(`#${row.number} did not start: ${error.message}`);
+        vscode.window.showErrorMessage(`#${row.number} did not start: ${model.messageOf(error)}`);
         break;
       }
     }
@@ -523,7 +525,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       const summary = model.boardReadySummary(done);
       (summary.started ? vscode.window.showInformationMessage : vscode.window.showWarningMessage)(summary.text);
     } catch (error) {
-      vscode.window.showErrorMessage(`Run ready on #${epic.number} did not start: ${error.message}`);
+      vscode.window.showErrorMessage(`Run ready on #${epic.number} did not start: ${model.messageOf(error)}`);
     }
     await refresh();
     await load(page);
@@ -543,7 +545,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       await call("POST", "/api/board/keep-going", { epic: epic.item, on });
       vscode.window.showInformationMessage(on ? `Keep going is on for #${epic.number}.` : `Keep going is off for #${epic.number}.`);
     } catch (error) {
-      vscode.window.showErrorMessage(`Keep going on #${epic.number} did not change: ${error.message}`);
+      vscode.window.showErrorMessage(`Keep going on #${epic.number} did not change: ${model.messageOf(error)}`);
     }
     await load(page);
   }
@@ -554,7 +556,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
         () => call("POST", "/api/board/spec", { item: row.item, phase }));
       queued(created);
     } catch (error) {
-      vscode.window.showErrorMessage(`The spec of #${row.number} was not queued: ${error.message}`);
+      vscode.window.showErrorMessage(`The spec of #${row.number} was not queued: ${model.messageOf(error)}`);
     }
     await refresh();
     await load(page);
@@ -592,7 +594,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
         .then((choice) => choice && /^https:\/\/github\.com\//.test(made.issue.url || "") && vscode.env.openExternal(vscode.Uri.parse(made.issue.url)));
       if (made.task) await refresh();
     } catch (error) {
-      page.panel.webview.postMessage({ command: "created", error: `The issue was not created: ${error.message}` });
+      page.panel.webview.postMessage({ command: "created", error: `The issue was not created: ${model.messageOf(error)}` });
     }
     await load(page);
   }
