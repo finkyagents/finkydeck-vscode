@@ -2560,11 +2560,17 @@ def moved_off(cfg, task, done):
 
 
 def loose(cfg, task):
-    """A digest of what the worktree holds beyond its commit; "" for nothing."""
+    """A digest of what the worktree holds beyond its commit; "" for nothing. An untracked file counts by what the
+    system says of it, its times among that, so it is never opened: it may be a link, or large."""
     found = tree_git(cfg, task, "status", "--porcelain", "-uall", raw=True)
     if not found:
         return ""
-    return hashlib.sha256(found + tree_git(cfg, task, "diff", "--no-ext-diff", "--no-textconv", "HEAD", raw=True)).hexdigest()
+    found += tree_git(cfg, task, "diff", "--no-ext-diff", "--no-textconv", "HEAD", raw=True)
+    untracked = tree_git(cfg, task, "ls-files", "--others", "--exclude-standard", "-z", raw=True)
+    for name in filter(None, untracked.split(b"\0")):
+        seen = os.lstat(work(task) / os.fsdecode(name))
+        found += f"{seen.st_mode} {seen.st_size} {seen.st_mtime_ns} {seen.st_ctime_ns}\0".encode()
+    return hashlib.sha256(found).hexdigest()
 
 
 def hold_for_environment(cfg, task, why):
