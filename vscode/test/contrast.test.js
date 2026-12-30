@@ -153,6 +153,19 @@ for (const [theme, title] of Object.entries(THEMES)) {
   });
 }
 
+for (const [theme, title] of Object.entries(THEMES)) {
+  test(`the lines over the sidebar's project groups can be seen, and told apart from each other and from a border, in ${title}`, () => {
+    const vars = variables(theme, read(path.join(media, "ui.css")));
+    const lines = rules(read(path.join(media, "sidebar.css"))).filter(({ selector }) => selector.startsWith(".group-line[data-colour="));
+    const page = colour("var(--vscode-sideBar-background)", vars);
+    assert.ok(page && lines.length >= 5, "a short list of colours");
+    const drawn = lines.map(({ set }) => /** @type {number[]} */ (colour(set["border-color"], vars)));
+    // Decoration, beside a heading that names the project: less than text needs is enough.
+    for (const line of drawn) assert.ok(contrast(line, page) >= 2.5, `${line} is ${contrast(line, page).toFixed(2)}:1`);
+    assert.equal(new Set([...drawn, colour("var(--line)", vars)].map(String)).size, lines.length + 1);
+  });
+}
+
 test("code takes its text and its background from the same pair of the theme's colours", () => {
   for (const theme of Object.keys(THEMES)) {
     const style = codeStyle(read(path.join(media, "ui.css")), "", theme);

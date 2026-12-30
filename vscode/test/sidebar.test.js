@@ -357,11 +357,13 @@ const BUSY = { id: 42, title: "Move the settings page", state: "working", status
                updated: NOW - 300, actions: ["reject"] };
 const PR = { id: 37, title: "Retry deliveries", state: "pr_open", needs_you: true, status: "Pull request open", updated: NOW - 5400,
              pr: "https://github.com/acme/app/pull/88" };
+// The id of the task a row is for, as its title carries it.
+const idOf = (/** @type {any} */ row) => Number(ofClass(row, "link-btn")[0].dataset.task);
 const rowOf = (/** @type {any} */ view, /** @type {number} */ id) =>
-  [...ofClass(view.root, "task-row"), ...ofClass(view.root, "done-row")].find((row) => row.textContent.includes(`#${id} `));
+  [...ofClass(view.root, "task-row"), ...ofClass(view.root, "done-row")].find((row) => idOf(row) === id);
 const titleOf = (/** @type {any} */ view, /** @type {number} */ id) => ofClass(rowOf(view, id), "link-btn")[0];
 const marked = (/** @type {any} */ view) => find(view.root, (n) => "data-selected" in n.attributes)
-  .map((row) => [Number(row.textContent.match(/#(\d+)/)[1]), find(row, (n) => n.attributes["aria-current"] === "true").length]);
+  .map((row) => [idOf(row), find(row, (n) => n.attributes["aria-current"] === "true").length]);
 const taskMenu = (/** @type {any} */ view, /** @type {number} */ id) => {
   named(rowOf(view, id), `More for task #${id}`).click();
   return items(openMenu(view));
@@ -370,7 +372,7 @@ const taskMenu = (/** @type {any} */ view, /** @type {number} */ id) => {
 test("a task's row has its title, age, status and icon, and leaves the rest to the title's tooltip", () => {
   const view = drawn({ tasks: [READY] });
   const row = rowOf(view, 39);
-  assert.match(row.textContent, /#39 Add rate limiting .*Ready: tests pass/s);
+  assert.match(row.textContent, /^ *Add rate limiting .*Task 39 +· +Ready: tests pass/s);
   assert.doesNotMatch(row.textContent, /Development|issue #18/);
   assert.equal(titleOf(view, 39).attributes.title, "app, Development, issue #18");
   assert.equal(ofClass(row, "codicon-pass").length, 1);
@@ -398,7 +400,7 @@ test("the mark and the keyboard stay on a task as rows move, and a row that goes
   titleOf(view, 40).click();
   named(rowOf(view, 40), "Attach").focus();
   view.show(snapshot({ tasks: [WAITING, { ...WAITING, id: 40, updated: NOW }] }));
-  assert.match(ofClass(view.root, "task-row")[0].textContent, /#40/, "it is first now");
+  assert.equal(idOf(ofClass(view.root, "task-row")[0]), 40, "it is first now");
   assert.deepEqual(marked(view), [[40, 1]]);
   assert.equal(view.document.activeElement, named(rowOf(view, 40), "Attach"));
   view.show(snapshot({ tasks: [{ ...merged(40, "Merged"), updated: NOW }] }));
@@ -541,13 +543,134 @@ test("a question that returns after it changed or went, its section closed meanw
 
 test("rows keep the order of urgency, each section its count, and Done its search", () => {
   const view = drawn({ tasks: [PR, READY, BUSY, WAITING, merged(7, "Merged"), merged(8, "Merged")].map((t) => ({ actions: [], ...t })) });
-  assert.deepEqual(ofClass(view.root, "task-row").map((row) => Number(row.textContent.match(/#(\d+)/)[1])), [41, 39, 37, 42]);
+  assert.deepEqual(ofClass(view.root, "task-row").map(idOf), [41, 39, 37, 42]);
   assert.deepEqual(ofClass(view.content, "count").map((n) => n.textContent), ["3", "1", "0", "2"]);
   assert.match(view.content.textContent, /Nothing is queued/);
   const search = find(view.root, (n) => n.attributes.id === "done-search")[0];
-  search.value = "#8";
-  search.heard.input();
-  assert.deepEqual(ofClass(view.root, "done-row").map((row) => row.textContent.match(/#\d+/)[0]), ["#8"]);
+  for (const typed of ["#8", "8", "task 8", "Task #8"]) {
+    search.value = typed;
+    search.heard.input();
+    assert.deepEqual(ofClass(view.root, "done-row").map(idOf), [8], typed);
+  }
+});
+
+// Tasks of three made-up projects, their names in neither case order nor the order of the work.
+const TWO = [{ name: "Beacon" }, { name: "atlas" }];
+const PROJECTS = [...TWO, { name: "Cartographers-of-the-northern-coastline" }];
+const LONG = PROJECTS[2].name;
+const at = (/** @type {number} */ id, /** @type {string} */ project, /** @type {any} */ more = {}) =>
+  ({ ...BUSY, id, title: `Work ${id}`, project, updated: NOW - id, ...more });
+const MIXED = [at(51, LONG), at(52, "Beacon"), at(53, "atlas"), at(54, "Beacon"),
+  ...[[61, "Beacon"], [62, "atlas"]].map(([id, project]) => at(Number(id), String(project), { state: "queued", status: "Queued" })),
+  at(71, "Beacon", { ...WAITING, id: 71, project: "Beacon" }), at(72, "atlas", { state: "ready", needs_you: true, status: "Ready" }),
+  { ...merged(81, "Merged"), project: LONG }, { ...merged(82, "Merged, left the parent open"), project: "atlas" }];
+const partOf = (/** @type {any} */ view, /** @type {string} */ id) => find(view.root, (n) => n.attributes["data-section"] === id)[0];
+// A section's project groups: what each heading says, its rows, and its line's colour.
+const groupsOf = (/** @type {any} */ view, /** @type {string} */ id) => ofClass(partOf(view, id), "task-group").map((group) =>
+  [find(group, (n) => n.tag === "h3")[0].textContent, ofClass(group, "task-row").map(idOf), ofClass(group, "group-line")[0].attributes["data-colour"]]);
+const coloursOf = (/** @type {any} */ view, id = "working") => Object.fromEntries(groupsOf(view, id).map(([name, , colour]) => [name.split(" ")[0], colour]));
+
+test("Working and Queued group their tasks by project, in name order, and Needs you stays in the order of urgency", () => {
+  const view = drawn({ tasks: MIXED, projects: PROJECTS });
+  assert.deepEqual(groupsOf(view, "working").map((group) => group.slice(0, 2)), [["atlas 1", [53]], ["Beacon 2", [52, 54]], [`${LONG} 1`, [51]]]);
+  assert.deepEqual(groupsOf(view, "queued").map((group) => group.slice(0, 2)), [["atlas 1", [62]], ["Beacon 1", [61]]]);
+  assert.deepEqual([groupsOf(view, "needs"), ofClass(partOf(view, "needs"), "task-row").map(idOf)], [[], [71, 72]]);
+  assert.deepEqual(["needs", "working", "queued", "done"].map((id) => ofClass(partOf(view, id), "count")[0].textContent), ["2", "4", "2", "2"]);
+  for (const node of find(view.content, (n) => n.tag === "h3")) assert.ok(!find(node, (n) => n.tag === "button" || "tabindex" in n.attributes).length);
+});
+
+test("every row names its task and project before its status, and its title says both once to a screen reader", () => {
+  const view = drawn({ tasks: MIXED, projects: PROJECTS });
+  for (const { id, title, project, status } of MIXED) {
+    const row = rowOf(view, id);
+    const [where] = ofClass(row, "task-where"), [tag] = ofClass(where, "task-project");
+    assert.match(where.parent.textContent, new RegExp(`^Task ${id} +· +${project}`));
+    if (status !== "Merged") assert.ok(where.parent.textContent.endsWith(` ·  ${status}`), where.parent.textContent);
+    assert.deepEqual([tag.textContent, tag.attributes.title], [project, project]);
+    assert.equal(where.attributes["aria-hidden"], "true");
+    const open = titleOf(view, id);
+    assert.deepEqual([open.textContent, open.attributes["aria-label"]], [title, `${title}, task ${id}, ${project}`]);
+    assert.ok(!String(open.attributes.title).includes(project), "the tooltip is read after the name");
+  }
+});
+
+test("a title shows as it is stored, with its issue's number only where it has one", () => {
+  const view = drawn({ tasks: [{ ...READY, title: "#18 Add rate limiting" }, BUSY] });
+  assert.equal(titleOf(view, 39).textContent, "#18 Add rate limiting");
+  assert.equal(rowOf(view, 39).textContent.match(/18/g).length, 1);
+  assert.equal(titleOf(view, 42).textContent, BUSY.title);
+});
+
+// An element and what is in it as nested lists: its tag and class, its attributes, its children.
+/** @returns {any} */
+const outline = (/** @type {any} */ node) => (node instanceof Node
+  ? [[node.tag, node.attributes.class].filter(Boolean).join("."), Object.fromEntries(Object.entries(node.attributes).filter(([name]) => name !== "class")),
+     ...node.children.map(outline)] : node);
+
+test("with one project the rows have no tag, line or heading, only the task's id on the status line", () => {
+  const view = drawn({ tasks: [{ ...BUSY, project: "app" }, { ...merged(7, "Merged"), project: "app" }] });
+  assert.deepEqual(["task-group", "group-line", "task-project"].flatMap((name) => ofClass(view.root, name)), []);
+  const when = (/** @type {any} */ row) => ["span.when", { title: ofClass(row, "when")[0].attributes.title }, ofClass(row, "when")[0].textContent];
+  const row = rowOf(view, 42), done = rowOf(view, 7);
+  assert.deepEqual(outline(row), ["li.task-row", { "data-tone": "run" },
+    ["span.codicon codicon-sync codicon-modifier-spin", { "aria-hidden": "true" }],
+    ["button.link-btn", { type: "button", title: "app", "aria-label": "Move the settings page, task 42" }, "Move the settings page"],
+    when(row),
+    ["div.task-line", {},
+      ["span.task-status", {}, ["span.task-where", { "aria-hidden": "true" }, "Task 42", " ·"], " Working"],
+      ["span.task-actions", {},
+        ["button.btn secondary", { type: "button", title: "Attach to task #42 in a terminal" }, ["span.codicon codicon-terminal", { "aria-hidden": "true" }], "Attach"],
+        ["button.icon-btn", { type: "button", title: "More for task #42", "aria-label": "More for task #42", "aria-haspopup": "menu" },
+          ["span.codicon codicon-ellipsis", { "aria-hidden": "true" }]]]]]);
+  assert.deepEqual(outline(done), ["li.done-row", { "data-tone": "good" },
+    ["span.codicon codicon-git-merge", { title: "Merged", "aria-label": "Merged", role: "img" }],
+    ["button.link-btn", { type: "button", title: "Merged: Task 7", "aria-label": "Task 7, task 7" }, "Task 7"],
+    when(done), ["span.done-note", {}, ["span.task-where", { "aria-hidden": "true" }, "Task 7"]]]);
+});
+
+test("a section whose tasks are all of one project has no heading for it, and its rows keep the tag", () => {
+  const view = drawn({ tasks: [at(52, "Beacon"), at(54, "Beacon")], projects: TWO });
+  assert.deepEqual([groupsOf(view, "working"), ofClass(partOf(view, "working"), "task-project").length], [[], 2]);
+});
+
+test("a project's line has one colour in every section and window, whichever tasks come and go, and is not read out", () => {
+  const view = drawn({ tasks: MIXED, projects: PROJECTS });
+  const colours = coloursOf(view);
+  assert.equal(new Set(Object.values(colours)).size, 3);
+  assert.deepEqual(coloursOf(view, "queued"), { atlas: colours.atlas, Beacon: colours.Beacon });
+  assert.deepEqual(coloursOf(drawn({ tasks: MIXED, projects: [...PROJECTS].reverse() })), colours, "another window");
+  view.show(snapshot({ tasks: [at(51, LONG), at(54, "Beacon"), at(90, "removed")], projects: PROJECTS }));
+  const later = coloursOf(view);
+  assert.deepEqual([later.Beacon, later[LONG]], [colours.Beacon, colours[LONG]], "after tasks of other projects came and went");
+  for (const line of ofClass(view.root, "group-line")) assert.equal(line.attributes["aria-hidden"], "true");
+  assert.doesNotMatch(JSON.stringify(snapshot({ tasks: MIXED, projects: PROJECTS })), /colour/);
+});
+
+test("projects share a line's colour only once every colour is used, and never next to each other", () => {
+  for (const start of [0, 40, 80, 120]) {
+    const names = Array.from({ length: 12 }, (_, n) => `project-${String(start + n).padStart(3, "0")}`);
+    const colours = Object.values(coloursOf(drawn({ tasks: names.map((name, n) => at(200 + n, name)), projects: names.map((name) => ({ name })) })));
+    assert.equal(new Set(colours.slice(0, 5)).size, 5, colours.join(" "));
+    colours.forEach((colour, n) => assert.notEqual(colour, colours[n + 1], colours.join(" ")));
+  }
+});
+
+test("the keyboard and the mark stay on a task that changes section, and a project whose last task goes leaves no heading", () => {
+  const view = drawn({ tasks: MIXED, projects: PROJECTS });
+  titleOf(view, 51).click();
+  titleOf(view, 51).focus();
+  view.show(snapshot({ tasks: MIXED.map((t) => (t.id === 51 ? { ...t, state: "ready", needs_you: true } : t)), projects: PROJECTS }));
+  assert.deepEqual([view.document.activeElement, marked(view)], [titleOf(view, 51), [[51, 1]]]);
+  assert.deepEqual(groupsOf(view, "working").map(([name]) => name), ["atlas 1", "Beacon 2"]);
+  view.show(snapshot({ tasks: MIXED.filter((t) => t.id !== 53 && t.id !== 51), projects: PROJECTS }));
+  assert.deepEqual([groupsOf(view, "working"), ofClass(partOf(view, "working"), "task-row").map(idOf)], [[], [52, 54]]);
+});
+
+test("a sidebar reloaded onto a snapshot an older version saved still draws its rows", () => {
+  const view = sidebar();
+  const { projectNames: _, ...older } = snapshot({ tasks: MIXED, projects: PROJECTS });
+  view.show(older);
+  assert.equal(groupsOf(view, "working").length, 3);
 });
 
 // A page laid out in blocks: each child of what scrolls is 200 high in a window of 400, and what is in it lies where
