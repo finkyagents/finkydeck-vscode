@@ -96,7 +96,10 @@ def spawn(args, cwd=None, timeout=60, env=None, during=None, **output):
     try:
         out, err = child.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        end_group(child, system.KILL)
+        with CHILDREN_LOCK:
+            end_group(child, system.KILL)
+            if during:  # once the command is reaped its group's id can be a stranger's, so stop_tests must not have it
+                during.children.remove(child)
         try:
             out, err = child.communicate(timeout=5)
         except subprocess.TimeoutExpired as late:

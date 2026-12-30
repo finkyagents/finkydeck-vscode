@@ -3356,21 +3356,24 @@ def move(cfg, task, run):
 
 def move_started(cfg, task, run):
     """move for a task whose work has started."""
-    if held_without_review(task):
-        if run["slots"] > 0:  # its tests have ended, so it gave its slot up
-            run["slots"] -= 1
+    unreviewed = held_without_review(task)
+    # Failed tests of a task whose review is waiting start a revision, or past the last round only hand it over.
+    hands_over = (unreviewed or failed_while_waiting(task)) and not revises(cfg, task)
+    if unreviewed:
+        if hands_over or run["slots"] > 0:  # its tests have ended, so it gave its slot up
+            run["slots"] -= not hands_over
             for key in ("review_hold", "held_from", "reason"):
                 task.pop(key, None)
             task["state"] = "testing"  # the next pass starts the revision, once its worker is known to be there
     elif (task.get("review_hold") and task["state"] == "reviewing" and not uses_slot(task) and run["slots"] <= 0
-          and reviewers.enabled(cfg["projects"][task["project"]])):
+          and not hands_over and reviewers.enabled(cfg["projects"][task["project"]])):
         # A held review holds no slot, so queued work may have taken them all. It starts
         # only once one is free again, and claims it, so two held reviews never share one.
         reviewer, _ = reviewers.chosen(cfg["projects"][task["project"]])
         task["review_hold"] = reviewer.hold(cfg) or (
             f"no free slot, {cfg['max_parallel']} of {cfg['max_parallel']} in use")
     else:
-        resuming = task.get("review_hold") and task["state"] == "reviewing" and not uses_slot(task)
+        resuming = task.get("review_hold") and task["state"] == "reviewing" and not (uses_slot(task) or hands_over)
         step(cfg, task, run["listing"], run["listed_at"])
         if resuming and uses_slot(task):
             run["slots"] -= 1
