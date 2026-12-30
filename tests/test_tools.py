@@ -534,6 +534,39 @@ class CommandTest(ToolsTest):
                 os.kill(pid, 0)
                 time.sleep(0.02)
 
+    @unittest.skipIf(sys.platform == "win32", "a POSIX process group; a Windows job is found by a handle the deck holds")
+    def test_a_finished_commands_group_id_is_no_other_processs_while_the_run_lasts(self):
+        folder = Path(self.temp.name)
+        result, group, ran = folder / "tests-1.json", folder / "group", folder / "ran"
+        prepare = shlex.join(["sh", "-c", 'echo $$ > "$0"', str(group)])  # leaves nothing running of its own
+        command = shlex.join(["sh", "-c", 'echo > "$0"; sleep 30', str(ran)])
+        with patch.object(system, "sandboxed", lambda rules, args: args):  # macOS nests no sandbox
+            tools.start_tests(self.repo, command, result, prepare=prepare, timeout=60)
+            self.addCleanup(tools.stop_tests, result)
+            deadline = time.time() + 5
+            while not ran.exists() and time.time() < deadline:
+                time.sleep(0.02)
+            pgid = int(group.read_text(encoding="utf-8"))
+            os.killpg(pgid, 0)  # an empty group's id can be given to a stranger, whom the stop would then kill
+            self.assertTrue(tools.stop_tests(result))
+        self.assert_group_goes(pgid)
+
+    @unittest.skipIf(sys.platform == "win32", "a POSIX process group; a Windows job is found by a handle the deck holds")
+    def test_a_run_that_ends_lets_go_of_its_commands_group_ids(self):
+        result, group = Path(self.temp.name) / "tests-1.json", Path(self.temp.name) / "group"
+        command = shlex.join(["sh", "-c", 'echo $$ > "$0"', str(group)])
+        with inline_threads(), patch.object(system, "sandboxed", lambda rules, args: args):
+            tools.start_tests(self.repo, command, result)
+        self.assertTrue(json.loads(result.read_text(encoding="utf-8"))["passed"])
+        self.assert_group_goes(int(group.read_text(encoding="utf-8")))
+
+    def assert_group_goes(self, pgid):
+        deadline = time.time() + 5
+        with self.assertRaises(ProcessLookupError):  # a killed process is listed until the system has reaped it
+            while time.time() < deadline:
+                os.killpg(pgid, 0)
+                time.sleep(0.02)
+
     def test_a_test_run_stopped_between_its_commands_starts_no_other_and_leaves_no_result(self):
         result, started = Path(self.temp.name) / "tests-1.json", []
 

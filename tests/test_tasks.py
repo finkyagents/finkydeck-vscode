@@ -4714,6 +4714,38 @@ class ReviewBesideTestsTest(ProjectTest):
         task, = self.tick("done")
         self.assertEqual((task["state"], task["round"], self.fake.reviews), ("working", 2, []))
 
+    def test_failed_tests_revise_a_task_held_for_the_reviewer_its_review_waited_for(self):
+        self.full_window()
+        self.fake.test_runs = [1]
+        task = self.begin()
+        web.hold_missing(self.cfg, {"codex": "Codex is signed out"})
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["held_from"]), ("held", "reviewing"))  # the tests may still pass
+        self.fake.end(tasks.tests_file(task))
+        task, = self.tick("done")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["round"], self.fake.reviews, "reason" in task), ("working", 2, [], False))
+        self.assertIn("FAILED: test_a", self.fake.launched[1]["prompt"])
+
+    def test_a_task_held_for_its_review_takes_a_free_slot_for_the_revision(self):
+        self.full_window()
+        self.fake.test_runs = [1]
+        task = self.begin()
+        web.hold_missing(self.cfg, {"codex": "Codex is signed out"})
+        self.fake.end(tasks.tests_file(task))
+        self.cfg["max_parallel"] = 0
+        self.assertEqual(self.tick("done")[0]["state"], "held")
+        self.cfg["max_parallel"] = 1
+        self.assertEqual(self.tick("done")[0]["state"], "testing")
+
+    def test_passed_tests_leave_a_task_held_for_its_reviewer(self):
+        self.full_window()
+        task = self.begin()
+        web.hold_missing(self.cfg, {"codex": "Codex is signed out"})
+        self.fake.end(tasks.tests_file(task))
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["reason"]), ("held", "Codex is signed out"))
+
     def test_a_review_that_failed_holds_the_task_and_retry_keeps_the_test_run(self):
         task = self.begin()
         del self.fake.pending[tasks.review_file(task)]
