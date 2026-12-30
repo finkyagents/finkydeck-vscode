@@ -137,17 +137,18 @@ class DeckTest(unittest.TestCase):
         tokens.pair(TOKEN, "test")
 
     def fake_tools(self):
-        """Stand FakeTools in for deck.tools' launch, run, stop, start_review, start_tests, signed_in and version, and for the GitHub
-        client of the deck's issue and label calls, while the test runs."""
+        """Stand FakeTools in for deck.tools' launch, run, stop, start_review, start_tests, stop_tests, running, signed_in
+        and version, and for the GitHub client of the deck's issue and label calls, while the test runs."""
         from deck import github, tools  # here, not at the top: the config, redaction and token tests need none of it
 
         fake = FakeTools(tools)
         client = github.Client(Mock(cached=True, token=Mock(return_value=github.Token("fake-token", None))), handlers=(FakeAPI(fake),))
         for name, stand_in in (("tools.launch", fake.launch), ("tools.run", fake.run), ("tools.stop", fake.stop),
                                ("tools.start_review", fake.start_review), ("tools.start_tests", fake.start_tests),
+                               ("tools.stop_tests", fake.stop_tests), ("tools.running", fake.running),
                                ("tools.signed_in", fake.signed_in), ("tools.version", fake.version),
                                ("github.client", lambda: client)):
-            patcher = patch(f"deck.{name}", stand_in)
+            patcher = patch(f"deck.{name}", stand_in, create=True)
             patcher.start()
             self.addCleanup(patcher.stop)
         read = patch.dict(tools._versions, clear=True)  # the versions an earlier test's agents said
@@ -293,6 +294,10 @@ class FakeTools:
 
     def __init__(self, tools):
         self.real_run, self.hold = tools.run, tools.Hold  # the fake run hands every command but gh to real_run
+        self.real_running = tools.running
+        self.goes_on = set()  # "tests", "review": such a run does not end as it starts, but once a test calls `end`
+        self.pending = {}  # result file -> what it will hold, for each run that goes on; a deck that restarts has none
+        self.cut = []  # the name of the result file of each test run the deck stopped
         self.launched, self.reviews, self.gh, self.stopped = [], [], [], []
         self.signed_out = set()  # the agents whose status command says they are not signed in
         self.signed_out_since = set()  # the agents signed out after a read the deck still trusts: only a fresh read sees it
@@ -356,9 +361,27 @@ class FakeTools:
         verdict = self.verdicts.pop(0) if self.verdicts else "APPROVED"
         findings = [] if verdict == "APPROVED" else [{
             "severity": "warning", "file": "a.txt", "line": 1, "claim": "Wrong", "why_it_matters": "Breaks", "fix": None}]
-        result.write_text(json.dumps({"verdict": verdict, "summary": "Reviewed the change.", "findings": findings}),
-                          encoding="utf-8")
+        self.leave("review", result, {"verdict": verdict, "summary": "Reviewed the change.", "findings": findings})
         self.reviews.append(prompt)
+
+    def leave(self, kind, result, outcome):
+        """Write what a run of `kind` leaves in its `result` file: at once, or for a kind in goes_on when it is ended."""
+        self.pending[result] = json.dumps(outcome)
+        if kind not in self.goes_on:
+            self.end(result)
+
+    def end(self, result):
+        """A run that went on ends, and leaves its result."""
+        result.write_text(self.pending.pop(result), encoding="utf-8")
+
+    def running(self, result):
+        return result in self.pending or self.real_running(result)
+
+    def stop_tests(self, result):
+        if self.pending.pop(result, None) is None:
+            return False
+        self.cut.append(result.name)
+        return True
 
     def start_tests(self, cwd, command, result, readable=(), timeout=None, prepare="", env=None, gather=None, what="the tests"):
         if what == "lint":
@@ -371,9 +394,8 @@ class FakeTools:
         self.prepares.append(prepare)
         self.timeouts.append(("tests", timeout))
         code = self.test_runs.pop(0) if self.test_runs else 0
-        result.write_text(json.dumps({"command": command, "passed": code == 0, "code": code, "seconds": 1,
-                                      "output": "ran 3 tests\n" + ("OK" if code == 0 else "FAILED: test_a")}),
-                          encoding="utf-8")
+        self.leave("tests", result, {"command": command, "passed": code == 0, "code": code, "seconds": 1,
+                                     "output": "ran 3 tests\n" + ("OK" if code == 0 else "FAILED: test_a")})
 
     def run(self, args, cwd=None, timeout=60, raw=False, **passed):
         if args[0] != "gh":

@@ -488,6 +488,49 @@ class CommandTest(ToolsTest):
             tools.start_tests(self.repo, "true", result)
         self.assertFalse(result.exists())
 
+    @unittest.skipIf(sys.platform == "win32", "a POSIX shell's pid; test_windows checks Windows' Job Objects")
+    def test_stopping_one_test_run_ends_what_it_started_and_no_other_command(self):
+        folder = Path(self.temp.name)
+        script = 'sleep 30 & echo $! > "$0"; wait'  # what the command starts is in its process group
+        with patch.object(system, "sandboxed", lambda rules, args: args):  # macOS nests no sandbox
+            for name in ("one", "two"):
+                tools.start_tests(self.repo, shlex.join(["sh", "-c", script, str(folder / name)]), folder / f"{name}.json", timeout=60)
+            self.addCleanup(tools.stop_tests, folder / "two.json")
+            deadline = time.time() + 5
+            while not all((folder / name).exists() and (folder / name).read_text(encoding="utf-8").strip()
+                          for name in ("one", "two")) and time.time() < deadline:
+                time.sleep(0.02)
+            began = time.monotonic()
+            self.assertTrue(tools.stop_tests(folder / "one.json"))
+            self.assertLess(time.monotonic() - began, 5)
+        with self.assertRaises(ProcessLookupError):  # a killed process is listed until the system has reaped it
+            while time.time() < deadline + 5:
+                os.kill(int((folder / "one").read_text(encoding="utf-8")), 0)
+                time.sleep(0.02)
+        while tools.running(folder / "one.json") and time.time() < deadline + 5:
+            time.sleep(0.02)
+        self.assertEqual((tools.running(folder / "one.json"), (folder / "one.json").exists()), (False, False))
+        os.kill(int((folder / "two").read_text(encoding="utf-8")), 0)  # the other run goes on
+        self.assertTrue(tools.running(folder / "two.json"))
+
+    def test_a_test_run_stopped_between_its_commands_starts_no_other_and_leaves_no_result(self):
+        result, started = Path(self.temp.name) / "tests-1.json", []
+
+        def sandboxed(rules, args):
+            started.append(args)
+            self.assertTrue(tools.stop_tests(result))
+            return args
+        with inline_threads(), patch.object(system, "sandboxed", sandboxed):
+            tools.start_tests(self.repo, "true", result, prepare="true")
+        self.assertEqual((started, result.exists()), ([["true"]], False))
+
+    def test_a_test_run_that_has_ended_keeps_its_result_when_it_is_stopped(self):
+        result = Path(self.temp.name) / "tests-1.json"
+        with inline_threads(), patch.object(system, "sandboxed", lambda rules, args: [sys.executable, "-c", "pass"]):
+            tools.start_tests(self.repo, "true", result)
+        self.assertFalse(tools.stop_tests(result))
+        self.assertTrue(result.exists())
+
     @unittest.skipIf(sys.platform == "win32", "a POSIX session and SIGKILL; test_windows checks Windows' Job Objects")
     def test_a_timeout_holds_even_when_the_command_leaves_its_process_group(self):
         escaped = Path(self.temp.name) / "escaped"
