@@ -185,7 +185,10 @@ function fence(text, language = "text") {
 /** @param {unknown} error */
 function offlineReason(error) {
   const thrown = typeof error === "object" && error ? error : {};
-  const code = errorFields(thrown).code || errorFields("cause" in thrown ? thrown.cause : undefined).code;
+  // Only what decides the answer is read: reading another field could throw and hide the failure.
+  const codeOf = (/** @type {unknown} */ value) =>
+    typeof value === "object" && value && "code" in value && typeof value.code === "string" ? value.code : "";
+  const code = codeOf(thrown) || codeOf("cause" in thrown ? thrown.cause : undefined);
   return code === "ECONNREFUSED" ? "stopped" : "name" in thrown && thrown.name === "TimeoutError" ? "slow" : "unanswering";
 }
 
