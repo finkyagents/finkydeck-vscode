@@ -31,12 +31,15 @@ function page(/** @type {string} */ view, search = "", /** @type {Record<string,
   });
   context.window = context;
   context.postMessage = (/** @type {any} */ message) => toView.push(message);
-  for (const file of [path.join(harnessDir, "shim.js"), path.join(root, "model.js"), path.join(harnessDir, "harness.js")]) {
+  for (const file of [path.join(harnessDir, "shim.js"), path.join(root, "model.js"), path.join(__dirname, "fixtures", "big-board.js"), path.join(harnessDir, "harness.js")]) {
     vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
   }
   const api = context.acquireVsCodeApi();
   return { toView, harness: context.harness, send: (/** @type {any} */ message) => api.postMessage(message) };
 }
+
+// The cards in a posted board's columns: the message names each by its item.
+const cardsIn = (/** @type {any} */ view) => view.columns.flatMap((/** @type {any} */ c) => c.rows.map((/** @type {string} */ item) => view.cards[item]));
 
 // Waits until `done` holds, or five seconds pass. The harness answers through a chain of timers and
 // promises, and a fixed short wait loses that race when the machine is busy.
@@ -83,7 +86,7 @@ test("the harness moves a card to No status and acknowledges the move", async ()
 
 test("the harness ends quick moves of a card in one notice, and puts a refused one back", async () => {
   const last = (/** @type {any} */ board) => board.toView.filter((/** @type {any} */ m) => m.command === "board").at(-1)
-    .view.columns.find((/** @type {any} */ c) => c.rows.some((/** @type {any} */ r) => r.item === "PVTI_14")).name;
+    .view.columns.find((/** @type {any} */ c) => c.rows.includes("PVTI_14")).name;
   for (const [search, said, column] of [["", /^Moved #29 to In progress\./, "In progress"], ["?move=fail", /^#29 did not move/, "Ready"]]) {
     const board = page("board", String(search));
     board.send({ command: "ready", filter: {} });
@@ -128,7 +131,7 @@ test("the harness's board has a card whose long repository name sits beside a de
   const board = toView.find((m) => m.command === "board");
   assert.ok(board, "the board is drawn");
   assert.ok(board.project.repos.length > 1, "the board shows each card's repository");
-  const rows = board.view.columns.flatMap((/** @type {any} */ c) => c.rows);
+  const rows = cardsIn(board.view);
   const long = rows.find((/** @type {any} */ r) => String(r.repo).split("/")[1].length > 30 && board.badges[r.item]);
   assert.ok(long, "a card with a long repository name has a task badge");
 });
@@ -145,7 +148,7 @@ test("the harness's board has a title too long for its card, on one with no prio
   const { toView, send } = page("board");
   send({ command: "ready", filter: {} });
   await until(() => toView.some((m) => m.command === "board"));
-  const rows = toView.find((m) => m.command === "board").view.columns.flatMap((/** @type {any} */ c) => c.rows);
+  const rows = cardsIn(toView.find((m) => m.command === "board").view);
   assert.ok(rows.some((/** @type {any} */ r) => r.title.length > 150 && !r.priority));
 });
 
@@ -160,13 +163,26 @@ test("the harness's board opens the task on a card it began after the board was 
 test("the harness's board shows the two cards that need you, and follows a task's flag", async () => {
   const { harness, toView, send } = page("board");
   const last = () => toView.filter((m) => m.command === "board").at(-1)?.view;
-  const numbers = () => last().columns.flatMap((/** @type {any} */ c) => c.rows.map((/** @type {any} */ r) => r.number)).sort();
+  const numbers = () => cardsIn(last()).map((/** @type {any} */ r) => r.number).sort();
   send({ command: "ready", filter: { needs: true } });
   await until(() => last());
   assert.deepEqual([last().needs, Array.from(numbers())], [2, [12, 18]]);
   harness.setTask(39, { needs_you: false });
   await until(() => last().needs !== 2);
   assert.deepEqual([last().needs, Array.from(numbers())], [1, [12]]);
+});
+
+test("the harness's board of 2,000 cards opens, searches and changes its grouping", async () => {
+  const { toView, send } = page("board", "?cards=2000");
+  const views = () => toView.filter((m) => m.command === "board").map((m) => m.view);
+  send({ command: "ready", filter: {} });
+  send({ command: "filter", filter: { q: "(1500)" } });
+  send({ command: "filter", filter: { q: "", group: "epic" } });
+  await until(() => views().length === 3);
+  const [all, found, grouped] = views();
+  assert.deepEqual([all.shown, all.lanes, found.shown, cardsIn(found)[0].number], [2000, null, 1, 1500]);
+  assert.ok(grouped.lanes.length > 50 && grouped.folded, "it has many bands, and epics that are finished");
+  assert.ok(all.needs, "some of its tasks need you");
 });
 
 test("the harness draws the task page", async () => {

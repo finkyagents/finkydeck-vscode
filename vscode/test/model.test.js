@@ -8,6 +8,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const model = require("../model");
+const { bigBoard } = require("./fixtures/big-board");
 
 const task = (id, state, extra = {}) => ({
   id, state, title: `Task ${id}`, project: "fund", kind_label: "Development", status: state, tone: "neutral",
@@ -955,6 +956,76 @@ test("tickets of two repositories that share a number are cut at Run ready's cap
     assert.deepEqual(sent, shown);
     assert.deepEqual([shown.length, shown.at(-1)], [50, "PVTI_B"]); // o/api before o/web
   }
+});
+
+const GROUPINGS = [{}, { group: "epic" }, { group: "epic", readiness: true }, { group: "epic", showDone: false }, { group: "epic", finished: true, q: "tiles" }];
+
+// How many elements `run` reads of all the arrays it goes through, with a loop or an array's own method. One that stops
+// early counts whole.
+function elementsRead(/** @type {() => void} */ run) {
+  const own = /** @type {any} */ (Array.prototype);
+  const names = [Symbol.iterator, "filter", "find", "findIndex", "some", "every", "map", "flatMap", "forEach", "reduce", "includes", "indexOf"];
+  const kept = names.map((name) => own[name]);
+  let read = 0;
+  names.forEach((name, i) => { own[name] = function (/** @type {any[]} */ ...args) { read += this.length; return kept[i].apply(this, args); }; });
+  try { run(); } finally { for (let i = 0; i < names.length; i++) own[names[i]] = kept[i]; }
+  return read;
+}
+
+test("a board of 2,000 cards is laid out without reading them all again for each band, column, epic or task", () => {
+  for (const epics of [20, 400]) {
+    const { rows, fields: big, tasks } = bigBoard(2000, { epics });
+    /** @type {any} */
+    let badges;
+    // Measured at under 2 a card; each card against each task is over 100.
+    assert.ok(elementsRead(() => { badges = model.boardBadges(rows, tasks); }) < 10 * rows.length, `badges, ${epics} epics`);
+    for (const filter of GROUPINGS) {
+      const read = elementsRead(() => model.boardView(rows, filter, { fields: big, badges }));
+      // Measured at 47 to 116 a card, no more with more epics; all cards again for each of 400 epics is over 2,000.
+      assert.ok(read < 150 * rows.length, `${JSON.stringify(filter)}, ${epics} epics: ${read / rows.length} a card`);
+    }
+  }
+});
+
+test("each band of a board of 2,000 cards holds its own epic's cards, in the order of the board's columns", () => {
+  const { rows, fields: big } = bigBoard();
+  const view = model.boardView(rows, { group: "epic", finished: true, allDone: true, laneDone: ["none"] }, { fields: big, laneDoneShown: 2000 });
+  const heads = new Set(view.lanes.map((l) => l.key));
+  assert.ok(heads.size > 50);
+  for (const lane of view.lanes) {
+    lane.columns.forEach((column, i) => assert.deepEqual(column.rows.map((r) => r.number), view.columns[i].rows
+      .filter((r) => (r.parent ? `acme/app#${r.parent.number}` : "none") === lane.key && !heads.has(`acme/app#${r.number}`)).map((r) => r.number), `${lane.key} ${column.name}`));
+  }
+});
+
+test("the message of a layout carries each card once, however many places show it, within its size", () => {
+  const { rows, fields: big } = bigBoard();
+  for (const filter of GROUPINGS) {
+    const view = model.boardView(rows, filter, { fields: big });
+    const packed = model.packBoard(view), sent = JSON.stringify(packed);
+    const urls = sent.match(/"https:\/\/github\.com\/acme\/app\/issues\/\d+"/g) || [];
+    assert.deepEqual([urls.length, new Set(urls).size], [Object.keys(packed.cards).length, Object.keys(packed.cards).length], JSON.stringify(filter));
+    // Measured at under 1.0 kB a card; a card in every place that shows it takes the board grouped by epic to 1.8 kB.
+    assert.ok(sent.length < 1200 * rows.length, `${JSON.stringify(filter)}: ${sent.length}`);
+    const items = (/** @type {any[]} */ columns) => columns.map((c) => c.rows.map((/** @type {any} */ r) => r.item));
+    assert.deepEqual(packed.columns.map((c) => c.rows), items(view.columns));
+    assert.deepEqual(packed.lanes && packed.lanes.map((l) => l.columns.map((/** @type {any} */ c) => c.rows)), view.lanes && view.lanes.map((l) => items(l.columns)));
+  }
+});
+
+test("a packed layout tells which sub-issues closed early, and holds a card that only its epic's list shows", () => {
+  const under = { number: 1, title: "Docs" };
+  const rows = [card(1, { sub: { total: 2, completed: 1 } }), card(2, { parent: under, state: "CLOSED" }), card(3, { parent: under })];
+  const { cards, columns, subs } = model.packBoard(model.boardView(rows, { q: "Issue 1" }, { fields }));
+  assert.deepEqual([columns.flatMap((c) => c.rows), subs.PVTI_1.rows, subs.PVTI_1.early], [["PVTI_1"], ["PVTI_3", "PVTI_2"], ["PVTI_2"]]);
+  assert.deepEqual([cards.PVTI_1, cards.PVTI_2, cards.PVTI_3], rows);
+});
+
+test("a card's task is the one its row names, else the first open one on its issue in its project", () => {
+  const rows = [card(1, { task: { id: 9, state: "working" } }), card(2), card(3, { project: null }), card(4, { task: { id: 6, state: "working" } })];
+  const tasks = [task(6, "merged", { issue: 4 }), task(7, "working", { issue: 1 }), task(8, "working", { issue: 2, project: "web" }), task(9, "queued"),
+                 task(10, "held", { issue: 2 }), task(11, "working", { issue: 2 }), task(12, "working", { issue: 3 }), task(13, "ready", { issue: 4 })];
+  assert.deepEqual(Object.entries(model.boardBadges(rows, tasks)).map(([item, b]) => [item, b.id]), [["PVTI_1", 9], ["PVTI_2", 10], ["PVTI_4", 13]]);
 });
 
 test("an epic's band counts its tickets and lists the ones Run ready starts; the message takes only those", () => {
