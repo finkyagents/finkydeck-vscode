@@ -611,6 +611,7 @@ class FakeGitHub:
     STATUS = (("s_backlog", "Backlog"), ("s_ready", "Ready"), ("s_progress", "In progress"), ("s_review", "In review"),
               ("s_done", "Done"))
     PRIORITY = (("IFSSO_urgent", "Urgent"), ("IFSSO_high", "High"), ("IFSSO_low", "Low"))
+    SIZE = (("z_s", "S"), ("z_l", "L"))
 
     def __init__(self):
         self.calls = []  # (operation, variables) per call
@@ -652,7 +653,7 @@ class FakeGitHub:
                 "fieldValues": {"nodes": [{"__typename": "ProjectV2ItemFieldRepositoryValue"}]}}
         self.items[node["id"]] = node
         if status:
-            self.set_status(node, dict((name, id_) for id_, name in self.STATUS)[status])
+            self.choose(node, "PVTSSF_status", dict((name, id_) for id_, name in self.STATUS)[status])
         return node
 
     def note(self, number, title, *labels, state="OPEN", issue_type="Task", parent=None, sub=(0, 0), updated=NOW):
@@ -684,11 +685,18 @@ class FakeGitHub:
                             "content": {"__typename": "DraftIssue", "title": title, "body": "", "updatedAt": NOW},
                             "fieldValues": {"nodes": []}}
 
-    def set_status(self, node, option):
-        values = [value for value in node["fieldValues"]["nodes"] if (value.get("field") or {}).get("name") != "Status"]
+    def options(self):
+        """The board's own single-select fields by id: each one's name, and its options' names by id."""
+        return {"PVTSSF_status": ("Status", dict(self.STATUS)), "PVTSSF_size": ("Size", dict(self.SIZE)),
+                **{f"F_{field}": (field, {f"o_{name}": name for name in names}) for field, names in self.selects.items()}}
+
+    def choose(self, node, field_id, option):
+        """Set the single-select field `field_id` of a card to `option`, None to clear it, and leave its other fields."""
+        field, names = self.options()[field_id]
+        values = [value for value in node["fieldValues"]["nodes"] if (value.get("field") or {}).get("name") != field]
         if option:
-            values.append({"__typename": "ProjectV2ItemFieldSingleSelectValue", "optionId": option,
-                           "name": dict(self.STATUS)[option], "field": {"id": "PVTSSF_status", "name": "Status"}})
+            values.append({"__typename": "ProjectV2ItemFieldSingleSelectValue", "optionId": option, "name": names[option],
+                           "field": {"id": field_id, "name": field}})
         node["fieldValues"]["nodes"] = values
 
     def pick(self, number, field, name):
@@ -706,9 +714,13 @@ class FakeGitHub:
         return node | {"fieldValues": {"nodes": values[after:after + size], "pageInfo": {
             "hasNextPage": after + size < len(values), "endCursor": str(after + size)}}}
 
-    def status(self, number):
+    def chosen(self, number, field):
+        """The name of the option an issue's card has in the single-select field `field`, or None."""
         return next((value["name"] for value in self.items[f"PVTI_{number}"]["fieldValues"]["nodes"]
-                     if (value.get("field") or {}).get("name") == "Status"), None)
+                     if (value.get("field") or {}).get("name") == field), None)
+
+    def status(self, number):
+        return self.chosen(number, "Status")
 
     def ops(self):
         return [operation for operation, _ in self.calls]
@@ -774,7 +786,7 @@ class FakeGitHub:
                   {"__typename": "ProjectV2SingleSelectField", "id": "PVTSSF_status", "name": "Status", "dataType": "SINGLE_SELECT",
                    "isIssueField": False, "options": [{"id": id_, "name": name} for id_, name in self.STATUS], "issueField": None},
                   {"__typename": "ProjectV2SingleSelectField", "id": "PVTSSF_size", "name": "Size", "dataType": "SINGLE_SELECT",
-                   "isIssueField": False, "options": [{"id": "z_s", "name": "S"}, {"id": "z_l", "name": "L"}], "issueField": None},
+                   "isIssueField": False, "options": [{"id": id_, "name": name} for id_, name in self.SIZE], "issueField": None},
                   {"__typename": "ProjectV2SingleSelectField", "id": "PVTSSF_prio", "name": "Priority", "dataType": "SINGLE_SELECT",
                    "isIssueField": True, "options": [],
                    "issueField": {"id": "IFSS_prio", "name": "Priority", "options": [{"id": id_, "name": name} for id_, name in self.PRIORITY]}},
@@ -832,16 +844,22 @@ class FakeGitHub:
     def Viewer(self, variables):
         return {"viewer": {"login": "me"}}
 
+    def write(self, sent, option):
+        """Write `option` to the card and the field that `sent` names: GitHub's error when the board lacks either, else None."""
+        for id_, known in ((sent["itemId"], self.items), (sent["fieldId"], self.options())):
+            if id_ not in known:
+                return {"errors": [{"message": f"Could not resolve to a node with the global id of '{id_}'"}]}
+        self.choose(self.items[sent["itemId"]], sent["fieldId"], option)
+        return None
+
     def BoardMove(self, variables):
         sent = variables["input"]
-        if sent["itemId"] not in self.items:
-            return {"errors": [{"message": f"Could not resolve to a node with the global id of '{sent['itemId']}'"}]}
-        self.set_status(self.items[sent["itemId"]], sent["value"]["singleSelectOptionId"])
-        return {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": sent["itemId"]}}}
+        return self.write(sent, sent["value"]["singleSelectOptionId"]) or {
+            "updateProjectV2ItemFieldValue": {"projectV2Item": {"id": sent["itemId"]}}}
 
     def BoardClear(self, variables):
-        self.set_status(self.items[variables["input"]["itemId"]], None)
-        return {"clearProjectV2ItemFieldValue": {"projectV2Item": {"id": variables["input"]["itemId"]}}}
+        sent = variables["input"]
+        return self.write(sent, None) or {"clearProjectV2ItemFieldValue": {"projectV2Item": {"id": sent["itemId"]}}}
 
     def BoardPriority(self, variables):
         sent = variables["input"]

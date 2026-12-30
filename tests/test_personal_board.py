@@ -399,6 +399,19 @@ class BoardTest(PersonalTest):
             return found
         setattr(self.github, operation, answer)
 
+    def test_an_area_is_written_with_the_boards_sign_in_and_never_to_a_card_it_may_not_read(self):
+        self.cfg["board_area"] = {KEY: {"field": "Priority"}}  # a single-select field of this board as any other
+        self.signed("project", "repo")
+        self.rows()
+        self.assertEqual(board.set_area(self.cfg, KEY, "PVTI_8", "p_low", None)["priority"], "Low")
+        self.assertEqual((self.rows()[8]["area"], self.github.written), ("Low", [("Priority", "PVTI_8")]))
+        card = board.as_picked(KEY, board.CACHE[KEY]["items"]["PVTI_8"], "Priority", None)
+        self.assertEqual((card["priority"], card["priority_id"], "Priority" in card["selects"]), (None, None, False))
+        self.github.scopes[TOKEN] = ("project",)  # the issue's repository closed to the sign-in since
+        with self.assertRaises(board.Gone):
+            board.set_area(self.cfg, KEY, "PVTI_8", "p_high", "p_low")
+        self.assertEqual(len(self.github.written), 1)
+
     def test_a_card_read_with_a_sign_in_that_changed_meanwhile_is_neither_kept_nor_answered(self):
         for scopes in (("project",), ()):
             for operation, broken in (("BoardItem", False), ("BoardMove", True)):  # read before the write, and its answer after it
