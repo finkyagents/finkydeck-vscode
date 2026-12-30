@@ -424,9 +424,10 @@ def environment(outcome):
     if not isinstance(outcome, dict) or outcome.get("passed") is not False:
         return ""
     if outcome.get("failed") == "prepare":
-        twice = "" if outcome["code"] is None else f" twice (exit code {outcome['code']})"
+        code = "" if outcome["code"] is None else f" (exit code {outcome['code']})"
+        twice = " twice" if outcome["attempts"] > 1 else ""
         tail = "\n".join([line for line in outcome["output"].splitlines() if line.strip()][-10:])[-1000:]
-        return (f"The project's `prepare` command, `{outcome['prepare']}`, failed{twice}, so `{outcome['command']}` did not "
+        return (f"The project's `prepare` command, `{outcome['prepare']}`, failed{twice}{code}, so `{outcome['command']}` did not "
                 f"run. Once it is fixed, Retry runs both again. The last lines of its output:\n{tail}")
     if outcome.get("network"):
         return (f"`{outcome['command']}` failed, and its output says \"{outcome['network']}\". It runs without a network: "
@@ -2579,18 +2580,16 @@ def hold_for_environment(cfg, task, why):
     raise Hold(why)
 
 
-def run_checks_again(cfg, task, stage):
-    """Run the lint or test command of a task that Retry queued (run_again). The worktree is looked at here, just before
-    the commands start: it must still hold the round's commit and no change but what the last run left."""
-    task["state"] = stage  # a refusal holds the task as one of this stage
-    done = "linted" if stage == "linting" else "tested"
-    left, why = task.pop("left", ""), moved_off(cfg, task, done)
-    if not why and loose(cfg, task) not in ("", left):
+def unchanged_for_rerun(cfg, task):
+    """Hold a check that Retry runs again (`rerun`) unless the worktree still holds the round's commit and no change but
+    what the run that held the task left (`left`). Looked at just before the commands start, each time they do."""
+    done = "linted" if task["rerun"] == "linting" else "tested"
+    why = moved_off(cfg, task, done)
+    if not why and loose(cfg, task) not in ("", task.get("left", "")):
         why = (f"The worktree has uncommitted changes that the last run did not leave; nothing was {done}. Retry starts "
                "a session that goes on from what is there now")
     if why:
         raise Hold(why)
-    (step_linting if stage == "linting" else step_testing)(cfg, task)  # with no result to read, it starts the run
 
 
 def tests_file(task):
@@ -2959,7 +2958,8 @@ def revise(cfg, task, note=""):
         said = "The owner read the work and sent it back. Follow this request wherever it differs from the task or findings:"
         about = f"\n{said}{quote_note(note)}\n{about}"
     task["revision"] = about
-    task.pop("reason", None)
+    for key in ("reason", "rerun"):  # a session is what was asked for, not the checks alone
+        task.pop(key, None)
     save(task)
 
 
@@ -3277,10 +3277,13 @@ def step_linting(cfg, task):
     result = lint_file(task)
     if tools.running(result):
         return
-    if not result.exists():  # the deck restarted in the middle of a lint run
+    if not result.exists():  # the deck restarted in the middle of a lint run, or Retry runs it again (run_again)
+        if task.get("rerun"):
+            unchanged_for_rerun(cfg, task)
         next_stage(cfg, task)  # the project may have stopped linting since
         return
     outcome = json.loads(result.read_text(encoding="utf-8"))
+    task.pop("rerun", None)  # it has its result
     # The run was started only with the worktree on the round's head (see begin_lint).
     task["lint"] = {"passed": outcome["passed"], "round": task["round"], "seconds": outcome["seconds"],
                     "head": task["head"], "skipped": bool(outcome.get("skipped"))}
@@ -3306,11 +3309,14 @@ def step_testing(cfg, task):
     result = tests_file(task)
     if tools.running(result):
         return
-    if not result.exists():  # the deck restarted in the middle of a test run, or Retry runs them again (run_checks_again)
+    if not result.exists():  # the deck restarted in the middle of a test run, or Retry runs them again (run_again)
+        if task.get("rerun"):
+            unchanged_for_rerun(cfg, task)
         # The project may have stopped testing since.
         (begin_tests if cfg["projects"][task["project"]]["test"] else after_tests)(cfg, task)
         return
     outcome = json.loads(result.read_text(encoding="utf-8"))
+    task.pop("rerun", None)  # it has its result
     keep_tests(task, outcome)
     if outcome["passed"]:
         after_tests(cfg, task)
@@ -3438,8 +3444,9 @@ def move(cfg, task, run):
             task["state"] = "working"  # the next pass, whose listing has its session, wakes it
         elif task.pop("collect", None):
             collect_report(cfg, task)
-        elif stage := task.pop("rerun", None):
-            run_checks_again(cfg, task, stage)
+        elif stage := task.get("rerun"):
+            task["state"] = stage  # a refusal holds the task as one of this stage
+            (step_linting if stage == "linting" else step_testing)(cfg, task)  # with no result to read, it starts the run
         else:
             need_worker(cfg, task)
             start(cfg, task, task.pop("note", ""), run["labels"])
@@ -4219,7 +4226,7 @@ def finished_result(task):
 
 def run_again(task):
     """Retry a task held by its environment: queue it to run `prepare` and the lint or test command again once a slot is
-    free (run_checks_again), with no session."""
+    free, with no session. `rerun` stays until that run has its result, so that one cut short is checked again."""
     stage = task["held_from"]
     (lint_file if stage == "linting" else tests_file)(task).unlink()  # the run to come leaves its own
     task.pop("lint" if stage == "linting" else "tests", None)
@@ -4229,6 +4236,7 @@ def run_again(task):
 def retry(cfg, task):
     require(task, "held")
     halt_stray(cfg, task)
+    task.pop("rerun", None)  # of a retried check that did not get its result: what follows is decided anew
     if held_by_environment(task):
         run_again(task)
     elif finished_result(task):

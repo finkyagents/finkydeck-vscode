@@ -146,7 +146,9 @@ hold a task, never to pass a run.
 
 - **Retry** queues the task, and once a slot is free the deck runs `prepare` and the command again on the same commit,
   without a session. If by then the worktree has moved to another commit, or holds an uncommitted change that the last
-  run did not leave, nothing runs and the task is held again; the next **Retry** starts a session there.
+  run did not leave, nothing runs and the task is held again; the next **Retry** starts a session there. A run that a
+  restart of the deck cut short is checked in the same way before it starts again, and what it had changed by then is
+  refused too.
 - **Send back** gives the failure to the worker in a new round, for when the change is at fault after all, such as a
   test that looks up a host.
 

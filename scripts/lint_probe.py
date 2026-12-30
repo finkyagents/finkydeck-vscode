@@ -99,7 +99,7 @@ def run(case, tree):
     """The case as the deck runs a task's tests in `tree`. Each command is timed here: the deck's result has whole
     seconds for prepare and the command together, and their outputs in one text."""
     steps, spawn, sandboxed = [], tools.spawn, tools.run_sandboxed
-    ran = []  # the steps that are the command's: one that cannot start leaves none
+    called = []  # the steps of each command the deck ran, `prepare`'s first: one that cannot start leaves none
 
     def timed(*args, **options):
         began = time.monotonic()
@@ -111,11 +111,10 @@ def run(case, tree):
         steps.append((time.monotonic() - began, done.returncode, done.stdout, done.stderr))
         return done
 
-    def phase(line, *args):
+    def phase(*args):
         before = len(steps)
-        done = sandboxed(line, *args)
-        if line == case.command:
-            ran.extend(steps[before:])
+        done = sandboxed(*args)
+        called.append(steps[before:])
         return done
 
     with tempfile.TemporaryDirectory(prefix="lint-probe-") as folder, \
@@ -128,6 +127,8 @@ def run(case, tree):
         while tools.running(path):
             time.sleep(0.02)
         result = json.loads(path.read_text(encoding="utf-8"))
+    # By the deck's own word, not by the line, which `prepare` may share: after a failed `prepare` no command ran.
+    ran = called[-1] if called and result["failed"] != "prepare" else []
     before_command = steps[:-1] if ran else steps  # prepare can be two steps: one that fails runs once more
     prepare = sum(step[0] for step in before_command) if case.prepare and steps else None
     if not ran:  # prepare failed, or the command could not be started
