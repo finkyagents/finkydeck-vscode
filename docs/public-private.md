@@ -177,6 +177,10 @@ session take it out, rewriting the commits it is in.
 
 The scan also runs for a project that is not public but has a deny list.
 
+`deck.log` says why an Accept, a Merge or another action was refused. Where that reason holds text that matches a deny
+list, one from GitHub say, the log has `«redacted:deny-list widget.txt»` in its place, whichever project the action was for.
+See [Refused requests](api.md#refused-requests).
+
 ## What Accept pushes
 
 - Exactly the commit it scanned, to the task's branch, with no tags and no submodules.

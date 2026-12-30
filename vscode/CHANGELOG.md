@@ -75,6 +75,9 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   the tasks it last read and asks again by itself.
 - The sidebar's read of the deck no longer waits while the deck accepts or merges a task, or waits for GitHub, which
   could take longer than the extension waits.
+- `deck.log` says why an Accept, a Merge or another action was refused, where it had only the route and `409`. The
+  reason is on the same line, cut at 300 characters, with secrets and matches of a deny list hidden. See
+  [Refused requests](../docs/api.md#refused-requests).
 - `deck.log` has one line for each request that took 2 seconds or more, with its route and how long it took, and one
   line in place of a traceback when the extension had stopped waiting. See
   [Slow requests](../docs/api.md#slow-requests).
