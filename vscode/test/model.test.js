@@ -2249,3 +2249,22 @@ test("the deck's URL is taken only as a loopback address with a port", () => {
   for (const url of refused) assert.equal(model.loopbackUrl(url), null, JSON.stringify(url));
   assert.match(model.URL_REFUSED, /^finkydeck\.url must be http:\/\/127\.0\.0\.1, http:\/\/\[::1\] or http:\/\/localhost with a port/);
 });
+
+test("any thrown value has a message to show", () => {
+  assert.equal(model.messageOf(new Error("the deck said no")), "the deck said no");
+  assert.equal(model.messageOf(new Error("")), "");
+  assert.equal(model.messageOf({ message: "not an Error, but it says why" }), "not an Error, but it says why");
+  assert.equal(model.messageOf("a thrown string"), "a thrown string");
+  for (const thrown of [{ code: "EPERM" }, { message: 7 }, Object.create(null), undefined, null, "", 7]) {
+    assert.equal(model.messageOf(thrown), "unknown error");
+  }
+});
+
+test("a caught value's fields are read only when they are what their name says", () => {
+  const refused = Object.assign(new Error("busy"), { code: "EBUSY", status: 409, body: { busy: ["#1"] }, fields: { title: "Say what" }, stderr: "no\n", stdout: "{}" });
+  assert.deepEqual(model.errorFields(refused),
+    { code: "EBUSY", status: 409, body: { busy: ["#1"] }, fields: { title: "Say what" }, stderr: "no\n", stdout: "{}" });
+  const none = { code: undefined, status: undefined, body: undefined, fields: undefined, stderr: undefined, stdout: undefined };
+  assert.deepEqual(model.errorFields({ code: 1, status: "409", body: "busy", fields: null }), none);
+  for (const thrown of [undefined, null, "EBUSY", 7]) assert.deepEqual(model.errorFields(thrown), {});
+});
