@@ -422,6 +422,12 @@ def test_run(task):
     return run_outcome(tests_file(task))
 
 
+def failed_while_waiting(task):
+    """Whether the tests beside a review that waits for its reviewer have failed. There is nothing left to wait for:
+    they alone start the revision, as they do before a review, and the reviewer is not needed."""
+    return with_tests(task) and bool(task.get("review_hold")) and (test_run(task) or {}).get("passed") is False
+
+
 def review_file(task):
     return folder(task) / f"review-{task['round']}.json"
 
@@ -2438,8 +2444,9 @@ def begin_beside(cfg, task):
     tools.stop_tests(tests_file(task))
     for left in (tests_file(task), review_file(task)):
         left.unlink(missing_ok=True)
-    if (task.get("review") or {}).get("round") == task["round"]:
-        del task["review"]
+    for key in ("review", "tests"):  # and the summaries the task keeps of them
+        if (task.get(key) or {}).get("round") == task["round"]:
+            del task[key]
     task["beside"] = task["round"]
     begin_review(cfg, task)
 
@@ -3131,6 +3138,13 @@ def keep_tests(task, outcome):
     task.pop("tests_stopped", None)
 
 
+def keep_ended_tests(task):
+    """Keep the summary of tests that end while their review is not in, whatever that review does: an open task page
+    reads the task again only once it has changed."""
+    if task["state"] == "reviewing" and with_tests(task) and (ended := test_run(task)):
+        keep_tests(task, ended)
+
+
 def step_reviewing(cfg, task):
     """Read a finished Codex review: hand the task over, to its tests when it ran beside them, or start a revision round."""
     result = review_file(task)
@@ -3143,8 +3157,7 @@ def step_reviewing(cfg, task):
         error.unlink()
         raise Hold(reason)
     if not result.exists() or not result.stat().st_size:  # the deck restarted in the middle of a review, or it waits
-        if with_tests(task) and task.get("review_hold") and (test_run(task) or {}).get("passed") is False:
-            # Nothing to wait for: the tests alone start the revision, as they do before a review.
+        if failed_while_waiting(task):
             del task["review_hold"]
             task["state"] = "testing"
         else:
@@ -3305,6 +3318,7 @@ def tick(cfg, listing, hold=None, listed_at=None, labels=None, unread=()):
 def move(cfg, task, run):
     """Move one task in a pass of tick. `run` is the pass: Claude's session listing, when it was read, the
     hold on new work, whether the queue is paused, and the slots still free, which work started here takes."""
+    keep_ended_tests(task)
     if task["project"] not in cfg["projects"]:
         orphaned(task)
     elif task["state"] == "working" and (task["launched"] >= run["listed_at"] or worker(task).name in run["unread"]):

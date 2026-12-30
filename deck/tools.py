@@ -64,9 +64,12 @@ def read_so_far(data, output):
 
 
 class Run:
-    """A test or lint run under way, for stop_tests: the command it runs now, and whether it was stopped."""
-    child: subprocess.Popen | None = None
+    """A test or lint run under way, for stop_tests: its commands whose process groups may still run, and whether it
+    was stopped. A command that has ended stays while something it started goes on."""
     stopped = False
+
+    def __init__(self):
+        self.children: list[subprocess.Popen] = []
 
 
 RUNS: dict[str, Run] = {}  # by the path of the result it will leave; read and changed with CHILDREN_LOCK held
@@ -83,7 +86,7 @@ def spawn(args, cwd=None, timeout=60, env=None, during=None, **output):
         child = system.start_group(args, cwd=folder_of(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, **output)
         CHILDREN[child] = time.time()
-        during.child = child
+        during.children.append(child)
         list_children()
     try:
         out, err = child.communicate(timeout=timeout)
@@ -102,7 +105,9 @@ def spawn(args, cwd=None, timeout=60, env=None, during=None, **output):
     finally:
         with CHILDREN_LOCK:
             CHILDREN.pop(child, None)
-            during.child = None
+            # The id of an empty group can be given to another process, which stop_tests must not end.
+            if not system.group_alive(child.pid):
+                during.children.remove(child)
             list_children()
     if STOPPING.is_set() or during.stopped:
         raise Stopping("The deck stopped this command")
@@ -178,11 +183,11 @@ def stop_tests(result, wait=5):
         if run is None:
             return False
         run.stopped = True
-        child = run.child
-        if child:  # ended with the lock held: spawn has not let go of it, so its group is still this run's
+        children = [child for child in run.children if system.group_alive(child.pid)]
+        for child in children:  # with the lock held: spawn neither adds to the list nor lets go of a command meanwhile
             end_group(child, system.KILL)
     deadline = time.monotonic() + wait
-    while child and system.group_alive(child.pid) and time.monotonic() < deadline:
+    while any(system.group_alive(child.pid) for child in children) and time.monotonic() < deadline:
         time.sleep(0.02)
     return True
 

@@ -185,6 +185,8 @@ def role_for(cfg, task):
     if task["state"] != "reviewing" or tools.running(tasks.review_file(task)):
         return None
     if not tasks.review_file(task).is_file():
+        if tasks.failed_while_waiting(task):
+            return "worker" if tasks.revises(cfg, task) else None
         return "reviewer"
     try:
         review = tools.read_review(tasks.review_file(task))
