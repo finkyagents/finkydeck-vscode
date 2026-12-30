@@ -168,6 +168,13 @@ test("the board timings give the size of the message the harness's board is sent
   }
 });
 
+test("the board timings refuse a count the harness would answer with its own board", () => {
+  for (const count of ["0", "-5", "many"]) {
+    assert.throws(() => execFileSync(process.execPath, [path.join(__dirname, "board-timings.js"), count], { stdio: "pipe" }),
+                  /a whole number of cards, 1 or more/, count);
+  }
+});
+
 test("the harness draws the task page", async () => {
   const { toView, send } = page("task");
   send({ command: "ready" });
