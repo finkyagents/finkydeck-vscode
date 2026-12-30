@@ -54,7 +54,7 @@
       const shown = field.choices.includes(draft) ? draft : !field.set && byDefault ? "" : field.text;
       const unset = field.deckText ? `The deck's (${field.deckText})` : field.defaultText ? `Default (${field.defaultText})` : "None";
       const select = el("select", { ...common, class: "input" },
-        field.choices.map((choice) => el("option", { value: choice, selected: shown === choice, disabled: choice === field.unavailable,
+        field.choices.map((choice) => el("option", { value: choice, selected: shown === choice, disabled: choice !== "" && choice === field.unavailable,
                                                      text: choice === "" ? unset : choice === field.gone ? `${choice} (not on the board)`
                                                        : choice === field.unavailable ? `${choice} (not offered)`
                                                        : choice === field.defaultText && !byDefault ? `${choice} (default)` : choice })));
