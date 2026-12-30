@@ -107,6 +107,13 @@ test("only a refused connection means stopped, and a timeout slow; a missing tok
   const timedOut = Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
   assert.deepEqual([refused, noToken, timedOut, Object.assign(new Error("401"), { status: 401 })].map(model.offlineReason),
                    ["stopped", "unanswering", "slow", "unanswering"]);
+  // A code that is no string does not hide the refusal in the cause.
+  for (const code of [7, {}, true]) {
+    assert.equal(model.offlineReason(Object.assign(new TypeError("fetch failed"), { code, cause: { code: "ECONNREFUSED" } })), "stopped");
+  }
+  for (const thrown of [undefined, null, "ECONNREFUSED", 7, { cause: null }, { cause: "ECONNREFUSED" }, { code: 7, name: 7 }]) {
+    assert.equal(model.offlineReason(thrown), "unanswering");
+  }
 });
 
 test("only the deck's own state counts as an answer from the deck", () => {
@@ -2266,5 +2273,6 @@ test("a caught value's fields are read only when they are what their name says",
     { code: "EBUSY", status: 409, body: { busy: ["#1"] }, fields: { title: "Say what" }, stderr: "no\n", stdout: "{}" });
   const none = { code: undefined, status: undefined, body: undefined, fields: undefined, stderr: undefined, stdout: undefined };
   assert.deepEqual(model.errorFields({ code: 1, status: "409", body: "busy", fields: null }), none);
+  assert.deepEqual(model.errorFields({ stderr: Object.create(null), stdout: 7 }), none);
   for (const thrown of [undefined, null, "EBUSY", 7]) assert.deepEqual(model.errorFields(thrown), {});
 });

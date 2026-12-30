@@ -278,6 +278,17 @@ for (const [command, answer] of /** @type {const} */ ([["stop", undefined], ["st
   });
 }
 
+test("an answer whose body cannot be read counts as empty, whatever the reading threw", async (t) => {
+  for (const thrown of [undefined, null, "not JSON"]) {
+    const fake = fakeVscode({ remoteName: undefined, settings: DEFAULTS });
+    await activate(fake, t, "darwin", (route) => (route === "/api/pause"
+      ? /** @type {any} */ ({ ok: false, status: 503, json: () => Promise.reject(thrown) })
+      : Response.json({}, { status: 404 })));
+    await fake.handlers["finkydeck.pause"]();
+    assert.ok(fake.shown.error.includes("Deck: The deck answered 503"), fake.shown.error.join("\n"));
+  }
+});
+
 for (const url of [null, 8770, ["http://127.0.0.1:8770"], { host: "127.0.0.1" }]) {
   test(`a finkydeck.url of ${JSON.stringify(url)} still activates, says once that it is refused, and sends nothing`, async (t) => {
     const fake = fakeVscode({ remoteName: undefined, settings: { ...DEFAULTS, url } });
