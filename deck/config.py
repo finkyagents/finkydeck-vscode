@@ -1083,10 +1083,19 @@ def values_of(raw):
             "board_area": {key.lower(): known("board_area", values) for key, values in area.items() if isinstance(values, dict)}}
 
 
+def select_names(fields):
+    """The names of a saved board's single-select fields, or None when it lists none that can be read."""
+    selects = fields.get("selects")
+    if not isinstance(selects, list):
+        return None
+    names = [field.get("name") if isinstance(field, dict) else None for field in selects]
+    return names if all(isinstance(name, str) for name in names) else None
+
+
 def cached_boards():
     """The boards the deck has read, from its copies in <home>/boards: their key, title, Status options and the names of
-    their single-select fields, for the Settings tab's Board status and Board area choices. The names are None for a copy
-    an earlier version saved, which does not list the fields."""
+    their single-select fields, for the Settings tab's Board status and Board area choices. The names are None where the copy
+    lists no fields that can be read, as one an earlier version saved."""
     found = []
     for path in sorted((HOME / "boards").glob("*.json")) if (HOME / "boards").is_dir() else ():
         try:
@@ -1094,9 +1103,9 @@ def cached_boards():
             project = entry["project"]
             fields = entry.get("fields") or {}
             options = [option["name"] for option in (fields.get("status") or {}).get("options") or []]
-            selects = [field["name"] for field in fields["selects"]] if "selects" in fields else None
-            if BOARD.fullmatch(str(project.get("key", ""))) and all(isinstance(name, str) for name in [*options, *(selects or ())]):
-                found.append({"key": project["key"], "title": str(project.get("title") or ""), "statuses": options, "selects": selects})
+            if BOARD.fullmatch(str(project.get("key", ""))) and all(isinstance(name, str) for name in options):
+                found.append({"key": project["key"], "title": str(project.get("title") or ""), "statuses": options,
+                              "selects": select_names(fields)})
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
     return found

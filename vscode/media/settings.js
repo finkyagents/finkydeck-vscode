@@ -39,6 +39,8 @@
   function control(field) {
     const described = `${field.id}-help ${field.warning ? `${field.id}-warning ` : ""}${field.id}-error`;
     const common = { id: field.id, "data-key": field.id, "aria-describedby": described, "aria-invalid": field.error ? "true" : null };
+    // A choice is sent as it is picked, so text waiting here was typed while the field was a text box: never saved.
+    if (field.type === "choice") dirty.delete(field.id);
     const draft = dirty.has(field.id) ? dirty.get(field.id) : field.error && drafts.has(field.id) ? drafts.get(field.id) : null;
     if (field.type === "bool") {
       const box = el("input", { ...common, type: "checkbox", class: "check", checked: field.checked,
@@ -48,12 +50,13 @@
     if (field.type === "choice") {
       // Unset, a list with an entry for the default shows that entry, even when the default is one of the options too.
       const byDefault = field.choices.includes("");
-      // Text typed while this field was still a text box may be none of the options: show what is saved.
+      // Text refused while this field was still a text box may be none of the options: show what is saved.
       const shown = field.choices.includes(draft) ? draft : !field.set && byDefault ? "" : field.text;
       const unset = field.deckText ? `The deck's (${field.deckText})` : field.defaultText ? `Default (${field.defaultText})` : "None";
       const select = el("select", { ...common, class: "input" },
-        field.choices.map((choice) => el("option", { value: choice, selected: shown === choice,
+        field.choices.map((choice) => el("option", { value: choice, selected: shown === choice, disabled: choice === field.unavailable,
                                                      text: choice === "" ? unset : choice === field.gone ? `${choice} (not on the board)`
+                                                       : choice === field.unavailable ? `${choice} (not offered)`
                                                        : choice === field.defaultText && !byDefault ? `${choice} (default)` : choice })));
       select.addEventListener("change", () => change(field, select.value === "" ? null : select.value, select.value));
       return select;

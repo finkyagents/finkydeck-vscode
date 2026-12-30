@@ -604,7 +604,8 @@ The Settings tab lists each Projects board under **Board area**, with the single
 it, and **None**. The fields your settings name as the board's Status, Priority and Size (`board_fields`) are not
 offered. A board whose fields the deck has not read yet has a text box instead: open the board once to choose from its
 fields, or type the name. A saved name that is no longer a field of the board is marked **not on the board**, and stays
-until you change it.
+until you change it. A saved name that is one of those three fields is shown as **not offered**: choose another field, or
+**None**.
 
 Or from a terminal:
 

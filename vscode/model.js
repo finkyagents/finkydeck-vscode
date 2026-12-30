@@ -2327,13 +2327,16 @@ function settingShape(value) {
 }
 
 // The boards the tab may set a Board status or a Board area for (`scope`): those the deck has cached, and those
-// config.toml already names there. A board of a repository's issues has no fields, so none can hold an area.
+// config.toml already names there, or for an area under Board status too. A board of a repository's issues has no
+// fields, so none can hold an area.
 function settingBoards(held, scope) {
   const keys = new Set();
   const add = (key) => { if (BOARD_KEY.test(key) && !(scope === "board_area" && key.includes("/repo:"))) keys.add(key.toLowerCase()); };
   for (const b of (held && Array.isArray(held.boards) ? held.boards : [])) if (b) add(String(b.key));
-  const named = held && held.values && held.values[scope] && typeof held.values[scope] === "object" ? held.values[scope] : {};
-  Object.keys(named).forEach(add);
+  for (const table of scope === "board_area" ? ["board_status", "board_area"] : [scope]) {
+    const named = held && held.values && held.values[table];
+    if (named && typeof named === "object") Object.keys(named).forEach(add);
+  }
   return [...keys];
 }
 
@@ -2352,11 +2355,11 @@ function areaFields(held, key) {
   return { offered: names.filter((name) => !taken.includes(name)), saved, gone: saved && !names.includes(saved) ? saved : "" };
 }
 
-// Whether the tab may send this as a board's area field: null for none, one its list shows, or any text where it
-// draws a text box.
+// Whether the tab may send this as a board's area field: null for none, one offered or the one gone from the board,
+// or any text where it draws a text box.
 function areaValue(held, key, value) {
-  const { offered, saved } = areaFields(held, key);
-  return value === null || (typeof value === "string" && (!offered || value === saved || offered.includes(value)));
+  const { offered, gone } = areaFields(held, key);
+  return value === null || (typeof value === "string" && (!offered || value === gone || offered.includes(value)));
 }
 
 // A message from the Settings tab, checked against the schema and values this panel holds: a key of
@@ -2478,9 +2481,12 @@ function settingsView(held, { restart = [], errors = {}, running = false } = {})
     const hint = !offered ? ". The deck has not read this board's fields yet: open the board once to choose one of them here, or type its name as on GitHub"
       : offered.length ? "" : ". This board has no single-select field to choose; add one on GitHub first";
     const choices = offered && ["", ...new Set([...offered, ...(saved ? [saved] : [])])];
+    // A saved name the board has but the list does not offer is its Status, Priority or Size field: shown, not chosen.
+    const unavailable = offered && saved && !gone && !offered.includes(saved) ? saved : "";
+    const warning = gone ? `The board has no single-select field named "${gone}", so it shows no area. It stays set until you change it`
+      : unavailable ? `"${unavailable}" is named as the Status, Priority or Size field, which cannot hold the area. Choose another field, or None` : "";
     const fields = schema.filter((s) => s.scope === "board_area").map((item) => ({
-      ...field({ ...item, help: `${item.help}${hint}` }, (values.board_area || {})[key], key, choices), gone,
-      warning: gone ? `The board has no single-select field named "${gone}", so it shows no area. It stays set until you change it` : "" }));
+      ...field({ ...item, help: `${item.help}${hint}` }, (values.board_area || {})[key], key, choices), gone, unavailable, warning }));
     return { key, title: titled(key), fields };
   });
   return {

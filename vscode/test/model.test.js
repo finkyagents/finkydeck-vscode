@@ -2265,6 +2265,7 @@ test("the Settings webview draws a board's area field as a list with None, and a
   };
   assert.deepEqual(pick("board_area:acme/1:field", "Part"), { command: "set", scope: "board_area", key: "field", value: "Part", board: "acme/1" });
   assert.equal(pick("board_area:acme/2:field", "").value, null);
+  assert.ok(page.control("board_area:acme/1:field").children.every((o) => !o.props.disabled)); // None too
   // A name typed but not sent when the board's fields arrive was not saved, even one the list offers.
   for (const typed of ["Par", "Platform"]) {
     const unread = drawSettings(held);
