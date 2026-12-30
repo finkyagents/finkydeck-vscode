@@ -1359,12 +1359,43 @@ def run_sandboxed(line, cwd, env, rules, timeout, began, during):
         return None, str(error)
 
 
+# What a command prints when it could not look up a host or fetch a package. uv puts the address in backticks after its
+# words; without them "Failed to fetch" is what a browser says of any request, which a test of a page may print.
+NO_NETWORK = re.compile(r"ENOTFOUND|EAI_AGAIN|Could not resolve host|Failed to fetch(?=: `)")
+
+
+def time_left(began, timeout, during):
+    """Whether the Run `during`, which `began` then and has `timeout` seconds in all, may start another command."""
+    return time.monotonic() - began < timeout and not (STOPPING.is_set() or during.stopped)
+
+
+def run_prepare(prepare, attempt, again, what):
+    """The exit code, output and number of attempts of the command line `prepare`, which `attempt` runs. One that fails, or cannot start,
+    runs once more, as either can happen in passing, while `again` says that the run has time left and was not stopped."""
+    code, output = attempt()
+    attempts = 1
+    if code != 0 and again():
+        earlier = output
+        code, output = attempt()
+        attempts = 2
+        if code == 0:
+            output = earlier + output
+    if code != 0:
+        output = f"`{prepare}` failed before {what} ran (exit code {code}).\n{output}"
+    return code, output, attempts
+
+
 def start_tests(cwd, command, result, readable=(), timeout=1200, prepare="", env=None, gather=None, what="the tests"):
     """Run the project's test command, or another that the result calls `what`, in a thread. It leaves `result` as JSON.
 
     `prepare` runs first, in the same sandbox with the network open, so it can fetch locked
     packages. Both share one fresh cache folder (XDG_CACHE_HOME), so nothing it fetches is
     written outside the worktree and that folder, and the tests can then run offline.
+
+    The result's `failed` says which of the two failed, "prepare" or "command", or is empty, and `attempts` how often
+    `prepare` ran. `network` is the known text of
+    a failed name lookup or package fetch (NO_NETWORK) in the output of a `command` that failed, or empty. That output is
+    written by the code under test, so it may stop work from going on, and never counts for the change.
 
     `env` holds extra variables for both; a Hold refuses one the deck sets itself. With `gather`, DECK_OUT
     names an empty folder, and once the command ends `gather` is called with a folder that holds the plain
@@ -1389,21 +1420,26 @@ def start_tests(cwd, command, result, readable=(), timeout=1200, prepare="", env
             # Both are worked out before either command runs: the first could put a link where the rules let it
             # write, and rules worked out after that would let the second write where the link leads.
             online, offline = (sandbox_profile([cwd, scratch], readable, network) for network in (True, False))
-            code, output = run_sandboxed(prepare, cwd, variables, online, timeout, began, during) if prepare else (0, "")
+            def attempt(line, rules):
+                return run_sandboxed(line, cwd, variables, rules, timeout, began, during)
+            code, output, attempts = run_prepare(prepare, lambda: attempt(prepare, online),
+                                                 lambda: time_left(began, timeout, during), what) if prepare else (0, "", 0)
+            failed, network = "" if code == 0 else "prepare", None
             if code == 0:
-                code, ran = run_sandboxed(command, cwd, variables, offline, timeout, began, during)
+                code, ran = attempt(command, offline)
                 output += ran
+                network = NO_NETWORK.search(ran) if code != 0 else None
                 if gather and not STOPPING.is_set():
                     handed = gathered(out, held, gather, kept)
                     if "problem" in handed:
                         code, output = None, f"{output}\n{handed.pop('problem')}"
-            else:
-                output = f"`{prepare}` failed before {what} ran (exit code {code}).\n{output}"
+                failed = "" if code == 0 else "command"
         if STOPPING.is_set() or during.stopped:
             return  # cut short by a stop, not a result: a deck that stopped runs the tests again after it starts
         temp = result.with_suffix(".tmp")
         # The output is the project's own, and can print what the code under test read: redacted.
-        temp.write_text(json.dumps({"command": command, "passed": code == 0, "code": code,
+        temp.write_text(json.dumps({"command": command, "passed": code == 0, "code": code, "failed": failed, "prepare": prepare,
+                                    "attempts": attempts, "network": network[0] if network else "",
                                     "seconds": round(time.monotonic() - began), "output": redact(output)[-50_000:]} | handed),
                         encoding="utf-8")
         with CHILDREN_LOCK:  # so stop_tests either finds the run and there is no result, or finds none and there is one

@@ -1705,6 +1705,7 @@ function epicBands(all, f, { children, epics, columns, columnOf, rank, cap }) {
  * that a card in one can be opened from a link, and finished lanes stay folded.
  * `badges` is boardBadges' for these rows. `needs` counts the cards whose task needs you among those the other filters
  * match, whether or not the filter's own `needs` then shows only them.
+ * `area` says whether the board has an area field, so that its cards' areas are shown.
  * @param {any[]} rows @param {any} filter
  * @param {{ fields?: any, viewer?: string | null, doneShown?: number, laneDoneShown?: number, doneStatus?: string, keepSkips?: string[] | null, badges?: Record<string, { needs: boolean }> }} context
  */
@@ -1751,6 +1752,7 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
   return {
     filter: saved, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, done: columns.filter((c) => c.done).map((c) => c.name), subs: subIssues(all, children, statuses, doneStatus, f, viewer, keepSkips),
     blockers: blockerCards(all), repos: distinct((row) => row.repo), needs: needing.length, shown: shown.length, total: all.length, values,
+    area: Boolean(fields && fields.area),
   };
 }
 

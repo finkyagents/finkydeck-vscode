@@ -44,7 +44,8 @@ function bigBoard(count = 2000, { epics = Math.ceil(count / 20) } = {}) {
   });
   const tasks = rows.filter((row) => row.task).map((row) => ({ ...row.task, project: "app", issue: row.number, title: row.title, status: "Working", tone: "active", needs_you: row.number % 5 === 0,
                                                               actions: [], attachable: false, session_id: null }));
-  return { rows, tasks, fields: { status: { id: "big-status", name: "Status", options: statuses }, priority: { id: "big-priority", name: "Priority", options: priorities } } };
+  return { rows, tasks, fields: { status: { id: "big-status", name: "Status", options: statuses }, priority: { id: "big-priority", name: "Priority", options: priorities },
+                                 area: { id: "big-area", name: "Area", options: areas.map((name, i) => option(`big-a${i + 1}`, name)) } } };
 }
 
 module.exports.bigBoard = bigBoard;

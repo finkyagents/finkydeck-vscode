@@ -8,7 +8,8 @@
 // projects: the sidebar's tasks in three projects, missing: Claude Code in use but not installed; copilot: nothing but Copilot in use; hold: Claude's window full),
 // ?task= shows another of the made-up tasks on the task page, by its number or one of held, answered, merged and gone
 // (a question whose session is gone), ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves.
-// ?cards=2000 shows a made-up board of that many cards, ?stale=1 a board GitHub no longer answers for, and
+// ?areas=1 shows a board with an area field, ?cards=2000 a made-up one of that many cards, ?stale=1 a board GitHub no
+// longer answers for, and
 // ?state=<JSON> opens a view with the state VS Code kept for it (window.harness.state() gives it). window.harness.setTask(39, { needs_you: false }) changes a task under a board or the sidebar.
 // Every message the view sends is kept in window.harness.sent; VS Code's notices and modals show as a box
 // in the corner and are kept in window.harness.notices. Fixtures are made up: nothing here comes from a
@@ -189,8 +190,9 @@
     status: { id: "PVTSSF_status", name: "Status", options: [{ id: S.backlog, name: "Backlog" }, { id: S.ready, name: "Ready" },
               { id: S.progress, name: "In progress" }, { id: S.review, name: "In review" }, { id: S.done, name: "Done" }] },
     priority: { id: "IF_priority", name: "Priority", options: [{ id: "P0", name: "Urgent" }, { id: "P1", name: "High" }, { id: "P2", name: "Medium" }, { id: "P3", name: "Low" }] },
-    size: null, iteration: null, workflows: [],
+    area: params.get("areas") === "1" ? { id: "PVTSSF_area", name: "Area", options: [] } : null, size: null, iteration: null, workflows: [],
   };
+  const LONG_AREA = "Documentation, tutorials and translated release notes";
   let itemNo = 0;
   const card = (number, title, status, extra = {}) => {
     const statusName = fields.status.options.find((o) => o.id === S[status]).name;
@@ -228,7 +230,7 @@
     // A long repository name beside a task badge: the name shortens, the badge stays inside the card.
     card(7, "Cache the price feed for five minutes", "review", { repo: "acme/customer-billing-dashboard-service", priority: "Medium",
                                                                more: { task: { id: 43, state: "reviewing" }, actions: ["move", "priority"] } }),
-    card(28, "Password reset emails land in spam", "ready", { parent: epicA, priority: "Urgent", assignees: ["kim-l"], labels: ["kind:implementation", "blocked"],
+    card(28, "Password reset emails land in spam", "ready", { parent: epicA, priority: "Urgent", size: "M", assignees: ["kim-l"], labels: ["kind:implementation", "blocked"],
       flow: flow("blocked", { blockers: [{ number: 29, state: "OPEN" }, { number: 31, state: "CLOSED" }], untracked: ["Your own test sessions on the staging mail relay (owner-run, no ticket)"], why: "Issue #28 is blocked or parked" }),
       more: { actions: ["move", "priority"] } }),
     card(29, "Session timeout is too short on mobile", "ready", { parent: epicA, labels: ["kind:implementation", "ready-for-agent"], flow: flow("ready", { batch: true }) }),
@@ -244,6 +246,8 @@
     ...Array.from({ length: 24 }, (_, n) => card(100 + n, ["Fix the login redirect loop", "Upgrade the date library", "Tidy the error pages", "Remove the billing flag"][n % 4] + ` (${n + 1})`, "done",
       { ago: 86400 * (n + 1), prs: [{ number: 60 + n, state: "MERGED", url: `https://github.com/acme/app/pull/${60 + n}` }], assignees: n % 3 ? ["you"] : ["kim-l"], more: { actions: ["move", "priority"] } })),
   ];
+  // Cards of several areas, one with a long name, and some with none, as on a board where not every ticket has been given one.
+  if (fields.area) for (const row of rows) row.area = [LONG_AREA, "Docs", "Engine", "Art", null][row.number % 5];
   if (variant === "empty") rows = []; // a new board: its columns, no cards
   // ?done=<name>: the completed column under another name, as a board and [board_status] can have it.
   const doneStatus = params.get("done") || "Done";
@@ -274,7 +278,8 @@
   let boardHidden = { count: Number(params.get("hidden")) || 0, widen: true };
   const saved = view === "board" && /^zz-[\w.-]+\.json$/.test(params.get("data") || "") ? fetch(params.get("data")).then((r) => r.json()).then((answer) => {
     rows = answer.items;
-    Object.assign(fields, answer.fields);
+    // A deck or a board without areas may not name the field at all: the made-up one must not stay.
+    Object.assign(fields, { area: null }, answer.fields);
     Object.assign(project, answer.project);
     harness.viewer = answer.viewer;
     boardNotice = answer.notice;

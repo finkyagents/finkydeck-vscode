@@ -104,6 +104,17 @@ test("a board card's top line shortens a long repository name on a row of its ow
   assert.match(read(path.join(root, "media", "board.js")), /el\("span", \{ class: "repo", title: row\.repo,/);
 });
 
+test("a card's area is one short chip, cut at an ellipsis however long the name, in no colour of its own", () => {
+  const area = rule(read(path.join(root, "media", "board.css")), ".bcard-top .area");
+  // The kit's chip is a flex box, which would cut its text with no ellipsis.
+  assert.match(area, /display: inline-block/);
+  assert.match(area, /min-width: 0/);
+  assert.match(area, /max-width: min\(100%, \d+em\)/);
+  assert.doesNotMatch(area, /color|background/);
+  const chip = rule(read(path.join(root, "media", "ui.css")), ".chip");
+  for (const cut of [/overflow: hidden/, /text-overflow: ellipsis/, /white-space: nowrap/]) assert.match(chip, cut);
+});
+
 test("a card's one-line status cuts its state short and leaves out the pull request or people that do not fit", () => {
   const css = read(path.join(root, "media", "board.css"));
   const line = rule(css, ".bcard-status[data-single]");

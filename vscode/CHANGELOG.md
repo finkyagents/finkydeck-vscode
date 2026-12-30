@@ -4,6 +4,12 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- A task whose lint or test run failed on its environment is held, where the worker was sent to fix what it could not.
+  A `prepare` command that fails is run once more, and holds the task if it fails again. A `lint` or `test` command that
+  could not look up a host or fetch a package holds it too: those commands run without a network, so what they download
+  belongs in `prepare`. **Retry** then runs the checks again on the same commit, once a slot is free, without starting a
+  session, and **Send back** still gives the failure to the worker. See
+  [When the environment fails](../docs/workflows.md#when-the-environment-fails).
 - A large board answers a little sooner when you group it by epic: laying out a made-up board of 2,000 cards takes about a
   third of the time it did, and little more than half as much is sent to its tab.
 - The deck setting `review_beside_tests`, off by default, starts a round's review together with its test run. A review
@@ -12,8 +18,9 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   the tests are.
   See [The review beside the tests](../docs/workflows.md#the-review-beside-the-tests).
 - A Projects board can name the single-select field that holds a ticket's area, in a `[board_area."<owner>/<number>"]`
-  table of `config.toml`. `GET /api/board` then gives each card's area, and `POST /api/board/area` sets or clears it. The
-  board tab does not show areas yet, but says so when the board has no field of that name. See
+  table of `config.toml`. Each card on the board then shows its area as a chip, and its drawer lists it, with **No area**
+  for a ticket that has none. A board that names no such field looks as before, and one that has no field of the name says
+  so above its cards. `GET /api/board` gives each card's area, and `POST /api/board/area` sets or clears it. See
   [Board area](../docs/settings.md#board-area) and [A ticket's area](../docs/board.md#a-tickets-area).
 - The Settings tab has a **Board area** section, where you choose that field for each Projects board from the
   single-select fields the deck last read from it, or **None**. A board the deck has not read yet takes a typed name, and

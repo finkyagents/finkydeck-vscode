@@ -25,7 +25,7 @@ shows one message and starts nothing.
   repository allows auto-merge, it merges once its required checks pass; elsewhere it is a plain merge,
   which fails while they still run.
 
-![A board grouped by epic: each epic's band shows its progress, Keep going and Run ready, above columns of cards with priority, kind, readiness and the deck task on each](../docs/images/board-grouped.png)
+![A board grouped by epic: each epic's band shows its progress, Keep going and Run ready, above columns of cards with priority, kind, area, readiness and the deck task on each](../docs/images/board-grouped.png)
 
 ![A task page ready for review: its status, the Accept, Send back and More buttons, and the reviewer's two findings, each with a file and line](../docs/images/task-page.png)
 
@@ -102,7 +102,7 @@ The deck keeps running when VS Code is closed.
 | **Open board**, **Pick board…** | Open a board in an editor tab |
 | **Open task**, **Attach in terminal** | Open a task's page, or answer its session in a terminal |
 | **Accept: open pull request**, **Merge pull request** | Ship a task you have reviewed |
-| **Send back for another round** | Ask for changes to ready work. You can leave the note blank if there are failed tests or findings to pass on |
+| **Send back for another round** | Ask for changes to ready work, or to work held because its checks could not run. You can leave the note blank if there are failed tests or findings to pass on |
 | **Reject, keep branch**, **Retry**, **Close task** | Drop, retry or finish a task |
 | **Resolve merge conflicts**, **Fix failing checks** | Queue a session that fixes an open pull request |
 | **Cut tickets** | Queue the project's tickets skill on a merged spec |
