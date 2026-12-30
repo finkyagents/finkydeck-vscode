@@ -628,6 +628,30 @@ test("with one project the rows have no tag, line or heading, only the task's id
     when(done), ["span.done-note", {}, ["span.task-where", { "aria-hidden": "true" }, "Task 7"]]]);
 });
 
+test("a deck with one project shows no tag, line or heading for tasks a removed project left behind", () => {
+  const tasks = [at(52, "Beacon"), at(90, "removed"), at(91, "removed", { state: "queued", status: "Queued" }),
+    { ...merged(92, "Merged"), project: "removed" }];
+  const view = drawn({ tasks, projects: [{ name: "Beacon" }] });
+  assert.deepEqual(["task-group", "group-line", "task-project"].map((name) => ofClass(view.root, name).length), [0, 0, 0]);
+  assert.equal(titleOf(view, 92).attributes["aria-label"], "Task 92, task 92");
+});
+
+test("a saved snapshot with no project names still tags the rows of a deck with several projects", () => {
+  const view = drawn({ tasks: [] });
+  const saved = snapshot({ tasks: [at(52, "Beacon")], projects: TWO });
+  delete saved.projectNames;
+  view.show(saved);
+  assert.deepEqual(ofClass(view.root, "task-project").map((n) => n.textContent), ["Beacon"]);
+});
+
+test("Done's search finds a project by the whole of a name its rows cut short", () => {
+  const view = drawn({ tasks: MIXED, projects: PROJECTS });
+  const search = find(view.root, (n) => n.attributes.id === "done-search")[0];
+  search.value = LONG;
+  search.heard.input();
+  assert.deepEqual(ofClass(view.root, "done-row").map(idOf), [81]);
+});
+
 test("a section whose tasks are all of one project has no heading for it, and its rows keep the tag", () => {
   const view = drawn({ tasks: [at(52, "Beacon"), at(54, "Beacon")], projects: TWO });
   assert.deepEqual([groupsOf(view, "working"), ofClass(partOf(view, "working"), "task-project").length], [[], 2]);
