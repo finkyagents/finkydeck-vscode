@@ -4,6 +4,8 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- A large board answers a little sooner when you group it by epic: laying out a made-up board of 2,000 cards takes about a
+  third of the time it did, and little more than half as much is sent to its tab.
 - A Projects board can name the single-select field that holds a ticket's area, in a `[board_area."<owner>/<number>"]`
   table of `config.toml`, and `GET /api/board` then gives each card's area. The board tab does not show areas yet, but
   says so when the board has no field of that name. See [Board area](../docs/settings.md#board-area).

@@ -8,8 +8,8 @@
 // projects: the sidebar's tasks in three projects, missing: Claude Code in use but not installed; copilot: nothing but Copilot in use; hold: Claude's window full),
 // ?task= shows another of the made-up tasks on the task page, by its number or one of held, answered, merged and gone
 // (a question whose session is gone), ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves.
-// ?stale=1 shows a board GitHub no longer answers for, and ?state=<JSON> opens a view with the state VS Code kept for
-// it (window.harness.state() gives it). window.harness.setTask(39, { needs_you: false }) changes a task under a board or the sidebar.
+// ?cards=2000 shows a made-up board of that many cards, ?stale=1 a board GitHub no longer answers for, and
+// ?state=<JSON> opens a view with the state VS Code kept for it (window.harness.state() gives it). window.harness.setTask(39, { needs_you: false }) changes a task under a board or the sidebar.
 // Every message the view sends is kept in window.harness.sent; VS Code's notices and modals show as a box
 // in the corner and are kept in window.harness.notices. Fixtures are made up: nothing here comes from a
 // real project. The one exception is ?data=zz-<name>.json on the board or task page, a saved answer from a
@@ -251,6 +251,13 @@
   for (const row of rows) if (row.status_id === S.done) row.status = doneStatus;
   const project = { key: "acme/7", id: "PVT_x", owner: "acme", number: 7, title: "Launch plan", url: "https://github.com/orgs/acme/projects/7", closed: false,
                     repos: ["acme/app", "acme/site", "acme/customer-billing-dashboard-service"] };
+  // ?cards=<n>: the made-up board of that many cards (fixtures/big-board.js), with a deck task on some of them.
+  if (view === "board" && Number(params.get("cards")) > 0) {
+    const big = model.bigBoard(Number(params.get("cards")));
+    rows = big.rows;
+    state.tasks = big.tasks;
+    Object.assign(fields, big.fields);
+  }
   let filter = {};
   const pending = new Map();
   const moving = new Map(); // item -> { count: its moves under way, back: the Status before the first of them }
@@ -278,7 +285,8 @@
   // A queued task says why it waits itself, as in the deck's state.
   const badges = () => model.boardBadges(rows, state.tasks.map((t) => (t.state === "queued" ? { ...t, queue_reason: state.runner.queue_reason } : t)));
   function postBoard() {
-    const shown = model.workedRows(rows, badges()).map((r) => {
+    const worked = badges();
+    const shown = model.workedRows(rows, worked).map((r) => {
       const lite = { ...r, body: undefined, kind: model.cardKind(r) };
       const option = statusOption(pending.get(r.item));
       if (pending.has(r.item)) Object.assign(lite, { status_id: pending.get(r.item), status: option ? option.name : null });
@@ -288,7 +296,7 @@
       command: "board", key: project.key, project, source: model.boardSource(project), boards: model.boardChoices(boardsAnswer), repos: model.createRepos(project, state.projects),
       viewer: harness.viewer || "you", fields: { status: statusOptions(), priority: fields.priority ? fields.priority.options : [] },
       epics: model.epicOptions(rows),
-      view: model.boardView(shown, filter, { fields, viewer: harness.viewer || "you", doneStatus, badges: badges() }), badges: badges(),
+      view: model.packBoard(model.boardView(shown, filter, { fields, viewer: harness.viewer || "you", doneStatus, badges: worked })), badges: worked,
       keepGoing, synced: NOW - 40, stale: params.has("stale"),
       error: params.has("stale") ? "GitHub did not answer: could not resolve host api.github.com" : "", problem: "", notice: typeof boardNotice === "string" ? boardNotice : "",
       hidden: model.boardHidden(boardHidden, boardPartial === true), partial: boardPartial === true,

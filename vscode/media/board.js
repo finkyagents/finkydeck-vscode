@@ -1,5 +1,5 @@
 // A GitHub Project board inside its webview. The extension sends the board already filtered and laid
-// out (model.boardView); this draws it, keeps the filter in the view state, and asks for everything
+// out (model.boardView, packed by model.packBoard); this draws it, keeps the filter in the view state, and asks for everything
 // else with a message the extension checks (model.boardMessage): moves, Priority, Run, Write spec, a new
 // issue, opening a task or GitHub. Card text is set with textContent only; an issue's body is shown in
 // a <pre>, never as HTML or Markdown.
@@ -37,6 +37,17 @@
     save({ filter: asked });
     // Only the change: until a picked board's filter arrives, the rest of this tab's is the other board's.
     send("filter", { filter: patch });
+  }
+
+  // The layout with its cards back in each place that names one (model.packBoard sends each card once).
+  function unpacked({ cards, ...view }) {
+    const rowsOf = (items) => items.map((item) => cards[item]);
+    const whole = (columns) => columns.map((column) => ({ ...column, rows: rowsOf(column.rows) }));
+    const subs = Object.entries(view.subs).map(([item, { early, ...sub }]) => {
+      const closedEarly = new Set(early);
+      return [item, { ...sub, epic: cards[item], rows: rowsOf(sub.rows).map((row) => ({ ...row, closedEarly: closedEarly.has(row.item) })) }];
+    });
+    return { ...view, columns: whole(view.columns), lanes: view.lanes && view.lanes.map((lane) => ({ ...lane, columns: whole(lane.columns) })), subs: Object.fromEntries(subs) };
   }
 
   const rowOf = (item) => {
@@ -943,7 +954,7 @@
         detail = adding = null;
         pending.clear();
       }
-      shown = message;
+      shown = { ...message, view: unpacked(message.view) };
       save({ key: message.key }); // what the serializer reopens after a reload
       // A move the extension has answered for is shown as the extension now has it.
       for (const [item, column] of pending) {

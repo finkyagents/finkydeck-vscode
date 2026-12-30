@@ -152,7 +152,9 @@ The name before the colon is the file's name; the rest says what to capture. To 
    `http://127.0.0.1:8790/test/harness/workbench.html?theme=dark`. `&main=board`, `task` or `form`
    picks the main view; `sidebar.html`, `board.html`, `task.html` and `form.html` show one view alone;
    `?variant=stopped`, `slow`, `setup`, `paused`, `polling`, `unanswering`, `empty`, `one-board` or `projects`
-   (tasks of three projects) changes the sidebar's deck.
+   (tasks of three projects) changes the sidebar's deck. `board.html?cards=2000` shows a made-up board of that many
+   cards, to see how a change to the board does on a large one; `node vscode/test/board-timings.js` prints how long
+   that board takes to lay out and how large its message is, in each grouping.
 2. **Use the dark theme** unless the placeholder asks for `light`, `hc` or `hc-light`, at a 1440×900 viewport and a
    device scale of 2. Crop to the view the placeholder names.
 3. **Show nothing real.** No real board, repository, login, name, path from your machine, token or
