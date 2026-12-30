@@ -2017,11 +2017,19 @@ test("Board area shows a saved field the board no longer has as such, and keeps 
   const gone = areaField(held, "acme/2");
   assert.deepEqual([gone.type, gone.choices, gone.set, gone.text, gone.gone], ["choice", ["", "Team", "Topic"], true, "Topic", "Topic"]);
   assert.match(gone.warning, /no single-select field named "Topic"/);
-  // One of the three that are not offered is still the board's.
+  // One of the three that are not offered is still the board's: it shows as saved, and cannot be chosen.
   const size = areaField({ ...held, values: { board_area: { "acme/1": { field: "Size" } } } }, "acme/1");
-  assert.deepEqual([size.choices, size.text, size.gone, size.warning], [["", "Part", "Platform", "Size"], "Size", "", ""]);
+  assert.deepEqual([size.choices, size.text, size.gone, size.unavailable], [["", "Part", "Platform", "Size"], "Size", "", "Size"]);
+  assert.match(size.warning, /"Size".*cannot hold the area/);
   const kept = areaField({ ...held, values: { board_area: { "acme/1": { field: "Part" } } } }, "acme/1");
   assert.deepEqual([kept.choices, kept.text, kept.gone, kept.warning], [["", "Part", "Platform"], "Part", "", ""]);
+});
+
+test("Board area lists a Projects board that only Board status names, before the deck has read it", () => {
+  const answer = { ...held, boards: [], values: { board_status: { "": { merged: "Done" }, "Acme/7": { queued: "Doing" }, "solo/repo:notes": { queued: "Doing" } } } };
+  assert.deepEqual(model.settingsView(answer).boardArea.map((b) => b.key), ["acme/7"]);
+  assert.equal(areaField(answer, "acme/7").type, "str");
+  assert.equal(model.settingsMessage({ command: "set", scope: "board_area", board: "acme/7", key: "field", value: "Part" }, answer).change.value, "Part");
 });
 
 test("Board area gives a board whose fields the deck has not read a text box with a hint", () => {
@@ -2119,6 +2127,9 @@ test("settingsMessage lets through only keys of the schema, projects config.toml
                                 ["acme/9", "Part"], ["", "Part"], [undefined, "Part"], ["solo/repo:notes", "Part"]]) {
     assert.equal(area(board, value), null, `${board} ${value}`);
   }
+  // A saved Status, Priority or Size field is no choice to send again.
+  const reserved = { ...held, values: { ...held.values, board_area: { "acme/1": { field: "Status" } } } };
+  assert.equal(model.settingsMessage({ command: "set", scope: "board_area", board: "acme/1", key: "field", value: "Status" }, reserved), null);
   assert.equal(set({ scope: "board_status", board: "acme/3", key: "queued", value: "x" }), null); // named for its area alone
   for (const bad of [
     { scope: "deck", key: "nope", value: 1 }, { scope: "deck", key: "max_parallel" }, { scope: "deck", key: "__proto__", value: 1 },
@@ -2254,11 +2265,21 @@ test("the Settings webview draws a board's area field as a list with None, and a
   };
   assert.deepEqual(pick("board_area:acme/1:field", "Part"), { command: "set", scope: "board_area", key: "field", value: "Part", board: "acme/1" });
   assert.equal(pick("board_area:acme/2:field", "").value, null);
-  // A name typed but not sent when the board's fields arrive is no option: the list shows what is saved.
-  box.value = "Par";
-  box.on.input();
-  page.render({ ...held, boards: [...held.boards, { key: "acme/3", title: "Site", statuses: [], selects: ["Status", "Part"] }] });
-  assert.deepEqual(options("board_area:acme/3:field"), [["", "None", false], ["Part", "Part", true]]);
+  // A name typed but not sent when the board's fields arrive was not saved, even one the list offers.
+  for (const typed of ["Par", "Platform"]) {
+    const unread = drawSettings(held);
+    const text = unread.control("board_area:acme/3:field");
+    text.value = typed;
+    text.on.input();
+    unread.render({ ...held, boards: [...held.boards, { key: "acme/3", title: "Site", statuses: [], selects: ["Status", "Part", "Platform"] }] });
+    assert.deepEqual(unread.control("board_area:acme/3:field").children.map((o) => o.props.selected), [false, true, false], typed);
+  }
+});
+
+test("the Settings webview shows a saved reserved area field as one that cannot be chosen", noScript, () => {
+  const page = drawSettings({ ...held, values: { ...held.values, board_area: { "acme/1": { field: "Status" } } } });
+  const last = page.control("board_area:acme/1:field").children.at(-1).props;
+  assert.deepEqual([last.value, last.text, last.selected, last.disabled], ["Status", "Status (not offered)", true, true]);
 });
 
 test("the Settings webview keeps an area field's refused text beside its error", noScript, () => {

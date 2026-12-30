@@ -1101,7 +1101,8 @@ class BoardTest(ProjectTest):
         for damaged in ([{"id": "F_Part"}], [{"name": 7}], "Part", None):
             entry["fields"]["selects"] = damaged
             saved.write_text(json.dumps(entry), encoding="utf-8")
-            self.assertEqual(fields(), [], damaged)
+            self.assertEqual(fields(), [("acme/1", None)], damaged)
+            self.assertIn("Ready", config.cached_boards()[0]["statuses"], damaged)
 
     def test_a_reload_applies_an_area_field_with_no_read_of_github(self):
         self.area_board()
