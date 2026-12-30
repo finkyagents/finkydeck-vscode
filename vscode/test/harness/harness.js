@@ -497,7 +497,7 @@
       }
       delete settingsErrors[id];
       const table = scope === "deck" ? held.values.deck : scope === "project" ? held.values.projects[project]
-        : (held.values.board_status[board || ""] = held.values.board_status[board || ""] || {});
+        : ((held.values[scope] ||= {})[board || ""] ||= {});
       if (value === null) delete table[key];
       else table[key] = value;
       if (item.apply === "restart") restartKeys = [key];

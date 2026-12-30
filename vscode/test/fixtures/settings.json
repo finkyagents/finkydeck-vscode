@@ -1201,7 +1201,14 @@
     "queued": "Doing"
    }
   },
-  "board_area": {}
+  "board_area": {
+   "acme/2": {
+    "field": "Topic"
+   },
+   "acme/3": {
+    "field": "Part"
+   }
+  }
  },
  "path": "/opt/deck-home/config.toml",
  "exists": true,
@@ -1216,6 +1223,13 @@
     "Doing",
     "In review",
     "Shipped"
+   ],
+   "selects": [
+    "Status",
+    "Priority",
+    "Size",
+    "Part",
+    "Platform"
    ]
   },
   {
@@ -1225,6 +1239,11 @@
     "Todo",
     "In progress",
     "Done"
+   ],
+   "selects": [
+    "Status",
+    "Size",
+    "Team"
    ]
   }
  ],
