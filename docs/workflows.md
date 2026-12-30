@@ -138,14 +138,15 @@ round, also past the last one:
 
 | What failed | What the deck does |
 |---|---|
-| The project's `prepare` command | It runs `prepare` once more. If that passes, the lint or test command runs. If it fails again, the task is held with the last lines of its output. A `prepare` that could not start or ran out of the run's time is not run again: the task is held at once |
+| The project's `prepare` command | It runs `prepare` once more. If that passes, the lint or test command runs. If it fails again, the task is held with the last lines of its output. One that could not start is run once more in the same way; one that ran out of the run's time is not, and the task is held at once |
 | The `lint` or `test` command, with `ENOTFOUND`, `EAI_AGAIN`, `Could not resolve host` or uv's ``Failed to fetch: ` `` in its output | It holds the task. These commands run without a network, so what they need from one belongs in `prepare`, which has it |
 
 Any other failure starts a round as above. The code under test writes that output, so the deck uses such a text only to
 hold a task, never to pass a run.
 
-- **Retry** runs `prepare` and the command again on the same commit, without a session. If the worktree has moved to
-  another commit since, the task stays held, and the next **Retry** starts a session there.
+- **Retry** queues the task, and once a slot is free the deck runs `prepare` and the command again on the same commit,
+  without a session. If by then the worktree has moved to another commit, or holds an uncommitted change that the last
+  run did not leave, nothing runs and the task is held again; the next **Retry** starts a session there.
 - **Send back** gives the failure to the worker in a new round, for when the change is at fault after all, such as a
   test that looks up a host.
 

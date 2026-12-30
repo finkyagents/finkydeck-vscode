@@ -39,6 +39,7 @@ class Run(NamedTuple):
     stdout: str
     stderr: str
     kept: str
+    failed: str = ""  # of a command that did not run: "prepare" when that step is why
 
 
 UV = "uv sync --locked"
@@ -97,7 +98,8 @@ def redacted(text, start, end):
 def run(case, tree):
     """The case as the deck runs a task's tests in `tree`. Each command is timed here: the deck's result has whole
     seconds for prepare and the command together, and their outputs in one text."""
-    steps, spawn = [], tools.spawn
+    steps, spawn, sandboxed = [], tools.spawn, tools.run_sandboxed
+    ran = []  # the steps that are the command's: one that cannot start leaves none
 
     def timed(*args, **options):
         began = time.monotonic()
@@ -109,8 +111,16 @@ def run(case, tree):
         steps.append((time.monotonic() - began, done.returncode, done.stdout, done.stderr))
         return done
 
+    def phase(line, *args):
+        before = len(steps)
+        done = sandboxed(line, *args)
+        if line == case.command:
+            ran.extend(steps[before:])
+        return done
+
     with tempfile.TemporaryDirectory(prefix="lint-probe-") as folder, \
-            mock.patch.object(tools, "spawn", timed), mock.patch.object(tools, "redact", wraps=tools.redact) as asked:
+            mock.patch.object(tools, "spawn", timed), mock.patch.object(tools, "run_sandboxed", phase), \
+            mock.patch.object(tools, "redact", wraps=tools.redact) as asked:
         path = Path(folder) / "tests.json"
         # The deck opens the project's main checkout: a worktree's git folder is there, also when ROOT is a worktree.
         project = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip()).parent
@@ -118,11 +128,10 @@ def run(case, tree):
         while tools.running(path):
             time.sleep(0.02)
         result = json.loads(path.read_text(encoding="utf-8"))
-    failed = result["failed"] == "prepare"
-    # A prepare step that fails runs once more, so it can be two of the steps.
-    prepare = sum(step[0] for step in (steps if failed else steps[:-1] or steps)) if case.prepare and steps else None
-    if failed or len(steps) < (2 if case.prepare else 1):  # prepare failed, or the command could not be started
-        return Run(prepare, None, result["code"], "", result["output"], "")
+    before_command = steps[:-1] if ran else steps  # prepare can be two steps: one that fails runs once more
+    prepare = sum(step[0] for step in before_command) if case.prepare and steps else None
+    if not ran:  # prepare failed, or the command could not be started
+        return Run(prepare, None, result["code"], "", result["output"], "", result["failed"])
     whole, stdout = asked.call_args.args[0], steps[-1][2]
     before = sum(len(text) for step in steps[:-1] for text in step[2:])  # prepare's output comes first
     shown, start, end = redacted(whole, before, before + len(stdout))
@@ -190,7 +199,7 @@ def row(case, done):
     output = parsed(case.kind, done.stdout)
     held = f"no {case.kind} in it" if output is None else "; ".join(fields(case.kind, output)) or "nothing found"
     if done.seconds is None:
-        held = "did not run" + (": prepare failed" if case.prepare else "")
+        held = "did not run: " + ("prepare failed" if done.failed == "prepare" else "the command did not start")
     elif done.code is None:
         held = "ran out of time"
     times = ["-" if seconds is None else f"{seconds:.2f}" for seconds in (done.prepare, done.seconds)]

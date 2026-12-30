@@ -12,6 +12,7 @@ import codecs
 import contextlib
 import errno
 import functools
+import hashlib
 import itertools
 import json
 import os
@@ -2558,6 +2559,34 @@ def moved_off(cfg, task, done):
         f"on; nothing was {done}. Retry starts a session that goes on from what is there now")
 
 
+def loose(cfg, task):
+    """A digest of what the worktree holds beyond its commit; "" for nothing."""
+    found = tree_git(cfg, task, "status", "--porcelain", "-uall", raw=True)
+    if not found:
+        return ""
+    return hashlib.sha256(found + tree_git(cfg, task, "diff", "--no-ext-diff", "--no-textconv", "HEAD", raw=True)).hexdigest()
+
+
+def hold_for_environment(cfg, task, why):
+    """Hold the task for its environment, noting what the run left uncommitted: Retry's run refuses anything else."""
+    task["left"] = loose(cfg, task)
+    raise Hold(why)
+
+
+def run_checks_again(cfg, task, stage):
+    """Run the lint or test command of a task that Retry queued (run_again). The worktree is looked at here, just before
+    the commands start: it must still hold the round's commit and no change but what the last run left."""
+    task["state"] = stage  # a refusal holds the task as one of this stage
+    done = "linted" if stage == "linting" else "tested"
+    left, why = task.pop("left", ""), moved_off(cfg, task, done)
+    if not why and loose(cfg, task) not in ("", left):
+        why = (f"The worktree has uncommitted changes that the last run did not leave; nothing was {done}. Retry starts "
+               "a session that goes on from what is there now")
+    if why:
+        raise Hold(why)
+    (step_linting if stage == "linting" else step_testing)(cfg, task)  # with no result to read, it starts the run
+
+
 def tests_file(task):
     return folder(task) / f"tests-{task['round']}.json"
 
@@ -2631,6 +2660,9 @@ def ready_for_review(cfg, task):
             task["state"] = "ready"
         return False
     if with_tests(task) and not (tools.running(tests_file(task)) or tests_file(task).is_file()):
+        if not project["test"]:  # removed since the round started: it is reviewed alone
+            del task["beside"]
+            return True
         begin_tests(cfg, task)
         return task["state"] == "testing"
     return True
@@ -2825,7 +2857,10 @@ def failure(outcome):
     ran = f"`{outcome['command']}`"
     if outcome.get("failed") == "prepare":
         ran = f"`{outcome['prepare']}`, which prepares for {ran},"
-    return f"The deck ran {ran} on your commits and it failed (exit code {outcome['code']})."
+    said = f"The deck ran {ran} on your commits and it failed (exit code {outcome['code']})."
+    if outcome.get("network"):  # the line that says so may be above the last lines the note quotes
+        said += f' It runs without a network, and its output says "{outcome["network"]}".'
+    return said
 
 
 def tests_note(outcome, kept):
@@ -3246,7 +3281,7 @@ def step_linting(cfg, task):
     if outcome["passed"]:
         after_lint(cfg, task)
     elif why := environment(outcome):
-        raise Hold(why)
+        hold_for_environment(cfg, task, why)
     elif not lint_revises(cfg, task):
         task["state"] = "ready"  # yours to judge, before the tests and the review spend their time on it
     else:
@@ -3265,7 +3300,7 @@ def step_testing(cfg, task):
     result = tests_file(task)
     if tools.running(result):
         return
-    if not result.exists():  # the deck restarted in the middle of a test run, or Retry runs them again (run_again)
+    if not result.exists():  # the deck restarted in the middle of a test run, or Retry runs them again (run_checks_again)
         # The project may have stopped testing since.
         (begin_tests if cfg["projects"][task["project"]]["test"] else after_tests)(cfg, task)
         return
@@ -3274,7 +3309,7 @@ def step_testing(cfg, task):
     if outcome["passed"]:
         after_tests(cfg, task)
     elif why := environment(outcome):
-        raise Hold(why)
+        hold_for_environment(cfg, task, why)
     elif not revises(cfg, task):
         task["state"] = "ready"  # yours to judge; the card shows the tests failing
     else:
@@ -3397,6 +3432,8 @@ def move(cfg, task, run):
             task["state"] = "working"  # the next pass, whose listing has its session, wakes it
         elif task.pop("collect", None):
             collect_report(cfg, task)
+        elif stage := task.pop("rerun", None):
+            run_checks_again(cfg, task, stage)
         else:
             need_worker(cfg, task)
             start(cfg, task, task.pop("note", ""), run["labels"])
@@ -3429,9 +3466,9 @@ def move_started(cfg, task, run):
 
 
 def goes_on(task):
-    """Whether a queued task goes on with the session it has once a slot is free, to collect its report or to wake
-    it, and starts no worker."""
-    return bool(task.get("collect") or task.get("unwoken"))
+    """Whether a queued task goes on once a slot is free without starting a worker: it collects its session's report,
+    wakes that session, or runs its round's checks again."""
+    return bool(task.get("collect") or task.get("unwoken") or task.get("rerun"))
 
 
 def labels_read(cfg, task, run):
@@ -4174,24 +4211,20 @@ def finished_result(task):
     return True
 
 
-def run_again(cfg, task):
-    """Retry a task held by its environment: the next pass runs `prepare` and the lint or test command again, with no
-    session. A worktree that has left the round's commit keeps it held, and the next Retry starts a session there."""
-    linting = task["held_from"] == "linting"
-    why = moved_off(cfg, task, "linted" if linting else "tested")
-    (lint_file if linting else tests_file)(task).unlink()  # else the next pass would read it, and hold the task again
-    task.pop("lint" if linting else "tests", None)
-    if why:
-        task["reason"] = why
-    else:
-        task["state"] = task["held_from"]
+def run_again(task):
+    """Retry a task held by its environment: queue it to run `prepare` and the lint or test command again once a slot is
+    free (run_checks_again), with no session."""
+    stage = task["held_from"]
+    (lint_file if stage == "linting" else tests_file)(task).unlink()  # the run to come leaves its own
+    task.pop("lint" if stage == "linting" else "tests", None)
+    task.update(state="queued", rerun=stage)
 
 
 def retry(cfg, task):
     require(task, "held")
     halt_stray(cfg, task)
     if held_by_environment(task):
-        run_again(cfg, task)
+        run_again(task)
     elif finished_result(task):
         # The round's review, lint run or test run is done; only what came after it (stopping the
         # earlier session for the next round) failed. The next pass reads the result again.

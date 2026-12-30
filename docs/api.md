@@ -112,7 +112,7 @@ event.
 | `POST /api/task/<id>/revise` | Send ready work back for one round, or work held because [the environment of its lint or test run failed](workflows.md#when-the-environment-fails). Pass `{"note":"what to change"}` (up to 4,000 characters). You can omit the note when this round has a failed lint run, failed tests or findings to pass on. |
 | `POST /api/task/<id>/merge` | Merge the pull request with the project's `merge_method`. In a repository that allows auto-merge, GitHub merges it once its required checks pass, and the task stays open until then. Elsewhere it is a plain merge, which fails while the checks still run |
 | `POST /api/task/<id>/reject` | Stop the work and remove the worktree; the branch stays, so nothing committed is lost |
-| `POST /api/task/<id>/retry` | Try a held task again. One held because the environment of its lint or test run failed has that run again, with no session |
+| `POST /api/task/<id>/retry` | Try a held task again. One held because the environment of its lint or test run failed is queued to run it again once a slot is free, with no session |
 | `POST /api/task/<id>/resolve` | Queue a session that merges the pull request's base into the branch and resolves the conflicts |
 | `POST /api/task/<id>/fix` | Queue a session that fixes the pull request's failing checks |
 | `POST /api/task/<id>/close` | Finish a command task whose session has stopped; refused while its worktree holds work that would be lost |

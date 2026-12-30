@@ -1364,11 +1364,16 @@ def run_sandboxed(line, cwd, env, rules, timeout, began, during):
 NO_NETWORK = re.compile(r"ENOTFOUND|EAI_AGAIN|Could not resolve host|Failed to fetch(?=: `)")
 
 
-def run_prepare(prepare, attempt, what):
-    """The exit code and output of the command line `prepare`, which `attempt` runs. One that fails runs once more, as a
-    fetch can fail in passing; one that could not start, or was stopped, has no exit code and does not."""
+def time_left(began, timeout, during):
+    """Whether the Run `during`, which `began` then and has `timeout` seconds in all, may start another command."""
+    return time.monotonic() - began < timeout and not (STOPPING.is_set() or during.stopped)
+
+
+def run_prepare(prepare, attempt, again, what):
+    """The exit code and output of the command line `prepare`, which `attempt` runs. One that fails, or cannot start,
+    runs once more, as either can happen in passing, while `again` says that the run has time left and was not stopped."""
     code, output = attempt()
-    if code:
+    if code != 0 and again():
         earlier = output
         code, output = attempt()
         if code == 0:
@@ -1414,7 +1419,8 @@ def start_tests(cwd, command, result, readable=(), timeout=1200, prepare="", env
             online, offline = (sandbox_profile([cwd, scratch], readable, network) for network in (True, False))
             def attempt(line, rules):
                 return run_sandboxed(line, cwd, variables, rules, timeout, began, during)
-            code, output = run_prepare(prepare, lambda: attempt(prepare, online), what) if prepare else (0, "")
+            code, output = run_prepare(prepare, lambda: attempt(prepare, online), lambda: time_left(began, timeout, during),
+                                       what) if prepare else (0, "")
             failed, network = "" if code == 0 else "prepare", None
             if code == 0:
                 code, ran = attempt(command, offline)
