@@ -125,6 +125,18 @@ test("telling why a call failed reads no field of the failure but its code, caus
   assert.equal(model.offlineReason({ cause: refused }), "stopped");
 });
 
+test("telling why a call failed reads a code once", () => {
+  const once = () => {
+    let reads = 0;
+    return { get code() {
+      if (reads++) throw new Error("code was read again");
+      return "ECONNREFUSED";
+    } };
+  };
+  assert.equal(model.offlineReason(once()), "stopped");
+  assert.equal(model.offlineReason({ cause: once() }), "stopped");
+});
+
 test("only the deck's own state counts as an answer from the deck", () => {
   const runner = { slots: 3, in_use: 0, windows: [] };
   assert.ok(model.isState({ runner, tasks: [] }));
