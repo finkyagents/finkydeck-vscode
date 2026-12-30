@@ -66,7 +66,9 @@ removes again, and writes a table of timings and a short sample of each tool's o
 
 ## How changes are made
 
-- One issue per pull request. Keep a change under 400 changed source and test lines.
+- One issue per pull request. Plan an issue to change under 400 source and test lines, and split a larger one before
+  the work starts. Finished work that came out larger stays whole: say why in the pull request.
+- Before you open the pull request, go through [the checks in AGENTS.md](AGENTS.md#before-you-report) on your own diff.
 - Put the tests in their own commit, before the change they cover.
 - Keep functions under ruff's complexity limit; split a function rather than silence the rule.
 - The deck runs on the Python standard library alone. Pass `encoding=` to every text `open()`,
