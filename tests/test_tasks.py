@@ -7,6 +7,7 @@ import contextlib
 import errno
 import importlib.util
 import io
+import itertools
 import unittest
 
 if importlib.util.find_spec("deck.tasks") is None:
@@ -4828,10 +4829,12 @@ class EnvironmentFailureTest(ProjectTest):
     def setUp(self):
         super().setUp()
         self.cfg["projects"]["demo"]["prepare"] = self.PREPARE
-        self.answers, self.ran = {}, []
+        self.answers, self.ran, self.writes = {}, [], {}
 
-        def run(line, *_):
+        def run(line, cwd, *_):
             self.ran.append(line)
+            if line in self.writes:  # a file the command leaves in the worktree
+                (Path(cwd) / self.writes[line]).write_text(f"{len(self.ran)}\n", encoding="utf-8")
             waiting = self.answers.get(line)
             return waiting.pop(0) if waiting else (0, "")
         for change in (patch("deck.tools.start_tests", START_TESTS), patch.object(tools, "run_sandboxed", run), inline_threads()):
@@ -4900,7 +4903,7 @@ class EnvironmentFailureTest(ProjectTest):
         task = self.held(self.finished(), "testing")
         head = task["head"]
         tasks.retry(self.cfg, task)
-        self.assertEqual((task["state"], "reason" in task, "tests" in task, tasks.test_run(task)), ("testing", False, False, None))
+        self.assertEqual((task["state"], "reason" in task, "tests" in task, tasks.test_run(task)), ("queued", False, False, None))
         self.tick("done")
         self.assertEqual(self.ran, [self.PREPARE, "make test"] * 2)
         task = self.held(tasks.load_all()[-1], "testing")  # the same failure holds it again
@@ -4916,7 +4919,7 @@ class EnvironmentFailureTest(ProjectTest):
         self.assertIn("`make lint`", task["reason"])
         self.assertNotIn("lint_fixes", task)
         tasks.retry(self.cfg, task)
-        self.assertEqual((task["state"], "lint" in task), ("linting", False))
+        self.assertEqual((task["state"], "lint" in task), ("queued", False))
         self.tick("done")
         task = self.tick("done")[-1]
         self.assertEqual((task["state"], task["lint"]["passed"], len(self.fake.launched)), ("testing", True, 1))
@@ -4929,16 +4932,71 @@ class EnvironmentFailureTest(ProjectTest):
         self.assertEqual(self.tick("done")[-1]["state"], "reviewing")
         self.assertEqual(self.ran, [self.PREPARE, "make test"])
 
-    def test_retry_tests_no_commit_but_the_round_s(self):
-        self.answers["make test"] = [self.NO_HOST]
-        task = self.held(self.finished(), "testing")
-        tools.git("commit", "-q", "--allow-empty", "-m", "Later", cwd=tasks.work(task))
-        tasks.retry(self.cfg, task)
-        self.assertEqual((task["state"], len(self.ran)), ("held", 2))
-        self.assertIn(f"not on {task['head'][:12]}", task["reason"])
+    def refused(self, task, words):
+        """Retry `task`, whose checks the next pass refuses to run: held, saying `words`, until a second Retry."""
+        ran = len(self.ran)
+        task = self.tick("done")[-1]
+        self.assertEqual((task["state"], len(self.ran), len(self.fake.launched)), ("held", ran, 1))
+        self.assertIn(words, task["reason"])
         self.assertEqual(web.allowed(task), ["retry", "reject"])
         tasks.retry(self.cfg, task)
         self.assertEqual(task["state"], "queued")  # as the reason says, a session goes on from there
+
+    def test_retry_tests_no_commit_but_the_round_s(self):
+        for stage, before in itertools.product(("lint", "test"), (True, False)):
+            with self.subTest(stage=stage, committed_before_retry=before):
+                self.cfg["projects"]["demo"]["lint"] = "make lint" if stage == "lint" else ""
+                self.answers[f"make {stage}"] = [self.NO_HOST]
+                task = self.held(self.finished(), f"{stage}ing")
+                if not before:
+                    tasks.retry(self.cfg, task)
+                tools.git("commit", "-q", "--allow-empty", "-m", "Later", cwd=tasks.work(task))
+                if before:
+                    tasks.retry(self.cfg, task)
+                self.refused(tasks.load_all()[-1], f"not on {task['head'][:12]}")
+                self.drop(task)
+
+    def test_retry_tests_no_files_changed_since_the_run(self):
+        for name in ("a.txt", "added.txt"):  # a change to a committed file, and a new one
+            with self.subTest(name=name):
+                self.answers["make test"] = [self.NO_HOST]
+                task = self.held(self.finished(), "testing")
+                tasks.retry(self.cfg, task)
+                (tasks.work(task) / name).write_text("edited\n", encoding="utf-8")
+                self.refused(tasks.load_all()[-1], "uncommitted changes")
+                self.drop(task)
+
+    def test_what_the_run_itself_left_in_the_worktree_does_not_stop_retry(self):
+        for name in ("a.txt", "built.txt"):
+            with self.subTest(name=name):
+                self.writes, self.answers["make test"] = {self.PREPARE: name}, [self.NO_HOST]
+                task = self.held(self.finished(), "testing")
+                tasks.retry(self.cfg, task)
+                self.tick("done")
+                self.assertEqual(self.tick("done")[-1]["state"], "reviewing")
+                self.drop(task)
+
+    def test_retry_waits_for_a_slot(self):
+        self.cfg["max_parallel"] = 1
+        self.answers["make test"] = [self.NO_HOST]
+        task = self.held(self.finished(), "testing")
+        tasks.add(self.cfg, "demo", "dev", "Another", "Create b.txt")
+        self.assertEqual(self.tick()[-1]["state"], "working")
+        tasks.retry(self.cfg, task)
+        ran = list(self.ran)
+        self.assertEqual((self.tick()[0]["state"], self.ran), ("queued", ran))
+        tasks.reject(self.cfg, tasks.load_all()[-1])
+        self.assertEqual((self.tick()[0]["state"], self.ran), ("testing", [*ran, self.PREPARE, "make test"]))
+
+    def test_send_back_names_a_network_failure_that_the_last_lines_do_not_show(self):
+        for stage in ("lint", "test"):
+            with self.subTest(stage=stage):
+                self.cfg["projects"]["demo"]["lint"] = "make lint" if stage == "lint" else ""
+                self.answers[f"make {stage}"] = [(1, self.NO_HOST[1] + "\n" + "trace\n" * 100)]
+                task = self.held(self.finished(), f"{stage}ing")
+                tasks.revise(self.cfg, task)
+                self.assertIn('its output says "ENOTFOUND"', task["revision"])
+                self.drop(task)
 
     def test_send_back_gives_the_failure_to_the_worker(self):
         for answers, words in (({"make test": [self.NO_HOST]}, "The deck ran `make test` on your commits and it failed (exit code 1)"),
@@ -5005,6 +5063,23 @@ class EnvironmentFailureTest(ProjectTest):
                 self.assertIn("without a network", task["reason"])
                 self.cfg["max_parallel"] = 3
                 self.drop(task)
+
+    def test_retry_of_a_waiting_review_runs_no_tests_that_were_removed_since(self):
+        tools._codex.update(windows=[{"source": "codex", "kind": "five_hour", "model": None, "name": "5h", "used": 82,
+                                      "resets": time.time() + 3600}])
+        task = self.beside()
+        self.tick("done")
+        task = self.tick("done")[-1]
+        self.assertEqual((task["state"], task["held_from"]), ("held", "testing"))
+        self.cfg["projects"]["demo"]["test"] = ""
+        tools._codex.update(windows=[])
+        ran = list(self.ran)
+        tasks.retry(self.cfg, task)
+        task = self.tick("done")[-1]
+        self.assertEqual((task["state"], self.ran, len(self.fake.reviews)), ("reviewing", ran, 1))
+        self.assertNotIn("still running", self.fake.reviews[-1])
+        self.fake.end(tasks.review_file(task))
+        self.assertEqual(self.tick("done")[-1]["state"], "ready")
 
     def test_a_review_started_again_is_not_told_that_the_tests_failed(self):
         task = self.beside()

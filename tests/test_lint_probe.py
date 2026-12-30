@@ -128,6 +128,14 @@ class RunTest(unittest.TestCase):
         run = probe.run(self.case("echo ran", flaky), self.repo)
         self.assertEqual((run.code, run.stdout, run.kept), (0, "ran\n", "mixed"))
 
+    def test_a_command_that_cannot_start_after_a_second_prepare_is_not_reported_as_run(self):
+        flaky = f"test -e {self.folder}/tried || {{ echo no cache; touch {self.folder}/tried; exit 3; }}; echo fetched"
+        case = probe.Case("one", "echo 'unclosed", f"sh -c {shlex.quote(flaky)}")
+        run = probe.run(case, self.repo)
+        self.assertEqual((run.code, run.seconds, run.stdout), (None, None, ""))
+        self.assertIn("Could not run", run.stderr)
+        self.assertIn("the command did not start", probe.row(case, run))
+
     def test_a_run_writes_the_table_the_samples_and_what_was_left_then_removes_its_worktree(self):
         clean = [self.case("mkdir .venv; touch .venv/x left.txt")]
         planted = [probe.Case("planted", "cat planted.py", "", "text"), self.case("pwd; echo $TMPDIR $HOME")]

@@ -1792,8 +1792,23 @@ class OutputFolderTest(ToolsTest):
     def test_a_prepare_step_stopped_for_its_time_has_none_left_to_run_again(self):
         ran = []
         with patch.object(tools, "run_sandboxed", lambda *args: ran.append(args[0]) or (None, "Stopped after 1 seconds.")):
-            outcome = self.run_probe("", prepare="probe deps")
+            outcome = self.run_probe("", prepare="probe deps", timeout=0)  # no time is left
         self.assertEqual((ran, outcome["passed"], outcome.get("failed")), (["probe deps"], False, "prepare"))
+
+    def test_a_prepare_step_that_could_not_start_runs_once_more(self):
+        spawn, started = tools.spawn, []
+
+        def once_refused(*args, **options):
+            started.append(args[0])
+            if len(started) == 1:
+                raise OSError("Resource temporarily unavailable")
+            return spawn(*args, **options)
+
+        with patch.object(tools, "spawn", once_refused):
+            outcome = self.run_probe("print('ran', *sys.argv[1:])", prepare="probe deps")
+        self.assertEqual((len(started), outcome["passed"], outcome.get("failed")), (3, True, ""))
+        self.assertIn("Resource temporarily unavailable", outcome["output"])
+        self.assertIn("\nran\n", outcome["output"])  # the tests ran
 
     def test_a_failed_command_s_output_is_searched_for_each_known_network_failure(self):
         for text, known in (("npm error getaddrinfo ENOTFOUND registry.npmjs.org", "ENOTFOUND"),
