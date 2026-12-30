@@ -2021,6 +2021,13 @@ test("Board area shows a saved field the board no longer has as such, and keeps 
   const size = areaField({ ...held, values: { board_area: { "acme/1": { field: "Size" } } } }, "acme/1");
   assert.deepEqual([size.choices, size.text, size.gone, size.unavailable], [["", "Part", "Platform", "Size"], "Size", "", "Size"]);
   assert.match(size.warning, /"Size".*cannot hold the area/);
+  // Nor can it where the board has no field of that name.
+  const absent = { ...held, values: { board_area: { "acme/1": { field: "Priority" } } },
+                   boards: [{ key: "acme/1", title: "", statuses: [], selects: ["Status", "Part"] }] };
+  const priority = areaField(absent, "acme/1");
+  assert.deepEqual([priority.choices, priority.text, priority.gone, priority.unavailable], [["", "Part", "Priority"], "Priority", "", "Priority"]);
+  assert.match(priority.warning, /"Priority".*cannot hold the area/);
+  assert.equal(model.settingsMessage({ command: "set", scope: "board_area", board: "acme/1", key: "field", value: "Priority" }, absent), null);
   const kept = areaField({ ...held, values: { board_area: { "acme/1": { field: "Part" } } } }, "acme/1");
   assert.deepEqual([kept.choices, kept.text, kept.gone, kept.warning], [["", "Part", "Platform"], "Part", "", ""]);
 });
