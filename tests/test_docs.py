@@ -962,6 +962,12 @@ class ScreenshotsTest(unittest.TestCase):
         shown = {Path(target).name for _, target in self.images("vscode/README.md")}
         self.assertLessEqual({"overview.png", "board-grouped.png", "task-page.png", "settings.png"}, shown)
 
+    def test_the_board_screenshot_says_it_shows_areas(self):
+        # The picture is taken from the harness board whose cards have areas, and its alt text tells a reader so.
+        alts = [alt for alt, target in self.images("vscode/README.md") if Path(target).name == "board-grouped.png"]
+        self.assertEqual(len(alts), 1)
+        self.assertIn("area", alts[0])
+
     def test_the_listing_loads_each_image_from_the_version_tag(self):
         package = json.loads(read("vscode/package.json"))
         tag = f"{vsix.links(package)['github']}/raw/v{package['version']}/"
