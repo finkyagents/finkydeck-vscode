@@ -562,10 +562,9 @@ class CommandTest(ToolsTest):
 
     def assert_group_goes(self, pgid):
         deadline = time.time() + 5
-        with self.assertRaises(ProcessLookupError):  # a killed process is listed until the system has reaped it
-            while time.time() < deadline:
-                os.killpg(pgid, 0)
-                time.sleep(0.02)
+        while system.group_alive(pgid) and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(system.group_alive(pgid))
 
     def test_a_test_run_stopped_between_its_commands_starts_no_other_and_leaves_no_result(self):
         result, started = Path(self.temp.name) / "tests-1.json", []

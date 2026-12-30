@@ -142,6 +142,7 @@ Where the tests are slow and the review often sends work back, set `review_besid
 | The review approves, or starts no revision, while the tests run | The task goes on as *Running tests*, and is Ready only once they have ended. **Accept** is refused until then |
 | The tests fail while the review runs | The review finishes, and one revision round gets the failed run and the findings |
 | The review waits for the reviewer's usage window | The tests go on. If they fail before it starts, the revision round starts without a review |
+| The reviewer cannot start, or its review fails, while the tests run | The task is held. If the tests then fail, the revision round starts without a review, once a slot is free |
 | The deck restarts | What had not ended starts again on the same commit |
 
 The task holds one of the `max_parallel` slots for both. The reviewer is told that the tests are still running, not that

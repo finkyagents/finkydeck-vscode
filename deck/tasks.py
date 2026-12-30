@@ -432,6 +432,16 @@ def review_file(task):
     return folder(task) / f"review-{task['round']}.json"
 
 
+def held_without_review(task):
+    """Whether the task is held for a review that neither runs nor left a result, while the tests beside it failed. The
+    revision they start needs no reviewer, so the hold must not keep it waiting."""
+    if task["state"] != "held" or task.get("held_from") != "reviewing" or not with_tests(task):
+        return False
+    result = review_file(task)
+    ran = tools.running(result) or (result.is_file() and result.stat().st_size)
+    return not ran and (test_run(task) or {}).get("passed") is False
+
+
 def with_tests(task):
     """Whether this round's review runs beside its tests. Kept from the round's start, so that a setting changed since,
     or a restart, does not change what the round still waits for."""
@@ -3326,18 +3336,8 @@ def move(cfg, task, run):
         # seen at a usage limit does not wait for a listing an agent no project names, uninstalled say, may never give.
         if task.get("rate_limited"):
             need_reading(cfg, task, task["rate_limited"])
-    elif (task.get("review_hold") and task["state"] == "reviewing" and not uses_slot(task) and run["slots"] <= 0
-          and reviewers.enabled(cfg["projects"][task["project"]])):
-        # A held review holds no slot, so queued work may have taken them all. It starts
-        # only once one is free again, and claims it, so two held reviews never share one.
-        reviewer, _ = reviewers.chosen(cfg["projects"][task["project"]])
-        task["review_hold"] = reviewer.hold(cfg) or (
-            f"no free slot, {cfg['max_parallel']} of {cfg['max_parallel']} in use")
     elif task["state"] != "queued":
-        resuming = task.get("review_hold") and task["state"] == "reviewing" and not uses_slot(task)
-        step(cfg, task, run["listing"], run["listed_at"])
-        if resuming and uses_slot(task):
-            run["slots"] -= 1
+        move_started(cfg, task, run)
     elif (run["slots"] > 0 and not run["paused"] and (goes_on(task) or not held_back(cfg, task, run["hold"]))
           and labels_read(cfg, task, run)):
         # Collecting a stopped session's report runs tests and Codex, never Claude, so a Claude
@@ -3352,6 +3352,28 @@ def move(cfg, task, run):
         else:
             need_worker(cfg, task)
             start(cfg, task, task.pop("note", ""), run["labels"])
+
+
+def move_started(cfg, task, run):
+    """move for a task whose work has started."""
+    if held_without_review(task):
+        if run["slots"] > 0:  # its tests have ended, so it gave its slot up
+            run["slots"] -= 1
+            for key in ("review_hold", "held_from", "reason"):
+                task.pop(key, None)
+            task["state"] = "testing"  # the next pass starts the revision, once its worker is known to be there
+    elif (task.get("review_hold") and task["state"] == "reviewing" and not uses_slot(task) and run["slots"] <= 0
+          and reviewers.enabled(cfg["projects"][task["project"]])):
+        # A held review holds no slot, so queued work may have taken them all. It starts
+        # only once one is free again, and claims it, so two held reviews never share one.
+        reviewer, _ = reviewers.chosen(cfg["projects"][task["project"]])
+        task["review_hold"] = reviewer.hold(cfg) or (
+            f"no free slot, {cfg['max_parallel']} of {cfg['max_parallel']} in use")
+    else:
+        resuming = task.get("review_hold") and task["state"] == "reviewing" and not uses_slot(task)
+        step(cfg, task, run["listing"], run["listed_at"])
+        if resuming and uses_slot(task):
+            run["slots"] -= 1
 
 
 def goes_on(task):

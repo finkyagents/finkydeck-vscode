@@ -64,12 +64,13 @@ def read_so_far(data, output):
 
 
 class Run:
-    """A test or lint run under way, for stop_tests: its commands whose process groups may still run, and whether it
-    was stopped. A command that has ended stays while something it started goes on."""
+    """A test or lint run under way, for stop_tests: its commands, and whether it was stopped. Each command's group id
+    stays its own until the run ends (system.start_reserved), so what an ended command left running is still found."""
     stopped = False
 
     def __init__(self):
         self.children: list[subprocess.Popen] = []
+        self.releases: list[Callable[[], None]] = []
 
 
 RUNS: dict[str, Run] = {}  # by the path of the result it will leave; read and changed with CHILDREN_LOCK held
@@ -79,14 +80,18 @@ def spawn(args, cwd=None, timeout=60, env=None, during=None, **output):
     """Run a command to its end, as subprocess.run(capture_output=True) does, in folder_of(cwd) and a process group of
     its own, so a timeout or the deck stopping ends the command and whatever it started (stop_children). `during` is
     the Run it is part of, which stop_tests can stop alone."""
-    during = during or Run()
     with CHILDREN_LOCK:
-        if STOPPING.is_set() or during.stopped:
+        if STOPPING.is_set() or (during and during.stopped):
             raise Stopping("The deck is stopping" if STOPPING.is_set() else "The deck stopped this run")
-        child = system.start_group(args, cwd=folder_of(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, **output)
+        options = dict(cwd=folder_of(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, **output)
+        if during:
+            child, release = system.start_reserved(args, **options)
+            during.children.append(child)
+            during.releases.append(release)
+        else:
+            child = system.start_group(args, **options)
         CHILDREN[child] = time.time()
-        during.children.append(child)
         list_children()
     try:
         out, err = child.communicate(timeout=timeout)
@@ -105,11 +110,8 @@ def spawn(args, cwd=None, timeout=60, env=None, during=None, **output):
     finally:
         with CHILDREN_LOCK:
             CHILDREN.pop(child, None)
-            # The id of an empty group can be given to another process, which stop_tests must not end.
-            if not system.group_alive(child.pid):
-                during.children.remove(child)
             list_children()
-    if STOPPING.is_set() or during.stopped:
+    if STOPPING.is_set() or (during and during.stopped):
         raise Stopping("The deck stopped this command")
     return subprocess.CompletedProcess(args, child.returncode, out, err)
 
@@ -1417,6 +1419,8 @@ def run_in_thread(result, during, work):
             with CHILDREN_LOCK:
                 if RUNS.get(str(result)) is during:
                     del RUNS[str(result)]
+                for release in during.releases:  # the run is out of stop_tests' reach, or it has ended what it found
+                    release()
 
     with CHILDREN_LOCK:
         RUNS[str(result)] = during
