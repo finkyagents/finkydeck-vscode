@@ -1231,6 +1231,7 @@ function sidebarModel(input) {
     board: choices.some((b) => b.key === board) ? board : choices.length ? choices[0].key : "",
     boardProblems: boardProblems(boards, boardsError),
     projects: state && Array.isArray(state.projects) ? state.projects.length : 0,
+    projectNames: state && Array.isArray(state.projects) ? state.projects.map((p) => p.name) : [],
   };
 }
 

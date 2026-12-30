@@ -1030,6 +1030,7 @@ test("the sidebar's snapshot keeps the picked board only while the deck lists it
   const boards = { boards: [{ key: "o/3", title: "Fund", owner: "o", number: 3 }, { key: "o/2", title: "Ops", owner: "o", number: 2 }], problems: ["x: no access"] };
   const shown = model.sidebarModel({ state, offline: null, url: "u", now: 0, versions: { extension: "0.9.0" }, boards, board: "o/2" });
   assert.deepEqual([shown.board, shown.boards.length, shown.needs, shown.projects], ["o/2", 2, 1, 1]);
+  assert.deepEqual(shown.projectNames, state.projects.map((/** @type {any} */ p) => p.name));
   assert.deepEqual(shown.boardProblems, ["x: no access"]);
   assert.equal(model.sidebarModel({ state, offline: null, url: "u", now: 0, versions: {}, boards, board: "o/9" }).board, "o/3");
   const stopped = model.sidebarModel({ state: null, offline: "stopped", url: "u", now: 0, versions: {}, boards: null, boardsError: "down" });

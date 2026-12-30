@@ -41,6 +41,13 @@ In the sidebar a task's row shows **Attach**, where its session can be opened, a
 **Resolve**, **Fix checks** or **Merge**. The row's **…** menu has the rest; while a pull request has a conflict or failing
 checks, **Merge** is there. The task's page shows every button.
 
+A row's first line is the task's title, which for a task made from an issue starts with the issue's number. The line
+under it starts with the deck's own number, such as **Task 42**, then where the task stands. Once the deck has more than one
+project, the project stands between the two, a long name cut short: point at it for all of it. **Working** and **Queued** then have
+a heading for each project with tasks there, by name, under a line in the project's colour; a section whose tasks are all of one
+project has none. **Needs you** stays one list, the most urgent first. The search under **Done** finds a task by its title, number,
+project or state.
+
 What sends work back to the worker, and how often, is in [Revision rounds](#revision-rounds).
 
 ### Worktrees and branches

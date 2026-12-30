@@ -16,6 +16,7 @@
   const DONE_PAGE = 50;
   let doneShown = DONE_PAGE;
   let noted = null; // the board notes' box in the footer, where there is one
+  let colours = new Map(); // the colour of each project's line by its name, for every project of the last snapshot
   const read = new Map(); // where each question was being read, kept while its section is closed
 
   const TONE = { running: "good", stopped: "idle", slow: "ask", reading: "idle", unanswering: "ask" };
@@ -229,14 +230,53 @@
     return control;
   }
 
+  // The theme's chart colours a project's line may take. Orange is not one: a high contrast theme gives it the colour
+  // of its borders.
+  const COLOURS = ["blue", "green", "purple", "yellow", "red"];
+  const inOrder = (names) => [...new Set(names)].sort((a, b) => {
+    const [x, y] = [a.toLowerCase(), b.toLowerCase()];
+    return x < y || (x === y && a < b) ? -1 : 1;
+  });
+
+  // Each project's colour: the one its name gives, or the next that is free, so that neighbours differ. The deck's own
+  // projects choose before those only a task still names: their colours do not change as tasks come and go.
+  function projectColours(m) {
+    const own = inOrder(m.projectNames || []);
+    const others = inOrder(m.sections.flatMap((s) => s.tasks.map((task) => task.project))).filter((name) => name && !own.includes(name));
+    const given = new Map();
+    let last = "", free = COLOURS;
+    for (const name of [...own, ...others]) {
+      if (!free.length) free = COLOURS.filter((colour) => colour !== last);
+      const start = [...name].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) >>> 0, 0) % COLOURS.length;
+      last = [...COLOURS.slice(start), ...COLOURS.slice(0, start)].find((colour) => free.includes(colour));
+      free = free.filter((colour) => colour !== last);
+      given.set(name, last);
+    }
+    return given;
+  }
+
+  // Only a deck with several projects names them: a finished task can still carry one the deck no longer has.
+  const several = () => model.projects > 1;
+  // The project to name on a task's row.
+  const tagOf = (task) => (several() ? task.project : "");
+
+  // Which task of which project a row is, then `status`. Hidden from a screen reader, which has both in the title's name.
+  function standing(task, status) {
+    const tag = tagOf(task);
+    const then = status ? " ·" : null; // stays on the line of what it follows
+    return [el("span", { class: "task-where", "aria-hidden": "true" }, `Task ${task.id}`, tag ? " · " : then,
+      tag ? el("span", { class: "task-tag" }, el("span", { class: "task-project", title: tag, text: tag }), then) : null), status ? ` ${status}` : null];
+  }
+
   // A task's title, which opens its page and marks its row.
   function opener(task, title) {
-    const open = keyedTo(task, "open", button(`#${task.id} ${task.title}`, () => {
+    const open = keyedTo(task, "open", button(task.title, () => {
       selected = task.id;
       save({ selected });
       send("openTask", { id: task.id });
       render();
     }, { kind: "link", title }));
+    open.setAttribute("aria-label", [task.title, `task ${task.id}`, tagOf(task)].filter(Boolean).join(", "));
     if (task.id === selected) open.setAttribute("aria-current", "true");
     return open;
   }
@@ -260,10 +300,11 @@
   function row(task) {
     const tone = task.icon.rail;
     const buttons = taskButtons(task);
-    const facts = [task.project, task.kind, task.issue ? `issue #${task.issue}` : ""].filter(Boolean).join(", ");
+    // A screen reader may read the tooltip after the title's name, which has the project wherever the row shows it.
+    const facts = [tagOf(task) ? "" : task.project, task.kind, task.issue ? `issue #${task.issue}` : ""].filter(Boolean).join(", ");
     return el("li", { class: "task-row", "data-tone": tone, "data-selected": task.id === selected },
       icon(task.icon.id), opener(task, facts), el("span", { class: "when", title: fullTime(task.updated), text: relTime(task.updated) }),
-      el("div", { class: "task-line" }, el("span", { class: "task-status", text: task.status }),
+      el("div", { class: "task-line" }, el("span", { class: "task-status" }, standing(task, task.status)),
         buttons.length ? el("span", { class: "task-actions" }, buttons) : null),
       task.said ? keyedTo(task, "said", el("pre", { class: "said", tabindex: "0", role: "group", "aria-label": `What task #${task.id} said`, text: task.said })) : null);
   }
@@ -287,13 +328,26 @@
     queued: "Nothing is queued.",
   };
 
+  // Rows in one list, or in one for each project where they are of several.
+  function grouped(list) {
+    const names = inOrder(list.map((task) => task.project));
+    if (!several() || names.length < 2) return el("ul", { class: "tasks" }, list.map(row));
+    return names.map((name) => {
+      const own = list.filter((task) => task.project === name);
+      return el("div", { class: "task-group" }, el("div", { class: "group-line", "data-colour": colours.get(name), "aria-hidden": "true" }),
+        el("h3", { class: "group-head" }, el("span", { class: "group-name", text: name }), el("span", { class: "count", text: String(own.length) })),
+        el("ul", { class: "tasks" }, own.map(row)));
+    });
+  }
+
   function tasks(m) {
     if (m.deck.status !== "running") return [];
     return m.sections.filter((s) => s.id !== "done").map((s) => {
       // An empty section stays, closed, so the order of the sidebar never shifts.
       if (!s.tasks.length) return section(s.id, s.label, { count: 0, open: false, body: [el("p", { class: "empty", text: EMPTY[s.id] })] });
       return section(s.id, s.label, { count: s.tasks.length, tone: s.id === "needs" ? "ask" : null, onClose: keepPlaces, onOpen: placeSaid,
-                                      body: [el("ul", { class: "tasks" }, s.tasks.map(row))] });
+                                      // What waits on a person is never moved below another project's work.
+                                      body: [s.id === "needs" ? el("ul", { class: "tasks" }, s.tasks.map(row)) : grouped(s.tasks)] });
     });
   }
 
@@ -305,14 +359,15 @@
     const list = el("ul", { class: "done-list", "aria-live": "polite" });
     const draw = () => {
       const q = query.trim().toLowerCase();
-      const hits = finished.filter((t) => !q || `#${t.id} ${t.title} ${t.project} ${t.stateLabel}`.toLowerCase().includes(q));
+      const id = /^task #?(\d+)$/.exec(q)?.[1]; // as a row names it
+      const hits = finished.filter((t) => !q || String(t.id) === id || `#${t.id} ${t.title} ${t.project} ${t.stateLabel}`.toLowerCase().includes(q));
       list.replaceChildren(...hits.slice(0, doneShown).map((t) => {
         const open = opener(t, `${t.stateLabel}: ${t.title}`);
         return el("li", { class: "done-row", "data-selected": t.id === selected, "data-tone": t.icon.rail === "done" && t.state === "merged" ? "good" : "done" },
           el("span", { class: `codicon codicon-${t.icon.id.replace(/~.*/, "")}`, title: t.stateLabel, "aria-label": t.stateLabel, role: "img" }),
           open, el("span", { class: "when", title: fullTime(t.updated), text: relTime(t.updated) }),
-          // What its state does not say, such as the parent a merge left open and why.
-          t.status !== t.stateLabel ? el("span", { class: "done-note", text: t.status }) : null);
+          // Its icon has its state: only what that does not say follows, such as the parent a merge left open and why.
+          el("span", { class: "done-note" }, standing(t, t.status !== t.stateLabel ? t.status : "")));
       }));
       if (!hits.length) list.append(el("li", { class: "empty", text: `No finished task matches "${query.trim()}".` }));
       if (hits.length > doneShown) {
@@ -351,6 +406,7 @@
       selected = null;
       save({ selected });
     }
+    colours = projectColours(model);
     keepFocus(root, () => {
       const m = model;
       const urgent = setupUrgent(m.deck);

@@ -5,11 +5,11 @@
 // the extension host would: each view's messages pass the same check in the real model.js (loaded before
 // this file, with a `module` shim) that the extension gives them, and the board is laid out with it too.
 // ?variant= picks a made-up state (preview, paused, setup, stopped, slow, slow-start: slow since the window opened, polling, unanswering, empty, one-board, restart, github, github-app, github-access, github-board, github-board-ended,
-// missing: Claude Code in use but not installed; copilot: nothing but Copilot in use; hold: Claude's window full),
+// projects: the sidebar's tasks in three projects, missing: Claude Code in use but not installed; copilot: nothing but Copilot in use; hold: Claude's window full),
 // ?task= shows another of the made-up tasks on the task page, by its number or one of held, answered, merged and gone
 // (a question whose session is gone), ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves.
 // ?stale=1 shows a board GitHub no longer answers for, and ?state=<JSON> opens a view with the state VS Code kept for
-// it (window.harness.state() gives it). window.harness.setTask(39, { needs_you: false }) changes a task under a board.
+// it (window.harness.state() gives it). window.harness.setTask(39, { needs_you: false }) changes a task under a board or the sidebar.
 // Every message the view sends is kept in window.harness.sent; VS Code's notices and modals show as a box
 // in the corner and are kept in window.harness.notices. Fixtures are made up: nothing here comes from a
 // real project. The one exception is ?data=zz-<name>.json on the board or task page, a saved answer from a
@@ -89,11 +89,17 @@
       status: ["Merged", "Merged", "Closed", "Rejected"][n % 4], state_label: ["Merged", "Merged", "Closed", "Rejected"][n % 4],
       updated: NOW - 86400 * (n + 1) })),
   ];
+  const several = ["atlas", "Beacon", "Cartographers-of-the-northern-coastline"];
+  if (variant === "projects") {
+    tasks.push(...[46, 47, 48].map((id) => task(id, "queued", { title: `Write the release notes (${id})`, status: "Queued: every slot is in use" })));
+    tasks.forEach((t, n) => Object.assign(t, { project: several[n % 3], ...(t.issue ? { title: `#${t.issue} T${t.id + 30} · ${t.title}` } : {}) }));
+  }
   for (const t of tasks) if (t.state_label === t.state) t.state_label = t.status;
   const waits = (paused) => (paused ? "Paused: queued work starts after you resume the queue." : "Every slot is in use");
   const state = {
     tasks,
-    projects: [{ name: "app", path: "/tmp/app", repo: "acme/app", workflows: { research: "", spec: "to-spec", decision: "decide" } }],
+    projects: [{ name: "app", path: "/tmp/app", repo: "acme/app", workflows: { research: "", spec: "to-spec", decision: "decide" } },
+               ...(variant === "projects" ? several.map((name) => ({ name, path: `/tmp/${name}`, repo: `acme/${name}`, workflows: {} })) : [])],
     deck: { pid: 48213, started: NOW - 3 * 3600 - 420, path: "~/.finkydeck/runtime/current", version: "0.4.0", managed: false },
     others: [{ id: "c0ffee12", name: "fix-typo", state: "running", kind: "interactive", cwd: "/tmp/docs-site" },
              { id: "beadfeed", name: "c0ffee", state: "idle", kind: "background", cwd: "/tmp/app" }],
@@ -148,10 +154,11 @@
     return { ...state, tasks: [], projects: [], others: [], runner: { ...state.runner, in_use: 0, idle: 0, hold: null, queue_reason: "", limits } };
   }
 
+  // Read again after a command, as the empty workspace is a copy of the runner.
+  const read = () => (["stopped", "unanswering", "slow-start"].includes(variant) ? null : variant === "empty" ? emptyWorkspace() : state);
+  const listed = variant === "empty" ? { boards: [], problems: [] } : variant === "one-board" ? { ...boardsAnswer, boards: boardsAnswer.boards.slice(0, 1) } : boardsAnswer;
+
   function sidebarHost(raw) {
-    // Read again after a command, as the empty workspace is a copy of the runner.
-    const read = () => (["stopped", "unanswering", "slow-start"].includes(variant) ? null : variant === "empty" ? emptyWorkspace() : state);
-    const listed = variant === "empty" ? { boards: [], problems: [] } : variant === "one-board" ? { ...boardsAnswer, boards: boardsAnswer.boards.slice(0, 1) } : boardsAnswer;
     const message = model.sidebarMessage(raw, { tasks: read()?.tasks ?? [], boards: listed, github: github ? github.rows : [] });
     if (!message) {
       harness.refused = (harness.refused || 0) + 1;
@@ -164,6 +171,10 @@
       if (!queue) return;
     }
     if (message.command === "pickBoard") board = message.key;
+    postSidebar();
+  }
+
+  function postSidebar() {
     const live = read();
     toView({ command: "state", model: model.sidebarModel({
       state: live, offline: variant.startsWith("slow") ? "slow" : live ? null : variant === "unanswering" ? "error" : "stopped", error: "", url: "http://127.0.0.1:8770", now: NOW,
@@ -505,6 +516,6 @@
     setState: (next) => { kept = next; },
   });
   harness.state = () => kept;
-  // A task changed on the deck, as a later read of /api/state brings it to the board.
-  harness.setTask = (id, change) => { Object.assign(state.tasks.find((t) => t.id === id), change); postBoard(); };
+  // A task changed on the deck, as a later read of /api/state brings it to the board or the sidebar.
+  harness.setTask = (id, change) => { Object.assign(state.tasks.find((t) => t.id === id), change); (view === "sidebar" ? postSidebar : postBoard)(); };
 })();

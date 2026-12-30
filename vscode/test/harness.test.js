@@ -190,6 +190,17 @@ test("the harness's empty workspace has no usage to read, and takes no task or b
   assert.deepEqual([deck.limits.length, deck.codexHold, deck.hold, deck.waits, boards.length], [0, "", "", "", 0]);
 });
 
+test("the harness's sidebar can show tasks of three projects at work and queued, and follows a task's change", async () => {
+  const { harness, toView, send } = page("sidebar", "?variant=projects");
+  const last = (/** @type {string} */ id) => toView.at(-1).model.sections.find((/** @type {any} */ s) => s.id === id).tasks;
+  send({ command: "ready" });
+  await until(() => toView.length);
+  for (const id of ["working", "queued"]) assert.equal(new Set(last(id).map((/** @type {any} */ t) => t.project)).size, 3, id);
+  harness.setTask(43, { state: "queued" });
+  await until(() => toView.length > 1);
+  assert.equal(last("working").length, 2);
+});
+
 test("the harness's sidebar pauses and resumes its queue, and can show a deck that does not answer", async () => {
   for (const variant of ["", "?variant=empty"]) {
     const { toView, send } = page("sidebar", variant);
