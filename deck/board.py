@@ -788,9 +788,18 @@ def changes(key, entry):
     return rows, blank
 
 
-def land_delta(key, entry, stamp, began):
+def area_stale(cfg, key, entry, stamp):
+    """Whether a board that names an area field has other single-select fields than those cached. A rename of a field
+    moves the board's update time and no card's, so no delta need show it: the fields are read again, for 1 point."""
+    return bool(area_name(cfg or {}, key)) and stamp["updated"] != entry["stamp"]["updated"] \
+        and read_schema(key)[1]["selects"] != entry["fields"]["selects"]
+
+
+def land_delta(key, entry, stamp, began, cfg):
     """Read what changed since the board was last synced into the cached board. Returns the entry, or None when only a
     full read brings the board up to date: a card it holds turned blank, or a field or option was renamed."""
+    if area_stale(cfg, key, entry, stamp):
+        return None
     rows, blank = changes(key, entry)
     if blank & entry["items"].keys():
         return None
@@ -822,7 +831,7 @@ def sync(key, full=False, cfg=None):
                     if stamp == entry["stamp"]:
                         return land(key, began, {"synced": began, "checked": began, "error": ""},
                                     changed=bool(entry["error"]))
-                    landed = land_delta(key, entry, stamp, began)
+                    landed = land_delta(key, entry, stamp, began, cfg)
                     if landed is not None:
                         return landed
             names = names_for(key)  # what read_schema reads with, kept beside the fields it finds
@@ -899,13 +908,11 @@ def area_field(cfg, key, fields):
 
 
 def area_notice(cfg, key, fields):
-    """What a board says when it has no field named as its area field: the setting, and the fields it could name, those
-    that hold no Status, Size or Priority. Nothing while a copy from an earlier version does not list its fields."""
+    """What a board says when it has no field named as its area field: the setting, and the fields it could name. Nothing while a copy from an earlier version does not list its fields."""
     name, fields = area_name(cfg, key), fields or {}
     if not name or "selects" not in fields or area_field(cfg, key, fields):
         return ""
-    taken = {(fields.get(held) or {}).get("id") for held in ("status", "size", "priority")}
-    free = [f'"{field["name"]}"' for field in fields["selects"] if field["id"] not in taken]
+    free = [f'"{field["name"]}"' for field in fields["selects"]]
     could = f"It could be {' or '.join(filter(None, (', '.join(free[:-1]), free[-1])))}." if free else "It has no field that could hold it."
     return (f'No area is shown: [board_area."{key}"] in config.toml names the field "{name}", and this board has no '
             f"single-select field of that name. {could}")

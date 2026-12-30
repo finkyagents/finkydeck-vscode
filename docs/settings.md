@@ -587,7 +587,8 @@ accepted = "Review"
 
 The field that holds a ticket's area, such as Docs, Engine or Art: the part of the project it belongs to. Projects name
 that field differently and most boards have none, so each board names its own in a `[board_area."<owner>/<number>"]`
-table, and there is no setting for every board.
+table, and there is no setting for every board. GitHub names ignore
+case, so two tables whose names differ only in case are refused.
 
 | Setting | Default | What it does |
 |---|---|---|

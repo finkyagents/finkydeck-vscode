@@ -255,7 +255,8 @@ minutes (`board_watch_seconds`):
 - a changed count, or 15 minutes (`board_full_minutes`), reads the whole board again.
 
 A renamed single-select field or option also reads the whole board again, as soon as a card read since shows
-the new name. A card with more than 100 field values takes 1 point more for each further 100 when it is read.
+the new name. A board that [names an area field](#a-tickets-area) shows it without such a card: when the board's update
+time has changed, the deck reads its fields for 1 point more, and reads the whole board again if they differ. A card with more than 100 field values takes 1 point more for each further 100 when it is read.
 
 A change made on github.com therefore shows within about 30 seconds. An open board tab is read at least
 once a minute (`finkydeck.boardPollSeconds`), which keeps the deck watching it. Rows are kept in

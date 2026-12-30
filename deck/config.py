@@ -513,7 +513,15 @@ def board_table_problems(scope, table):
             if not BOARD.fullmatch(key):
                 found.append(f'[{scope}."{key}"] names a board as "<owner>/<number>" or "<owner>/repo:<name>"')
             found += scope_problems(scope, values, f'[{scope}."{key}"]')
-    return found
+    return found + (twice_named(table) if scope == "board_area" else [])
+
+
+def twice_named(table):
+    """A problem for each [board_area] table that names a board an earlier one does, in another case: the deck would
+    read one of them and `config set` would write the other."""
+    first = {}
+    return [f'[board_area."{first[key.lower()]}"] and [board_area."{key}"] name one board; keep one of them'
+            for key, values in table.items() if isinstance(values, dict) and first.setdefault(key.lower(), key) != key]
 
 
 def github_repo(url):
@@ -927,6 +935,8 @@ def scope_table(raw, scope, project=None, board=None, create=False):
     if not isinstance(board, str) or not BOARD.fullmatch(board):
         raise ValueError('A board is named "<owner>/<number>" or "<owner>/repo:<name>"')
     board = board.lower()
+    if scope == "board_area" and twice_named(table):
+        raise ValueError("; ".join(twice_named(table)))
     found = next((key for key in table if isinstance(table[key], dict) and key.lower() == board), None)
     if found is None:
         if not create:
