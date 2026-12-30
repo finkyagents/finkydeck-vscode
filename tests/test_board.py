@@ -889,6 +889,192 @@ class BoardTest(ProjectTest):
         board.sync("acme/1", cfg=self.cfg)
         self.assertEqual(github.ops(), ["BoardStamp", "BoardItems"])
 
+    def named_area_board(self):
+        """area_board, its field "Part" named as the area field and the board read once."""
+        self.area_board()
+        self.cfg["board_area"] = {"acme/1": {"field": "Part"}}
+        self.rows()
+        self.github.calls.clear()
+
+    def set_area(self, number, option, seen, key="acme/1"):
+        return board.set_area(self.cfg, key, f"PVTI_{number}", option, seen)
+
+    def writes(self):
+        """What was sent to GitHub other than reads."""
+        return [(operation, sent["input"]) for operation, sent in self.github.calls if "input" in sent]
+
+    def test_an_area_is_set_changed_and_cleared_and_nothing_else_of_the_card_changes(self):
+        self.named_area_board()
+        github, before = self.github, self.rows()
+        card = {"projectId": "PVT_acme1", "itemId": "PVTI_6", "fieldId": "F_Part"}
+        for option, seen, name, sent in (
+                ("o_Docs", None, "Docs", ("BoardMove", card | {"value": {"singleSelectOptionId": "o_Docs"}})),
+                ("o_Art", "o_Docs", "Art", ("BoardMove", card | {"value": {"singleSelectOptionId": "o_Art"}})),
+                (None, "o_Art", None, ("BoardClear", card))):
+            with self.subTest(option=option):
+                github.calls.clear()
+                row = self.set_area(6, option, seen)
+                self.assertEqual(self.writes(), [sent])
+                self.assertEqual(github.ops()[-1], "BoardItem")  # the card read again after the write
+                self.assertEqual((github.chosen(6, "Part"), (row["selects"].get("Part") or {}).get("name")), (name, name))
+                shown = self.rows()
+                self.assertEqual((shown[6]["area"], shown[6]["area_id"]), (name, option))
+                kept = {"area": None, "area_id": None, "selects": before[6]["selects"]}
+                self.assertEqual((shown[6] | kept, shown[5]), (before[6], before[5]))
+
+    def test_a_move_and_an_area_written_one_after_the_other_are_both_kept(self):
+        for broken in (False, True):  # the card read again after each write, or not
+            for area_first in (False, True):
+                with self.subTest(broken=broken, area_first=area_first):
+                    self.named_area_board()
+                    board.sync("acme/1", full=True)
+                    real = board.refreshed
+
+                    def refreshed(*given, broken=broken, real=real):
+                        """The read after a write fails, and the one before it does not."""
+                        self.github.fail.update({"BoardItem"} if broken else ())
+                        try:
+                            return real(*given)
+                        finally:
+                            self.github.fail.clear()
+
+                    steps = [lambda: board.move(self.cfg, "PVTI_5", "s_ready"), lambda: self.set_area(5, "o_Docs", "o_Engine")]
+                    with patch("deck.board.refreshed", refreshed):
+                        for step in reversed(steps) if area_first else steps:
+                            step()
+                    self.assertEqual((self.github.status(5), self.github.chosen(5, "Part")), ("Ready", "Docs"))
+                    row = self.rows()[5]
+                    self.assertEqual((row["status"], row["status_id"], row["area"], row["area_id"]), ("Ready", "s_ready", "Docs", "o_Docs"))
+
+    def test_an_area_write_is_refused_in_words_and_sends_nothing(self):
+        self.named_area_board()
+        part = self.cfg["board_area"]
+        for name, areas, given, words in (
+                ("no field named", {}, (5, "o_Docs", "o_Engine"), r'^Board acme/1 has no area field: \[board_area\."acme/1"\] in config.toml names none$'),
+                ("no such field", {"acme/1": {"field": "Topic"}}, (5, "o_Docs", "o_Engine"), '"Topic".* has no single-select field of that name'),
+                ("another field's option", part, (5, "o_Desktop", "o_Engine"), "^That is not one of the board's Part options$"),
+                ("a Status", part, (5, "s_ready", "o_Engine"), "^That is not one of the board's Part options$"),
+                ("an item never read", part, (99, "o_Docs", None), "on no board the deck has read"),
+                ("another area since", part, (5, "o_Docs", "o_Art"), "^The card's Part is now Engine, not what it was when you chose; nothing was changed$"),
+                ("an area since", part, (5, "o_Docs", None), "is now Engine"),
+                ("none since", part, (6, "o_Docs", "o_Art"), "is now empty"),
+                ("a clear of another area", part, (5, None, "o_Art"), "is now Engine")):
+            with self.subTest(name):
+                self.cfg["board_area"] = areas
+                with self.assertRaisesRegex(tools.Hold, words):
+                    self.set_area(*given)
+        self.cfg["board_area"] = part
+        for key in ("other/1", "acme/2"):  # an owner the deck does not read, and a board that does not have the card
+            self.cfg["board_area"] = {key: {"field": "Part"}}
+            with self.subTest(key), self.assertRaises(tools.Hold):
+                self.set_area(5, "o_Docs", "o_Engine", key)
+        self.assertEqual((self.writes(), self.github.chosen(5, "Part")), ([], "Engine"))
+
+    def test_an_area_changed_or_a_card_gone_on_github_since_the_board_was_read_is_refused_and_shown(self):
+        self.named_area_board()
+        self.github.choose(self.github.items["PVTI_5"], "F_Part", "o_Art")
+        with self.assertRaisesRegex(tools.Hold, "is now Art"):
+            self.set_area(5, "o_Docs", "o_Engine")
+        self.assertEqual(self.rows()[5]["area"], "Art")  # what the card has now, for another try
+        self.github.items["PVTI_5"]["isArchived"] = True
+        with self.assertRaisesRegex(board.Gone, "no longer on the board"):
+            self.set_area(5, "o_Docs", "o_Art")
+        self.assertEqual((self.writes(), list(self.rows())), ([], [6]))
+
+    def test_an_area_field_renamed_or_removed_since_the_board_was_read_is_refused(self):
+        for selects in ({"Track": ["Docs", "Engine", "Art"], "Platform": ["Desktop"]}, {"Platform": ["Desktop"]}):
+            with self.subTest(selects=selects):
+                self.named_area_board()
+                board.sync("acme/1", full=True)
+                self.github.selects = selects
+                with self.assertRaisesRegex(tools.Hold, '"Part".* has no single-select field of that name'):
+                    self.set_area(6, "o_Docs", None)  # a card with no area, which says nothing of the field's name
+                self.assertEqual(self.writes(), [])
+                self.assertIn('names the field "Part"', self.areas()[2])  # the board has been read again
+        # While the board cannot be read again, nothing is written by its old fields.
+        self.named_area_board()
+        board.sync("acme/1", full=True)
+        self.github.selects = {"Track": ["Docs"]}
+        self.github.fail.add("BoardItems")
+        with self.assertRaisesRegex(tools.Hold, "^Board acme/1 could not be read again after its Part field changed: "):
+            self.set_area(6, "o_Docs", None)
+        self.assertEqual(self.writes(), [])
+
+    def test_an_area_option_added_or_a_setting_changed_since_the_board_was_read_can_be_used_at_once(self):
+        self.named_area_board()
+        self.github.selects["Part"] = ["Docs", "Engine", "Art", "Sound"]
+        self.assertEqual(self.set_area(6, "o_Sound", None)["selects"]["Part"]["name"], "Sound")
+        # Another field's change reads no items: the area field is as it was.
+        self.github.selects["Platform"] = ["Desktop", "Phone"]
+        self.github.calls.clear()
+        self.set_area(6, "o_Docs", "o_Sound")
+        self.assertEqual(self.github.ops(), ["BoardSchema", "BoardItem", "BoardMove", "BoardItem"])
+        self.cfg["board_area"] = {"acme/1": {"field": "Platform"}}
+        self.set_area(6, "o_Phone", None)
+        self.assertEqual((self.github.chosen(6, "Platform"), self.github.chosen(6, "Part")), ("Phone", "Docs"))
+
+    def test_an_area_field_that_also_holds_the_size_keeps_the_card_whole_when_it_cannot_be_read_again(self):
+        self.named_area_board()
+        self.cfg["board_area"] = {"acme/1": {"field": "Size"}}
+        before = board.CACHE["acme/1"]["items"]["PVTI_5"]
+        row = board.as_picked("acme/1", before, "Size", {"id": "z_l", "name": "L"})
+        self.assertEqual((row["size"], row["selects"]["Size"], set(row)), ("L", {"id": "z_l", "name": "L"}, set(before)))
+        self.assertEqual(self.set_area(5, "z_l", None)["size"], "L")
+
+    def test_the_status_field_named_as_the_area_field_is_not_written(self):
+        self.named_area_board()
+        self.cfg["board_area"] = {"acme/1": {"field": "Status"}}
+        for option in ("s_ready", None):
+            with self.subTest(option=option), self.assertRaisesRegex(tools.Hold, "holds the board's Status"):
+                self.set_area(5, option, "s_backlog")
+        self.assertEqual((self.writes(), self.github.status(5), self.rows()[5]["status"]), ([], "Backlog", "Backlog"))
+
+    def test_of_two_overlapping_area_writes_that_saw_the_same_area_one_is_refused(self):
+        self.named_area_board()
+        both, answers = threading.Barrier(2), []
+        real = board.write_field
+
+        def write_field(*given):
+            """Holds a write until the other request is at its own, which it reaches only if it was let past the check."""
+            with contextlib.suppress(threading.BrokenBarrierError):
+                both.wait(1)
+            real(*given)
+
+        def request(option):
+            try:
+                self.set_area(5, option, "o_Engine")
+                answers.append("written")
+            except tools.Hold as refused:
+                answers.append(str(refused))
+
+        with patch("deck.board.write_field", write_field):
+            threads = [threading.Thread(target=request, args=(option,)) for option in ("o_Docs", "o_Art")]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(10)
+        self.assertEqual(len(self.writes()), 1, answers)
+        self.assertEqual(sorted(answer == "written" for answer in answers), [False, True], answers)
+
+    def test_a_move_made_while_an_area_is_written_stays_when_the_card_cannot_be_read_again(self):
+        self.named_area_board()
+        board.sync("acme/1", full=True)
+        real = board.write_field
+
+        def write_field(target, name, field, chosen):
+            real(target, name, field, chosen)
+            if name == "area":  # after the area request read the card, and before its read of it again
+                board.move(self.cfg, "PVTI_5", "s_ready")
+                self.github.fail.add("BoardItem")
+
+        with patch("deck.board.write_field", write_field):
+            answered = self.set_area(5, "o_Docs", "o_Engine")
+        shown = self.rows()[5]
+        for row in (answered, shown):
+            self.assertEqual((row["status"], row["status_id"], row["selects"]["Part"]["name"], row["selects"]["Status"]["name"]),
+                             ("Ready", "s_ready", "Docs", "Ready"))
+        self.assertEqual(shown["area"], "Docs")
+
     def test_two_boards_of_one_deck_name_different_area_fields(self):
         self.area_board()
         self.github.pick(5, "Platform", "Desktop")

@@ -10,8 +10,10 @@ and a read never takes tasks.LOCK:
 
 - BOARD_LOCK guards CACHE, the board list and the watch list, and is never held across a GitHub call.
 - FETCH_LOCK lets one board read run against GitHub at a time: the loop's sync, or a first open.
+- AREA_LOCK lets one area write run at a time, from its read of the card to the read after it, so of two requests
+  that saw the same area only one writes. It is taken before the two above.
 
-A write (a move, a Priority, a new card) lands in the cached board at once and is noted in its
+A write (a move, a Priority, an area, a new card) lands in the cached board at once and is noted in its
 `written` times. A read that began before that write lands around it (land), so a sync in flight
 never brings back what a card looked like before.
 
@@ -58,6 +60,7 @@ TITLE_LIMIT, NEW_BODY_LIMIT = 256, 65536
 BOARD_LOCK = threading.Lock()
 FETCH_LOCK = threading.Lock()
 MOMENT_LOCK = threading.Lock()
+AREA_LOCK = threading.Lock()
 WAKE = threading.Event()  # set to run the loop's next pass now
 CACHE = {}  # "owner/n" -> the board as last read
 WATCHED = {}  # "owner/n" -> watched until
@@ -1062,17 +1065,23 @@ def locate(item):
     raise Hold("That item is on no board the deck has read; open the board again")
 
 
-def merge_row(key, row=None, drop=None, mark=None):
+def merge_row(key, row=None, drop=None, mark=None, change=None):
     """Keep a card as a write left it (or drop the item `drop`), noting when, for land. Nothing is kept on a board that has
-    been read again since with another sign-in than `mark` (read_by), the one the card was read with."""
+    been read again since with another sign-in than `mark` (read_by), the one the card was read with.
+
+    With `change`, what is kept is change() of the row the board has by now, so that what another write put there
+    meanwhile stays; a card the board no longer has is not put back. Returns the row as written."""
     item = row["item"] if row else drop
     with BOARD_LOCK:
         entry = CACHE.get(key)
-        if entry is None or read_by(entry) != mark:
-            return
+        if entry is None or read_by(entry) != mark or (change and item not in entry["items"]):
+            return change(row) if change else row
+        if change:
+            row = change(entry["items"][item])
         rows = {**entry["items"], item: row} if row else {name: kept for name, kept in entry["items"].items() if name != item}
         CACHE[key] = due(entry | {"items": rows, "written": {**entry.get("written", {}), item: moment()}})
     events.bump(f"board:{key}")
+    return row
 
 
 def refresh(key, item):
@@ -1101,32 +1110,45 @@ def as_written(key, row, field, chosen):
     """A row with the option `chosen` written to its Status or Priority, or None: on an issues board, in its labels too,
     where one left with no column label shows in the column a read gives it, and elsewhere among the options chosen in the
     board's own fields."""
-    labels, kept = row["labels"], {}
+    labels = row["labels"]
     if issue_board.repo_of(key):
         names = label_names(key)
         add, remove = issue_board.swap(labels, names[field], chosen and chosen["name"])
         labels = [label for label in labels if label not in remove] + add
         if field == "status" and chosen is None:
             chosen = issue_board.options([issue_board.column(labels, row["state"], names)])[0]
-    elif "selects" in row and (field == "status" or own_board(key)):  # an organization's Priority is no field of the board
-        kept["selects"] = {name: value for name, value in row["selects"].items() if name != NAMES[field]}
-        if chosen:
-            kept["selects"][NAMES[field]] = {"id": chosen["id"], "name": chosen["name"]}
-    return row | kept | {field: chosen and chosen["name"], f"{field}_id": chosen and chosen["id"], "labels": labels}
+    elif "selects" in row and (field == "status" or own_board(key, ask=False)):  # an organization's Priority is no field of the board
+        row = with_option(row, NAMES[field], chosen)
+    return row | {field: chosen and chosen["name"], f"{field}_id": chosen and chosen["id"], "labels": labels}
 
 
-def refreshed(key, row, field, chosen, mark):
-    """After a write: the item read again, or when that read fails, the cached row with the write applied. `mark` is the
-    sign-in that row was read with (read_by)."""
+def with_option(row, name, chosen):
+    """A row with `chosen`, or None, as the option its card has in the board's single-select field `name`."""
+    kept = {field: value for field, value in row["selects"].items() if field != name}
+    return row | {"selects": kept | ({name: {"id": chosen["id"], "name": chosen["name"]}} if chosen else {})}
+
+
+def as_picked(key, row, name, chosen):
+    """A row with the option `chosen` written to the area field `name` of a Projects board, or None. That field may be the
+    one that holds the Size or, on a personal account's board, the Priority, which then change with it."""
+    row = with_option(row, name, chosen)
+    if NAMES["size"] == name:
+        row |= {"size": chosen and chosen["name"]}
+    if NAMES["priority"] == name and own_board(key, ask=False):
+        row |= {"priority": chosen and chosen["name"], "priority_id": chosen and chosen["id"]}
+    return row
+
+
+def refreshed(key, row, change, mark):
+    """After a write: the item read again, or when that read fails, the cached row with `change`, which applies the write
+    to a row, made to it. `row` is the card as read before the write, and `mark` the sign-in it was read with (read_by)."""
     try:
         return refresh(key, row["item"])
     except Gone:
         raise
     except Hold:
         same_signin(key, mark)
-        row = as_written(key, row, field, chosen)
-        merge_row(key, row, mark=mark)
-        return row
+        return merge_row(key, row, mark=mark, change=change)
 
 
 # Writing
@@ -1141,9 +1163,9 @@ def option(field, option_id, what):
 
 
 def write_field(target, name, field, chosen):
-    """Write a card's Status, or a Priority that is the board's own: `target` is the card's {key, project_id, item_id},
-    `name` "status" or "priority", `field` that field of the board, and `chosen` one of its options, or None to clear
-    it. On an issues board a label of the issue holds it."""
+    """Write a card's Status, its area, or a Priority that is the board's own: `target` is the card's {key, project_id,
+    item_id}, `name` "status", "area" or "priority", `field` that field of the board, and `chosen` one of its options, or
+    None to clear it. On an issues board, which has no area, a label of the issue holds it."""
     if issue_board.repo_of(target["key"]):
         relabel(target, name, chosen)
         return
@@ -1181,7 +1203,8 @@ def move(cfg, item, status_id):
         raise Hold("This board has no Status field")
     chosen = None if status_id is None else option(status, status_id, "Status")
     write_field({"key": key, "project_id": entry["project"]["id"], "item_id": item}, "status", status, chosen)
-    return refreshed(key, row, "status", chosen, read_by(entry)), status_held(key, row)
+    written = refreshed(key, row, lambda card: as_written(key, card, "status", chosen), read_by(entry))
+    return written, status_held(key, row)
 
 
 def set_priority(cfg, item, option_id):
@@ -1203,7 +1226,50 @@ def set_priority(cfg, item, option_id):
     else:
         value = {"fieldId": priority["id"]} | ({"singleSelectOptionId": option_id} if chosen else {"delete": True})
         graphql(PRIORITY, input={"issueId": row["issue_id"], "issueFields": [value]})
-    return refreshed(key, row, "priority", chosen, read_by(entry))
+    return refreshed(key, row, lambda card: as_written(key, card, "priority", chosen), read_by(entry))
+
+
+def set_area(cfg, key, item, option_id, seen):
+    """Set the option a card has in the area field of the board `key`, the one config.toml names (option_id None clears
+    it). `seen` is the id of the option the caller saw there, or None: the card is read again first, and one that has
+    another by now is refused and left as it is. Returns the row."""
+    allowed_key(cfg, key)
+    if issue_board.repo_of(key):
+        raise Hold(f"The board of {issue_board.repo_of(key)} is its issues, which have no area field")
+    found, entry, _ = locate(item)
+    if found != key:
+        raise Hold(f"That item is not on board {key}")
+    with AREA_LOCK:
+        area = area_to_write(cfg, key, entry)
+        chosen = None if option_id is None else option(area, option_id, area["name"])
+        row = refresh(key, item)
+        held = row["selects"].get(area["name"]) or {"id": None, "name": "empty"}
+        if held["id"] != seen:
+            raise Hold(f"The card's {area['name']} is now {held['name']}, not what it was when you chose; nothing was changed")
+        write_field({"key": key, "project_id": entry["project"]["id"], "item_id": item}, "area", area, chosen)
+        return refreshed(key, row, lambda card: as_picked(key, card, area["name"], chosen), read_by(entry))
+
+
+def area_to_write(cfg, key, entry):
+    """The board's area field as GitHub has it now, for 1 point: a field renamed there keeps its id, so a write by the
+    fields the deck has cached would still reach it. When it is another than the cached one, the board is read whole
+    first, so that a refusal and what the board shows agree."""
+    name = area_name(cfg, key)
+    if not name:
+        raise Hold(f'Board {key} has no area field: [board_area."{key}"] in config.toml names none')
+    fields = current_fields(key, entry)
+    if area_field(cfg, key, read_schema(key)[1]) != area_field(cfg, key, fields):
+        entry = sync(key, full=True)
+        if entry["error"]:
+            raise Hold(f"Board {key} could not be read again after its {name} field changed: {entry['error']}")
+        fields = entry["fields"]
+    area = area_field(cfg, key, fields)
+    if not area:
+        raise Hold(f'[board_area."{key}"] in config.toml names the field "{name}", and board {key} has no single-select field of that name')
+    if area["id"] == (fields.get("status") or {}).get("id"):
+        raise Hold(f'[board_area."{key}"] in config.toml names the field "{name}", which holds the board\'s Status; '
+                   "an area write does not change that")
+    return area
 
 
 def create(cfg, key, repo, title, body="", kind="", priority=None, parent=None, status=None):

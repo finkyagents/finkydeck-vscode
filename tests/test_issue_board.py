@@ -76,6 +76,9 @@ class IssueBoardTest(ProjectTest):
         shown = board.view(self.cfg, KEY)
         self.assertEqual((shown["fields"]["area"], shown["notice"]), (None, ""))
         self.assertEqual([(row["area"], row["area_id"]) for row in shown["items"]], [(None, None)])
+        with self.assertRaisesRegex(tools.Hold, "^The board of solo/notes is its issues, which have no area field$"):
+            board.set_area(self.cfg, KEY, "I_note5", self.option("status", "Ready"), None)
+        self.assertEqual(self.github.note_labels(5), ["Part", "Docs"])
 
     def test_a_move_swaps_the_column_label_and_can_be_undone(self):
         self.github.note(5, "Fix it", "backlog", "bug", "High")

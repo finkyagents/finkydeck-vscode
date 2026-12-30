@@ -179,7 +179,7 @@ class SignInTest(ApiTest):
         reads = ("/api/state", "/api/events", "/api/task/1", "/api/task/1/log", "/api/task/1/changes",
                  "/api/task/1/file?side=work&path=a.txt", "/api/boards", "/api/board?owner=acme&number=1", "/api/signin")
         writes = ("/api/task/1/reject", "/api/task", "/api/task/1/ticket", "/api/board/item", "/api/board/move",
-                  "/api/board/priority", "/api/board/run", "/api/board/run-ready", "/api/board/keep-going",
+                  "/api/board/priority", "/api/board/area", "/api/board/run", "/api/board/run-ready", "/api/board/keep-going",
                   "/api/board/spec", "/api/config/reload", "/api/pause", "/api/shutdown", "/api/signin", "/api/signout")
         sent = {"project": "demo", "kind": "dev", "title": "T", "prompt": "P", "phase": 1, "force": True,
                 "item": "PVTI_5", "owner": "acme", "number": 1, "repo": "acme/widgets"}
@@ -434,14 +434,16 @@ class TaskCallTest(ApiTest):
             self.assertEqual(call("/api/task", "POST", sent)[0], 409, sent)
         self.assertEqual(call("/api/task", "POST", raw=b"{not json"), (400, {"error": "Send a JSON object"}))
         self.assertEqual(call("/api/task", "POST", raw=b"[1]")[0], 400)
-        connection = self.connect(call.server)
-        connection.putrequest("POST", "/api/task", skip_host=True)
-        for header, value in (("Host", f"127.0.0.1:{call.server.server_port}"), ("Authorization", f"Bearer {TOKEN}"),
-                              ("Content-Length", str(web.BODY_LIMIT + 1))):
-            connection.putheader(header, value)
-        connection.endheaders()
-        self.assertEqual(connection.getresponse().status, 413)  # refused before the body is read
-        connection.close()
+        self.assertEqual(call("/api/board/area", "POST", raw=b"[1]")[0], 400)
+        for path in ("/api/task", "/api/board/area"):
+            connection = self.connect(call.server)
+            connection.putrequest("POST", path, skip_host=True)
+            for header, value in (("Host", f"127.0.0.1:{call.server.server_port}"), ("Authorization", f"Bearer {TOKEN}"),
+                                  ("Content-Length", str(web.BODY_LIMIT + 1))):
+                connection.putheader(header, value)
+            connection.endheaders()
+            self.assertEqual(connection.getresponse().status, 413, path)  # refused before the body is read
+            connection.close()
         self.assertEqual(len(tasks.load_all()), 2)
 
         # A ticket from the report: the title travels as JSON; a task with no report has none to give.
@@ -461,7 +463,7 @@ class TaskCallTest(ApiTest):
         self.assertIn("Paused", call("/api/state")[1]["runner"]["queue_reason"])
         self.assertEqual(call("/api/resume", "POST"), (200, {"paused": False}))
         web.SHUTTING.set()  # between an accepted stop and the end: no action starts anything
-        for path in ("/api/pause", "/api/task/2/reject", "/api/board/move"):
+        for path in ("/api/pause", "/api/task/2/reject", "/api/board/move", "/api/board/area"):
             self.assertEqual(call(path, "POST", {"item": "PVTI_5", "status_id": "s_ready"}),
                              (409, {"error": "The deck is stopping"}), path)
         self.assertEqual(call("/api/state")[0], 200)
@@ -681,6 +683,30 @@ class BoardCallTest(ApiTest):
         # Keep going takes a board item id for its epic.
         for sent in ({"epic": "x;", "on": True}, {"on": True}, {"epic": "PVTI_5", "on": "yes"}):
             self.assertEqual(call("/api/board/keep-going", "POST", sent)[0], 409, sent)
+
+    def test_a_cards_area_is_set_and_cleared_and_only_in_the_boards_own_area_field(self):
+        self.widgets()
+        github = self.github
+        github.selects = {"Part": ["Docs", "Engine", "Art"], "Platform": ["Desktop"]}
+        github.issue(5, "Five", "kind:implementation")
+        self.cfg["board_area"] = {"acme/1": {"field": "Part"}}
+        call = self.api()
+        self.card(call, 5)
+        good = {"owner": "ACME", "number": 1, "item": "PVTI_5", "option": "o_Docs", "from": None}
+        for bad in ({"item": "PVTI_99"}, {"item": 5}, {"owner": None}, {"number": 2}, {"owner": "other"}, {"option": "o_Desktop"},
+                    {"option": ["o_Docs"]}, {"option": "<x>"}, {"from": "o_Art"}, {"from": 5}):
+            self.assertEqual(call("/api/board/area", "POST", good | bad)[0], 409, bad)
+        for left in ("option", "from"):  # neither is taken as none when it is left out
+            code, refused = call("/api/board/area", "POST", {key: value for key, value in good.items() if key != left})
+            self.assertEqual((code, refused), (409, {"error": f"Send {left}: an option id, or null for none"}))
+        self.assertFalse({"BoardMove", "BoardClear"} & set(github.ops()))
+        # A field id in the request changes nothing: the setting alone says which field is written.
+        code, answer = call("/api/board/area", "POST", good | {"field": "F_Platform", "fieldId": "PVTSSF_status"})
+        self.assertEqual((code, answer["row"]["area"], answer["row"]["area_id"], answer["row"]["status"]), (200, "Docs", "o_Docs", "Backlog"))
+        self.assertEqual([github.chosen(5, field) for field in ("Part", "Platform", "Status")], ["Docs", None, "Backlog"])
+        code, answer = call("/api/board/area", "POST", good | {"option": None, "from": "o_Docs"})
+        self.assertEqual((code, answer["row"]["area"], answer["row"]["area_id"], self.card(call, 5)["area"]), (200, None, None, None))
+        self.assertEqual((self.edits(), github.status(5)), ([], "Backlog"))
 
     def test_a_new_issue_is_answered_with_what_github_made_and_can_start_at_once(self):
         self.widgets()

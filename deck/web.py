@@ -818,8 +818,8 @@ def reload(cfg):
     return {"applied": [{"scope": scope, "key": key} for scope, key in changed if key not in restart or scope != "deck"],
             "restart": restart}
 BOARD_ROUTES = {"GET": ("/api/boards", "/api/board"),
-                "POST": ("/api/board/item", "/api/board/move", "/api/board/priority", "/api/board/run", "/api/board/run-ready",
-                         "/api/board/keep-going", "/api/board/spec")}
+                "POST": ("/api/board/item", "/api/board/move", "/api/board/priority", "/api/board/area", "/api/board/run",
+                         "/api/board/run-ready", "/api/board/keep-going", "/api/board/spec")}
 READY_MOST = 50  # the tickets one Run ready may name
 # Run ready starts no ticket after this long. One ticket may still take 120 s (a 60 s re-read, a 60 s GitHub
 # edit) once begun, so its answer comes by about 210 s; the extension waits 300 s for it.
@@ -830,7 +830,7 @@ def option_id(sent, key, required=False):
     """An option id a client sent: text, or null to clear the field. board checks it against the schema.
     A required one must be sent, so a call that leaves it out never clears the field by accident."""
     if required and key not in sent:
-        raise Hold(f"Send {key}: an option id, or null to clear it")
+        raise Hold(f"Send {key}: an option id, or null for none")
     value = sent.get(key)
     if value is not None and (not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", value)):
         raise Hold(f"{key} is an option id or null")
@@ -949,6 +949,15 @@ def set_priority(cfg, sent):
     return {"row": board.decorate(cfg, row, entry)}
 
 
+def set_area(cfg, sent):
+    """/api/board/area: the option a card has in the board's area field, or none. The board's setting names the field."""
+    key = board.board_key(sent.get("owner"), sent.get("number"))
+    item, seen = sent.get("item"), option_id(sent, "from", required=True)
+    row = board.set_area(cfg, key, item, option_id(sent, "option", required=True), seen)
+    _, entry, _ = board.locate(item)
+    return {"row": board.decorate(cfg, row, entry)}
+
+
 def keep_going(cfg, sent):
     """/api/board/keep-going: switch Keep going on or off for an epic."""
     if not isinstance(sent.get("epic"), str) or not board.ITEM.fullmatch(sent["epic"]):
@@ -1001,6 +1010,7 @@ def new_item(cfg, sent):
 
 
 BOARD_WRITES = {"/api/board/item": new_item, "/api/board/move": move_card, "/api/board/priority": set_priority,
+                "/api/board/area": set_area,
                 "/api/board/run": lambda cfg, sent: run_card(cfg, sent.get("item"), sent.get("kind"), sent.get("takeover"),
                                                            sent.get("destination")),
                 "/api/board/run-ready": lambda cfg, sent: run_ready(cfg, sent.get("epic"), sent.get("items")),
