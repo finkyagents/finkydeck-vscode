@@ -242,10 +242,10 @@ parent is left to close.
 A Projects board can have a single-select field for the part of the project a ticket belongs to, with options such as
 Docs, Engine and Art. Name that field for the board under [Board area](settings.md#board-area), and
 [the API](api.md#the-board) gives each card's area, and can set, change or clear it. That writes this one field of the
-card and nothing else: no label, no assignee, and no Status, unless the field you named is the one that holds the
-Status. The deck reads the card and the board's fields again first. When the card has another area than the one the
-caller saw, or the field was renamed or removed on GitHub, the deck says so and writes nothing. The board tab does not
-show or set areas yet.
+card and nothing else: no label, no assignee and no Status. The deck reads the card and the board's fields again first.
+When the card has another area than the one the caller saw, the field was renamed or removed on GitHub, or the field you
+named is the one that holds the Status, the deck says so and writes nothing. The board tab does not show or set areas
+yet.
 
 When the board has no single-select field of that name, as after someone renames it on GitHub, the board opens as if
 none were named. A line above its cards then names the setting and the fields it could be. A change of the setting

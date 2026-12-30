@@ -606,8 +606,12 @@ Or from a terminal, as the Settings tab does not show this one:
 python3 -m deck config set '{"scope": "board_area", "board": "octo-org/3", "key": "field", "value": "Part"}'
 ```
 
-A name the board has no such field for is not refused: the board reads as if it had no area field, and says so above
-its cards. [A ticket's area](board.md#a-tickets-area) says what the board does with it.
+This field is also the one the deck writes when a card's area is set or cleared, through
+[`POST /api/board/area`](api.md#the-board). With `field` empty, no such write is made.
+
+A name the board has no such field for is not refused when you set it: the board reads as if it had no area field, and
+says so above its cards, and an area write is refused. So is one while `field` names the board's Status field.
+[A ticket's area](board.md#a-tickets-area) says what the board does with it.
 
 ## Usage limits and slots
 
