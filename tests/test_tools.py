@@ -1615,7 +1615,8 @@ class OutputFolderTest(ToolsTest):
     def test_without_gather_a_run_has_no_output_folder_and_its_result_is_as_it_was(self):
         outcome = self.run_probe("print(os.environ.get('DECK_OUT'), os.environ.get('EXTRA'))")
         self.assertEqual(outcome["output"].strip(), "None None")
-        self.assertEqual(set(outcome), {"command", "passed", "code", "failed", "prepare", "network", "seconds", "output"})
+        self.assertEqual(set(outcome), {"command", "passed", "code", "failed", "prepare", "attempts", "network",
+                                        "seconds", "output"})
 
     def test_a_link_or_anything_but_a_plain_file_in_the_output_folder_is_named_and_not_read(self):
         outside = Path(self.temp.name) / "outside"
@@ -1782,6 +1783,7 @@ class OutputFolderTest(ToolsTest):
         self.assertEqual((tries, outcome["passed"], outcome["code"], outcome.get("failed"), outcome.get("prepare")),
                          (2, False, 4, "prepare", "probe deps"))
         self.assertIn("prepare 2 getaddrinfo", outcome["output"])
+        self.assertEqual(outcome.get("attempts"), 2)
         self.assertNotIn("\nran", outcome["output"])  # the tests did not run
         outcome, tries = self.flaky(fails=1)
         self.assertEqual((tries, outcome["passed"], outcome.get("failed")), (2, True, ""))
@@ -1793,7 +1795,8 @@ class OutputFolderTest(ToolsTest):
         ran = []
         with patch.object(tools, "run_sandboxed", lambda *args: ran.append(args[0]) or (None, "Stopped after 1 seconds.")):
             outcome = self.run_probe("", prepare="probe deps", timeout=0)  # no time is left
-        self.assertEqual((ran, outcome["passed"], outcome.get("failed")), (["probe deps"], False, "prepare"))
+        self.assertEqual((ran, outcome["passed"], outcome.get("failed"), outcome.get("attempts")),
+                         (["probe deps"], False, "prepare", 1))
 
     def test_a_prepare_step_that_could_not_start_runs_once_more(self):
         spawn, started = tools.spawn, []

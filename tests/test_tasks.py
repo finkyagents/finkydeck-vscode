@@ -4868,6 +4868,14 @@ class EnvironmentFailureTest(ProjectTest):
             self.assertIn(words, task["reason"])
         self.assertNotIn("line 1\n", task["reason"])
 
+    def test_a_prepare_step_there_was_time_to_run_once_is_not_said_to_have_failed_twice(self):
+        self.answers[self.PREPARE] = [(1, "slow")]
+        with patch.object(tools, "time_left", return_value=False):
+            task = self.held(self.finished(), "testing")
+        self.assertEqual(self.ran, [self.PREPARE])
+        self.assertIn("failed (exit code 1)", task["reason"])
+        self.assertNotIn("twice", task["reason"])
+
     def test_a_prepare_step_that_passes_the_second_time_goes_on_to_the_tests(self):
         self.answers[self.PREPARE] = [self.NO_HOST]
         task = self.finished()
@@ -4982,6 +4990,41 @@ class EnvironmentFailureTest(ProjectTest):
         tasks.retry(self.cfg, task)
         (tasks.work(task) / "built.txt").write_text("edited\n", encoding="utf-8")
         self.refused(tasks.load_all()[-1], "uncommitted changes")
+
+    def cut_short(self, stage):
+        """A task whose retried `stage` check, "lint" or "test", the deck stopped in the middle of: it left no result."""
+        self.cfg["projects"]["demo"]["lint"] = "make lint" if stage == "lint" else ""
+        self.answers[f"make {stage}"] = [self.NO_HOST]
+        task = self.held(self.finished(), f"{stage}ing")
+        tasks.retry(self.cfg, task)
+        with patch("deck.tools.start_tests", lambda *args, **options: None):
+            task = self.tick("done")[-1]
+        self.assertEqual(task["state"], f"{stage}ing")
+        return task
+
+    def test_a_retried_check_cut_short_runs_nothing_over_a_worktree_changed_since(self):
+        for stage, committed in itertools.product(("lint", "test"), (True, False)):
+            with self.subTest(stage=stage, committed=committed):
+                task = self.cut_short(stage)
+                if committed:
+                    tools.git("commit", "-q", "--allow-empty", "-m", "Later", cwd=tasks.work(task))
+                else:
+                    (tasks.work(task) / "a.txt").write_text("edited\n", encoding="utf-8")
+                self.refused(tasks.load_all()[-1], f"not on {task['head'][:12]}" if committed else "uncommitted changes")
+                self.tick("done")  # the session starts: nothing of the retried check is left to run in its place
+                self.assertEqual(len(self.fake.launched), 2)
+                self.drop(task)
+
+    def test_a_retried_check_cut_short_runs_again_over_an_unchanged_worktree(self):
+        for stage, after in (("lint", "testing"), ("test", "reviewing")):
+            with self.subTest(stage=stage):
+                self.cut_short(stage)
+                ran = len(self.ran)
+                self.tick("done")
+                self.assertEqual(self.ran[ran:], [self.PREPARE, f"make {stage}"])
+                task = self.tick("done")[-1]
+                self.assertEqual((task["state"], "rerun" in task), (after, False))
+                self.drop(task)
 
     def test_retry_waits_for_a_slot(self):
         self.cfg["max_parallel"] = 1
