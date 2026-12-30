@@ -4932,6 +4932,32 @@ class EnvironmentFailureTest(ProjectTest):
         task = self.tick("done")[-1]
         self.assertEqual((task["state"], task["lint"]["passed"], len(self.fake.launched)), ("testing", True, 1))
 
+    def test_a_saved_prepare_failure_that_does_not_count_its_attempts_is_not_said_to_have_failed_twice(self):
+        self.answers[self.PREPARE] = [(1, "slow"), (1, "slow")]
+        task = self.finished()
+        saved = json.loads(tasks.tests_file(task).read_text(encoding="utf-8"))
+        del saved["attempts"]
+        tasks.tests_file(task).write_text(json.dumps(saved), encoding="utf-8")
+        task = self.held(task, "testing")
+        self.assertIn("failed (exit code 1)", task["reason"])
+        self.assertNotIn("twice", task["reason"])
+        self.assertEqual(web.allowed(task), ["revise", "retry", "reject"])
+        tasks.retry(self.cfg, task)
+        self.assertEqual(task["state"], "queued")
+
+    def test_a_retried_check_whose_command_was_removed_leaves_nothing_to_run_again(self):
+        for stage, after in (("lint", "testing"), ("test", "reviewing")):
+            with self.subTest(stage=stage):
+                self.cfg["projects"]["demo"]["lint"] = "make lint" if stage == "lint" else ""
+                self.cfg["projects"]["demo"]["test"] = "make test"
+                self.answers[f"make {stage}"] = [self.NO_HOST]
+                task = self.held(self.finished(), f"{stage}ing")
+                self.cfg["projects"]["demo"][stage] = ""
+                tasks.retry(self.cfg, task)
+                task = self.tick("done")[-1]
+                self.assertEqual((task["state"], "rerun" in task), (after, False))
+                self.drop(task)
+
     def test_retry_goes_on_without_a_test_command_that_was_removed_since(self):
         self.answers["make test"] = [self.NO_HOST]
         task = self.held(self.finished(), "testing")
