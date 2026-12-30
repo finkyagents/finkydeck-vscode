@@ -46,6 +46,17 @@ test("a board read without its Priority passes on the deck's notice of why", asy
   assert.equal(board.fields.priority.length, 0, "the board offers no Priority to set");
 });
 
+test("a saved board that names no area field has none, whatever the harness was asked to make up", async () => {
+  const answer = { items: [], fields: { status: null, priority: null, size: null, iteration: null, workflows: [] },
+                   project: { key: "acme/7", title: "Launch plan" }, viewer: "you" };
+  for (const search of ["&areas=1", "&cards=2000"]) {
+    const { toView, send } = page("board", `?data=zz-board.json${search}`, { "zz-board.json": answer });
+    send({ command: "ready", filter: {} });
+    await until(() => toView.some((m) => m.command === "board"));
+    assert.equal(toView.find((m) => m.command === "board").view.area, false, search);
+  }
+});
+
 test("the harness moves a card to No status and acknowledges the move", async () => {
   const { toView, harness, send } = page("board");
   send({ command: "move", item: "PVTI_1", status_id: null });

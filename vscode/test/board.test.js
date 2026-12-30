@@ -1669,11 +1669,14 @@ const areaFields = { ...stateFields, area: { id: "a", name: "Area", options: ["D
 const inAreas = (/** @type {any[]} */ rows, /** @type {(string | null)[]} */ ...areas) => rows.map((row, n) => ({ ...row, area: areas[n] || null }));
 const areaChips = (/** @type {any} */ card) => card.within().filter((/** @type {any} */ node) => /\barea\b/.test(node.attributes.class || ""));
 
-test("a card shows its area as one chip, with the whole name in its text, its title and the card's name, and none where it has none", async (t) => {
+test("a card shows its area as one chip, with the whole name in its text, its title, its accessible name and the card's name, and none where it has none", async (t) => {
   const board = await carded(t, {}, {}, inAreas(states, "Engine", null, null, LONG_AREA), {}, areaFields);
   assert.deepEqual([1, 2, 4].map((n) => board.line(n)[0]), ["#1 Implementation Engine Low priority", "#2 Research Urgent priority", `#4 ${LONG_AREA} High priority`]);
   assert.deepEqual([1, 2, 4].map((n) => areaChips(board.at(`card-PVTI_${n}`)).map((/** @type {any} */ chip) => [chip.textContent, chip.attributes.title, chip.attributes["data-tone"]])),
     [[["Engine", "Engine", undefined]], [], [[LONG_AREA, LONG_AREA, undefined]]]);
+  // A plain span takes no name of its own, so the chip has a role that does.
+  const [long] = areaChips(board.at("card-PVTI_4"));
+  assert.deepEqual([long.attributes.role, long.attributes["aria-label"]], ["group", LONG_AREA]);
   assert.equal(board.at("card-PVTI_1").attributes["aria-label"], "#1 Ready to start, Implementation, Engine area, Low priority, Ready");
   assert.equal(board.at("card-PVTI_2").attributes["aria-label"], "#2 A session asks, Research, Urgent priority, Waits on you · task #41");
 });
