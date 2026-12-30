@@ -3339,36 +3339,101 @@ def hold_ready(task, reason):
     raise Hold(reason)
 
 
-def deny_patterns(cfg, task):
-    """The deny list Accept scans with: one regular expression per line of deny/<project>.txt in the
-    deck's home, outside every repository, as it names what is private (# starts a comment). A public
-    project must have one, and its issues repository's name is always on it."""
-    path = config.HOME / "deny" / f"{task['project']}.txt"
-    public = is_public(cfg, task)
+def deny_file(project):
+    """The project's deny list: a file in the deck's home, outside every repository, as it names what is private."""
+    return config.HOME / "deny" / f"{project}.txt"
+
+
+def deny_lines(project):
+    """The patterns of the project's deny list, each with its line number (# starts a comment); None without a list."""
+    path = deny_file(project)
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
-        if public:
-            raise Hold(f"Public project {task['project']} has no deny list; write {path}, one regular expression per "
-                       "line for what must never reach it (private repository names, paths, research IDs)") from None
-        return []
+        return None
     except (OSError, UnicodeDecodeError) as error:
         raise Hold(f"Could not read the deny list {path}: {error}") from error
-    found = [re.compile(r"(?i)" + re.escape(issues_of(cfg, task)))] if public and issues_of(cfg, task) else []
-    if public and task.get("issue"):
+    return [(number, line.strip()) for number, line in enumerate(lines, 1) if line.strip() and not line.lstrip().startswith("#")]
+
+
+def known_private(cfg, task):
+    """The patterns the deck itself adds to a public project's deny list; none for another project."""
+    if not is_public(cfg, task):
+        return []
+    found = [re.compile(r"(?i)" + re.escape(issues_of(cfg, task)))] if issues_of(cfg, task) else []
+    if task.get("issue"):
         # What the deck itself knows to be private: a reference to the issue, and its title (when long
         # enough not to be everyday words).
         found.append(re.compile(rf"(?<![\w&])#{int(task['issue'])}(?![0-9])"))
         title = (task.get("issue_title") or re.sub(r"^#[0-9]+ ", "", task["title"])).strip()
         if len(title) >= 20:
             found.append(re.compile(r"(?i)" + re.escape(title)))
-    for number, line in enumerate(lines, 1):
-        if line.strip() and not line.lstrip().startswith("#"):
-            try:
-                found.append(re.compile(line.strip()))
-            except re.error as error:
-                raise Hold(f"Line {number} of the deny list {path} is not a regular expression: {error}") from error
     return found
+
+
+def deny_patterns(cfg, task):
+    """The deny list Accept scans with: one regular expression per line of deny/<project>.txt, and what the
+    deck knows to be private. A public project must have the file."""
+    path, lines = deny_file(task["project"]), deny_lines(task["project"])
+    if lines is None:
+        if is_public(cfg, task):
+            raise Hold(f"Public project {task['project']} has no deny list; write {path}, one regular expression per "
+                       "line for what must never reach it (private repository names, paths, research IDs)")
+        return []
+    found = known_private(cfg, task)
+    for number, line in lines:
+        try:
+            found.append(re.compile(line))
+        except re.error as error:  # its words can quote the pattern
+            wrong = f"Line {number} of the deny list {path} is not a regular expression"
+            raise Hold(f"{wrong}: {error}", logged=wrong) from error
+    return found
+
+
+def deny_lists(cfg, task=None):
+    """Each project's name and private patterns, for hiding text rather than refusing a push: a missing list and a
+    line that is no pattern are passed over. A project the settings no longer name counts while its file is there."""
+    for project in sorted({*cfg["projects"], *(path.stem for path in (config.HOME / "deny").glob("*.txt"))}):
+        own = task if task and task["project"] == project else {"project": project}
+        found = known_private(cfg, own) if project in cfg["projects"] else []
+        for _, line in deny_lines(project) or []:
+            with contextlib.suppress(re.error):
+                found.append(re.compile(line))
+        yield project, found
+
+
+def private_spans(patterns, line):
+    """Where `patterns` match in `line`. An empty match does not say which part is private, so it takes the whole line."""
+    for pattern in patterns:
+        for found in pattern.finditer(line):
+            if not found[0]:
+                yield 0, len(line)
+                break
+            yield found.span()
+
+
+def one_line(cfg, text, task=None):
+    """`text` on one line for deck.log: each secret, and each match of any project's deny list, replaced by a mark
+    that names its kind and file. A Hold when a deny list cannot be read, as nothing can then vouch for the text."""
+    text = redact.redact(text)
+    words = list(re.finditer(r"\S+", text))
+    joined = " ".join(word[0] for word in words)
+    came_from = [at for word in words for at in range(word.start(), word.end() + 1)]  # joined's characters, in text
+    # Every match is found before any is replaced: a mark put in for one could break up a longer one around it.
+    hidden = {}  # position in text -> the project whose list matches there
+    for project, patterns in deny_lists(cfg, task):
+        start = 0
+        for line, ended in zip(text.splitlines(), text.splitlines(keepends=True), strict=True):  # ^ and $ mean a line's
+            for first, last in private_spans(patterns, line):
+                for at in range(start + first, start + last):
+                    hidden.setdefault(at, project)
+            start += len(ended)
+        for first, last in private_spans(patterns, joined):  # and what the log would show, once the lines are joined
+            for at in came_from[first:last]:
+                hidden.setdefault(at, project)
+    parts = itertools.groupby(zip(joined, came_from, strict=False), lambda one: hidden.get(one[1]))
+    return "".join(redact.mark(f"deny-list {project}.txt") if project else "".join(char for char, _ in part)
+                   for project, part in parts)
 
 
 HUNK = re.compile(r"@@ -[0-9,]+ \+([0-9]+)(?:,[0-9]+)? @@")

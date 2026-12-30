@@ -32,8 +32,9 @@ USAGE = ["claude", "-p", "--restricted", "--strict-mcp-config", "--mcp-config", 
 class Hold(Exception):
     """The task, or the whole queue, needs the owner's attention."""
 
-    def __init__(self, *args, printed=""):
+    def __init__(self, *args, printed="", logged=""):
         super().__init__(*args)
+        self.logged = logged  # what deck.log says in place of a message that quotes something private
         # What a command that failed had written to its standard output, for the caller alone: no message holds it.
         self.printed = printed if isinstance(printed, str) else ""
 

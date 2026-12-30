@@ -30,11 +30,29 @@ At most 4 labels are paired at once; `python3 -m deck pair --list` names them.
   served (see [SECURITY.md](https://github.com/finkyagents/finkydeck-vscode/blob/v0.4.0/SECURITY.md#redaction)). Board rows and the `file` call serve their text
   as it is.
 
+### The deck's log
+
+A deck that VS Code or the LaunchAgent started writes its log to `deck.log`, in the deck's home (`~/.finkydeck`),
+which **FinkyDeck: Show the deck's log** opens. A deck you run with `python3 -m deck serve` writes it to that
+terminal's standard error instead. A request that is answered soon and not refused leaves no line.
+
+### Refused requests
+
+A refused request leaves one line, with its method, route and status. For a POST that got 409, such as an Accept or a
+Merge, the line ends with the reason:
+
+```text
+127.0.0.1 - - [05/Jan/2027 10:12:41] "POST /api/task/12/accept" 409 Task 12 is held; this needs ready
+```
+
+- It is the `error` of the answer on one line, cut at 300 characters.
+- A secret in it is shown as `«redacted:<kind>»`, and text that matches a project's
+  [deny list](public-private.md#the-deny-list) as `«redacted:deny-list <project>.txt»`. The answer itself is not changed.
+- *Reason left out* means that a deny list could not be read, so the deck could not check the reason against it.
+
 ### Slow requests
 
-A request that takes 2 seconds or more leaves one line in the deck's log. A deck that VS Code or the LaunchAgent
-started writes it to `deck.log`, in the deck's home (`~/.finkydeck`), which **FinkyDeck: Show the deck's log** opens.
-A deck you run with `python3 -m deck serve` writes it to that terminal's standard error instead:
+A request that takes 2 seconds or more leaves one line in [the deck's log](#the-decks-log):
 
 ```text
 127.0.0.1 - - [05/Jan/2027 10:12:41] "POST /api/task/12/merge" 200 took 9.4 s

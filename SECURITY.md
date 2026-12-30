@@ -172,7 +172,8 @@ In the outputs below, the deck replaces each known secret shape with `«redacted
 Anthropic, OpenAI, AWS, Slack and Google keys, JWTs, private key blocks, `Authorization` and `Bearer`
 values, credentials in URLs, `password=`, `secret=`, `token=` and `api_key=` values, and the deck's own
 tokens once they have signed in to it. A request's path, where `deck.log` notes one, has every string
-of a token's shape hidden, signed in or not. The outputs are `deck.log`, each task's history, reason and messages, the reviewer's findings and
+of a token's shape hidden, signed in or not. The reason `deck.log` gives for a refused action also has each match of a
+[deny list](docs/public-private.md#the-deny-list) replaced, by a mark that names the list. The outputs are `deck.log`, each task's history, reason and messages, the reviewer's findings and
 errors, test output, reports and the session log the task page shows. The extension redacts its notices
 and the log tab with the same patterns; both sides are tested against one shared set of cases.
 
