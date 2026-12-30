@@ -1724,6 +1724,127 @@ class AgentTest(ApiTest):
             self.assertEqual(call(f"/api/task/{task['id']}/log"), (200, {"text": "Turn 1\n"}))
 
 
+class RefusedActionTest(ApiTest):
+    """The one line deck.log gets for a refused action: its route, the 409 and the reason, with nothing private in it."""
+
+    def setUp(self):
+        super().setUp()
+        self.call = self.api()
+        self.task = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+
+    def deny(self, project, *lines):
+        (config.HOME / "deny").mkdir(parents=True, exist_ok=True)
+        (config.HOME / "deny" / f"{project}.txt").write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+
+    def public(self, **task):
+        """The project demo made public, and its task given what `task` holds."""
+        self.cfg["projects"]["demo"] |= {"repo": "acme/widgets", "issues_repo": "acme/plans"}
+        tasks.save(self.task | task)
+
+    def refused(self, reason, path="/api/task/1/accept", action="deck.tasks.accept"):
+        """What the log says after the status when `action` refuses with `reason`, which the client gets as it is."""
+        self.logged.clear()
+        problem = reason if isinstance(reason, Exception) else tools.Hold(reason)
+        with patch(action, side_effect=problem):
+            self.assertEqual(self.call(path, "POST", {"status_id": None}), (409, {"error": str(problem)}))
+        line, = self.logged
+        start = f'"POST {path}" 409 '
+        self.assertTrue(line.startswith(start), line)
+        return line.removeprefix(start)
+
+    def test_a_refused_accept_logs_its_reason_once(self):
+        reason = "Task 1 is queued; this needs ready"
+        self.assertEqual(self.call("/api/task/1/accept?key=hunter2", "POST"), (409, {"error": reason}))
+        self.assertEqual(self.logged, [f'"POST /api/task/1/accept" 409 {reason}'])
+
+    def test_the_reason_is_one_line_cut_at_300_characters(self):
+        self.assertEqual(self.refused("`git push` failed:\n  remote: no\r\n\tremote: rules\u2028end\n"),
+                         "`git push` failed: remote: no remote: rules end")
+        self.assertEqual(self.refused("one\n" + "x" * 400), "one " + "x" * 296)
+        self.assertEqual(self.refused("y" * 300), "y" * 300)
+
+    def test_every_refused_post_says_why_and_a_refused_read_or_unknown_call_stays_as_it_was(self):
+        self.assertEqual(self.refused("No such card", "/api/board/move", "deck.board.move"), "No such card")
+        taken = tasks.Taken(5, ["sam"])
+        with patch("deck.board.move", side_effect=taken):
+            self.logged.clear()
+            self.assertEqual(self.call("/api/board/move", "POST", {"status_id": None}),
+                             (409, {"error": str(taken), "assignees": ["sam"]}))
+        self.assertEqual(self.call("/api/task/9/accept", "POST")[0], 409)
+        tasks.save(self.task | {"state": "testing"})
+        self.assertEqual(self.call("/api/shutdown", "POST")[1]["busy"][0]["id"], 1)  # an answer with a body of its own
+        self.assertEqual(self.call("/api/task/9")[0], 409)
+        self.assertEqual(self.call("/api/task/1/nothing", "POST")[0], 404)
+        self.assertEqual(self.call("/api/task/1/accept", "POST", token=None)[0], 401)
+        self.assertEqual(self.logged, [
+            f'"POST /api/board/move" 409 {taken}', '"POST /api/task/9/accept" 409 No task 9',
+            '"POST /api/shutdown" 409 Stopping the deck cuts short #1 running tests; the deck runs it again after it starts',
+            '"GET /api/task/9" 409 -', '"POST /api/task/1/nothing" 404 -', '"POST /api/task/1/accept" 401 -'])
+
+    def test_a_token_in_the_reason_is_not_logged_even_where_the_cut_falls_in_it(self):
+        secret = "ghp_" + "a1B2" * 9
+        self.assertEqual(self.refused(f"git said {secret} is bad"), "git said «redacted:github» is bad")
+        self.assertNotIn("ghp_", self.refused("x" * 290 + " " + secret))
+        with patch("deck.redact.KNOWN", lambda token: token == TOKEN):
+            self.assertEqual(self.refused(f"sent {TOKEN}"), "sent «redacted:deck-token»")
+
+    def test_a_deny_list_match_in_the_reason_is_logged_as_its_kind_and_file(self):
+        self.deny("demo", "# names", "", "secret-(repo|plan)", "^internal/.*$", "two words")
+        self.deny("other", "Falcon")  # a list of a project the settings no longer name still counts
+        mark, other = "«redacted:deny-list demo.txt»", "«redacted:deny-list other.txt»"
+        self.assertEqual(self.refused("could not read acme/secret-repo and secret-plan"), f"could not read acme/{mark} and {mark}")
+        self.assertEqual(self.refused("conflicts in:\ninternal/a.py\nREADME.md"), f"conflicts in: {mark} README.md")
+        self.assertEqual(self.refused("these two\n  words"), f"these {mark}")  # what joining the lines makes counts too
+        self.assertNotIn("secret", self.refused("x" * 290 + " secret-repo"))
+        self.assertEqual(self.refused("Falcon has no card", "/api/board/move", "deck.board.move"), f"{other} has no card")
+
+    def test_a_match_that_overlaps_another_is_hidden_whole(self):
+        for lines in (("acme", "acme/secret-repo"), ("acme/secret-repo", "acme"), ("acme/secret", "secret-repo")):
+            self.deny("demo", *lines)
+            self.assertEqual(self.refused("no acme/secret-repo here"), "no «redacted:deny-list demo.txt» here", lines)
+        self.deny("demo", "acme", "acme corp plan")  # the longer one matches only once the lines are joined
+        self.assertEqual(self.refused("no acme\n  corp plan here"), "no «redacted:deny-list demo.txt» here")
+        self.deny("demo", "acme")
+        self.deny("other", "acme/secret-repo")
+        both = "«redacted:deny-list demo.txt»«redacted:deny-list other.txt»"
+        self.assertEqual(self.refused("no acme/secret-repo here"), f"no {both} here")
+        self.deny("demo", "acme/secret-repo")
+        self.deny("other", "acme")
+        self.assertEqual(self.refused("no acme/secret-repo here"), "no «redacted:deny-list demo.txt» here")
+
+    def test_a_pattern_that_matches_no_text_of_its_own_hides_the_reason(self):
+        self.deny("demo", "(?=.*secret-repo)")
+        self.assertEqual(self.refused("to secret-repo\nfailed"), "«redacted:deny-list demo.txt»")
+
+    def test_what_the_deck_adds_to_a_public_projects_list_is_hidden_too(self):
+        self.public(issue=12, issue_title="Read every config file through the parser")
+        mark = "«redacted:deny-list demo.txt»"
+        self.assertEqual(self.refused("#12 of Acme/Plans, read every config file through the parser, is closed; see #123"),
+                         f"{mark} of {mark}, {mark}, is closed; see #123")
+
+    def test_a_deny_list_with_a_broken_line_still_hides_the_others_and_that_line_is_not_quoted(self):
+        self.public()
+        self.deny("demo", "secret-repo", "(?P<secret plan>x)")
+        self.assertEqual(self.refused("no secret-repo"), "no «redacted:deny-list demo.txt»")
+        with self.assertRaises(tools.Hold) as held:
+            tasks.deny_patterns(self.cfg, self.task)
+        self.assertIn("secret plan", str(held.exception))  # the client is told, as before
+        path = config.HOME / "deny" / "demo.txt"
+        self.assertEqual(self.refused(held.exception), f"Line 2 of the deny list {path} is not a regular expression"[:300])
+
+    def test_a_reason_that_cannot_be_checked_is_left_out(self):
+        self.deny("demo", "")
+        path = config.HOME / "deny" / "demo.txt"
+        path.write_bytes(b"secret-repo\n\xff\n")
+        logged = self.refused("no secret-repo")
+        self.assertTrue(logged.startswith("Reason left out. Could not read the deny list "), logged)
+        self.assertNotIn("secret-repo", logged)
+
+    def test_a_public_project_without_a_deny_list_logs_that_it_has_none(self):
+        self.public()
+        self.assertTrue(self.refused("Public project demo has no deny list; write one").startswith("Public project demo has no deny list"))
+
+
 class SlowRequestTest(ApiTest):
     """The lines deck.log gets for a request that took long, and for one whose client had gone."""
 
