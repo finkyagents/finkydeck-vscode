@@ -7,6 +7,11 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 - A Projects board can name the single-select field that holds a ticket's area, in a `[board_area."<owner>/<number>"]`
   table of `config.toml`, and `GET /api/board` then gives each card's area. The board tab does not show areas yet, but
   says so when the board has no field of that name. See [Board area](../docs/settings.md#board-area).
+- With more than one project in the deck, every task in the sidebar names its project, and **Working** and **Queued** group
+  their tasks under a heading for each project, with a line in the project's colour. **Needs you** stays one list, the most
+  urgent first. The deck's number for a task moved from the front of its title to the line below, as **Task 42**, so a title
+  that starts with its issue's number no longer shows two. See
+  [How a task moves](../docs/workflows.md#how-a-task-moves).
 - Board cards are easier to scan: the number, kind and priority on one line, then the title, then one status line that
   says in words where the card stands, such as **Waits on you · task #41** or **Blocked by #12**, where a task was only a
   number in a badge. A card's size, and its issue type where it has a kind, are now only in its drawer. **Compact
@@ -57,8 +62,8 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   open it.
 - Each task in the sidebar is now a compact row: its title and age, where it stands, **Attach** where its session can be
   opened, and its next step. The rest is in the row's **…** menu, **Merge** too while the pull request has a conflict or
-  failing checks. The project, the kind and the issue show when you point at the title. The task you last opened from
-  the sidebar stays marked as rows move, and a question stays where you scrolled it.
+  failing checks. The kind and the issue show when you point at the title, and the project where the deck has only one.
+  The task you last opened from the sidebar stays marked as rows move, and a question stays where you scrolled it.
 - A board tab now saves its grouping as `group`, and reads what an older version saved. For one release it
   also writes the old `lanes` key, so a tab opens grouped the same after a return to that version.
 - After a merge, the deck closes a parent issue whose sub-issues are now all completed, with a comment, and unblocks
