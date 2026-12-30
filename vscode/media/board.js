@@ -343,6 +343,7 @@
     const kind = row.kind;
     const kindText = KIND_NAMES[kind] || kind || row.issue_type;
     const repo = repoName(row.repo);
+    const area = shown.view.area ? row.area : null;
     const sub = row.sub && row.sub.total ? row.sub : null;
     const prs = row.prs || [];
     const pr = prs.find((p) => p.state === "OPEN") || prs[0];
@@ -350,7 +351,7 @@
     const unmapped = row.type === "ISSUE" && !row.project;
     const parts = statusParts(row);
     // A screen reader says a focused card's name, not what is in it: so the name says what its lines show.
-    const label = [`${row.number ? `#${row.number} ` : "Draft "}${row.title}`, repo, kindText, row.priority ? `${row.priority} priority` : "",
+    const label = [`${row.number ? `#${row.number} ` : "Draft "}${row.title}`, repo, kindText, area ? `${area} area` : "", row.priority ? `${row.priority} priority` : "",
                    ...parts.map((part) => part.text), sub ? `${sub.completed} of ${sub.total} sub-issues closed` : "",
                    pr ? `pull request #${pr.number} ${pr.state.toLowerCase()}` : ""].filter(Boolean).join(", ");
     const starts = epicActions(row.item, "card");
@@ -379,6 +380,7 @@
         el("span", { class: "num", text: row.number ? `#${row.number}` : "Draft" }),
         repo ? el("span", { class: "repo", title: row.repo, text: repo }) : null,
         kindText ? el("span", { class: "kind", text: kindText }) : null,
+        area ? el("span", { class: "chip area", title: area, text: area }) : null,
         row.priority ? el("span", { class: "priority", "data-tone": priorityTone(row.priority) },
           icon(priorityIcon(row.priority)), el("span", { text: row.priority }), el("span", { class: "sr-only", text: "priority" })) : null),
       el("p", { class: "bcard-title", text: row.title }),
@@ -814,7 +816,7 @@
     const facts = [
       ["Status", pending.has(row.item) ? columnName(pending.get(row.item)) : row.status || "No status"],
       ["Repository", row.repo || "Draft"],
-      ["Type", row.issue_type], ["Priority", row.priority], ["Size", row.size], ["Iteration", row.iteration], ["Milestone", row.milestone],
+      ["Type", row.issue_type], ["Priority", row.priority], ["Area", shown.view.area ? row.area || "No area" : ""], ["Size", row.size], ["Iteration", row.iteration], ["Milestone", row.milestone],
       ["Assignees", row.assignees.join(", ") || "Nobody"],
       ["Labels", row.labels.join(", ")],
       ["Updated", row.updated ? `${relTime(row.updated)} (${fullTime(row.updated)})` : ""],
