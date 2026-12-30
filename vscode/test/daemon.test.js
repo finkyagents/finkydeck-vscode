@@ -452,6 +452,19 @@ test("a checkout whose doctor does not know --no-access still has its whole repo
   assert.deepEqual([broken.decks[0].info().setup, broken.commands.length], [{ error: "Traceback" }, 1]);
 });
 
+test("a Setup check that fails with no output to read says why it failed", async (t) => {
+  const failures = [
+    [() => { throw undefined; }, "unknown error"],
+    [async () => { throw Object.assign(new Error("Command failed"), { stderr: Object.create(null), stdout: Object.create(null) }); }, "Command failed"],
+  ];
+  for (const [doctor, said] of /** @type {[() => Promise<string>, string][]} */ (failures)) {
+    const { decks: [deck] } = windows(t, 1, { doctor });
+    deck.update(null, "stopped");
+    await settle();
+    assert.deepEqual(deck.info().setup, { error: said });
+  }
+});
+
 test("a sign-in while a Setup check runs is followed by a fresh check, so a row read before the sign-in goes", async (t) => {
   /** @type {((stdout: string) => void)[]} */
   const doctors = [];

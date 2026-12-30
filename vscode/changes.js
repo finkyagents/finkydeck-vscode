@@ -67,7 +67,7 @@ function create(context, { call }) {
       for (const one of [base, work]) if (one.side !== "empty") model.fileRoute(id, one.side, one.path);
       await vscode.commands.executeCommand("vscode.diff", left, right, `${name} (#${id} base ↔ worktree)`, { preview: true });
     } catch (error) {
-      vscode.window.showErrorMessage(`Deck #${id}: ${error.message}`);
+      vscode.window.showErrorMessage(`Deck #${id}: ${model.messageOf(error)}`);
     }
   }
 
@@ -79,7 +79,7 @@ function create(context, { call }) {
       const at = new vscode.Position(Math.max(0, Math.min(line - 1, doc.lineCount - 1)), 0);
       await vscode.window.showTextDocument(doc, { preview: true, selection: new vscode.Range(at, at) });
     } catch (error) {
-      vscode.window.showErrorMessage(`Deck #${id}: ${error.message}`);
+      vscode.window.showErrorMessage(`Deck #${id}: ${model.messageOf(error)}`);
     }
   }
 

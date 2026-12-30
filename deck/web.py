@@ -185,6 +185,8 @@ def role_for(cfg, task):
     if task["state"] != "reviewing" or tools.running(tasks.review_file(task)):
         return None
     if not tasks.review_file(task).is_file():
+        if tasks.failed_while_waiting(task):
+            return "worker" if tasks.revises(cfg, task) else None
         return "reviewer"
     try:
         review = tools.read_review(tasks.review_file(task))
@@ -412,13 +414,21 @@ def status(task):
     if state == "pr_open":
         return pr_status(task)
     if state == "reviewing" and task.get("review_hold"):
-        return "warn", tasks.sentence(f"{tasks.agents_of(task)['reviewer']} review waits: {task['review_hold']}")
+        held = tasks.sentence(f"{tasks.agents_of(task)['reviewer']} review waits: {task['review_hold']}")
+        return "warn", f"{held.rstrip('.')}; {beside_tests(task)}" if tasks.with_tests(task) else held
     if state in tasks.ACTIVE:
         again = f", round {task['round']}" if task.get("round", 1) > 1 else ""
-        return "active", tasks.state_label(task) + again
+        return "active", tasks.state_label(task) + again + (
+            f", {beside_tests(task)}" if state == "reviewing" and tasks.with_tests(task) else "")
     if state == "merged":
         return merged_status(task)
     return TONES.get(state, "neutral"), tasks.state_label(task)
+
+
+def beside_tests(task):
+    """How far the tests are that run beside the task's review."""
+    run = tasks.test_run(task)
+    return "tests still running" if run is None else "tests passed" if run["passed"] else "tests failed"
 
 
 def merged_status(task):
@@ -559,6 +569,8 @@ def notes(task):
     if task.get("resolving"):
         found.append(f"Merges {task['resolving']['ref']} into the branch to resolve the pull request's conflicts")
     found += fix_notes(task)
+    if task.get("tests_stopped"):
+        found.append(f"The tests of round {task['tests_stopped']} were stopped, with no result: its review sent the work back")
     if task.get("collect"):
         found.append("Collects the report its stopped session wrote, once a slot is free")
     if task["state"] == "queued" and task.get("unwoken"):
@@ -1018,6 +1030,20 @@ def board_answer(cfg, method, path, params, sent):
 
 TASK_PATH = re.compile(r"/api/task/([0-9]+)(?:/(accept|merge|reject|retry|revise|resolve|fix|close|cut|answer|ticket|log|changes|file))?")
 TASK_READS = (None, "log", "changes", "file")  # what a GET on a task reads; every other name is a POST
+REASON_MOST = 300  # the characters of a refusal's reason that deck.log keeps
+
+
+def reason_line(cfg, path, problem):
+    """Why a POST was refused, as deck.log says it. It never raises: the client still gets its answer."""
+    task_path, task = TASK_PATH.fullmatch(path), None
+    try:
+        if task_path:
+            with contextlib.suppress(Hold):  # no such task, which is then the reason itself
+                task = tasks.get(task_path[1])
+        said = tasks.one_line(cfg, getattr(problem, "logged", "") or str(problem), task)
+    except (Hold, OSError, ValueError):  # the error names a path, which nothing has been able to check
+        said = "Reason left out. The deny lists could not be checked"
+    return said[:REASON_MOST]
 
 
 def deck_call(cfg, method, path, params, sent):
@@ -1087,10 +1113,17 @@ def pause(paused):
     return {"paused": paused}
 
 
+def cut_short(task):
+    """The task as a stop would cut it short, or None. A review held for its reviewer's window runs nothing yet, so only
+    the tests that run beside it would be cut, and the task is given as testing."""
+    if task["state"] in STOPPING and not task.get("review_hold"):
+        return task
+    return task | {"state": "testing"} if tasks.tests_beside(task) else None
+
+
 def shutdown(cfg, sent):
     """POST /api/shutdown. A stop that would cut work short is refused, naming it, unless `force` is true."""
-    # A review held for its reviewer's window runs nothing yet, so a stop cuts nothing short.
-    busy = [task for task in tasks.load_all() if task["state"] in STOPPING and not task.get("review_hold")]
+    busy = [cut for task in tasks.load_all() if (cut := cut_short(task))]
     if busy and sent.get("force") is not True:
         named = ", ".join(f"#{task['id']} {tasks.state_label(task).lower()}" for task in busy)
         raise Answer(HTTPStatus.CONFLICT, {
@@ -1397,9 +1430,10 @@ class DeckServer(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     began = 0.0  # when this request's line had been read, by time.monotonic
+    reason = ""  # why this request was refused, where its line in deck.log says so
 
     def parse_request(self):
-        self.began = time.monotonic()
+        self.began, self.reason = time.monotonic(), ""
         return super().parse_request()
 
     @property
@@ -1449,16 +1483,23 @@ class Handler(BaseHTTPRequestHandler):
                 with tasks.LOCK:
                     body = deck_call(cfg, method, path, params, sent)
         except Answer as answer:
-            return self.respond(json.dumps(answer.body), "application/json", answer.status)
+            return self.refuse(answer, answer.body, answer.status)
         except tasks.Taken as taken:
-            return self.respond(json.dumps({"error": str(taken), "assignees": taken.assignees}), "application/json",
-                                HTTPStatus.CONFLICT)
+            return self.refuse(taken, {"error": str(taken), "assignees": taken.assignees})
         except Hold as problem:
-            return self.respond(json.dumps({"error": str(problem)}), "application/json", HTTPStatus.CONFLICT)
+            return self.refuse(problem, {"error": str(problem)})
         self.respond(json.dumps(body), "application/json")
         if method == "POST" and path == "/api/shutdown":  # accepted: a refused stop answered above
             # From another thread: shutdown() waits for serve_forever, which waits for this request.
             threading.Thread(target=stop_deck, args=(self.server,), daemon=True).start()
+
+    def refuse(self, problem, body, status=HTTPStatus.CONFLICT):
+        """Answer a call that `problem` refused. A POST's 409 has its reason on its line in deck.log."""
+        if self.command == "POST" and status == HTTPStatus.CONFLICT:
+            with SETTINGS:
+                settings = dict(self.deck_server.cfg)
+            self.reason = reason_line(settings, self.path.partition("?")[0], problem)
+        self.respond(json.dumps(body), "application/json", status)
 
     def api_post(self):
         """A POST to the API: a JSON object of at most BODY_LIMIT bytes, or no body at all."""
@@ -1537,17 +1578,27 @@ class Handler(BaseHTTPRequestHandler):
         self.respond("Not found. FinkyDeck has only its API, under /api/.\n", status=HTTPStatus.NOT_FOUND)
 
     def respond(self, content, mime="text/plain", status=HTTPStatus.OK):
-        """Send the whole answer. One that took SLOW seconds, or whose client went before it was written, leaves a line
-        in deck.log. A client that went is no error: what the request did stands."""
+        """Send the whole answer. A refusal with a reason, one that took SLOW seconds, or one whose client went before it
+        was written leaves a line in deck.log. A client that went is no error: what the request did stands."""
+        gone = ""
         try:
             self.send_answer(content.encode(), mime, status)
-            gone = ""
         except ConnectionError:
             self.close_connection = True
             gone = "; the client had gone before the answer"
+        finally:
+            self.log_answer(status, gone)
+
+    def log_answer(self, status, gone):
+        """The line an answer leaves once it is written, or could not be: a refusal's reason, how long a slow one took
+        and that its client had gone, on one line."""
         took = time.monotonic() - self.began
-        if gone or took >= SLOW:
-            self.log_message('"%s %s" %d took %.1f s%s', self.command, self.route(), status, took, gone)
+        timing = f"took {took:.1f} s{gone}" if gone or took >= SLOW else ""
+        if self.reason:
+            said = f"{self.reason} ({timing})" if timing else self.reason
+            self.log_message('"%s %s" %d %s', self.command, self.route(), status, said)
+        elif timing:
+            self.log_message('"%s %s" %d %s', self.command, self.route(), status, timing)
 
     def send_answer(self, data, mime, status):
         self.send_response(status)
@@ -1567,8 +1618,8 @@ class Handler(BaseHTTPRequestHandler):
         return redact.TOKEN_SHAPE.sub(redact.mark("deck-token"), getattr(self, "path", "").partition("?")[0])[:200]
 
     def log_request(self, code="-", size="-"):
-        """Refusals only; respond logs a slow answer, and one whose client had gone."""
-        if str(code)[:1] not in "23":
+        """Refusals only; log_answer writes a POST's 409 with its reason, a slow answer and one whose client had gone."""
+        if str(code)[:1] not in "23" and not self.reason:
             self.log_message('"%s %s" %s %s', getattr(self, "command", "-"), self.route(), code, size)
 
 

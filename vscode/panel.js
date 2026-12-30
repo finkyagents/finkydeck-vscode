@@ -33,7 +33,7 @@ function create(context, { call, act, attach, refresh, changes }) {
       page.panel.title = `#${page.id} ${page.detail.title}`;
       post(page, { command: "render", page: model.taskPage(page.detail) });
     } catch (error) {
-      post(page, { command: "problem", text: `The deck could not show task #${page.id}: ${error.message}` });
+      post(page, { command: "problem", text: `The deck could not show task #${page.id}: ${model.messageOf(error)}` });
     }
   }
 
@@ -132,7 +132,7 @@ function create(context, { call, act, attach, refresh, changes }) {
       } catch (error) {
         if (turn !== page.reads) return undefined;
         page.files = null;
-        return post(page, { command: "changes", request, error: error.message });
+        return post(page, { command: "changes", request, error: model.messageOf(error) });
       }
       if (turn !== page.reads) return undefined;
       page.files = answer;
@@ -154,7 +154,7 @@ function create(context, { call, act, attach, refresh, changes }) {
       } catch (error) {
         if (model.logSession(page.detail) !== session) return undefined;
         page.log = null;
-        return post(page, { command: "log", session, error: error.message });
+        return post(page, { command: "log", session, error: model.messageOf(error) });
       }
     }
     return post(page, { command: "log", ...page.log });
@@ -177,7 +177,7 @@ function create(context, { call, act, attach, refresh, changes }) {
         () => call("POST", `/api/task/${page.id}/ticket`, { title: checked.title }));
       post(page, { command: "ticketDone", ok: true });
     } catch (error) {
-      post(page, { command: "ticketDone", error: error.message });
+      post(page, { command: "ticketDone", error: model.messageOf(error) });
     } finally {
       page.sending = false;
     }

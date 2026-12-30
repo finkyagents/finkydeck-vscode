@@ -108,6 +108,34 @@ test("only a refused connection means stopped, and a timeout slow; a missing tok
   const timedOut = Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
   assert.deepEqual([refused, noToken, timedOut, Object.assign(new Error("401"), { status: 401 })].map(model.offlineReason),
                    ["stopped", "unanswering", "slow", "unanswering"]);
+  // A code that is no string does not hide the refusal in the cause.
+  for (const code of [7, {}, true]) {
+    assert.equal(model.offlineReason(Object.assign(new TypeError("fetch failed"), { code, cause: { code: "ECONNREFUSED" } })), "stopped");
+  }
+  for (const thrown of [undefined, null, "ECONNREFUSED", 7, { cause: null }, { cause: "ECONNREFUSED" }, { code: 7, name: 7 }]) {
+    assert.equal(model.offlineReason(thrown), "unanswering");
+  }
+});
+
+test("telling why a call failed reads no field of the failure but its code, cause and name", () => {
+  const refused = { code: "ECONNREFUSED" };
+  for (const field of ["status", "body", "fields", "stderr", "stdout"]) {
+    Object.defineProperty(refused, field, { get: () => { throw new Error(`${field} was read`); } });
+  }
+  assert.equal(model.offlineReason(refused), "stopped");
+  assert.equal(model.offlineReason({ cause: refused }), "stopped");
+});
+
+test("telling why a call failed reads a code once", () => {
+  const once = () => {
+    let reads = 0;
+    return { get code() {
+      if (reads++) throw new Error("code was read again");
+      return "ECONNREFUSED";
+    } };
+  };
+  assert.equal(model.offlineReason(once()), "stopped");
+  assert.equal(model.offlineReason({ cause: once() }), "stopped");
 });
 
 test("only the deck's own state counts as an answer from the deck", () => {
@@ -2331,4 +2359,24 @@ test("the deck's URL is taken only as a loopback address with a port", () => {
   ];
   for (const url of refused) assert.equal(model.loopbackUrl(url), null, JSON.stringify(url));
   assert.match(model.URL_REFUSED, /^finkydeck\.url must be http:\/\/127\.0\.0\.1, http:\/\/\[::1\] or http:\/\/localhost with a port/);
+});
+
+test("any thrown value has a message to show", () => {
+  assert.equal(model.messageOf(new Error("the deck said no")), "the deck said no");
+  assert.equal(model.messageOf(new Error("")), "");
+  assert.equal(model.messageOf({ message: "not an Error, but it says why" }), "not an Error, but it says why");
+  assert.equal(model.messageOf("a thrown string"), "a thrown string");
+  for (const thrown of [{ code: "EPERM" }, { message: 7 }, Object.create(null), undefined, null, "", 7]) {
+    assert.equal(model.messageOf(thrown), "unknown error");
+  }
+});
+
+test("a caught value's fields are read only when they are what their name says", () => {
+  const refused = Object.assign(new Error("busy"), { code: "EBUSY", status: 409, body: { busy: ["#1"] }, fields: { title: "Say what" }, stderr: "no\n", stdout: "{}" });
+  assert.deepEqual(model.errorFields(refused),
+    { code: "EBUSY", status: 409, body: { busy: ["#1"] }, fields: { title: "Say what" }, stderr: "no\n", stdout: "{}" });
+  const none = { code: undefined, status: undefined, body: undefined, fields: undefined, stderr: undefined, stdout: undefined };
+  assert.deepEqual(model.errorFields({ code: 1, status: "409", body: "busy", fields: null }), none);
+  assert.deepEqual(model.errorFields({ stderr: Object.create(null), stdout: 7 }), none);
+  for (const thrown of [undefined, null, "EBUSY", 7]) assert.deepEqual(model.errorFields(thrown), {});
 });

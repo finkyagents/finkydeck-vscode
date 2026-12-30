@@ -29,7 +29,8 @@ repository. [What FinkyDeck sends where](docs/privacy.md) lists what leaves your
   links to, can still carry text from anyone who can write there. Run only issues you have read.
 - **Tests run the branch's code.** A project's `test` command runs code the session wrote, and so can its
   `lint` command, which runs on a dev task's commits before the tests. Both run in the test sandbox below,
-  which is a fence against accidents, not a virtual machine; where there is none, neither runs.
+  which is a fence against accidents, not a virtual machine; where there is none, neither runs. With
+  `review_beside_tests` the tests run, and can write to the worktree, while the reviewer reads it.
 - **The reviewer is optional.** The Codex, Claude or Copilot reviewer, when on, reads the change and returns
   findings. Codex runs in its read-only sandbox, told to ask for no approval no one could give. Claude runs in restricted mode with only Read, Grep and
   Glob, kept to the worktree, with no MCP servers and none of your own or the repository's settings files
@@ -172,7 +173,8 @@ In the outputs below, the deck replaces each known secret shape with `«redacted
 Anthropic, OpenAI, AWS, Slack and Google keys, JWTs, private key blocks, `Authorization` and `Bearer`
 values, credentials in URLs, `password=`, `secret=`, `token=` and `api_key=` values, and the deck's own
 tokens once they have signed in to it. A request's path, where `deck.log` notes one, has every string
-of a token's shape hidden, signed in or not. The outputs are `deck.log`, each task's history, reason and messages, the reviewer's findings and
+of a token's shape hidden, signed in or not. The reason `deck.log` gives for a refused action also has each match of a
+[deny list](docs/public-private.md#the-deny-list) replaced, by a mark that names the list. The outputs are `deck.log`, each task's history, reason and messages, the reviewer's findings and
 errors, test output, reports and the session log the task page shows. The extension redacts its notices
 and the log tab with the same patterns; both sides are tested against one shared set of cases.
 

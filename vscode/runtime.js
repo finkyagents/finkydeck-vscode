@@ -9,6 +9,7 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const model = require("./model");
 
 const VERSION = /^[0-9]+\.[0-9]+\.[0-9]+$/;
 // A copy's folder: its version, and for one put beside a held folder a name of its own after it.
@@ -82,7 +83,7 @@ async function move(from, to, retryMs) {
     try {
       return fs.renameSync(from, to);
     } catch (error) {
-      if (!HELD.includes(error.code) || Date.now() >= until) throw error;
+      if (!HELD.includes(model.errorFields(error).code) || Date.now() >= until) throw error;
     }
     await new Promise((resolve) => setTimeout(resolve, Math.min(RETRY_EVERY, retryMs)));
   }
@@ -139,14 +140,14 @@ async function place(bundled, root, version, retryMs) {
       return version;
     } catch (error) {
       if (same(bundled, target)) return version; // another window put the same copy in place first
-      if (!HELD.includes(error.code)) throw error;
+      if (!HELD.includes(model.errorFields(error).code)) throw error;
     }
     const beside = `${version}-${crypto.randomBytes(4).toString("hex")}`;
     try {
       await move(temp, path.join(root, beside), retryMs);
       return beside;
     } catch (error) {
-      if (!HELD.includes(error.code)) throw error;
+      if (!HELD.includes(model.errorFields(error).code)) throw error;
       throw new Error(`the deck's folder ${target} could not be replaced, because a program still uses it. ` +
                       "Close the terminals and programs that use it, or restart the computer, then Start again.", { cause: error });
     }
@@ -220,7 +221,7 @@ async function over(file, startedAt, known) {
       try {
         process.kill(pid, 0);
       } catch (error) {
-        gone = error.code === "ESRCH";
+        gone = model.errorFields(error).code === "ESRCH";
       }
     }
     if (!gone && known.text !== text) {
@@ -241,7 +242,8 @@ function makeClaim(folder, temp, number, until) {
   try {
     fs.linkSync(temp, file); // whole at once, and refused when it is there
   } catch (error) {
-    if (error.code === "EEXIST" || (HELD.includes(error.code) && Date.now() < until)) return null;
+    const { code } = model.errorFields(error);
+    if (code === "EEXIST" || (HELD.includes(code) && Date.now() < until)) return null;
     throw error;
   }
   if (lastClaim(folder) === number) return file;

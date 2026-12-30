@@ -82,8 +82,9 @@ function create(context, { call, state, refresh, openTask, startDeck }) {
           .then((choice) => choice === "Open" && openTask(created));
       } catch (error) {
         form.sending = false;
-        if (form.disposed && !error.fields) vscode.window.showErrorMessage(`The deck did not queue the task: ${error.message}`);
-        post(error.fields ? { command: "invalid", errors: error.fields } : { command: "error", text: error.message }, form);
+        const { fields } = model.errorFields(error);
+        if (form.disposed && !fields) vscode.window.showErrorMessage(`The deck did not queue the task: ${model.messageOf(error)}`);
+        post(fields ? { command: "invalid", errors: fields } : { command: "error", text: model.messageOf(error) }, form);
       }
     }
   }
