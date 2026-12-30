@@ -278,15 +278,33 @@ for (const [command, answer] of /** @type {const} */ ([["stop", undefined], ["st
   });
 }
 
-test("an answer whose body cannot be read counts as empty, whatever the reading threw", async (t) => {
-  for (const thrown of [undefined, null, "not JSON"]) {
-    const fake = fakeVscode({ remoteName: undefined, settings: DEFAULTS });
-    await activate(fake, t, "darwin", (route) => (route === "/api/pause"
-      ? /** @type {Response} */ (/** @type {unknown} */ ({ ok: false, status: 503, json: () => Promise.reject(thrown) }))
-      : Response.json({}, { status: 404 })));
-    await fake.handlers["finkydeck.pause"]();
-    assert.ok(fake.shown.error.includes("Deck: The deck answered 503"), fake.shown.error.join("\n"));
-  }
+// Pauses a deck whose 503 answer fails to be read with `thrown`, and gives what was shown as errors.
+/** @param {import("node:test").TestContext} t @param {unknown} thrown */
+async function pauseUnread(t, thrown) {
+  const fake = fakeVscode({ remoteName: undefined, settings: DEFAULTS });
+  await activate(fake, t, "darwin", (route) => (route === "/api/pause"
+    ? /** @type {Response} */ (/** @type {unknown} */ ({ ok: false, status: 503, json: () => Promise.reject(thrown) }))
+    : Response.json({}, { status: 404 })));
+  await fake.handlers["finkydeck.pause"]();
+  return fake.shown.error;
+}
+
+const FETCH = globalThis.fetch;
+
+// One test each: an activation's mocks are undone when its test ends, so two in one test would not unwind.
+for (const thrown of [undefined, null, "not JSON"]) {
+  test(`an answer whose body cannot be read counts as empty when the reading threw ${JSON.stringify(thrown)}`, async (t) => {
+    const shown = await pauseUnread(t, thrown);
+    assert.ok(shown.includes("Deck: The deck answered 503"), shown.join("\n"));
+  });
+}
+
+test("the activations before this one left fetch as they found it", () => assert.equal(globalThis.fetch, FETCH));
+
+test("an answer whose body came too late is a timeout, also when its cause is a refused connection", async (t) => {
+  const late = Object.assign(new Error("The body came too late"), { name: "TimeoutError", cause: { code: "ECONNREFUSED" } });
+  const shown = await pauseUnread(t, late);
+  assert.ok(shown.includes("Deck: The body came too late"), shown.join("\n"));
 });
 
 for (const url of [null, 8770, ["http://127.0.0.1:8770"], { host: "127.0.0.1" }]) {

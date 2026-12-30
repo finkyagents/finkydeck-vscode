@@ -116,6 +116,15 @@ test("only a refused connection means stopped, and a timeout slow; a missing tok
   }
 });
 
+test("telling why a call failed reads no field of the failure but its code, cause and name", () => {
+  const refused = { code: "ECONNREFUSED" };
+  for (const field of ["status", "body", "fields", "stderr", "stdout"]) {
+    Object.defineProperty(refused, field, { get: () => { throw new Error(`${field} was read`); } });
+  }
+  assert.equal(model.offlineReason(refused), "stopped");
+  assert.equal(model.offlineReason({ cause: refused }), "stopped");
+});
+
 test("only the deck's own state counts as an answer from the deck", () => {
   const runner = { slots: 3, in_use: 0, windows: [] };
   assert.ok(model.isState({ runner, tasks: [] }));
