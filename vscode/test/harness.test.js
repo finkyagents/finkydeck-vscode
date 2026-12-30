@@ -1,43 +1,12 @@
-// npm test: the browser harness's stand-in for the extension host, run in node with just enough of a
-// page around it: model.js and harness.js load as the harness pages load them, and each test sends the
+// npm test: the browser harness's stand-in for the extension host, run in node (harness-page.js). Each test sends the
 // messages a view would send.
 "use strict";
 
 const test = require("node:test");
 const { execFileSync } = require("node:child_process");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const path = require("node:path");
-const vm = require("node:vm");
-
-const root = path.join(__dirname, "..");
-const harnessDir = path.join(__dirname, "harness");
-
-function element() {
-  return { className: "", dataset: {}, textContent: "", isConnected: false, classList: { add() {} },
-           setAttribute() {}, append() {}, remove() {}, addEventListener() {} };
-}
-
-// One harness page: `view` as its script's data-view, `search` as its query, `files` as what fetch() finds.
-function page(/** @type {string} */ view, search = "", /** @type {Record<string, any>} */ files = {}) {
-  /** @type {any[]} */
-  const toView = [];
-  const document = { documentElement: element(), currentScript: { dataset: { view } }, body: element(),
-                     querySelectorAll: () => [], createElement: element };
-  /** @type {any} */
-  const context = vm.createContext({
-    document, location: { search }, URLSearchParams, console,
-    setTimeout: (/** @type {() => void} */ run) => setImmediate(run),
-    fetch: async (/** @type {string} */ url) => ({ json: async () => structuredClone(files[url]) }),
-  });
-  context.window = context;
-  context.postMessage = (/** @type {any} */ message) => toView.push(message);
-  for (const file of [path.join(harnessDir, "shim.js"), path.join(root, "model.js"), path.join(__dirname, "fixtures", "big-board.js"), path.join(harnessDir, "harness.js")]) {
-    vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
-  }
-  const api = context.acquireVsCodeApi();
-  return { toView, harness: context.harness, send: (/** @type {any} */ message) => api.postMessage(message) };
-}
+const { page } = require("./harness-page");
 
 // The cards in a posted board's columns: the message names each by its item.
 const cardsIn = (/** @type {any} */ view) => view.columns.flatMap((/** @type {any} */ c) => c.rows.map((/** @type {string} */ item) => view.cards[item]));
@@ -188,12 +157,14 @@ test("the harness's board of 2,000 cards opens, searches and changes its groupin
 
 test("the board timings give the size of the message the harness's board is sent", async () => {
   const printed = execFileSync(process.execPath, [path.join(__dirname, "board-timings.js"), "200"], { encoding: "utf8" });
-  for (const [name, filter] of [["Status", {}], ["Epic", { group: "epic" }]]) {
+  for (const [name, filter] of Object.entries({ Status: {}, Epic: { group: "epic" } })) {
     const { toView, send } = page("board", "?cards=200");
     send({ command: "ready", filter });
     await until(() => toView.length);
-    const row = printed.split("\n").find((line) => line.includes(`'${name}'`)) || "";
-    assert.equal(Number(row.split("│").at(-2)), Buffer.byteLength(JSON.stringify(toView[0])), name);
+    const row = printed.split("\n").find((line) => line.includes(`│ ${name} `)) || "";
+    // The harness's time of the last read has as many decimals as it happens to, so the sizes can differ by a few bytes.
+    const off = Number(row.split("│").at(-2)) - Buffer.byteLength(JSON.stringify(toView[0]));
+    assert.ok(Math.abs(off) < 8, `${name}: ${off}`);
   }
 });
 
