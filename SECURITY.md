@@ -29,7 +29,8 @@ repository. [What FinkyDeck sends where](docs/privacy.md) lists what leaves your
   links to, can still carry text from anyone who can write there. Run only issues you have read.
 - **Tests run the branch's code.** A project's `test` command runs code the session wrote, and so can its
   `lint` command, which runs on a dev task's commits before the tests. Both run in the test sandbox below,
-  which is a fence against accidents, not a virtual machine; where there is none, neither runs.
+  which is a fence against accidents, not a virtual machine; where there is none, neither runs. With
+  `review_beside_tests` the tests run, and can write to the worktree, while the reviewer reads it.
 - **The reviewer is optional.** The Codex, Claude or Copilot reviewer, when on, reads the change and returns
   findings. Codex runs in its read-only sandbox, told to ask for no approval no one could give. Claude runs in restricted mode with only Read, Grep and
   Glob, kept to the worktree, with no MCP servers and none of your own or the repository's settings files

@@ -69,6 +69,15 @@
    ]
   },
   {
+   "key": "review_beside_tests",
+   "scope": "deck",
+   "type": "bool",
+   "default": false,
+   "help": "Start a round's review with its tests, and stop the tests when the review sends the work back",
+   "group": "Work",
+   "apply": "live"
+  },
+  {
    "key": "skills_path",
    "scope": "deck",
    "type": "str",

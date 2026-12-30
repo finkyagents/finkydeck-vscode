@@ -4,6 +4,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- The deck setting `review_beside_tests`, off by default, starts a round's review together with its test run. A review
+  that sends the work back stops the tests and starts the revision, so slow tests no longer run to their end first. Work
+  is still Ready only once the tests have passed and the review is in, and the task's status says how far the tests are.
+  See [The review beside the tests](../docs/workflows.md#the-review-beside-the-tests).
 - A Projects board can name the single-select field that holds a ticket's area, in a `[board_area."<owner>/<number>"]`
   table of `config.toml`, and `GET /api/board` then gives each card's area. The board tab does not show areas yet, but
   says so when the board has no field of that name. See [Board area](../docs/settings.md#board-area).
