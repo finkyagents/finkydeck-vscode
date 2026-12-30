@@ -102,7 +102,7 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
     try {
       answer = await call("GET", "/api/signin/access", undefined, { timeout: CHECK_TIMEOUT });
     } catch (error) {
-      answer = { signed_in: true, expired: false, error: model.redact(error.message), projects: [] };
+      answer = { signed_in: true, expired: false, error: model.redact(model.messageOf(error)), projects: [] };
     }
     if (!latest() || !mine(key)) return;
     access = answer;
@@ -176,7 +176,7 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
     try {
       answer = await call("POST", "/api/signin");
     } catch (error) {
-      vscode.window.showErrorMessage(`GitHub sign-in did not start: ${error.message}`);
+      vscode.window.showErrorMessage(`GitHub sign-in did not start: ${model.messageOf(error)}`);
       return;
     }
     if (mine(key)) [signin, access, last.running] = [answer, null, null];
@@ -236,7 +236,7 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
       answer = await call("POST", "/api/signin/board", { private: scope.private });
     } catch (error) {
       changed();
-      vscode.window.showErrorMessage(`The board's sign-in did not start: ${model.redact(error.message)}`);
+      vscode.window.showErrorMessage(`The board's sign-in did not start: ${model.redact(model.messageOf(error))}`);
       return;
     }
     if (mine(key)) own = answer;
@@ -261,7 +261,7 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
       await commands.reloadConfig();
       return true;
     } catch (error) {
-      vscode.window.showErrorMessage(`The Client ID was not saved: ${model.redact(error.message)}`);
+      vscode.window.showErrorMessage(`The Client ID was not saved: ${model.redact(model.messageOf(error))}`);
       return false;
     }
   }
@@ -277,7 +277,7 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
     try {
       await commands.boardToken(token, () => deck() === key);
     } catch (error) {
-      vscode.window.showErrorMessage(`The token was not kept: ${model.redact(error.message)}`);
+      vscode.window.showErrorMessage(`The token was not kept: ${model.redact(model.messageOf(error))}`);
       return;
     }
     await offerAgain(key);
@@ -314,7 +314,7 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
       const out = await call("POST", "/api/signout/board");
       if (mine(key)) own = out;
     } catch (error) {
-      vscode.window.showErrorMessage(`The deck was not signed out of the board: ${model.redact(error.message)}`);
+      vscode.window.showErrorMessage(`The deck was not signed out of the board: ${model.redact(model.messageOf(error))}`);
     }
     changed();
   }
@@ -326,7 +326,7 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
     try {
       await commands.boardSignOut(() => deck() === key);
     } catch (error) {
-      vscode.window.showErrorMessage(`The sign-in for a personal account's board was not dropped: ${model.redact(error.message)}`);
+      vscode.window.showErrorMessage(`The sign-in for a personal account's board was not dropped: ${model.redact(model.messageOf(error))}`);
       return;
     }
     await told(key, to);
@@ -352,7 +352,7 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
     try {
       answer = await call("POST", "/api/app", { ...(org ? { org } : {}), ...(replacing ? { replace: true } : {}) });
     } catch (error) {
-      vscode.window.showErrorMessage(`The GitHub App was not created: ${model.redact(error.message)}`);
+      vscode.window.showErrorMessage(`The GitHub App was not created: ${model.redact(model.messageOf(error))}`);
       return;
     }
     if (answer && typeof answer.url === "string" && /^http:\/\/127\.0\.0\.1:[0-9]{1,5}\/$/.test(answer.url)) {
@@ -370,7 +370,7 @@ function create(context, { call, here, changed, deck, commands, signedIn = () =>
       const out = await call("POST", "/api/signout");
       if (mine(key)) [signin, access, last.running] = [out, null, null];
     } catch (error) {
-      vscode.window.showErrorMessage(`The deck was not signed out of GitHub: ${error.message}`);
+      vscode.window.showErrorMessage(`The deck was not signed out of GitHub: ${model.messageOf(error)}`);
     }
     changed();
   }

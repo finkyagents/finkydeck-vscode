@@ -68,7 +68,7 @@ function create(context, { deck, refresh }) {
       own.held = await deck.configGet();
       own.problem = "";
     } catch (error) {
-      own.problem = `The deck's settings could not be read: ${error.message}`;
+      own.problem = `The deck's settings could not be read: ${model.messageOf(error)}`;
     }
     post(own);
   }
@@ -114,7 +114,7 @@ function create(context, { deck, refresh }) {
       await deck.configSet(change);
       delete own.errors[id];
     } catch (error) {
-      own.errors[id] = error.message;
+      own.errors[id] = model.messageOf(error);
       return post(own);
     }
     // Start serves on finkydeck.url's port, so with the deck stopped the URL moves now; a running deck
@@ -140,7 +140,7 @@ function create(context, { deck, refresh }) {
       const answer = await deck.reloadConfig();
       if (answer) restart = { started: deck.started(), keys: Array.isArray(answer.restart) ? answer.restart.filter((k) => typeof k === "string") : [] };
     } catch (error) {
-      vscode.window.showWarningMessage(`Saved to config.toml, but the deck did not load it: ${error.message}`);
+      vscode.window.showWarningMessage(`Saved to config.toml, but the deck did not load it: ${model.messageOf(error)}`);
     }
     await load(own);
     await refresh();
@@ -167,7 +167,7 @@ function create(context, { deck, refresh }) {
     try {
       await deck.configRemoveProject(project);
     } catch (error) {
-      vscode.window.showErrorMessage(`The project was not removed: ${error.message}`);
+      vscode.window.showErrorMessage(`The project was not removed: ${model.messageOf(error)}`);
       return;
     }
     await reloadDeck(own);

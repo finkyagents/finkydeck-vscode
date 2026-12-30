@@ -74,8 +74,8 @@ async function call(method, route, sent = undefined, { timeout = method === "GET
     });
     if (response.status === 401 && i + 1 < tokens.length) continue; // refused before it did anything
     /** @type {any} */
-    const body = await response.json().catch((error) => {
-      if (error.name === "TimeoutError") throw error; // the answer began, and its end came too late
+    const body = await response.json().catch((/** @type {unknown} */ error) => {
+      if (typeof error === "object" && error && "name" in error && error.name === "TimeoutError") throw error; // the answer began, and its end came too late
       return {};
     });
     if (!response.ok) {
@@ -120,8 +120,9 @@ async function readState(again = true) {
   try {
     state = await call("GET", "/api/state");
   } catch (error) {
-    if (error.code !== "NO_TOKEN" && error.status !== 401) throw error;
-    if (error.code === "NO_TOKEN") {
+    const { code, status } = model.errorFields(error);
+    if (code !== "NO_TOKEN" && status !== 401) throw error;
+    if (code === "NO_TOKEN") {
       try {
         await fetch(deckUrl() + "/api/state", { signal: AbortSignal.timeout(3000) });
       } catch (reach) {
@@ -132,10 +133,10 @@ async function readState(again = true) {
     try {
       paired = again && signIn !== null && (await signIn.repair());
     } catch (problem) {
-      throw Object.assign(new Error(model.redact(`${error.message}. Pairing failed: ${problem.message}`)), { status: error.status, code: error.code });
+      throw Object.assign(new Error(model.redact(`${model.messageOf(error)}. Pairing failed: ${model.messageOf(problem)}`)), { status, code });
     }
     if (paired) return readState(false);
-    if (error.status === 401 && signIn && (await signIn.paired())) {
+    if (status === 401 && signIn && (await signIn.paired())) {
       throw Object.assign(new Error(`The deck at ${settings().url} does not know this window's sign-in, though ${settings().home} ` +
         "pairs it: that deck runs with another home folder (finkydeck.home), or run FinkyDeck: Reset sign-in"), { status: 401 });
     }
@@ -283,7 +284,7 @@ function activate(context) {
       state = await readState();
     } catch (error) {
       offline = model.offlineReason(error);
-      problem = error.message;
+      problem = model.messageOf(error);
     }
     if (generation !== asked) { // the window has moved since: ask the deck it is on now
       again = !disposed;
@@ -371,7 +372,7 @@ function activate(context) {
       fresh = await readState();
     } catch (error) {
       if (attaching.get(key) === asked) {
-        vscode.window.showErrorMessage(`Deck #${id} was not attached: the deck could not be read. ${model.redact(error.message)}`);
+        vscode.window.showErrorMessage(`Deck #${id} was not attached: the deck could not be read. ${model.redact(model.messageOf(error))}`);
       }
       return;
     }
@@ -466,7 +467,7 @@ function activate(context) {
       await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `${label} task #${task.id}…` },
         () => call("POST", `/api/task/${task.id}/${name}`, body));
     } catch (error) {
-      vscode.window.showErrorMessage(`Deck #${task.id}: ${error.message}`);
+      vscode.window.showErrorMessage(`Deck #${task.id}: ${model.messageOf(error)}`);
     }
     await refresh();
   }
@@ -495,7 +496,7 @@ function activate(context) {
       vscode.window.showInformationMessage("The deck's sign-in was reset. The old token no longer signs in.");
       await github.forgetBoard();
     } catch (error) {
-      vscode.window.showErrorMessage(`Deck: the sign-in was not reset: ${model.redact(error.message)}`);
+      vscode.window.showErrorMessage(`Deck: the sign-in was not reset: ${model.redact(model.messageOf(error))}`);
     }
     stream.restart();
     await refresh();
@@ -532,7 +533,7 @@ function activate(context) {
       try {
         await call("POST", `/api/${name}`);
       } catch (error) {
-        vscode.window.showErrorMessage(`Deck: ${error.message}`);
+        vscode.window.showErrorMessage(`Deck: ${model.messageOf(error)}`);
       }
       await refresh();
     });
