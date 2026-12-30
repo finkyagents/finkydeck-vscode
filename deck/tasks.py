@@ -425,7 +425,7 @@ def environment(outcome):
         return ""
     if outcome.get("failed") == "prepare":
         code = "" if outcome["code"] is None else f" (exit code {outcome['code']})"
-        twice = " twice" if outcome["attempts"] > 1 else ""
+        twice = " twice" if outcome.get("attempts", 1) > 1 else ""  # a saved result may not count them
         tail = "\n".join([line for line in outcome["output"].splitlines() if line.strip()][-10:])[-1000:]
         return (f"The project's `prepare` command, `{outcome['prepare']}`, failed{twice}{code}, so `{outcome['command']}` did not "
                 f"run. Once it is fixed, Retry runs both again. The last lines of its output:\n{tail}")
@@ -2582,7 +2582,8 @@ def hold_for_environment(cfg, task, why):
 
 def unchanged_for_rerun(cfg, task):
     """Hold a check that Retry runs again (`rerun`) unless the worktree still holds the round's commit and no change but
-    what the run that held the task left (`left`). Looked at just before the commands start, each time they do."""
+    what the run that held the task left (`left`). Looked at just before the commands start, each time they do. A check
+    whose command the project no longer has starts none, so nothing is left to run again."""
     done = "linted" if task["rerun"] == "linting" else "tested"
     why = moved_off(cfg, task, done)
     if not why and loose(cfg, task) not in ("", task.get("left", "")):
@@ -2590,6 +2591,8 @@ def unchanged_for_rerun(cfg, task):
                "a session that goes on from what is there now")
     if why:
         raise Hold(why)
+    if not cfg["projects"][task["project"]]["lint" if task["rerun"] == "linting" else "test"]:
+        del task["rerun"]
 
 
 def tests_file(task):
