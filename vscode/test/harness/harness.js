@@ -278,7 +278,8 @@
   let boardHidden = { count: Number(params.get("hidden")) || 0, widen: true };
   const saved = view === "board" && /^zz-[\w.-]+\.json$/.test(params.get("data") || "") ? fetch(params.get("data")).then((r) => r.json()).then((answer) => {
     rows = answer.items;
-    Object.assign(fields, answer.fields);
+    // A deck or a board without areas may not name the field at all: the made-up one must not stay.
+    Object.assign(fields, { area: null }, answer.fields);
     Object.assign(project, answer.project);
     harness.viewer = answer.viewer;
     boardNotice = answer.notice;

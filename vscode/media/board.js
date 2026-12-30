@@ -380,7 +380,7 @@
         el("span", { class: "num", text: row.number ? `#${row.number}` : "Draft" }),
         repo ? el("span", { class: "repo", title: row.repo, text: repo }) : null,
         kindText ? el("span", { class: "kind", text: kindText }) : null,
-        area ? el("span", { class: "chip area", title: area, text: area }) : null,
+        area ? el("span", { class: "chip area", role: "group", "aria-label": area, title: area, text: area }) : null,
         row.priority ? el("span", { class: "priority", "data-tone": priorityTone(row.priority) },
           icon(priorityIcon(row.priority)), el("span", { text: row.priority }), el("span", { class: "sr-only", text: "priority" })) : null),
       el("p", { class: "bcard-title", text: row.title }),
