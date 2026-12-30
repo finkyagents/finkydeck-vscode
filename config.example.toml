@@ -123,3 +123,7 @@ path = "~/projects/example"        # The project's git checkout
 # queued = "In progress"           # Run on a card, or a task queued for an issue
 # accepted = "In review"           # Accept opened the pull request
 # merged = "Done"                  # The pull request merged
+
+# The field that holds a ticket's area, one table per board; a board with no table has none.
+# [board_area."<owner>/<n>"]
+# field = ""                       # The board's single-select field that holds a ticket's area; empty: it has none

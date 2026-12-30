@@ -1148,6 +1148,16 @@
    "group": "Board status",
    "apply": "live",
    "pattern": "[^\\x00-\\x1f\\x7f]{1,100}"
+  },
+  {
+   "key": "field",
+   "scope": "board_area",
+   "type": "str",
+   "help": "The board's single-select field that holds a ticket's area; empty: it has none",
+   "group": "Board area",
+   "apply": "live",
+   "pattern": "(?:[^\\x00-\\x1f\\x7f]{1,100})?",
+   "default": ""
   }
  ],
  "values": {
@@ -1181,7 +1191,8 @@
    "acme/1": {
     "queued": "Doing"
    }
-  }
+  },
+  "board_area": {}
  },
  "path": "/opt/deck-home/config.toml",
  "exists": true,

@@ -26,7 +26,7 @@ CODE = Path(__file__).resolve().parents[1]  # the folder that holds the deck's c
 
 class Setting(NamedTuple):
     key: str            # a dotted key ("labels.blocked") is a key of a table in its scope
-    scope: str          # deck, project or board_status
+    scope: str          # deck, project, board_status or board_area
     type: str           # int, str, bool, choice or list (of text)
     default: object
     help: str           # one line, shown in the Settings tab and in config.toml
@@ -256,9 +256,12 @@ SCHEMA = (
             pattern=FIELD),
     Setting("accepted", "board_status", "str", "In review", "Accept opened the pull request", "Board status", pattern=FIELD),
     Setting("merged", "board_status", "str", "Done", "The pull request merged", "Board status", pattern=FIELD),
+    # The field that holds a ticket's area, which each board names for itself: [board_area."<owner>/<n>"]
+    Setting("field", "board_area", "str", "", "The board's single-select field that holds a ticket's area; empty: it has none",
+            "Board area", pattern=rf"(?:{FIELD})?"),
 )
 SETTINGS = {(item.scope, item.key): item for item in SCHEMA}
-SCOPES = ("deck", "project", "board_status")
+SCOPES = ("deck", "project", "board_status", "board_area")
 # The tables a dotted key lives in, per scope, nested ones by their dotted path: labels and agents.claude for
 # the deck, workflows for a project. TOP has only the outer ones.
 TABLES = {scope: {".".join(item.key.split(".")[:depth]) for item in SCHEMA if item.scope == scope
@@ -285,6 +288,11 @@ def nest(scope, flat):
         if value != "" or not tables:
             inner[last] = value
     return out
+
+
+def deck_part(raw):
+    """What a parsed config.toml sets for the deck itself: all but the tables of the other scopes."""
+    return {key: value for key, value in raw.items() if key not in ("projects", "board_status", "board_area")}
 
 
 def defaults(scope):
@@ -317,7 +325,7 @@ def deep(base, over):
 
 ROLE_DEFAULTS = {role: {item.key.partition(".")[2]: item.default for item in SCHEMA
                         if item.scope == "deck" and item.key.partition(".")[0] == role} for role in ROLES}
-DEFAULTS = defaults("deck") | ROLE_DEFAULTS | {"board_status": {}}  # board_status: the option names config.toml changes
+DEFAULTS = defaults("deck") | ROLE_DEFAULTS | {"board_status": {}, "board_area": {}}  # both only what config.toml names
 PROJECT = defaults("project") | ROLE_DEFAULTS | {"agents": DEFAULTS["agents"]}  # a project that sets none runs the deck's
 STATUS = {item.key: item.default for item in SCHEMA if item.scope == "board_status"}
 
@@ -327,6 +335,7 @@ TAKES = {"night": 'two times, "HH:MM-HH:MM", or empty', "branch_prefix": "letter
          "remote": "a git remote's name", "path": "a folder", "labels": "a label of 1 to 50 characters, with no comma",
          "workflows": "a skill's name (lower case letters, digits and -), or empty", "board_fields": "a field's name",
          "queued": "a Status option's name", "accepted": "a Status option's name", "merged": "a Status option's name",
+         "field": "a field's name, or empty",
          "worker.model": "a model's name or id, or empty", "reviewer.model": "a model's name or id, or empty",
          "worker.effort": "an effort such as high, or empty", "reviewer.effort": "an effort such as high, or empty",
          "reviewer.recheck_effort": "an effort such as high, or empty",
@@ -435,9 +444,9 @@ def migrate(raw):
 def problems_of(raw):
     """Every problem with a parsed config.toml, one sentence each: unknown keys and bad values."""
     raw = migrate(copy.deepcopy(raw))
-    deck = {key: value for key, value in raw.items() if key not in ("projects", "board_status")}
-    return (scope_problems("deck", deck, "config.toml") + project_problems(raw.get("projects", {}))
-            + board_status_problems(raw.get("board_status", {})))
+    return (scope_problems("deck", deck_part(raw), "config.toml") + project_problems(raw.get("projects", {}))
+            + board_table_problems("board_status", raw.get("board_status", {}))
+            + board_table_problems("board_area", raw.get("board_area", {})))
 
 
 def scope_problems(scope, table, where):
@@ -489,17 +498,21 @@ def project_problems(projects):
     return found
 
 
-def board_status_problems(table):
-    """The problems with [board_status] and its [board_status."<owner>/<n>"] tables."""
+def board_table_problems(scope, table):
+    """The problems with [board_status] or [board_area] and its tables for one board each, such as
+    [board_status."<owner>/<n>"]. Only board_status has settings for every board too."""
     if not isinstance(table, dict):
-        return ["board_status is a table"]
-    found = scope_problems("board_status", {key: value for key, value in table.items() if not isinstance(value, dict)},
-                           "[board_status]")
+        return [f"{scope} is a table"]
+    every = {key: value for key, value in table.items() if not isinstance(value, dict)}
+    if every and scope == "board_area":
+        found = ['[board_area] has one table per board, [board_area."<owner>/<number>"], and no setting for every board']
+    else:
+        found = scope_problems(scope, every, f"[{scope}]")
     for key, values in table.items():
         if isinstance(values, dict):
             if not BOARD.fullmatch(key):
-                found.append(f'[board_status."{key}"] names a board as "<owner>/<number>" or "<owner>/repo:<name>"')
-            found += scope_problems("board_status", values, f'[board_status."{key}"]')
+                found.append(f'[{scope}."{key}"] names a board as "<owner>/<number>" or "<owner>/repo:<name>"')
+            found += scope_problems(scope, values, f'[{scope}."{key}"]')
     return found
 
 
@@ -606,7 +619,7 @@ def load(raw=None):
     for name, project in raw.get("projects", {}).items():
         for key in set(RETIRED) & set(project):
             print(f"Project {name}: '{key}' is ignored; {RETIRED[key]}", file=sys.stderr, flush=True)
-    flat = flatten("deck", {key: value for key, value in raw.items() if key not in ("projects", "board_status")}, "")
+    flat = flatten("deck", deck_part(raw), "")
     deck = nest("deck", flat)
     tables = {table: deep(DEFAULTS[table], deck.pop(table, {})) for table in TOP["deck"]}
     deck_roles = {role: DEFAULTS[role] | own for role, own in own_roles(flat).items()}
@@ -626,7 +639,8 @@ def load(raw=None):
                                    "reached": reached(str(path), merged["remote"])}
     # GitHub logins ignore case, and the board names its boards in lower case.
     board_status = {key.lower() if isinstance(value, dict) else key: value for key, value in raw.get("board_status", {}).items()}
-    return DEFAULTS | deck | tables | deck_roles | {"board_status": board_status, "projects": projects}
+    board_area = {key.lower(): value for key, value in raw.get("board_area", {}).items()}
+    return DEFAULTS | deck | tables | deck_roles | {"board_status": board_status, "board_area": board_area, "projects": projects}
 
 
 def night(cfg):
@@ -700,7 +714,7 @@ def header_root(text):
 
 def foreign_sections(text):
     """The [table] sections of config.toml that are not the deck's, kept as written, and their roots."""
-    known = {"projects", "board_status", *TABLES["deck"]}
+    known = {"projects", "board_status", "board_area", *TABLES["deck"]}
     sections, roots, current = [], set(), None
     for row in text.splitlines():
         found = HEADER.fullmatch(row)
@@ -720,7 +734,7 @@ def render(raw, text=""):
     and the rest as commented defaults, each with its help. Keys the deck does not know are kept: those
     of a [table] of their own as written in `text`, the rest as parsed. Free comments are not kept."""
     sections, roots = foreign_sections(text)
-    deck = {key: value for key, value in raw.items() if key not in ("projects", "board_status")}
+    deck = deck_part(raw)
     flat = flatten("deck", {key: value for key, value in deck.items() if key in TABLES["deck"] or ("deck", key) in SETTINGS}, "")
     out = ["# FinkyDeck's settings. Every setting is optional; the commented values are the defaults.",
            "# VS Code's FinkyDeck: Settings tab edits this file, and comments other than these are not kept.", ""]
@@ -732,7 +746,7 @@ def render(raw, text=""):
             group = item.group
             out += ["", f"# {group}"] if group != "Work" else [f"# {group}"]
         out.append(line(item, flat))
-    other = kept({key: value for key, value in deck.items() if key not in roots}, {*TABLES["deck"], *(k for _, k in SETTINGS)})
+    other = kept({key: value for key, value in deck.items() if key not in roots}, {*TABLES["deck"], *(k for s, k in SETTINGS if s == "deck")})
     if other:
         out += ["", "# Not settings of the deck; kept as they were", *other]
     projects = raw.get("projects") or {}
@@ -754,14 +768,26 @@ def render(raw, text=""):
             "[board_status]" if top else "# [board_status]"]
     out += [line(item, table) for item in status_keys]
     out += kept(top, set(STATUS))
-    for key, values in table.items():
-        if isinstance(values, dict):
-            out += ["", f"[board_status.{toml_string(key)}]"]
-            out += [line(item, values) for item in status_keys if item.key in values]
-            out += kept(values, set(STATUS))
+    out += board_tables("board_status", table)
+    area = raw.get("board_area") or {}
+    out += ["", "# The field that holds a ticket's area, one table per board; a board with no table has none."]
+    loose = kept({key: value for key, value in area.items() if not isinstance(value, dict)}, ())
+    out += ["[board_area]", *loose] if loose else []  # no setting, but load says so and names it
+    out += board_tables("board_area", area) or ['# [board_area."<owner>/<n>"]', line(SETTINGS["board_area", "field"], {})]
     if sections:
         out += ["", "# Not settings of the deck; kept as they were", *sections]
     return "\n".join(out) + "\n"
+
+
+def board_tables(scope, table):
+    """Lines for the tables a scope has for one board each, with what they set; one that sets nothing is left out."""
+    out, known = [], [item for item in SCHEMA if item.scope == scope]
+    for key, values in table.items():
+        if isinstance(values, dict) and values:
+            out += ["", f"[{scope}.{toml_string(key)}]"]
+            out += [line(item, values) for item in known if item.key in values]
+            out += kept(values, {item.key for item in known})
+    return out
 
 
 TEMPLATE = render({})  # what `deck init` writes: every setting at its default, commented out
@@ -864,6 +890,9 @@ def rewrite(change, roles=dict):
             raise ValueError(f"{path} is not valid TOML ({error}); fix it by hand first") from None
         if not isinstance(raw.get("projects", {}), dict) or not all(isinstance(p, dict) for p in raw.get("projects", {}).values()):
             raise ValueError(f"{path}: projects is a table of [projects.<name>] blocks; fix it by hand first")
+        for scope in ("board_status", "board_area"):
+            if not isinstance(raw.get(scope, {}), dict):
+                raise ValueError(f"{path}: {scope} is a table; fix it by hand first")
         migrate(raw)
         change(raw)
         for project in raw.get("projects", {}).values():
@@ -884,7 +913,7 @@ def rewrite(change, roles=dict):
 
 def scope_table(raw, scope, project=None, board=None, create=False):
     """The table of raw a scope's setting lives in: the top level, a project's block, or a board's
-    [board_status] table."""
+    [board_status] or [board_area] table."""
     if scope == "deck":
         return raw
     if scope == "project":
@@ -892,8 +921,8 @@ def scope_table(raw, scope, project=None, board=None, create=False):
         if not isinstance(project, str) or project not in projects:
             raise ValueError(f"There is no project named {project}")
         return projects[project]
-    table = raw.setdefault("board_status", {})
-    if board in (None, ""):
+    table = raw.setdefault(scope, {})
+    if board in (None, "") and scope == "board_status":
         return table
     if not isinstance(board, str) or not BOARD.fullmatch(board):
         raise ValueError('A board is named "<owner>/<number>" or "<owner>/repo:<name>"')
@@ -1022,7 +1051,8 @@ def risks(project):
 
 
 def values_of(raw):
-    """What config.toml sets, by scope and dotted key: {deck, projects: {name: ...}, board_status: {"": ..., key: ...}}.
+    """What config.toml sets, by scope and dotted key: {deck, projects: {name: ...}, board_status: {"": ..., key: ...},
+    board_area: {key: ...}}.
     Values the deck does not know are left out."""
     def known(scope, table):
         try:
@@ -1032,11 +1062,13 @@ def values_of(raw):
         return {key: value for key, value in flat.items() if (scope, key) in SETTINGS}
     raw = migrate(copy.deepcopy(raw))
     status = raw.get("board_status") if isinstance(raw.get("board_status"), dict) else {}
-    return {"deck": known("deck", {key: value for key, value in raw.items() if key not in ("projects", "board_status")}),
+    area = raw.get("board_area") if isinstance(raw.get("board_area"), dict) else {}
+    return {"deck": known("deck", deck_part(raw)),
             "projects": {name: known("project", project) for name, project in (raw.get("projects") or {}).items()
                          if isinstance(project, dict)} if isinstance(raw.get("projects"), dict) else {},
             "board_status": {"": known("board_status", {k: v for k, v in status.items() if not isinstance(v, dict)})}
-            | {key.lower(): known("board_status", values) for key, values in status.items() if isinstance(values, dict)}}
+            | {key.lower(): known("board_status", values) for key, values in status.items() if isinstance(values, dict)},
+            "board_area": {key.lower(): known("board_area", values) for key, values in area.items() if isinstance(values, dict)}}
 
 
 def cached_boards():

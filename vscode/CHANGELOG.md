@@ -4,6 +4,9 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- A Projects board can name the single-select field that holds a ticket's area, in a `[board_area."<owner>/<number>"]`
+  table of `config.toml`, and `GET /api/board` then gives each card's area. The board tab does not show areas yet, but
+  says so when the board has no field of that name. See [Board area](../docs/settings.md#board-area).
 - Board cards are easier to scan: the number, kind and priority on one line, then the title, then one status line that
   says in words where the card stands, such as **Waits on you · task #41** or **Blocked by #12**, where a task was only a
   number in a badge. A card's size, and its issue type where it has a kind, are now only in its drawer. **Compact

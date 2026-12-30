@@ -876,13 +876,39 @@ def view(cfg, key):
     # kind_labels: the label Run puts on a card it runs as research, dev or decision. done_status: the
     # Status a merge sets on this board ([board_status] merged), where a closed issue's card belongs. destinations:
     # where a Run of each kind on each repository's issues may work, for the question before it.
-    return {"project": entry["project"], "fields": entry["fields"], "kind_labels": tasks.kind_labels(cfg),
+    said = [notice_of(entry["fields"] or {}), area_notice(cfg, key, entry["fields"])]
+    return {"project": entry["project"], "fields": (entry["fields"] or {}) | {"area": found.area}, "kind_labels": tasks.kind_labels(cfg),
             "destinations": {repo: {kind: tasks.destinations(cfg, repo, kind) for kind in tasks.RUN_KINDS} for repo in found.projects},
             "done_status": status_name(cfg, key, "merged"),
             "items": [decorate(cfg, row, entry, found) for row in entry["items"].values()],
             "synced": entry["synced"], "stale": stale(entry), "error": entry["error"], "hidden": hidden(key, entry),
             "signin": read_by(entry),
-            "notice": notice_of(entry["fields"] or {}), "partial": bool((entry["fields"] or {}).get("cut"))}
+            "notice": " ".join(filter(None, said)), "partial": bool((entry["fields"] or {}).get("cut"))}
+
+
+def area_name(cfg, key):
+    """The field that config's [board_area."<owner>/<n>"] says holds a ticket's area on a board; "" where it names none, and
+    on an issues board, which has no fields. Read when a board is answered, so a change of it takes no read of GitHub."""
+    return "" if issue_board.repo_of(key) else ((cfg.get("board_area") or {}).get(key) or {}).get("field", "")
+
+
+def area_field(cfg, key, fields):
+    """The board's area field among its single-select fields, or None."""
+    name = area_name(cfg, key)
+    return next((field for field in (fields or {}).get("selects") or [] if field["name"] == name), None)
+
+
+def area_notice(cfg, key, fields):
+    """What a board says when it has no field named as its area field: the setting, and the fields it could name, those
+    that hold no Status, Size or Priority. Nothing while a copy from an earlier version does not list its fields."""
+    name, fields = area_name(cfg, key), fields or {}
+    if not name or "selects" not in fields or area_field(cfg, key, fields):
+        return ""
+    taken = {(fields.get(held) or {}).get("id") for held in ("status", "size", "priority")}
+    free = [f'"{field["name"]}"' for field in fields["selects"] if field["id"] not in taken]
+    could = f"It could be {' or '.join(filter(None, (', '.join(free[:-1]), free[-1])))}." if free else "It has no field that could hold it."
+    return (f'No area is shown: [board_area."{key}"] in config.toml names the field "{name}", and this board has no '
+            f"single-select field of that name. {could}")
 
 
 def hidden(key, entry):
@@ -920,10 +946,11 @@ class Lookups(NamedTuple):
     projects: dict  # repos
     working: dict  # open_tasks
     states: dict  # states_of
+    area: dict | None  # area_field
 
 
 def lookups(cfg, entry, all_tasks):
-    return Lookups(repos(cfg), open_tasks(cfg, all_tasks), states_of(entry))
+    return Lookups(repos(cfg), open_tasks(cfg, all_tasks), states_of(entry), area_field(cfg, entry["project"]["key"], entry["fields"]))
 
 
 def flow(cfg, row, task, states):
@@ -983,7 +1010,7 @@ def refusal(cfg, row, task, found):
 
 def decorate(cfg, row, entry, found=None):
     """A row with the deck project its repository maps to, the open task working it, what a client may
-    do with the card, and where it stands as a ticket (flow). `found` is lookups() of this
+    do with the card, its area, and where it stands as a ticket (flow). `found` is lookups() of this
     board, which a caller that decorates many of its rows builds once and passes for each."""
     found = found or lookups(cfg, entry, tasks.load_all())
     project = found.projects.get((row.get("repo") or "").lower())
@@ -994,6 +1021,8 @@ def decorate(cfg, row, entry, found=None):
         # answers each issue's value, which the board could neither explain nor change.
         row = row | {"priority": None, "priority_id": None}
     row = row | {"project": project, "board": entry["project"]["key"], "kind": tasks.kind_name(cfg, row.get("labels"))}
+    area = (row.get("selects") or {}).get(found.area["name"]) if found.area else None
+    row |= {"area": area and area["name"], "area_id": area and area["id"]}
     return row | {"task": {"id": task["id"], "state": task["state"], "state_label": tasks.state_label(task),
                            "waiting": bool(tasks.waiting(task)), "rate_limited": bool(task.get("rate_limited")),
                            "review_hold": bool(task.get("review_hold"))} if task else None,
