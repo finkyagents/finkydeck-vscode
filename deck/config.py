@@ -1084,16 +1084,19 @@ def values_of(raw):
 
 
 def cached_boards():
-    """The boards the deck has read, from its copies in <home>/boards: their key, title and Status options,
-    for the Settings tab's Board status choices."""
+    """The boards the deck has read, from its copies in <home>/boards: their key, title, Status options and the names of
+    their single-select fields, for the Settings tab's Board status and Board area choices. The names are None for a copy
+    an earlier version saved, which does not list the fields."""
     found = []
     for path in sorted((HOME / "boards").glob("*.json")) if (HOME / "boards").is_dir() else ():
         try:
             entry = json.loads(path.read_text(encoding="utf-8"))
             project = entry["project"]
-            options = [option["name"] for option in ((entry.get("fields") or {}).get("status") or {}).get("options") or []]
-            if BOARD.fullmatch(str(project.get("key", ""))) and all(isinstance(name, str) for name in options):
-                found.append({"key": project["key"], "title": str(project.get("title") or ""), "statuses": options})
+            fields = entry.get("fields") or {}
+            options = [option["name"] for option in (fields.get("status") or {}).get("options") or []]
+            selects = [field["name"] for field in fields["selects"]] if "selects" in fields else None
+            if BOARD.fullmatch(str(project.get("key", ""))) and all(isinstance(name, str) for name in [*options, *(selects or ())]):
+                found.append({"key": project["key"], "title": str(project.get("title") or ""), "statuses": options, "selects": selects})
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
     return found
@@ -1101,7 +1104,7 @@ def cached_boards():
 
 def get():
     """`deck config get --json`: the schema, what config.toml sets, its path, the problems with it and the
-    boards whose Status options are known. Reads only the file; the deck need not run."""
+    boards whose Status options and fields are known. Reads only the file and those copies; the deck need not run."""
     path = HOME / "config.toml"
     raw, problems = {}, []
     if path.is_file():

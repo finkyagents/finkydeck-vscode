@@ -27,7 +27,7 @@
   }
 
   function where(field) {
-    return field.scope === "project" ? { project: field.where } : field.scope === "board_status" && field.where ? { board: field.where } : {};
+    return field.scope === "project" ? { project: field.where } : field.where ? { board: field.where } : {};
   }
 
   function change(field, value, text) {
@@ -48,10 +48,12 @@
     if (field.type === "choice") {
       // Unset, a list with an entry for the default shows that entry, even when the default is one of the options too.
       const byDefault = field.choices.includes("");
-      const shown = draft ?? (!field.set && byDefault ? "" : field.text);
+      // Text typed while this field was still a text box may be none of the options: show what is saved.
+      const shown = field.choices.includes(draft) ? draft : !field.set && byDefault ? "" : field.text;
+      const unset = field.deckText ? `The deck's (${field.deckText})` : field.defaultText ? `Default (${field.defaultText})` : "None";
       const select = el("select", { ...common, class: "input" },
         field.choices.map((choice) => el("option", { value: choice, selected: shown === choice,
-                                                     text: choice === "" ? (field.deckText ? `The deck's (${field.deckText})` : `Default (${field.defaultText})`)
+                                                     text: choice === "" ? unset : choice === field.gone ? `${choice} (not on the board)`
                                                        : choice === field.defaultText && !byDefault ? `${choice} (default)` : choice })));
       select.addEventListener("change", () => change(field, select.value === "" ? null : select.value, select.value));
       return select;
@@ -127,13 +129,25 @@
     return section("projects", "Projects", { count: view.projects.length, body: [el("div", { class: "row-tools" }, add), body] });
   }
 
+  function boardCard(board, id, note = null) {
+    return el("article", { class: "project", "aria-labelledby": id },
+      el("header", { class: "project-head" },
+        el("h3", { id }, icon("project"), el("span", { text: board.title }), el("code", { class: "setting-key", text: board.key }))),
+      note, grid(board.fields));
+  }
+
+  function areaSection() {
+    const cards = view.boardArea.map((board) => boardCard(board, `area-${board.key}`));
+    return section("board-area", "Board area", { body: [
+      el("p", { class: "muted lead" }, "The field that holds a ticket's area, such as Docs, Engine or Art. Each Projects board names its own, or none."),
+      cards.length ? cards : el("p", { class: "muted" }, "Open a Projects board once, and its single-select fields show here to choose from."),
+    ] });
+  }
+
   function boardSection() {
     const { all, boards } = view.boardStatus;
-    const cards = boards.map((board) => el("article", { class: "project", "aria-labelledby": `board-${board.key}` },
-      el("header", { class: "project-head" },
-        el("h3", { id: `board-${board.key}` }, icon("project"), el("span", { text: board.title }), el("code", { class: "setting-key", text: board.key }))),
-      board.known ? null : el("p", { class: "muted" }, "The deck has not read this board yet; open it once to choose from its Status options."),
-      grid(board.fields)));
+    const cards = boards.map((board) => boardCard(board, `board-${board.key}`, board.known ? null
+      : el("p", { class: "muted" }, "The deck has not read this board yet; open it once to choose from its Status options.")));
     return section("board-status", "Board status", { body: [
       el("p", { class: "muted lead" }, "The Status a task sets on its board card as it moves on. Every board uses these, unless one sets its own below."),
       el("div", { class: "project" }, el("h3", {}, icon("globe"), el("span", { text: "All boards" })), grid(all)),
@@ -170,7 +184,7 @@
         el("div", {}, el("p", { text: "config.toml has problems the deck refuses to start with:" }),
           el("ul", { class: "problems" }, view.problems.map((p) => el("li", { text: p }))))) : null,
       el("h2", { class: "part", text: "Deck" }), deckSections(),
-      projectsSection(), boardSection(), extensionSection()]);
+      projectsSection(), boardSection(), areaSection(), extensionSection()]);
   }
 
   window.addEventListener("message", (event) => {
@@ -184,7 +198,7 @@
 
   function findError(id) {
     const fields = [...view.deck.flatMap((g) => g.fields), ...view.projects.flatMap((p) => p.fields),
-                    ...view.boardStatus.all, ...view.boardStatus.boards.flatMap((b) => b.fields)];
+                    ...view.boardStatus.all, ...[...view.boardStatus.boards, ...view.boardArea].flatMap((b) => b.fields)];
     const found = fields.find((f) => f.id === id);
     return found ? found.error : "";
   }

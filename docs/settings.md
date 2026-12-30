@@ -12,8 +12,8 @@ lists every deck setting it has, with its default and a one-line help. It is gen
 
 ## Changing `config.toml`
 
-- **In VS Code:** **FinkyDeck: Settings** (**Settings** under **More** in the sidebar) opens a tab with four parts: Deck,
-  Projects, Board status and Extension. A field saves when you change it. A refused value shows its
+- **In VS Code:** **FinkyDeck: Settings** (**Settings** under **More** in the sidebar) opens a tab with five parts: Deck,
+  Projects, Board status, Board area and Extension. A field saves when you change it. A refused value shows its
   reason under the field and nothing is written.
 - **From a terminal:** `python3 -m deck config get` prints the file's path and its problems;
   `python3 -m deck config set '{"scope": "deck", "key": "max_parallel", "value": 4}'` changes one value
@@ -600,7 +600,13 @@ case, so two tables whose names differ only in case are refused.
 field = "Part"
 ```
 
-Or from a terminal, as the Settings tab does not show this one:
+The Settings tab lists each Projects board under **Board area**, with the single-select fields the deck last read from
+it, and **None**. The fields your settings name as the board's Status, Priority and Size (`board_fields`) are not
+offered. A board whose fields the deck has not read yet has a text box instead: open the board once to choose from its
+fields, or type the name. A saved name that is no longer a field of the board is marked **not on the board**, and stays
+until you change it.
+
+Or from a terminal:
 
 ```sh
 python3 -m deck config set '{"scope": "board_area", "board": "octo-org/3", "key": "field", "value": "Part"}'

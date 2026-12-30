@@ -240,9 +240,9 @@ parent is left to close.
 ## A ticket's area
 
 A Projects board can have a single-select field for the part of the project a ticket belongs to, with options such as
-Docs, Engine and Art. Name that field for the board under [Board area](settings.md#board-area), and
-[the API](api.md#the-board) gives each card's area, and can set, change or clear it. That writes this one field of the
-card and nothing else: no label, no assignee and no Status. The deck reads the card and the board's fields again first.
+Docs, Engine and Art. Choose that field for the board in the Settings tab, under
+[Board area](settings.md#board-area), and [the API](api.md#the-board) gives each card's area, and can set, change or
+clear it. That writes this one field of the card and nothing else: no label, no assignee and no Status. The deck reads the card and the board's fields again first.
 When the card has another area than the one the caller saw, the field was renamed or removed on GitHub, or the field you
 named is the one that holds the Status, the deck says so and writes nothing. The board tab does not show or set areas
 yet.
