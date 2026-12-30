@@ -118,8 +118,10 @@ def run(case, tree):
         while tools.running(path):
             time.sleep(0.02)
         result = json.loads(path.read_text(encoding="utf-8"))
-    prepare = steps[0][0] if case.prepare and steps else None
-    if len(steps) < (2 if case.prepare else 1):  # prepare failed, or the command could not be started
+    failed = result["failed"] == "prepare"
+    # A prepare step that fails runs once more, so it can be two of the steps.
+    prepare = sum(step[0] for step in (steps if failed else steps[:-1] or steps)) if case.prepare and steps else None
+    if failed or len(steps) < (2 if case.prepare else 1):  # prepare failed, or the command could not be started
         return Run(prepare, None, result["code"], "", result["output"], "")
     whole, stdout = asked.call_args.args[0], steps[-1][2]
     before = sum(len(text) for step in steps[:-1] for text in step[2:])  # prepare's output comes first

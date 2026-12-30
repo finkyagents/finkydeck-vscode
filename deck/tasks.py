@@ -417,6 +417,29 @@ def run_outcome(result):
         return None
 
 
+def environment(outcome):
+    """Why a lint or test run whose result is `outcome` holds its task: what failed was the run's environment, a prepare
+    step or a network the command does not have, which no change to the code mends. "" for any other result."""
+    if not isinstance(outcome, dict) or outcome.get("passed") is not False:
+        return ""
+    if outcome.get("failed") == "prepare":
+        twice = "" if outcome["code"] is None else f" twice (exit code {outcome['code']})"
+        tail = "\n".join([line for line in outcome["output"].splitlines() if line.strip()][-10:])[-1000:]
+        return (f"The project's `prepare` command, `{outcome['prepare']}`, failed{twice}, so `{outcome['command']}` did not "
+                f"run. Once it is fixed, Retry runs both again. The last lines of its output:\n{tail}")
+    if outcome.get("network"):
+        return (f"`{outcome['command']}` failed, and its output says \"{outcome['network']}\". It runs without a network: "
+                "packages it needs belong in the project's `prepare` command, which has one. Once that is fixed, Retry "
+                "runs both again; if the change is at fault, Send back gives the worker the failure.")
+    return ""
+
+
+def held_by_environment(task):
+    """Whether the task is held for what `environment` says of its round's lint or test run."""
+    result = {"linting": lint_file, "testing": tests_file}.get(task.get("held_from"))
+    return task["state"] == "held" and result is not None and bool(environment(run_outcome(result(task))))
+
+
 def test_run(task):
     """What the deck's own test run of this round showed, or None before it has run."""
     return run_outcome(tests_file(task))
@@ -2585,6 +2608,9 @@ def test_summary(cfg, task):
                 "is known of its result yet: do not take the tests to pass. You do not need to run it.") if with_tests(task) else ""
     result = json.loads(tests_file(task).read_text(encoding="utf-8"))
     # Only what the deck itself observed. The output is written by code under review, so it stays out.
+    if environment(result):
+        return (f"\n\nThe deck could not test these commits: the environment `{result['command']}` runs in failed. Nothing is "
+                "known of the tests, so do not take them to pass. You do not need to run them.")
     if not result["passed"]:  # the review was cut short or failed, and starts again after tests that ran beside it
         return (f"\n\nThe deck ran `{result['command']}` on these commits and it failed (exit code {result['code']}). "
                 "The author is told so with your findings. You do not need to run it again.")
@@ -2794,11 +2820,18 @@ def findings_note(findings, task):
             "checks the revision against these findings and any request from the owner.\n" + json.dumps(findings, indent=1))
 
 
+def failure(outcome):
+    """What a failed lint or test run ran and how that ended, for the note of the round that fixes it."""
+    ran = f"`{outcome['command']}`"
+    if outcome.get("failed") == "prepare":
+        ran = f"`{outcome['prepare']}`, which prepares for {ran},"
+    return f"The deck ran {ran} on your commits and it failed (exit code {outcome['code']})."
+
+
 def tests_note(outcome, kept):
     """The note of a revision round that fixes a failed test run; `kept`: kept_answers of the round that failed."""
     tail = "\n".join(outcome["output"].splitlines()[-80:])
-    return (f"\nThe deck ran `{outcome['command']}` on your commits and it failed "
-            f"(exit code {outcome['code']}). Fix the cause and rewrite {REPORT}.{kept} "
+    return (f"\n{failure(outcome)} Fix the cause and rewrite {REPORT}.{kept} "
             f"The last lines of its output:\n{tail}")
 
 
@@ -2813,7 +2846,7 @@ def failed_note(cfg, task, outcome):
 def lint_note(outcome, kept):
     """The note of a revision round that fixes a failed lint run; `kept`: kept_answers of the round that failed."""
     tail = "\n".join(outcome["output"].splitlines()[-80:])
-    return (f"\nThe deck ran `{outcome['command']}` on your commits and it failed (exit code {outcome['code']}). "
+    return (f"\n{failure(outcome)} "
             "Fix the cause of each problem it reports. Where a rule is wrong for one line, suppress it on that line "
             "with the rule's code and a one-line reason: the deck counts every suppression and shows it to the owner. "
             f"Change no test, lint configuration or workflow to make it pass. Rewrite {REPORT} for the whole change.{kept} "
@@ -2834,6 +2867,11 @@ def revises(cfg, task):
     """Whether failed tests or the reviewer's findings start another round without asking the owner: only an automatic
     round can, and the rounds a failed lint run started use up none of review_rounds."""
     return task["round"] - task.get("lint_fixes", 0) < cfg["review_rounds"] and not sent_back(task)
+
+
+def tests_revise(cfg, task):
+    """Whether this round's failed tests start another round: not when their environment failed, which holds the task."""
+    return revises(cfg, task) and not environment(test_run(task))
 
 
 def lint_revises(cfg, task):
@@ -2859,10 +2897,12 @@ def came_with(cfg, task):
 
 
 def revise(cfg, task, note=""):
-    """Send ready work back for one revision round at any point. A new session gets what the
+    """Send ready work back for one revision round at any point, or work held because the environment of its lint or test
+    run failed, which may be the change's doing after all. A new session gets what the
     work came to you with (the failed lint run or test run, or the findings of this round's review) and what
     you say. The round is linted, tested and reviewed like any other, then comes back to you whatever they show."""
-    require(task, "ready")
+    if not held_by_environment(task):
+        require(task, "ready")
     if not work(task).is_dir():
         raise Hold("The task's worktree is gone, so there is no branch to revise")
     note = note.strip()
@@ -2878,6 +2918,7 @@ def revise(cfg, task, note=""):
         said = "The owner read the work and sent it back. Follow this request wherever it differs from the task or findings:"
         about = f"\n{said}{quote_note(note)}\n{about}"
     task["revision"] = about
+    task.pop("reason", None)
     save(task)
 
 
@@ -3139,6 +3180,8 @@ def end_tests(task):
         return "\nThe deck stopped its test run on these commits when that review came in, so the tests have no result."
     outcome = json.loads(result.read_text(encoding="utf-8"))
     keep_tests(task, outcome)
+    if environment(outcome):  # not the worker's to fix; the next round's run holds the task if it fails so again
+        return "\nThe deck could not test these commits: the environment its tests run in failed. That is not yours to fix."
     return "" if outcome["passed"] else tests_note(outcome, "")
 
 
@@ -3202,6 +3245,8 @@ def step_linting(cfg, task):
                     "head": task["head"], "skipped": bool(outcome.get("skipped"))}
     if outcome["passed"]:
         after_lint(cfg, task)
+    elif why := environment(outcome):
+        raise Hold(why)
     elif not lint_revises(cfg, task):
         task["state"] = "ready"  # yours to judge, before the tests and the review spend their time on it
     else:
@@ -3220,13 +3265,16 @@ def step_testing(cfg, task):
     result = tests_file(task)
     if tools.running(result):
         return
-    if not result.exists():  # the deck restarted in the middle of a test run
-        begin_tests(cfg, task)
+    if not result.exists():  # the deck restarted in the middle of a test run, or Retry runs them again (run_again)
+        # The project may have stopped testing since.
+        (begin_tests if cfg["projects"][task["project"]]["test"] else after_tests)(cfg, task)
         return
     outcome = json.loads(result.read_text(encoding="utf-8"))
     keep_tests(task, outcome)
     if outcome["passed"]:
         after_tests(cfg, task)
+    elif why := environment(outcome):
+        raise Hold(why)
     elif not revises(cfg, task):
         task["state"] = "ready"  # yours to judge; the card shows the tests failing
     else:
@@ -3357,8 +3405,9 @@ def move(cfg, task, run):
 def move_started(cfg, task, run):
     """move for a task whose work has started."""
     unreviewed = held_without_review(task)
-    # Failed tests of a task whose review is waiting start a revision, or past the last round only hand it over.
-    hands_over = (unreviewed or failed_while_waiting(task)) and not revises(cfg, task)
+    # Failed tests of a task whose review is waiting start a revision. Past the last round they only hand it over, and
+    # where their environment failed they hold it: neither needs a slot.
+    hands_over = (unreviewed or failed_while_waiting(task)) and not tests_revise(cfg, task)
     if unreviewed:
         if hands_over or run["slots"] > 0:  # its tests have ended, so it gave its slot up
             run["slots"] -= not hands_over
@@ -4125,10 +4174,25 @@ def finished_result(task):
     return True
 
 
+def run_again(cfg, task):
+    """Retry a task held by its environment: the next pass runs `prepare` and the lint or test command again, with no
+    session. A worktree that has left the round's commit keeps it held, and the next Retry starts a session there."""
+    linting = task["held_from"] == "linting"
+    why = moved_off(cfg, task, "linted" if linting else "tested")
+    (lint_file if linting else tests_file)(task).unlink()  # else the next pass would read it, and hold the task again
+    task.pop("lint" if linting else "tests", None)
+    if why:
+        task["reason"] = why
+    else:
+        task["state"] = task["held_from"]
+
+
 def retry(cfg, task):
     require(task, "held")
     halt_stray(cfg, task)
-    if finished_result(task):
+    if held_by_environment(task):
+        run_again(cfg, task)
+    elif finished_result(task):
         # The round's review, lint run or test run is done; only what came after it (stopping the
         # earlier session for the next round) failed. The next pass reads the result again.
         task["state"] = task["held_from"]

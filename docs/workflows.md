@@ -31,7 +31,7 @@ skips that step. Only development tasks are linted. The deck pushes nothing befo
 | *Reviewer* reviewing | The reviewer reads the change and the test result. With [`review_beside_tests`](#the-review-beside-the-tests) the tests still run meanwhile | **Reject** |
 | Ready for you | The report, the findings and the diff are on the task's page. This does not say that tests passed or ran | **Accept** opens a pull request; **Send back** asks for another round; **Reject** drops the task |
 | *Worker* replied | A decision's first turn, or a tickets command, ended with words for you | Answer in the session; **Close task**; **Reject** |
-| Held | Something needs a person; the reason is shown, most often with the command that fixes it | **Retry** once it is fixed; **Reject** |
+| Held | Something needs a person; the reason is shown, most often with the command that fixes it | **Retry** once it is fixed; **Reject**. Work held because [the environment of its lint or test run failed](#when-the-environment-fails) can also be sent back |
 | PR open | The deck follows the pull request's checks, and whether it conflicts with its base | **Merge**; **Resolve** a conflict; **Fix checks** |
 | Merged | The pull request merged | **Cut tickets** on a spec, when the project names a tickets skill |
 | Rejected | You rejected the task, or its pull request was closed without a merge | Nothing more: the branch is still there |
@@ -131,6 +131,24 @@ itself while the task has run fewer rounds than `review_rounds`, lint rounds not
 the work comes to you as Ready, with the failed run or the findings. **Send back** on Ready work starts one
 more round with your note and what the work came with: the failed lint run or tests, or the findings (see [Work](settings.md#work)).
 
+### When the environment fails
+
+A lint or test run can fail for a reason no change to the code mends. The deck then holds the task and starts no
+round, also past the last one:
+
+| What failed | What the deck does |
+|---|---|
+| The project's `prepare` command | It runs `prepare` once more. If that passes, the lint or test command runs. If it fails again, the task is held with the last lines of its output. A `prepare` that could not start or ran out of the run's time is not run again: the task is held at once |
+| The `lint` or `test` command, with `ENOTFOUND`, `EAI_AGAIN`, `Could not resolve host` or uv's ``Failed to fetch: ` `` in its output | It holds the task. These commands run without a network, so what they need from one belongs in `prepare`, which has it |
+
+Any other failure starts a round as above. The code under test writes that output, so the deck uses such a text only to
+hold a task, never to pass a run.
+
+- **Retry** runs `prepare` and the command again on the same commit, without a session. If the worktree has moved to
+  another commit since, the task stays held, and the next **Retry** starts a session there.
+- **Send back** gives the failure to the worker in a new round, for when the change is at fault after all, such as a
+  test that looks up a host.
+
 ### The review beside the tests
 
 Where the tests are slow and the review often sends work back, set `review_beside_tests = true` (see
@@ -141,6 +159,7 @@ Where the tests are slow and the review often sends work back, set `review_besid
 | The review sends the work back while the tests run | It stops that test run and what it started, and starts the revision round. The round has no test result, and the task's page says that its tests were stopped |
 | The review approves, or starts no revision, while the tests run | The task goes on as *Running tests*, and is Ready only once they have ended. **Accept** is refused until then |
 | The tests fail while the review runs | The review finishes, and one revision round gets the failed run and the findings |
+| [The environment of the tests fails](#when-the-environment-fails) | The review finishes. If it sends the work back, the round gets its findings and is told that the commits could not be tested. Otherwise the task is held, and **Retry** runs the tests again and keeps the review. A task whose review still waits to start is held at once |
 | The review waits for the reviewer's usage window | The tests go on. If they fail before it starts, the revision round starts without a review, or past the last round the work comes to you |
 | The reviewer cannot start, or its review fails, while the tests run | The task is held. If the tests then fail, the revision round starts without a review, once a slot is free. Past the last round the work comes to you, with no slot needed |
 | The deck restarts | What had not ended starts again on the same commit |

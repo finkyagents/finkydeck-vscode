@@ -181,12 +181,12 @@ def role_for(cfg, task):
                          else (tasks.tests_file, tasks.revises))
         outcome = None if tools.running(result(task)) else tasks.run_outcome(result(task))
         failed = isinstance(outcome, dict) and outcome.get("passed") is False
-        return "worker" if failed and again(cfg, task) else None
+        return "worker" if failed and again(cfg, task) and not tasks.environment(outcome) else None
     if task["state"] != "reviewing" or tools.running(tasks.review_file(task)):
         return None
     if not tasks.review_file(task).is_file():
         if tasks.failed_while_waiting(task):
-            return "worker" if tasks.revises(cfg, task) else None
+            return "worker" if tasks.tests_revise(cfg, task) else None
         return "reviewer"
     try:
         review = tools.read_review(tasks.review_file(task))
@@ -380,7 +380,8 @@ def allowed(task, cfg=None):
     if (state == "merged" and task["kind"] == "spec" and not task.get("tickets_task") and cfg
             and cfg["projects"].get(task["project"], {}).get("workflows", {}).get("tickets")):
         found.append("cut")
-    found += [name for name, states in (("accept", ("ready",)), ("revise", ("ready",)), ("merge", ("pr_open",)), ("retry", ("held",)),
+    sent_back = ("ready", "held") if tasks.held_by_environment(task) else ("ready",)
+    found += [name for name, states in (("accept", ("ready",)), ("revise", sent_back), ("merge", ("pr_open",)), ("retry", ("held",)),
                                         ("close", ("answered",)),
                                         ("reject", ("queued", "working", "linting", "testing", "reviewing", "ready", "held",
                                                     "answered")))

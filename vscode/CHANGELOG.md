@@ -4,6 +4,12 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- A task whose lint or test run failed on its environment is held, where the worker was sent to fix what it could not.
+  A `prepare` command that fails is run once more, and holds the task if it fails again. A `lint` or `test` command that
+  could not look up a host or fetch a package holds it too: those commands run without a network, so what they download
+  belongs in `prepare`. **Retry** then runs the checks again on the same commit without starting a session, and
+  **Send back** still gives the failure to the worker. See
+  [When the environment fails](../docs/workflows.md#when-the-environment-fails).
 - A large board answers a little sooner when you group it by epic: laying out a made-up board of 2,000 cards takes about a
   third of the time it did, and little more than half as much is sent to its tab.
 - The deck setting `review_beside_tests`, off by default, starts a round's review together with its test run. A review
