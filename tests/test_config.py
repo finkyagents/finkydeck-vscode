@@ -233,6 +233,17 @@ class ConfigTest(DeckTest):
             with self.assertRaisesRegex(ValueError, f"{scope} is a table.*fix it by hand first"):
                 config.set_value("deck", "max_parallel", 4)
 
+    def test_one_board_has_one_area_table_whatever_the_case_of_its_name(self):
+        twice = '[board_area."Acme/1"]\nfield = "Part"\n[board_area."acme/1"]\nfield = "Topic"\n'
+        self.write_config(twice)
+        why = r'\[board_area."acme/1"\] and \[board_area."Acme/1"\] name one board'
+        with self.assertRaisesRegex(ValueError, why):
+            config.load()
+        for value in ("Track", None):
+            with self.assertRaisesRegex(ValueError, why, msg=value):
+                config.set_value("board_area", "field", value, board="acme/1")
+        self.assertEqual((config.HOME / "config.toml").read_text(encoding="utf-8"), twice)
+
     def test_two_projects_may_not_take_their_issues_from_one_repository(self):
         raw = {"projects": {"a": {"path": "~/a", "issues_repo": "o/Plans"}, "b": {"path": "~/b", "issues_repo": "o/plans"}}}
         self.assertEqual(config.problems_of(raw), ["[projects.a] and [projects.b] both take their issues from o/plans; "

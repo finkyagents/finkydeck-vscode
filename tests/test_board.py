@@ -846,16 +846,18 @@ class BoardTest(ProjectTest):
         name, cards, notice = self.areas()
         self.assertEqual((name, cards), (None, {5: (None, None), 6: (None, None)}))
         self.assertEqual(notice, 'No area is shown: [board_area."acme/1"] in config.toml names the field "Topic", and this board '
-                                 'has no single-select field of that name. It could be "Part" or "Platform".')
+                                 'has no single-select field of that name. It could be "Status", "Size", "Part" or "Platform".')
         self.assertEqual(self.rows()[5]["priority"], "High")  # the notice is not the one for a board read without its Priority
         with patch.object(board, "MAX_PAGES", 1):  # beside what else the board says
             self.github.page = 1
             board.sync("acme/1", full=True)
         self.assertRegex(self.areas()[2], r"^The deck read only .* No area is shown: ")
-        self.github.selects = {}  # a board with its Status and Size alone has none to offer
+        self.github.selects = {}  # a field that holds the Status or the Size can be named too
         self.github.page = 100
         board.sync("acme/1", full=True)
-        self.assertTrue(self.areas()[2].endswith("It has no field that could hold it."), self.areas()[2])
+        self.assertTrue(self.areas()[2].endswith('It could be "Status" or "Size".'), self.areas()[2])
+        self.cfg["board_area"] = {"acme/1": {"field": "Size"}}
+        self.assertEqual(self.areas()[0], "Size")
 
     def test_an_area_field_renamed_on_github_is_named_in_the_notice_until_the_setting_follows(self):
         self.area_board()
@@ -865,13 +867,26 @@ class BoardTest(ProjectTest):
         github.selects = {"Track": ["Docs", "Engine", "Art"]}
         github.items["PVTI_5"]["fieldValues"]["nodes"].pop()
         github.pick(5, "Track", "Engine")
-        github.updated = github.items["PVTI_5"]["content"]["updatedAt"] = "2099-01-01T00:01:00Z"
-        board.sync("acme/1")
+        github.updated = "2099-01-01T00:01:00Z"  # a rename moves the board's update time and no card's
+        github.calls.clear()
+        board.sync("acme/1", cfg=self.cfg)
+        self.assertEqual(github.ops(), ["BoardStamp", "BoardSchema", "BoardSchema", "BoardStamp", "BoardItems"])
         name, cards, notice = self.areas()
         self.assertEqual((name, cards[5]), (None, (None, None)))
-        self.assertIn('It could be "Track".', notice)
+        self.assertIn('It could be "Status", "Size" or "Track".', notice)
         self.cfg["board_area"] = {"acme/1": {"field": "Track"}}
         self.assertEqual(self.areas(), ("Track", {5: ("Engine", "o_Engine"), 6: (None, None)}, ""))
+        # With the fields as they were, a new update time costs one read of them, and only the changed cards are read.
+        github.updated = "2099-01-01T00:02:00Z"
+        github.calls.clear()
+        board.sync("acme/1", cfg=self.cfg)
+        self.assertEqual(github.ops(), ["BoardStamp", "BoardSchema", "BoardItems"])
+        # A board that names no area field reads the items alone.
+        self.cfg["board_area"] = {}
+        github.updated = "2099-01-01T00:03:00Z"
+        github.calls.clear()
+        board.sync("acme/1", cfg=self.cfg)
+        self.assertEqual(github.ops(), ["BoardStamp", "BoardItems"])
 
     def test_two_boards_of_one_deck_name_different_area_fields(self):
         self.area_board()
