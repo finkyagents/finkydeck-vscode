@@ -123,6 +123,11 @@ class RunTest(unittest.TestCase):
         self.assertIn("no cache", run.stderr)
         self.assertIn("prepare failed", probe.row(self.case("x", "y"), run))
 
+    def test_a_prepare_that_passes_the_second_time_is_not_taken_for_the_command(self):
+        flaky = f"test -e {self.folder}/tried || {{ echo no cache; touch {self.folder}/tried; exit 3; }}; echo fetched"
+        run = probe.run(self.case("echo ran", flaky), self.repo)
+        self.assertEqual((run.code, run.stdout, run.kept), (0, "ran\n", "mixed"))
+
     def test_a_run_writes_the_table_the_samples_and_what_was_left_then_removes_its_worktree(self):
         clean = [self.case("mkdir .venv; touch .venv/x left.txt")]
         planted = [probe.Case("planted", "cat planted.py", "", "text"), self.case("pwd; echo $TMPDIR $HOME")]
