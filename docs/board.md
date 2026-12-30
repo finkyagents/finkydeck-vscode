@@ -113,6 +113,9 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   - **Compact spacing** puts the cards closer together, so that more fit in the tab. They say the same, in the same
     order.
 
+A board of a couple of thousand cards can be searched and grouped as a small one is. Each change draws the whole tab
+again, so on a board that large a change of grouping can take a moment.
+
 ## Acting on a card
 
 - **Move:** drag a card to another column, or focus it and press `M` (**Move to**), or `Alt+←` and
