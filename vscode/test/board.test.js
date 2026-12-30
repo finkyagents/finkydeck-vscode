@@ -1625,8 +1625,8 @@ const states = [
   { ...mine(8), title: "Has parts", sub: { total: 3, completed: 1 } }];
 const stateFields = { status: day.fields.status, priority: { options: ["Urgent", "High", "Medium", "Low"].map((name, n) => ({ id: `p${n}`, name })) } };
 const stateTasks = [work({ id: 41, waiting: true }), work({ id: 42, issue: 3, state: "testing", state_label: "Running tests" })];
-async function carded(/** @type {any} */ t, /** @type {any} */ saved = {}, /** @type {any} */ project = {}, /** @type {any[]} */ rows = states, /** @type {any} */ wiring = {}) {
-  const answer = { ...soloBoard(...rows), fields: stateFields };
+async function carded(/** @type {any} */ t, /** @type {any} */ saved = {}, /** @type {any} */ project = {}, /** @type {any[]} */ rows = states, /** @type {any} */ wiring = {}, /** @type {any} */ fields = stateFields) {
+  const answer = { ...soloBoard(...rows), fields };
   const board = await filtering(t, () => ({ ...answer, project: { ...answer.project, ...project } }), saved, { state: () => ({ tasks: stateTasks, projects: [], runner: {} }), ...wiring });
   const text = (/** @type {any} */ node) => (node ? node.textContent.replace(/\s+/g, " ").trim() : "");
   const part = (/** @type {number} */ number, /** @type {string} */ name) => board.at(`card-PVTI_${number}`).within().find((/** @type {any} */ node) => node.attributes.class === name);
@@ -1661,6 +1661,55 @@ test("a focused card's name says what its lines show, and its drawer still has t
   await board.settle();
   assert.match(board.root.textContent.replace(/\s+/g, " "), /Type Bug Priority Medium Size M/);
   assert.ok(board.at("drawer-pr-90"));
+});
+
+// A board that names an area field, whose cards are in the areas given: null is a card with none.
+const LONG_AREA = "Documentation, tutorials and translated release notes";
+const areaFields = { ...stateFields, area: { id: "a", name: "Area", options: ["Docs", "Engine", LONG_AREA].map((name, n) => ({ id: `a${n}`, name })) } };
+const inAreas = (/** @type {any[]} */ rows, /** @type {(string | null)[]} */ ...areas) => rows.map((row, n) => ({ ...row, area: areas[n] || null }));
+const areaChips = (/** @type {any} */ card) => card.within().filter((/** @type {any} */ node) => /\barea\b/.test(node.attributes.class || ""));
+
+test("a card shows its area as one chip, with the whole name in its text, its title and the card's name, and none where it has none", async (t) => {
+  const board = await carded(t, {}, {}, inAreas(states, "Engine", null, null, LONG_AREA), {}, areaFields);
+  assert.deepEqual([1, 2, 4].map((n) => board.line(n)[0]), ["#1 Implementation Engine Low priority", "#2 Research Urgent priority", `#4 ${LONG_AREA} High priority`]);
+  assert.deepEqual([1, 2, 4].map((n) => areaChips(board.at(`card-PVTI_${n}`)).map((/** @type {any} */ chip) => [chip.textContent, chip.attributes.title, chip.attributes["data-tone"]])),
+    [[["Engine", "Engine", undefined]], [], [[LONG_AREA, LONG_AREA, undefined]]]);
+  assert.equal(board.at("card-PVTI_1").attributes["aria-label"], "#1 Ready to start, Implementation, Engine area, Low priority, Ready");
+  assert.equal(board.at("card-PVTI_2").attributes["aria-label"], "#2 A session asks, Research, Urgent priority, Waits on you · task #41");
+});
+
+test("the drawer lists a card's area after its priority, No area where it has none, and nothing on a board without the field", async (t) => {
+  const facts = async (/** @type {any} */ board, /** @type {number} */ number) => {
+    board.at(`card-PVTI_${number}`).on.click();
+    await board.settle();
+    return board.root.within().find((/** @type {any} */ node) => node.attributes.class === "facts").textContent.replace(/\s+/g, " ");
+  };
+  const board = await carded(t, {}, {}, inAreas(states, "Engine"), {}, areaFields);
+  assert.match(await facts(board, 1), /Priority Low Area Engine Assignees/);
+  assert.match(await facts(board, 3), /Priority Medium Area No area Size M/);
+  assert.doesNotMatch(await facts(await carded(t), 3), /area/i);
+});
+
+test("a card keeps its area chip grouped by epic and by readiness", async (t) => {
+  const under = { number: 8, title: "Has parts" };
+  const rows = inAreas(states, "Engine").map((row) => (row.number === 1 ? { ...row, parent: under } : row));
+  for (const filter of [{ group: "epic" }, { group: "epic", readiness: true }]) {
+    const board = await carded(t, { filter }, {}, rows, {}, areaFields);
+    assert.deepEqual(areaChips(board.at("card-PVTI_1")).map((/** @type {any} */ chip) => chip.textContent), ["Engine"], JSON.stringify(filter));
+  }
+});
+
+// What the page holds of an element, with its attributes in the order they were set.
+const markup = (/** @type {any} */ node) => (typeof node === "string" ? node
+  : `<${node.tag}${Object.entries(node.attributes).map(([name, value]) => ` ${name}="${value.replace(/\n/g, "&#10;")}"`).join("")}>${node.children.map(markup).join("")}</${node.tag}>`);
+
+test("a board without an area field draws the cards of fixtures/board-cards.html, one to a line, to the byte", async (t) => {
+  const saved = fs.readFileSync(path.join(__dirname, "fixtures", "board-cards.html"), "utf8").trimEnd().split(/\r?\n/);
+  // As a deck from before areas answers, and as one does whose board names no area field.
+  for (const [rows, fields] of [[states, stateFields], [inAreas(states), { ...stateFields, area: null }]]) {
+    const board = await carded(t, {}, {}, /** @type {any[]} */ (rows), {}, fields);
+    assert.deepEqual(states.map((row) => markup(board.at(`card-${row.item}`))), saved);
+  }
 });
 
 test("a card names its repository where the board's cards come from several, with the owner where two share a name", async (t) => {
