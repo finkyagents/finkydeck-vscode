@@ -4705,13 +4705,14 @@ class ReviewBesideTestsTest(ProjectTest):
         self.fake.test_runs = [1]
         task = self.begin()
         self.fake.end(tasks.tests_file(task))
+        self.cfg["review_rounds"] = 1  # past the last round nothing starts, so no agent is needed
+        self.assertIsNone(web.role_for(self.cfg, task))
+        self.cfg["review_rounds"] = 3
         self.assertEqual(web.role_for(self.cfg, task), "worker")
         web.hold_missing(self.cfg, {"codex": "Codex is signed out"})
         task, = self.tick("done")
         task, = self.tick("done")
         self.assertEqual((task["state"], task["round"], self.fake.reviews), ("working", 2, []))
-        self.cfg["review_rounds"] = 2  # past the last round nothing starts, so no agent is needed
-        self.assertIsNone(web.role_for(self.cfg, task | {"state": "reviewing", "beside": 2, "review_hold": "waits"}))
 
     def test_a_review_that_failed_holds_the_task_and_retry_keeps_the_test_run(self):
         task = self.begin()
