@@ -1013,15 +1013,67 @@ class BoardTest(ProjectTest):
         self.set_area(6, "o_Phone", None)
         self.assertEqual((self.github.chosen(6, "Platform"), self.github.chosen(6, "Part")), ("Phone", "Docs"))
 
-    def test_an_area_field_that_also_holds_the_status_or_size_keeps_the_card_whole_when_it_cannot_be_read_again(self):
+    def test_an_area_field_that_also_holds_the_size_keeps_the_card_whole_when_it_cannot_be_read_again(self):
         self.named_area_board()
-        for field, option, seen, name in (("Status", "s_ready", "s_backlog", "Ready"), ("Size", "z_l", None, "L")):
-            with self.subTest(field):
-                self.cfg["board_area"] = {"acme/1": {"field": field}}
-                before = set(board.CACHE["acme/1"]["items"]["PVTI_5"])
-                row = board.as_picked("acme/1", board.CACHE["acme/1"]["items"]["PVTI_5"], field, {"id": option, "name": name})
-                self.assertEqual((row[field.lower()], row["selects"][field], set(row)), (name, {"id": option, "name": name}, before))
-                self.assertEqual(self.set_area(5, option, seen)[field.lower()], name)
+        self.cfg["board_area"] = {"acme/1": {"field": "Size"}}
+        before = board.CACHE["acme/1"]["items"]["PVTI_5"]
+        row = board.as_picked("acme/1", before, "Size", {"id": "z_l", "name": "L"})
+        self.assertEqual((row["size"], row["selects"]["Size"], set(row)), ("L", {"id": "z_l", "name": "L"}, set(before)))
+        self.assertEqual(self.set_area(5, "z_l", None)["size"], "L")
+
+    def test_the_status_field_named_as_the_area_field_is_not_written(self):
+        self.named_area_board()
+        self.cfg["board_area"] = {"acme/1": {"field": "Status"}}
+        for option in ("s_ready", None):
+            with self.subTest(option=option), self.assertRaisesRegex(tools.Hold, "holds the board's Status"):
+                self.set_area(5, option, "s_backlog")
+        self.assertEqual((self.writes(), self.github.status(5), self.rows()[5]["status"]), ([], "Backlog", "Backlog"))
+
+    def test_of_two_overlapping_area_writes_that_saw_the_same_area_one_is_refused(self):
+        self.named_area_board()
+        both, answers = threading.Barrier(2), []
+        real = board.write_field
+
+        def write_field(*given):
+            """Holds a write until the other request is at its own, which it reaches only if it was let past the check."""
+            with contextlib.suppress(threading.BrokenBarrierError):
+                both.wait(1)
+            real(*given)
+
+        def request(option):
+            try:
+                self.set_area(5, option, "o_Engine")
+                answers.append("written")
+            except tools.Hold as refused:
+                answers.append(str(refused))
+
+        with patch("deck.board.write_field", write_field):
+            threads = [threading.Thread(target=request, args=(option,)) for option in ("o_Docs", "o_Art")]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(10)
+        self.assertEqual(len(self.writes()), 1, answers)
+        self.assertEqual(sorted(answer == "written" for answer in answers), [False, True], answers)
+
+    def test_a_move_made_while_an_area_is_written_stays_when_the_card_cannot_be_read_again(self):
+        self.named_area_board()
+        board.sync("acme/1", full=True)
+        real = board.write_field
+
+        def write_field(target, name, field, chosen):
+            real(target, name, field, chosen)
+            if name == "area":  # after the area request read the card, and before its read of it again
+                board.move(self.cfg, "PVTI_5", "s_ready")
+                self.github.fail.add("BoardItem")
+
+        with patch("deck.board.write_field", write_field):
+            answered = self.set_area(5, "o_Docs", "o_Engine")
+        shown = self.rows()[5]
+        for row in (answered, shown):
+            self.assertEqual((row["status"], row["status_id"], row["selects"]["Part"]["name"], row["selects"]["Status"]["name"]),
+                             ("Ready", "s_ready", "Docs", "Ready"))
+        self.assertEqual(shown["area"], "Docs")
 
     def test_two_boards_of_one_deck_name_different_area_fields(self):
         self.area_board()
