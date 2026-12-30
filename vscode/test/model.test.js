@@ -987,6 +987,18 @@ test("a board of 2,000 cards is laid out without reading them all again for each
   }
 });
 
+test("a board of 2,000 cards is laid out without reading them all again for each Status column", () => {
+  const { rows, fields: big } = bigBoard();
+  // Columns with no cards in them: what is read for each must not grow with the board's cards.
+  const options = [...big.status.options, ...Array.from({ length: 200 }, (_, i) => ({ id: `spare-${i}`, name: `Spare ${i}` }))];
+  const wide = { ...big, status: { ...big.status, options } };
+  for (const filter of GROUPINGS) {
+    const read = elementsRead(() => model.boardView(rows, filter, { fields: wide }));
+    // Measured at 54 to 116 a card. All cards again for each of 200 columns is 200 more, and so is each band's.
+    assert.ok(read < 150 * rows.length, `${JSON.stringify(filter)}: ${read / rows.length} a card`);
+  }
+});
+
 test("each band of a board of 2,000 cards holds its own epic's cards, in the order of the board's columns", () => {
   const { rows, fields: big } = bigBoard();
   const view = model.boardView(rows, { group: "epic", finished: true, allDone: true, laneDone: ["none"] }, { fields: big, laneDoneShown: 2000 });

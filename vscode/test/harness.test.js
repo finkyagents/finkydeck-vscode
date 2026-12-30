@@ -4,6 +4,7 @@
 "use strict";
 
 const test = require("node:test");
+const { execFileSync } = require("node:child_process");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -183,6 +184,17 @@ test("the harness's board of 2,000 cards opens, searches and changes its groupin
   assert.deepEqual([all.shown, all.lanes, found.shown, cardsIn(found)[0].number], [2000, null, 1, 1500]);
   assert.ok(grouped.lanes.length > 50 && grouped.folded, "it has many bands, and epics that are finished");
   assert.ok(all.needs, "some of its tasks need you");
+});
+
+test("the board timings give the size of the message the harness's board is sent", async () => {
+  const printed = execFileSync(process.execPath, [path.join(__dirname, "board-timings.js"), "200"], { encoding: "utf8" });
+  for (const [name, filter] of [["Status", {}], ["Epic", { group: "epic" }]]) {
+    const { toView, send } = page("board", "?cards=200");
+    send({ command: "ready", filter });
+    await until(() => toView.length);
+    const row = printed.split("\n").find((line) => line.includes(`'${name}'`)) || "";
+    assert.equal(Number(row.split("│").at(-2)), Buffer.byteLength(JSON.stringify(toView[0])), name);
+  }
 });
 
 test("the harness draws the task page", async () => {
