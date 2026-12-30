@@ -255,8 +255,10 @@
     return given;
   }
 
-  // The project to name on a task's row: none where the deck has one alone.
-  const tagOf = (task) => (colours.size > 1 ? task.project : "");
+  // Only a deck with several projects names them: a finished task can still carry one the deck no longer has.
+  const several = () => model.projects > 1;
+  // The project to name on a task's row.
+  const tagOf = (task) => (several() ? task.project : "");
 
   // Which task of which project a row is, then `status`. Hidden from a screen reader, which has both in the title's name.
   function standing(task, status) {
@@ -329,7 +331,7 @@
   // Rows in one list, or in one for each project where they are of several.
   function grouped(list) {
     const names = inOrder(list.map((task) => task.project));
-    if (names.length < 2) return el("ul", { class: "tasks" }, list.map(row));
+    if (!several() || names.length < 2) return el("ul", { class: "tasks" }, list.map(row));
     return names.map((name) => {
       const own = list.filter((task) => task.project === name);
       return el("div", { class: "task-group" }, el("div", { class: "group-line", "data-colour": colours.get(name), "aria-hidden": "true" }),
