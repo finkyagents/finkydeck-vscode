@@ -182,9 +182,11 @@ function fence(text, language = "text") {
 // (slow), or it gives no good answer. Only a refused connection means stopped: on this machine a closed port refuses
 // at once, so a call that times out had one that is open. A missing token says nothing about the port: the caller
 // checks the port itself (extension.js readState).
+/** @param {unknown} error */
 function offlineReason(error) {
-  const code = error && (error.code || (error.cause && error.cause.code));
-  return code === "ECONNREFUSED" ? "stopped" : error && error.name === "TimeoutError" ? "slow" : "unanswering";
+  const thrown = typeof error === "object" && error ? error : {};
+  const code = errorFields(thrown).code || errorFields("cause" in thrown ? thrown.cause : undefined).code;
+  return code === "ECONNREFUSED" ? "stopped" : "name" in thrown && thrown.name === "TimeoutError" ? "slow" : "unanswering";
 }
 
 // What to show for a caught value: JavaScript can throw anything, not only an Error.
@@ -198,15 +200,16 @@ function messageOf(error) {
 // The fields the extension reads from a caught value: the system's or its own `code`, the deck's `status` and `body`, a
 // form's `fields`, a command's output. One of another type than its reader expects is left out.
 /** @param {unknown} error
- *  @returns {{ code?: string, status?: number, body?: Record<string, unknown>, fields?: Record<string, unknown>, stderr?: unknown, stdout?: unknown }} */
+ *  @returns {{ code?: string, status?: number, body?: Record<string, unknown>, fields?: Record<string, unknown>, stderr?: string, stdout?: string }} */
 function errorFields(error) {
   if (typeof error !== "object" || !error) return {};
   /** @type {{ code?: unknown, status?: unknown, body?: unknown, fields?: unknown, stderr?: unknown, stdout?: unknown }} */
   const { code, status, body, fields, stderr, stdout } = error;
   const record = (/** @type {unknown} */ value) => (value && typeof value === "object" ? /** @type {Record<string, unknown>} */ (value) : undefined);
+  const text = (/** @type {unknown} */ value) => (typeof value === "string" ? value : undefined);
   return {
-    code: typeof code === "string" ? code : undefined, status: typeof status === "number" ? status : undefined,
-    body: record(body), fields: record(fields), stderr, stdout,
+    code: text(code), status: typeof status === "number" ? status : undefined,
+    body: record(body), fields: record(fields), stderr: text(stderr), stdout: text(stdout),
   };
 }
 

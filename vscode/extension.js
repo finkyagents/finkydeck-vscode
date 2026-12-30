@@ -74,8 +74,8 @@ async function call(method, route, sent = undefined, { timeout = method === "GET
     });
     if (response.status === 401 && i + 1 < tokens.length) continue; // refused before it did anything
     /** @type {any} */
-    const body = await response.json().catch((error) => {
-      if (error.name === "TimeoutError") throw error; // the answer began, and its end came too late
+    const body = await response.json().catch((/** @type {unknown} */ error) => {
+      if (model.offlineReason(error) === "slow") throw error; // the answer began, and its end came too late
       return {};
     });
     if (!response.ok) {

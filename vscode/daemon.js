@@ -27,7 +27,7 @@ const stays = () => true; // a command for whichever deck the window is on as it
 const REVIVE_WAIT = 5000; // ms a window waits before it starts a deck again: a Force stop elsewhere removes deck.pid by then
 
 // Why a command failed: what it printed to stderr, or else the error's own message.
-const commandError = (/** @type {unknown} */ error) => String(model.errorFields(error).stderr || model.messageOf(error)).trim();
+const commandError = (/** @type {unknown} */ error) => (model.errorFields(error).stderr || model.messageOf(error)).trim();
 
 // finkydeck.startTimeoutSeconds: how long Start and Stop wait for the deck to answer, or to let go of its port.
 function startSeconds() {
@@ -173,7 +173,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
   // running deck for it, for rows of its own, and one refresh should not have GitHub asked twice. A checkout from before
   // --no-access refuses it, and is asked for the report without it.
   const doctorReport = () => deckCommand(["doctor", "--json", "--no-access"]).catch((error) => {
-    if (!/unrecognized arguments: --no-access/.test(String(error.stderr))) throw error;
+    if (!/unrecognized arguments: --no-access/.test(model.errorFields(error).stderr || "")) throw error;
     return deckCommand(["doctor", "--json"]);
   });
 
@@ -840,7 +840,7 @@ function create(context, { call, readState, settings, changed, signIn }) {
       /** @type {any} */
       let said = null;
       try {
-        said = JSON.parse(String(model.errorFields(error).stdout || ""));
+        said = JSON.parse(model.errorFields(error).stdout || "");
       } catch {
         // not the deck's JSON: the command did not run
       }
