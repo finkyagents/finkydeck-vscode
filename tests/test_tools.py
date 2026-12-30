@@ -513,6 +513,27 @@ class CommandTest(ToolsTest):
         os.kill(int((folder / "two").read_text(encoding="utf-8")), 0)  # the other run goes on
         self.assertTrue(tools.running(folder / "two.json"))
 
+    @unittest.skipIf(sys.platform == "win32", "a POSIX shell's pid; test_windows checks Windows' Job Objects")
+    def test_stopping_a_test_run_ends_what_its_earlier_prepare_command_left_running(self):
+        folder = Path(self.temp.name)
+        result, helper, ran = folder / "tests-1.json", folder / "helper", folder / "ran"
+        # The prepare command ends, and the helper it started goes on in its process group.
+        prepare = shlex.join(["sh", "-c", 'sleep 30 >/dev/null 2>&1 & echo $! > "$0"', str(helper)])
+        command = shlex.join(["sh", "-c", 'echo > "$0"; sleep 30', str(ran)])
+        with patch.object(system, "sandboxed", lambda rules, args: args):  # macOS nests no sandbox
+            tools.start_tests(self.repo, command, result, prepare=prepare, timeout=60)
+            self.addCleanup(tools.stop_tests, result)
+            deadline = time.time() + 5
+            while not ran.exists() and time.time() < deadline:
+                time.sleep(0.02)
+            pid = int(helper.read_text(encoding="utf-8"))
+            self.addCleanup(subprocess.run, ["kill", "-9", str(pid)], capture_output=True, check=False)
+            self.assertTrue(tools.stop_tests(result))
+        with self.assertRaises(ProcessLookupError):  # a killed process is listed until the system has reaped it
+            while time.time() < deadline + 5:
+                os.kill(pid, 0)
+                time.sleep(0.02)
+
     def test_a_test_run_stopped_between_its_commands_starts_no_other_and_leaves_no_result(self):
         result, started = Path(self.temp.name) / "tests-1.json", []
 

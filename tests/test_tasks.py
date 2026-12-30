@@ -4617,6 +4617,23 @@ class ReviewBesideTestsTest(ProjectTest):
         for words in ('"claim": "Wrong"', "FAILED: test_a"):
             self.assertEqual(self.fake.launched[1]["prompt"].count(words), 1, words)
 
+    def test_tests_that_end_before_the_review_are_saved_while_it_runs(self):
+        self.fake.test_runs = [1]
+        task = self.begin()
+        self.fake.end(tasks.tests_file(task))
+        saved, = self.tick("done")
+        self.assertEqual((saved["state"], saved["tests"]["passed"], saved["tests"]["round"]), ("reviewing", False, 1))
+        self.assertGreater(saved["updated"], task["updated"])  # what an open task page watches
+        self.assertEqual(self.tick("done")[0]["updated"], saved["updated"])
+
+    def test_tests_that_end_while_the_review_waits_for_a_slot_are_saved(self):
+        self.full_window()
+        task = self.begin()
+        self.fake.end(tasks.tests_file(task))
+        self.cfg["max_parallel"] = 0
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["tests"]["passed"]), ("reviewing", True))
+
     def test_findings_that_send_nothing_back_go_to_the_worker_with_the_tests_that_fail_later(self):
         self.cfg["revise_on"] = "critical"
         self.fake.verdicts, self.fake.test_runs = ["REVISE"], [1]
@@ -4683,6 +4700,19 @@ class ReviewBesideTestsTest(ProjectTest):
         task = self.end(self.begin(), tasks.tests_file)
         self.assertEqual((task["state"], task["round"], self.fake.reviews, "review_hold" in task), ("working", 2, [], False))
 
+    def test_failed_tests_need_the_worker_and_not_the_reviewer_the_review_waits_for(self):
+        self.full_window()
+        self.fake.test_runs = [1]
+        task = self.begin()
+        self.fake.end(tasks.tests_file(task))
+        self.assertEqual(web.role_for(self.cfg, task), "worker")
+        web.hold_missing(self.cfg, {"codex": "Codex is signed out"})
+        task, = self.tick("done")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["round"], self.fake.reviews), ("working", 2, []))
+        self.cfg["review_rounds"] = 2  # past the last round nothing starts, so no agent is needed
+        self.assertIsNone(web.role_for(self.cfg, task | {"state": "reviewing", "beside": 2, "review_hold": "waits"}))
+
     def test_a_review_that_failed_holds_the_task_and_retry_keeps_the_test_run(self):
         task = self.begin()
         del self.fake.pending[tasks.review_file(task)]
@@ -4700,6 +4730,7 @@ class ReviewBesideTestsTest(ProjectTest):
         tasks.retry(self.cfg, task)
         task = self.work("two\n")
         self.assertEqual((task["round"], task["state"], len(self.fake.pending)), (1, "reviewing", 2))
+        self.assertIsNone(web.task_detail(self.cfg, task)["tests"])  # the earlier commit's summary is gone too
         self.assertNotIn("exited 0", self.fake.reviews[1])
 
     def test_reject_stops_the_tests(self):
