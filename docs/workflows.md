@@ -125,7 +125,7 @@ a round you sent back, a failed lint run comes to you as Ready, neither tested n
 A round's work is tested when the project has a `test` command. It is then reviewed when the project has a
 reviewer, `reviewer.agent` (see [Roles](settings.md#roles)), and the tests passed or there were none to run,
 unless [the review runs beside the tests](#the-review-beside-the-tests).
-In this order a failed run is not reviewed: it starts a revision round or comes to you as Ready. When the test run fails, or
+A failed run is not reviewed in this order: it starts a revision round or comes to you as Ready. When the test run fails, or
 the reviewer's findings include one at least as serious as `revise_on`, the deck starts a revision round by
 itself while the task has run fewer rounds than `review_rounds`, lint rounds not counted. Past that, and after a round you sent back,
 the work comes to you as Ready, with the failed run or the findings. **Send back** on Ready work starts one
