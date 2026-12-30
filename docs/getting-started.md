@@ -178,6 +178,8 @@ Nothing is lost while a task is held. Fix what the reason names, then press **Re
 | *… remote is not on github.com* | Point the project's remote at GitHub, or set the project's `remote` to the one that is. After changing an existing remote's URL, run **FinkyDeck: Restart the deck** |
 | *base: git cannot read …* | Set the project's `base` to a branch git has fetched, such as `origin/develop` |
 | *Windows has no test sandbox, so the deck cannot run its test or prepare command* | Clear `test` and `prepare` in the project's settings |
+| *The project's prepare command, …, failed* | Fix what the last lines of its output name, in the command or on your machine, then **Retry**: it runs the checks again, with no session |
+| *… runs without a network: packages it needs belong in the project's prepare command* | Move what the `lint` or `test` command downloads to `prepare` in the project's settings, then **Retry**. See [When the environment fails](workflows.md#when-the-environment-fails) |
 | *The session finished without changing any file* | Read the task's report and log, and say more in the next task |
 | *The branch changes GitHub Actions workflows, which only you push* | Run the `git push` it names, then **Retry** and **Accept** |
 | *has no deny list* | [Write the project's deny list](public-private.md#the-deny-list) |

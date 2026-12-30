@@ -123,6 +123,34 @@ class RunTest(unittest.TestCase):
         self.assertIn("no cache", run.stderr)
         self.assertIn("prepare failed", probe.row(self.case("x", "y"), run))
 
+    def test_a_prepare_that_passes_the_second_time_is_not_taken_for_the_command(self):
+        flaky = f"test -e {self.folder}/tried || {{ echo no cache; touch {self.folder}/tried; exit 3; }}; echo fetched"
+        run = probe.run(self.case("echo ran", flaky), self.repo)
+        self.assertEqual((run.code, run.stdout, run.kept), (0, "ran\n", "mixed"))
+
+    def test_a_command_that_cannot_start_after_a_second_prepare_is_not_reported_as_run(self):
+        flaky = f"test -e {self.folder}/tried || {{ echo no cache; touch {self.folder}/tried; exit 3; }}; echo fetched"
+        case = probe.Case("one", "echo 'unclosed", f"sh -c {shlex.quote(flaky)}")
+        run = probe.run(case, self.repo)
+        self.assertEqual((run.code, run.seconds, run.stdout), (None, None, ""))
+        self.assertIn("Could not run", run.stderr)
+        self.assertIn("the command did not start", probe.row(case, run))
+
+    def test_a_command_written_as_prepare_is_that_cannot_start_is_not_reported_as_run(self):
+        spawn, asked = probe.tools.spawn, []
+
+        def once(*args, **options):
+            asked.append(args)
+            if len(asked) > 1:
+                raise OSError("no more processes")
+            return spawn(*args, **options)
+
+        case = self.case("echo ran", "echo ran")
+        with mock.patch.object(probe.tools, "spawn", once):
+            run = probe.run(case, self.repo)
+        self.assertEqual((len(asked), run.code, run.seconds, run.stdout), (2, None, None, ""))
+        self.assertIn("the command did not start", probe.row(case, run))
+
     def test_a_run_writes_the_table_the_samples_and_what_was_left_then_removes_its_worktree(self):
         clean = [self.case("mkdir .venv; touch .venv/x left.txt")]
         planted = [probe.Case("planted", "cat planted.py", "", "text"), self.case("pwd; echo $TMPDIR $HOME")]

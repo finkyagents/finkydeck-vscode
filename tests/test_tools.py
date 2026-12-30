@@ -1615,7 +1615,8 @@ class OutputFolderTest(ToolsTest):
     def test_without_gather_a_run_has_no_output_folder_and_its_result_is_as_it_was(self):
         outcome = self.run_probe("print(os.environ.get('DECK_OUT'), os.environ.get('EXTRA'))")
         self.assertEqual(outcome["output"].strip(), "None None")
-        self.assertEqual(set(outcome), {"command", "passed", "code", "seconds", "output"})
+        self.assertEqual(set(outcome), {"command", "passed", "code", "failed", "prepare", "attempts", "network",
+                                        "seconds", "output"})
 
     def test_a_link_or_anything_but_a_plain_file_in_the_output_folder_is_named_and_not_read(self):
         outside = Path(self.temp.name) / "outside"
@@ -1762,6 +1763,75 @@ class OutputFolderTest(ToolsTest):
         self.assertTrue(outcome["output"].startswith("`probe deps` failed before the lint command ran (exit code 4)."), outcome)
         self.assertEqual((gathered, "gathered" in outcome), ([], False))
         self.assertIn("failed before the tests ran", self.run_probe("sys.exit(4)", prepare="probe deps")["output"])
+
+    # A prepare step, `probe deps`, that fails its first runs, as many as the file `fails` says; then the tests, `probe`.
+    FLAKY = ("tries = Path(__file__).with_name('tries')\n"
+             "if sys.argv[1:]:\n"
+             "    tries.write_text(tries.read_text() + 'x' if tries.exists() else 'x')\n"
+             "    print('prepare', len(tries.read_text()), 'getaddrinfo ENOTFOUND registry.example')\n"
+             "    sys.exit(4 if len(tries.read_text()) <= int(Path(__file__).with_name('fails').read_text()) else 0)\n")
+
+    def flaky(self, fails, body="print('ran')"):
+        for name in ("tries", "fails"):
+            (Path(self.temp.name) / name).unlink(missing_ok=True)
+        (Path(self.temp.name) / "fails").write_text(str(fails), encoding="utf-8")
+        outcome = self.run_probe(self.FLAKY + body, prepare="probe deps")
+        return outcome, len((Path(self.temp.name) / "tries").read_text(encoding="utf-8"))
+
+    def test_a_prepare_step_that_fails_runs_once_more_and_the_result_names_it_when_it_fails_again(self):
+        outcome, tries = self.flaky(fails=9)
+        self.assertEqual((tries, outcome["passed"], outcome["code"], outcome.get("failed"), outcome.get("prepare")),
+                         (2, False, 4, "prepare", "probe deps"))
+        self.assertIn("prepare 2 getaddrinfo", outcome["output"])
+        self.assertEqual(outcome.get("attempts"), 2)
+        self.assertNotIn("\nran", outcome["output"])  # the tests did not run
+        outcome, tries = self.flaky(fails=1)
+        self.assertEqual((tries, outcome["passed"], outcome.get("failed")), (2, True, ""))
+        self.assertIn("\nran", outcome["output"])
+        outcome, tries = self.flaky(fails=0)
+        self.assertEqual((tries, outcome["passed"], outcome.get("failed")), (1, True, ""))
+
+    def test_a_prepare_step_stopped_for_its_time_has_none_left_to_run_again(self):
+        ran = []
+        with patch.object(tools, "run_sandboxed", lambda *args: ran.append(args[0]) or (None, "Stopped after 1 seconds.")):
+            outcome = self.run_probe("", prepare="probe deps", timeout=0)  # no time is left
+        self.assertEqual((ran, outcome["passed"], outcome.get("failed"), outcome.get("attempts")),
+                         (["probe deps"], False, "prepare", 1))
+
+    def test_a_prepare_step_that_could_not_start_runs_once_more(self):
+        spawn, started = tools.spawn, []
+
+        def once_refused(*args, **options):
+            started.append(args[0])
+            if len(started) == 1:
+                raise OSError("Resource temporarily unavailable")
+            return spawn(*args, **options)
+
+        with patch.object(tools, "spawn", once_refused):
+            outcome = self.run_probe("print('ran', *sys.argv[1:])", prepare="probe deps")
+        self.assertEqual((len(started), outcome["passed"], outcome.get("failed")), (3, True, ""))
+        self.assertIn("Resource temporarily unavailable", outcome["output"])
+        self.assertIn("\nran\n", outcome["output"])  # the tests ran
+
+    def test_a_failed_command_s_output_is_searched_for_each_known_network_failure(self):
+        for text, known in (("npm error getaddrinfo ENOTFOUND registry.npmjs.org", "ENOTFOUND"),
+                            ("npm error getaddrinfo EAI_AGAIN registry.npmjs.org", "EAI_AGAIN"),
+                            ("fatal: unable to access: Could not resolve host: github.com", "Could not resolve host"),
+                            ("  Caused by: Failed to fetch: `https://pypi.org/simple/ruff/`", "Failed to fetch"),
+                            ("TypeError: Failed to fetch", ""),  # a browser's words for any request that fails
+                            ("AssertionError: 1 != 2", "")):
+            with self.subTest(text=text):
+                outcome = self.run_probe(f"print({text!r})\nsys.exit(1)")
+                self.assertEqual((outcome["passed"], outcome.get("failed"), outcome.get("network")), (False, "command", known))
+        outcome = self.run_probe("print('ENOTFOUND')")  # a run that passed did not need what it could not find
+        self.assertEqual((outcome["passed"], outcome.get("failed"), outcome.get("network")), (True, "", ""))
+        outcome = self.run_probe("print('ENOTFOUND')\nprint('x' * 60_000)\nsys.exit(1)")  # past what the result keeps
+        self.assertEqual(outcome.get("network"), "ENOTFOUND")
+
+    def test_what_a_prepare_step_printed_is_not_taken_for_the_command_s_own_failure(self):
+        outcome, _ = self.flaky(fails=1, body="print('AssertionError')\nsys.exit(1)")
+        self.assertIn("ENOTFOUND", outcome["output"])
+        self.assertEqual((outcome.get("failed"), outcome.get("network")), ("command", ""))
 
     def test_whether_there_is_a_sandbox_is_what_decides_if_a_command_is_wrapped_in_one(self):
         for there in (True, False):
