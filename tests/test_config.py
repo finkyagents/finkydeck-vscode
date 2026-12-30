@@ -236,7 +236,7 @@ class ConfigTest(DeckTest):
     def test_one_board_has_one_area_table_whatever_the_case_of_its_name(self):
         twice = '[board_area."Acme/1"]\nfield = "Part"\n[board_area."acme/1"]\nfield = "Topic"\n'
         self.write_config(twice)
-        why = r'\[board_area."acme/1"\] and \[board_area."Acme/1"\] name one board'
+        why = r'\[board_area."Acme/1"\] and \[board_area."acme/1"\] name one board'
         with self.assertRaisesRegex(ValueError, why):
             config.load()
         for value in ("Track", None):
