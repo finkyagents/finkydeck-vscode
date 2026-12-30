@@ -510,7 +510,7 @@ def parser():
     which.add_parser("get", help="the schema, what config.toml sets and its problems").add_argument("--json", action="store_true")
     change = which.add_parser("set", help="set one setting, or with value null go back to its default")
     change.add_argument("--json", action="store_true", help="answer in JSON")
-    change.add_argument("change", help='JSON: {"scope": "deck|project|board_status", "project"?, "board"?, "key", "value"}')
+    change.add_argument("change", help='JSON: {"scope": "deck|project|board_status|board_area", "project"?, "board"?, "key", "value"}')
     drop = which.add_parser("remove-project", help="remove a [projects.<name>] block")
     drop.add_argument("name")
     drop.add_argument("--json", action="store_true")

@@ -28,6 +28,8 @@ Run ready, Keep going and the Status a task sets included, except that:
   An issue with no such label is in the first column, or in Done once it is closed. With the labels of two
   columns, it is in the earlier one.
 - **Priority and Size are labels** too (`board_labels.priority`, `board_labels.size`). Iteration is empty.
+- **It has no area field.** Such a board has no fields, so it ignores a [`[board_area]`](settings.md#board-area) table
+  that names it.
 - **A card shows its issue type**, such as Bug. Run still goes by its `kind:` label.
 - **It has the newest 5,000 issues**, where a Projects board has its first 5,000 items
   ([Boards past 5,000 items](#boards-past-5000-items)).
@@ -232,6 +234,16 @@ changes nothing. `python3 -m deck parents --close` closes the ones the rules abo
 ticket whose blockers have all closed. Run it again if GitHub refused one of those: it unblocks even when no
 parent is left to close.
 
+## A ticket's area
+
+A Projects board can have a single-select field for the part of the project a ticket belongs to, with options such as
+Docs, Engine and Art. Name that field for the board under [Board area](settings.md#board-area), and
+[the API](api.md#the-board) gives each card's area. The board tab does not show areas yet.
+
+When the board has no single-select field of that name, as after someone renames it on GitHub, the board opens as if
+none were named. A line above its cards then names the setting and the fields it could be. A change of the setting
+applies when the deck reads `config.toml` again, with no restart, and the deck does not read the board from GitHub for it.
+
 ## Keeping in sync
 
 GitHub cannot push board changes to the deck, so the deck checks each board VS Code read in the last two
@@ -243,7 +255,8 @@ minutes (`board_watch_seconds`):
 - a changed count, or 15 minutes (`board_full_minutes`), reads the whole board again.
 
 A renamed single-select field or option also reads the whole board again, as soon as a card read since shows
-the new name. A card with more than 100 field values takes 1 point more for each further 100 when it is read.
+the new name. A board that [names an area field](#a-tickets-area) shows it without such a card: when the board's update
+time has changed, the deck reads its fields for 1 point more, and reads the whole board again if they differ. A card with more than 100 field values takes 1 point more for each further 100 when it is read.
 
 A change made on github.com therefore shows within about 30 seconds. An open board tab is read at least
 once a minute (`finkydeck.boardPollSeconds`), which keeps the deck watching it. Rows are kept in

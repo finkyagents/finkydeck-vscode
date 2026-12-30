@@ -4,6 +4,9 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- A Projects board can name the single-select field that holds a ticket's area, in a `[board_area."<owner>/<number>"]`
+  table of `config.toml`, and `GET /api/board` then gives each card's area. The board tab does not show areas yet, but
+  says so when the board has no field of that name. See [Board area](../docs/settings.md#board-area).
 - With more than one project in the deck, every task in the sidebar names its project, and **Working** and **Queued** group
   their tasks under a heading for each project, with a line in the project's colour. **Needs you** stays one list, the most
   urgent first. The deck's number for a task moved from the front of its title to the line below, as **Task 42**, so a title

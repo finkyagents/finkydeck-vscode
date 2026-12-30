@@ -200,6 +200,50 @@ class ConfigTest(DeckTest):
         self.assertIn("# [board_status]", config.TEMPLATE)
         self.assertEqual(tomllib.loads(config.TEMPLATE), {})
 
+    def test_each_board_may_name_the_field_that_holds_a_tickets_area(self):
+        self.assertEqual((config.load({})["board_area"], config.get()["values"]["board_area"]), ({}, {}))
+        self.assertIn('\n# [board_area."<owner>/<n>"]\n# field = "" ', config.TEMPLATE)
+        self.write_config('[board_area."Acme/1"]\nfield = "Part"\n[board_area."solo/repo:notes"]\nfield = ""\n')
+        self.assertEqual(config.load()["board_area"], {"acme/1": {"field": "Part"}, "solo/repo:notes": {"field": ""}})
+        for bad, why in (('board_area = "Part"', "board_area is a table"),
+                         ('[board_area]\nfield = "Part"', r'\[board_area\] has one table per board'),
+                         ('[board_area."acme"]\nfield = "Part"', "names a board as"),
+                         ('[board_area."acme/1"]\nname = "Part"', "unknown setting name"),
+                         ('[board_area."acme/1"]\nfield = 3', "field is a field's name, or empty")):
+            self.write_config(bad + "\n")
+            with self.assertRaisesRegex(ValueError, why, msg=bad):
+                config.load()
+
+    def test_config_set_writes_a_boards_area_field_and_keeps_the_other_boards(self):
+        self.write_config('[board_status."acme/1"]\nqueued = "Doing"\n')
+        config.set_value("board_area", "field", "Part", board="Acme/1")
+        config.set_value("board_area", "field", 'A "b"', board="acme/2")
+        config.set_value("deck", "max_parallel", 5)  # a write of another setting keeps them
+        found = config.get()
+        self.assertEqual((found["problems"], found["values"]["board_area"], found["values"]["board_status"]),
+                         ([], {"acme/1": {"field": "Part"}, "acme/2": {"field": 'A "b"'}}, {"": {}, "acme/1": {"queued": "Doing"}}))
+        self.assertIn(("board_area", "field"), {(item["scope"], item["key"]) for item in found["schema"]})
+        config.set_value("board_area", "field", None, board="acme/1")
+        self.assertEqual(config.read()["board_area"], {"acme/2": {"field": 'A "b"'}})
+        for value, where in (("Part", {}), ("Part", {"board": "acme"}), ("a\nb", {"board": "acme/1"})):
+            with self.assertRaises(ValueError, msg=(value, where)):
+                config.set_value("board_area", "field", value, **where)
+        for scope in ("board_area", "board_status"):
+            self.write_config(f'{scope} = "Part"\n')
+            with self.assertRaisesRegex(ValueError, f"{scope} is a table.*fix it by hand first"):
+                config.set_value("deck", "max_parallel", 4)
+
+    def test_one_board_has_one_area_table_whatever_the_case_of_its_name(self):
+        twice = '[board_area."Acme/1"]\nfield = "Part"\n[board_area."acme/1"]\nfield = "Topic"\n'
+        self.write_config(twice)
+        why = r'\[board_area."Acme/1"\] and \[board_area."acme/1"\] name one board'
+        with self.assertRaisesRegex(ValueError, why):
+            config.load()
+        for value in ("Track", None):
+            with self.assertRaisesRegex(ValueError, why, msg=value):
+                config.set_value("board_area", "field", value, board="acme/1")
+        self.assertEqual((config.HOME / "config.toml").read_text(encoding="utf-8"), twice)
+
     def test_two_projects_may_not_take_their_issues_from_one_repository(self):
         raw = {"projects": {"a": {"path": "~/a", "issues_repo": "o/Plans"}, "b": {"path": "~/b", "issues_repo": "o/plans"}}}
         self.assertEqual(config.problems_of(raw), ["[projects.a] and [projects.b] both take their issues from o/plans; "
@@ -227,7 +271,8 @@ class ConfigTest(DeckTest):
                "projects": {"p": {"path": "~/p", "reviewer": {"agent": "", "model": ""}, "agents": {"codex": {"command": "/opt/codex"}},
                                   "sandbox_read": ["~/x", "~/y"], "merge_method": "rebase",
                                   "workflows": {"research": "research-section"}, "branch_prefix": ""}},
-               "board_status": {"merged": "Shipped", "acme/1": {"queued": "Doing"}}}
+               "board_status": {"merged": "Shipped", "acme/1": {"queued": "Doing"}},
+               "board_area": {"acme/1": {"field": "Part"}, "solo/repo:notes": {"field": "Topic"}}}
         rendered = config.render(raw)
         self.assertEqual(tomllib.loads(rendered), raw)
         self.assertIn('\nlabels.blocked = "waits"', rendered)
@@ -270,7 +315,7 @@ class ConfigTest(DeckTest):
         self.assertEqual(found["values"], {
             "deck": {"max_parallel": 5, "labels.blocked": "waits"},
             "projects": {"demo": {"path": "~/demo", "merge_method": "rebase", "workflows.research": "research-section"}},
-            "board_status": {"": {"merged": "Shipped"}, "acme/1": {"queued": "Doing"}}})
+            "board_status": {"": {"merged": "Shipped"}, "acme/1": {"queued": "Doing"}}, "board_area": {}})
         self.assertEqual(found["path"], str(config.HOME / "config.toml"))
         schema = {(item["scope"], item["key"]): item for item in found["schema"]}
         self.assertEqual(schema["deck", "port"] | {"help": ""}, {"key": "port", "scope": "deck", "type": "int", "default": 8770, "help": "",

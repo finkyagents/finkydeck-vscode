@@ -33,7 +33,8 @@ load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 class BoardTest(ProjectTest):
     def setUp(self):
         super().setUp()
-        for kept in (board.CACHE, board.WATCHED, board.GONE, board.LISTED, board.VIEWER):  # the board's copies are the process's own
+        # The board's copies and what the deck last saw, such as the agents a reload found missing, are the process's own.
+        for kept in (board.CACHE, board.WATCHED, board.GONE, board.LISTED, board.VIEWER, web.STATUS):
             patcher = patch.dict(kept)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -384,7 +385,8 @@ class BoardTest(ProjectTest):
             "parent": {"number": 2, "title": "Parent", "repo": "acme/widgets"}, "sub": {"total": 0, "completed": 0},
             "prs": [{"number": 7, "state": "MERGED", "url": "https://github.com/acme/widgets/pull/7"}],
             "updated": NOW, "trusted": True, "url": "https://github.com/acme/widgets/issues/5", "body": None,
-            "blocked_by": [], "selects": {"Status": {"id": "s_backlog", "name": "Backlog"}}, "task": None, "actions": ["research", "dev", "move", "priority"],
+            "blocked_by": [], "selects": {"Status": {"id": "s_backlog", "name": "Backlog"}}, "area": None, "area_id": None, "task": None,
+            "actions": ["research", "dev", "move", "priority"],
             "flow": {"state": "", "guarded": False, "blockers": [], "untracked": [], "batch": False,
                      "why": "Issue #5 is not an implementation ticket; run it from its card"}})
         self.assertEqual(len(question["body"]), 4096)
@@ -808,6 +810,112 @@ class BoardTest(ProjectTest):
         rows = {row["number"]: row for row in shown["items"]}
         self.assertEqual(rows[5]["selects"], {"Status": {"id": "s_backlog", "name": "Backlog"}, "Area": {"id": "o_Engine", "name": "Engine"}})
         self.assertEqual(rows[6]["selects"], {})
+
+    def area_board(self):
+        """Board acme/1 with two further fields, "Part" and "Platform": one card with a part, one with none."""
+        self.widgets()
+        self.github.selects = {"Part": ["Docs", "Engine", "Art"], "Platform": ["Desktop"]}
+        self.github.issue(5, "Five", "kind:implementation")
+        self.github.issue(6, "Six", "kind:implementation")
+        self.github.pick(5, "Part", "Engine")
+
+    def areas(self, key="acme/1"):
+        """The name of the board's area field, each card's area and its option's id, and what the board says above its cards."""
+        shown = board.view(self.cfg, key)
+        area = shown["fields"]["area"]
+        return area and area["name"], {row["number"]: (row["area"], row["area_id"]) for row in shown["items"]}, shown["notice"]
+
+    def test_a_boards_area_comes_from_the_field_its_setting_names(self):
+        self.area_board()
+        none = {5: (None, None), 6: (None, None)}
+        self.assertEqual(self.areas(), (None, none, ""))
+        for unset in ({}, {"acme/1": {}}, {"acme/1": {"field": ""}}, {"acme/2": {"field": "Part"}}):
+            self.cfg["board_area"] = unset
+            self.assertEqual(self.areas(), (None, none, ""), unset)
+        self.cfg["board_area"] = {"acme/1": {"field": "Part"}}
+        self.assertEqual(self.areas(), ("Part", {5: ("Engine", "o_Engine"), 6: (None, None)}, ""))
+        self.assertEqual(board.view(self.cfg, "acme/1")["fields"]["area"], {"id": "F_Part", "name": "Part", "options": [
+            {"id": "o_Docs", "name": "Docs"}, {"id": "o_Engine", "name": "Engine"}, {"id": "o_Art", "name": "Art"}]})
+        # A card a write answers with has it too, and the saved copy keeps the board as GitHub has it.
+        row, _ = board.move(self.cfg, "PVTI_5", "s_ready")
+        self.assertEqual(board.decorate(self.cfg, row, board.CACHE["acme/1"])["area"], "Engine")
+        self.assertNotIn("area", json.loads(board.disk("acme/1").read_text(encoding="utf-8"))["fields"])
+
+    def test_an_area_field_the_board_lacks_reads_as_unset_and_says_what_it_could_be(self):
+        self.area_board()
+        self.cfg["board_area"] = {"acme/1": {"field": "Topic"}}
+        name, cards, notice = self.areas()
+        self.assertEqual((name, cards), (None, {5: (None, None), 6: (None, None)}))
+        self.assertEqual(notice, 'No area is shown: [board_area."acme/1"] in config.toml names the field "Topic", and this board '
+                                 'has no single-select field of that name. It could be "Status", "Size", "Part" or "Platform".')
+        self.assertEqual(self.rows()[5]["priority"], "High")  # the notice is not the one for a board read without its Priority
+        with patch.object(board, "MAX_PAGES", 1):  # beside what else the board says
+            self.github.page = 1
+            board.sync("acme/1", full=True)
+        self.assertRegex(self.areas()[2], r"^The deck read only .* No area is shown: ")
+        self.github.selects = {}  # a field that holds the Status or the Size can be named too
+        self.github.page = 100
+        board.sync("acme/1", full=True)
+        self.assertTrue(self.areas()[2].endswith('It could be "Status" or "Size".'), self.areas()[2])
+        self.cfg["board_area"] = {"acme/1": {"field": "Size"}}
+        self.assertEqual(self.areas()[0], "Size")
+
+    def test_an_area_field_renamed_on_github_is_named_in_the_notice_until_the_setting_follows(self):
+        self.area_board()
+        self.cfg["board_area"] = {"acme/1": {"field": "Part"}}
+        self.assertEqual(self.areas()[0], "Part")
+        github = self.github
+        github.selects = {"Track": ["Docs", "Engine", "Art"]}
+        github.items["PVTI_5"]["fieldValues"]["nodes"].pop()
+        github.pick(5, "Track", "Engine")
+        github.updated = "2099-01-01T00:01:00Z"  # a rename moves the board's update time and no card's
+        github.calls.clear()
+        board.sync("acme/1", cfg=self.cfg)
+        self.assertEqual(github.ops(), ["BoardStamp", "BoardSchema", "BoardSchema", "BoardStamp", "BoardItems"])
+        name, cards, notice = self.areas()
+        self.assertEqual((name, cards[5]), (None, (None, None)))
+        self.assertIn('It could be "Status", "Size" or "Track".', notice)
+        self.cfg["board_area"] = {"acme/1": {"field": "Track"}}
+        self.assertEqual(self.areas(), ("Track", {5: ("Engine", "o_Engine"), 6: (None, None)}, ""))
+        # With the fields as they were, a new update time costs one read of them, and only the changed cards are read.
+        github.updated = "2099-01-01T00:02:00Z"
+        github.calls.clear()
+        board.sync("acme/1", cfg=self.cfg)
+        self.assertEqual(github.ops(), ["BoardStamp", "BoardSchema", "BoardItems"])
+        # A board that names no area field reads the items alone.
+        self.cfg["board_area"] = {}
+        github.updated = "2099-01-01T00:03:00Z"
+        github.calls.clear()
+        board.sync("acme/1", cfg=self.cfg)
+        self.assertEqual(github.ops(), ["BoardStamp", "BoardItems"])
+
+    def test_two_boards_of_one_deck_name_different_area_fields(self):
+        self.area_board()
+        self.github.pick(5, "Platform", "Desktop")
+        self.rows()
+        first = board.CACHE["acme/1"]
+        board.CACHE["acme/2"] = first | {"project": first["project"] | {"key": "acme/2", "number": 2}}
+        self.cfg["board_area"] = {"acme/1": {"field": "Part"}, "acme/2": {"field": "Platform"}}
+        self.assertEqual([self.areas(key)[:2] for key in ("acme/1", "acme/2")],
+                         [("Part", {5: ("Engine", "o_Engine"), 6: (None, None)}),
+                          ("Platform", {5: ("Desktop", "o_Desktop"), 6: (None, None)})])
+
+    def test_a_reload_applies_an_area_field_with_no_read_of_github(self):
+        self.area_board()
+        self.addCleanup(board.configure, config.DEFAULTS)
+        self.write_config('[projects.widgets]\npath = "~/widgets"\n')
+        self.areas()
+        for text, area in (('[board_area."Acme/1"]\nfield = "Part"\n', "Part"), ("", None)):
+            self.write_config('[projects.widgets]\npath = "~/widgets"\n' + text)
+            self.github.calls.clear()
+            heard = events.revisions()
+            with patch("deck.config.remote_repo", return_value="acme/widgets"):
+                answer = web.reload(self.cfg)
+            self.assertIn({"scope": "board_area", "key": "*"}, answer["applied"])
+            self.assertEqual(events.REVS["board:acme/1"], heard["board:acme/1"] + 1)  # an open tab reads its board again
+            self.assertEqual(self.areas()[0], area)
+            board.sync("acme/1")
+            self.assertEqual(self.github.ops(), ["BoardStamp"])  # the check every sync makes, and no more
 
     def test_a_row_keeps_every_field_value_however_many_pages_they_take(self):
         self.widgets()

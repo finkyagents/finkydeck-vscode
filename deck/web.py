@@ -784,15 +784,20 @@ def reload(cfg):
         found = {("deck", item.key): settings.get(item.key.split(".")[0], {}).get(item.key.split(".")[1])
                  if "." in item.key else settings.get(item.key) for item in config.SCHEMA if item.scope == "deck"}
         found[("board_status", "*")] = settings.get("board_status")  # every board's table, compared whole
+        found[("board_area", "*")] = settings.get("board_area")
         for name, project in settings["projects"].items():
             found[("project", name)] = {key: str(value) if key == "path" else value for key, value in project.items()}
         return found
     before, after, listed = flat(cfg), flat(fresh), board.repos(cfg).keys()
+    areas = [settings.get("board_area") or {} for settings in (cfg, fresh)]
     changed = sorted({key for key in before.keys() | after.keys() if before.get(key) != after.get(key)})
     restart = [key for scope, key in changed if scope == "deck" and key in config.RESTART]
     look_for_agents(cfg, {key: value for key, value in fresh.items() if key not in config.RESTART})
     board.configure(cfg)
     events.bump("status")
+    for key in areas[0].keys() | areas[1].keys():
+        if areas[0].get(key) != areas[1].get(key):  # an open tab reads its board again, as the deck has it
+            events.bump(f"board:{key}")
     if board.repos(cfg).keys() != listed:  # the board list is read for these
         events.bump("boards")
     if {("deck", "github_app_client_id"), ("deck", "github_oauth_client_id")} & set(changed):

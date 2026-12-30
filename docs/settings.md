@@ -583,6 +583,31 @@ merged = "Shipped"
 accepted = "Review"
 ```
 
+## Board area
+
+The field that holds a ticket's area, such as Docs, Engine or Art: the part of the project it belongs to. Projects name
+that field differently and most boards have none, so each board names its own in a `[board_area."<owner>/<number>"]`
+table, and there is no setting for every board. GitHub names ignore
+case, so two tables whose names differ only in case are refused.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `field` | empty | The name of the board's single-select field that holds a ticket's area, spelled as on GitHub. Empty, or a board with no table: the board has no area field |
+
+```toml
+[board_area."octo-org/3"]
+field = "Part"
+```
+
+Or from a terminal, as the Settings tab does not show this one:
+
+```sh
+python3 -m deck config set '{"scope": "board_area", "board": "octo-org/3", "key": "field", "value": "Part"}'
+```
+
+A name the board has no such field for is not refused: the board reads as if it had no area field, and says so above
+its cards. [A ticket's area](board.md#a-tickets-area) says what the board does with it.
+
 ## Usage limits and slots
 
 The deck reads the usage windows (5-hour and 7-day) of the agents your projects' roles name, and of no
