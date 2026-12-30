@@ -4738,6 +4738,28 @@ class ReviewBesideTestsTest(ProjectTest):
         self.cfg["max_parallel"] = 1
         self.assertEqual(self.tick("done")[0]["state"], "testing")
 
+    def handed_over_with_no_slot_free(self, held):
+        """A task whose review waits for its reviewer, `held` for it or not, after its tests fail in the last round while
+        no slot is free: nothing starts, so there is no slot to wait for."""
+        self.cfg["review_rounds"], self.fake.test_runs = 1, [1]
+        self.full_window()
+        task = self.begin()
+        if held:
+            web.hold_missing(self.cfg, {"codex": "Codex is signed out"})
+            self.tick("done")
+        self.fake.end(tasks.tests_file(task))
+        self.cfg["max_parallel"] = 0
+        self.tick("done")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["tests"]["passed"], "review_hold" in task, "reason" in task),
+                         ("ready", False, False, False))
+
+    def test_failed_tests_past_the_last_round_need_no_slot_while_the_review_waits(self):
+        self.handed_over_with_no_slot_free(held=False)
+
+    def test_failed_tests_past_the_last_round_need_no_slot_for_a_task_held_for_its_reviewer(self):
+        self.handed_over_with_no_slot_free(held=True)
+
     def test_passed_tests_leave_a_task_held_for_its_reviewer(self):
         self.full_window()
         task = self.begin()

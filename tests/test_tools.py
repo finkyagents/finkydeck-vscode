@@ -566,6 +566,23 @@ class CommandTest(ToolsTest):
             time.sleep(0.02)
         self.assertFalse(system.group_alive(pgid))
 
+    @unittest.skipIf(sys.platform == "win32", "a POSIX process group; a Windows job is found by a handle the deck holds")
+    def test_a_stop_after_a_commands_timeout_signals_no_group_that_the_timeout_ended(self):
+        result = Path(self.temp.name) / "tests-1.json"
+        communicate, stopped, signalled = subprocess.Popen.communicate, [], []
+
+        def stop_after_teardown(child, input=None, timeout=None):
+            read = communicate(child, input, timeout)  # raises at the run's own timeout
+            if timeout == 5 and str(result) in tools.RUNS:  # the command is reaped, so its id can be a stranger's now
+                with patch.object(system, "group_alive", lambda pid: True), \
+                        patch.object(system, "end_group", lambda pid, sig: signalled.append(pid)):
+                    stopped.append(tools.stop_tests(result, wait=0))
+            return read
+        with inline_threads(), patch.object(system, "sandboxed", lambda rules, args: args), \
+                patch.object(subprocess.Popen, "communicate", stop_after_teardown):
+            tools.start_tests(self.repo, "sleep 30", result, timeout=1)
+        self.assertEqual((stopped, signalled, result.exists()), ([True], [], False))
+
     def test_a_test_run_stopped_between_its_commands_starts_no_other_and_leaves_no_result(self):
         result, started = Path(self.temp.name) / "tests-1.json", []
 
