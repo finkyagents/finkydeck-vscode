@@ -199,7 +199,8 @@ class IssueBoardTest(ProjectTest):
         board.boards(self.cfg)
         self.assertEqual((len(self.rows()), self.github.ops()), (2, ["Boards", "IssueBoard"]))
         self.assertIn(KEY, board.watched())
-        self.assertEqual(config.cached_boards(), [{"key": KEY, "title": "notes", "statuses": ["Backlog", "Ready", "In progress", "In review", "Done"]}])
+        self.assertEqual(config.cached_boards(), [{"key": KEY, "title": "notes", "selects": [],
+                                                   "statuses": ["Backlog", "Ready", "In progress", "In review", "Done"]}])
 
     def test_a_board_whose_project_is_gone_loses_its_saved_copy(self):
         self.rows()

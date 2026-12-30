@@ -1989,7 +1989,63 @@ test("the Settings tab is drawn from the schema: every setting once, with its va
   // A config that could not be read draws an empty form, with the problem.
   assert.equal(model.settingsView({ ...held, exists: false }).exists, false);
   assert.deepEqual(model.settingsView(null), { path: "", running: false, exists: true, problems: [], restart: [], deck: [], projects: [],
-                                               boardStatus: { all: [], boards: [] } });
+                                               boardStatus: { all: [], boards: [] }, boardArea: [] });
+});
+
+// The one field of a board in the Settings tab's Board area.
+const areaField = (answer, key) => model.settingsView(answer).boardArea.find((b) => b.key === key).fields[0];
+
+test("Board area offers each Projects board its single-select fields, but its Status, Priority and Size", () => {
+  assert.deepEqual(model.settingsView(held).boardArea.map((b) => [b.key, b.title]), [["acme/1", "App roadmap"], ["acme/2", "Ops"], ["acme/3", "acme/3"]]);
+  const part = areaField(held, "acme/1");
+  assert.deepEqual([part.id, part.type, part.choices, part.set, part.text], ["board_area:acme/1:field", "choice", ["", "Part", "Platform"], false, ""]);
+  // Renamed in the deck's settings, the three are left out by the names they have there.
+  const deck = { "board_fields.status": "Stage", "board_fields.priority": "Urgency", "board_fields.size": "Effort" };
+  const renamed = { ...held, values: { ...held.values, deck }, boards: [{ key: "Acme/1", title: "", statuses: [], selects: ["Stage", "Urgency", "Effort", "Size", "Part"] }] };
+  assert.deepEqual(areaField(renamed, "acme/1").choices, ["", "Size", "Part"]);
+  // A personal account's board of a repository's issues has no fields, even where config.toml names one for it.
+  const issues = { ...held, values: { board_area: { "solo/repo:notes": { field: "Part" } } }, boards: [{ key: "solo/repo:notes", title: "Notes", statuses: [], selects: [] }] };
+  assert.deepEqual(model.settingsView(issues).boardArea, []);
+  assert.deepEqual(model.settingsView(issues).boardStatus.boards.map((b) => b.key), ["solo/repo:notes"]);
+  // A board with no other field has only None to choose, and its help says why.
+  const bare = areaField({ ...held, boards: [{ key: "acme/1", title: "", statuses: [], selects: ["Status", "Size"] }] }, "acme/1");
+  assert.deepEqual([bare.type, bare.choices], ["choice", [""]]);
+  assert.match(bare.help, /has no single-select field to choose/);
+});
+
+test("Board area shows a saved field the board no longer has as such, and keeps it", () => {
+  const gone = areaField(held, "acme/2");
+  assert.deepEqual([gone.type, gone.choices, gone.set, gone.text, gone.gone], ["choice", ["", "Team", "Topic"], true, "Topic", "Topic"]);
+  assert.match(gone.warning, /no single-select field named "Topic"/);
+  // One of the three that are not offered is still the board's: it shows as saved, and cannot be chosen.
+  const size = areaField({ ...held, values: { board_area: { "acme/1": { field: "Size" } } } }, "acme/1");
+  assert.deepEqual([size.choices, size.text, size.gone, size.unavailable], [["", "Part", "Platform", "Size"], "Size", "", "Size"]);
+  assert.match(size.warning, /"Size".*cannot hold the area/);
+  // Nor can it where the board has no field of that name.
+  const absent = { ...held, values: { board_area: { "acme/1": { field: "Priority" } } },
+                   boards: [{ key: "acme/1", title: "", statuses: [], selects: ["Status", "Part"] }] };
+  const priority = areaField(absent, "acme/1");
+  assert.deepEqual([priority.choices, priority.text, priority.gone, priority.unavailable], [["", "Part", "Priority"], "Priority", "", "Priority"]);
+  assert.match(priority.warning, /"Priority".*cannot hold the area/);
+  assert.equal(model.settingsMessage({ command: "set", scope: "board_area", board: "acme/1", key: "field", value: "Priority" }, absent), null);
+  const kept = areaField({ ...held, values: { board_area: { "acme/1": { field: "Part" } } } }, "acme/1");
+  assert.deepEqual([kept.choices, kept.text, kept.gone, kept.warning], [["", "Part", "Platform"], "Part", "", ""]);
+});
+
+test("Board area lists a Projects board that only Board status names, before the deck has read it", () => {
+  const answer = { ...held, boards: [], values: { board_status: { "": { merged: "Done" }, "Acme/7": { queued: "Doing" }, "solo/repo:notes": { queued: "Doing" } } } };
+  assert.deepEqual(model.settingsView(answer).boardArea.map((b) => b.key), ["acme/7"]);
+  assert.equal(areaField(answer, "acme/7").type, "str");
+  assert.equal(model.settingsMessage({ command: "set", scope: "board_area", board: "acme/7", key: "field", value: "Part" }, answer).change.value, "Part");
+});
+
+test("Board area gives a board whose fields the deck has not read a text box with a hint", () => {
+  const older = { ...held, boards: [{ key: "acme/1", title: "App", statuses: ["Ready"], selects: null }] };
+  for (const [answer, key, text] of [[held, "acme/3", "Part"], [older, "acme/1", ""]]) {
+    const field = areaField(answer, key);
+    assert.deepEqual([field.type, field.choices, field.text, field.gone, field.warning], ["str", undefined, text, "", ""], key);
+    assert.match(field.help, /has not read this board's fields yet/);
+  }
 });
 
 // The Settings tab's fields of a project called web, by key, under a deck and a project that set these.
@@ -2070,6 +2126,18 @@ test("settingsMessage lets through only keys of the schema, projects config.toml
                    { scope: "board_status", key: "queued", value: "Ready", board: "acme/1" });
   assert.deepEqual(set({ scope: "board_status", key: "merged", value: "Done" }).change, { scope: "board_status", key: "merged", value: "Done" });
   assert.deepEqual(set({ scope: "project", project: "app", key: "sandbox_read", value: ["~/x"] }).change.value, ["~/x"]);
+  // An area field: one the board's list offers or the one saved for it, or any name while its fields are not read.
+  const area = (board, value) => set({ scope: "board_area", board, key: "field", value });
+  assert.deepEqual(area("ACME/1", "Part").change, { scope: "board_area", key: "field", value: "Part", board: "acme/1" });
+  for (const [board, value] of [["acme/1", null], ["acme/2", "Topic"], ["acme/2", null], ["acme/3", "Track"]]) assert.equal(area(board, value).change.value, value);
+  for (const [board, value] of [["acme/1", "Topic"], ["acme/1", "Status"], ["acme/1", "Size"], ["acme/1", true], ["acme/3", 5], ["acme/3", ["Part"]],
+                                ["acme/9", "Part"], ["", "Part"], [undefined, "Part"], ["solo/repo:notes", "Part"]]) {
+    assert.equal(area(board, value), null, `${board} ${value}`);
+  }
+  // A saved Status, Priority or Size field is no choice to send again.
+  const reserved = { ...held, values: { ...held.values, board_area: { "acme/1": { field: "Status" } } } };
+  assert.equal(model.settingsMessage({ command: "set", scope: "board_area", board: "acme/1", key: "field", value: "Status" }, reserved), null);
+  assert.equal(set({ scope: "board_status", board: "acme/3", key: "queued", value: "x" }), null); // named for its area alone
   for (const bad of [
     { scope: "deck", key: "nope", value: 1 }, { scope: "deck", key: "max_parallel" }, { scope: "deck", key: "__proto__", value: 1 },
     { scope: "deck", key: "max_parallel", value: { a: 1 } }, { scope: "deck", key: "max_parallel", value: "x".repeat(2001) },
@@ -2138,9 +2206,10 @@ function drawSettings(answer) {
   const page = require("node:vm").createContext({ document: { getElementById: () => root }, Map });
   Object.assign(page, { window: page, DeckUI: ui, addEventListener: (_kind, run) => { listen = run; } });
   require("node:vm").runInContext(require("node:fs").readFileSync(settingsScript, "utf8"), page);
-  listen({ data: { command: "render", view: model.settingsView(answer) } });
+  const render = (given, extra = {}) => listen({ data: { command: "render", view: model.settingsView(given, extra) } });
+  render(answer);
   sent.length = 0;
-  return { sent, buttons, control: (id) => nodes.find((n) => n.props.id === id) };
+  return { sent, buttons, render, control: (id) => nodes.slice().reverse().find((n) => n.props.id === id) };
 }
 const noScript = { skip: !require("node:fs").existsSync(settingsScript) && "media/settings.js is not here" };
 
@@ -2187,6 +2256,47 @@ test("the Settings webview offers a project the deck's agent and each agent by n
   const off = draw({ "reviewer.agent": "", "worker.model": "opus" }, { "reviewer.agent": "codex", "worker.model": "sonnet" });
   assert.deepEqual([pick(off, "project:web:reviewer.agent", ""), pick(off, "project:web:worker.model", "")], [[""], [null]]);
   assert.ok(off.buttons.some((b) => b.title === "Back to the deck's, No review"));
+});
+
+test("the Settings webview draws a board's area field as a list with None, and as a text box until its fields are read", noScript, () => {
+  const page = drawSettings(held);
+  const options = (id) => page.control(id).children.map((o) => [o.props.value, o.props.text, o.props.selected]);
+  assert.deepEqual(options("board_area:acme/1:field"), [["", "None", true], ["Part", "Part", false], ["Platform", "Platform", false]]);
+  assert.deepEqual(options("board_area:acme/2:field"), [["", "None", false], ["Team", "Team", false], ["Topic", "Topic (not on the board)", true]]);
+  const box = page.control("board_area:acme/3:field");
+  assert.deepEqual([box.tag, box.value], ["input", "Part"]);
+  const pick = (id, value) => {
+    page.control(id).value = value;
+    page.control(id).on.change();
+    return page.sent.pop();
+  };
+  assert.deepEqual(pick("board_area:acme/1:field", "Part"), { command: "set", scope: "board_area", key: "field", value: "Part", board: "acme/1" });
+  assert.equal(pick("board_area:acme/2:field", "").value, null);
+  assert.ok(page.control("board_area:acme/1:field").children.every((o) => !o.props.disabled)); // None too
+  // A name typed but not sent when the board's fields arrive was not saved, even one the list offers.
+  for (const typed of ["Par", "Platform"]) {
+    const unread = drawSettings(held);
+    const text = unread.control("board_area:acme/3:field");
+    text.value = typed;
+    text.on.input();
+    unread.render({ ...held, boards: [...held.boards, { key: "acme/3", title: "Site", statuses: [], selects: ["Status", "Part", "Platform"] }] });
+    assert.deepEqual(unread.control("board_area:acme/3:field").children.map((o) => o.props.selected), [false, true, false], typed);
+  }
+});
+
+test("the Settings webview shows a saved reserved area field as one that cannot be chosen", noScript, () => {
+  const page = drawSettings({ ...held, values: { ...held.values, board_area: { "acme/1": { field: "Status" } } } });
+  const last = page.control("board_area:acme/1:field").children.at(-1).props;
+  assert.deepEqual([last.value, last.text, last.selected, last.disabled], ["Status", "Status (not offered)", true, true]);
+});
+
+test("the Settings webview keeps an area field's refused text beside its error", noScript, () => {
+  const page = drawSettings(held);
+  const id = "board_area:acme/3:field";
+  page.control(id).value = "x".repeat(101);
+  page.control(id).on.change();
+  page.render(held, { errors: { [id]: "field is at most 100 characters" } });
+  assert.equal(page.control(id).value, "x".repeat(101));
 });
 
 test("a card's kind comes from the deck's labels, and Done shows finkydeck.doneShown cards", () => {

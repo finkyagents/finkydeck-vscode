@@ -2310,7 +2310,7 @@ function logSession(task) {
 // problems, boards}. The form is drawn from its schema, so a new setting needs no code here.
 
 const SETTINGS_COMMANDS = new Set(["ready", "set", "browse", "addProject", "removeProject", "openExtensionSettings", "restart", "refresh"]);
-const SETTING_SCOPES = ["deck", "project", "board_status"];
+const SETTING_SCOPES = ["deck", "project", "board_status", "board_area"];
 const BOARD_KEY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?:[1-9][0-9]{0,8}|repo:[A-Za-z0-9._-]{1,100})$/;
 
 /** @returns {any} */
@@ -2328,19 +2328,48 @@ function settingShape(value) {
   return Array.isArray(value) && value.length <= 50 && value.every((v) => typeof v === "string" && v.length <= 1024);
 }
 
-// The boards the tab may set a Board status for: those whose Status options the deck has cached, and
-// those config.toml already names.
-function settingBoards(held) {
+// The boards the tab may set a Board status or a Board area for (`scope`): those the deck has cached, and those
+// config.toml already names there, or for an area under Board status too. A board of a repository's issues has no
+// fields, so none can hold an area.
+function settingBoards(held, scope) {
   const keys = new Set();
-  for (const b of (held && Array.isArray(held.boards) ? held.boards : [])) if (b && BOARD_KEY.test(String(b.key))) keys.add(String(b.key).toLowerCase());
-  const status = held && held.values && held.values.board_status && typeof held.values.board_status === "object" ? held.values.board_status : {};
-  for (const key of Object.keys(status)) if (BOARD_KEY.test(key)) keys.add(key.toLowerCase());
+  const add = (key) => { if (BOARD_KEY.test(key) && !(scope === "board_area" && key.includes("/repo:"))) keys.add(key.toLowerCase()); };
+  for (const b of (held && Array.isArray(held.boards) ? held.boards : [])) if (b) add(String(b.key));
+  for (const table of scope === "board_area" ? ["board_status", "board_area"] : [scope]) {
+    const named = held && held.values && held.values[table];
+    if (named && typeof named === "object") Object.keys(named).forEach(add);
+  }
   return [...keys];
 }
 
+// What a board's area field can be: `offered`, its single-select fields but those the deck's settings name as its
+// Status, Priority and Size, or null while the deck has not read them; `saved`, the one config.toml names;
+// `unavailable`, that one when it is one of those three names; and `gone`, that one when it is not and the board
+// has no such field.
+function areaFields(held, key) {
+  const board = (Array.isArray(held.boards) ? held.boards : []).find((b) => b && String(b.key).toLowerCase() === key);
+  const set = ((held.values && held.values.board_area) || {})[key];
+  const saved = set && typeof set.field === "string" ? set.field : "";
+  if (!board || !Array.isArray(board.selects)) return { offered: null, saved, gone: "", unavailable: "" };
+  const deck = (held.values && held.values.deck) || {};
+  const taken = ["status", "priority", "size"].map((name) => `board_fields.${name}`)
+    .map((name) => (Object.hasOwn(deck, name) ? deck[name] : settingOf(held, "deck", name)?.default));
+  const names = board.selects.filter((name) => typeof name === "string");
+  const unavailable = saved && taken.includes(saved) ? saved : "";
+  return { offered: names.filter((name) => !taken.includes(name)), saved, unavailable,
+           gone: saved && !unavailable && !names.includes(saved) ? saved : "" };
+}
+
+// Whether the tab may send this as a board's area field: null for none, one offered or the one gone from the board,
+// or any text where it draws a text box.
+function areaValue(held, key, value) {
+  const { offered, gone } = areaFields(held, key);
+  return value === null || (typeof value === "string" && (!offered || value === gone || offered.includes(value)));
+}
+
 // A message from the Settings tab, checked against the schema and values this panel holds: a key of
-// its scope, a project config.toml has, a board the tab shows. A project's path is set only through
-// Browse, which the extension host runs. Returns the message as used, or null.
+// its scope, a project config.toml has, a board the tab shows, an area field that board's list offers. A
+// project's path is set only through Browse, which the extension host runs. Returns the message as used, or null.
 /** @returns {any} */
 function settingsMessage(message, held) {
   if (!message || typeof message !== "object" || !SETTINGS_COMMANDS.has(message.command)) return null;
@@ -2356,9 +2385,10 @@ function settingsMessage(message, held) {
     if (!project) return null;
     change.project = project;
   } else if (message.project !== undefined) return null;
-  if (item.scope === "board_status") {
+  if (item.scope === "board_status" || item.scope === "board_area") {
     const board = message.board === undefined || message.board === "" ? "" : String(message.board).toLowerCase();
-    if (board && !settingBoards(held).includes(board)) return null;
+    if (board ? !settingBoards(held, item.scope).includes(board) : item.scope === "board_area") return null;
+    if (item.scope === "board_area" && !areaValue(held, board, message.value)) return null;
     if (board) change.board = board;
   } else if (message.board !== undefined) return null;
   return { command, change };
@@ -2398,7 +2428,8 @@ function deckAgent(schema, deck, item) {
 
 /**
  * The Settings tab as fields, drawn from the schema: the deck's own by group, one card per project, and
- * the Board status for every board and for each board the deck knows. Each field carries its value as
+ * the Board status for every board and for each board the deck knows, and the Board area of each of those that is a
+ * Projects board. Each field carries its value as
  * text, whether config.toml sets it, its default as a placeholder, the error `set` gave it, the
  * warning its value carries, such as a permission mode of bypassPermissions, and what an empty value
  * means where that is not unset, such as no review. A project's agent fields have the deck's agent as
@@ -2443,17 +2474,29 @@ function settingsView(held, { restart = [], errors = {}, running = false } = {})
   const statusItems = schema.filter((s) => s.scope === "board_status");
   const status = values.board_status || {};
   const cached = new Map((held && Array.isArray(held.boards) ? held.boards : []).map((b) => [String(b.key).toLowerCase(), b]));
-  const boards = settingBoards(held).sort().map((key) => {
+  const titled = (key) => String((cached.get(key) || {}).title || key);
+  const boards = settingBoards(held, "board_status").sort().map((key) => {
     const known = cached.get(key);
     const options = known && Array.isArray(known.statuses) ? known.statuses.filter((n) => typeof n === "string") : [];
-    return { key, title: known && known.title ? String(known.title) : key, known: Boolean(known),
+    return { key, title: titled(key), known: Boolean(known),
              fields: statusItems.map((item) => field(item, status[key] || {}, key, ["", ...new Set([...options, ...((status[key] || {})[item.key] ? [status[key][item.key]] : [])])])) };
+  });
+  const boardArea = settingBoards(held, "board_area").sort().map((key) => {
+    const { offered, saved, gone, unavailable } = areaFields(held, key);
+    const hint = !offered ? ". The deck has not read this board's fields yet: open the board once to choose one of them here, or type its name as on GitHub"
+      : offered.length ? "" : ". This board has no single-select field to choose; add one on GitHub first";
+    const choices = offered && ["", ...new Set([...offered, ...(saved ? [saved] : [])])];
+    const warning = gone ? `The board has no single-select field named "${gone}", so it shows no area. It stays set until you change it`
+      : unavailable ? `"${unavailable}" is named as the Status, Priority or Size field, which cannot hold the area. Choose another field, or None` : "";
+    const fields = schema.filter((s) => s.scope === "board_area").map((item) => ({
+      ...field({ ...item, help: `${item.help}${hint}` }, (values.board_area || {})[key], key, choices), gone, unavailable, warning }));
+    return { key, title: titled(key), fields };
   });
   return {
     path: held && typeof held.path === "string" ? held.path : "", running: Boolean(running), exists: !held || held.exists !== false,
     problems: (held && Array.isArray(held.problems) ? held.problems : []).map(String),
     restart: restart.filter((k) => typeof k === "string"), deck: groups, projects,
-    boardStatus: { all: statusItems.map((item) => field(item, status[""] || {}, "")), boards },
+    boardStatus: { all: statusItems.map((item) => field(item, status[""] || {}, "")), boards }, boardArea,
   };
 }
 

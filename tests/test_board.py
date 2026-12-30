@@ -1086,6 +1086,24 @@ class BoardTest(ProjectTest):
                          [("Part", {5: ("Engine", "o_Engine"), 6: (None, None)}),
                           ("Platform", {5: ("Desktop", "o_Desktop"), 6: (None, None)})])
 
+    def test_the_settings_tab_is_given_each_boards_single_select_fields_as_the_deck_last_read_them(self):
+        self.area_board()
+        self.rows()
+        def fields():
+            return [(found["key"], found["selects"]) for found in config.get()["boards"]]
+        self.assertEqual(fields(), [("acme/1", ["Status", "Size", "Part", "Platform"])])
+        saved = board.disk("acme/1")
+        entry = json.loads(saved.read_text(encoding="utf-8"))
+        del entry["fields"]["selects"]  # a copy an earlier version saved: its Status options are known, its fields are not
+        saved.write_text(json.dumps(entry), encoding="utf-8")
+        self.assertEqual(fields(), [("acme/1", None)])
+        self.assertIn("Ready", config.cached_boards()[0]["statuses"])
+        for damaged in ([{"id": "F_Part"}], [{"name": 7}], "Part", None):
+            entry["fields"]["selects"] = damaged
+            saved.write_text(json.dumps(entry), encoding="utf-8")
+            self.assertEqual(fields(), [("acme/1", None)], damaged)
+            self.assertIn("Ready", config.cached_boards()[0]["statuses"], damaged)
+
     def test_a_reload_applies_an_area_field_with_no_read_of_github(self):
         self.area_board()
         self.addCleanup(board.configure, config.DEFAULTS)

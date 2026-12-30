@@ -249,3 +249,15 @@ test("the harness's sidebar pauses and resumes its queue, and can show a deck th
   await until(() => hung.toView.length);
   assert.equal(hung.toView[0].model.deck.status, "unanswering");
 });
+
+test("the harness's Settings tab saves a board's area field, and None unsets it", async () => {
+  const fixture = JSON.parse(require("node:fs").readFileSync(path.join(__dirname, "fixtures", "settings.json"), "utf8"));
+  const { toView, send } = page("settings", "", { "../fixtures/settings.json": fixture });
+  for (const [value, set, text] of [["Part", true, "Part"], [null, false, ""]]) {
+    toView.length = 0;
+    send({ command: "set", scope: "board_area", board: "acme/1", key: "field", value });
+    await until(() => toView.length);
+    const { fields } = toView[0].view.boardArea[0];
+    assert.deepEqual([fields[0].set, fields[0].text], [set, text]);
+  }
+});

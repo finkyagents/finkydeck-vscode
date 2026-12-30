@@ -22,6 +22,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   for a ticket that has none. A board that names no such field looks as before, and one that has no field of the name says
   so above its cards. `GET /api/board` gives each card's area, and `POST /api/board/area` sets or clears it. See
   [Board area](../docs/settings.md#board-area) and [A ticket's area](../docs/board.md#a-tickets-area).
+- The Settings tab has a **Board area** section, where you choose that field for each Projects board from the
+  single-select fields the deck last read from it, or **None**. A board the deck has not read yet takes a typed name, and
+  a saved name that is no longer on the board is marked so and kept until you change it. See
+  [Board area](../docs/settings.md#board-area).
 - With more than one project in the deck, every task in the sidebar names its project, and **Working** and **Queued** group
   their tasks under a heading for each project, with a line in the project's colour. **Needs you** stays one list, the most
   urgent first. The deck's number for a task moved from the front of its title to the line below, as **Task 42**, so a title

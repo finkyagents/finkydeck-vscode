@@ -241,11 +241,11 @@ parent is left to close.
 ## A ticket's area
 
 A Projects board can have a single-select field for the part of the project a ticket belongs to, with options such as
-Docs, Engine and Art. Name that field for the board under [Board area](settings.md#board-area), and each card shows its
-area as a chip on its top line, however the board is grouped. A long name is cut short: point at the chip, or open the
-[drawer](#acting-on-a-card), to read it whole. A card with no area has no chip, and its drawer says **No area**. The chip
-looks the same for every area: the colors GitHub gives the options are not used. A board that names no area field shows
-neither.
+Docs, Engine and Art. Choose that field for the board in the Settings tab, under [Board area](settings.md#board-area),
+and each card shows its area as a chip on its top line, however the board is grouped. A long name is cut short: point at
+the chip, or open the [drawer](#acting-on-a-card), to read it whole. A card with no area has no chip, and its drawer says
+**No area**. The chip looks the same for every area: the colors GitHub gives the options are not used. A board that names
+no area field shows neither.
 
 The board tab does not set areas yet. [The API](api.md#the-board) gives each card's area, and can set, change or clear
 it. That writes this one field of the card and nothing else: no label, no assignee and no Status. The deck reads the card
