@@ -39,8 +39,24 @@ that denies them makes a hook fail, and a failing hook refuses the commit: do no
 
 ## Size
 
-- One issue per pull request, under 400 changed source and test lines.
+- One issue per pull request. Plan an issue to change under 400 source and test lines, and split it while planning when
+  it would not: small changes need fewer review rounds.
+- The limit is for planning. Do not split finished work, or stop to ask, because it came out larger: give the line count
+  and the reason in the report. When you review a change, do not report its size as a finding.
 - Functions stay under ruff's complexity limit of 10; split a function rather than silence the rule.
+
+## Before you report
+
+Read your whole diff against the base once more, as a reviewer would, and fix what you find before you write the report:
+
+- **Each acceptance check of the task:** name the test or the command that shows it, and see it pass. A test that would
+  still pass without the change shows nothing.
+- **Each place the change reaches:** search for the other callers, views and settings that use what you changed.
+- **Each value and step you added:** what happens when it is empty, missing, stale or refused, when the step fails
+  half way, on a retry, after a restart, and on each platform the deck supports.
+- **Each document** in [what a change updates](CONTRIBUTING.md#what-a-change-updates): it says what the code now does.
+
+In a revision round, do this for the lines the round changed.
 
 ## Commits
 
