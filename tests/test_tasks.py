@@ -4976,6 +4976,13 @@ class EnvironmentFailureTest(ProjectTest):
                 self.assertEqual(self.tick("done")[-1]["state"], "reviewing")
                 self.drop(task)
 
+    def test_retry_runs_nothing_over_a_file_the_run_left_that_was_edited_since(self):
+        self.writes, self.answers["make test"] = {self.PREPARE: "built.txt"}, [self.NO_HOST]
+        task = self.held(self.finished(), "testing")
+        tasks.retry(self.cfg, task)
+        (tasks.work(task) / "built.txt").write_text("edited\n", encoding="utf-8")
+        self.refused(tasks.load_all()[-1], "uncommitted changes")
+
     def test_retry_waits_for_a_slot(self):
         self.cfg["max_parallel"] = 1
         self.answers["make test"] = [self.NO_HOST]
