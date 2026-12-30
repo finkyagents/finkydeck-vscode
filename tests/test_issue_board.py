@@ -70,6 +70,13 @@ class IssueBoardTest(ProjectTest):
         self.assertEqual((rows[2]["status"], rows[2]["issue_type"], rows[2]["priority"], rows[2]["sub"]["total"]), ("Backlog", None, None, 3))
         self.assertEqual((rows[7]["status"], rows[8]["status"]), ("Done", "In review"))
 
+    def test_an_issues_board_ignores_an_area_field(self):
+        self.github.note(5, "Fix it", "Part", "Docs")
+        self.cfg["board_area"] = {KEY: {"field": "Part"}}
+        shown = board.view(self.cfg, KEY)
+        self.assertEqual((shown["fields"]["area"], shown["notice"]), (None, ""))
+        self.assertEqual([(row["area"], row["area_id"]) for row in shown["items"]], [(None, None)])
+
     def test_a_move_swaps_the_column_label_and_can_be_undone(self):
         self.github.note(5, "Fix it", "backlog", "bug", "High")
         self.rows()
