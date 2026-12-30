@@ -33,7 +33,8 @@ load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 class BoardTest(ProjectTest):
     def setUp(self):
         super().setUp()
-        for kept in (board.CACHE, board.WATCHED, board.GONE, board.LISTED, board.VIEWER):  # the board's copies are the process's own
+        # The board's copies and what the deck last saw, such as the agents a reload found missing, are the process's own.
+        for kept in (board.CACHE, board.WATCHED, board.GONE, board.LISTED, board.VIEWER, web.STATUS):
             patcher = patch.dict(kept)
             patcher.start()
             self.addCleanup(patcher.stop)
