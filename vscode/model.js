@@ -2341,18 +2341,21 @@ function settingBoards(held, scope) {
 }
 
 // What a board's area field can be: `offered`, its single-select fields but those the deck's settings name as its
-// Status, Priority and Size, or null while the deck has not read them; `saved`, the one config.toml names; and
-// `gone`, that one when the board has no such field.
+// Status, Priority and Size, or null while the deck has not read them; `saved`, the one config.toml names;
+// `unavailable`, that one when it is one of those three names; and `gone`, that one when it is not and the board
+// has no such field.
 function areaFields(held, key) {
   const board = (Array.isArray(held.boards) ? held.boards : []).find((b) => b && String(b.key).toLowerCase() === key);
   const set = ((held.values && held.values.board_area) || {})[key];
   const saved = set && typeof set.field === "string" ? set.field : "";
-  if (!board || !Array.isArray(board.selects)) return { offered: null, saved, gone: "" };
+  if (!board || !Array.isArray(board.selects)) return { offered: null, saved, gone: "", unavailable: "" };
   const deck = (held.values && held.values.deck) || {};
   const taken = ["status", "priority", "size"].map((name) => `board_fields.${name}`)
     .map((name) => (Object.hasOwn(deck, name) ? deck[name] : settingOf(held, "deck", name)?.default));
   const names = board.selects.filter((name) => typeof name === "string");
-  return { offered: names.filter((name) => !taken.includes(name)), saved, gone: saved && !names.includes(saved) ? saved : "" };
+  const unavailable = saved && taken.includes(saved) ? saved : "";
+  return { offered: names.filter((name) => !taken.includes(name)), saved, unavailable,
+           gone: saved && !unavailable && !names.includes(saved) ? saved : "" };
 }
 
 // Whether the tab may send this as a board's area field: null for none, one offered or the one gone from the board,
@@ -2477,12 +2480,10 @@ function settingsView(held, { restart = [], errors = {}, running = false } = {})
              fields: statusItems.map((item) => field(item, status[key] || {}, key, ["", ...new Set([...options, ...((status[key] || {})[item.key] ? [status[key][item.key]] : [])])])) };
   });
   const boardArea = settingBoards(held, "board_area").sort().map((key) => {
-    const { offered, saved, gone } = areaFields(held, key);
+    const { offered, saved, gone, unavailable } = areaFields(held, key);
     const hint = !offered ? ". The deck has not read this board's fields yet: open the board once to choose one of them here, or type its name as on GitHub"
       : offered.length ? "" : ". This board has no single-select field to choose; add one on GitHub first";
     const choices = offered && ["", ...new Set([...offered, ...(saved ? [saved] : [])])];
-    // A saved name the board has but the list does not offer is its Status, Priority or Size field: shown, not chosen.
-    const unavailable = offered && saved && !gone && !offered.includes(saved) ? saved : "";
     const warning = gone ? `The board has no single-select field named "${gone}", so it shows no area. It stays set until you change it`
       : unavailable ? `"${unavailable}" is named as the Status, Priority or Size field, which cannot hold the area. Choose another field, or None` : "";
     const fields = schema.filter((s) => s.scope === "board_area").map((item) => ({
