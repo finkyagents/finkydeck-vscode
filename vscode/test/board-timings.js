@@ -10,6 +10,11 @@ const { page } = require("./harness-page");
 const [cards = "2000", other = path.join(__dirname, "../model.js")] = process.argv.slice(2);
 /** @type {any} */
 const model = require(path.resolve(other));
+// The harness shows its own made-up board for any other count, so the message would not be of the board laid out.
+if (!(Number.isInteger(Number(cards)) && Number(cards) > 0)) {
+  console.error(`board-timings.js takes a whole number of cards, 1 or more, not "${cards}".`);
+  process.exit(1);
+}
 
 const { rows, tasks, fields } = bigBoard(Number(cards));
 const timed = (/** @type {() => any} */ run) => {
