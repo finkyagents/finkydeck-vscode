@@ -526,6 +526,23 @@ test("filters chosen and then collapsed stay in view, and removing one or cleari
   assert.equal(board.at("filters-clear"), null);
 });
 
+test("a board grouped by epic is sent with each card once, and still draws it in its band and its epic's drawer", async (t) => {
+  const parent = { number: 1, title: "Engine", repo: "solo/notes" };
+  const epic = { ...privateRow(1, "Engine"), sub: { total: 2, completed: 1 } };
+  const board = await filtering(t, () => soloBoard(epic, { ...privateRow(2, "Art"), parent }, { ...privateRow(3, "Docs"), parent, state: "CLOSED" }), { filter: { group: "epic" } });
+  const post = board.webview.postMessage;
+  let sent = "";
+  board.webview.postMessage = (/** @type {any} */ data) => { sent = JSON.stringify(data.view); post(JSON.parse(JSON.stringify(data))); };
+  board.host.settingsChanged();
+  for (const number of [2, 3]) assert.equal(sent.split(`"item":"PVTI_${number}","number":${number},"type"`).length, 2, `card ${number}`);
+  assert.deepEqual(board.keys("card-"), ["card-PVTI_2", "card-PVTI_3"]);
+  await board.press("lane-solo/notes#1");
+  assert.deepEqual(board.keys("drawer-sub-"), ["drawer-sub-PVTI_2", "drawer-sub-PVTI_3"]);
+  assert.match(board.root.textContent, /#3 Docs\s+Closed · Backlog/);
+  await board.press("drawer-sub-PVTI_2");
+  assert.equal(board.at("drawer-parent").textContent.trim(), "#1 Engine");
+});
+
 test("a filter holding several values shows and counts each, and each is removed by itself", async (t) => {
   const board = await filtering(t, () => filterBoard);
   const post = board.webview.postMessage;

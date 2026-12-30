@@ -1,42 +1,15 @@
-// npm test: the browser harness's stand-in for the extension host, run in node with just enough of a
-// page around it: model.js and harness.js load as the harness pages load them, and each test sends the
+// npm test: the browser harness's stand-in for the extension host, run in node (harness-page.js). Each test sends the
 // messages a view would send.
 "use strict";
 
 const test = require("node:test");
+const { execFileSync } = require("node:child_process");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const path = require("node:path");
-const vm = require("node:vm");
+const { page } = require("./harness-page");
 
-const root = path.join(__dirname, "..");
-const harnessDir = path.join(__dirname, "harness");
-
-function element() {
-  return { className: "", dataset: {}, textContent: "", isConnected: false, classList: { add() {} },
-           setAttribute() {}, append() {}, remove() {}, addEventListener() {} };
-}
-
-// One harness page: `view` as its script's data-view, `search` as its query, `files` as what fetch() finds.
-function page(/** @type {string} */ view, search = "", /** @type {Record<string, any>} */ files = {}) {
-  /** @type {any[]} */
-  const toView = [];
-  const document = { documentElement: element(), currentScript: { dataset: { view } }, body: element(),
-                     querySelectorAll: () => [], createElement: element };
-  /** @type {any} */
-  const context = vm.createContext({
-    document, location: { search }, URLSearchParams, console,
-    setTimeout: (/** @type {() => void} */ run) => setImmediate(run),
-    fetch: async (/** @type {string} */ url) => ({ json: async () => structuredClone(files[url]) }),
-  });
-  context.window = context;
-  context.postMessage = (/** @type {any} */ message) => toView.push(message);
-  for (const file of [path.join(harnessDir, "shim.js"), path.join(root, "model.js"), path.join(harnessDir, "harness.js")]) {
-    vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
-  }
-  const api = context.acquireVsCodeApi();
-  return { toView, harness: context.harness, send: (/** @type {any} */ message) => api.postMessage(message) };
-}
+// The cards in a posted board's columns: the message names each by its item.
+const cardsIn = (/** @type {any} */ view) => view.columns.flatMap((/** @type {any} */ c) => c.rows.map((/** @type {string} */ item) => view.cards[item]));
 
 // Waits until `done` holds, or five seconds pass. The harness answers through a chain of timers and
 // promises, and a fixed short wait loses that race when the machine is busy.
@@ -83,7 +56,7 @@ test("the harness moves a card to No status and acknowledges the move", async ()
 
 test("the harness ends quick moves of a card in one notice, and puts a refused one back", async () => {
   const last = (/** @type {any} */ board) => board.toView.filter((/** @type {any} */ m) => m.command === "board").at(-1)
-    .view.columns.find((/** @type {any} */ c) => c.rows.some((/** @type {any} */ r) => r.item === "PVTI_14")).name;
+    .view.columns.find((/** @type {any} */ c) => c.rows.includes("PVTI_14")).name;
   for (const [search, said, column] of [["", /^Moved #29 to In progress\./, "In progress"], ["?move=fail", /^#29 did not move/, "Ready"]]) {
     const board = page("board", String(search));
     board.send({ command: "ready", filter: {} });
@@ -128,7 +101,7 @@ test("the harness's board has a card whose long repository name sits beside a de
   const board = toView.find((m) => m.command === "board");
   assert.ok(board, "the board is drawn");
   assert.ok(board.project.repos.length > 1, "the board shows each card's repository");
-  const rows = board.view.columns.flatMap((/** @type {any} */ c) => c.rows);
+  const rows = cardsIn(board.view);
   const long = rows.find((/** @type {any} */ r) => String(r.repo).split("/")[1].length > 30 && board.badges[r.item]);
   assert.ok(long, "a card with a long repository name has a task badge");
 });
@@ -145,7 +118,7 @@ test("the harness's board has a title too long for its card, on one with no prio
   const { toView, send } = page("board");
   send({ command: "ready", filter: {} });
   await until(() => toView.some((m) => m.command === "board"));
-  const rows = toView.find((m) => m.command === "board").view.columns.flatMap((/** @type {any} */ c) => c.rows);
+  const rows = cardsIn(toView.find((m) => m.command === "board").view);
   assert.ok(rows.some((/** @type {any} */ r) => r.title.length > 150 && !r.priority));
 });
 
@@ -160,13 +133,46 @@ test("the harness's board opens the task on a card it began after the board was 
 test("the harness's board shows the two cards that need you, and follows a task's flag", async () => {
   const { harness, toView, send } = page("board");
   const last = () => toView.filter((m) => m.command === "board").at(-1)?.view;
-  const numbers = () => last().columns.flatMap((/** @type {any} */ c) => c.rows.map((/** @type {any} */ r) => r.number)).sort();
+  const numbers = () => cardsIn(last()).map((/** @type {any} */ r) => r.number).sort();
   send({ command: "ready", filter: { needs: true } });
   await until(() => last());
   assert.deepEqual([last().needs, Array.from(numbers())], [2, [12, 18]]);
   harness.setTask(39, { needs_you: false });
   await until(() => last().needs !== 2);
   assert.deepEqual([last().needs, Array.from(numbers())], [1, [12]]);
+});
+
+test("the harness's board of 2,000 cards opens, searches and changes its grouping", async () => {
+  const { toView, send } = page("board", "?cards=2000");
+  const views = () => toView.filter((m) => m.command === "board").map((m) => m.view);
+  send({ command: "ready", filter: {} });
+  send({ command: "filter", filter: { q: "(1500)" } });
+  send({ command: "filter", filter: { q: "", group: "epic" } });
+  await until(() => views().length === 3);
+  const [all, found, grouped] = views();
+  assert.deepEqual([all.shown, all.lanes, found.shown, cardsIn(found)[0].number], [2000, null, 1, 1500]);
+  assert.ok(grouped.lanes.length > 50 && grouped.folded, "it has many bands, and epics that are finished");
+  assert.ok(all.needs, "some of its tasks need you");
+});
+
+test("the board timings give the size of the message the harness's board is sent", async () => {
+  const printed = execFileSync(process.execPath, [path.join(__dirname, "board-timings.js"), "200"], { encoding: "utf8" });
+  for (const [name, filter] of Object.entries({ Status: {}, Epic: { group: "epic" } })) {
+    const { toView, send } = page("board", "?cards=200");
+    send({ command: "ready", filter });
+    await until(() => toView.length);
+    const row = printed.split("\n").find((line) => line.includes(`│ ${name} `)) || "";
+    // The harness's time of the last read has as many decimals as it happens to, so the sizes can differ by a few bytes.
+    const off = Number(row.split("│").at(-2)) - Buffer.byteLength(JSON.stringify(toView[0]));
+    assert.ok(Math.abs(off) < 8, `${name}: ${off}`);
+  }
+});
+
+test("the board timings refuse a count the harness would answer with its own board", () => {
+  for (const count of ["0", "-5", "many"]) {
+    assert.throws(() => execFileSync(process.execPath, [path.join(__dirname, "board-timings.js"), count], { stdio: "pipe" }),
+                  /a whole number of cards, 1 or more/, count);
+  }
 });
 
 test("the harness draws the task page", async () => {

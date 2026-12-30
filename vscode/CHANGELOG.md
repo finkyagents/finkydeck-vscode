@@ -4,6 +4,8 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- A large board answers a little sooner when you group it by epic: laying out a made-up board of 2,000 cards takes about a
+  third of the time it did, and little more than half as much is sent to its tab.
 - The deck setting `review_beside_tests`, off by default, starts a round's review together with its test run. A review
   that sends the work back stops the tests and starts the revision, so slow tests no longer run to their end first. An
   approval alone does not make the work Ready: it waits for the test run to finish, and the task's status says how far
