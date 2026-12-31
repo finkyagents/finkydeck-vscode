@@ -74,7 +74,7 @@ function attachLine(task, claude, shell = "posix") {
 // the platform's default terminal: PowerShell on Windows.
 /** @param {unknown} shellPath @param {string} platform @returns {"posix" | "powershell" | "cmd"} */
 function shellKind(shellPath, platform) {
-  const name = String(shellPath || "").split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, "");
+  const name = String(shellPath || "").replace(/^.*[\\/]/s, "").toLowerCase().replace(/\.exe$/, "");
   if (!name) return platform === "win32" ? "powershell" : "posix";
   if (name === "pwsh" || name === "powershell") return "powershell";
   return name === "cmd" ? "cmd" : "posix";
@@ -129,6 +129,7 @@ function needsCount(state) {
 // and "slow", the state is the last one the deck gave, as its answer to the latest read came too late.
 const SLOW = "The deck is running but did not answer in time. VS Code keeps asking.";
 
+/** @param {any} state @param {string | null} [offline] @param {string} [link] @param {number} [now] */
 function statusBar(state, offline = "stopped", link = "", now = Date.now() / 1000) {
   if (!state && offline === "stopped") {
     return { text: "$(debug-start) Deck stopped", command: "finkydeck.start",
@@ -340,7 +341,7 @@ function versionAdvice({ extension, deck, checkout }) {
 /** @param {unknown} version */
 function readsTokenHash(version) {
   const found = /^(\d+)\.(\d+)/.exec(typeof version === "string" ? version : "");
-  return Boolean(found) && (Number(found[1]) > 0 || Number(found[2]) >= 12);
+  return found !== null && (Number(found[1]) > 0 || Number(found[2]) >= 12);
 }
 
 // The deck runs on macOS and Windows in this release: its process, login and credential calls are theirs.
@@ -888,7 +889,7 @@ function taskForm(form, projects) {
   const issue = text("issue").trim();
   if (!project) errors.project = "Choose a project";
   if (!Object.hasOwn(KINDS, kind)) errors.kind = "Choose a workflow";
-  else if (project && !kindChoices(project).find((c) => c.kind === kind).enabled) errors.kind = `${project.name} names no ${kind} skill under workflows`;
+  else if (project && !kindChoices(project).some((c) => c.kind === kind && c.enabled)) errors.kind = `${project.name} names no ${kind} skill under workflows`;
   if (!title) errors.title = "Give the task a title";
   else if (title.length > TITLE_LIMIT) errors.title = `Keep the title to ${TITLE_LIMIT} characters`;
   if (!prompt) errors.prompt = "Say what the agent should do";
@@ -1525,6 +1526,7 @@ function whyNot(row) {
 // every ticket Keep going has to start, uncapped: all that can start but those in `skips`, the items it never starts,
 // which `batch` marks `skipped`. `unknown` says the deck cannot tell which those are (`skips` is null); `long`, that
 // the batch is more than a question names.
+/** @param {any} epic @param {any[]} children @param {any} f @param {string | null} [viewer] @param {string[] | null} [skips] */
 function runOf(epic, children, f, viewer, skips = []) {
   const { batch, left } = laneTickets(children);
   const milestone = f.milestone || epic.milestone;
@@ -2109,7 +2111,8 @@ function movedRun(item, status, board) {
   const row = board.rows.find((r) => r.item === item);
   if (!queued || queued.id !== status || !row || row.status_id !== status) return null;
   const flow = flowOf(row);
-  if (!flow || flow.guarded || worked(row) || ["blocked", "parked"].includes(standing(row))) return null;
+  const stands = standing(row);
+  if (!flow || flow.guarded || worked(row) || stands === "blocked" || stands === "parked") return null;
   if (openBlockers(row) || !Array.isArray(row.blocked_by)) return null;
   return boardMessage({ command: "run", item, kind: KIND_RUNS[cardKind(row)] }, board);
 }
@@ -2281,7 +2284,10 @@ function taskPage(task) {
   };
 }
 
-const pullLabel = (url) => (pullRequest(url) ? `Pull request #${PULL_REQUEST.exec(url)[1]}` : "");
+function pullLabel(url) {
+  const found = PULL_REQUEST.exec(pullRequest(url));
+  return found ? `Pull request #${found[1]}` : "";
+}
 
 // The GitHub pull requests a task's session linked, other than its own pr, each with a label.
 function linkedPulls(task) {
@@ -2340,7 +2346,7 @@ function parseFilePath(uriPath) {
 // kept its bytes, which JSON carries as lone surrogates), or not inside the worktree.
 function fileRoute(id, side, path) {
   const where = worktreePath(path);
-  if (side === "empty" || !filePath(id, side, path)) throw new Error("That is not a file inside the task's worktree");
+  if (!where || side === "empty" || !filePath(id, side, path)) throw new Error("That is not a file inside the task's worktree");
   let encoded;
   try {
     encoded = encodeURIComponent(where);
@@ -2541,7 +2547,7 @@ function settingId(scope, where, key) {
 }
 
 function settingLabel(key) {
-  const last = String(key).split(".").pop().replace(/_/g, " ");
+  const last = String(key).replace(/^.*\./s, "").replace(/_/g, " ");
   return last.charAt(0).toUpperCase() + last.slice(1);
 }
 

@@ -116,7 +116,7 @@ function snapshot(/** @type {any} */ { runner = {}, tasks = [WAITING], projects 
                                                  boards: { boards, problems }, board: "acme/2", ...rest }));
 }
 
-function drawn(/** @type {any} */ options) {
+function drawn(/** @type {any} */ options = {}) {
   const view = sidebar();
   view.show(snapshot(options));
   return { ...view, content: ofClass(view.root, "content")[0], footer: ofClass(view.root, "footer")[0] };

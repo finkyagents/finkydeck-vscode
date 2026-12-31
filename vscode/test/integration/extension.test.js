@@ -6,9 +6,14 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const vscode = require("vscode");
+const { present } = require("../present");
 
 const ID = "finkyagents.finkydeck";
-const BEARER = `Bearer ${process.env.FINKYDECK_TEST_TOKEN}`; // the fake token .vscode-test.mjs passes through SecretStorage
+// What .vscode-test.mjs sets: the deck home, and the fake token it passes through SecretStorage.
+const HOME = present(process.env.FINKYDECK_HOME, "FINKYDECK_HOME");
+const TOKEN = present(process.env.FINKYDECK_TEST_TOKEN, "FINKYDECK_TEST_TOKEN");
+const BEARER = `Bearer ${TOKEN}`;
+const extension = () => present(vscode.extensions.getExtension(ID), `the extension ${ID}`);
 
 const task = {
   id: 1, title: "Fix the login", project: "fund", kind_label: "Development", status: "Claude needs your answer",
@@ -21,7 +26,7 @@ const state = {
   tasks: [task],
   deck: { pid: 4242, started: 1, path: "/src/finkydeck", version: "0.2.0", managed: false },
   others: [],
-  projects: [{ name: "fund", path: fs.realpathSync(fs.mkdtempSync(path.join(path.dirname(process.env.FINKYDECK_HOME), "fund-"))),
+  projects: [{ name: "fund", path: fs.realpathSync(fs.mkdtempSync(path.join(path.dirname(HOME), "fund-"))),
                workflows: { spec: "spec-phase" }, repo: "o/r" }],
 };
 // What GET /api/task/1 adds for the task page, and one changed file with both of its sides.
@@ -54,6 +59,7 @@ const boardAnswer = {
 function fakeDeck() {
   const calls = [];
   // The deck's GitHub sign-in: POST /api/signin gives a code to enter; a test signs it in as GitHub would.
+  /** @type {Record<string, unknown>} */
   const signin = { signed_in: false, expires: null, refresh_expires: null, pending: null, error: "" };
   const access = { signed_in: true, expired: false, error: "", install: "https://github.com/apps/acme-finkydeck/installations/new",
                    projects: [{ project: "fund", repo: "o/r", owner: "o", account: "Organization", problem: "not_selected",
@@ -148,14 +154,14 @@ describe("FinkyDeck extension", () => {
 
   before(async () => {
     deck = await fakeDeck();
-    await vscode.extensions.getExtension(ID).activate();
+    await extension().activate();
     await vscode.workspace.getConfiguration("finkydeck").update("url", deck.url, vscode.ConfigurationTarget.Global);
   });
 
   after(() => deck && deck.close());
 
   it("registers every command package.json contributes", async () => {
-    const contributed = vscode.extensions.getExtension(ID).packageJSON.contributes.commands.map((c) => c.command);
+    const contributed = extension().packageJSON.contributes.commands.map((c) => c.command);
     const registered = new Set(await vscode.commands.getCommands(true));
     for (const command of contributed) assert.ok(registered.has(command), command);
     // The browser dashboard is gone, and with it every way into it.
@@ -186,7 +192,7 @@ describe("FinkyDeck extension", () => {
     .filter((t) => t.input instanceof vscode.TabInputWebview && t.input.viewType.endsWith("finkydeck.task"));
 
   it("hears the deck's events, reads its state again, and turns to polling while the stream is down", async () => {
-    const { link } = vscode.extensions.getExtension(ID).exports;
+    const { link } = extension().exports;
     await until(() => link() === "live" && deck.open.size === 1, "a live event stream");
     assert.equal(deck.streams[0].auth, BEARER);
     const reads = () => deck.calls.filter((c) => c.url === "/api/state").length;
@@ -209,7 +215,7 @@ describe("FinkyDeck extension", () => {
   });
 
   it("opens a change from the page as a diff whose two sides both come from the deck", async () => {
-    const { pageMessage } = vscode.extensions.getExtension(ID).exports;
+    const { pageMessage } = extension().exports;
     await pageMessage(1, { command: "ready" });
     await pageMessage(1, { command: "openChange", path: "src/login.ts" });  // not read yet: refused
     assert.ok(!vscode.window.tabGroups.all.flatMap((g) => g.tabs).some((t) => t.input instanceof vscode.TabInputTextDiff));
@@ -227,14 +233,14 @@ describe("FinkyDeck extension", () => {
   });
 
   it("diffs an added or deleted file against an empty side the deck is not asked for", async () => {
-    const { pageMessage } = vscode.extensions.getExtension(ID).exports;
+    const { pageMessage } = extension().exports;
     const before = deck.calls.length;
     const diffs = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs).map((t) => t.input)
       .filter((i) => i instanceof vscode.TabInputTextDiff).map((i) => /** @type {vscode.TabInputTextDiff} */ (i));
     const opened = async (path) => {
       await pageMessage(1, { command: "openChange", path });
       await until(() => diffs().some((d) => d.modified.path.endsWith(path)), `the diff of ${path}`);
-      const { original, modified } = diffs().find((d) => d.modified.path.endsWith(path));
+      const { original, modified } = present(diffs().find((d) => d.modified.path.endsWith(path)), `the diff of ${path}`);
       return [(await vscode.workspace.openTextDocument(original)).getText(), (await vscode.workspace.openTextDocument(modified)).getText(),
               original.path, modified.path];
     };
@@ -245,7 +251,7 @@ describe("FinkyDeck extension", () => {
   });
 
   it("reads an open diff again on either refresh, since a session edits files without the task moving", async () => {
-    const { pageMessage } = vscode.extensions.getExtension(ID).exports;
+    const { pageMessage } = extension().exports;
     const work = vscode.Uri.from({ scheme: "finkydeck-file", path: "/1/work/src/login.ts" });
     const doc = await vscode.workspace.openTextDocument(work);
     assert.equal(doc.getText(), "one\nnew two\n");
@@ -259,10 +265,10 @@ describe("FinkyDeck extension", () => {
   });
 
   it("opens a finding's file:line in the worktree's copy, read through the deck", async () => {
-    const { pageMessage } = vscode.extensions.getExtension(ID).exports;
+    const { pageMessage } = extension().exports;
     await pageMessage(1, { command: "openFinding", index: 0 });
     await until(() => vscode.window.activeTextEditor?.document.uri.scheme === "finkydeck-file", "the finding's file");
-    const editor = vscode.window.activeTextEditor;
+    const editor = present(vscode.window.activeTextEditor, "the active editor");
     assert.equal(editor.document.uri.path, "/1/work/src/login.ts");
     assert.equal(editor.selection.active.line, 1);
   });
@@ -271,14 +277,14 @@ describe("FinkyDeck extension", () => {
     const before = deck.calls.length;
     await assert.rejects(Promise.resolve(vscode.workspace.openTextDocument(
       vscode.Uri.from({ scheme: "finkydeck-file", path: "/1/work/../../etc/passwd" }))));
-    const { pageMessage } = vscode.extensions.getExtension(ID).exports;
+    const { pageMessage } = extension().exports;
     await pageMessage(1, { command: "act", action: "merge" });  // the deck allows only reject on this task
     await pageMessage(1, { command: "openFinding", index: 7 });
     assert.deepEqual(deck.calls.slice(before).filter((c) => c.url !== "/api/state"), []);
   });
 
   it("copies the report and reads the session output on request", async () => {
-    const { pageMessage } = vscode.extensions.getExtension(ID).exports;
+    const { pageMessage } = extension().exports;
     await pageMessage(1, { command: "copyReport" });
     assert.equal(await vscode.env.clipboard.readText(), detail.report);
     const logs = () => deck.calls.filter((c) => c.method === "GET" && c.url === "/api/task/1/log").length;
@@ -355,7 +361,7 @@ describe("FinkyDeck extension", () => {
   });
 
   it("queues a task through POST /api/task once the form checks out, and passes on the deck's refusal", async () => {
-    const { queueTask } = vscode.extensions.getExtension(ID).exports;
+    const { queueTask } = extension().exports;
     const form = { project: "fund", kind: "dev", title: " Queued from VS Code ", prompt: "Do it", issue: "" };
     const created = await queueTask(form);
     assert.equal(created.id, 2);
@@ -384,7 +390,7 @@ describe("FinkyDeck extension", () => {
   });
 
   it("draws the sidebar as one webview, and acts only on what its messages may ask", async () => {
-    const { sidebarMessage, sidebarResolved } = vscode.extensions.getExtension(ID).exports;
+    const { sidebarMessage, sidebarResolved } = extension().exports;
     await vscode.commands.executeCommand("finkydeck.home.focus");
     await until(() => sidebarResolved(), "the sidebar's webview");
     await sidebarMessage({ command: "ready" });
@@ -404,7 +410,7 @@ describe("FinkyDeck extension", () => {
     .filter((t) => t.input instanceof vscode.TabInputWebview && t.input.viewType.endsWith("finkydeck.board"));
 
   it("opens a board as one tab, moves a card through the deck, and reads it again on its event", async () => {
-    const { boardMessage } = vscode.extensions.getExtension(ID).exports;
+    const { boardMessage } = extension().exports;
     await vscode.commands.executeCommand("finkydeck.openBoard", "o/3");
     await vscode.commands.executeCommand("finkydeck.openBoard", "o/3");
     await until(() => boards().length === 1, "one board tab");
@@ -425,7 +431,7 @@ describe("FinkyDeck extension", () => {
   });
 
   it("writes quick moves of one card one after another, each from where the last one left it", async () => {
-    const { boardMessage } = vscode.extensions.getExtension(ID).exports;
+    const { boardMessage } = extension().exports;
     await vscode.commands.executeCommand("finkydeck.openBoard", "o/3");
     await until(() => boards().length === 1, "one board tab");
     await boardMessage("o/3", { command: "ready", filter: {} });
@@ -440,7 +446,7 @@ describe("FinkyDeck extension", () => {
   });
 
   it("signs the deck in to GitHub: shows the code, waits for the deck, then shows what keeps the App from a project", async () => {
-    const { githubRows, sidebarMessage } = vscode.extensions.getExtension(ID).exports;
+    const { githubRows, sidebarMessage } = extension().exports;
     await until(() => deck.calls.some((c) => c.method === "GET" && c.url === "/api/signin"), "GET /api/signin");
     assert.equal(githubRows()[0].action, "githubSignIn");
     const original = { ask: vscode.window.showInformationMessage, open: vscode.env.openExternal,
@@ -485,42 +491,40 @@ describe("FinkyDeck extension", () => {
     const setup = await vscode.commands.executeCommand("finkydeck.doctor");
     assert.ok(setup && setup.report, JSON.stringify(setup));
     const { report } = setup;
-    assert.equal(report.home, process.env.FINKYDECK_HOME);
-    assert.equal(report.version, vscode.extensions.getExtension(ID).packageJSON.version);
+    assert.equal(report.home, HOME);
+    assert.equal(report.version, extension().packageJSON.version);
     const byId = Object.fromEntries(report.checks.map((c) => [c.id, c]));
     assert.equal(byId.python.ok, true);
     // Windows's Python installs the py launcher, and no python3.
     assert.deepEqual([byId.config.ok, byId.config.fix], [false, `${process.platform === "win32" ? "py" : "python3"} -m deck init`]);
-    assert.ok(!fs.existsSync(path.join(process.env.FINKYDECK_HOME, "config.toml")), "doctor writes nothing");
+    assert.ok(!fs.existsSync(path.join(HOME, "config.toml")), "doctor writes nothing");
   });
 
   it("pairs through `deck pair` with the token on standard input, and leaves no file in the home holding it", async () => {
-    const home = process.env.FINKYDECK_HOME;
-    const token = process.env.FINKYDECK_TEST_TOKEN;
-    const { pairNow } = vscode.extensions.getExtension(ID).exports;
+    const { pairNow } = extension().exports;
     try {
       assert.deepEqual(await pairNow(), { label: "vscode-default", paired: true });
-      const hashFile = path.join(home, "token.hash");
+      const hashFile = path.join(HOME, "token.hash");
       assert.equal(fs.statSync(hashFile).mode & 0o777, 0o600);
       const [entry] = JSON.parse(fs.readFileSync(hashFile, "utf8")).pairs;
       assert.deepEqual([entry.label, entry.sha256], ["vscode-default", undefined]);
       const { n, r, p, salt, hash } = entry.scrypt;
       const crypto = require("node:crypto");
-      assert.equal(crypto.scryptSync(token, Buffer.from(salt, "hex"), 32, { N: n, r, p }).toString("hex"), hash);
+      assert.equal(crypto.scryptSync(TOKEN, Buffer.from(salt, "hex"), 32, { N: n, r, p }).toString("hex"), hash);
       const files = (dir) => fs.readdirSync(dir, { withFileTypes: true })
         .flatMap((e) => e.isDirectory() ? files(path.join(dir, e.name)) : [path.join(dir, e.name)]);
-      for (const file of files(home)) assert.ok(!fs.readFileSync(file, "utf8").includes(token), file);
+      for (const file of files(HOME)) assert.ok(!fs.readFileSync(file, "utf8").includes(TOKEN), file);
       // Paired already: a second call pairs nothing again, and the file is left as it was.
       const before = fs.statSync(hashFile).mtimeMs;
       await pairNow();
       assert.equal(fs.statSync(hashFile).mtimeMs, before);
     } finally {
-      for (const name of ["token.hash", "config.lock"]) fs.rmSync(path.join(home, name), { force: true });
+      for (const name of ["token.hash", "config.lock"]) fs.rmSync(path.join(HOME, name), { force: true });
     }
   });
 
   it("opens Settings as one tab, saves a change through `deck config set` and has the deck reload it", async () => {
-    const { settingsMessage, settingsHeld } = vscode.extensions.getExtension(ID).exports;
+    const { settingsMessage, settingsHeld } = extension().exports;
     const tabs = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs)
       .filter((t) => t.input instanceof vscode.TabInputWebview && t.input.viewType.endsWith("finkydeck.settings"));
     await vscode.commands.executeCommand("finkydeck.openSettings");
@@ -531,13 +535,13 @@ describe("FinkyDeck extension", () => {
     await settingsMessage({ command: "ready" });
     const held = settingsHeld();
     assert.ok(held && Array.isArray(held.schema) && held.schema.some((s) => s.key === "max_parallel"), JSON.stringify(held));
-    assert.equal(held.path, path.join(process.env.FINKYDECK_HOME, "config.toml"));
+    assert.equal(held.path, path.join(HOME, "config.toml"));
     const reloads = () => deck.calls.filter((c) => c.method === "POST" && c.url === "/api/config/reload").length;
     const before = reloads();
     await settingsMessage({ command: "set", scope: "deck", key: "max_parallel", value: 5 });
     assert.equal(settingsHeld().values.deck.max_parallel, 5);
     assert.equal(reloads(), before + 1);
-    assert.match(fs.readFileSync(path.join(process.env.FINKYDECK_HOME, "config.toml"), "utf8"), /\nmax_parallel = 5 /);
+    assert.match(fs.readFileSync(path.join(HOME, "config.toml"), "utf8"), /\nmax_parallel = 5 /);
     // A value the schema refuses writes nothing and loads nothing; a key outside it is never sent.
     await settingsMessage({ command: "set", scope: "deck", key: "max_parallel", value: 99 });
     await settingsMessage({ command: "set", scope: "deck", key: "not_a_setting", value: 1 });
@@ -547,7 +551,7 @@ describe("FinkyDeck extension", () => {
     assert.equal(settingsHeld().values.deck.port, undefined);
     assert.equal(reloads(), before + 1);
     await vscode.commands.executeCommand("workbench.action.closeAllEditors");
-    for (const name of ["config.toml", "config.toml.bak", "config.lock"]) fs.rmSync(path.join(process.env.FINKYDECK_HOME, name), { force: true });
+    for (const name of ["config.toml", "config.toml.bak", "config.lock"]) fs.rmSync(path.join(HOME, name), { force: true });
   });
 
   it("does nothing on Start while the deck answers", async () => {

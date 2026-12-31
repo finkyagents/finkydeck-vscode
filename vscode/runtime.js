@@ -16,6 +16,7 @@ const VERSION = /^[0-9]+\.[0-9]+\.[0-9]+$/;
 const COPY = /^([0-9]+\.[0-9]+\.[0-9]+)(-[0-9a-f]{8})?$/;
 // How Windows refuses to rename a folder that is a program's working folder, or that holds a file a program has open.
 const HELD = ["EBUSY", "EPERM"];
+const isHeld = (/** @type {unknown} */ error) => HELD.includes(model.errorFields(error).code ?? "");
 const RETRY_MS = 3000; // how long a held folder is tried again: a virus scanner, say, soon lets go
 const RETRY_EVERY = 200;
 const LEFTOVER = /^\.(tmp|old|current)-/; // what a copy or a link swap cut short leaves behind
@@ -83,7 +84,7 @@ async function move(from, to, retryMs) {
     try {
       return fs.renameSync(from, to);
     } catch (error) {
-      if (!HELD.includes(model.errorFields(error).code) || Date.now() >= until) throw error;
+      if (!isHeld(error) || Date.now() >= until) throw error;
     }
     await new Promise((resolve) => setTimeout(resolve, Math.min(RETRY_EVERY, retryMs)));
   }
@@ -140,14 +141,14 @@ async function place(bundled, root, version, retryMs) {
       return version;
     } catch (error) {
       if (same(bundled, target)) return version; // another window put the same copy in place first
-      if (!HELD.includes(model.errorFields(error).code)) throw error;
+      if (!isHeld(error)) throw error;
     }
     const beside = `${version}-${crypto.randomBytes(4).toString("hex")}`;
     try {
       await move(temp, path.join(root, beside), retryMs);
       return beside;
     } catch (error) {
-      if (!HELD.includes(model.errorFields(error).code)) throw error;
+      if (!isHeld(error)) throw error;
       throw new Error(`the deck's folder ${target} could not be replaced, because a program still uses it. ` +
                       "Close the terminals and programs that use it, or restart the computer, then Start again.", { cause: error });
     }
@@ -243,7 +244,7 @@ function makeClaim(folder, temp, number, until) {
     fs.linkSync(temp, file); // whole at once, and refused when it is there
   } catch (error) {
     const { code } = model.errorFields(error);
-    if (code === "EEXIST" || (HELD.includes(code) && Date.now() < until)) return null;
+    if (code === "EEXIST" || (isHeld(error) && Date.now() < until)) return null;
     throw error;
   }
   if (lastClaim(folder) === number) return file;

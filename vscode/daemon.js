@@ -42,6 +42,7 @@ function startSeconds() {
  */
 function create(context, { call, readState, settings, changed, signIn }) {
   let working = false; // one Start, Stop or Restart at a time
+  /** @type {{ state: any, offline: string | null }} */
   let last = { state: null, offline: null }; // the latest read of /api/state
   let setup = null; // the latest Setup check: { report } from `deck doctor --json`, { missing } or { error }
   let checking = null; // the Setup check running now

@@ -165,7 +165,8 @@ function create({ secrets, home, label, pairWith, revokeWith }) {
       cache.set(at, entry && typeof entry.token === "string" && /^[A-Za-z0-9_-]{8,128}$/.test(entry.token)
         && typeof entry.label === "string" && LABEL.test(entry.label) ? { token: entry.token, label: entry.label } : null);
     }
-    return cache.get(home());
+    const found = cache.get(home());
+    return found === undefined ? stored() : found; // the window moved to another home during the read
   }
 
   async function save(entry) {
@@ -177,7 +178,7 @@ function create({ secrets, home, label, pairWith, revokeWith }) {
   /** @returns {Promise<string[]>} */
   async function bearers() {
     const entry = await stored();
-    const found = [entry && entry.token].filter(Boolean);
+    const found = entry ? [entry.token] : [];
     if (worked && found.includes(worked)) return [worked, ...found.filter((t) => t !== worked)];
     return [...new Set(found)];
   }

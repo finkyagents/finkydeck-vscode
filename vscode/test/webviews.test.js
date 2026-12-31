@@ -153,5 +153,5 @@ test("the deck's notice about a board passes from the extension to the board, wh
 test("the new-issue form offers Priority only on a board that has Priority options", () => {
   const board = read(path.join(root, "media", "board.js"));
   assert.match(board, /shown\.fields\.priority\.length\s*\?\s*field\("priority", "Priority", select\(\[\["", "None"\], \.\.\.shown\.fields\.priority\.map/);
-  assert.equal(board.match(/field\("priority", "Priority"/g).length, 1, "the form has one Priority selector");
+  assert.equal((board.match(/field\("priority", "Priority"/g) || []).length, 1, "the form has one Priority selector");
 });
