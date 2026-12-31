@@ -176,6 +176,9 @@ words; otherwise `why` is `null`. Beside the rows, `keep_skips` lists the items 
 because the issue already had a deck task. It is `null` while the deck cannot read its task history, when Keep going
 starts nothing.
 
+`done_status` and `queued_status` are the names of the Status a merge and a run set on this board, as
+[Board status](settings.md#board-status) has them. The board may have no option of that name.
+
 `fields.selects` lists every single-select field the board itself has, Status and Size among them, each as
 `{id, name, options: [{id, name}]}`, the fields and their options in the board's order. A row's `selects` maps a
 field's name to the option chosen in it, such as `{"Area": {"id": "…", "name": "Docs"}}`; a field with no value is

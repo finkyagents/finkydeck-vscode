@@ -128,6 +128,13 @@ again, so on a board that large a change of grouping can take a moment.
   moves that end where the card began have no **Undo**. Undo first checks that the board tab still shows the card where the move put it. A change made on GitHub
   that the tab has not read yet is not seen, and Undo can overwrite it. Priority, in the drawer under **More**, is set the
   same way and has the same Undo.
+- **Run after a move:** the notice of a move to the Status the deck sets on queued work, *In progress* unless
+  [Board status](settings.md#board-status) names another, also has the run of the card's kind: **Research**, **Implement**
+  or **Decision**. The move alone still starts nothing. The button asks the same question as the drawer's **Run**, below,
+  and cancelling that leaves only the new Status. It is there for a ticket the deck lets you run and that nothing holds
+  back: not one with a deck task or an open pull request, a blocked, parked or guarded one, or one with no kind. The notice
+  can stay open for long, so the board is read again when you press it. If the card has moved, the board's sign-in has
+  changed or the run is no longer offered, nothing starts and a notice says why.
 - **Area:** on a board that [names an area field](#a-tickets-area), focus a card and press `A`, or press its **Area** in the
   drawer, and choose one of the board's areas or **No area**. It shows at once, goes back with the reason if GitHub
   refuses, and has the same **Undo**.

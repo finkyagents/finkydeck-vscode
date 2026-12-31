@@ -4,6 +4,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- After you move a card to the Status the deck gives queued work, *In progress* by default, the notice offers the run of
+  its kind beside **Undo**, such as **Implement**. The move alone still starts nothing: the button asks the question
+  **Run** always asks. A card with a task or an open pull request, one that is blocked, parked or guarded, and one with
+  no kind get only **Undo**. See [Acting on a card](../docs/board.md#acting-on-a-card).
 - **Merge** on a pull request that changes a GitHub Actions workflow says to merge it on GitHub, where it gave GitHub's
   refusal and nothing to do about it. The deck finishes the task once it is merged there. **Accept** also holds a new
   branch that is behind a workflow change on its base, which GitHub refuses from the deck's App, and names the `git push`
