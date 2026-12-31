@@ -398,7 +398,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     if (at === cell(page.data, "area", item)) page.kept.add(item);
     post(page);
     // moving: cell -> { count: the writes not settled yet, held: the option the card has in the field, which starts as
-    // the one it was shown with, landed: what its notice says }
+    // the one it was shown with, landed: what its notice says, of the last write that went through }
     const queue = page.moving.get(at) || { count: 0, held: shown, landed: null };
     queue.count += 1;
     page.moving.set(at, queue);
@@ -422,7 +422,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       if (page.moving.get(at) !== queue) return; // a sign-in since then ended this one, and a newer write may wait
       page.moving.delete(at);
       if (page.key === key) page.pending.delete(at);
-      if (queue.landed && !page.disposed) landed(page, key, field, row, queue.landed);
+      if (queue.landed && !page.disposed) landed(page, key, row, queue.landed);
     };
     if (readWith(page, key) !== signin) {
       settle();
@@ -444,7 +444,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       const to = field !== "status" ? name || "none" : page.key === key ? statusName(page, queue.held) : "its new column";
       const back = queue.landed && queue.landed.offerUndo ? queue.landed.back : answer.from === undefined ? from : answer.from;
       // No notice, and so no Undo, of a card this tab may not show.
-      if (readWith(page, key) === signin) queue.landed = { target, to, back, offerUndo };
+      if (readWith(page, key) === signin) queue.landed = { field, target, to, back, offerUndo };
       settle();
       settled();
     } catch (error) {
@@ -456,7 +456,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
 
   // Says what a card's writes to a field left in it, once the last of them is written. An Undo, and writes that end
   // where they began, leave nothing to undo.
-  function landed(page, key, field, row, { target, to, back, offerUndo }) {
+  function landed(page, key, row, { field, target, to, back, offerUndo }) {
     const said = wording(field, row);
     if (!offerUndo || back === target) {
       vscode.window.setStatusBarMessage(said.back(to), 4000);
