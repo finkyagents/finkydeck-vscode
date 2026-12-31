@@ -42,6 +42,8 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
   const views = {};
   /** @type {any[]} */
   const settingsShown = []; // each view the Settings tab was sent
+  /** @type {{ receive: (message: unknown) => unknown, posted: any[] }[]} */
+  const panels = []; // each webview panel opened: what hears its messages, and what it was sent
   const disposable = () => ({ dispose() {} });
   /** @type {Record<string, any>} */
   const given = {
@@ -62,9 +64,20 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
       views[id] = provider;
       return disposable();
     },
-    "window.createWebviewPanel": () => ({ onDidDispose: disposable, reveal() {}, dispose() {}, webview: {
-      cspSource: "", asWebviewUri: () => "", onDidReceiveMessage: disposable,
-      postMessage: (/** @type {any} */ message) => settingsShown.push(message.view) } }),
+    "window.createWebviewPanel": () => {
+      const panel = { receive: (/** @type {unknown} */ _message) => /** @type {unknown} */ (undefined), posted: /** @type {any[]} */ ([]) };
+      panels.push(panel);
+      return { onDidDispose: disposable, reveal() {}, dispose() {}, webview: {
+        cspSource: "", asWebviewUri: () => "",
+        onDidReceiveMessage: (/** @type {(message: unknown) => unknown} */ listener) => {
+          panel.receive = listener;
+          return disposable();
+        },
+        postMessage: (/** @type {any} */ message) => {
+          panel.posted.push(message);
+          settingsShown.push(message.view);
+        } } };
+    },
     ExtensionMode: { Production: 1, Development: 2, Test: 3 },
     StatusBarAlignment: { Left: 1, Right: 2 },
     "workspace.getConfiguration": (/** @type {string} */ section) => {
@@ -118,17 +131,20 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
       },
     });
   }
-  return { vscode: stand(""), used, commands, shown, handlers, opened, windows, configured, bar, views, settingsShown };
+  return { vscode: stand(""), used, commands, shown, handlers, opened, windows, configured, bar, views, settingsShown, panels };
 }
 
 // activate() on a fresh copy of the extension's modules, with `vscode` the fake and no network. Returns
 // what it answered, and stops whatever it started. With `deck`, a deck that answers takes each path asked of it.
-/** @param {ReturnType<typeof fakeVscode>} fake @param {import("node:test").TestContext} t @param {string} [platform] @param {(route: string, request?: any) => Response} [deck] */
-async function activate(fake, t, platform = "darwin", deck = undefined) {
+// With `secret`, the window's token is read from SecretStorage through it, and `sent` holds what each request carried.
+/** @param {ReturnType<typeof fakeVscode>} fake @param {import("node:test").TestContext} t @param {string} [platform] @param {(route: string, request?: any) => Response} [deck] @param {(key: string) => Promise<string | undefined>} [secret] */
+async function activate(fake, t, platform = "darwin", deck = undefined, secret = undefined) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "finkydeck-activate-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   /** @type {string[]} */
   const fetched = [];
+  /** @type {{ url: string, bearer: string | undefined }[]} */
+  const sent = [];
   const restore = { load: /** @type {any} */ (Module)._load, fetch: globalThis.fetch, platform: process.env.FINKYDECK_TEST_PLATFORM,
                     home: process.env.FINKYDECK_HOME, token: process.env.FINKYDECK_TEST_TOKEN };
   /** @type {string[]} */
@@ -159,6 +175,7 @@ async function activate(fake, t, platform = "darwin", deck = undefined) {
   };
   globalThis.fetch = /** @type {any} */ (async (/** @type {any} */ url, /** @type {any} */ init) => {
     fetched.push(String(url));
+    sent.push({ url: String(url), bearer: init && init.headers && init.headers.Authorization });
     if (deck) return deck(new URL(String(url)).pathname, init);
     // As a stopped deck answers: nothing else follows, no pairing either.
     throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
@@ -166,7 +183,7 @@ async function activate(fake, t, platform = "darwin", deck = undefined) {
   // On that platform whatever runs the test: a test run alone reads FINKYDECK_TEST_PLATFORM.
   process.env.FINKYDECK_TEST_PLATFORM = platform;
   process.env.FINKYDECK_HOME = home;
-  if (deck) process.env.FINKYDECK_TEST_TOKEN = "t".repeat(43);
+  if (deck && !secret) process.env.FINKYDECK_TEST_TOKEN = "t".repeat(43);
   else delete process.env.FINKYDECK_TEST_TOKEN;
   // Each activation loads extension.js and its modules again, so none keeps state from an earlier one.
   const own = (/** @type {string} */ file) => path.dirname(file) === path.dirname(EXTENSION);
@@ -178,7 +195,7 @@ async function activate(fake, t, platform = "darwin", deck = undefined) {
     extensionPath: path.dirname(EXTENSION),
     extensionUri: { fsPath: path.dirname(EXTENSION) },
     globalStorageUri: { fsPath: path.join(home, "storage") },
-    secrets: { get: async () => undefined, store: async () => {}, delete: async () => {}, onDidChange: () => ({ dispose() {} }) },
+    secrets: { get: secret || (async () => undefined), store: async () => {}, delete: async () => {}, onDidChange: () => ({ dispose() {} }) },
     globalState: { get: (/** @type {string} */ _key, /** @type {any} */ fallback) => fallback, update: async () => {}, keys: () => [] },
     workspaceState: { get: () => undefined, update: async () => {}, keys: () => [] },
   };
@@ -193,7 +210,7 @@ async function activate(fake, t, platform = "darwin", deck = undefined) {
   });
   const answer = require(EXTENSION).activate(context);
   await new Promise((resolve) => setTimeout(resolve, 100));  // the first read and the event stream's first try
-  return { answer, fetched, ran, context };
+  return { answer, fetched, sent, ran, context };
 }
 
 test("in a remote window on macOS, activation says so once and starts no deck, sign-in or poll", async (t) => {
@@ -310,7 +327,8 @@ test("an answer whose body came too late is a timeout, also when its cause is a 
 });
 
 const POLL = manifest.contributes.configuration.properties["finkydeck.pollSeconds"].default;
-for (const [pollSeconds, seconds] of /** @type {const} */ ([[undefined, POLL], ["often", POLL], [null, 5], [1, 5], [40, 40]])) {
+const POLLS = /** @type {const} */ ([[undefined, POLL], ["often", POLL], ["40", POLL], [null, POLL], [{ toString: null }, POLL], [1, 5], [40, 40]]);
+for (const [pollSeconds, seconds] of POLLS) {
   test(`a finkydeck.pollSeconds of ${JSON.stringify(pollSeconds)} reads the deck every ${seconds} seconds`, async (t) => {
     const every = t.mock.method(globalThis, "setInterval");
     await activate(fakeVscode({ remoteName: undefined, settings: { ...DEFAULTS, pollSeconds } }), t);
@@ -319,6 +337,53 @@ for (const [pollSeconds, seconds] of /** @type {const} */ ([[undefined, POLL], [
     assert.deepEqual([...new Set(waits)], [seconds * 1000]);
   });
 }
+
+for (const changed of /** @type {const} */ ([["home", "url"], ["url"], ["home"]])) {
+  test(`when finkydeck.${changed.join(" and ")} changes while the token is read, no deck gets another one's token`, async (t) => {
+    const tokens = { "/decks/one": "1".repeat(43), "/decks/two": "2".repeat(43) };
+    const urls = { "/decks/one": "http://127.0.0.1:8770", "/decks/two": "http://127.0.0.1:8771" };
+    const settings = { ...DEFAULTS, home: "/decks/one" };
+    let reads = 0;
+    const secret = async (/** @type {string} */ key) => {
+      if (!reads++) { // the settings change before SecretStorage answers the window's first read
+        if (changed.some((name) => name === "home")) settings.home = "/decks/two";
+        if (changed.some((name) => name === "url")) settings.url = urls["/decks/two"];
+      }
+      const home = key.endsWith("/decks/two") ? "/decks/two" : "/decks/one";
+      return JSON.stringify({ token: tokens[home], label: "vscode-default" });
+    };
+    const state = { tasks: [], projects: [], runner: { slots: 1, in_use: 0, limits: {}, windows: [] }, deck: { version: "0.3.0", started: 1, pid: 1 } };
+    const fake = fakeVscode({ remoteName: undefined, settings });
+    const { sent } = await activate(fake, t, "darwin", (route) => Response.json(route === "/api/state" ? state : {}), secret);
+    assert.deepEqual([...sent], [], "the read under way when the settings changed sends nothing");
+    await fake.handlers["finkydeck.refresh"]();
+    const home = settings.home === "/decks/two" ? "/decks/two" : "/decks/one";
+    assert.ok(sent.length, "the next read goes to the deck the settings name");
+    for (const request of sent) {
+      assert.ok(request.url.startsWith(`${settings.url}/`), request.url);
+      assert.equal(request.bearer, `Bearer ${tokens[home]}`);
+    }
+  });
+}
+
+test("a New task form that loads when the deck has gone says so, and still shows what was to be filled in", async (t) => {
+  const state = { tasks: [], projects: [{ name: "app", path: "/src/app", workflows: {} }],
+                  runner: { slots: 1, in_use: 0, limits: {}, windows: [] }, deck: { version: "0.3.0", started: 1, pid: 1 } };
+  let stopped = false;
+  const fake = fakeVscode({ remoteName: undefined, settings: DEFAULTS });
+  await activate(fake, t, "darwin", (route) => {
+    if (stopped) throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+    return Response.json(route === "/api/state" ? state : {});
+  });
+  await fake.handlers["finkydeck.newTask"]({ prompt: "Fix it" });
+  const form = fake.panels[fake.panels.length - 1];
+  stopped = true;
+  await fake.handlers["finkydeck.refresh"]();
+  fake.shown.error.length = 0;
+  await form.receive({ command: "ready" });
+  assert.deepEqual(fake.shown.error, ["The deck is not running, so nothing can be queued."]);
+  assert.deepEqual(form.posted, [{ command: "init", projects: [], prefill: { prompt: "Fix it" }, sending: false }]);
+});
 
 for (const url of [null, 8770, ["http://127.0.0.1:8770"], { host: "127.0.0.1" }]) {
   test(`a finkydeck.url of ${JSON.stringify(url)} still activates, says once that it is refused, and sends nothing`, async (t) => {
