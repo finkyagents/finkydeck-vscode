@@ -2006,6 +2006,21 @@ test("where the area field is the Priority, a change of either goes from what th
   assert.deepEqual(board.sent[2], toArea("p0", "p2"));
 });
 
+test("where the area field is the Priority, a refused Priority leaves the area's notice and its Undo as the area wrote them", async (t) => {
+  const board = await triage(t);
+  const field = { id: "p", name: "Priority", options: ["Urgent", "High", "Low"].map((name, n) => ({ id: `p${n}`, name })) };
+  await board.reread({ fields: { ...board.now.fields, priority: field, area: field },
+                       items: [{ ...mine(5), priority: "Urgent", priority_id: "p0", area: "Urgent", area_id: "p0" }] });
+  board.ask({ command: "area", option: "p1", from: "p0" });
+  board.ask({ command: "priority", option: "p2" });
+  await board.settle();
+  await board.answers[0]();
+  await board.answers[1]("GitHub refused the change");
+  assert.deepEqual(board.said.map(({ text }) => text), ["Set #5's area to High"]);
+  await board.undo(board.said[0]);
+  assert.deepEqual(board.sent[2], toArea("p0", "p1"));
+});
+
 test("a card names its repository where the board's cards come from several, with the owner where two share a name", async (t) => {
   const rows = [{ ...mine(1), repo: "solo/notes" }, { ...mine(2), number: 1, repo: "band/notes" }, { ...mine(3), number: 1, repo: "band/site" }];
   const named = ["#1 solo/notes", "#1 band/notes", "#1 site"];
