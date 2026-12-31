@@ -115,6 +115,15 @@ test("a card's area is one short chip, cut at an ellipsis however long the name,
   for (const cut of [/overflow: hidden/, /text-overflow: ellipsis/, /white-space: nowrap/]) assert.match(chip, cut);
 });
 
+test("many applied selections, and many areas set aside, scroll rather than push the cards off the page", () => {
+  const css = read(path.join(root, "media", "board.css"));
+  for (const selector of [".applied-chips", ".aside-text"]) {
+    const list = rule(css, selector);
+    assert.match(list, /max-height: \d+px/, selector);
+    assert.match(list, /overflow-y: auto/, selector);
+  }
+});
+
 test("a card's one-line status cuts its state short and leaves out the pull request or people that do not fit", () => {
   const css = read(path.join(root, "media", "board.css"));
   const line = rule(css, ".bcard-status[data-single]");

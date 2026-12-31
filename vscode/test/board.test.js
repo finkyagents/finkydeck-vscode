@@ -2012,6 +2012,25 @@ test("a board without the area field has no Area filter and says that it is set 
   assert.deepEqual([board.aside(), board.at("filters-clear"), [...board.state().filter.area]], ["", null, []]);
 });
 
+test("an area named No area is told apart from the choice of cards with none, under Filters and among the selections", async (t) => {
+  const taken = { ...areaFields, area: { ...areaFields.area, options: areaFields.area.options.map((o) => (o.name === "Engine" ? { ...o, name: "no area" } : o)) } };
+  const board = await areaTab(t, {}, { fields: taken });
+  assert.deepEqual(board.ticks(), ["Docs", "no area", LONG_AREA, "No area (not set)"]);
+  await board.tick("no area");
+  await board.tick("");
+  assert.deepEqual(board.seen().applied, ["Area: no area", "Area: No area (not set)"]);
+  assert.equal(board.at("applied-area-").attributes["aria-label"], "Remove filter Area: No area (not set)");
+  await board.press("applied-area-");
+  assert.deepEqual([[...board.state().filter.area], board.seen().applied], [["no area"], ["Area: no area"]]);
+});
+
+test("the applied selections are a list of their own, and Clear filters stays outside it", async (t) => {
+  const board = await areaTab(t, { filter: { area: ["Docs", "Engine", ""] } });
+  const list = board.at("applied-area-Docs").parent;
+  assert.equal(list.attributes.class, "applied-chips");
+  assert.equal(list.contains(board.at("filters-clear")), false);
+});
+
 test("Done in an area's band shows all its cards when asked, and its newest again", async (t) => {
   const rows = areaIds([1, 2, 3, 4, 5, 6].map((n) => ({ ...mine(n), status: "Done", status_id: "s4", state: "CLOSED", area: n < 6 ? "Docs" : "Engine" })));
   const board = await carded(t, { filter: { group: "area" } }, {}, rows, {}, { ...areaFields, status: { options: [{ id: "s4", name: "Done" }] } });
