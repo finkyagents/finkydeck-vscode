@@ -37,7 +37,7 @@ class Hold(Exception):
         self.logged = logged  # what deck.log says in place of a message that quotes something private
         # What a command that failed had written to its standard output, for the caller alone: no message holds it.
         self.printed = printed if isinstance(printed, str) else ""
-        # All of what a failed command said of it, redacted: the message keeps only its end.
+        # All of what a failed command or call said of it, redacted: the message keeps only a part.
         self.said = said
 
 

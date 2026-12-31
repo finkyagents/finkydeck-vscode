@@ -91,8 +91,8 @@ class Reply(NamedTuple):
 class Refused(tools.Hold):
     """GitHub answered with an error: an HTTP status of 400 or more, a redirect not taken, or GraphQL errors."""
 
-    def __init__(self, text, status, rate):
-        super().__init__(text)
+    def __init__(self, text, status, rate, said=""):
+        super().__init__(text, said=said)
         self.status, self.rate = status, rate
 
 
@@ -127,11 +127,22 @@ def checked_base(base):
     return base.rstrip("/")
 
 
-def scrub(text, *tokens):
+def hidden(text, *tokens):
     """text with each token in it hidden, whatever its shape, and every other secret redact knows of."""
     for token in tokens:
         text = text.replace(token, mark("github"))
-    return redact(text)[:DETAIL_MOST]
+    return redact(text)
+
+
+def scrub(text, *tokens):
+    """hidden, and cut to what an error's message keeps."""
+    return hidden(text, *tokens)[:DETAIL_MOST]
+
+
+def refusal(text, token, status, rate):
+    """A Refused whose message is `text`, scrubbed and cut, and whose `said` is all of it."""
+    full = hidden(text, token)
+    return Refused(full[:DETAIL_MOST], status, rate, full)
 
 
 def said(payload, raw):
@@ -275,7 +286,7 @@ class Client:
         """A GraphQL reply with its "data" as its data, or a Refused for its errors redacted of the call's token."""
         payload = reply.data if isinstance(reply.data, dict) else {}
         if payload.get("errors") or not isinstance(payload.get("data"), dict):
-            raise Refused(scrub(f"GitHub refused {shown}: {said(payload, b'no data')}", token), reply.status, reply.rate)
+            raise refusal(f"GitHub refused {shown}: {said(payload, b'no data')}", token, reply.status, reply.rate)
         return reply._replace(data=payload["data"])
 
     def refused(self, shown, error, token):
@@ -284,7 +295,7 @@ class Client:
                 raw = error.read()
             except (OSError, http.client.HTTPException):
                 raw = b""
-        return Refused(scrub(f"GitHub refused {shown} ({error.code}): {said(parsed(raw), raw)}", token), error.code,
+        return refusal(f"GitHub refused {shown} ({error.code}): {said(parsed(raw), raw)}", token, error.code,
                        rate_of(error.headers or {}))
 
 
