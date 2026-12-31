@@ -1391,8 +1391,9 @@ const laneKeys = (raw) => [...new Set((Array.isArray(raw) ? raw : []).filter((ke
 // The bands collapsed on each board, by its key, and in each grouping that has bands. Of too many, the ones collapsed
 // last are kept, so that a toggle always takes effect. They are the board's own, as No epic and No area are named alike
 // on every board.
-// A board is read up to 5,000 items, so that many cover every band it can have.
-const COLLAPSED_BANDS = 5000, COLLAPSED_BOARDS = 10;
+// A board is read up to 5,000 items, but a card created since can add a band before the next full read, so twice that
+// many are kept.
+const COLLAPSED_BANDS = 10000, COLLAPSED_BOARDS = 10;
 /** @returns {Record<string, { epic: string[], area: string[] }>} */
 function collapsedBands(raw) {
   const own = (held, group) => laneKeys(held && held[group]).slice(-COLLAPSED_BANDS);
