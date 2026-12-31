@@ -497,7 +497,9 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     await load(page);
     await refresh();
     const now = runnable(page, moved);
-    if (now) await run(page, now.row, now.kind, () => runnable(page, moved));
+    // What was read here is the deck's copy of the board, so the deck checks its fresh read of the card against this.
+    const offered = { board: moved.key, signin: moved.signin ?? null, viewer: moved.viewer ?? null, status_id: moved.target };
+    if (now) await run(page, now.row, now.kind, () => runnable(page, moved), offered);
   });
 
   function queued(created) {
@@ -506,8 +508,8 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   }
 
   // Run on a card assigns the issue on GitHub, so it asks first; someone else assigned asks again. `still` says, before
-  // each request, whether it may still be sent.
-  async function run(page, row, kind, still = () => true) {
+  // each request, whether it may still be sent; `offered` is what a move's notice offered the run on.
+  async function run(page, row, kind, still = () => true, offered = undefined) {
     const label = `${model.RUN_LABELS[kind]} #${row.number}`;
     const labels = page.data && page.data.kind_labels;
     const places = model.runDestinations(page.data, row.repo, kind);
@@ -521,7 +523,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     while (still()) {
       try {
         const created = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `${label}…` },
-          () => call("POST", "/api/board/run", { item: row.item, kind, ...(destination ? { destination } : {}), ...(takeover ? { takeover } : {}) }));
+          () => call("POST", "/api/board/run", { item: row.item, kind, ...(offered ? { offered } : {}), ...(destination ? { destination } : {}), ...(takeover ? { takeover } : {}) }));
         queued(created);
         break;
       } catch (error) {

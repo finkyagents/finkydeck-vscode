@@ -860,15 +860,63 @@ def me():
         return None  # every assignee then counts as someone else, and you are asked first
 
 
-def run_card(cfg, item, kind, takeover, destination=None):
+def seen_of(offered):
+    """What a client saw when it offered a run beside a move, checked for shape: {board, signin, viewer, status_id}."""
+    names = ("board", "signin", "viewer", "status_id")
+    if (not isinstance(offered, dict) or not all(isinstance(offered.get(name), str | None) for name in names)
+            or not offered.get("board") or not offered.get("status_id")):
+        raise Hold("offered is the board, signin, viewer and status_id the run was offered on")
+    return offered
+
+
+def ticket_refusal(cfg, row):
+    """Why a card as just read is no ticket to offer a run on, or None. A drawer's Run still runs some of these."""
+    number, found = row.get("number"), row["flow"]
+    if not found:
+        return f"Issue #{number} is closed, or is not a ticket"
+    if found["guarded"]:
+        return f"Issue #{number} is guarded: run it from its card"
+    if found["state"] in ("blocked", "parked"):
+        return f"Issue #{number} is blocked or parked"
+    if not board.blockers_read(row):
+        return f"Issue #{number} has a Blocked by line the deck cannot read"
+    if found["untracked"] or any(blocker["state"] != "CLOSED" for blocker in found["blockers"]):
+        return f"Issue #{number} still waits on what its Blocked by line names"
+    if any(pull.get("state") == "OPEN" for pull in row.get("prs") or ()):
+        return f"Issue #{number} has an open pull request"
+    return None
+
+
+def offer_refusal(cfg, key, signin, row, kind, seen):
+    """Why the run a client offered beside a move (`seen`, seen_of) may not start on the card as just read, or None.
+    The client can only check the deck's copy of the board, which may be older than GitHub."""
+    number = row.get("number")
+    if seen["board"] != key:
+        return f"Issue #{number} was offered on another board"
+    if (seen.get("signin"), seen.get("viewer")) != (signin, me()):
+        return f"The sign-in for board {key} changed since the run was offered"
+    queued = board.status_name(cfg, key, "queued").lower()
+    if row.get("status_id") != seen["status_id"] or (row.get("status") or "").lower() != queued:
+        return f"Issue #{number} has moved since the run was offered"
+    if tasks.label_kind(cfg, row.get("labels") or ()) != kind:
+        return f"Issue #{number} no longer offers that run: its kind changed"
+    return ticket_refusal(cfg, row)
+
+
+def run_card(cfg, item, kind, takeover, destination=None, offered=None):
     """Run on a card: read the item again (1 point), then queue its task. tasks.run_issue takes the
-    task lock itself, and only around its checks and the queue, never around the GitHub edit."""
+    task lock itself, and only around its checks and the queue, never around the GitHub edit. `offered`
+    (seen_of) comes with a run a move's notice offered, which the card as read again must still allow."""
     if not isinstance(kind, str) or kind not in tasks.RUN_KINDS:
         raise Hold(f"kind is {', '.join(tasks.RUN_KINDS)}")
     takeover = takeover_list(takeover)
+    seen = None if offered is None else seen_of(offered)
     key, entry, _ = board.locate(item)
     board.allowed_key(cfg, key)
     row = board.decorate(cfg, board.refresh(key, item), entry)
+    refusal = seen and offer_refusal(cfg, key, board.read_by(entry), row, kind, seen)
+    if refusal:
+        raise Hold(refusal)
     target = {"key": key, "project_id": entry["project"]["id"], "item_id": item}
     return task_view(tasks.run_issue(cfg, row, kind, takeover, me(), target, guard=not_stopping, destination=destination), cfg)
 
@@ -1013,7 +1061,7 @@ def new_item(cfg, sent):
 BOARD_WRITES = {"/api/board/item": new_item, "/api/board/move": move_card, "/api/board/priority": set_priority,
                 "/api/board/area": set_area,
                 "/api/board/run": lambda cfg, sent: run_card(cfg, sent.get("item"), sent.get("kind"), sent.get("takeover"),
-                                                           sent.get("destination")),
+                                                           sent.get("destination"), sent.get("offered")),
                 "/api/board/run-ready": lambda cfg, sent: run_ready(cfg, sent.get("epic"), sent.get("items")),
                 "/api/board/keep-going": keep_going, "/api/board/spec": write_spec}
 
