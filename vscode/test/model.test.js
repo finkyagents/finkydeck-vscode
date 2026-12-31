@@ -8,6 +8,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const model = require("../model");
+const { present } = require("./present");
 const { bigBoard } = require("./fixtures/big-board");
 
 const task = (id, state, extra = {}) => ({
@@ -317,7 +318,7 @@ test("the form's workflows a project has no skill for are disabled, and say why"
   assert.deepEqual(fund.map((c) => [c.kind, c.enabled]),
                    [["research", true], ["dev", true], ["spec", true], ["decision", false], ["command", true]]);
   assert.equal(fund[0].note, "research-section skill");
-  assert.equal(fund.find((c) => c.kind === "decision").note, "fund names no decision skill");
+  assert.equal(fund.find((c) => c.kind === "decision")?.note, "fund names no decision skill");
   assert.deepEqual(model.kindChoices(projects[1]).filter((c) => !c.enabled).map((c) => c.kind), ["spec", "decision"]);
 });
 
@@ -393,6 +394,9 @@ const fields = {
                                                 { id: "s-prog", name: "In progress" }, { id: "s-done", name: "Done" }] },
   priority: { id: "P1", name: "Priority", options: [{ id: "p-urg", name: "Urgent" }, { id: "p-high", name: "High" }, { id: "p-low", name: "Low" }] },
 };
+// The bands of a grouped board, and the one with this key.
+const lanesOf = (/** @type {ReturnType<typeof model.boardView>} */ view) => present(view.lanes, "the board's bands");
+const laneOf = (/** @type {ReturnType<typeof model.boardView>} */ view, /** @type {string} */ key) => present(lanesOf(view).find((l) => l.key === key), `the band ${key}`);
 const card = (number, extra = {}) => ({
   item: `PVTI_${number}`, type: "ISSUE", issue_id: `I_${number}`, number, repo: "o/fund", project: "fund", title: `Issue ${number}`,
   state: "OPEN", status: "Backlog", status_id: "s-back", priority: null, priority_id: null, size: null, iteration: null, assignees: [],
@@ -437,7 +441,7 @@ test("switching the grouping while the board has no Priority keeps the saved Pri
   const bare = { status: fields.status, priority: null };
   const off = model.boardView(rows, { priority: "High" }, { fields: bare });
   const grouped = model.boardView(rows, { ...off.filter, group: "epic" }, { fields: bare });
-  assert.deepEqual(grouped.lanes.map((l) => l.key), ["none"]);
+  assert.deepEqual(lanesOf(grouped).map((l) => l.key), ["none"]);
   const flat = model.boardView(rows, { ...grouped.filter, group: "status" }, { fields: bare });
   assert.equal(flat.lanes, null);
   assert.deepEqual(numbers(model.boardView(rows, flat.filter, { fields })), [1]);
@@ -454,7 +458,7 @@ test("Done shows its twenty newest unless asked for all", () => {
 test("board filters: search, me or unassigned, kind, priority, milestone and epic, and nothing unknown survives", () => {
   const rows = [card(1, { assignees: ["Sam"], milestone: "M1" }), card(2, { labels: ["kind:implementation"], priority: "High" }),
                 card(3, { parent: { number: 9, title: "Epic" } }), card(9, { sub: { total: 2, completed: 1 }, labels: ["kind:research"] })];
-  const numbers = (filter, viewer = "sam") => model.boardView(rows, filter, { fields, viewer }).columns.flatMap((c) => c.rows.map((r) => r.number));
+  const numbers = (filter, viewer = /** @type {string | null} */ ("sam")) => model.boardView(rows, filter, { fields, viewer }).columns.flatMap((c) => c.rows.map((r) => r.number));
   assert.deepEqual(numbers({ q: "issue 2" }), [2]);
   assert.deepEqual(numbers({ q: "#3" }), [3]);
   assert.deepEqual(numbers({ assignee: "me" }), [1]);
@@ -494,7 +498,7 @@ test("a board is laid out alike from either saved shape of its grouping", () => 
   const view = (filter) => model.boardView(rows, filter, { fields });
   for (const readiness of [false, true]) {
     assert.deepEqual(view({ group: "epic", readiness }), view({ lanes: true, readiness }));
-    assert.deepEqual(view({ group: "epic", readiness }).lanes.map((l) => l.key), ["o/fund#4", "none"]);
+    assert.deepEqual(lanesOf(view({ group: "epic", readiness })).map((l) => l.key), ["o/fund#4", "none"]);
     assert.deepEqual(view({ group: "status", readiness }), view({ lanes: false, readiness }));
     assert.equal(view({ group: "status", readiness }).lanes, null);
   }
@@ -516,12 +520,13 @@ test("Show done is on unless a saved view turned it off, and off marks the compl
     assert.deepEqual([hidden(all.columns), hidden(open.columns)], [[], ["Done"]]);
     assert.deepEqual(strip(open.columns), strip(all.columns));
     // An epic with open work keeps its band and progress; No epic, with a finished card alone, has nothing left to show.
-    assert.deepEqual([all.lanes.map((l) => l.key), open.lanes.map((l) => l.key)], [["o/fund#1", "none"], ["o/fund#1"]]);
-    assert.deepEqual([open.lanes[0].parent, strip(open.lanes[0].columns), hidden(open.lanes[0].columns)], [all.lanes[0].parent, strip(all.lanes[0].columns), ["Done"]]);
+    const [allLanes, openLanes] = [lanesOf(all), lanesOf(open)];
+    assert.deepEqual([allLanes.map((l) => l.key), openLanes.map((l) => l.key)], [["o/fund#1", "none"], ["o/fund#1"]]);
+    assert.deepEqual([openLanes[0].parent, strip(openLanes[0].columns), hidden(openLanes[0].columns)], [allLanes[0].parent, strip(allLanes[0].columns), ["Done"]]);
     // A finished epic stays folded, though the filter names it or finished ones were expanded.
     for (const filter of [{}, { finished: true }, { epic: "o/fund#4" }]) {
       const v = view({ showDone: false, ...filter });
-      assert.deepEqual([v.folded, v.lanes.some((l) => l.finished)], [1, false], JSON.stringify(filter));
+      assert.deepEqual([v.folded, lanesOf(v).some((l) => l.finished)], [1, false], JSON.stringify(filter));
     }
     assert.deepEqual([open.subs, open.shown], [all.subs, all.shown]);
   }
@@ -566,7 +571,7 @@ test("on a board of several repositories, epics with one number in two repositor
   const numbers = (epic) => model.boardView(rows, { epic }, { fields }).columns.flatMap((c) => c.rows.map((r) => r.item)).sort();
   assert.deepEqual(numbers("o/fund#7"), ["PVTI_1", "PVTI_7"]);
   assert.deepEqual(numbers("o/site#7"), ["PVTI_2", "PVTI_3", "PVTI_s7"]);
-  assert.deepEqual(view.lanes.map((l) => [l.key, l.parent && l.parent.label, l.parent && l.parent.sub]),
+  assert.deepEqual(lanesOf(view).map((l) => [l.key, l.parent && l.parent.label, l.parent && l.parent.sub]),
                    [["o/fund#7", "fund#7", { total: 1, completed: 0 }], ["o/site#7", "site#7", { total: 2, completed: 1 }]]);  // the epics head lanes: no "No epic"
   assert.deepEqual(model.epicOptions(rows).map((e) => [e.item, e.key, e.label]), [["PVTI_7", "o/fund#7", "fund#7"], ["PVTI_s7", "o/site#7", "site#7"]]);
 });
@@ -604,7 +609,7 @@ test("an empty board still has its Status columns, so the first issue can be add
 test("swimlanes split each column by parent epic, epics first by number, then the cards with none", () => {
   const rows = [card(1, { parent: { number: 9, title: "Nine" } }), card(2), card(3, { parent: { number: 4, title: "Four" }, status_id: "s-prog" }),
                 card(4, { sub: { total: 3, completed: 1 } })];
-  const { lanes } = model.boardView(rows, { lanes: true }, { fields });
+  const lanes = lanesOf(model.boardView(rows, { lanes: true }, { fields }));
   assert.deepEqual(lanes.map((l) => [l.key, l.parent && l.parent.title]), [["o/fund#4", "Four"], ["o/fund#9", "Nine"], ["none", null]]);
   assert.deepEqual(lanes[0].parent.sub, { total: 3, completed: 1 });  // the epic's own progress, from its card
   assert.deepEqual(lanes[0].columns.map((c) => c.rows.map((r) => r.number)), [[], [], [3], []]);
@@ -629,21 +634,22 @@ test("swimlanes are built from every card: each lane's Done shows its newest few
   const view = (filter, extra = {}) => model.boardView(rows, { lanes: true, ...filter }, { fields, doneShown: 2, ...extra });
   // Done's board-wide cut (2 newest) no longer decides which lanes there are, or what is in them.
   const v = view({});
-  assert.deepEqual(v.lanes.map((l) => [l.key, l.depth, l.finished]), [["o/fund#1", 0, false], ["o/fund#3", 1, false]]);
+  const lanes = lanesOf(v);
+  assert.deepEqual(lanes.map((l) => [l.key, l.depth, l.finished]), [["o/fund#1", 0, false], ["o/fund#3", 1, false]]);
   assert.equal(v.folded, 1);  // epic 2: every card in Done
   const doneOf = (lane) => lane.columns.find((c) => c.done);
-  assert.deepEqual([doneOf(v.lanes[0]).rows.map((r) => r.number), doneOf(v.lanes[0]).total, doneOf(v.lanes[0]).more], [[15, 14, 13], 5, 2]);
-  assert.ok(!v.lanes[0].columns.flatMap((c) => c.rows).some((r) => r.number === 3));  // epic 3 heads its own lane
-  assert.deepEqual(doneOf(view({ laneDone: ["o/fund#1"] }).lanes[0]).rows.length, 5);  // Show all, for that lane alone
-  assert.deepEqual(doneOf(view({}, { laneDoneShown: 1 }).lanes[0]).rows.map((r) => r.number), [15]);
+  assert.deepEqual([doneOf(lanes[0]).rows.map((r) => r.number), doneOf(lanes[0]).total, doneOf(lanes[0]).more], [[15, 14, 13], 5, 2]);
+  assert.ok(!lanes[0].columns.flatMap((c) => c.rows).some((r) => r.number === 3));  // epic 3 heads its own lane
+  assert.deepEqual(doneOf(lanesOf(view({ laneDone: ["o/fund#1"] }))[0]).rows.length, 5);  // Show all, for that lane alone
+  assert.deepEqual(doneOf(lanesOf(view({}, { laneDoneShown: 1 }))[0]).rows.map((r) => r.number), [15]);
   const all = view({ finished: true });
-  assert.deepEqual([all.folded, all.lanes.map((l) => [l.key, l.finished])],
+  assert.deepEqual([all.folded, lanesOf(all).map((l) => [l.key, l.finished])],
                    [0, [["o/fund#1", false], ["o/fund#3", false], ["o/fund#2", true]]]);
   // A filter naming one epic shows it, finished or not.
-  assert.deepEqual(view({ epic: "o/fund#2" }).lanes.map((l) => [l.key, l.finished]), [["o/fund#2", true]]);
+  assert.deepEqual(lanesOf(view({ epic: "o/fund#2" })).map((l) => [l.key, l.finished]), [["o/fund#2", true]]);
   assert.equal(view({ epic: "o/fund#2" }).folded, 0);
   // The flat board keeps Done's cut, and sends no full list.
-  const flat = model.boardView(rows, {}, { fields, doneShown: 2 }).columns.find((c) => c.done);
+  const flat = present(model.boardView(rows, {}, { fields, doneShown: 2 }).columns.find((c) => c.done), "the Done column");
   assert.deepEqual([flat.rows.length, flat.more, "all" in flat], [2, 6, false]);
 });
 
@@ -652,18 +658,18 @@ test("swimlanes: a parent with only a sub-epic keeps its lane, No epic never fol
   // Epic 1's only child is epic 2, whose child is open: lane 1 has no cards of its own but stays, above lane 2.
   const nested = [card(1, { sub: { total: 1, completed: 0 } }), card(2, { parent: { number: 1, title: "One" }, sub: { total: 1, completed: 0 } }),
                   card(21, { parent: { number: 2, title: "Two" } })];
-  assert.deepEqual(model.boardView(nested, { lanes: true }, { fields }).lanes.map((l) => [l.key, l.depth, l.finished]),
+  assert.deepEqual(lanesOf(model.boardView(nested, { lanes: true }, { fields })).map((l) => [l.key, l.depth, l.finished]),
                    [["o/fund#1", 0, false], ["o/fund#2", 1, false]]);
   // One unparented Done card and no epics: it is in No epic, not behind a fold for an epic that does not exist.
   const loose = model.boardView([card(5, done)], { lanes: true }, { fields });
-  assert.deepEqual([loose.folded, loose.lanes.map((l) => [l.key, l.finished])], [0, [["none", false]]]);
-  assert.equal(model.boardView([card(5, done), card(6, done), card(7, done), card(8, done)], { lanes: true }, { fields })
-    .lanes[0].columns.find((c) => c.done).rows.length, 3);  // its Done still shows only its newest few
+  assert.deepEqual([loose.folded, lanesOf(loose).map((l) => [l.key, l.finished])], [0, [["none", false]]]);
+  assert.equal(lanesOf(model.boardView([card(5, done), card(6, done), card(7, done), card(8, done)], { lanes: true }, { fields }))[0]
+    .columns.find((c) => c.done).rows.length, 3);  // its Done still shows only its newest few
   // A search matching only a Done child of an epic with open work still shows it.
   const busy = [card(9, { sub: { total: 2, completed: 1 } }), card(31, { ...done, parent: { number: 9, title: "Nine" } }),
                 card(32, { parent: { number: 9, title: "Nine" } })];
   const found = model.boardView(busy, { lanes: true, q: "#31" }, { fields });
-  assert.deepEqual([found.folded, found.lanes.map((l) => [l.key, l.finished, l.columns.flatMap((c) => c.rows).map((r) => r.number)])],
+  assert.deepEqual([found.folded, lanesOf(found).map((l) => [l.key, l.finished, l.columns.flatMap((c) => c.rows).map((r) => r.number)])],
                    [0, [["o/fund#9", false, [31]]]]);
 });
 
@@ -716,8 +722,8 @@ test("the board counts the cards that need you among those the other filters mat
   assert.deepEqual(seen({ needs: true, q: "#18" }), [1, 1, ["PVTI_18"]]);
   assert.deepEqual(seen({ needs: true, q: "#24" }), [0, 0, []]);
   for (const readiness of [false, true]) {
-    const { lanes, needs } = view({ needs: true, group: "epic", readiness });
-    assert.deepEqual([needs, lanes.map((l) => [l.key, cards(l.columns)])], [3, [["o/fund#3", ["PVTI_12", "PVTI_18"]], ["none", ["PVTI_site7"]]]]);
+    const banded = view({ needs: true, group: "epic", readiness });
+    assert.deepEqual([banded.needs, lanesOf(banded).map((l) => [l.key, cards(l.columns)])], [3, [["o/fund#3", ["PVTI_12", "PVTI_18"]], ["none", ["PVTI_site7"]]]]);
   }
   assert.deepEqual({ rows, tasks }, before);
   assert.deepEqual([model.boardView(rows, {}, { fields }).needs, model.boardFilter({ needs: "yes" }).needs, model.boardFilter({ needs: true }).needs], [0, false, true]);
@@ -755,7 +761,7 @@ test("a board's webview may move, prioritise and run only its own cards, as they
   assert.equal(check({ command: "move", item: "PVTI_99", status_id: "s-ready" }), null);  // not on this board
   assert.equal(check({ command: "priority", item: "PVTI_1", option: "p-high" }).option, "p-high");
   assert.equal(check({ command: "priority", item: "PVTI_1", option: "s-ready" }), null);
-  const area = (/** @type {any} */ option, item = "PVTI_2", held = { ...fields, area: { options: [{ id: "a-docs", name: "Docs" }] } }) =>
+  const area = (/** @type {any} */ option, item = "PVTI_2", /** @type {Record<string, unknown>} */ held = { ...fields, area: { options: [{ id: "a-docs", name: "Docs" }] } }) =>
     model.boardMessage({ command: "area", item, option, from: null }, { ...board, fields: held });
   assert.deepEqual([area("a-docs").option, area("a-docs").row.item, area(null).option], ["a-docs", "PVTI_2", null]);  // whatever the card's actions
   for (const option of ["s-ready", "p-high", undefined, 1]) assert.equal(area(option), null, String(option));  // not one of its areas
@@ -898,7 +904,7 @@ test("a column puts ready tickets first, blocked ones by fewest open blockers, t
 
 test("by readiness, an epic's band has columns for what works, can start, starts next, later, or waits elsewhere", () => {
   const epic = card(30, { labels: ["kind:implementation"], sub: { total: 9, completed: 1 } });
-  const b = (number, state = "OPEN", repo = null) => ({ repo, number, state });
+  const b = (number, state = /** @type {string | null} */ ("OPEN"), repo = null) => ({ repo, number, state });
   const rows = [epic,
     ticket(31, flow("ready", { batch: true })),                                                   // Ready
     ticket(32, flow("ready"), { task: { id: 7, state: "working" } }),                             // Working
@@ -921,8 +927,7 @@ test("by readiness, an epic's band has columns for what works, can start, starts
     ticket(50, flow("", { blockers: [b(31)] })),                                                  // no label, open blockers: not triaged
     ticket(51, flow("ready"), { prs: [{ number: 88, state: "OPEN", url: "u" }] }),                // worked outside the deck
   ];
-  const lanes = model.boardView(rows, { lanes: true, readiness: true }, { fields, laneDoneShown: 3 }).lanes;
-  const lane = lanes.find((l) => l.key === "o/fund#30");
+  const lane = laneOf(model.boardView(rows, { lanes: true, readiness: true }, { fields, laneDoneShown: 3 }), "o/fund#30");
   assert.deepEqual(lane.columns.map((c) => [c.id, c.name, c.rows.map((r) => r.number)]), [
     ["readiness:working", "Working", [32, 51]], ["readiness:ready", "Ready", [31]], ["readiness:next", "Next", [33, 37, 44]],
     ["readiness:round3", "Round 3", [34]], ["readiness:round4", "Round 4", [43]], ["readiness:round5", "Round 5", [45]],
@@ -938,7 +943,7 @@ test("by readiness, an epic's band has columns for what works, can start, starts
   assert.ok(lane.columns.every((c) => String(c.id).startsWith("readiness:")));  // the webview drops nothing in them
   // Without Group by epic, or for No epic, the columns are the Status ones.
   assert.equal(model.boardView(rows, { readiness: true }, { fields }).lanes, null);
-  const loose = model.boardView([card(5)], { lanes: true, readiness: true }, { fields }).lanes[0];
+  const loose = lanesOf(model.boardView([card(5)], { lanes: true, readiness: true }, { fields }))[0];
   assert.deepEqual(loose.columns.map((c) => c.id), ["s-back", "s-ready", "s-prog", "s-done"]);
 });
 
@@ -1240,9 +1245,9 @@ test("a board of 2,000 cards is laid out without reading them all again for each
 test("each band of a board of 2,000 cards holds its own epic's cards, in the order of the board's columns", () => {
   const { rows, fields: big } = bigBoard();
   const view = model.boardView(rows, { group: "epic", finished: true, allDone: true, laneDone: ["none"] }, { fields: big, laneDoneShown: 2000 });
-  const heads = new Set(view.lanes.map((l) => l.key));
+  const heads = new Set(lanesOf(view).map((l) => l.key));
   assert.ok(heads.size > 50);
-  for (const lane of view.lanes) {
+  for (const lane of lanesOf(view)) {
     lane.columns.forEach((column, i) => assert.deepEqual(column.rows.map((r) => r.number), view.columns[i].rows
       .filter((r) => (r.parent ? `acme/app#${r.parent.number}` : "none") === lane.key && !heads.has(`acme/app#${r.number}`)).map((r) => r.number), `${lane.key} ${column.name}`));
   }
@@ -1289,13 +1294,13 @@ test("an epic's band counts its tickets and lists the ones Run ready starts; the
     card(36, { parent: { number: 99, repo: "o/fund" }, flow: flow("ready", { batch: true }) }),  // another epic
     ticket(37, flow("ready", { blockers: [{ repo: null, number: 31, state: "OPEN" }] }))];  // labelled ready, still waits
   const view = model.boardView(rows, { lanes: true, q: "#33" }, { fields });
-  const lane = view.lanes.find((l) => l.key === "o/fund#30");
+  const lane = laneOf(view, "o/fund#30");
   // From every card under the epic, not only those the search shows; #37 counts as blocked, not ready.
   const { left, ...counts } = lane.tickets;
   assert.deepEqual(left.map((t) => t.number), [32, 33, 34, 37]);
   assert.deepEqual(counts, { ready: 3, blocked: 2, guarded: 2, running: 1,
                                    batch: [{ item: "PVTI_31", number: 31, title: "Issue 31" }, { item: "PVTI_35", number: 35, title: "Issue 35" }] });
-  const other = model.boardView(rows, { lanes: true }, { fields }).lanes.find((l) => l.key === "o/fund#99");
+  const other = laneOf(model.boardView(rows, { lanes: true }, { fields }), "o/fund#99");
   assert.equal(other.tickets, null);  // its epic is not on this board
   const board = { rows, fields };
   const sent = model.boardMessage({ command: "runReady", item: "PVTI_30" }, board);
@@ -1574,9 +1579,9 @@ test("a rename diffs its old path against its new one, and binary files say they
 
 test("the ticket's title is checked before GitHub is asked", () => {
   assert.deepEqual(model.ticketTitle("  Add login  "), { title: "Add login" });
-  assert.match(model.ticketTitle("  ").error, /title/);
-  assert.match(model.ticketTitle("x".repeat(121)).error, /120/);
-  assert.match(model.ticketTitle(5).error, /title/);
+  assert.match(model.ticketTitle("  ").error || "", /title/);
+  assert.match(model.ticketTitle("x".repeat(121)).error || "", /120/);
+  assert.match(model.ticketTitle(5).error || "", /title/);
 });
 
 test("a page's webview may send only known commands, about its own task's actions, files and findings", () => {
@@ -1642,8 +1647,8 @@ test("Python is looked for in the setting, versioned names, Homebrew, uv's folde
   assert.ok(model.pythonCandidates("", "darwin", "").every((c) => Array.isArray(c.args) && !c.args.length));
   assert.deepEqual(model.parsePythonProbe("3 12\n/opt/homebrew/bin/python3.12\n"),
                    { major: 3, minor: 12, executable: "/opt/homebrew/bin/python3.12", ok: true });
-  assert.equal(model.parsePythonProbe("3 9\n/usr/bin/python3\n").ok, false);
-  assert.equal(model.parsePythonProbe("4 0\n/x/python4").ok, true);
+  assert.equal(model.parsePythonProbe("3 9\n/usr/bin/python3\n")?.ok, false);
+  assert.equal(model.parsePythonProbe("4 0\n/x/python4")?.ok, true);
   for (const bad of ["", "3.12\n/x", "3 12\nrelative/python", "Python 3.12.1", null]) assert.equal(model.parsePythonProbe(bad), null, String(bad));
   assert.ok(model.PYTHON_PROBE.includes("sys.version_info[:2]"));
 });
@@ -1728,9 +1733,9 @@ test("the probe prints the interpreter's path as UTF-8 whatever its stdout's own
   // environment on Windows.
   const where = "C:\\Users\\Jos\u00e9\\AppData\\Local\\Programs\\Python\\Python313\\python.exe";
   const env = { ...process.env, PYTHONIOENCODING: "cp1252", PYTHONUTF8: "0" };
-  const printed = execFileSync(localPython(), ["-c", `import sys;sys.executable=sys._base_executable=${JSON.stringify(where)};${model.PYTHON_PROBE}`],
+  const printed = execFileSync(present(localPython(), "a Python on PATH"), ["-c", `import sys;sys.executable=sys._base_executable=${JSON.stringify(where)};${model.PYTHON_PROBE}`],
                                { env, encoding: "utf8", timeout: 10000 });
-  assert.equal(model.parsePythonProbe(printed).executable, where);
+  assert.equal(model.parsePythonProbe(printed)?.executable, where);
 });
 
 test("a project name is the folder's, made a bare TOML key", () => {
@@ -2059,7 +2064,7 @@ test("limit rows take each source's label from the deck, and an agent that repor
   assert.match(model.statusBar({ runner, tasks: [] }).tooltip, /Codex CLI reviews wait: /);
 });
 
-const deckOf = (runner, setup = null) => model.deckModel({ state: { runner, tasks: [] }, offline: null, url: "u", now: 1000, versions: {}, setup });
+const deckOf = (runner, setup = /** @type {Parameters<typeof model.setupRows>[0]} */ (null)) => model.deckModel({ state: { runner, tasks: [] }, offline: null, url: "u", now: 1000, versions: {}, setup });
 const idle = { paused: false, slots: 3, in_use: 0, idle: 0, hold: null, queue_reason: "", error: "", windows: [] };
 
 test("nothing in use or held leaves the sidebar no line at the top", () => {
@@ -2203,7 +2208,7 @@ test("the Settings tab is drawn from the schema: every setting once, with its va
 });
 
 // The one field of a board in the Settings tab's Board area.
-const areaField = (answer, key) => model.settingsView(answer).boardArea.find((b) => b.key === key).fields[0];
+const areaField = (answer, key) => present(model.settingsView(answer).boardArea.find((b) => b.key === key), `the board ${key}`).fields[0];
 
 test("Board area offers each Projects board its single-select fields, but its Status, Priority and Size", () => {
   assert.deepEqual(model.settingsView(held).boardArea.map((b) => [b.key, b.title]), [["acme/1", "App roadmap"], ["acme/2", "Ops"], ["acme/3", "acme/3"]]);
@@ -2614,7 +2619,7 @@ test("a POSIX shell runs a Windows program's attach line as that program, not as
   const program = path.join(folder, "C:", "Program Files", "claude.exe");
   fs.writeFileSync(program, "#!/bin/sh\nprintf '%s\\n' ran \"$@\"\n", { mode: 0o755 });
   const id = "aa8b4bdc-739d-4a0e-8017-edcddd568696";
-  const line = model.attachLine({ attach: ["claude", "attach", id] }, "C:\\Program Files\\claude.exe", "posix");
+  const line = present(model.attachLine({ attach: ["claude", "attach", id] }, "C:\\Program Files\\claude.exe", "posix"), "the attach line");
   const out = execFileSync("/bin/sh", ["-c", line], { cwd: folder, encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
   assert.deepEqual(out.trim().split("\n"), ["ran", "attach", id]);
 });

@@ -12,6 +12,7 @@ const path = require("node:path");
 const Module = require("node:module");
 const { spawnSync } = require("node:child_process");
 const { EventEmitter } = require("node:events");
+const { present } = require("./present");
 
 const SYSTEM = process.platform;
 // Before daemon.js loads: it reads the platform once.
@@ -118,7 +119,7 @@ function windows(t, count, given = {}) {
     }
     if (command === PYTHON || command === given.kept) return done(null, { stdout: args[0] === "-c" ? `3 12\r\n${PYTHON}\r\n` : "{}", stderr: "" });
     if (command !== "powershell.exe") return done(Object.assign(new Error(`${command} is not here`), { code: "ENOENT" }));
-    powershell(Number(/ProcessId=([0-9]+)/.exec(args[3])[1]))
+    powershell(Number(present(/ProcessId=([0-9]+)/.exec(args[3]), "the pid asked for")[1]))
       .then((shown) => done(null, typeof shown === "string" ? { stdout: shown, stderr: "" } : shown), done);
   }, spawn: (/** @type {string} */ command, /** @type {string[]} */ args, /** @type {any} */ options) => {
     started.push({ command, args, options });

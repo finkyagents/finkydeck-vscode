@@ -8,6 +8,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const model = require("../model");
+const { present } = require("./present");
 
 const script = path.join(__dirname, "..", "media", "panel.js");
 
@@ -21,7 +22,7 @@ function taskPage(/** @type {any} */ saved) {
   const kept = [];
   /** @type {any[]} the menu that is open, a node the page itself does not hold */
   let menus = [];
-  const root = { /** @type {any[]} */ shown: [], replaceChildren(/** @type {any[]} */ ...nodes) { this.shown = nodes; }, setAttribute() {} };
+  const root = { shown: /** @type {any[]} */ ([]), replaceChildren(/** @type {any[]} */ ...nodes) { this.shown = nodes; }, setAttribute() {} };
   const el = (/** @type {string} */ tag, /** @type {any} */ props, /** @type {any[]} */ ...children) => ({
     tag, props: props || {}, children: children.flat(Infinity), /** @type {any} */ listeners: {},
     open: Boolean(props && props.open),
@@ -55,10 +56,12 @@ function taskPage(/** @type {any} */ saved) {
   Object.assign(context, { window: context, DeckUI: { vscode, el, icon: () => null, menu, closeMenu },
                            addEventListener: (/** @type {string} */ kind, /** @type {any} */ run) => { if (kind === "message") listen = run; } });
   vm.runInContext(fs.readFileSync(script, "utf8"), context, { filename: script });
+  // The part of the page with this role.
+  const drawn = (/** @type {string} */ role) => present(root.shown.find((node) => node.props.role === role), `the page's ${role}`);
   return {
     sent, kept, root,
     find: (/** @type {string} */ id) => find([...root.shown, ...menus], id),
-    row: () => root.shown.find((node) => node.props.role === "group"),
+    row: () => drawn("group"),
     menu: () => (menus.length ? menus[0].children.map((/** @type {any} */ item) => item.children[0]) : null),
     focused: () => page.activeElement && page.activeElement.id,
     show: (/** @type {any} */ page) => listen({ data: { command: "render", page } }),
@@ -66,9 +69,9 @@ function taskPage(/** @type {any} */ saved) {
     changes: (/** @type {any} */ answer) => listen({ data: { command: "changes",
       request: sent.filter((message) => message.command === "changes").at(-1)?.request, ...answer } }),
     log: (/** @type {any} */ answer) => listen({ data: { command: "log", ...answer } }),
-    panel: () => root.shown.find((node) => node.props.role === "tabpanel"),
-    tablist: () => root.shown.find((node) => node.props.role === "tablist"),
-    key: (/** @type {string} */ key) => root.shown.find((node) => node.props.role === "tablist").listeners.keydown({ key, preventDefault() {} }),
+    panel: () => drawn("tabpanel"),
+    tablist: () => drawn("tablist"),
+    key: (/** @type {string} */ key) => drawn("tablist").listeners.keydown({ key, preventDefault() {} }),
   };
 }
 

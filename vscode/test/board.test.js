@@ -27,6 +27,7 @@ loader._resolveFilename = function (/** @type {string} */ request, /** @type {un
 /** @type {any} */ (require.cache).vscode = { id: "vscode", filename: "vscode", loaded: true, exports: vscode };
 const boardHost = require("../board");
 const { bigBoard } = require("./fixtures/big-board");
+const { present } = require("./present");
 
 test("a forced read of the board list while one is under way reads it again once that one ends", async () => {
   /** @type {((answer: any) => void)[]} */
@@ -1612,7 +1613,7 @@ test("quick moves of one card are written in order and end in one notice, whose 
   await board.settle();
   await board.answers[5]();
   await board.answers[6]("GitHub refused the change");
-  assert.deepEqual([board.where(29), board.errors.length, board.said[1].text], ["In progress", 1, `Moved #29 to In progress. ${STATUS_ONLY}`]);
+  assert.deepEqual([board.where(29), board.errors.length, board.said.map(({ text }) => text)[1]], ["In progress", 1, `Moved #29 to In progress. ${STATUS_ONLY}`]);
 });
 
 test("a move made while an Undo is written has an Undo of its own, to where that one put the card", async (t) => {
@@ -2053,7 +2054,7 @@ test("the applied selections are a list of their own, and Clear filters stays ou
 test("Done in an area's band shows all its cards when asked, and its newest again", async (t) => {
   const rows = areaIds([1, 2, 3, 4, 5, 6].map((n) => ({ ...mine(n), status: "Done", status_id: "s4", state: "CLOSED", area: n < 6 ? "Docs" : "Engine" })));
   const board = await carded(t, { filter: { group: "area" } }, {}, rows, {}, { ...areaFields, status: { options: [{ id: "s4", name: "Done" }] } });
-  const link = (/** @type {RegExp} */ says) => board.root.within().find((/** @type {any} */ node) => node.tag === "button" && says.test(node.textContent.trim()));
+  const link = (/** @type {RegExp} */ says) => present(board.root.within().find((/** @type {any} */ node) => node.tag === "button" && says.test(node.textContent.trim())), `the button ${says}`);
   const shown = () => bandsOf(board).map(([, , cards]) => cards.length);
   assert.deepEqual(shown(), [3, 1]);
   link(/^Show all 5$/).on.click(click);
@@ -2452,7 +2453,7 @@ async function banded(/** @type {any} */ t) {
 
 test("grouped by area, a Done card goes to its new band with the focus, past the cards that band's Done shows", async (t) => {
   const board = await banded(t);
-  assert.match(board.bandOf(5), /Docs/);
+  assert.match(board.bandOf(5) || "", /Docs/);
   board.key(5);
   await board.pick("Engine");
   assert.match(board.bandOf(5) || "", /Engine/);

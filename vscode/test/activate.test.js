@@ -22,6 +22,7 @@ const DEFAULTS = { url: "http://127.0.0.1:8770", home: "", pollSeconds: 30, noti
 // name when called and returns another stand-in. `used` lists each call by name, in order. `answer` is the
 // button a warning is answered with, `opened` holds each folder opened, `bar` is the status bar entry, and
 // `views` holds what draws each sidebar view.
+/** @param {{ remoteName: string | undefined, settings: Record<string, any>, answer?: string }} given */
 function fakeVscode({ remoteName, settings, answer = undefined }) {
   /** @type {string[]} */
   const used = [];
@@ -185,7 +186,7 @@ async function activate(fake, t, platform = "darwin", deck = undefined) {
     for (const item of context.subscriptions) item.dispose();
     /** @type {any} */ (Module)._load = restore.load;
     globalThis.fetch = restore.fetch;
-    for (const [key, value] of [["FINKYDECK_TEST_PLATFORM", restore.platform], ["FINKYDECK_HOME", restore.home], ["FINKYDECK_TEST_TOKEN", restore.token]]) {
+    for (const [key, value] of Object.entries({ FINKYDECK_TEST_PLATFORM: restore.platform, FINKYDECK_HOME: restore.home, FINKYDECK_TEST_TOKEN: restore.token })) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
