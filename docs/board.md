@@ -95,7 +95,8 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   area and one for **No area**. Tick as many as you want: a card in any of them shows, if it matches the other filters
   too. **No area** alone finds the tickets nobody has given one yet. An area the board no longer has, as after someone
   renames its option on GitHub, is left out of the filter, and a line above the cards names it. Tick the new name, and
-  press **Remove from the filter** to drop the old one. A board with no area field has no such checkboxes, and names the
+  press **Remove from the filter** to drop the old one. Where the
+  board has an area of its own called **No area**, the checkbox for cards with none reads **No area (not set)**. A board with no area field has no such checkboxes, and names the
   areas it sets aside in the same way. They apply again on a board that has them.
 - **2 need you**, beside the number of cards, counts the cards whose deck task the sidebar lists under **Needs you**:
   it asks you something, is held, has an answer for you, is ready for review or has its pull request open. A task that

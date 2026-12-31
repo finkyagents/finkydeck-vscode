@@ -666,6 +666,14 @@
   // The areas in the filter that this board does not offer now, which model.boardView leaves out of it.
   const areasAside = () => chosen("area").filter((name) => !shown.view.area || (name && !shown.view.values.area.includes(name)));
 
+  // What the choice of cards with no area is called: never the name of one of the board's areas.
+  function noAreaName() {
+    const taken = new Set(shown.view.values.area.map((name) => name.trim().toLowerCase()));
+    let label = "No area";
+    while (taken.has(label.toLowerCase())) label += " (not set)";
+    return label;
+  }
+
   // The filters this board has choices for: { key, label, any, choices: [value, text] }. model.boardView sets a
   // saved selection aside where its filter is left out here. One that is not among the choices is added to them,
   // so that it still has a name and its selector is not blank. Area, which takes several, has none of those: see areasAside.
@@ -680,7 +688,7 @@
       offer("priority", "Priority", "Any priority", priority.map((p) => [p, p])),
       offer("milestone", "Milestone", "Any milestone", milestone.map((m) => [m, m])),
       offer("epic", "Epic", "Any epic", epic.map((e) => [e.key, `${e.label} ${e.title}`])),
-      { key: "area", label: "Area", many: true, choices: shown.view.area ? [...area.map((name) => [name, name]), ["", "No area"]] : [] },
+      { key: "area", label: "Area", many: true, choices: shown.view.area ? [...area.map((name) => [name, name]), ["", noAreaName()]] : [] },
     ].filter((f) => f.choices.length);
   }
 
@@ -718,7 +726,8 @@
       focusOn("filters");
       setFilter({ area: chosen("area").filter((name) => !aside.includes(name)) });
     };
-    return el("div", { class: "callout notice", "data-tone": "ask", role: "status" }, icon("info"), el("p", {}, text,
+    return el("div", { class: "callout notice", "data-tone": "ask", role: "status" }, icon("info"), el("p", {},
+      el("span", { class: "aside-text", text }),
       keyed(button("Remove from the filter", forgetAreas, { kind: "link" }), "area-aside")));
   }
 
@@ -869,7 +878,8 @@
         keyed(button("Refresh", () => send("refresh"), { kind: "icon", icon: "refresh" }), "refresh"),
         keyed(button("Open the board on GitHub", () => send("openProject"), { kind: "icon", icon: "link-external" }), "open-project")),
       panel("filters", "Filters", offered.map((f) => (f.many ? filterChecks(f) : filterSelect(f)))), panel("view", "View", viewControls()),
-      applied.length ? el("div", { class: "applied-row", role: "group", "aria-label": "Applied filters" }, applied, clear) : null);
+      applied.length ? el("div", { class: "applied-row", role: "group", "aria-label": "Applied filters" },
+        el("div", { class: "applied-chips" }, applied), clear) : null);
   }
 
   // --- The drawer
