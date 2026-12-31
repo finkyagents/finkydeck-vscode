@@ -788,12 +788,28 @@ test("a board's webview may move, prioritise and run only its own cards, as they
   for (const bad of [null, "move", { command: "eval" }, { command: "move" }]) assert.equal(check(bad), null);
 });
 
+test("the add form takes an area the board has, and none on a board without the field", () => {
+  const area = { id: "f-area", name: "Area", options: [{ id: "a-docs", name: "Docs" }] };
+  const made = (/** @type {any} */ form, /** @type {any} */ more) => model.boardCreate({ title: "New", repo: "o/fund", ...form }, { rows: [], fields: { ...fields, ...more }, repos: ["o/fund"], key: "o/3" });
+  assert.equal(made({ area: "a-docs" }, { area }).body.area, "a-docs");
+  assert.equal(made({ area: "" }, { area }).body.area, null);
+  for (const [chosen, more] of /** @type {[string, any][]} */ ([["a-gone", { area }], ["s-ready", { area }], ["a-docs", { area: null }], ["s-ready", { area: { ...fields.status, id: "f" }, status: { ...fields.status, id: "f" } }]])) {
+    const { errors, body } = made({ area: chosen }, more);
+    assert.deepEqual([Object.keys(errors), body], [["area"], null], chosen);
+  }
+  // The area field can be the board's Priority: two answers for one field are refused, as the deck refuses them.
+  const both = { priority: { ...fields.priority, id: "f-p" }, area: { ...fields.priority, id: "f-p" } };
+  assert.match(made({ area: "p-high", priority: "p-low" }, both).errors.area, /same field/);
+  assert.equal(made({ area: "p-high", priority: "p-high" }, both).body.area, "p-high");
+  assert.equal(made({ area: "p-high" }, both).body.priority, null);
+});
+
 test("the add form is checked as the deck checks it, and sends only what the deck reads", () => {
   const rows = [card(9, { sub: { total: 2, completed: 0 } })];
   const ok = model.boardCreate({ title: " New one ", repo: "O/Fund", kind: "", priority: "p-high", parent: "PVTI_9", status: "s-ready", start: "dev", body: "Why" },
                                { rows, fields, repos: ["o/fund"], key: "o/3" });
   assert.deepEqual(ok.body, { owner: "o", number: 3, repo: "o/fund", title: "New one", body: "Why", kind: "dev", priority: "p-high",
-                              parent: "PVTI_9", status: "s-ready", start: "dev" });
+                              area: null, parent: "PVTI_9", status: "s-ready", start: "dev" });
   const bad = model.boardCreate({ title: "", repo: "x/y", kind: "spec", priority: "s-ready", parent: "PVTI_1", status: "p-high", start: "decision" },
                                 { rows, fields, repos: ["o/fund"], key: "o/3" });
   assert.equal(bad.body, null);

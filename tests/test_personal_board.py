@@ -472,6 +472,16 @@ class BoardTest(PersonalTest):
             board.create(self.cfg, KEY, "solo/notes", "Found it")
         self.assertEqual(self.github.ops().count("IssueCreate"), 1)
 
+    def test_a_new_issues_area_is_written_with_the_boards_token_and_agrees_with_a_priority_in_the_same_field(self):
+        self.cfg["board_area"] = {KEY: {"field": "Priority"}}
+        self.signed("project")
+        self.rows()
+        with self.assertRaisesRegex(tools.Hold, "^The board's area field is its Priority field; choose the same option in both, or in one$"):
+            board.create(self.cfg, KEY, "solo/open", "Found it", priority="p_low", area="p_high")
+        self.assertNotIn("IssueCreate", self.github.ops())
+        made = board.create(self.cfg, KEY, "solo/open", "Found it", area="p_high")
+        self.assertEqual((made["problems"], made["row"]["priority"], self.rows()[40]["area"]), ([], "High", "High"))
+
     def test_an_issue_that_could_not_be_added_is_still_named(self):
         self.signed("project")
         self.rows()

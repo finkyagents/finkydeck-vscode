@@ -88,6 +88,7 @@ class Node {
     this.tag = tag;
     /** @type {Record<string, string>} */ this.dataset = {};
     this.style = { setProperty() {} };
+    this.id = "";
     /** @type {any} */ this.parent = null;
     /** @type {any[]} */ this.children = [];
     /** @type {Record<string, string>} */ this.attributes = {};
@@ -119,6 +120,7 @@ class Node {
   within() { return this.children.flatMap((c) => (c instanceof Node ? [c, ...c.within()] : [])); }
   contains(/** @type {any} */ node) { return this === node || this.within().includes(node); }
   querySelector(/** @type {string} */ selector) {
+    if (selector[0] === "#") return this.within().find((node) => (node.id || node.attributes.id) === selector.slice(1)) || null;
     const [, key] = /^\[data-key="(.*)"\]$/.exec(selector) || [];
     return this.within().find((node) => key !== undefined && node.dataset.key === key) || null;
   }
@@ -143,7 +145,7 @@ function tab(/** @type {string} */ key, /** @type {(method: string, route: strin
   const timers = [];
   const context = vm.createContext({
     document: { createElement: (/** @type {string} */ tag) => new Node(tag), createTextNode: (/** @type {string} */ text) => text, get activeElement() { return focused; },
-                getElementById: (/** @type {string} */ id) => (id === "root" ? root : null), querySelectorAll: () => [], body,
+                getElementById: (/** @type {string} */ id) => (id === "root" ? root : root.querySelector(`#${id}`)), querySelectorAll: () => [], body,
                 addEventListener: (/** @type {string} */ name, /** @type {Function} */ fn) => name === "keydown" && heard.add(fn),
                 removeEventListener: (/** @type {string} */ _name, /** @type {Function} */ fn) => heard.delete(fn) },
     acquireVsCodeApi: () => ({ getState: () => kept, setState: (/** @type {any} */ state) => { kept = state; }, postMessage: (/** @type {any} */ message) => receive(message) }),
@@ -1984,6 +1986,112 @@ test("grouped by area, a refused area puts the card back in its band with the fo
   await board.answers[0]("GitHub refused the change");
   assert.match(board.bandOf(5) || "", /Docs/);
   assert.equal(board.focus(), "card-PVTI_5");
+});
+
+// A board of three areas, with a card in Docs and one with none, and its add form. `made` is the deck's answer to a new issue.
+async function addingTo(/** @type {any} */ t, /** @type {any} */ saved = {}, /** @type {any} */ fields = {}) {
+  const area = { id: "a", name: "Area", options: ["Docs", "Engine", "Art"].map((name, n) => ({ id: `a${n}`, name })) };
+  const now = { fields: { ...day.fields, area, ...fields }, made: { issue: { number: 40, url: "" }, row: null, task: null, problems: /** @type {string[]} */ ([]) },
+                items: [mine(5, { area: "Docs", area_id: "a0" }), mine(6, { area: null, area_id: null })] };
+  const sent = /** @type {any[]} */ ([]), asked = /** @type {string[]} */ ([]), said = /** @type {string[]} */ ([]);
+  vscode.ProgressLocation = { Notification: 15 };
+  Object.assign(vscode.window, { withProgress: (/** @type {any} */ _options, /** @type {() => any} */ run) => run(),
+    showWarningMessage: async (/** @type {string} */ text, /** @type {any} */ options, /** @type {string} */ label) => {
+      if (!options.modal) return void said.push(text);
+      asked.push(options.detail);
+      return label;
+    },
+    showInformationMessage: async (/** @type {string} */ text) => void said.push(text) });
+  const shown = tab("solo/4", async (method, route, body) => {
+    if (route === "/api/boards") return { boards: [], problems: [] };
+    if (method === "GET") return structuredClone({ ...soloBoard(...now.items), fields: now.fields });
+    sent.push([route, body]);
+    return structuredClone(now.made);
+  }, saved, { state: () => ({ tasks: [], projects: [{ repo: "solo/notes" }], runner: {} }) });
+  t.after(shown.dispose);
+  await shown.settle();
+  const nodes = (/** @type {any} */ node = shown.root) => node.within();
+  const labelled = (/** @type {RegExp} */ label) => nodes().filter((/** @type {any} */ node) => label.test(node.attributes["aria-label"] || ""));
+  const control = (/** @type {string} */ name) => /** @type {any} */ (shown.root.querySelector(`#add-${name}`));
+  return { ...shown, now, sent, asked, said, control,
+           adds: () => labelled(/^Add an issue to /).map((/** @type {any} */ node) => node.attributes["aria-label"].slice(16)),
+           // The band the form is drawn in, "" on a board of columns alone, and null where there is no form.
+           formIn: () => { const [form] = labelled(/^New issue in /); return form ? labelled(/^Area: /).find((/** @type {any} */ node) => node.contains(form))?.attributes["aria-label"] || "" : null; },
+           add: async (/** @type {string} */ place) => { labelled(/^Add an issue to /).find((/** @type {any} */ node) => node.attributes["aria-label"] === `Add an issue to ${place}`).on.click(click); await shown.settle(); },
+           set: (/** @type {string} */ name, /** @type {string} */ value) => { control(name).value = value; control(name).on.input(); },
+           submit: async () => { labelled(/^New issue in /)[0].on.submit({ preventDefault() {} }); await shown.settle(); },
+           group: async (/** @type {any} */ filter) => { shown.host.send("solo/4", { command: "filter", filter }); await shown.settle(); },
+           reread: async (/** @type {any} */ change) => { Object.assign(now, change); shown.host.boardChanged("solo/4"); await shown.settle(); } };
+}
+
+test("grouped by area, + in a band offers its area for the new issue, and the question names the one chosen", async (t) => {
+  const board = await addingTo(t, { filter: { group: "area" } });
+  assert.deepEqual(board.adds(), ["Backlog, Docs", "Ready, Docs", "Backlog, No area", "Ready, No area"]);
+  await board.add("Ready, Docs");
+  assert.deepEqual([board.formIn(), board.control("area").value], ["Area: Docs", "a0"]);
+  assert.deepEqual(board.control("area").children.map((/** @type {any} */ option) => option.textContent), ["No area", "Docs", "Engine", "Art"]);
+  board.set("title", "Explain the setup");
+  await board.submit();
+  assert.deepEqual(board.asked, ['"Explain the setup" goes in Ready on Lantern, in the area Docs.']);
+  assert.deepEqual(board.sent.map(([route, body]) => [route, body.status, body.area]), [["/api/board/item", "s1", "a0"]]);
+  assert.deepEqual([board.formIn(), board.said], [null, ["Created solo/notes#40"]]);
+
+  await board.add("Backlog, No area");
+  assert.deepEqual([board.formIn(), board.control("area").value], ["Area: No area", ""]);
+  board.set("title", "Sort it later");
+  board.now.made.problems = ["Its area was not set: GitHub did not answer"];
+  await board.submit();
+  assert.deepEqual([board.asked[1], board.sent[1][1].area], ['"Sort it later" goes in Backlog on Lantern.', null]);
+  assert.equal(board.said[1], "Created solo/notes#40. Its area was not set: GitHub did not answer");
+
+  await board.group({ readiness: true });
+  assert.deepEqual(board.adds(), [], "a readiness column is no Status to add to");
+  await board.group({ group: "epic", readiness: false });
+  assert.deepEqual(board.adds(), []);
+  await board.group({ group: "status" });
+  await board.add("Backlog");
+  assert.deepEqual([board.formIn(), board.control("area").value], ["", ""]);
+});
+
+test("the add form keeps its area and its place across a refresh, a reload and another grouping", async (t) => {
+  const board = await addingTo(t, { filter: { group: "area" } });
+  await board.add("Backlog, No area");
+  const kept = () => [board.formIn(), board.control("title").value, board.control("area").value];
+  board.set("title", "Draw the map");
+  board.set("area", "a2");
+  await board.reread({ items: [...board.now.items, mine(7, { area: "Art", area_id: "a2" })] });
+  assert.deepEqual(kept(), ["Area: No area", "Draw the map", "a2"]);
+  const reopened = await addingTo(t, structuredClone(board.state()));
+  assert.deepEqual([reopened.formIn(), reopened.control("area").value], ["Area: No area", "a2"]);
+  await board.reread({ items: [mine(5, { area: "Docs", area_id: "a0" })] }); // its band has no card left to be drawn for
+  assert.deepEqual(kept(), ["Area: Docs", "Draw the map", "a2"]);
+  await board.group({ group: "status" });
+  assert.deepEqual(kept(), ["", "Draw the map", "a2"]);
+  await board.group({ group: "area" });
+  assert.deepEqual(kept(), ["Area: Docs", "Draw the map", "a2"]);
+});
+
+test("an area gone from the board since it was chosen is not left out in silence", async (t) => {
+  const board = await addingTo(t);
+  await board.add("Backlog");
+  board.set("title", "Draw the map");
+  board.set("area", "a2");
+  await board.reread({ fields: { ...board.now.fields, area: { id: "a", name: "Area", options: [{ id: "a0", name: "Docs" }] } } });
+  assert.deepEqual(board.control("area").children.map((/** @type {any} */ option) => [option.attributes.value, option.textContent]).at(-1), ["a2", "No longer on the board"]);
+  await board.submit();
+  assert.deepEqual([board.sent, board.control("area").attributes["aria-invalid"], board.control("area-error").textContent], [[], "true", "Choose one of the board's areas"]);
+});
+
+test("the add form has no Area on a board without the field, or whose area field is its Status", async (t) => {
+  const status = { ...day.fields.status, id: "s" };
+  for (const fields of [{ area: null }, { status, area: status }]) {
+    const board = await addingTo(t, {}, fields);
+    await board.add("Backlog");
+    assert.ok(board.control("title") && !board.control("area"));
+    board.set("title", "Plain");
+    await board.submit();
+    assert.deepEqual([board.asked, board.sent[0][1].area], [['"Plain" goes in Backlog on Lantern.'], null]);
+  }
 });
 
 test("the area sent as the one before is the one the menu showed, not one read since and not yet shown", async (t) => {
