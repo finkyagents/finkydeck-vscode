@@ -3,7 +3,7 @@
   "publisher": "finkyagents",
   "displayName": "FinkyDeck",
   "description": "Run Claude Code or Copilot on your GitHub issues, each task in its own worktree. Codex, Claude Code or Copilot reviews, and you decide what ships.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "license": "Apache-2.0",
   "repository": { "type": "git", "url": "https://github.com/finkyagents/finkydeck-vscode.git" },
   "engines": { "vscode": "^1.90.0" },
