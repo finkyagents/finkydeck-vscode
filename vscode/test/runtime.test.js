@@ -195,6 +195,14 @@ test("what was moved aside and cannot be deleted yet fails no start", async (t) 
   assert.deepEqual([done.directory, main(done.current)], [path.join(root, "0.6.0"), "new\n"]);
 });
 
+test("a rename that fails with no error code is not taken for a held folder: it is not tried again", async (t) => {
+  const root = runtimeRoot(t);
+  let tries = 0;
+  t.mock.method(fs, "renameSync", () => { tries += 1; throw new Error("no code"); });
+  await assert.rejects(runtime.prepare({ bundled: carried(t, "0.6.0"), root, start: true }), /^Error: no code$/);
+  assert.equal(tries, 1);
+});
+
 test("when no copy can be put in place, the error names the folder and what holds it, and the old copy stays", async (t) => {
   const root = runtimeRoot(t);
   await runtime.prepare({ bundled: carried(t, "0.6.0", "old\n"), root, start: true });

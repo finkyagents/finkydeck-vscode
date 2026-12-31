@@ -159,6 +159,26 @@ test("repair pairs only when the home lacks this token, at most every 30 seconds
   assert.notEqual((await s.bearers())[0], fresh);
 });
 
+test("a window that moves to another deck home while its token is read signs in with that home's token", async () => {
+  const token = { one: signin.makeToken(), two: signin.makeToken() };
+  let at = "/one";
+  const store = secrets();
+  store.kept.set(`${signin.KEY}:/one`, JSON.stringify({ token: token.one, label: "vscode-default" }));
+  store.kept.set(`${signin.KEY}:/two`, JSON.stringify({ token: token.two, label: "vscode-default" }));
+  const get = store.get;
+  store.get = async (key) => {
+    at = "/two"; // the setting changes before SecretStorage answers
+    return get(key);
+  };
+  const s = signin.create({ secrets: store, home: () => at, label: "vscode-default", pairWith: async () => {}, revokeWith: async () => {} });
+  assert.deepEqual(await s.bearers(), [token.two]);
+  // Start in that moment pairs the token the new home has, and does not store another over it.
+  at = "/one";
+  s.forget();
+  await s.ensure();
+  assert.equal(JSON.parse(store.kept.get(`${signin.KEY}:/two`)).token, token.two);
+});
+
 test("isPaired checks a token against the deck's scrypt entries, and an older deck's sha256 ones", async (t) => {
   const deckHome = home();
   t.after(() => fs.rmSync(deckHome, { recursive: true, force: true }));

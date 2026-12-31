@@ -11,6 +11,7 @@ const path = require("node:path");
 const Module = require("node:module");
 const childProcess = require("node:child_process");
 const model = require("../model");
+const manifest = require("../package.json");
 
 const EXTENSION = path.join(__dirname, "..", "extension.js");
 const PYTHON = "/test/python3";
@@ -306,6 +307,17 @@ test("an answer whose body came too late is a timeout, also when its cause is a 
   const shown = await pauseUnread(t, late);
   assert.ok(shown.includes("Deck: The body came too late"), shown.join("\n"));
 });
+
+const POLL = manifest.contributes.configuration.properties["finkydeck.pollSeconds"].default;
+for (const [pollSeconds, seconds] of /** @type {const} */ ([[undefined, POLL], ["often", POLL], [null, 5], [1, 5], [40, 40]])) {
+  test(`a finkydeck.pollSeconds of ${JSON.stringify(pollSeconds)} reads the deck every ${seconds} seconds`, async (t) => {
+    const every = t.mock.method(globalThis, "setInterval");
+    await activate(fakeVscode({ remoteName: undefined, settings: { ...DEFAULTS, pollSeconds } }), t);
+    const waits = every.mock.calls.map((call) => call.arguments[1]);
+    assert.ok(waits.length > 0, "the poll is scheduled");
+    assert.deepEqual([...new Set(waits)], [seconds * 1000]);
+  });
+}
 
 for (const url of [null, 8770, ["http://127.0.0.1:8770"], { host: "127.0.0.1" }]) {
   test(`a finkydeck.url of ${JSON.stringify(url)} still activates, says once that it is refused, and sends nothing`, async (t) => {
