@@ -24,6 +24,7 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from support import WINDOWS, ProjectTest, fake_command, inline_threads, private, unreadable
@@ -589,6 +590,59 @@ class TasksTest(ProjectTest):
         self.assertIn("Bin", tools.git("show", "--stat", cwd=tasks.work(task)))  # Git itself calls it binary now
         found, = tasks.scan(self.cfg, task)
         self.assertRegex(found, r"^commit [0-9a-f]{10}, notes\.txt:1$")
+
+    def declare(self, attributes):
+        """Commit `attributes` as .gitattributes on the base branch, so a task added later starts from it."""
+        (self.repo / ".gitattributes").write_bytes(attributes)
+        tools.git("add", ".gitattributes", cwd=self.repo)
+        tools.git("commit", "-qm", "Declare file kinds", cwd=self.repo)
+        tools.git("push", "-q", "origin", "HEAD:main", cwd=self.repo)
+
+    def test_accept_pushes_a_file_the_base_declares_binary_whose_bytes_match_by_chance(self):
+        self.public()
+        self.deny(r"[p-z]_[0-9a-f]")
+        self.declare(b"*.dat binary\n")
+        task = self.ready_public()
+        self.commit_files(task, {"model.dat": b"\x01\xffx_7\xfe\x02\n"})  # no zero byte
+        tasks.accept(self.cfg, task)
+        self.assertEqual(task["state"], "pr_open")
+
+    def test_the_base_says_what_is_binary_and_what_is_text(self):
+        self.public()
+        self.deny(r"REF-[A-J]\d")
+        self.declare(b"*.dat -diff\n*.raw diff\n")
+        task = self.ready_public()
+        self.commit_files(task, {"a.dat": b"REF-A5\x01\n123456 REF-A5\n", "b.raw": b"\x00REF-A5\x00\n"})
+        found = tasks.scan(self.cfg, task)
+        self.assertEqual([place.partition(", ")[2] for place in found], ["a.dat:2", "b.raw:1"])
+
+    def test_the_matcher_is_given_only_the_runs_of_text_of_a_binary_file(self):
+        self.public()
+        task = self.ready_public()
+        self.commit_files(task, {"logo.png": PNG + b"\x00short\x00a run of plain text\x00\x01tail"})
+        searched = []
+        recorder = SimpleNamespace(search=searched.append)
+        with patch.object(tasks, "deny_patterns", return_value=[recorder]):
+            self.assertEqual(tasks.scan(self.cfg, task), [])
+        self.assertIn("a run of plain text", searched)
+        self.assertEqual([text for text in searched if "short" in text or "tail" in text or "\x00" in text], [])
+
+    def test_a_link_and_a_submodule_are_scanned_as_text(self):
+        self.public()
+        self.deny(r"^Subproject commit", r"^REF-A5$")
+        self.declare(b"* -diff\n")  # Git applies it to regular files alone
+        task = self.ready_public()
+        tree = tasks.work(task)
+        blob = tree / "target"
+        blob.write_bytes(b"REF-A5")
+        link = tools.git("hash-object", "-w", "target", cwd=tree).strip()
+        blob.unlink()
+        head = tools.git("rev-parse", "HEAD", cwd=tree).strip()
+        for entry in (f"120000,{link},link", f"160000,{head},module"):
+            tools.git("update-index", "--add", "--cacheinfo", entry, cwd=tree)
+        tools.git("commit", "-qm", "Add them", cwd=tree)
+        found = tasks.scan(self.cfg, task)
+        self.assertEqual([place.partition(", ")[2] for place in found], ["link:1", "module:1"])
 
     def test_a_public_accept_refuses_a_local_base_and_renames_a_titled_branch(self):
         self.cfg["projects"]["demo"] |= {"base": "main", "repo": "acme/code"}
