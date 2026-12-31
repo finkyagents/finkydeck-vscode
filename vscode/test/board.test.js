@@ -1913,6 +1913,69 @@ test("a card given an area whose band is collapsed leaves the focus on that band
   assert.equal(board.focus(), "band-area:a1");
 });
 
+test("the arrow keys move between the cards drawn, and pass over a collapsed band", async (t) => {
+  const review = { status: "Review", status_id: "s1" };
+  const rows = areaIds(inAreas([mine(1), mine(2), mine(3, review), mine(4), mine(5)], "Docs", "Docs", "Docs", "Engine", null));
+  const fields = { ...areaFields, status: { options: [{ id: "s0", name: "Backlog" }, { id: "s1", name: "Review" }] } };
+  const board = await filtering(t, () => ({ ...soloBoard(...rows), fields }), { filter: { group: "area" } });
+  const walk = (/** @type {string} */ from, /** @type {string[]} */ ...keys) => {
+    board.at(`card-PVTI_${from}`).focus();
+    return keys.map((key) => { board.pressKey(key); return Number(focused.dataset.key.replace("card-PVTI_", "")); });
+  };
+  assert.deepEqual(walk("1", "ArrowUp"), [1], "there is none above the first card of a column");
+  assert.deepEqual(walk("1", "ArrowDown", "ArrowDown", "ArrowDown", "ArrowDown"), [2, 4, 5, 5], "a column goes on into the next band's");
+  await board.press("band-area:a1");
+  assert.deepEqual(walk("2", "ArrowDown", "ArrowUp"), [5, 2]);
+  assert.deepEqual(walk("2", "ArrowRight", "ArrowRight", "ArrowLeft"), [3, 3, 1]);
+  await board.view("group", "status");
+  assert.deepEqual(walk("3", "ArrowLeft", "ArrowRight"), [1, 3]);
+});
+
+test("the tab's saved state keeps the collapsed bands of only so many boards, the ones collapsed last", async (t) => {
+  const others = Object.fromEntries(Array.from({ length: 10 }, (_, n) => [`acme/${n + 1}`, { epic: ["none"], area: [] }]));
+  const board = await filtering(t, () => ({ ...soloBoard(...areasNow()), fields: areaFields }), { filter: { group: "area", collapsed: others } });
+  await board.press("band-area:a0");
+  const kept = Object.keys(board.state().filter.collapsed);
+  assert.deepEqual([kept.length, kept[0], kept.at(-1)], [10, "acme/2", "solo/4"]);
+});
+
+test("a band that goes while the board is grouped another way is dropped, and comes back expanded", async (t) => {
+  const under = { parent: { number: 8, title: "Engine", repo: "solo/notes" } };
+  let rows = areasNow().map((row) => (row.number === 1 ? { ...row, ...under } : row));
+  const board = await filtering(t, () => ({ ...soloBoard(...rows), fields: areaFields }), { filter: { group: "epic" } });
+  const reread = async () => { board.host.boardChanged("solo/4"); await board.settle(); };
+  await board.press("band-solo/notes#8");
+  await board.view("group", "area");
+  rows = areasNow();
+  await reread();
+  assert.deepEqual(structuredClone(board.state().filter.collapsed), {});
+  rows = rows.map((row) => (row.number === 1 ? { ...row, ...under } : row));
+  await reread();
+  await board.view("group", "epic");
+  assert.deepEqual(foldsOf(board)["Epic #8"], ["true", "1"]);
+});
+
+test("Collapse all leaves no card on a board of more than a thousand bands", async (t) => {
+  const rows = Array.from({ length: 1001 }, (_, n) => mine(n + 1, { parent: { number: 5000 + n, title: "Epic", repo: "solo/notes" } }));
+  const board = await filtering(t, () => soloBoard(...rows), { filter: { group: "epic" } });
+  await board.press("bands-collapse");
+  assert.deepEqual(board.keys("card-"), []);
+});
+
+test("a board that could not be read offers no Collapse all over another board's ungrouped cards", async (t) => {
+  const displays = { "solo/5": { group: "epic" } };
+  const globalState = { get: (/** @type {string} */ key) => (key === "finkydeck.boardDisplays" ? displays : undefined), update: async () => {} };
+  const board = await filtering(t, (route) => {
+    if (route.includes("5")) throw Object.assign(new Error("GitHub did not answer"), { status: 409, body: {} });
+    return soloBoard(mine(1));
+  }, {}, { globalState });
+  board.at("board-pick").value = "solo/5";
+  board.at("board-pick").on.change();
+  await board.settle();
+  assert.match(board.root.textContent, /GitHub did not answer/);
+  assert.deepEqual([board.at("view-group").value, board.at("bands-collapse"), board.at("bands-expand")], ["epic", null, null]);
+});
+
 // What the page holds of an element, with its attributes in the order they were set.
 const markup = (/** @type {any} */ node) => (typeof node === "string" ? node
   : `<${node.tag}${Object.entries(node.attributes).map(([name, value]) => ` ${name}="${value.replace(/\n/g, "&#10;")}"`).join("")}>${node.children.map(markup).join("")}</${node.tag}>`);
