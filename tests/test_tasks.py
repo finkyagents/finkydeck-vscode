@@ -661,6 +661,20 @@ class TasksTest(ProjectTest):
             found = tasks.scan(self.cfg, task)
             self.assertEqual([place.partition(", ")[2] for place in found], ["a file, line 1"])
 
+    def test_a_binary_file_with_a_decomposed_name_is_asked_about_by_that_name(self):
+        self.public()
+        self.deny(r"REF-[A-J]\d")
+        task = self.ready_public()
+        tree = tasks.work(task)
+        (tree / "held").write_bytes(b"\x00REF-A5\x00\n")
+        blob = tools.git("hash-object", "-w", "--no-filters", "held", cwd=tree).strip()
+        (tree / "held").unlink()
+        # An accent as a mark of its own, which git on macOS joins to its letter in its arguments unless told not to.
+        tools.git("-c", "core.precomposeunicode=false", "update-index", "--add", "--cacheinfo",
+                  f"100644,{blob},cafe\u0301.dat", cwd=tree)
+        tools.git("commit", "-qm", "Add a file", cwd=tree)
+        self.assertEqual(tasks.scan(self.cfg, task), [])
+
     def test_a_diff_driver_named_like_a_setting_does_not_make_text_binary(self):
         self.public()
         self.deny(r"REF-[A-J]\d")
