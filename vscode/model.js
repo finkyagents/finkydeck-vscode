@@ -1386,6 +1386,21 @@ const GROUPS = ["status", "epic", "area"];
 // An area's band is named by its option's id, and No area's by none, so neither is taken for an epic's or No epic's.
 const AREA = "area:";
 const LANE_KEY = new RegExp(`^${AREA}[\\w-]{0,100}$|^none$|${EPIC_KEY.source}`);
+const laneKeys = (raw) => [...new Set((Array.isArray(raw) ? raw : []).filter((key) => typeof key === "string" && LANE_KEY.test(key)))];
+
+// The bands collapsed on each board, by its key, and in each grouping that has bands. Of too many, the ones collapsed
+// last are kept, so that a toggle always takes effect. They are the board's own, as No epic and No area are named alike
+// on every board.
+// A board is read up to 5,000 items, but a card created since can add a band before the next full read, so twice that
+// many are kept.
+const COLLAPSED_BANDS = 10000, COLLAPSED_BOARDS = 10;
+/** @returns {Record<string, { epic: string[], area: string[] }>} */
+function collapsedBands(raw) {
+  const own = (held, group) => laneKeys(held && held[group]).slice(-COLLAPSED_BANDS);
+  return Object.fromEntries(Object.entries(raw && typeof raw === "object" ? raw : {}).filter(([board]) => BOARD_KEY.test(board))
+    .map(([board, held]) => /** @type {[string, { epic: string[], area: string[] }]} */ ([board, { epic: own(held, "epic"), area: own(held, "area") }]))
+    .filter(([, { epic, area }]) => epic.length || area.length).slice(-COLLAPSED_BOARDS));
+}
 
 // The board's filter as kept in the webview's state: only known keys, short text. An older build kept the
 // grouping as `lanes`, on or off: that is read where no `group` says better, and still written, so that a
@@ -1396,8 +1411,7 @@ function boardFilter(raw) {
   return { q: text("q"), assignee: ASSIGNEES.includes(text("assignee")) ? text("assignee") : "", kind: text("kind"),
            priority: text("priority"), milestone: text("milestone"), epic: EPIC_KEY.test(text("epic")) ? text("epic") : "",
            group, lanes: group === "epic", allDone: Boolean(raw && raw.allDone === true),
-           laneDone: [...new Set((raw && Array.isArray(raw.laneDone) ? raw.laneDone : [])
-             .filter((key) => typeof key === "string" && LANE_KEY.test(key)))].slice(0, 100),
+           laneDone: laneKeys(raw && raw.laneDone).slice(0, 100), collapsed: collapsedBands(raw && raw.collapsed),
            finished: Boolean(raw && raw.finished === true), readiness: Boolean(raw && raw.readiness === true),
            showDone: !(raw && raw.showDone === false), compact: Boolean(raw && raw.compact === true), needs: Boolean(raw && raw.needs === true) };
 }
@@ -1739,6 +1753,21 @@ function epicBands(all, f, { children, epics }, layout) {
   return shown;
 }
 
+// Marks the bands in `lanes` that the filter `f` has collapsed on `board`. `bands` names, by grouping, every band the board
+// has, shown or not, or null where that is not known. Returns the filter to keep: without the keys of bands that are gone,
+// however the board is grouped now, so that one that comes back is expanded.
+function foldBands(lanes, f, board, bands) {
+  const own = f.collapsed[board];
+  const closed = new Set(own && own[f.group]);
+  for (const lane of lanes || []) lane.collapsed = closed.has(lane.key);
+  if (!own) return f.collapsed;
+  const still = (group) => {
+    const known = bands[group] && new Set(bands[group]);
+    return known ? own[group].filter((key) => known.has(key)) : own[group];
+  };
+  return collapsedBands({ ...f.collapsed, [board]: { epic: still("epic"), area: still("area") } });
+}
+
 /**
  * The board as columns, one per Status option in board order (and "No status" first when a card has
  * none), with the filter applied. Cards sort by Priority, then the newest; Done shows its `doneShown`
@@ -1754,11 +1783,15 @@ function epicBands(all, f, { children, epics }, layout) {
  * match, whether or not the filter's own `needs` then shows only them.
  * `area` says whether the board has an area field, so that its cards' areas are shown, and `byArea` whether it can be
  * grouped by them.
+ * `board` is the board's key, by which the filter has its collapsed bands: such a lane is `collapsed`, with its cards
+ * still sent, so that one can be opened from a link. `bands` names every epic's and every area's band, whatever the filter
+ * hides and however it is grouped: null for areas the board cannot group by, and for both on a board read in `partial`,
+ * whose other cards may have more. `keeps` is how many collapsed bands and boards are kept.
  * @param {any[]} rows @param {any} filter
- * @param {{ fields?: any, viewer?: string | null, doneShown?: number, laneDoneShown?: number, doneStatus?: string, keepSkips?: string[] | null, badges?: Record<string, { needs: boolean }>, keep?: Set<string> }} context
+ * @param {{ fields?: any, viewer?: string | null, doneShown?: number, laneDoneShown?: number, doneStatus?: string, keepSkips?: string[] | null, badges?: Record<string, { needs: boolean }>, keep?: Set<string>, board?: string, partial?: boolean }} context
  * A card in `keep` is drawn in its band whatever that band's Done cuts.
  */
-function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneDoneShown = LANE_DONE_SHOWN, doneStatus, keepSkips, badges = {}, keep } = {}) {
+function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneDoneShown = LANE_DONE_SHOWN, doneStatus, keepSkips, badges = {}, keep, board = "", partial = false } = {}) {
   const cap = Number.isInteger(doneShown) && doneShown > 0 ? doneShown : DONE_SHOWN;
   const laneCap = Number.isInteger(laneDoneShown) && laneDoneShown > 0 ? laneDoneShown : LANE_DONE_SHOWN;
   // Each open ticket carries `standing` for the webview, which has no model of its own.
@@ -1800,8 +1833,13 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
   const layout = { columns, columnOf, rank, cap: laneCap, keep };
   const { lanes, folded } = f.group === "epic" ? epicBands(all, f, { children, epics }, layout)
     : f.group === "area" ? areaBands(all, f, fields.area, layout) : { lanes: null, folded: 0 };
+  const bands = {
+    epic: partial ? null : [...epics.keys(), "none"],
+    area: partial || !groupsByArea(fields) ? null : [...(fields.area.options || []).map((o) => AREA + o.id), AREA],
+  };
+  const collapsed = foldBands(lanes, f, board, bands);
   return {
-    filter: saved, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, done: columns.filter((c) => c.done).map((c) => c.name), subs: subIssues(all, children, statuses, doneStatus, f, viewer, keepSkips),
+    filter: { ...saved, collapsed }, bands, keeps: { bands: COLLAPSED_BANDS, boards: COLLAPSED_BOARDS }, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, done: columns.filter((c) => c.done).map((c) => c.name), subs: subIssues(all, children, statuses, doneStatus, f, viewer, keepSkips),
     blockers: blockerCards(all), repos: distinct((row) => row.repo), needs: needing.length, shown: shown.length, total: all.length, values,
     area: Boolean(fields && fields.area), byArea: groupsByArea(fields),
   };

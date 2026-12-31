@@ -39,6 +39,35 @@
     send("filter", { filter: patch });
   }
 
+  // The bands `f` has collapsed on this board as it is grouped, and the filter's `collapsed` with `keys` in their place.
+  // It is kept by board, so a change made while another board is being picked stays this one's. The tab's saved state
+  // keeps no more than the extension does: the bands and the boards collapsed last.
+  const collapsedIn = (f) => f.collapsed?.[shown.key]?.[shown.view.filter.group] || [];
+  const newestBoards = (boards) => Object.fromEntries(Object.entries(boards)
+    .filter(([, held]) => held.epic?.length || held.area?.length).slice(-shown.view.keeps.boards));
+  function withCollapsed(f, keys) {
+    const { [shown.key]: own, ...others } = f.collapsed || {};
+    return newestBoards({ ...others, [shown.key]: { ...own, [shown.view.filter.group]: keys.slice(-shown.view.keeps.bands) } });
+  }
+  function collapseBands(keys, collapse) {
+    const named = new Set(keys);
+    const others = collapsedIn(filter()).filter((key) => !named.has(key));
+    setFilter({ collapsed: withCollapsed(filter(), collapse ? [...others, ...keys] : others) });
+  }
+
+  // The collapsed bands that are gone from the board leave the tab's saved filter, as they left the extension's.
+  function forgetBands() {
+    const own = asked?.collapsed?.[shown.key];
+    if (own) {
+      const still = (group) => {
+        const known = shown.view.bands[group] && new Set(shown.view.bands[group]);
+        return (own[group] || []).filter((key) => !known || known.has(key));
+      };
+      asked = { ...asked, collapsed: newestBoards({ ...asked.collapsed, [shown.key]: { epic: still("epic"), area: still("area") } }) };
+    }
+    if (load().filter) save({ filter: filter() });
+  }
+
   // The layout with its cards back in each place that names one (model.packBoard sends each card once).
   function unpacked({ cards, ...view }) {
     const rowsOf = (items) => items.map((item) => cards[item]);
@@ -298,6 +327,35 @@
       el("p", { class: "muted", text: "Keep going also starts the tickets that become ready later, such as after a merge, without asking again. You still review and merge each pull request." }));
   }
 
+  // The card the arrow `key` goes to from `item`, among those drawn, so that a collapsed band is passed over: up and
+  // down along a column and on into the next band's, left and right to the nearest column of the band that has a card.
+  function cardBeside(item, key) {
+    const v = shown.view;
+    const bands = (v.lanes ? v.lanes.filter((lane) => !lane.collapsed) : [v]).map((band) => band.columns.filter((c) => !c.hidden));
+    const holds = (column) => column.rows.some((r) => r.item === item);
+    const columns = bands.find((band) => band.some(holds));
+    if (!columns) return null;
+    const own = columns.findIndex(holds);
+    const at = columns[own].rows.findIndex((r) => r.item === item);
+    if (key === "ArrowUp" || key === "ArrowDown") {
+      const along = bands.flatMap((band) => band.filter((c) => c.id === columns[own].id).flatMap((c) => c.rows));
+      return along[along.findIndex((r) => r.item === item) + (key === "ArrowUp" ? -1 : 1)];
+    }
+    const side = key === "ArrowLeft" ? columns.slice(0, own).reverse() : columns.slice(own + 1);
+    const next = side.find((c) => c.rows.length);
+    return next && next.rows[Math.min(at, next.rows.length - 1)];
+  }
+
+  // The arrow keys move between cards; where there is none that way, the key scrolls the board as usual.
+  function arrowKeys(event, row) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const beside = cardBeside(row.item, event.key);
+    const node = beside && at(`card-${beside.item}`);
+    if (!node) return;
+    event.preventDefault();
+    node.focus();
+  }
+
   // Alt+Left and Alt+Right move a focused card a column over; M opens Move to and A its areas; Enter opens the
   // drawer. A key pressed on a button of the card is that button's.
   function cardKeys(event, row) {
@@ -308,6 +366,8 @@
       event.preventDefault();
       const next = ids[at + (event.key === "ArrowLeft" ? -1 : 1)];
       if (next !== undefined) move(row.item, next);
+    } else if (event.key.startsWith("Arrow")) {
+      arrowKeys(event, row);
     } else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       openDrawer(row.item);
@@ -422,10 +482,13 @@
   // ends. It reports no mouse moves during a drag, so the next one says that it is over.
   document.addEventListener("mousemove", () => dragged && setDragged(""));
 
-  // The key of the band a card is drawn in, "" on a board grouped by Status alone.
-  const bandOf = (item) => {
-    const band = (shown.view.lanes || []).find((lane) => lane.columns.some((c) => c.rows.some((r) => r.item === item)));
-    return band ? band.key : "";
+  // The band a card is in, and its key: "" on a board grouped by Status alone.
+  const laneOf = (item) => (shown.view.lanes || []).find((lane) => lane.columns.some((c) => c.rows.some((r) => r.item === item)));
+  const bandOf = (item) => laneOf(item)?.key || "";
+  // What stands for a card that is not drawn since its band is collapsed: the band's toggle.
+  const bandToggle = (item) => {
+    const lane = laneOf(item);
+    return lane?.collapsed ? at(`band-${lane.key}`) : null;
   };
 
   // A drop changes the Status alone, so another epic's or area's band takes none: it would look like a new parent or area.
@@ -548,12 +611,13 @@
       : null;
   }
 
-  // Whether the add form shows in this column: of the band it was opened in when grouped by area, or of the first band
-  // where that one is not drawn, as after a refresh that leaves it no card.
+  // Whether the add form shows in this column: of the band it was opened in when grouped by area, or, where the board has
+  // no such band now, as after a refresh that leaves it no card, of the first one that is not collapsed.
   function addsHere(column, lane) {
     if (!adding || adding.id !== column.id) return false;
     const lanes = shown.view.lanes || [];
-    return lane === (lanes.some((l) => l.key === adding.lane) ? adding.lane : lanes.length ? lanes[0].key : "");
+    const band = lanes.find((l) => l.key === adding.lane) || lanes.find((l) => !l.collapsed);
+    return lane === (band ? band.key : "");
   }
 
   // `area`: the name of the area whose band the column is in.
@@ -671,12 +735,17 @@
       on: { change: () => setFilter({ group: group.value, lanes: group.value === "epic" }) } },
       [["status", "Status"], ["epic", "Epic"], ...(shown.view.byArea ? [["area", "Area"]] : [])].map(([value, text]) => el("option", { value, text })));
     group.value = by;
+    // Over the bands that are drawn, which a board still being read, or not read at all, may not group as View says.
+    const bands = shown.view.lanes;
+    const all = (key, label, collapse) => keyed(button(label, () => collapseBands(bands.map((lane) => lane.key), collapse),
+      { title: `${label} the ${shown.view.filter.group === "area" ? "areas" : "epics"} shown` }), key);
     const check = (key, label, title, on, change) => {
       const box = el("input", { type: "checkbox", "data-key": `view-${key}`, on: { change: () => change(box.checked) } });
       box.checked = on;
       return el("label", { class: "check", title }, box, el("span", { text: label }));
     };
     return [el("label", { class: "field" }, el("span", { text: "Group by" }), group),
+      bands ? el("div", { class: "folds" }, all("bands-collapse", "Collapse all", true), all("bands-expand", "Expand all", false)) : null,
       by !== "status" ? check("readiness", "By readiness",
         `Inside each ${by}, columns by when a ticket can start (Working, Ready, Next, then each later round) instead of Status`,
         f.readiness, (readiness) => setFilter({ readiness })) : null,
@@ -794,7 +863,7 @@
     detail = null;
     save({ drawer: "" });
     render();
-    const back = at(opener) || at(`card-${item}`);
+    const back = at(opener) || at(`card-${item}`) || bandToggle(item);
     if (back) /** @type {HTMLElement} */ (back).focus();
   }
 
@@ -916,20 +985,28 @@
 
   // --- The page
 
+  // A band's name with the button that collapses it, which leaves its heading and counts and draws none of its cards.
+  const laneTitle = (lane, name, heading) => {
+    const toggle = keyed(button(`Cards of ${name}`, () => collapseBands([lane.key], !lane.collapsed),
+      { kind: "icon", icon: lane.collapsed ? "chevron-right" : "chevron-down", title: lane.collapsed ? "Expand" : "Collapse" }), `band-${lane.key}`);
+    toggle.setAttribute("aria-expanded", String(!lane.collapsed));
+    return el("div", { class: "lane-title" }, toggle, heading);
+  };
+
   // An area's band: its name and its counts, none left out but zeros. By readiness no column takes a drop, so there is
   // none to explain.
   function areaNode(lane) {
     const { name, counts } = lane.area;
     const node = el("section", { class: "lane", "aria-label": `Area: ${name}` },
-      el("header", { class: "lane-head" }, el("h2", {}, el("span", { title: name, text: name })),
+      el("header", { class: "lane-head" }, laneTitle(lane, name, el("h2", {}, el("span", { title: name, text: name }))),
         laneCount(["open", "ready", "working", "blocked", "done"].map((what) => [counts[what], what]))),
       laneColumns(lane));
     if (!lane.columns.some((c) => c.readiness)) explainDrop(node, lane.key);
     return node;
   }
 
-  const laneColumns = (lane) => el("div", { class: "columns", "data-readiness": lane.columns.some((c) => c.readiness) || null },
-    lane.columns.filter((c) => !c.hidden).map((c) => columnNode(c, { inLane: true, lane: lane.key, area: lane.area ? lane.area.name : "" })));
+  const laneColumns = (lane) => (lane.collapsed ? null : el("div", { class: "columns", "data-readiness": lane.columns.some((c) => c.readiness) || null },
+    lane.columns.filter((c) => !c.hidden).map((c) => columnNode(c, { inLane: true, lane: lane.key, area: lane.area ? lane.area.name : "" }))));
 
   // What a band's heading counts in one line: `counts` as [how many, of what].
   function laneCount(counts) {
@@ -948,7 +1025,7 @@
     const node = el("section", { class: "lane", "data-finished": lane.finished ? "" : null,
                                  "aria-label": lane.parent ? `Epic ${lane.parent.label}` : "No epic" },
       el("header", { class: "lane-head" },
-        el("h2", {}, lane.parent ? el("span", { class: "muted", text: lane.parent.label }) : null, name),
+        laneTitle(lane, lane.parent ? `${lane.parent.label} ${title}` : title, el("h2", {}, lane.parent ? el("span", { class: "muted", text: lane.parent.label }) : null, name)),
         lane.parent && lane.parent.sub && lane.parent.sub.total
           ? [meter(100 * lane.parent.sub.completed / lane.parent.sub.total, { tone: "good", label: "Sub-issues closed" }),
              el("span", { class: "muted", text: `${lane.parent.sub.completed}/${lane.parent.sub.total}` })] : null,
@@ -1006,16 +1083,17 @@
         shown.notice ? el("div", { class: "callout notice", "data-tone": "ask", role: "status" }, icon("info"), el("p", { text: shown.notice })) : null,
         shown.hidden ? el("div", { class: "callout notice", "data-tone": "ask", role: "status" }, icon("lock"), el("p", {}, `${shown.hidden.text}. `,
           shown.hidden.widen ? button("Sign in for private repositories too", () => send("widen"), { kind: "link" }) : null)) : null,
-        el("p", { class: "sr-only", id: "card-keys", text: `Enter opens the card. M moves it to a column; Alt with the left or right arrow moves it a column over. A move changes only its Status.${shown.fields.area.length ? " A sets its area." : ""}` }),
+        el("p", { class: "sr-only", id: "card-keys", text: `The arrow keys move between cards. Enter opens the card. M moves it to a column; Alt with the left or right arrow moves it a column over. A move changes only its Status.${shown.fields.area.length ? " A sets its area." : ""}` }),
         // A new board with no cards still shows its columns, so the first issue can be added to one.
         el("main", { class: "board", "aria-label": shown.project.title, "data-compact": filter().compact || null }, v.total || v.columns.length ? body
           : el("div", { class: "empty-board" }, icon("project"), el("p", { text: "This board has no Status field yet. Add one to the project on GitHub, then refresh." }))),
         drawer()].filter(Boolean));
       root.setAttribute("aria-busy", "false");
       // A drawer's control that is gone, such as a run once its task began, leaves the keyboard on More. A card that
-      // no longer needs you, on a board of those alone, leaves it on that toggle; one that went to a hidden column, on View.
+      // no longer needs you, on a board of those alone, leaves it on that toggle; one that went to a hidden column, on
+      // View; and one that went to a collapsed band, on that band's toggle.
     }, { otherwise: (node) => (String(node.dataset.key || "").startsWith("drawer-") && (at("drawer-more") || document.getElementById("drawer-close")))
-      || (filter().needs ? at("needs") : doneHidden() ? at("view") : null) });
+      || bandToggle(String(node.dataset.key || "").replace(/^card-/, "")) || (filter().needs ? at("needs") : doneHidden() ? at("view") : null) });
     settleMenu();
   }
 
@@ -1037,6 +1115,7 @@
       }
       shown = { ...message, view: unpacked(message.view) };
       save({ key: message.key }); // what the serializer reopens after a reload
+      forgetBands();
       // A move the extension has answered for is shown as the extension now has it.
       for (const [item, column] of pending) {
         const row = rowOf(item);

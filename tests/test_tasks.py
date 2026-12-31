@@ -15,6 +15,7 @@ if importlib.util.find_spec("deck.tasks") is None:
 
 import json
 import os
+import random
 import re
 import shutil
 import stat
@@ -23,6 +24,7 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from support import WINDOWS, ProjectTest, fake_command, inline_threads, private, unreadable
@@ -32,6 +34,7 @@ from deck import config, github, preflight, reviewers, system, tasks, tools, web
 
 load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 START_TESTS = tools.start_tests  # the deck's own, before a test puts the fake in its place
+PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"  # how a PNG image starts: what follows is on its third line
 
 
 class TasksTest(ProjectTest):
@@ -513,6 +516,200 @@ class TasksTest(ProjectTest):
         self.assertEqual(tasks.issues_of(self.cfg, task), "acme/widgets")
         comment, = [call for call in self.fake.api if call[1].endswith("/comments")]
         self.assertEqual(comment[1], "/repos/acme/widgets/issues/5/comments")
+
+    def commit_files(self, task, files, message="Add the files"):
+        """Commit `files`, path -> bytes, in the task's worktree."""
+        tree = tasks.work(task)
+        for path, held in files.items():
+            (tree / path).write_bytes(held)
+        # As bytes, whatever the machine's own line ending settings are.
+        tools.git("-c", "core.autocrlf=false", "add", "--", *files, cwd=tree)
+        tools.git("commit", "-qm", message, cwd=tree)
+
+    def test_accept_pushes_a_binary_file_whose_bytes_match_a_short_pattern_by_chance(self):
+        self.public()
+        self.deny(r"[p-z]_[0-9a-f]")
+        task = self.ready_public()
+        noise = random.Random(7).randbytes(400_000)
+        self.assertRegex(noise.decode(errors="replace"), r"[p-z]_[0-9a-f]")  # chance alone is enough
+        self.commit_files(task, {"logo.png": PNG + noise + b"\x00x_7\x00\n\xffz_e\xfe"})
+        tasks.accept(self.cfg, task)
+        self.assertEqual(task["state"], "pr_open")
+        self.assertIn(task["branch"], tools.git("ls-remote", "--heads", "origin", cwd=self.repo))
+
+    def test_accept_holds_a_binary_file_with_a_denied_string_in_a_run_of_text(self):
+        self.public()
+        self.deny(r"REF-[A-J]\d")
+        task = self.ready_public()
+        self.commit_files(task, {"logo.png": PNG + b"\x00tEXtComment\x00Drawn for REF-A5\xffIDAT\xfe\x01"})
+        with self.assertRaises(tools.Hold):
+            tasks.accept(self.cfg, task)
+        task = tasks.get(task["id"])
+        self.assertEqual(task["state"], "held")
+        self.assertRegex(task["reason"], r"^The deny list matched in commit [0-9a-f]{10}, logo\.png:3\. Nothing was pushed")
+        self.assertNotIn("REF-A5", task["reason"])
+        self.assertNotIn(task["branch"], tools.git("ls-remote", "--heads", "origin", cwd=self.repo))
+
+    def test_a_run_in_a_binary_file_counts_from_12_characters_and_is_matched_alone(self):
+        self.public()
+        self.deny(r"REF-[A-J]\d", "^made by acme$")
+        task = self.ready_public()
+        self.commit_files(task, {"logo.png": PNG + b"\n".join((
+            b"\x0012345REF-A5\x00",  # line 3: a run of 11
+            b"\x00123456REF-A5\x00",  # line 4: a run of 12
+            b"\x0012345REF-A5\xc3\xa96789012",  # line 5: a letter outside ASCII ends a run
+            b"\x00made by acme\x00"))})  # line 6: ^ and $ are the run's own
+        found = tasks.scan(self.cfg, task)
+        self.assertEqual([place.partition(", ")[2] for place in found], ["logo.png:4", "logo.png:6"])
+
+    def test_one_commit_scans_its_text_and_its_binary_files_each_by_its_own_rule(self):
+        self.public()
+        self.deny(r"REF-[A-J]\d")
+        task = self.ready_public()
+        chance = PNG + b"\x00REF-A5\x00\n\xffREF-B6\xfe\n"
+        self.commit_files(task, {"a.png": chance, "b.txt": b"fine\nREF-A5\n\x01REF-A5\xff\n", "c.png": chance})
+        found = tasks.scan(self.cfg, task)
+        self.assertEqual([place.partition(", ")[2] for place in found], ["b.txt:2", "b.txt:3"])
+        # A later change to a binary file, far from the bytes that make it one, still counts as binary.
+        self.commit_files(task, {"a.png": chance + b"REF-C7\n", "b.txt": b"fine\n"}, "Change them")
+        self.assertEqual(tasks.scan(self.cfg, task), found)
+        # Text that takes a binary file's place is text.
+        self.commit_files(task, {"c.png": b"REF-A5\n"}, "Replace it")
+        newest, *older = tasks.scan(self.cfg, task)
+        self.assertRegex(newest, r"^commit [0-9a-f]{10}, c\.png:1$")
+        self.assertEqual(older, found)
+
+    def test_a_text_file_marked_binary_in_gitattributes_is_still_scanned_as_text(self):
+        self.public()
+        self.deny(r"REF-[A-J]\d")
+        task = self.ready_public()
+        self.commit_files(task, {".gitattributes": b"*.txt binary\n", "notes.txt": b"REF-A5\n"})
+        info = Path(tools.git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=self.repo).strip()) / "info"
+        info.mkdir(exist_ok=True)
+        (info / "attributes").write_text("*.txt binary\n", encoding="utf-8")
+        self.assertIn("Bin", tools.git("show", "--stat", cwd=tasks.work(task)))  # Git itself calls it binary now
+        found, = tasks.scan(self.cfg, task)
+        self.assertRegex(found, r"^commit [0-9a-f]{10}, notes\.txt:1$")
+
+    def declare(self, attributes):
+        """Commit `attributes` as .gitattributes on the base branch, so a task added later starts from it."""
+        (self.repo / ".gitattributes").write_bytes(attributes)
+        tools.git("add", ".gitattributes", cwd=self.repo)
+        tools.git("commit", "-qm", "Declare file kinds", cwd=self.repo)
+        tools.git("push", "-q", "origin", "HEAD:main", cwd=self.repo)
+
+    def test_accept_pushes_a_file_the_base_declares_binary_whose_bytes_match_by_chance(self):
+        self.public()
+        self.deny(r"[p-z]_[0-9a-f]")
+        self.declare(b"*.dat binary\n")
+        task = self.ready_public()
+        self.commit_files(task, {"model.dat": b"\x01\xffx_7\xfe\x02\n"})  # no zero byte
+        tasks.accept(self.cfg, task)
+        self.assertEqual(task["state"], "pr_open")
+
+    def test_the_base_says_what_is_binary_and_what_is_text(self):
+        self.public()
+        self.deny(r"REF-[A-J]\d")
+        self.declare(b"*.dat -diff\n*.raw diff\n")
+        task = self.ready_public()
+        self.commit_files(task, {"a.dat": b"REF-A5\x01\n123456 REF-A5\n", "b.raw": b"\x00REF-A5\x00\n"})
+        found = tasks.scan(self.cfg, task)
+        self.assertEqual([place.partition(", ")[2] for place in found], ["a.dat:2", "b.raw:1"])
+
+    def test_the_matcher_is_given_only_the_runs_of_text_of_a_binary_file(self):
+        self.public()
+        task = self.ready_public()
+        self.commit_files(task, {"logo.png": PNG + b"\x00short\x00a run of plain text\x00\x01tail"})
+        searched = []
+        recorder = SimpleNamespace(search=searched.append)
+        with patch.object(tasks, "deny_patterns", return_value=[recorder]):
+            self.assertEqual(tasks.scan(self.cfg, task), [])
+        self.assertIn("a run of plain text", searched)
+        self.assertEqual([text for text in searched if "short" in text or "tail" in text or "\x00" in text], [])
+
+    def test_a_binary_file_renamed_to_a_name_that_ends_like_a_file_mode_stays_binary(self):
+        self.public()
+        self.deny(r"REF-[A-J]\d")
+        task = self.ready_public()
+        held = PNG + b"\x00" + b"the same row\n" * 50
+        self.commit_files(task, {"logo.png": held})
+        for old, new in (("logo.png", "logo 120000"), ("logo 120000", "logo 160000")):
+            tools.git("mv", old, new, cwd=tasks.work(task))
+            held += b"\x00REF-A5\x00\n"
+            self.commit_files(task, {new: held}, "Rename and change it")
+        self.assertEqual(tasks.scan(self.cfg, task), [])
+
+    def commit_entry(self, task, name, held):
+        """Commit the file `name`, holding `held`, through the index alone: not every file system takes every name."""
+        tree = tasks.work(task)
+        (tree / "held").write_bytes(held)
+        blob = tools.git("hash-object", "-w", "--no-filters", "held", cwd=tree).strip()
+        (tree / "held").unlink()
+        tools.git("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}", cwd=tree)
+        tools.git("commit", "-qm", "Add a file", cwd=tree)
+
+    @unittest.skipIf(WINDOWS, "Windows has no file name that is not text")
+    def test_the_base_is_asked_about_a_name_that_is_not_utf_8_by_its_own_bytes(self):
+        self.public()
+        self.deny(r"REF-[A-J]\d")
+        self.declare(b"caf\xe9.dat binary\n")
+        task = self.ready_public()
+        for name in (b"caf\xe9.dat", b"caf\xe8.txt"):
+            self.commit_entry(task, os.fsdecode(name), b"\x01REF-A5\xff\n")
+        for quoted in ("true", "false"):  # git quotes such a name in the patch, or prints its bytes
+            tools.git("config", "core.quotePath", quoted, cwd=self.repo)
+            found = tasks.scan(self.cfg, task)
+            self.assertEqual([place.partition(", ")[2] for place in found], ["a file, line 1"])
+
+    def test_a_binary_file_with_a_decomposed_name_is_asked_about_by_that_name(self):
+        self.public()
+        self.deny(r"REF-[A-J]\d")
+        task = self.ready_public()
+        tree = tasks.work(task)
+        (tree / "held").write_bytes(b"\x00REF-A5\x00\n")
+        blob = tools.git("hash-object", "-w", "--no-filters", "held", cwd=tree).strip()
+        (tree / "held").unlink()
+        # An accent as a mark of its own, which git on macOS joins to its letter in its arguments unless told not to.
+        tools.git("-c", "core.precomposeunicode=false", "update-index", "--add", "--cacheinfo",
+                  f"100644,{blob},cafe\u0301.dat", cwd=tree)
+        tools.git("commit", "-qm", "Add a file", cwd=tree)
+        self.assertEqual(tasks.scan(self.cfg, task), [])
+
+    def test_a_diff_driver_named_like_a_setting_does_not_make_text_binary(self):
+        self.public()
+        self.deny(r"REF-[A-J]\d")
+        self.declare(b"*.txt diff=unset\n*.md diff=set\n")
+        task = self.ready_public()
+        self.commit_files(task, {"a.txt": b"REF-A5\n", "b.md": b"REF-A5\n"})
+        found = tasks.scan(self.cfg, task)
+        self.assertEqual([place.partition(", ")[2] for place in found], ["a.txt:1", "b.md:1"])
+
+    def test_the_size_from_which_git_calls_a_file_binary_does_not_hide_a_line_of_text(self):
+        self.public()
+        self.deny(r"REF-[A-J]\d")
+        task = self.ready_public()
+        self.commit_files(task, {"notes.txt": b"REF-A5\n"})
+        lowered = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.bigFileThreshold", "GIT_CONFIG_VALUE_0": "1"}
+        with patch.dict(os.environ, lowered):
+            found = tasks.scan(self.cfg, task)
+        self.assertEqual([place.partition(", ")[2] for place in found], ["notes.txt:1"])
+
+    def test_a_link_and_a_submodule_are_scanned_as_text(self):
+        self.public()
+        self.deny(r"^Subproject commit", r"^REF-A5$")
+        self.declare(b"* -diff\n")  # Git applies it to regular files alone
+        task = self.ready_public()
+        tree = tasks.work(task)
+        blob = tree / "target"
+        blob.write_bytes(b"REF-A5")
+        link = tools.git("hash-object", "-w", "target", cwd=tree).strip()
+        blob.unlink()
+        head = tools.git("rev-parse", "HEAD", cwd=tree).strip()
+        for entry in (f"120000,{link},link", f"160000,{head},module"):
+            tools.git("update-index", "--add", "--cacheinfo", entry, cwd=tree)
+        tools.git("commit", "-qm", "Add them", cwd=tree)
+        found = tasks.scan(self.cfg, task)
+        self.assertEqual([place.partition(", ")[2] for place in found], ["link:1", "module:1"])
 
     def test_a_public_accept_refuses_a_local_base_and_renames_a_titled_branch(self):
         self.cfg["projects"]["demo"] |= {"base": "main", "repo": "acme/code"}

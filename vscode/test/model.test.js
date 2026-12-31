@@ -469,7 +469,7 @@ test("board filters: search, me or unassigned, kind, priority, milestone and epi
   assert.equal(model.boardFilter({ epic: "9" }).epic, "");  // a bare number names no one epic
   assert.deepEqual(model.boardFilter({ q: 5, assignee: "boss", epic: "x", lanes: "yes", extra: 1, laneDone: "o/fund#4", finished: 1, readiness: "on" }),
                    { q: "", assignee: "", kind: "", priority: "", milestone: "", epic: "", lanes: false, allDone: false, laneDone: [], finished: false,
-                     readiness: false, group: "status", showDone: true, compact: false, needs: false });
+                     readiness: false, group: "status", showDone: true, compact: false, needs: false, collapsed: {} });
   assert.deepEqual(model.boardFilter({ laneDone: ["o/fund#4", "none", "o/fund#4", "4", 7, "<b>#1"] }).laneDone, ["o/fund#4", "none"]);
   const values = model.boardView(rows, {}, { fields }).values;
   assert.deepEqual([values.kind, values.priority, values.milestone, values.epic],
@@ -1100,6 +1100,52 @@ test("Done in an area's band shows its three newest until that band alone is sho
     }
     assert.deepEqual(done(byArea(rows, { readiness }, { laneDoneShown: 1 })).map(([shown]) => shown.length), [1, 1, 1]);
   }
+});
+
+test("the collapsed bands of a saved filter are read for each board and grouping, only as band keys, and only so many", () => {
+  const read = (/** @type {any} */ collapsed) => /** @type {any} */ (model.boardFilter({ collapsed }).collapsed);
+  const held = { "acme/7": { epic: ["o/fund#4", "none"], area: ["area:a-eng", "area:"] }, "solo/repo:notes": { epic: ["none"], area: [] } };
+  assert.deepEqual(read(held), held);
+  for (const none of [undefined, null, "acme/7", 7, [held], { "acme/7": null }, { "acme/7": { epic: "none" } }, { "not a board": { epic: ["none"] } }]) {
+    assert.deepEqual(read(none), {}, JSON.stringify(none));
+  }
+  assert.deepEqual(read({ "acme/7": { epic: ["none", "none", 4, "4", "<b>#1", "o/fund#4"], size: ["none"] } }), { "acme/7": { epic: ["none", "o/fund#4"], area: [] } });
+  // Past the limits, the bands and the boards collapsed last are kept: a toggle still takes effect.
+  // A board is read up to 5,000 items, and a card created since can add a band: those are all kept too.
+  const many = Array.from({ length: 12000 }, (_, n) => `o/fund#${n + 1}`);
+  assert.equal(read({ "acme/7": { epic: many.slice(0, 5001) } })["acme/7"].epic.length, 5001);
+  const kept = read({ "acme/7": { epic: many } })["acme/7"].epic;
+  assert.deepEqual([kept.length, kept.at(-1)], [10000, "o/fund#12000"]);
+  const boards = Object.keys(read(Object.fromEntries(many.map((_, n) => [`acme/${n + 1}`, { epic: ["none"] }]))));
+  assert.deepEqual([boards.length, boards.at(-1)], [10, "acme/12000"]);
+});
+
+test("a band collapsed on this board as it is grouped is marked so with its cards kept, and any other is expanded", () => {
+  const under = { parent: { number: 1, title: "One" } };
+  const rows = [placed("a-eng", card(1, { sub: { total: 1, completed: 0 } })), placed("a-docs", card(2, under)), placed(null, card(3))];
+  const collapsed = { "acme/7": { epic: ["none"], area: ["area:a-docs", "area:"] }, "acme/8": { epic: ["o/fund#1"], area: ["area:a-eng"] } };
+  const lanes = (/** @type {string} */ group, /** @type {string} */ board, /** @type {any} */ filter = {}) => /** @type {any} */ (
+    model.boardView(rows, { group, collapsed, ...filter }, { fields: areaBoard, board })).lanes.map((/** @type {any} */ l) => [l.key, l.collapsed]);
+  assert.deepEqual(lanes("epic", "acme/7"), [["o/fund#1", false], ["none", true]]);
+  assert.deepEqual(lanes("epic", "acme/8"), [["o/fund#1", true], ["none", false]]);
+  assert.deepEqual(lanes("area", "acme/7"), [["area:a-eng", false], ["area:a-docs", true], ["area:", true]]);
+  assert.deepEqual(lanes("area", "acme/9"), [["area:a-eng", false], ["area:a-docs", false], ["area:", false]]);
+  assert.deepEqual(lanes("area", "acme/7", { readiness: true, q: "#2" }), [["area:a-docs", true]]);
+  assert.deepEqual(bands(byArea(rows, { collapsed }, { board: "acme/7" })), bands(byArea(rows)), "their cards are still sent, to be opened from a link");
+});
+
+test("a band gone from a board read whole is dropped from the saved filter, however it is grouped; one the filter hides is kept", () => {
+  const under = (/** @type {number} */ number) => ({ parent: { number, title: `Epic ${number}` } });
+  const rows = [placed("a-eng", card(2, under(1))), placed("a-docs", card(3, under(9)))];
+  const held = { epic: ["o/fund#1", "o/fund#5", "o/fund#9", "none"], area: ["area:a-eng", "area:a-gone", "area:"] };
+  const other = { epic: ["o/fund#5"], area: ["area:a-gone"] };
+  const kept = (/** @type {any} */ filter, /** @type {any} */ context = {}) => /** @type {any} */ (model.boardView(rows, { collapsed: { "acme/7": held, "acme/8": other }, ...filter },
+    { fields: areaBoard, board: "acme/7", ...context })).filter.collapsed;
+  const left = { epic: ["o/fund#1", "o/fund#9", "none"], area: ["area:a-eng", "area:"] };
+  for (const group of ["epic", "area", "status"]) assert.deepEqual(kept({ group, q: "#2" }), { "acme/7": left, "acme/8": other }, group);
+  const all = { "acme/7": held, "acme/8": other };
+  assert.deepEqual(kept({ group: "epic" }, { partial: true }), all, "an epic may be among the cards not read");
+  assert.deepEqual(kept({ group: "area" }, { fields }), { "acme/7": { ...held, epic: left.epic }, "acme/8": other }, "a board whose area field is not read, or gone for now");
 });
 
 const GROUPINGS = [{}, { group: "epic" }, { group: "epic", readiness: true }, { group: "epic", showDone: false }, { group: "epic", finished: true, q: "tiles" },
