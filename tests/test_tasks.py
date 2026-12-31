@@ -735,12 +735,15 @@ class TasksTest(ProjectTest):
         return head
 
     def owner_pushes(self, task, head):
-        """The owner pushes the held task's branch; Retry and Accept then open its pull request, with no session."""
+        """The owner pushes the held task's branch; Retry and Accept then open its pull request, with no session and no
+        push of the deck's."""
         tools.git("push", "-q", str(self.origin), f"{head}:refs/heads/{task['branch']}", cwd=self.repo)
+        self.gits.clear()
         tasks.retry(self.cfg, task)
         self.assertEqual(task["state"], "ready")
         tasks.accept(self.cfg, task)
         self.assertEqual((task["state"], task["pr_head"], len(self.fake.launched)), ("pr_open", head, 1))
+        self.assertEqual(self.pushes(), [])
 
     def test_accept_holds_a_branch_behind_a_workflow_change_of_its_base_for_the_owner_to_push(self):
         self.on_github()
@@ -751,7 +754,6 @@ class TasksTest(ProjectTest):
         self.assertNotIn("The branch changes", task["reason"])
         self.assertEqual(self.pushes(), [])
         self.owner_pushes(task, head)
-        self.assertEqual(self.git_calls("push"), [])  # the owner's push is the one the branch needs
 
     def test_accept_pushes_a_branch_level_with_its_bases_workflows_though_the_base_moved_on(self):
         self.change_a_base_workflow("origin")  # both have this one
@@ -782,6 +784,27 @@ class TasksTest(ProjectTest):
         head = self.git_in(task, "rev-parse", "HEAD").stdout.strip()
         self.assertEqual((task["state"], task["pr_head"]), ("pr_open", head))
         self.assertIn(head, tools.git("ls-remote", "--heads", str(self.origin), cwd=self.repo))
+
+    def test_a_branch_already_on_the_remote_with_no_pull_request_is_not_held_for_a_workflow_change_of_the_base(self):
+        self.on_github()
+        task = self.ready_task()
+        with patch("deck.github.create_pull", side_effect=tools.Hold("no pull request")), self.assertRaises(tools.Hold):
+            tasks.accept(self.cfg, task)  # the branch is pushed, and opening its pull request fails
+        self.change_a_base_workflow(str(self.origin))
+        (tasks.work(task) / "a.txt").write_text("two\n", encoding="utf-8")
+        self.git_in(task, "commit", "-qam", "A fix")
+        tasks.accept(self.cfg, task)
+        head = self.git_in(task, "rev-parse", "HEAD").stdout.strip()
+        self.assertEqual((task["state"], task["pr_head"]), ("pr_open", head))
+        self.assertIn(head, tools.git("ls-remote", "--heads", str(self.origin), cwd=self.repo))
+
+    def test_accept_pushes_when_the_base_cannot_be_fetched(self):
+        self.on_github()
+        task = self.ready_task()
+        with patch("deck.tasks.fetch", side_effect=tools.Hold("no SSH key")):
+            tasks.accept(self.cfg, task)
+        self.assertEqual(task["state"], "pr_open")
+        self.assertIn(task["branch"], tools.git("ls-remote", "--heads", str(self.origin), cwd=self.repo))
 
     def test_a_push_github_refuses_over_a_workflow_is_held_for_the_owner_to_push(self):
         self.on_github()
@@ -2913,9 +2936,10 @@ class TasksTest(ProjectTest):
         self.assertFalse({"conflicts", "resolve_error"} & set(task))
         hook.unlink()
         tools.git("push", "-q", "origin", f"{task['head']}:refs/heads/{task['branch']}", cwd=self.repo)
+        self.record_gits()
         tasks.retry(self.cfg, task)
         tasks.accept(self.cfg, task)
-        self.assertEqual((task["state"], task["pr_head"]), ("pr_open", task["head"]))
+        self.assertEqual((task["state"], task["pr_head"], self.pushes()), ("pr_open", task["head"], []))
 
     def test_a_resolved_merge_github_will_not_take_goes_back_to_its_pull_request_for_you_to_resolve(self):
         task = self.resolved_task()
@@ -3102,6 +3126,7 @@ class TasksTest(ProjectTest):
 
     def assert_owner_merges(self, task, path):
         """Merge leaves `task` on its open pull request, and says that the owner merges it there, over workflow `path`."""
+        self.fake.pr_view["headRefOid"] = task["pr_head"]
         with self.assertRaises(tools.Hold) as refused:
             tasks.merge(self.cfg, task)
         self.assertEqual(str(refused.exception), "Merging this pull request changes GitHub Actions workflows, which only you do: "
@@ -3130,6 +3155,34 @@ class TasksTest(ProjectTest):
                                  ".github/workflows/release.yml without workflows permission")
         self.assert_owner_merges(task, ".github/workflows/release.yml")
         self.assertEqual(len(self.merges()), 1)
+
+    def test_a_refusal_over_a_workflow_with_a_long_name_is_still_the_owners_to_merge(self):
+        task = self.open_pr()
+        path = f".github/workflows/{'x' * 251}.yml"  # more follows the name than an error message keeps
+        self.fake.merge_error = (f"Pull request refusing to allow a GitHub App to create or update workflow {path} "
+                                 "without workflows permission")
+        self.assert_owner_merges(task, path)
+
+    def test_a_pull_request_with_a_commit_the_deck_did_not_push_is_not_handed_to_the_owner_to_merge(self):
+        self.record_gits()
+        self.held_workflow_change("origin")
+        task, = tasks.load_all()
+        self.fake.pr_view["headRefOid"] = "0" * 40  # someone pushed to the pull request since
+        for words in ("Head branch was modified. Review and try the merge again.",
+                      "refusing to allow a GitHub App to create or update workflow ci.yml without workflows permission"):
+            self.fake.merge_error = words
+            with self.assertRaisesRegex(tools.Hold, re.escape(words)):
+                tasks.merge(self.cfg, task)
+        self.assertEqual([sent["expectedHeadOid"] for _, sent in self.merges()], [task["pr_head"]] * 2)
+
+    def test_merge_sends_a_workflow_change_that_the_base_already_has(self):
+        self.record_gits()
+        self.held_workflow_change("origin")
+        task, = tasks.load_all()
+        self.change_a_base_workflow("origin", ".github/workflows/ci.yml")  # the same edit, landed on its own
+        self.fake.pr_view["headRefOid"] = task["pr_head"]
+        tasks.merge(self.cfg, task)
+        self.assertEqual((task["state"], len(self.merges())), ("merged", 1))
 
     def test_merge_leaves_the_refusal_to_github_when_the_base_cannot_be_fetched(self):
         self.record_gits()
