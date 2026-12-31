@@ -37,6 +37,8 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   card dropped in another area's band stays where it was, and the board says why. The columns of **By readiness** take no
   drop. See
   [The board by area](../docs/board.md#the-board-by-area).
+- The arrow keys move from the focused card to the next one on the board, and pass over a collapsed band. See
+  [Acting on a card](../docs/board.md#acting-on-a-card).
 - On a board grouped by epic or area, the arrow in a band's heading collapses it to its heading and counts, and
   **Collapse all** and **Expand all**, under **View**, do it for every band shown. The tab keeps which are collapsed, for
   each board and grouping, through updates, filters and a reload. See

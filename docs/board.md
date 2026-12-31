@@ -125,6 +125,9 @@ again, so on a board that large a change of grouping can take a moment.
 
 ## Acting on a card
 
+- **Keyboard:** with a card focused, the arrow keys move to the next card: up and down along a column, on into the next
+  band's when you group by epic or area, and left and right to the nearest column that has a card. They pass over a
+  collapsed band. `Enter` opens the card.
 - **Move:** drag a card to another column, or focus it and press `M` (**Move to**), or `Alt+←` and
   `Alt+→`. A move changes only the card's Status: it starts, accepts and merges no task, and the card keeps its parent
   epic and its area. While you drag, the columns that take the card are outlined. Its own column is not, nor is another
