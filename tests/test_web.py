@@ -823,6 +823,60 @@ class BoardCallTest(ApiTest):
         code, made = call("/api/board/run", "POST", run)
         self.assertEqual((code, made.get("issue")), (200, 5), made)
 
+    def offered_run(self, call):
+        """What a client sends for the run a move's notice offers on card #5, from the board as it reads it now."""
+        shown = call("/api/board?owner=acme&number=1")[1]
+        row = next(row for row in shown["items"] if row["number"] == 5)
+        offered = {"board": "acme/1", "signin": shown["signin"], "viewer": shown["viewer"], "status_id": row["status_id"]}
+        return {"item": "PVTI_5", "kind": "dev", "offered": offered}
+
+    def test_a_run_a_moves_notice_offered_asks_github_whether_its_blockers_are_still_closed(self):
+        self.widgets()
+        github = self.github
+        github.issue(5, "Five", "kind:implementation", status="In progress")["content"]["body"] = "**Blocked by:** #6"
+        github.issue(6, "Six", "kind:implementation", state="CLOSED")
+        call = self.api()
+        run = self.offered_run(call)
+
+        def refused(words):
+            code, answer = call("/api/board/run", "POST", run)
+            self.assertEqual(code, 409, answer)
+            self.assertRegex(answer["error"], words)
+            self.assertEqual((self.edits(), tasks.load_all()), ([], []))
+
+        self.fake.issue_states[6] = "OPEN"  # reopened on GitHub: the deck's copy of the board still has it closed
+        refused("Issue #5 still waits")
+        del self.fake.issue_states[6]
+        blocker = github.items.pop("PVTI_6")  # GitHub no longer answers for it
+        refused("Not Found")
+        github.items["PVTI_6"] = blocker
+        code, made = call("/api/board/run", "POST", run)
+        self.assertEqual((code, made.get("issue")), (200, 5), made)
+
+    def test_a_run_a_moves_notice_offered_is_refused_once_another_account_is_signed_in(self):
+        self.widgets()
+        self.github.issue(5, "Five", "kind:implementation", status="In progress", assignees=("me",))
+        call = self.api()
+        run = self.offered_run(call)
+
+        def refused(words):
+            code, answer = call("/api/board/run", "POST", run)
+            self.assertEqual(code, 409, answer)
+            self.assertRegex(answer["error"], words)
+            self.assertEqual((self.edits(), tasks.load_all()), ([], []))
+
+        self.github.fail = {"Viewer"}  # GitHub does not say who is signed in
+        refused("Viewer refused")
+        self.github.fail = set()
+        self.fake.login = "kim"  # signed out and in again as someone else, with the first login still read
+        with patch.object(self.github, "Viewer", lambda variables: {"viewer": {"login": "kim"}}):
+            refused("sign-in for board acme/1 changed")
+            # Offered again to the new account, the run asks before taking the issue over from the old one.
+            run = self.offered_run(call)
+            self.assertEqual(run["offered"]["viewer"], "kim")
+            self.assertEqual(call("/api/board/run", "POST", run),
+                             (409, {"error": "Issue #5 is assigned to me; take it over?", "assignees": ["me"]}))
+
     def test_run_from_a_card_reads_it_again_relabels_and_asks_before_a_takeover(self):
         self.widgets()
         github = self.github
