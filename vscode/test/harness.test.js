@@ -235,6 +235,15 @@ test("the harness's board of 2,000 cards opens, searches and changes its groupin
   assert.ok(all.needs, "some of its tasks need you");
 });
 
+test("the harness keeps collapsed bands for the board they are of, and drops a band the board does not have", async () => {
+  const { toView, send } = page("board", "?areas=1");
+  const last = () => toView.filter((m) => m.command === "board").at(-1)?.view;
+  send({ command: "ready", filter: { group: "area", collapsed: { "acme/7": { area: ["area:", "area:gone"] }, "acme/8": { area: ["area:"] } } } });
+  await until(last);
+  assert.deepEqual(Array.from(last().lanes, (/** @type {any} */ lane) => lane.collapsed), [false, false, false, false, true]);
+  assert.deepEqual(JSON.parse(JSON.stringify(last().filter.collapsed)), { "acme/7": { epic: [], area: ["area:"] }, "acme/8": { epic: [], area: ["area:"] } });
+});
+
 test("the board timings give the size of the message the harness's board is sent", async () => {
   const printed = execFileSync(process.execPath, [path.join(__dirname, "board-timings.js"), "200"], { encoding: "utf8" });
   for (const [name, filter] of Object.entries({ Status: {}, Epic: { group: "epic" } })) {

@@ -26,6 +26,7 @@ loader._resolveFilename = function (/** @type {string} */ request, /** @type {un
 };
 /** @type {any} */ (require.cache).vscode = { id: "vscode", filename: "vscode", loaded: true, exports: vscode };
 const boardHost = require("../board");
+const { bigBoard } = require("./fixtures/big-board");
 
 test("a forced read of the board list while one is under way reads it again once that one ends", async () => {
   /** @type {((answer: any) => void)[]} */
@@ -1785,6 +1786,131 @@ test("Done in an area's band shows all its cards when asked, and its newest agai
   link(/^Show the newest 3$/).on.click(click);
   await board.settle();
   assert.deepEqual(shown(), [3, 1]);
+});
+
+// The bands a board shows, by the text of their headings' names: whether each is expanded, by its toggle, and its cards.
+const foldsOf = (/** @type {any} */ board) => Object.fromEntries(board.root.within().filter((/** @type {any} */ node) => node.attributes.class === "lane").map((/** @type {any} */ lane) => {
+  const toggle = lane.within().find((/** @type {any} */ node) => (node.dataset.key || "").startsWith("band-"));
+  return [lane.attributes["aria-label"].replace("Area: ", ""), [toggle.attributes["aria-expanded"], lane.within().map((/** @type {any} */ node) => /^card-PVTI_(\d+)$/.exec(node.dataset.key || "")?.[1]).filter(Boolean).join()]];
+}));
+const areasNow = () => areaIds(inAreas([mine(1), mine(2), mine(3)], "Docs", "Engine", null));
+
+test("a collapsed band keeps its heading, counts and focus and shows no card, through a live update, a filter and a reload", async (t) => {
+  let rows = areasNow();
+  const open = (/** @type {any} */ saved) => filtering(t, () => ({ ...soloBoard(...rows), fields: areaFields }), saved);
+  const board = await open({ filter: { group: "area" } });
+  assert.deepEqual(foldsOf(board), { Docs: ["true", "1"], Engine: ["true", "2"], "No area": ["true", "3"] });
+  const toggle = board.at("band-area:a0");
+  assert.deepEqual([toggle.tag, toggle.attributes["aria-label"]], ["button", "Cards of Docs"]);
+  toggle.focus();
+  await board.press("band-area:a0");
+  const folded = { Docs: ["false", ""], Engine: ["true", "2"], "No area": ["true", "3"] };
+  assert.deepEqual(foldsOf(board), folded);
+  assert.equal(focused, board.at("band-area:a0"), "the focus stays on the toggle");
+  assert.equal(bandsOf(board)[0][1], "Docs 1 open");
+
+  rows = [...rows, ...areaIds(inAreas([mine(4), mine(5)], "Docs", LONG_AREA))]; // a card more in it, and a band that is new
+  board.host.boardChanged("solo/4");
+  await board.settle();
+  const grown = { ...folded, [LONG_AREA]: ["true", "5"] };
+  assert.deepEqual(foldsOf(board), grown);
+  assert.equal(bandsOf(board)[0][1], "Docs 2 open");
+  assert.equal(focused, board.at("band-area:a0"));
+
+  const search = async (/** @type {string} */ text) => {
+    Object.assign(board.at("board-search"), { value: text }).on.input();
+    board.timers.at(-1)?.();
+    await board.settle();
+  };
+  await search("Card 2");
+  assert.deepEqual(foldsOf(board), { Engine: ["true", "2"] });
+  await search("");
+  assert.deepEqual(foldsOf(board), grown);
+  assert.deepEqual(foldsOf(await open(structuredClone(board.state()))), grown);
+  await board.press("band-area:a0");
+  assert.deepEqual(foldsOf(board).Docs, ["true", "1,4"]);
+});
+
+test("collapsed bands are the board's and the grouping's own, and those of a band that is gone are dropped from the tab's state", async (t) => {
+  const under = { parent: { number: 8, title: "Engine", repo: "solo/notes" } };
+  let rows = areasNow().map((row) => (row.number === 1 ? { ...row, ...under } : row));
+  const saved = { filter: { group: "area" } };
+  const board = await filtering(t, () => ({ ...soloBoard(...rows), fields: areaFields }), saved);
+  const reread = async () => { board.host.boardChanged("solo/4"); await board.settle(); };
+  const kept = (/** @type {any} */ shown) => structuredClone(shown.state().filter.collapsed);
+  for (const key of ["band-area:a0", "band-area:a1"]) await board.press(key);
+  await board.view("group", "epic");
+  assert.deepEqual(foldsOf(board), { "Epic #8": ["true", "1"], "No epic": ["true", "2,3"] });
+  await board.press("band-solo/notes#8");
+  await board.press("band-none");
+  const held = { epic: ["solo/notes#8", "none"], area: ["area:a0", "area:a1"] };
+  assert.deepEqual(kept(board), { "solo/4": held });
+
+  const pick = async (/** @type {string} */ key) => { board.at("board-pick").value = key; board.at("board-pick").on.change(); await board.settle(); };
+  await pick("solo/5");
+  assert.deepEqual(foldsOf(board), { "Epic #8": ["true", "1"], "No epic": ["true", "2,3"] }, "another board has none");
+  await pick("solo/4");
+  assert.deepEqual(foldsOf(board), { "Epic #8": ["false", ""], "No epic": ["false", ""] });
+
+  rows = areasNow();
+  await reread();
+  assert.deepEqual(kept(board)["solo/4"], { ...held, epic: ["none"] });
+  const reopened = await filtering(t, () => ({ ...soloBoard(...rows.slice(1)), fields: areaFields }), { filter: { group: "epic", collapsed: { "solo/4": held } } });
+  assert.deepEqual(kept(reopened)["solo/4"].epic, ["none"], "also from a tab reopened after it went");
+  rows = rows.map((row) => (row.number === 1 ? { ...row, ...under } : row));
+  await reread();
+  assert.deepEqual(foldsOf(board), { "Epic #8": ["true", "1"], "No epic": ["false", ""] }, "one that comes back is expanded");
+});
+
+test("Collapse all and Expand all are beside the grouping and act on the bands shown, and an epic's sub-epic keeps its own", async (t) => {
+  const under = (/** @type {number} */ number) => ({ parent: { number, title: `Epic ${number}`, repo: "solo/notes" } });
+  const rows = [mine(1, { sub: { total: 1, completed: 0 } }), mine(2, { ...under(1), sub: { total: 1, completed: 0 } }), mine(3, under(2)), mine(4, under(1)), mine(5)];
+  const board = await filtering(t, () => soloBoard(...rows));
+  assert.equal(board.at("bands-collapse"), null, "there is no band to collapse by Status");
+  await board.view("group", "epic");
+  const all = foldsOf(board);
+  assert.deepEqual(all, { "Epic #1": ["true", "4"], "Epic #2": ["true", "3"], "No epic": ["true", "5"] });
+  await board.press("band-solo/notes#1");
+  assert.deepEqual(foldsOf(board), { ...all, "Epic #1": ["false", ""] });
+  board.at("bands-collapse").focus();
+  await board.press("bands-collapse");
+  assert.deepEqual(foldsOf(board), { "Epic #1": ["false", ""], "Epic #2": ["false", ""], "No epic": ["false", ""] });
+  assert.equal(focused, board.at("bands-collapse"));
+  await board.choose("epic", "solo/notes#1");
+  await board.press("bands-expand");
+  await board.press("filters-clear");
+  assert.deepEqual(foldsOf(board), { "Epic #1": ["true", "4"], "Epic #2": ["false", ""], "No epic": ["false", ""] }, "a band the filter hides stays as it was");
+  await board.press("bands-expand");
+  assert.deepEqual(foldsOf(board), all);
+});
+
+test("with every band of 2,000 cards collapsed the page holds no card, and nothing of one takes the keyboard's focus", async (t) => {
+  const { rows, fields } = bigBoard(2000);
+  for (const group of ["epic", "area"]) {
+    const board = await filtering(t, () => ({ ...soloBoard(...rows), fields }), { filter: { group, finished: true } });
+    const cards = () => board.root.within().filter((node) => /\bbcard\b/.test(node.attributes.class || "") || node.attributes.tabindex !== undefined).length;
+    const heads = () => board.root.within().filter((node) => node.attributes.class === "lane-head").length;
+    const before = heads();
+    assert.ok(cards() > 100 && before >= 12, group);
+    await board.press("bands-collapse");
+    assert.deepEqual([cards(), heads()], [0, before], group);
+  }
+});
+
+test("a card given an area whose band is collapsed leaves the focus on that band's toggle, and so does a drawer closed over one", async (t) => {
+  const board = await banded(t);
+  await board.press("band-area:a1");
+  board.key(5);
+  await board.pick("Engine");
+  assert.deepEqual([board.at("card-PVTI_5"), board.focus()], [null, "band-area:a1"]);
+  await board.answers[0]();
+  await board.press("band-area:a1");
+  board.at("card-PVTI_13").focus();
+  board.pressKey("Enter");
+  await board.settle();
+  await board.press("band-area:a1");
+  /** @type {any} */ (board.root.within().find((node) => /** @type {any} */ (node).id === "drawer-close")).on.click(click);
+  assert.equal(board.focus(), "band-area:a1");
 });
 
 // What the page holds of an element, with its attributes in the order they were set.
