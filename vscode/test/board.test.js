@@ -2024,6 +2024,25 @@ test("an area named No area is told apart from the choice of cards with none, un
   assert.deepEqual([[...board.state().filter.area], board.seen().applied], [["no area"], ["Area: no area"]]);
 });
 
+test("an area named No area with two spaces, which the board shows as one, is told apart too", async (t) => {
+  const taken = { ...areaFields, area: { ...areaFields.area, options: areaFields.area.options.map((o) => (o.name === "Engine" ? { ...o, name: "No  area" } : o)) } };
+  const board = await areaTab(t, { filter: { area: ["No  area", ""] } }, { fields: taken });
+  await board.press("filters");
+  assert.deepEqual(board.keys("filter-area-").map((key) => board.at(key).parent.attributes.title), ["Docs", "No  area", LONG_AREA, "No area (not set)"]);
+  assert.equal(board.at("applied-area-").attributes["aria-label"], "Remove filter Area: No area (not set)");
+  assert.deepEqual([...board.state().filter.area], ["No  area", ""], "the filter keeps the area's own name");
+});
+
+test("the names of the areas set aside take the keyboard's focus, so that the arrow keys scroll them, and keep it through a refresh", async (t) => {
+  const board = await areaTab(t, { filter: { area: ["Gone"] } });
+  const text = board.at("area-aside-text");
+  assert.match(text.textContent, /no area named "Gone"/);
+  assert.deepEqual([text.attributes.tabindex, text.attributes.role, text.attributes["aria-label"]], ["0", "group", "Areas left out of the filter"]);
+  text.focus();
+  await board.reread(areaFields);
+  assert.deepEqual([focused === board.at("area-aside-text"), focused === text], [true, false]);
+});
+
 test("the applied selections are a list of their own, and Clear filters stays outside it", async (t) => {
   const board = await areaTab(t, { filter: { area: ["Docs", "Engine", ""] } });
   const list = board.at("applied-area-Docs").parent;
