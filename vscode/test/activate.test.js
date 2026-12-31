@@ -65,7 +65,7 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
       return disposable();
     },
     "window.createWebviewPanel": () => {
-      const panel = { receive: (/** @type {unknown} */ _message) => /** @type {unknown} */ (undefined), posted: /** @type {any[]} */ ([]) };
+      const panel = { receive: /** @type {(message: unknown) => unknown} */ (() => undefined), posted: /** @type {any[]} */ ([]) };
       panels.push(panel);
       return { onDidDispose: disposable, reveal() {}, dispose() {}, webview: {
         cspSource: "", asWebviewUri: () => "",
