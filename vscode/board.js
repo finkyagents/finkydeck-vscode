@@ -126,6 +126,9 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       return lite;
     });
     page.badges = JSON.stringify(badges);
+    const view = model.boardView(rows, page.filter, { fields: data.fields, viewer: data.viewer, doneShown: boardSettings().doneShown, laneDoneShown: boardSettings().laneDoneShown, doneStatus: data.done_status, keepSkips: data.keep_skips, badges, keep: page.kept,
+                                                      board: page.key, partial: data.partial === true });
+    page.filter = view.filter; // without the collapsed bands that are gone from the board
     const options = (field) => (field ? field.options.map((o) => ({ id: o.id, name: o.name })) : []);
     page.panel.title = title(page);
     page.panel.webview.postMessage({
@@ -133,7 +136,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       repos: model.createRepos(data.project, now ? now.projects : []), viewer: data.viewer || null,
       fields: { status: options(data.fields.status), priority: options(data.fields.priority), area: options(data.fields.area) },
       epics: model.epicOptions(data.items),
-      view: model.packBoard(model.boardView(rows, page.filter, { fields: data.fields, viewer: data.viewer, doneShown: boardSettings().doneShown, laneDoneShown: boardSettings().laneDoneShown, doneStatus: data.done_status, keepSkips: data.keep_skips, badges, keep: page.kept })), badges,
+      view: model.packBoard(view), badges,
       keepGoing: data.keep_going && typeof data.keep_going === "object" ? data.keep_going : {},
       synced: data.synced, stale: Boolean(data.stale), error: data.error || "", problem: page.problem,
       notice: typeof data.notice === "string" ? data.notice : "",
@@ -615,8 +618,8 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     const status = statusName(page, body.status);
     const label = "Create issue";
     const places = body.start ? model.runDestinations(page.data, body.repo, body.start).slice(0, 1) : [];
-    const detail = `"${body.title}" goes in ${status} on ${page.data.project.title}` +
-      (body.start ? `, and then runs as ${model.RUN_LABELS[body.start].toLowerCase()}: that assigns it to you and queues its task.${model.runPlaces(places)}` : ".");
+    const area = body.area ? optionName(page.data, "area", body.area) : null;
+    const detail = model.boardCreateConfirm(body, { status, board: page.data.project.title, area }, places);
     const answer = await vscode.window.showWarningMessage(`Create an issue in ${body.repo}?`, { modal: true, detail }, label);
     if (answer !== label) {
       page.panel.webview.postMessage({ command: "created", cancelled: true });

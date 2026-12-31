@@ -744,6 +744,23 @@ class BoardCallTest(ApiTest):
         self.assertEqual(made["start_error"], "Its card could not be read, so it did not start; run it from the board")
         github.fail.clear()
 
+    def test_a_new_issue_takes_an_area_of_the_board_and_is_answered_when_it_is_not_set(self):
+        self.widgets()
+        github = self.github
+        github.selects = {"Part": ["Docs", "Engine", "Art"], "Platform": ["Desktop"]}
+        self.cfg["board_area"] = {"acme/1": {"field": "Part"}}
+        call = self.api()
+        good = {"owner": "acme", "number": 1, "repo": "acme/widgets", "title": "Find out", "status": None, "area": "o_Docs"}
+        for bad in ({"area": "o_Desktop"}, {"area": ["o_Docs"]}, {"area": "<x>"}, {"area": ""}):
+            self.assertEqual(call("/api/board/item", "POST", good | bad)[0], 409, bad)
+        self.assertNotIn("BoardCreate", github.ops())
+        code, made = call("/api/board/item", "POST", good)
+        self.assertEqual((code, made["row"]["area"], made["row"]["area_id"], made["problems"]), (200, "Docs", "o_Docs", []))
+        github.fail.add("BoardMove")
+        code, made = call("/api/board/item", "POST", good)
+        self.assertEqual((code, made["issue"]["number"], made["row"]["area"], len(made["problems"])), (200, 2, None, 1))
+        self.assertRegex(made["problems"][0], "^Its area was not set: ")
+
     def test_a_new_issue_is_answered_when_a_disk_error_stops_its_card_being_shown(self):
         self.widgets()
         call = self.api()

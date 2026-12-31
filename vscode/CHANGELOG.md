@@ -8,6 +8,11 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   its kind beside **Undo**, such as **Implement**. The move alone still starts nothing: the button asks the question
   **Run** always asks. A card with a task or an open pull request, one that is blocked, parked or guarded, and one with
   no kind get only **Undo**. See [Acting on a card](../docs/board.md#acting-on-a-card).
+- **Accept** no longer holds a task because a short pattern of the project's deny list matches the bytes of an image or
+  another binary file by chance. In a binary file, one with a zero byte near its start or that the base branch's
+  `.gitattributes` marks binary, the scan now reads only runs of 12 or more printable ASCII characters, so it misses a
+  private string in a shorter run. Text files, paths, commit messages and the pull request's title and
+  body are scanned as before. See [The deny list](../docs/public-private.md#the-deny-list).
 - **Merge** on a pull request that changes a GitHub Actions workflow says to merge it on GitHub, where it gave GitHub's
   refusal and nothing to do about it. The deck finishes the task once it is merged there. **Accept** also holds a new
   branch that is behind a workflow change on its base, which GitHub refuses from the deck's App, and names the `git push`
@@ -35,12 +40,22 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   areas or **No area**. It shows at once, goes back with the reason if GitHub refuses, and its notice has **Undo**. A
   Priority now shows at once too, and several quick changes of one end in one notice. The changes of one card are written
   one after another. See [Acting on a card](../docs/board.md#acting-on-a-card).
+- Choose a new issue's area as you add it: the form `+` opens has **Area** on a board that names an area field. Grouped by
+  area, each band's Status columns have a `+` too, which starts from that band's area. The question before the issue is
+  made names the area, and an area that could not be set afterwards is said in the notice. `POST /api/board/item` takes
+  `area`. See [Acting on a card](../docs/board.md#acting-on-a-card).
 - A board that names an area field can be grouped by **Area**, under **View**: one band per area, in the board's own order,
   then **No area**, each with the number of its open, ready, working, blocked and done tickets. The columns in a band are
   the Status ones, or those of **By readiness**. An epic is a card in the band of its own area. In the Status columns, a
   card dropped in another area's band stays where it was, and the board says why. The columns of **By readiness** take no
   drop. See
   [The board by area](../docs/board.md#the-board-by-area).
+- The arrow keys move from the focused card to the next one on the board, and pass over a collapsed band. See
+  [Acting on a card](../docs/board.md#acting-on-a-card).
+- On a board grouped by epic or area, the arrow in a band's heading collapses it to its heading and counts, and
+  **Collapse all** and **Expand all**, under **View**, do it for every band shown. The tab keeps which are collapsed, for
+  each board and grouping, through updates, filters and a reload. See
+  [Columns, cards and filters](../docs/board.md#columns-cards-and-filters).
 - The Settings tab has a **Board area** section, where you choose that field for each Projects board from the
   single-select fields the deck last read from it, or **None**. A board the deck has not read yet takes a typed name, and
   a saved name that is no longer on the board is marked so and kept until you change it. See

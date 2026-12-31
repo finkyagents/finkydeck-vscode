@@ -26,6 +26,7 @@ loader._resolveFilename = function (/** @type {string} */ request, /** @type {un
 };
 /** @type {any} */ (require.cache).vscode = { id: "vscode", filename: "vscode", loaded: true, exports: vscode };
 const boardHost = require("../board");
+const { bigBoard } = require("./fixtures/big-board");
 
 test("a forced read of the board list while one is under way reads it again once that one ends", async () => {
   /** @type {((answer: any) => void)[]} */
@@ -88,6 +89,7 @@ class Node {
     this.tag = tag;
     /** @type {Record<string, string>} */ this.dataset = {};
     this.style = { setProperty() {} };
+    this.id = "";
     /** @type {any} */ this.parent = null;
     /** @type {any[]} */ this.children = [];
     /** @type {Record<string, string>} */ this.attributes = {};
@@ -119,6 +121,7 @@ class Node {
   within() { return this.children.flatMap((c) => (c instanceof Node ? [c, ...c.within()] : [])); }
   contains(/** @type {any} */ node) { return this === node || this.within().includes(node); }
   querySelector(/** @type {string} */ selector) {
+    if (selector[0] === "#") return this.within().find((node) => (node.id || node.attributes.id) === selector.slice(1)) || null;
     const [, key] = /^\[data-key="(.*)"\]$/.exec(selector) || [];
     return this.within().find((node) => key !== undefined && node.dataset.key === key) || null;
   }
@@ -143,7 +146,7 @@ function tab(/** @type {string} */ key, /** @type {(method: string, route: strin
   const timers = [];
   const context = vm.createContext({
     document: { createElement: (/** @type {string} */ tag) => new Node(tag), createTextNode: (/** @type {string} */ text) => text, get activeElement() { return focused; },
-                getElementById: (/** @type {string} */ id) => (id === "root" ? root : null), querySelectorAll: () => [], body,
+                getElementById: (/** @type {string} */ id) => (id === "root" ? root : root.querySelector(`#${id}`)), querySelectorAll: () => [], body,
                 addEventListener: (/** @type {string} */ name, /** @type {Function} */ fn) => name === "keydown" && heard.add(fn),
                 removeEventListener: (/** @type {string} */ _name, /** @type {Function} */ fn) => heard.delete(fn) },
     acquireVsCodeApi: () => ({ getState: () => kept, setState: (/** @type {any} */ state) => { kept = state; }, postMessage: (/** @type {any} */ message) => receive(message) }),
@@ -1938,6 +1941,204 @@ test("Done in an area's band shows all its cards when asked, and its newest agai
   assert.deepEqual(shown(), [3, 1]);
 });
 
+// The bands a board shows, by the text of their headings' names: whether each is expanded, by its toggle, and its cards.
+const foldsOf = (/** @type {any} */ board) => Object.fromEntries(board.root.within().filter((/** @type {any} */ node) => node.attributes.class === "lane").map((/** @type {any} */ lane) => {
+  const toggle = lane.within().find((/** @type {any} */ node) => (node.dataset.key || "").startsWith("band-"));
+  return [lane.attributes["aria-label"].replace("Area: ", ""), [toggle.attributes["aria-expanded"], lane.within().map((/** @type {any} */ node) => /^card-PVTI_(\d+)$/.exec(node.dataset.key || "")?.[1]).filter(Boolean).join()]];
+}));
+const areasNow = () => areaIds(inAreas([mine(1), mine(2), mine(3)], "Docs", "Engine", null));
+
+test("a collapsed band keeps its heading, counts and focus and shows no card, through a live update, a filter and a reload", async (t) => {
+  let rows = areasNow();
+  const open = (/** @type {any} */ saved) => filtering(t, () => ({ ...soloBoard(...rows), fields: areaFields }), saved);
+  const board = await open({ filter: { group: "area" } });
+  assert.deepEqual(foldsOf(board), { Docs: ["true", "1"], Engine: ["true", "2"], "No area": ["true", "3"] });
+  const toggle = board.at("band-area:a0");
+  assert.deepEqual([toggle.tag, toggle.attributes["aria-label"]], ["button", "Cards of Docs"]);
+  toggle.focus();
+  await board.press("band-area:a0");
+  const folded = { Docs: ["false", ""], Engine: ["true", "2"], "No area": ["true", "3"] };
+  assert.deepEqual(foldsOf(board), folded);
+  assert.equal(focused, board.at("band-area:a0"), "the focus stays on the toggle");
+  assert.equal(bandsOf(board)[0][1], "Docs 1 open");
+
+  rows = [...rows, ...areaIds(inAreas([mine(4), mine(5)], "Docs", LONG_AREA))]; // a card more in it, and a band that is new
+  board.host.boardChanged("solo/4");
+  await board.settle();
+  const grown = { ...folded, [LONG_AREA]: ["true", "5"] };
+  assert.deepEqual(foldsOf(board), grown);
+  assert.equal(bandsOf(board)[0][1], "Docs 2 open");
+  assert.equal(focused, board.at("band-area:a0"));
+
+  const search = async (/** @type {string} */ text) => {
+    Object.assign(board.at("board-search"), { value: text }).on.input();
+    board.timers.at(-1)?.();
+    await board.settle();
+  };
+  await search("Card 2");
+  assert.deepEqual(foldsOf(board), { Engine: ["true", "2"] });
+  await search("");
+  assert.deepEqual(foldsOf(board), grown);
+  assert.deepEqual(foldsOf(await open(structuredClone(board.state()))), grown);
+  await board.press("band-area:a0");
+  assert.deepEqual(foldsOf(board).Docs, ["true", "1,4"]);
+});
+
+test("collapsed bands are the board's and the grouping's own, and those of a band that is gone are dropped from the tab's state", async (t) => {
+  const under = { parent: { number: 8, title: "Engine", repo: "solo/notes" } };
+  let rows = areasNow().map((row) => (row.number === 1 ? { ...row, ...under } : row));
+  const saved = { filter: { group: "area" } };
+  const board = await filtering(t, () => ({ ...soloBoard(...rows), fields: areaFields }), saved);
+  const reread = async () => { board.host.boardChanged("solo/4"); await board.settle(); };
+  const kept = (/** @type {any} */ shown) => structuredClone(shown.state().filter.collapsed);
+  for (const key of ["band-area:a0", "band-area:a1"]) await board.press(key);
+  await board.view("group", "epic");
+  assert.deepEqual(foldsOf(board), { "Epic #8": ["true", "1"], "No epic": ["true", "2,3"] });
+  await board.press("band-solo/notes#8");
+  await board.press("band-none");
+  const held = { epic: ["solo/notes#8", "none"], area: ["area:a0", "area:a1"] };
+  assert.deepEqual(kept(board), { "solo/4": held });
+
+  const pick = async (/** @type {string} */ key) => { board.at("board-pick").value = key; board.at("board-pick").on.change(); await board.settle(); };
+  await pick("solo/5");
+  assert.deepEqual(foldsOf(board), { "Epic #8": ["true", "1"], "No epic": ["true", "2,3"] }, "another board has none");
+  await pick("solo/4");
+  assert.deepEqual(foldsOf(board), { "Epic #8": ["false", ""], "No epic": ["false", ""] });
+
+  rows = areasNow();
+  await reread();
+  assert.deepEqual(kept(board)["solo/4"], { ...held, epic: ["none"] });
+  const reopened = await filtering(t, () => ({ ...soloBoard(...rows.slice(1)), fields: areaFields }), { filter: { group: "epic", collapsed: { "solo/4": held } } });
+  assert.deepEqual(kept(reopened)["solo/4"].epic, ["none"], "also from a tab reopened after it went");
+  rows = rows.map((row) => (row.number === 1 ? { ...row, ...under } : row));
+  await reread();
+  assert.deepEqual(foldsOf(board), { "Epic #8": ["true", "1"], "No epic": ["false", ""] }, "one that comes back is expanded");
+});
+
+test("Collapse all and Expand all are beside the grouping and act on the bands shown, and an epic's sub-epic keeps its own", async (t) => {
+  const under = (/** @type {number} */ number) => ({ parent: { number, title: `Epic ${number}`, repo: "solo/notes" } });
+  const rows = [mine(1, { sub: { total: 1, completed: 0 } }), mine(2, { ...under(1), sub: { total: 1, completed: 0 } }), mine(3, under(2)), mine(4, under(1)), mine(5)];
+  const board = await filtering(t, () => soloBoard(...rows));
+  assert.equal(board.at("bands-collapse"), null, "there is no band to collapse by Status");
+  await board.view("group", "epic");
+  const all = foldsOf(board);
+  assert.deepEqual(all, { "Epic #1": ["true", "4"], "Epic #2": ["true", "3"], "No epic": ["true", "5"] });
+  await board.press("band-solo/notes#1");
+  assert.deepEqual(foldsOf(board), { ...all, "Epic #1": ["false", ""] });
+  board.at("bands-collapse").focus();
+  await board.press("bands-collapse");
+  assert.deepEqual(foldsOf(board), { "Epic #1": ["false", ""], "Epic #2": ["false", ""], "No epic": ["false", ""] });
+  assert.equal(focused, board.at("bands-collapse"));
+  await board.choose("epic", "solo/notes#1");
+  await board.press("bands-expand");
+  await board.press("filters-clear");
+  assert.deepEqual(foldsOf(board), { "Epic #1": ["true", "4"], "Epic #2": ["false", ""], "No epic": ["false", ""] }, "a band the filter hides stays as it was");
+  await board.press("bands-expand");
+  assert.deepEqual(foldsOf(board), all);
+});
+
+test("with every band of 2,000 cards collapsed the page holds no card, and nothing of one takes the keyboard's focus", async (t) => {
+  const { rows, fields } = bigBoard(2000);
+  for (const group of ["epic", "area"]) {
+    const board = await filtering(t, () => ({ ...soloBoard(...rows), fields }), { filter: { group, finished: true } });
+    const cards = () => board.root.within().filter((node) => /\bbcard\b/.test(node.attributes.class || "") || node.attributes.tabindex !== undefined).length;
+    const heads = () => board.root.within().filter((node) => node.attributes.class === "lane-head").length;
+    const before = heads();
+    assert.ok(cards() > 100 && before >= 12, group);
+    await board.press("bands-collapse");
+    assert.deepEqual([cards(), heads()], [0, before], group);
+  }
+});
+
+test("a card given an area whose band is collapsed leaves the focus on that band's toggle, and so does a drawer closed over one", async (t) => {
+  const board = await banded(t);
+  await board.press("band-area:a1");
+  board.key(5);
+  await board.pick("Engine");
+  assert.deepEqual([board.at("card-PVTI_5"), board.focus()], [null, "band-area:a1"]);
+  await board.answers[0]();
+  await board.press("band-area:a1");
+  board.at("card-PVTI_13").focus();
+  board.pressKey("Enter");
+  await board.settle();
+  await board.press("band-area:a1");
+  /** @type {any} */ (board.root.within().find((node) => /** @type {any} */ (node).id === "drawer-close")).on.click(click);
+  assert.equal(board.focus(), "band-area:a1");
+});
+
+test("the arrow keys move between the cards drawn, and pass over a collapsed band", async (t) => {
+  const review = { status: "Review", status_id: "s1" };
+  const rows = areaIds(inAreas([mine(1), mine(2), mine(3, review), mine(4), mine(5)], "Docs", "Docs", "Docs", "Engine", null));
+  const fields = { ...areaFields, status: { options: [{ id: "s0", name: "Backlog" }, { id: "s1", name: "Review" }] } };
+  const board = await filtering(t, () => ({ ...soloBoard(...rows), fields }), { filter: { group: "area" } });
+  const walk = (/** @type {string} */ from, /** @type {string[]} */ ...keys) => {
+    board.at(`card-PVTI_${from}`).focus();
+    return keys.map((key) => { board.pressKey(key); return Number(focused.dataset.key.replace("card-PVTI_", "")); });
+  };
+  assert.deepEqual(walk("1", "ArrowUp"), [1], "there is none above the first card of a column");
+  assert.deepEqual(walk("1", "ArrowDown", "ArrowDown", "ArrowDown", "ArrowDown"), [2, 4, 5, 5], "a column goes on into the next band's");
+  await board.press("band-area:a1");
+  assert.deepEqual(walk("2", "ArrowDown", "ArrowUp"), [5, 2]);
+  assert.deepEqual(walk("2", "ArrowRight", "ArrowRight", "ArrowLeft"), [3, 3, 1]);
+  await board.view("group", "status");
+  assert.deepEqual(walk("3", "ArrowLeft", "ArrowRight"), [1, 3]);
+});
+
+test("the tab's saved state keeps the collapsed bands of only so many boards, the ones collapsed last", async (t) => {
+  const others = Object.fromEntries(Array.from({ length: 10 }, (_, n) => [`acme/${n + 1}`, { epic: ["none"], area: [] }]));
+  const board = await filtering(t, () => ({ ...soloBoard(...areasNow()), fields: areaFields }), { filter: { group: "area", collapsed: others } });
+  await board.press("band-area:a0");
+  const kept = Object.keys(board.state().filter.collapsed);
+  assert.deepEqual([kept.length, kept[0], kept.at(-1)], [10, "acme/2", "solo/4"]);
+});
+
+test("a band that goes while the board is grouped another way is dropped, and comes back expanded", async (t) => {
+  const under = { parent: { number: 8, title: "Engine", repo: "solo/notes" } };
+  let rows = areasNow().map((row) => (row.number === 1 ? { ...row, ...under } : row));
+  const board = await filtering(t, () => ({ ...soloBoard(...rows), fields: areaFields }), { filter: { group: "epic" } });
+  const reread = async () => { board.host.boardChanged("solo/4"); await board.settle(); };
+  await board.press("band-solo/notes#8");
+  await board.view("group", "area");
+  rows = areasNow();
+  await reread();
+  assert.deepEqual(structuredClone(board.state().filter.collapsed), {});
+  rows = rows.map((row) => (row.number === 1 ? { ...row, ...under } : row));
+  await reread();
+  await board.view("group", "epic");
+  assert.deepEqual(foldsOf(board)["Epic #8"], ["true", "1"]);
+});
+
+test("Collapse all leaves no card on a board of more than a thousand bands", async (t) => {
+  const rows = Array.from({ length: 1001 }, (_, n) => mine(n + 1, { parent: { number: 5000 + n, title: "Epic", repo: "solo/notes" } }));
+  const board = await filtering(t, () => soloBoard(...rows), { filter: { group: "epic" } });
+  await board.press("bands-collapse");
+  assert.deepEqual(board.keys("card-"), []);
+});
+
+test("Collapse all leaves no card on a board that a new card has taken past 5,000 bands", async (t) => {
+  let rows = Array.from({ length: 5000 }, (_, n) => mine(n + 1, { parent: { number: 10000 + n, title: "Epic", repo: "solo/notes" } }));
+  const board = await filtering(t, () => soloBoard(...rows), { filter: { group: "epic" } });
+  rows = [...rows, mine(5001)]; // under no epic, so No epic is one band more
+  board.host.boardChanged("solo/4");
+  await board.settle();
+  await board.press("bands-collapse");
+  assert.deepEqual([board.keys("card-"), board.state().filter.collapsed["solo/4"].epic.length], [[], 5001]);
+});
+
+test("a board that could not be read offers no Collapse all over another board's ungrouped cards", async (t) => {
+  const displays = { "solo/5": { group: "epic" } };
+  const globalState = { get: (/** @type {string} */ key) => (key === "finkydeck.boardDisplays" ? displays : undefined), update: async () => {} };
+  const board = await filtering(t, (route) => {
+    if (route.includes("5")) throw Object.assign(new Error("GitHub did not answer"), { status: 409, body: {} });
+    return soloBoard(mine(1));
+  }, {}, { globalState });
+  board.at("board-pick").value = "solo/5";
+  board.at("board-pick").on.change();
+  await board.settle();
+  assert.match(board.root.textContent, /GitHub did not answer/);
+  assert.deepEqual([board.at("view-group").value, board.at("bands-collapse"), board.at("bands-expand")], ["epic", null, null]);
+});
+
 // What the page holds of an element, with its attributes in the order they were set.
 const markup = (/** @type {any} */ node) => (typeof node === "string" ? node
   : `<${node.tag}${Object.entries(node.attributes).map(([name, value]) => ` ${name}="${value.replace(/\n/g, "&#10;")}"`).join("")}>${node.children.map(markup).join("")}</${node.tag}>`);
@@ -2135,6 +2336,144 @@ test("grouped by area, a refused area puts the card back in its band with the fo
   await board.answers[0]("GitHub refused the change");
   assert.match(board.bandOf(5) || "", /Docs/);
   assert.equal(board.focus(), "card-PVTI_5");
+});
+
+// A board of three areas, with a card in Docs and one with none, and its add form. `made` is the deck's answer to a new issue.
+async function addingTo(/** @type {any} */ t, /** @type {any} */ saved = {}, /** @type {any} */ fields = {}) {
+  const area = { id: "a", name: "Area", options: ["Docs", "Engine", "Art"].map((name, n) => ({ id: `a${n}`, name })) };
+  const now = { fields: { ...day.fields, area, ...fields }, made: { issue: { number: 40, url: "" }, row: null, task: null, problems: /** @type {string[]} */ ([]) },
+                items: [mine(5, { area: "Docs", area_id: "a0" }), mine(6, { area: null, area_id: null })] };
+  const sent = /** @type {any[]} */ ([]), asked = /** @type {string[]} */ ([]), said = /** @type {string[]} */ ([]);
+  vscode.ProgressLocation = { Notification: 15 };
+  Object.assign(vscode.window, { withProgress: (/** @type {any} */ _options, /** @type {() => any} */ run) => run(),
+    showWarningMessage: async (/** @type {string} */ text, /** @type {any} */ options, /** @type {string} */ label) => {
+      if (!options.modal) return void said.push(text);
+      asked.push(options.detail);
+      return label;
+    },
+    showInformationMessage: async (/** @type {string} */ text) => void said.push(text) });
+  const shown = tab("solo/4", async (method, route, body) => {
+    if (route === "/api/boards") return { boards: [], problems: [] };
+    if (method === "GET") return structuredClone({ ...soloBoard(...now.items), fields: now.fields });
+    sent.push([route, body]);
+    return structuredClone(now.made);
+  }, saved, { state: () => ({ tasks: [], projects: [{ repo: "solo/notes" }], runner: {} }) });
+  t.after(shown.dispose);
+  await shown.settle();
+  const nodes = (/** @type {any} */ node = shown.root) => node.within();
+  const labelled = (/** @type {RegExp} */ label) => nodes().filter((/** @type {any} */ node) => label.test(node.attributes["aria-label"] || ""));
+  const control = (/** @type {string} */ name) => /** @type {any} */ (shown.root.querySelector(`#add-${name}`));
+  return { ...shown, now, sent, asked, said, control,
+           adds: () => labelled(/^Add an issue to /).map((/** @type {any} */ node) => node.attributes["aria-label"].slice(16)),
+           // The band the form is drawn in, "" on a board of columns alone, and null where there is no form.
+           formIn: () => { const [form] = labelled(/^New issue in /); return form ? labelled(/^Area: /).find((/** @type {any} */ node) => node.contains(form))?.attributes["aria-label"] || "" : null; },
+           add: async (/** @type {string} */ place) => { labelled(/^Add an issue to /).find((/** @type {any} */ node) => node.attributes["aria-label"] === `Add an issue to ${place}`).on.click(click); await shown.settle(); },
+           set: (/** @type {string} */ name, /** @type {string} */ value) => { control(name).value = value; control(name).on.input(); },
+           submit: async () => { labelled(/^New issue in /)[0].on.submit({ preventDefault() {} }); await shown.settle(); },
+           group: async (/** @type {any} */ filter) => { shown.host.send("solo/4", { command: "filter", filter }); await shown.settle(); },
+           reread: async (/** @type {any} */ change) => { Object.assign(now, change); shown.host.boardChanged("solo/4"); await shown.settle(); } };
+}
+
+test("grouped by area, + in a band offers its area for the new issue, and the question names the one chosen", async (t) => {
+  const board = await addingTo(t, { filter: { group: "area" } });
+  assert.deepEqual(board.adds(), ["Backlog, Docs", "Ready, Docs", "Backlog, No area", "Ready, No area"]);
+  await board.add("Ready, Docs");
+  assert.deepEqual([board.formIn(), board.control("area").value], ["Area: Docs", "a0"]);
+  assert.deepEqual(board.control("area").children.map((/** @type {any} */ option) => option.textContent), ["No area", "Docs", "Engine", "Art"]);
+  board.set("title", "Explain the setup");
+  await board.submit();
+  assert.deepEqual(board.asked, ['"Explain the setup" goes in Ready on Lantern, in the area Docs.']);
+  assert.deepEqual(board.sent.map(([route, body]) => [route, body.status, body.area]), [["/api/board/item", "s1", "a0"]]);
+  assert.deepEqual([board.formIn(), board.said], [null, ["Created solo/notes#40"]]);
+
+  await board.add("Backlog, No area");
+  assert.deepEqual([board.formIn(), board.control("area").value], ["Area: No area", ""]);
+  board.set("title", "Sort it later");
+  board.now.made.problems = ["Its area was not set: GitHub did not answer"];
+  await board.submit();
+  assert.deepEqual([board.asked[1], board.sent[1][1].area], ['"Sort it later" goes in Backlog on Lantern.', null]);
+  assert.equal(board.said[1], "Created solo/notes#40. Its area was not set: GitHub did not answer");
+
+  await board.group({ readiness: true });
+  assert.deepEqual(board.adds(), [], "a readiness column is no Status to add to");
+  await board.group({ group: "epic", readiness: false });
+  assert.deepEqual(board.adds(), []);
+  await board.group({ group: "status" });
+  await board.add("Backlog");
+  assert.deepEqual([board.formIn(), board.control("area").value], ["", ""]);
+});
+
+test("the add form keeps its area and its place across a refresh, a reload and another grouping", async (t) => {
+  const board = await addingTo(t, { filter: { group: "area" } });
+  await board.add("Backlog, No area");
+  const kept = () => [board.formIn(), board.control("title").value, board.control("area").value];
+  board.set("title", "Draw the map");
+  board.set("area", "a2");
+  await board.reread({ items: [...board.now.items, mine(7, { area: "Art", area_id: "a2" })] });
+  assert.deepEqual(kept(), ["Area: No area", "Draw the map", "a2"]);
+  const reopened = await addingTo(t, structuredClone(board.state()));
+  assert.deepEqual([reopened.formIn(), reopened.control("area").value], ["Area: No area", "a2"]);
+  await board.reread({ items: [mine(5, { area: "Docs", area_id: "a0" })] }); // its band has no card left to be drawn for
+  assert.deepEqual(kept(), ["Area: Docs", "Draw the map", "a2"]);
+  await board.group({ group: "status" });
+  assert.deepEqual(kept(), ["", "Draw the map", "a2"]);
+  await board.group({ group: "area" });
+  assert.deepEqual(kept(), ["Area: Docs", "Draw the map", "a2"]);
+});
+
+test("the add form is kept in a band you collapse, and never moves to a collapsed one", async (t) => {
+  const board = await addingTo(t, { filter: { group: "area" } });
+  const press = async (/** @type {string} */ key) => { /** @type {any} */ (board.root.querySelector(`[data-key="${key}"]`)).on.click(click); await board.settle(); };
+  await board.reread({ items: [...board.now.items, mine(7, { area: "Art", area_id: "a2" })] });
+  await board.add("Backlog, No area");
+  board.set("title", "Draw the map");
+  await press("band-area:");
+  assert.deepEqual([board.formIn(), board.adds().includes("Backlog, No area")], [null, false]);
+  await press("band-area:");
+  assert.deepEqual([board.formIn(), board.control("title").value], ["Area: No area", "Draw the map"]);
+  await press("band-area:a0");
+  await board.reread({ items: board.now.items.filter((/** @type {any} */ row) => row.number !== 6) }); // no card is left in No area
+  assert.deepEqual([board.formIn(), board.control("title").value], ["Area: Art", "Draw the map"]);
+});
+
+test("an area gone from the board since it was chosen is not left out in silence", async (t) => {
+  const board = await addingTo(t);
+  await board.add("Backlog");
+  board.set("title", "Draw the map");
+  board.set("area", "a2");
+  await board.reread({ fields: { ...board.now.fields, area: { id: "a", name: "Area", options: [{ id: "a0", name: "Docs" }] } } });
+  assert.deepEqual(board.control("area").children.map((/** @type {any} */ option) => [option.attributes.value, option.textContent]).at(-1), ["a2", "No longer on the board"]);
+  await board.submit();
+  assert.deepEqual([board.sent, board.control("area").attributes["aria-invalid"], board.control("area-error").textContent], [[], "true", "Choose one of the board's areas"]);
+});
+
+test("an area chosen before the board lost its area field is cleared by you, not left out in silence", async (t) => {
+  const board = await addingTo(t);
+  await board.add("Backlog");
+  board.set("title", "Draw the map");
+  board.set("area", "a2");
+  await board.reread({ fields: { ...board.now.fields, area: null } });
+  assert.deepEqual(board.control("area").children.map((/** @type {any} */ option) => [option.attributes.value, option.textContent]),
+                   [["", "No area"], ["a2", "No longer on the board"]]);
+  assert.equal(board.control("area").value, "a2");
+  await board.submit();
+  assert.deepEqual([board.sent, board.asked, board.control("area-error").textContent],
+                   [[], [], "This board has no area field now: choose No area to create the issue without one"]);
+  board.set("area", "");
+  await board.submit();
+  assert.deepEqual([board.asked, board.sent[0][1].area], [['"Draw the map" goes in Backlog on Lantern.'], null]);
+});
+
+test("the add form has no Area on a board without the field, or whose area field is its Status", async (t) => {
+  const status = { ...day.fields.status, id: "s" };
+  for (const fields of [{ area: null }, { status, area: status }]) {
+    const board = await addingTo(t, {}, fields);
+    await board.add("Backlog");
+    assert.ok(board.control("title") && !board.control("area"));
+    board.set("title", "Plain");
+    await board.submit();
+    assert.deepEqual([board.asked, board.sent[0][1].area], [['"Plain" goes in Backlog on Lantern.'], null]);
+  }
 });
 
 test("the area sent as the one before is the one the menu showed, not one read since and not yet shown", async (t) => {

@@ -1386,6 +1386,21 @@ const GROUPS = ["status", "epic", "area"];
 // An area's band is named by its option's id, and No area's by none, so neither is taken for an epic's or No epic's.
 const AREA = "area:";
 const LANE_KEY = new RegExp(`^${AREA}[\\w-]{0,100}$|^none$|${EPIC_KEY.source}`);
+const laneKeys = (raw) => [...new Set((Array.isArray(raw) ? raw : []).filter((key) => typeof key === "string" && LANE_KEY.test(key)))];
+
+// The bands collapsed on each board, by its key, and in each grouping that has bands. Of too many, the ones collapsed
+// last are kept, so that a toggle always takes effect. They are the board's own, as No epic and No area are named alike
+// on every board.
+// A board is read up to 5,000 items, but a card created since can add a band before the next full read, so twice that
+// many are kept.
+const COLLAPSED_BANDS = 10000, COLLAPSED_BOARDS = 10;
+/** @returns {Record<string, { epic: string[], area: string[] }>} */
+function collapsedBands(raw) {
+  const own = (held, group) => laneKeys(held && held[group]).slice(-COLLAPSED_BANDS);
+  return Object.fromEntries(Object.entries(raw && typeof raw === "object" ? raw : {}).filter(([board]) => BOARD_KEY.test(board))
+    .map(([board, held]) => /** @type {[string, { epic: string[], area: string[] }]} */ ([board, { epic: own(held, "epic"), area: own(held, "area") }]))
+    .filter(([, { epic, area }]) => epic.length || area.length).slice(-COLLAPSED_BOARDS));
+}
 
 // The board's filter as kept in the webview's state: only known keys, short text. An older build kept the
 // grouping as `lanes`, on or off: that is read where no `group` says better, and still written, so that a
@@ -1396,8 +1411,7 @@ function boardFilter(raw) {
   return { q: text("q"), assignee: ASSIGNEES.includes(text("assignee")) ? text("assignee") : "", kind: text("kind"),
            priority: text("priority"), milestone: text("milestone"), epic: EPIC_KEY.test(text("epic")) ? text("epic") : "",
            group, lanes: group === "epic", allDone: Boolean(raw && raw.allDone === true),
-           laneDone: [...new Set((raw && Array.isArray(raw.laneDone) ? raw.laneDone : [])
-             .filter((key) => typeof key === "string" && LANE_KEY.test(key)))].slice(0, 100),
+           laneDone: laneKeys(raw && raw.laneDone).slice(0, 100), collapsed: collapsedBands(raw && raw.collapsed),
            finished: Boolean(raw && raw.finished === true), readiness: Boolean(raw && raw.readiness === true),
            showDone: !(raw && raw.showDone === false), compact: Boolean(raw && raw.compact === true), needs: Boolean(raw && raw.needs === true) };
 }
@@ -1420,8 +1434,8 @@ function keepsCard(row, f, viewer) {
     && (!f.epic || epicOf(row) === f.epic || ownKey(row) === f.epic);
 }
 
-// Whether the board can be grouped by area. A field that is also the Status cannot: a move in a band would change the
-// card's band with its Status.
+// Whether the board can be grouped by area, and a new issue given one. A field that is also the Status cannot: a move in
+// a band would change the card's band with its Status.
 const groupsByArea = (fields) => Boolean(fields && fields.area && fields.area.id !== (fields.status || {}).id);
 
 // A filter the board has no choice for, such as Priority on a board without it, is not offered, so a saved one
@@ -1739,6 +1753,21 @@ function epicBands(all, f, { children, epics }, layout) {
   return shown;
 }
 
+// Marks the bands in `lanes` that the filter `f` has collapsed on `board`. `bands` names, by grouping, every band the board
+// has, shown or not, or null where that is not known. Returns the filter to keep: without the keys of bands that are gone,
+// however the board is grouped now, so that one that comes back is expanded.
+function foldBands(lanes, f, board, bands) {
+  const own = f.collapsed[board];
+  const closed = new Set(own && own[f.group]);
+  for (const lane of lanes || []) lane.collapsed = closed.has(lane.key);
+  if (!own) return f.collapsed;
+  const still = (group) => {
+    const known = bands[group] && new Set(bands[group]);
+    return known ? own[group].filter((key) => known.has(key)) : own[group];
+  };
+  return collapsedBands({ ...f.collapsed, [board]: { epic: still("epic"), area: still("area") } });
+}
+
 /**
  * The board as columns, one per Status option in board order (and "No status" first when a card has
  * none), with the filter applied. Cards sort by Priority, then the newest; Done shows its `doneShown`
@@ -1754,11 +1783,15 @@ function epicBands(all, f, { children, epics }, layout) {
  * match, whether or not the filter's own `needs` then shows only them.
  * `area` says whether the board has an area field, so that its cards' areas are shown, and `byArea` whether it can be
  * grouped by them.
+ * `board` is the board's key, by which the filter has its collapsed bands: such a lane is `collapsed`, with its cards
+ * still sent, so that one can be opened from a link. `bands` names every epic's and every area's band, whatever the filter
+ * hides and however it is grouped: null for areas the board cannot group by, and for both on a board read in `partial`,
+ * whose other cards may have more. `keeps` is how many collapsed bands and boards are kept.
  * @param {any[]} rows @param {any} filter
- * @param {{ fields?: any, viewer?: string | null, doneShown?: number, laneDoneShown?: number, doneStatus?: string, keepSkips?: string[] | null, badges?: Record<string, { needs: boolean }>, keep?: Set<string> }} context
+ * @param {{ fields?: any, viewer?: string | null, doneShown?: number, laneDoneShown?: number, doneStatus?: string, keepSkips?: string[] | null, badges?: Record<string, { needs: boolean }>, keep?: Set<string>, board?: string, partial?: boolean }} context
  * A card in `keep` is drawn in its band whatever that band's Done cuts.
  */
-function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneDoneShown = LANE_DONE_SHOWN, doneStatus, keepSkips, badges = {}, keep } = {}) {
+function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneDoneShown = LANE_DONE_SHOWN, doneStatus, keepSkips, badges = {}, keep, board = "", partial = false } = {}) {
   const cap = Number.isInteger(doneShown) && doneShown > 0 ? doneShown : DONE_SHOWN;
   const laneCap = Number.isInteger(laneDoneShown) && laneDoneShown > 0 ? laneDoneShown : LANE_DONE_SHOWN;
   // Each open ticket carries `standing` for the webview, which has no model of its own.
@@ -1800,8 +1833,13 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
   const layout = { columns, columnOf, rank, cap: laneCap, keep };
   const { lanes, folded } = f.group === "epic" ? epicBands(all, f, { children, epics }, layout)
     : f.group === "area" ? areaBands(all, f, fields.area, layout) : { lanes: null, folded: 0 };
+  const bands = {
+    epic: partial ? null : [...epics.keys(), "none"],
+    area: partial || !groupsByArea(fields) ? null : [...(fields.area.options || []).map((o) => AREA + o.id), AREA],
+  };
+  const collapsed = foldBands(lanes, f, board, bands);
   return {
-    filter: saved, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, done: columns.filter((c) => c.done).map((c) => c.name), subs: subIssues(all, children, statuses, doneStatus, f, viewer, keepSkips),
+    filter: { ...saved, collapsed }, bands, keeps: { bands: COLLAPSED_BANDS, boards: COLLAPSED_BOARDS }, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, done: columns.filter((c) => c.done).map((c) => c.name), subs: subIssues(all, children, statuses, doneStatus, f, viewer, keepSkips),
     blockers: blockerCards(all), repos: distinct((row) => row.repo), needs: needing.length, shown: shown.length, total: all.length, values,
     area: Boolean(fields && fields.area), byArea: groupsByArea(fields),
   };
@@ -1933,6 +1971,14 @@ function createRepos(project, projects) {
 
 const optionIds = (field) => new Set(((field && field.options) || []).map((o) => o.id));
 
+// The question before a new issue is made: `body` is boardCreate's, `names` its column, the board's title and the area
+// chosen, if any, and `places` where the run it starts would work.
+/** @param {any} body @param {{ status: string, board: string, area: string | null }} names @param {any[]} places */
+function boardCreateConfirm(body, { status, board, area }, places) {
+  return `"${body.title}" goes in ${status} on ${board}${area ? `, in the area ${area}` : ""}` +
+    (body.start ? `, and then runs as ${RUN_LABELS[body.start].toLowerCase()}: that assigns it to you and queues its task.${runPlaces(places)}` : ".");
+}
+
 // The add form, checked as the deck checks it (board.create): field errors, or the body for POST /api/board/item.
 /** @param {any} form @param {{ rows: any[], fields: any, repos: string[], key: string }} context
  *  @returns {{ errors: Record<string, string>, body: any }} */
@@ -1949,13 +1995,19 @@ function boardCreate(form, { rows, fields, repos, key }) {
   if (text("kind") && !RUN_KINDS.includes(text("kind"))) errors.kind = "Choose research, implementation or decision";
   if (text("priority") && !optionIds(fields && fields.priority).has(text("priority"))) errors.priority = "Choose one of the board's priorities";
   if (text("status") && !optionIds(fields && fields.status).has(text("status"))) errors.status = "Choose one of the board's columns";
+  if (text("area") && !groupsByArea(fields)) errors.area = "This board has no area field now: choose No area to create the issue without one";
+  else if (text("area") && !optionIds(fields.area).has(text("area"))) errors.area = "Choose one of the board's areas";
+  // A personal account's board can name its Priority field as its area field, which holds one option for both.
+  else if (text("area") && text("priority") && fields.priority && fields.area.id === fields.priority.id && text("area") !== text("priority")) {
+    errors.area = "Area and Priority are the same field on this board: choose the same in both, or in one";
+  }
   const parent = text("parent") ? (rows || []).find((r) => r.item === text("parent") && r.type === "ISSUE") : null;
   if (text("parent") && !parent) errors.parent = "Choose an epic on this board";
   if (!["", "research", "dev"].includes(text("start"))) errors.start = "Start it as research or implementation, or not now";
   const [owner, number] = String(key || "").split("/");
   const body = Object.keys(errors).length ? null : {
     owner, number: /^[0-9]+$/.test(number) ? Number(number) : number, repo, title, body: text("body"), kind: text("kind") || text("start"),
-    priority: text("priority") || null, parent: parent ? parent.item : null, status: text("status") || null, start: text("start"),
+    priority: text("priority") || null, parent: parent ? parent.item : null, status: text("status") || null, area: text("area") || null, start: text("start"),
   };
   return { errors, body };
 }
@@ -2649,7 +2701,7 @@ module.exports = {
   RESTARTS, RESTART_MINUTES,
   KINDS, kindChoices, projectPlace, taskForm, specPrompt, localPath, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
   taskCard, boardChoices, boardSource, boardHidden, boardProblems, heardReads, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, INSTALL_PROBLEMS, tokenStore, githubModel, boardCode, githubRequestKey, githubRequested,
-  RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, needsYou, boardFilter, boardDisplay, boardView, packBoard, epicOf, epicOptions, boardBadges, endedTasks, workedRows, createRepos, boardCreate,
+  RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, needsYou, boardFilter, boardDisplay, boardView, packBoard, epicOf, epicOptions, boardBadges, endedTasks, workedRows, createRepos, boardCreate, boardCreateConfirm,
   READINESS, readinessOf, BOARD_COMMANDS, boardMessage, boardMoved, movedRun, runDestinations, runPlaces, bulkPlaces, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, epicRun, laneTickets, takeoverConfirm,
   TASK_ACTIONS, validTaskId, taskTabs, taskPage, worktreePath, findingPlace, FILE_SCHEME, filePath, parseFilePath, fileRoute,
   diffSides, changeItem, ticketTitle, PAGE_COMMANDS, pageMessage, LOG_LIMIT, logSession, logTail,
