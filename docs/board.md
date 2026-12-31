@@ -148,8 +148,9 @@ again, so on a board that large a change of grouping can take a moment.
   [in the private checkout](public-private.md#implementation-work-in-the-private-repository).
 - **Add an issue:** `+` on a column opens a form: title, repository, kind, priority, [area](#a-tickets-area), parent
   epic, description, and whether to start it at once. **Create issue** asks first, and names the column and the area. A
-  board with no area field has no **Area** in the form. If the issue is made but its area cannot be set, the issue stays
-  and the notice says so.
+  board with no area field has no **Area** in the form. If the board loses the field, or the area you chose, while the
+  form is open, the form keeps your choice as **No longer on the board** and makes no issue until you choose another or
+  **No area**. If the issue is made but its area cannot be set, the issue stays and the notice says so.
 - **Write spec** on a finished research epic queues a spec task for one phase. Spec tasks need the
   project's own spec skill (`workflows.spec`).
 

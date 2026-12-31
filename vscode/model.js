@@ -1933,6 +1933,14 @@ function createRepos(project, projects) {
 
 const optionIds = (field) => new Set(((field && field.options) || []).map((o) => o.id));
 
+// The question before a new issue is made: `body` is boardCreate's, `names` its column, the board's title and the area
+// chosen, if any, and `places` where the run it starts would work.
+/** @param {any} body @param {{ status: string, board: string, area: string | null }} names @param {any[]} places */
+function boardCreateConfirm(body, { status, board, area }, places) {
+  return `"${body.title}" goes in ${status} on ${board}${area ? `, in the area ${area}` : ""}` +
+    (body.start ? `, and then runs as ${RUN_LABELS[body.start].toLowerCase()}: that assigns it to you and queues its task.${runPlaces(places)}` : ".");
+}
+
 // The add form, checked as the deck checks it (board.create): field errors, or the body for POST /api/board/item.
 /** @param {any} form @param {{ rows: any[], fields: any, repos: string[], key: string }} context
  *  @returns {{ errors: Record<string, string>, body: any }} */
@@ -1949,7 +1957,8 @@ function boardCreate(form, { rows, fields, repos, key }) {
   if (text("kind") && !RUN_KINDS.includes(text("kind"))) errors.kind = "Choose research, implementation or decision";
   if (text("priority") && !optionIds(fields && fields.priority).has(text("priority"))) errors.priority = "Choose one of the board's priorities";
   if (text("status") && !optionIds(fields && fields.status).has(text("status"))) errors.status = "Choose one of the board's columns";
-  if (text("area") && !(groupsByArea(fields) && optionIds(fields.area).has(text("area")))) errors.area = "Choose one of the board's areas";
+  if (text("area") && !groupsByArea(fields)) errors.area = "This board has no area field now: choose No area to create the issue without one";
+  else if (text("area") && !optionIds(fields.area).has(text("area"))) errors.area = "Choose one of the board's areas";
   // A personal account's board can name its Priority field as its area field, which holds one option for both.
   else if (text("area") && text("priority") && fields.priority && fields.area.id === fields.priority.id && text("area") !== text("priority")) {
     errors.area = "Area and Priority are the same field on this board: choose the same in both, or in one";
@@ -2635,7 +2644,7 @@ module.exports = {
   RESTARTS, RESTART_MINUTES,
   KINDS, kindChoices, projectPlace, taskForm, specPrompt, localPath, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
   taskCard, boardChoices, boardSource, boardHidden, boardProblems, heardReads, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, INSTALL_PROBLEMS, tokenStore, githubModel, boardCode, githubRequestKey, githubRequested,
-  RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, needsYou, boardFilter, boardDisplay, boardView, packBoard, epicOf, epicOptions, boardBadges, endedTasks, workedRows, createRepos, boardCreate,
+  RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, needsYou, boardFilter, boardDisplay, boardView, packBoard, epicOf, epicOptions, boardBadges, endedTasks, workedRows, createRepos, boardCreate, boardCreateConfirm,
   READINESS, readinessOf, BOARD_COMMANDS, boardMessage, boardMoved, runDestinations, runPlaces, bulkPlaces, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, epicRun, laneTickets, takeoverConfirm,
   TASK_ACTIONS, validTaskId, taskTabs, taskPage, worktreePath, findingPlace, FILE_SCHEME, filePath, parseFilePath, fileRoute,
   diffSides, changeItem, ticketTitle, PAGE_COMMANDS, pageMessage, LOG_LIMIT, logSession, logTail,

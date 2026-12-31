@@ -492,9 +492,11 @@
     const repos = shown.repos;
     if (draft.repo === undefined && repos.length) draft.repo = repos[0];
     const epics = shown.epics;
-    // An option gone from the board since it was chosen stays, for the check to refuse: left out, it would be no area.
-    const areas = shown.view.byArea ? [["", "No area"], ...shown.fields.area.map((o) => [o.id, o.name])] : [];
-    if (areas.length && draft.area && !areas.some(([id]) => id === draft.area)) areas.push([draft.area, "No longer on the board"]);
+    // A choice whose option or whole field has gone from the board stays, for the check to refuse: left out, the issue
+    // would be made with no area.
+    const offered = shown.view.byArea ? shown.fields.area.map((o) => [o.id, o.name]) : [];
+    const areas = shown.view.byArea || draft.area ? [["", "No area"], ...offered] : [];
+    if (draft.area && !areas.some(([id]) => id === draft.area)) areas.push([draft.area, "No longer on the board"]);
     const form = el("form", { class: "add", novalidate: true, "aria-label": `New issue in ${place}` },
       field("title", "Title", el("input", { class: "input", maxlength: 256, autocomplete: "off", required: true })),
       repos.length > 1 ? field("repo", "Repository", select(repos.map((r) => [r, r]))) : null,

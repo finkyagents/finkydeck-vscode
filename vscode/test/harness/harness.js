@@ -410,7 +410,10 @@
         return notice(`Queued deck task #46 Spec: phase ${message.phase}`, ["Open"]);
       case "create": {
         if (!message.body) return toView({ command: "created", errors: message.errors });
-        const answer = await notice(`Create an issue in ${message.body.repo}?`, ["Create issue"], true);
+        const { area, start } = message.body;
+        const names = { status: nameOf("status", message.body.status) || "No status", board: project.title, area: area ? nameOf("area", area) : null };
+        const places = start ? [{ project: "app", path: "/tmp/app", repo: "acme/app" }] : [];
+        const answer = await notice(`Create an issue in ${message.body.repo}?\n\n${model.boardCreateConfirm(message.body, names, places)}`, ["Create issue"], true);
         if (answer !== "Create issue") return toView({ command: "created", cancelled: true });
         const status = Object.keys(S).find((k) => S[k] === message.body.status) || "backlog";
         const parent = rows.find((r) => r.item === message.body.parent);
@@ -418,7 +421,7 @@
         rows.push(card(130 + itemNo, message.body.title, status, { labels: [model.KIND_LABELS[message.body.kind] || "kind:research"],
                                                                      parent: parent ? { number: parent.number, title: parent.title } : null,
                                                                      priority: option ? option.name : null, body: message.body.body, ago: 5 }));
-        const area = message.body.area, failed = area && params.get("area") === "fail";
+        const failed = area && params.get("area") === "fail";
         Object.assign(rows.at(-1), { area: failed ? null : nameOf("area", area), area_id: failed ? null : area });
         postBoard();
         toView({ command: "created", ok: true });

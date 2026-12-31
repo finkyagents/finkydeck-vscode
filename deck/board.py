@@ -1295,6 +1295,8 @@ def create(cfg, key, repo, title, body="", kind="", priority=None, parent=None, 
     unset = [] if area is None else [area_of_new(cfg, key, entry, area, priority)]
     entry = entry_for(key)  # the area's check may have read the board whole again
     fields = current_fields(key, entry)
+    if unset and (fields.get("priority") or {}).get("id") == unset[0][0]["id"]:
+        priority = None  # one field holds both, and the area write sets it
     apart = bool(only) or own_board(key)  # the App, which makes the issue, cannot put it on such a board or set its Priority
     made = new_issue(entry, fields, repo, title, body, kind, labels, priority, parent, status, apart)
     issue = graphql(issue_board.CREATE if apart else CREATE, input=made)["createIssue"]["issue"]
