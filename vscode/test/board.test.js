@@ -1423,10 +1423,10 @@ test("Escape closes the menu, then the drawer, onto the card; a refresh or anoth
 const ladder = ["Backlog", "Ready", "In progress", "Done"].map((name, n) => ({ id: `s${n}`, name }));
 const standing = (/** @type {number} */ n) => ({ status: ladder[n].name, status_id: ladder[n].id });
 const STATUS_ONLY = "Only its Status changed: no task was started, accepted or merged.";
-async function moving(/** @type {any} */ t, /** @type {any} */ saved = {}) {
+async function moving(/** @type {any} */ t, /** @type {any} */ saved = {}, /** @type {any} */ change = {}) {
   const parent = (/** @type {number} */ number) => ({ number, title: `Epic ${number}`, repo: "solo/notes" });
   const now = { signin: "wide", items: [{ ...mine(29), ...standing(1), actions: ["dev", "move"], parent: parent(3), task: { id: 45, state: "working" } },
-    { ...mine(5), ...standing(0), parent: parent(4) }, { ...mine(6), ...standing(2), actions: [] }] };
+    { ...mine(5), ...standing(0), parent: parent(4) }, { ...mine(6), ...standing(2), actions: [] }], area: null, ...change };
   const sent = /** @type {any[]} */ ([]), said = /** @type {any[]} */ ([]), errors = /** @type {string[]} */ ([]), bar = /** @type {string[]} */ ([]);
   const answers = /** @type {((refusal?: string) => Promise<void>)[]} */ ([]);
   Object.assign(vscode.window, {
@@ -1435,7 +1435,7 @@ async function moving(/** @type {any} */ t, /** @type {any} */ saved = {}) {
   });
   const shown = tab("solo/4", async (method, route, body) => {
     if (route === "/api/boards") return { boards: [], problems: [] };
-    if (method === "GET") return structuredClone({ ...soloBoard(...now.items), fields: { status: { options: ladder } }, signin: now.signin });
+    if (method === "GET") return structuredClone({ ...soloBoard(...now.items), fields: { status: { options: ladder }, area: now.area }, signin: now.signin });
     sent.push([route, body.item, body.from, body.status_id]);
     return new Promise((done, refuse) => answers.push(async (refusal) => {
       const row = /** @type {any} */ (now.items.find((r) => r.item === body.item));
@@ -1453,8 +1453,8 @@ async function moving(/** @type {any} */ t, /** @type {any} */ saved = {}) {
   const data = new Map();
   const event = () => ({ prevented: false, preventDefault() { this.prevented = true; }, relatedTarget: null,
                          dataTransfer: { types: ["text/x-deck-item"], setData: data.set.bind(data), getData: data.get.bind(data) } });
-  // Fires a drag event at a node, and says whether the node took it.
-  const fire = (/** @type {any} */ node, /** @type {string} */ name) => { const e = event(); node.on[name]?.(e); return e.prevented; };
+  // Fires a drag event at a node and then at what holds it, as a page bubbles it, and says whether one of them took it.
+  const fire = (/** @type {any} */ node, /** @type {string} */ name) => { const e = event(); for (let at = node; at; at = at.parent) at.on[name]?.(e); return e.prevented; };
   const where = (/** @type {number} */ number) => columns().find((node) => node.contains(card(number)))?.attributes["aria-label"].split(",")[0];
   return { ...shown, now, sent, said, errors, bar, answers, column, card, fire, where,
            targets: () => columns().filter((node) => "drop" in node.dataset).map((node) => node.attributes["aria-label"].split(",")[0]),
@@ -1525,6 +1525,32 @@ test("grouped by epic, a card is dropped in its own epic's band alone, and nowhe
   const ready = await moving(t, { filter: { group: "epic", readiness: true } });
   ready.fire(ready.card(29), "dragstart");
   assert.deepEqual(ready.targets(), []);
+});
+
+test("grouped by area, a card moves in its own area's band, and a drop on another says why it did not move", async (t) => {
+  const areas = { id: "a", name: "Area", options: [{ id: "a1", name: "Docs" }, { id: "a2", name: "Engine" }] };
+  const items = [{ ...mine(29), ...standing(1), area: "Docs", area_id: "a1" }, { ...mine(5), ...standing(0), area: "Engine", area_id: "a2" }, { ...mine(6), ...standing(2) }];
+  const board = await moving(t, { filter: { group: "area" } }, { items, area: areas });
+  const said = () => board.body.textContent.replace(/\s+/g, " ").trim();
+  board.fire(board.card(29), "dragstart");
+  assert.deepEqual(board.targets(), ["Backlog", "In progress", "Done"]); // of Docs alone
+  board.fire(board.column("Ready", 0), "drop");
+  assert.equal(said(), "", "its own column takes no drop, and there is nothing to explain");
+  for (const band of [1, 2]) {
+    board.fire(board.card(29), "dragstart");
+    assert.equal(board.fire(board.column("In progress", band), "dragover"), true, "a drop the page took no notice of could not be explained");
+    assert.ok(!("over" in board.column("In progress", band).dataset));
+    board.fire(board.column("In progress", band), "drop");
+    assert.equal(said(), "#29 did not move: a drop changes only its Status, not its area.");
+    assert.deepEqual([board.targets(), board.fire(board.column("In progress", band), "dragover")], [[], false], "the drag is over");
+    board.body.replaceChildren();
+  }
+  assert.deepEqual([board.sent, board.where(29)], [[], "Ready"]);
+
+  board.fire(board.card(29), "dragstart");
+  board.fire(board.column("In progress", 0), "drop");
+  await board.settle();
+  assert.deepEqual([board.sent, said()], [[["/api/board/move", "PVTI_29", "s1", "s2"]], ""]);
 });
 
 test("a refused move puts the card back with the reason, and offers no Undo", async (t) => {
@@ -1701,6 +1727,55 @@ test("a card keeps its area chip grouped by epic and by readiness", async (t) =>
     const board = await carded(t, { filter }, {}, rows, {}, areaFields);
     assert.deepEqual(areaChips(board.at("card-PVTI_1")).map((/** @type {any} */ chip) => chip.textContent), ["Engine"], JSON.stringify(filter));
   }
+});
+
+// The bands a board shows: each one's name, its heading in words, and the numbers of its cards.
+const areaIds = (/** @type {any[]} */ rows) => rows.map((row) => ({ ...row, area_id: (areaFields.area.options.find((o) => o.name === row.area) || { id: null }).id }));
+const bandsOf = (/** @type {any} */ board) => board.root.within().filter((/** @type {any} */ node) => node.attributes.class === "lane").map((/** @type {any} */ lane) => [
+  lane.attributes["aria-label"], lane.within().find((/** @type {any} */ node) => node.attributes.class === "lane-head").textContent.replace(/\s+/g, " ").trim(),
+  lane.within().map((/** @type {any} */ node) => /^card-PVTI_(\d+)$/.exec(node.dataset.key || "")?.[1]).filter(Boolean).map(Number).sort()]);
+
+test("Group by offers Area on a board that names the field, and the filter stays from Status to Epic to Area and back", async (t) => {
+  const under = { number: 8, title: "Has parts" };
+  const rows = areaIds(inAreas(states, "Engine", "Docs", "Docs", null, null, null, "Docs", "Engine")).map((row) => (row.number === 1 ? { ...row, parent: under } : row));
+  const board = await carded(t, { filter: { kind: "implementation" } }, {}, rows, {}, areaFields);
+  const offers = (/** @type {any} */ shown) => shown.at("view-group").children.map((/** @type {any} */ option) => option.textContent);
+  assert.deepEqual(offers(board), ["Status", "Epic", "Area"]);
+  const flat = columnsOf(board);
+  await board.view("group", "epic");
+  assert.deepEqual(bandsOf(board).map(([, , cards]) => cards), [[1]]);
+  await board.view("group", "area");
+  assert.deepEqual(bandsOf(board), [["Area: Engine", "Engine 1 open · 1 ready", [1]]]);
+  assert.deepEqual([board.state().filter.group, board.state().filter.lanes, board.seen().applied.length], ["area", false, 1]);
+  await board.press("filters-clear");
+  assert.deepEqual(bandsOf(board), [["Area: Docs", "Docs 2 open · 2 working · 1 done", [2, 3, 7]], ["Area: Engine", "Engine 1 open · 1 ready", [1, 8]],
+                                    ["Area: No area", "No area 3 open · 1 ready · 1 blocked", [4, 5, 6]]]);
+  await board.view("readiness", true);
+  assert.ok(columnsOf(board).includes("Working, 2 cards"));
+  assert.equal(bandsOf(board)[0][1], "Docs 2 open · 2 working · 1 done", "the heading counts the same either way");
+  const reopened = await carded(t, structuredClone(board.state()), {}, rows, {}, areaFields);
+  assert.deepEqual([viewed(reopened), bandsOf(reopened)], [["area", true, true], bandsOf(board)], "a reload keeps the grouping");
+  await board.choose("kind", "implementation");
+  await board.view("group", "status");
+  assert.deepEqual([columnsOf(board), board.at("view-readiness")], [flat, null]);
+
+  const bare = await carded(t, { filter: { group: "area", readiness: true } }, {}, inAreas(states), {}, stateFields);
+  assert.deepEqual([offers(bare), viewed(bare), bandsOf(bare)], [["Status", "Epic"], ["status", undefined, true], []]);
+  assert.equal(bare.state().filter.group, "area", "it applies again once the board has the field");
+});
+
+test("Done in an area's band shows all its cards when asked, and its newest again", async (t) => {
+  const rows = areaIds([1, 2, 3, 4, 5, 6].map((n) => ({ ...mine(n), status: "Done", status_id: "s4", state: "CLOSED", area: n < 6 ? "Docs" : "Engine" })));
+  const board = await carded(t, { filter: { group: "area" } }, {}, rows, {}, { ...areaFields, status: { options: [{ id: "s4", name: "Done" }] } });
+  const link = (/** @type {RegExp} */ says) => board.root.within().find((/** @type {any} */ node) => node.tag === "button" && says.test(node.textContent.trim()));
+  const shown = () => bandsOf(board).map(([, , cards]) => cards.length);
+  assert.deepEqual(shown(), [3, 1]);
+  link(/^Show all 5$/).on.click(click);
+  await board.settle();
+  assert.deepEqual(shown(), [5, 1]);
+  link(/^Show the newest 3$/).on.click(click);
+  await board.settle();
+  assert.deepEqual(shown(), [3, 1]);
 });
 
 // What the page holds of an element, with its attributes in the order they were set.

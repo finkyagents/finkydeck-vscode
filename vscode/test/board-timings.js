@@ -27,7 +27,8 @@ const timed = (/** @type {() => any} */ run) => {
 };
 const badges = model.boardBadges(rows, tasks);
 const groupings = { "Status": {}, "Status, searching": { q: "tiles" }, "Epic": { group: "epic" }, "Epic, searching": { group: "epic", q: "tiles" },
-                    "Epic, by readiness": { group: "epic", readiness: true }, "Epic, all shown": { group: "epic", finished: true } };
+                    "Epic, by readiness": { group: "epic", readiness: true }, "Epic, all shown": { group: "epic", finished: true },
+                    "Area": { group: "area" }, "Area, by readiness": { group: "area", readiness: true } };
 // The message a harness page sends its board for `filter`: the first one it posts.
 async function sent(/** @type {any} */ filter) {
   const { toView, send } = page("board", `?cards=${Number(cards)}`, {}, path.resolve(other));

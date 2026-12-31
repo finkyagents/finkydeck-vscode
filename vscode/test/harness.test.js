@@ -184,6 +184,22 @@ test("the harness's board has areas on request: a long one, a card without, and 
   assert.deepEqual([large.area, new Set(large.rows.map((/** @type {any} */ r) => r.area)).size], [true, 12]);
 });
 
+test("the harness's boards group by area, each card in the option it names, with No area last where a card has none", async () => {
+  const grouped = async (/** @type {string} */ search) => {
+    const { toView, send } = page("board", search);
+    send({ command: "ready", filter: { group: "area" } });
+    await until(() => toView.some((m) => m.command === "board"));
+    const { view } = toView.find((m) => m.command === "board");
+    for (const lane of view.lanes) {
+      const cards = lane.columns.flatMap((/** @type {any} */ c) => c.rows.map((/** @type {string} */ item) => view.cards[item].area || "No area"));
+      assert.deepEqual(Array.from(new Set(cards)), [lane.area.name]);
+    }
+    return Array.from(view.lanes, (/** @type {any} */ lane) => lane.area.name);
+  };
+  assert.deepEqual(await grouped("?areas=1"), ["Engine", "Docs", "Art", "Documentation, tutorials and translated release notes", "No area"]);
+  assert.equal((await grouped("?cards=2000")).length, 12);
+});
+
 test("the harness's board opens the task on a card it began after the board was read, and refuses a second run", async () => {
   const { harness, send } = page("board");
   send({ command: "run", item: "PVTI_7", kind: "dev" });

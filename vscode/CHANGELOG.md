@@ -26,6 +26,11 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   areas or **No area**. It shows at once, goes back with the reason if GitHub refuses, and its notice has **Undo**. A
   Priority now shows at once too, and several quick changes of one end in one notice. The changes of one card are written
   one after another. See [Acting on a card](../docs/board.md#acting-on-a-card).
+- A board that names an area field can be grouped by **Area**, under **View**: one band per area, in the board's own order,
+  then **No area**, each with the number of its open, ready, working, blocked and done tickets. The columns in a band are
+  the Status ones, or those of **By readiness**. An epic is a card in the band of its own area. A card dropped in another
+  area's band stays where it was, and the board says why. See
+  [The board by area](../docs/board.md#the-board-by-area).
 - The Settings tab has a **Board area** section, where you choose that field for each Projects board from the
   single-select fields the deck last read from it, or **None**. A board the deck has not read yet takes a typed name, and
   a saved name that is no longer on the board is marked so and kept until you change it. See

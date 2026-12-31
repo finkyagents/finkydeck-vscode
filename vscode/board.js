@@ -24,7 +24,7 @@ const LIST_MS = 5 * 60 * 1000; // the board list is read again after this long
 
 // finkydeck.boardPollSeconds: a visible board is read at least this often, which keeps the deck watching
 // it; finkydeck.doneShown: how many of Done's newest cards show before "Show all"; and
-// finkydeck.laneDoneShown: the same for each epic's Done on a board grouped by epic.
+// finkydeck.laneDoneShown: the same for each band's Done on a board grouped by epic or area.
 function boardSettings() {
   const cfg = vscode.workspace.getConfiguration("finkydeck");
   const poll = Number(cfg.get("boardPollSeconds"));
