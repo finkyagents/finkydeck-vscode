@@ -270,19 +270,21 @@ are under. There is one band per option of the field, in the order the board has
 last band also has the cards whose option was deleted on GitHub. The search and filters apply first, and an area with no
 card left to show has no band.
 
-- **A band's heading** has the area's name and counts its tickets that the filters match: open, ready, working, blocked
+- **A band's heading** has the area's name and counts its issues that the filters match: open, ready, working, blocked
   and done, such as `4 open · 1 ready · 2 working · 5 done`. A count of zero is left out. Done are those closed or in
   Done. Of the open ones, a ticket is working while a deck task or an open pull request works it, or its Status is In
   progress or In review. Else it is ready or blocked, as its status line says, or only open.
 - **An epic is an ordinary card** in the band of its own area, wherever its tickets are, and the heading does not count
-  it.
+  it. A pull request or a draft that has a card of its own is in its area's band too, and is not counted.
 - **The columns** are the Status columns, or those of **By readiness**, whose rounds count blockers in every area. Each
   band's Done shows its 3 newest (`finkydeck.laneDoneShown`), with **Show all** for the rest. A Done card you give
   another area also shows in its new band, until you change the View or a filter, or pick another board.
-- **A drop moves a card within its band** and changes only its Status. Dropped on another area's band, the card stays
-  where it was and the board says why.
+- **In the Status columns, a drop moves a card within its band** and changes only its Status. Dropped on another area's
+  band, the card stays where it was and the board says why. The columns of **By readiness** take no drop, in the card's
+  own band or another, and the board shows no message.
 
-On a board with no area field **Group by** does not offer it, and a tab that was grouped by area shows the Status columns.
+On a board with no area field, or whose area field is its Status field, **Group by** does not offer it, and a tab that was
+grouped by area shows the Status columns.
 
 ## Keeping in sync
 

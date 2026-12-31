@@ -5,6 +5,8 @@
 const test = require("node:test");
 const { execFileSync } = require("node:child_process");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { page } = require("./harness-page");
 
@@ -244,6 +246,17 @@ test("the board timings give the size of the message the harness's board is sent
     const off = Number(row.split("│").at(-2)) - Buffer.byteLength(JSON.stringify(toView[0]));
     assert.ok(Math.abs(off) < 8, `${name}: ${off}`);
   }
+});
+
+test("the board timings leave out a grouping the other model does not have, rather than wait for it", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "timings-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const older = fs.readFileSync(path.join(__dirname, "../model.js"), "utf8").replace('["status", "epic", "area"]', '["status", "epic"]');
+  fs.writeFileSync(path.join(dir, "model.js"), older);
+  const printed = execFileSync(process.execPath, [path.join(__dirname, "board-timings.js"), "20", path.join(dir, "model.js")], { encoding: "utf8", timeout: 60000 });
+  assert.match(printed, /│ Epic /);
+  assert.doesNotMatch(printed, /│ Area/);
+  assert.match(printed, /Not in this model: Area, Area, by readiness/);
 });
 
 test("the board timings refuse a count the harness would answer with its own board", () => {

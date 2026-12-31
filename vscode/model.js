@@ -1420,12 +1420,16 @@ function keepsCard(row, f, viewer) {
     && (!f.epic || epicOf(row) === f.epic || ownKey(row) === f.epic);
 }
 
+// Whether the board can be grouped by area. A field that is also the Status cannot: a move in a band would change the
+// card's band with its Status.
+const groupsByArea = (fields) => Boolean(fields && fields.area && fields.area.id !== (fields.status || {}).id);
+
 // A filter the board has no choice for, such as Priority on a board without it, is not offered, so a saved one
-// would hide cards with nothing to say why: it is set aside. So is grouping by area on a board with no area field. The
+// would hide cards with nothing to say why: it is set aside. So is grouping by area on a board that cannot group by it. The
 // rest of the saved filter is in force.
 function filterInForce(saved, rows, fields) {
   const offered = { kind: rows.some(cardKind), priority: optionIds(fields && fields.priority).size, milestone: rows.some((row) => row.milestone), epic: rows.some(epicOf) };
-  return { ...saved, ...(saved.group === "area" && !(fields && fields.area) ? { group: "status" } : {}),
+  return { ...saved, ...(saved.group === "area" && !groupsByArea(fields) ? { group: "status" } : {}),
            ...Object.fromEntries(Object.entries(offered).filter(([, any]) => !any).map(([key]) => [key, ""])) };
 }
 
@@ -1679,12 +1683,12 @@ function bandLayout(all, f, { columns, columnOf, rank, cap, keep }) {
   return { cards: columns.flatMap((c) => c.all), inDone, isDone, place, columnsOf };
 }
 
-// What an area's heading counts of the cards in its band, an epic aside: those done (closed, or in Done), and the open
+// What an area's heading counts of the issues in its band, epics aside (a pull request or a draft is no ticket): those done (closed, or in Done), and the open
 // ones, each of them at most once as worked, ready to start or blocked.
 function areaCounts(cards, place) {
   const counts = { open: 0, ready: 0, working: 0, blocked: 0, done: 0 };
   for (const row of cards) {
-    if (cardKind(row) === "epic") continue;
+    if (row.type !== "ISSUE" || cardKind(row) === "epic") continue;
     const at = place(row);
     counts[at === "done" ? "done" : "open"]++;
     if (at === "working" || at === "ready") counts[at]++;
@@ -1748,7 +1752,8 @@ function epicBands(all, f, { children, epics }, layout) {
  * that a card in one can be opened from a link, and finished lanes stay folded.
  * `badges` is boardBadges' for these rows. `needs` counts the cards whose task needs you among those the other filters
  * match, whether or not the filter's own `needs` then shows only them.
- * `area` says whether the board has an area field, so that its cards' areas are shown and it can be grouped by them.
+ * `area` says whether the board has an area field, so that its cards' areas are shown, and `byArea` whether it can be
+ * grouped by them.
  * @param {any[]} rows @param {any} filter
  * @param {{ fields?: any, viewer?: string | null, doneShown?: number, laneDoneShown?: number, doneStatus?: string, keepSkips?: string[] | null, badges?: Record<string, { needs: boolean }>, keep?: Set<string> }} context
  * A card in `keep` is drawn in its band whatever that band's Done cuts.
@@ -1798,7 +1803,7 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
   return {
     filter: saved, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, done: columns.filter((c) => c.done).map((c) => c.name), subs: subIssues(all, children, statuses, doneStatus, f, viewer, keepSkips),
     blockers: blockerCards(all), repos: distinct((row) => row.repo), needs: needing.length, shown: shown.length, total: all.length, values,
-    area: Boolean(fields && fields.area),
+    area: Boolean(fields && fields.area), byArea: groupsByArea(fields),
   };
 }
 
