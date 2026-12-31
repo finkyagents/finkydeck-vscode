@@ -23,6 +23,7 @@ body { background: var(--vscode-editor-background); overflow: hidden; }
 /* View's choices in one row: the grouping, then its checkboxes level with the select. */
 .controls.view:not([hidden]) { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3) var(--space-5); }
 .view .field { min-width: 140px; }
+.folds { display: flex; gap: var(--space-2); }
 .check { display: flex; align-items: center; gap: var(--space-3); min-height: 26px; cursor: pointer; }
 .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--vscode-checkbox-background, var(--vscode-focusBorder)); }
 .check input:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
@@ -69,6 +70,9 @@ body { background: var(--vscode-editor-background); overflow: hidden; }
 .lane { display: grid; gap: var(--space-2); margin-bottom: var(--space-5); }
 .lane-head { position: sticky; left: 0; display: flex; align-items: center; gap: var(--space-3); max-width: calc(100vw - 2 * var(--space-5));
              padding: var(--space-2) 0; border-bottom: 1px solid var(--line); }
+/* The toggle and the name stay on one line, however long the name. */
+.lane-title { display: flex; align-items: center; gap: var(--space-2); min-width: 0; max-width: 100%; }
+.lane-title .icon-btn { flex: none; }
 .lane-head h2 { font-size: 1em; display: flex; gap: var(--space-2); align-items: baseline; min-width: 0; }
 .lane-head h2 > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .lane-head h2 .link-btn { font: inherit; font-weight: 600; color: inherit; text-align: start; }

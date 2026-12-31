@@ -113,6 +113,7 @@ test("the harness sets a card's area with Undo, puts a refused one back, and kee
   const refused = await opened("?areas=1&area=fail");
   refused.set(docs.id);
   assert.equal((await refused.said(1)).text, "#29's area was not set: GitHub refused the change");
+  await until(() => refused.area() === null); // the notice is up a turn before the board that puts the area back
   assert.equal(refused.area(), null);
 
   const switched = await opened("?areas=1");
@@ -233,6 +234,15 @@ test("the harness's board of 2,000 cards opens, searches and changes its groupin
   assert.deepEqual([all.shown, all.lanes, found.shown, cardsIn(found)[0].number], [2000, null, 1, 1500]);
   assert.ok(grouped.lanes.length > 50 && grouped.folded, "it has many bands, and epics that are finished");
   assert.ok(all.needs, "some of its tasks need you");
+});
+
+test("the harness keeps collapsed bands for the board they are of, and drops a band the board does not have", async () => {
+  const { toView, send } = page("board", "?areas=1");
+  const last = () => toView.filter((m) => m.command === "board").at(-1)?.view;
+  send({ command: "ready", filter: { group: "area", collapsed: { "acme/7": { area: ["area:", "area:gone"] }, "acme/8": { area: ["area:"] } } } });
+  await until(last);
+  assert.deepEqual(Array.from(last().lanes, (/** @type {any} */ lane) => lane.collapsed), [false, false, false, false, true]);
+  assert.deepEqual(JSON.parse(JSON.stringify(last().filter.collapsed)), { "acme/7": { epic: [], area: ["area:"] }, "acme/8": { epic: [], area: ["area:"] } });
 });
 
 test("the board timings give the size of the message the harness's board is sent", async () => {
