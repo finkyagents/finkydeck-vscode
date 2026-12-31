@@ -924,12 +924,15 @@ def run_card(cfg, item, kind, takeover, destination=None, offered=None):
     key, entry, _ = board.locate(item)
     board.allowed_key(cfg, key)
     row = board.decorate(cfg, board.refresh(key, item), entry)
-    login = board.viewer(fresh=True) if seen else me()
-    refusal = seen and offer_refusal(cfg, key, board.read_by(entry), row, kind, seen, login)
-    if refusal:
-        raise Hold(refusal)
-    target = {"key": key, "project_id": entry["project"]["id"], "item_id": item}
-    return task_view(tasks.run_issue(cfg, row, kind, takeover, login, target, guard=not_stopping, destination=destination), cfg)
+    # An offered run asks who is signed in and edits the issue as that account, however long its lookups take.
+    with github.client().one_sign_in() if seen else contextlib.nullcontext():
+        login = board.viewer(fresh=True) if seen else me()
+        refusal = seen and offer_refusal(cfg, key, board.read_by(entry), row, kind, seen, login)
+        if refusal:
+            raise Hold(refusal)
+        target = {"key": key, "project_id": entry["project"]["id"], "item_id": item}
+        task = tasks.run_issue(cfg, row, kind, takeover, login, target, guard=not_stopping, destination=destination)
+    return task_view(task, cfg)
 
 
 def run_ready(cfg, epic, items, budget=None):

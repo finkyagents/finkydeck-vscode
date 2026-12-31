@@ -136,7 +136,8 @@ again, so on a board that large a change of grouping can take a moment.
   can stay open for long, so the board is read again when you press it. If the card has moved, the board's sign-in has
   changed or the run is no longer offered, nothing starts and a notice says why. The deck checks this once more against the card
   as GitHub has it when you confirm, so a change the tab has not read is refused too. It then asks GitHub who is signed in and
-  whether what the card was blocked by is still closed, and starts nothing when GitHub cannot say.
+  whether what the card was blocked by is still closed, and starts nothing when GitHub cannot say. It edits the issue only
+  under the sign-in it asked about: if that changes while the run is being started, the run is refused.
 - **Area:** on a board that [names an area field](#a-tickets-area), focus a card and press `A`, or press its **Area** in the
   drawer, and choose one of the board's areas or **No area**. It shows at once, goes back with the reason if GitHub
   refuses, and has the same **Undo**.
