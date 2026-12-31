@@ -273,8 +273,9 @@ card left to show has no band.
   it. A pull request or a draft that has a card of its own is in its area's band too, and is not counted.
 - **The columns** are the Status columns, or those of **By readiness**, whose rounds count blockers in every area. Each
   band's Done shows its 3 newest (`finkydeck.laneDoneShown`), with **Show all** for the rest.
-- **A drop moves a card within its band** and changes only its Status. Dropped on another area's band, the card stays
-  where it was and the board says why.
+- **In the Status columns, a drop moves a card within its band** and changes only its Status. Dropped on another area's
+  band, the card stays where it was and the board says why. The columns of **By readiness** take no drop, in the card's
+  own band or another, and the board shows no message.
 
 On a board with no area field, or whose area field is its Status field, **Group by** does not offer it, and a tab that was
 grouped by area shows the Status columns.
