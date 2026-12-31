@@ -3130,7 +3130,8 @@ class TasksTest(ProjectTest):
         with self.assertRaises(tools.Hold) as refused:
             tasks.merge(self.cfg, task)
         self.assertEqual(str(refused.exception), "Merging this pull request changes GitHub Actions workflows, which only you do: "
-                         f"{path}. Merge it on GitHub, at https://github.com/o/r/pull/7; the deck finishes the task once it is merged there.")
+                         f"{path}. Merge it on GitHub, at https://github.com/o/r/pull/7, only while its last commit is "
+                         f"{task['pr_head']}; the deck finishes the task once it is merged there.")
         task, = tasks.load_all()
         self.assertEqual(task["state"], "pr_open")
         self.assertNotIn("auto_merge", task)
@@ -3174,6 +3175,41 @@ class TasksTest(ProjectTest):
             with self.assertRaisesRegex(tools.Hold, re.escape(words)):
                 tasks.merge(self.cfg, task)
         self.assertEqual([sent["expectedHeadOid"] for _, sent in self.merges()], [task["pr_head"]] * 2)
+
+    def assert_not_handed_over(self, task, words):
+        """Merge of `task` ends in GitHub's `words`, not in a handoff: its pull request has another head by now."""
+        self.fake.merge_error = words
+        with self.assertRaises(tools.Hold) as refused:
+            tasks.merge(self.cfg, task)
+        self.assertIn(words, str(refused.exception))
+        self.assertNotIn("Merge it on GitHub", str(refused.exception))
+
+    def test_a_head_that_moves_while_the_base_is_fetched_is_not_handed_to_the_owner_to_merge(self):
+        self.record_gits()
+        self.held_workflow_change("origin")
+        task, = tasks.load_all()
+        self.fake.pr_view["headRefOid"] = task["pr_head"]
+        fetch = tasks.fetch
+
+        def push_then_fetch(*args):
+            self.fake.pr_view["headRefOid"] = "0" * 40
+            fetch(*args)
+
+        with patch("deck.tasks.fetch", side_effect=push_then_fetch):
+            self.assert_not_handed_over(task, "Head branch was modified. Review and try the merge again.")
+
+    def test_a_head_that_moves_while_the_merge_is_sent_is_not_handed_to_the_owner_to_merge(self):
+        task = self.open_pr()
+        self.fake.pr_view["headRefOid"] = task["pr_head"]
+        merge_pull = tasks.github.merge_pull
+
+        def push_then_merge(*args, **kwargs):
+            self.fake.pr_view["headRefOid"] = "0" * 40
+            merge_pull(*args, **kwargs)
+
+        with patch("deck.tasks.github.merge_pull", side_effect=push_then_merge):
+            self.assert_not_handed_over(task, "refusing to allow a GitHub App to create or update workflow ci.yml "
+                                        "without workflows permission")
 
     def test_merge_sends_a_workflow_change_that_the_base_already_has(self):
         self.record_gits()
