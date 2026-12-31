@@ -44,6 +44,8 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
   const settingsShown = []; // each view the Settings tab was sent
   /** @type {{ receive: (message: unknown) => unknown, posted: any[] }[]} */
   const panels = []; // each webview panel opened: what hears its messages, and what it was sent
+  /** @type {((event: { key: string }) => void)[]} */
+  const stored = []; // what listens to a change of SecretStorage
   const disposable = () => ({ dispose() {} });
   /** @type {Record<string, any>} */
   const given = {
@@ -131,7 +133,7 @@ function fakeVscode({ remoteName, settings, answer = undefined }) {
       },
     });
   }
-  return { vscode: stand(""), used, commands, shown, handlers, opened, windows, configured, bar, views, settingsShown, panels };
+  return { vscode: stand(""), used, commands, shown, handlers, opened, windows, configured, bar, views, settingsShown, panels, stored };
 }
 
 // activate() on a fresh copy of the extension's modules, with `vscode` the fake and no network. Returns
@@ -195,7 +197,10 @@ async function activate(fake, t, platform = "darwin", deck = undefined, secret =
     extensionPath: path.dirname(EXTENSION),
     extensionUri: { fsPath: path.dirname(EXTENSION) },
     globalStorageUri: { fsPath: path.join(home, "storage") },
-    secrets: { get: secret || (async () => undefined), store: async () => {}, delete: async () => {}, onDidChange: () => ({ dispose() {} }) },
+    secrets: { get: secret || (async () => undefined), store: async () => {}, delete: async () => {}, onDidChange: (/** @type {(event: { key: string }) => void} */ listener) => {
+      fake.stored.push(listener);
+      return { dispose() {} };
+    } },
     globalState: { get: (/** @type {string} */ _key, /** @type {any} */ fallback) => fallback, update: async () => {}, keys: () => [] },
     workspaceState: { get: () => undefined, update: async () => {}, keys: () => [] },
   };
@@ -363,6 +368,45 @@ for (const changed of /** @type {const} */ ([["home", "url"], ["url"], ["home"]]
       assert.ok(request.url.startsWith(`${settings.url}/`), request.url);
       assert.equal(request.bearer, `Bearer ${tokens[home]}`);
     }
+  });
+}
+
+for (const changed of /** @type {const} */ (["url", "home"])) {
+  test(`an action waiting for the token is not sent when finkydeck.${changed} changes and changes back`, async (t) => {
+    const stored = JSON.stringify({ token: "1".repeat(43), label: "vscode-default" });
+    const settings = { ...DEFAULTS, home: "/decks/one" };
+    /** @type {((value: string) => void)[] | null} */
+    let held = null; // the reads of SecretStorage it has yet to answer
+    const secret = async () => held
+      ? /** @type {Promise<string>} */ (new Promise((resolve) => /** @type {((value: string) => void)[]} */ (held).push(resolve)))
+      : stored;
+    const state = { tasks: [], projects: [], runner: { slots: 1, in_use: 0, limits: {}, windows: [] }, deck: { version: "0.3.0", started: 1, pid: 1 } };
+    const fake = fakeVscode({ remoteName: undefined, settings, answer: "Accept" });
+    /** @type {string[]} */
+    const posted = [];
+    await activate(fake, t, "darwin", (route, request) => {
+      if (request && request.method === "POST") posted.push(route);
+      return Response.json(route === "/api/state" ? state : {});
+    }, secret);
+    held = [];
+    // Another window stored a sign-in, so this one reads SecretStorage again for what it sends next.
+    for (const listener of fake.stored) listener({ key: "finkydeck.token:/decks/one" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const others = held.length;
+    const accepting = fake.handlers["finkydeck.accept"]({ id: 7, branch: "deck/7", actions: ["accept"] });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(held.length, others + 1, "the action is waiting for the token");
+    const waiting = held;
+    held = null;
+    const before = settings[changed];
+    for (const value of [changed === "url" ? "http://127.0.0.1:8771" : "/decks/two", before]) {
+      settings[changed] = value;
+      for (const listener of fake.configured) listener({ affectsConfiguration: (section) => `finkydeck.${changed}`.startsWith(section) });
+    }
+    for (const resolve of waiting) resolve(stored);
+    await accepting;
+    assert.deepEqual(posted, []);
+    assert.deepEqual(fake.shown.error, ["Deck #7: The deck settings changed while the sign-in was read, so nothing was sent"]);
   });
 }
 
