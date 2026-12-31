@@ -91,6 +91,12 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   **Clear filters** removes them all, and the search. A filter the board has no choice for, such as
   milestone where no card has one, is not offered. A selection you made for it on another board hides no
   cards here, and applies again on a board that has it.
+- **Filter by area:** on a board that [names an area field](#a-tickets-area), **Filters** also has a checkbox for each
+  area and one for **No area**. Tick as many as you want: a card in any of them shows, if it matches the other filters
+  too. **No area** alone finds the tickets nobody has given one yet. An area the board no longer has, as after someone
+  renames its option on GitHub, is left out of the filter, and a line above the cards names it. Tick the new name, and
+  press **Remove from the filter** to drop the old one. A board with no area field has no such checkboxes, and names the
+  areas it sets aside in the same way. They apply again on a board that has them.
 - **2 need you**, beside the number of cards, counts the cards whose deck task the sidebar lists under **Needs you**:
   it asks you something, is held, has an answer for you, is ready for review or has its pull request open. A task that
   waits for a usage limit or a free slot does not count. The count covers the cards that the search and filters match,

@@ -50,6 +50,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   card dropped in another area's band stays where it was, and the board says why. The columns of **By readiness** take no
   drop. See
   [The board by area](../docs/board.md#the-board-by-area).
+- Filter a board that names an area field by one or several areas, under **Filters**, and by **No area** to find the
+  tickets without one. The other filters and the search still apply, and each area is a selection of its own that you can
+  remove. An area the board no longer has hides no card: a line above the board names it. See
+  [Columns, cards and filters](../docs/board.md#columns-cards-and-filters).
 - The arrow keys move from the focused card to the next one on the board, and pass over a collapsed band. See
   [Acting on a card](../docs/board.md#acting-on-a-card).
 - On a board grouped by epic or area, the arrow in a band's heading collapses it to its heading and counts, and
