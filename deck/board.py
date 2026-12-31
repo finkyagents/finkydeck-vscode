@@ -337,9 +337,10 @@ def allowed_key(cfg, key):
     return key
 
 
-def viewer():
-    """Your GitHub login, for telling your own assignment from someone else's. Read once."""
-    if VIEWER["login"] is None:
+def viewer(fresh=False):
+    """Your GitHub login, for telling your own assignment from someone else's. Read once, and again when `fresh`: you
+    may have signed in as another account since."""
+    if fresh or VIEWER["login"] is None:
         VIEWER["login"] = graphql(VIEWER_QUERY)["viewer"]["login"]
     return VIEWER["login"]
 

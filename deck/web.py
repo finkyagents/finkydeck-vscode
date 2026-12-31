@@ -887,20 +887,30 @@ def ticket_refusal(cfg, row):
     return None
 
 
-def offer_refusal(cfg, key, signin, row, kind, seen):
+def reopened(row):
+    """Why a card's Blocked by line still holds it back on GitHub, or None. The card's blockers are resolved against the
+    deck's copy of the board, so one reopened since still reads as closed there. One GitHub cannot answer for is a Hold."""
+    for blocker in row["flow"]["blockers"]:
+        if github.issue_state(blocker["repo"] or row["repo"], blocker["number"]) != "CLOSED":
+            return f"Issue #{row.get('number')} still waits on what its Blocked by line names"
+    return None
+
+
+def offer_refusal(cfg, key, signin, row, kind, seen, login):
     """Why the run a client offered beside a move (`seen`, seen_of) may not start on the card as just read, or None.
-    The client can only check the deck's copy of the board, which may be older than GitHub."""
+    The client can only check the deck's copy of the board, which may be older than GitHub. `login` is who is signed
+    in now."""
     number = row.get("number")
     if seen["board"] != key:
         return f"Issue #{number} was offered on another board"
-    if (seen.get("signin"), seen.get("viewer")) != (signin, me()):
+    if (seen.get("signin"), seen.get("viewer")) != (signin, login):
         return f"The sign-in for board {key} changed since the run was offered"
     queued = board.status_name(cfg, key, "queued").lower()
     if row.get("status_id") != seen["status_id"] or (row.get("status") or "").lower() != queued:
         return f"Issue #{number} has moved since the run was offered"
     if tasks.label_kind(cfg, row.get("labels") or ()) != kind:
         return f"Issue #{number} no longer offers that run: its kind changed"
-    return ticket_refusal(cfg, row)
+    return ticket_refusal(cfg, row) or reopened(row)
 
 
 def run_card(cfg, item, kind, takeover, destination=None, offered=None):
@@ -914,11 +924,12 @@ def run_card(cfg, item, kind, takeover, destination=None, offered=None):
     key, entry, _ = board.locate(item)
     board.allowed_key(cfg, key)
     row = board.decorate(cfg, board.refresh(key, item), entry)
-    refusal = seen and offer_refusal(cfg, key, board.read_by(entry), row, kind, seen)
+    login = board.viewer(fresh=True) if seen else me()
+    refusal = seen and offer_refusal(cfg, key, board.read_by(entry), row, kind, seen, login)
     if refusal:
         raise Hold(refusal)
     target = {"key": key, "project_id": entry["project"]["id"], "item_id": item}
-    return task_view(tasks.run_issue(cfg, row, kind, takeover, me(), target, guard=not_stopping, destination=destination), cfg)
+    return task_view(tasks.run_issue(cfg, row, kind, takeover, login, target, guard=not_stopping, destination=destination), cfg)
 
 
 def run_ready(cfg, epic, items, budget=None):
