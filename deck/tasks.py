@@ -3684,20 +3684,26 @@ def one_line(cfg, text, task=None):
 
 
 HUNK = re.compile(r"@@ -[0-9,]+ \+([0-9]+)(?:,[0-9]+)? @@")
+RUN = re.compile(r"[ -~]{12,}")  # text in a binary file: shorter runs of printable ASCII turn up in any compressed bytes
 
 
 def scan(cfg, task, title="", body="", head="HEAD"):
     """Where what Accept would push names something on the project's deny list: the pull request's title
     and body, and each commit from the task's base to `head` (the commit Accept pushes): its message, and
-    each path and added line of its own change against its first parent (binary files read as text). Each
-    commit, not only the branch's sum: text one commit adds and a later one removes is still in the history
-    that is pushed. Each place is named, never the text that matched, so the reason, the log and the
-    session's next brief never repeat it."""
+    each path and added line of its own change against its first parent (of a binary file, only the runs of
+    text in it). Each commit, not only the branch's sum: text one commit adds and a later one removes is
+    still in the history that is pushed. Each place is named, never the text that matched, so the reason,
+    the log and the session's next brief never repeat it."""
     patterns = deny_patterns(cfg, task)
     if not patterns:
         return []
     def bad(text):
         return any(pattern.search(text) for pattern in patterns)
+    @functools.cache
+    def binary(blob):
+        # Git's own test of a file's bytes. Not Git's word for the file, which .gitattributes can change: the
+        # branch could then mark a text file as binary, and a short private name in it would pass.
+        return b"\0" in tree_git(cfg, task, "--no-replace-objects", "cat-file", "blob", blob, raw=True, tree=False)[:8000]
     found = text_matches(bad, title, body)
     # --no-replace-objects: git's own objects, the ones a push sends, never a local replacement of them.
     log = tree_git(cfg, task, "--no-replace-objects", "log", "--format=%H%x00%B%x00", f"{task['base']}..{head}", raw=True, tree=False)
@@ -3714,8 +3720,9 @@ def scan(cfg, task, title="", body="", head="HEAD"):
         found += [f"commit {sha[:10]}, the path of file {names.index(name) + 1} in `git diff --name-only {sha[:10]}^ {sha[:10]}`"
                   for name in sorted(hidden)]
         # One diff per commit: a NUL that --text prints from a binary file never runs into the next commit.
-        patch = tree_git(cfg, task, *common, "--text", "-U0", "--src-prefix=a/", "--dst-prefix=b/", raw=True, tree=False)
-        found += added_matches(patch.decode(errors="replace"), bad, f"commit {sha[:10]}", set(names) - hidden)
+        patch = tree_git(cfg, task, *common, "--text", "--full-index", "-U0", "--src-prefix=a/", "--dst-prefix=b/",
+                         raw=True, tree=False)
+        found += added_matches(patch.decode(errors="replace"), bad, f"commit {sha[:10]}", set(names) - hidden, binary)
     return found
 
 
@@ -3734,14 +3741,22 @@ def header_path(line):
     return named.removeprefix("b/")
 
 
-def added_matches(diff, bad, where, shown=()):
-    """`path:line` for each added line of one commit's -U0 diff that `bad` matches. A path is named only
-    when it is in `shown`, git's own list of the commit's paths less the denied ones; any other is `a
-    file`, so a denied name is never printed. Lines are read without their \\r."""
+def bad_line(text, bad, is_binary):
+    """Whether `bad` matches an added line: the whole of it, or in a binary file one of its runs of text. The
+    file is read, through `is_binary`, only when the two differ, so a commit that names nothing reads none."""
+    whole, in_run = bad(text), any(bad(run) for run in RUN.findall(text))
+    return whole if whole == in_run or not is_binary() else in_run
+
+
+def added_matches(diff, bad, where, shown, binary):
+    """`path:line` for each added line of one commit's -U0 --full-index diff that `bad` matches. A path is
+    named only when it is in `shown`, git's own list of the commit's paths less the denied ones; any other
+    is `a file`, so a denied name is never printed. Lines are read without their \\r. `binary` says whether
+    the file's new content, named by its object ID, is binary."""
     # A file's headers run from its `diff --git` line to its first hunk; inside a hunk every line is
     # content with a one-character prefix, so an added line that reads "++ x" ("+++ x" in the diff) is
     # scanned, not taken for a header.
-    found, path, at, in_hunk = [], "", 0, False
+    found, path, blob, at, in_hunk = [], "", "", 0, False
     for line in diff.split("\n"):
         if line.startswith("diff --git "):
             path, in_hunk = "", False
@@ -3752,8 +3767,10 @@ def added_matches(diff, bad, where, shown=()):
             if line.startswith("+++ "):
                 named = header_path(line)
                 path = f"{named}:" if named in shown and not bad(named) else "a file, line "
+            elif line.startswith("index "):  # index <old>..<new>, then the mode when it did not change
+                blob = line.split()[1].partition("..")[2]
         elif line.startswith("+"):
-            if bad(line[1:].rstrip("\r")):
+            if bad_line(line[1:].rstrip("\r"), bad, functools.partial(binary, blob)):
                 found.append(f"{where}, {path}{at}")
             at += 1
     return found

@@ -175,6 +175,19 @@ A match holds the task and names each place: a commit, a `path:line`, a body lin
 text that matched, so the reason, the log and the next brief do not leak it either. **Retry** has a
 session take it out, rewriting the commits it is in.
 
+In a binary file, such as an image or an archive, the scan reads only the runs of 12 or more printable ASCII
+characters in a row, and matches each run by itself. The bytes of an image look like any mix of characters, so somewhere
+in them a pattern of three or four characters nearly always matches, and would hold work that names nothing private. A
+file is binary when there is a zero byte in its first 8,000 bytes, which is Git's own test. A `.gitattributes` that marks a
+text file as binary does not change how it is scanned. In a binary file the scan therefore misses:
+
+- a private string in a run shorter than 12 characters;
+- one that other bytes cut into shorter runs, such as a letter outside ASCII, or the zero bytes that some text encodings put
+  between letters;
+- text in a compressed part of the file, such as a document in a `.zip`, or what a picture shows.
+
+Look at each binary file in the branch yourself before you accept.
+
 The scan also runs for a project that is not public but has a deny list.
 
 `deck.log` says why an Accept, a Merge or another action was refused. Where that reason holds text that matches a deny
