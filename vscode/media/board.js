@@ -53,7 +53,7 @@
   const rowOf = (item) => {
     if (!shown) return null;
     for (const column of shown.view.columns) for (const row of column.rows) if (row.item === item) return row;
-    // Grouped by epic, a board shows cards past Done's board-wide cut.
+    // Grouped by epic or area, a board shows cards past Done's board-wide cut.
     for (const lane of shown.view.lanes || []) for (const column of lane.columns) for (const row of column.rows) if (row.item === item) return row;
     // A card the filter or Done's cut hides can still be opened from its epic's drawer.
     for (const sub of Object.values(shown.view.subs || {})) {
@@ -415,13 +415,13 @@
   // ends. It reports no mouse moves during a drag, so the next one says that it is over.
   document.addEventListener("mousemove", () => dragged && setDragged(""));
 
-  // The key of the epic's band a card is drawn in, "" on a board not grouped by epic.
+  // The key of the band a card is drawn in, "" on a board grouped by Status alone.
   const bandOf = (item) => {
     const band = (shown.view.lanes || []).find((lane) => lane.columns.some((c) => c.rows.some((r) => r.item === item)));
     return band ? band.key : "";
   };
 
-  // A drop changes the Status alone, so another epic's band takes none: it would look like a new parent.
+  // A drop changes the Status alone, so another epic's or area's band takes none: it would look like a new parent or area.
   function dropZone(node, columnId, band) {
     const takes = () => {
       const row = dragged && rowOf(dragged);
@@ -440,9 +440,31 @@
     });
     node.addEventListener("drop", (event) => {
       event.preventDefault();
-      const item = takes() ? dragged : "";
+      if (!takes()) return; // for the band around it to explain (explainDrop)
+      const item = dragged;
       setDragged("");
-      if (item) move(item, columnId);
+      move(item, columnId);
+    });
+  }
+
+  // An area's band takes the drop of another band's card, but only to say why nothing moved: the page is told of no
+  // drop where it took none. Its columns stay unlit.
+  function explainDrop(node, band) {
+    const refused = () => {
+      const row = dragged && rowOf(dragged);
+      return row && row.actions.includes("move") && bandOf(dragged) !== band ? row : null;
+    };
+    node.addEventListener("dragover", (event) => {
+      if (!refused()) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+    });
+    node.addEventListener("drop", (event) => {
+      const row = refused();
+      if (!row) return;
+      event.preventDefault();
+      setDragged("");
+      toast(`${row.number ? `#${row.number}` : "The draft"} did not move: a drop changes only its Status, not its area.`);
     });
   }
 
@@ -612,24 +634,26 @@
   const panel = (name, label, controls) => el("div", { class: `controls ${name}`, id: `${name}-controls`, role: "group", "aria-label": label,
     "data-key": `${name}-controls`, hidden: panelOpen !== name }, controls);
 
-  // How the cards are laid out, whatever the filters choose. Clear filters leaves these.
+  // How the cards are laid out, whatever the filters choose. Clear filters leaves these. A saved choice of Area is kept
+  // for a board that has the field: one without it is laid out by Status (model.boardView).
   function viewControls() {
     const f = filter();
+    const by = f.group === "area" && !shown.view.byArea ? "status" : f.group;
     const group = el("select", { class: "input", "data-key": "view-group",
       // `lanes` is how an older build reads the grouping from the tab's state.
       on: { change: () => setFilter({ group: group.value, lanes: group.value === "epic" }) } },
-      [["status", "Status"], ["epic", "Epic"]].map(([value, text]) => el("option", { value, text })));
-    group.value = f.group;
+      [["status", "Status"], ["epic", "Epic"], ...(shown.view.byArea ? [["area", "Area"]] : [])].map(([value, text]) => el("option", { value, text })));
+    group.value = by;
     const check = (key, label, title, on, change) => {
       const box = el("input", { type: "checkbox", "data-key": `view-${key}`, on: { change: () => change(box.checked) } });
       box.checked = on;
       return el("label", { class: "check", title }, box, el("span", { text: label }));
     };
     return [el("label", { class: "field" }, el("span", { text: "Group by" }), group),
-      f.group === "epic" ? check("readiness", "By readiness",
-        "Inside each epic, columns by when a ticket can start (Working, Ready, Next, then each later round) instead of Status",
+      by !== "status" ? check("readiness", "By readiness",
+        `Inside each ${by}, columns by when a ticket can start (Working, Ready, Next, then each later round) instead of Status`,
         f.readiness, (readiness) => setFilter({ readiness })) : null,
-      check("done", "Show done", `Show the cards in ${doneName()}, and the epics with nothing else. Hiding them changes nothing on GitHub`,
+      check("done", "Show done", `Show the cards in ${doneName()}, and the ${by === "area" ? "areas" : "epics"} with nothing else. Hiding them changes nothing on GitHub`,
         f.showDone, (showDone) => setFilter({ showDone })),
       check("compact", "Compact spacing", "Put the cards closer together. They say the same", f.compact, (compact) => setFilter({ compact }))];
   }
@@ -854,6 +878,28 @@
 
   // --- The page
 
+  // An area's band: its name and its counts, none left out but zeros. By readiness no column takes a drop, so there is
+  // none to explain.
+  function areaNode(lane) {
+    const { name, counts } = lane.area;
+    const node = el("section", { class: "lane", "aria-label": `Area: ${name}` },
+      el("header", { class: "lane-head" }, el("h2", {}, el("span", { title: name, text: name })),
+        laneCount(["open", "ready", "working", "blocked", "done"].map((what) => [counts[what], what]))),
+      laneColumns(lane));
+    if (!lane.columns.some((c) => c.readiness)) explainDrop(node, lane.key);
+    return node;
+  }
+
+  const laneColumns = (lane) => el("div", { class: "columns", "data-readiness": lane.columns.some((c) => c.readiness) || null },
+    lane.columns.filter((c) => !c.hidden).map((c) => columnNode(c, { inLane: true, lane: lane.key })));
+
+  // What a band's heading counts in one line: `counts` as [how many, of what].
+  function laneCount(counts) {
+    const parts = counts.filter(([n]) => n).map(([n, what]) => `${n} ${what}`);
+    // A blocker read later can unblock a ticket, so none of these is a lower bound.
+    return parts.length ? el("span", { class: "lane-count muted", text: parts.join(" · ") + (shown.partial ? " of the cards read" : "") }) : null;
+  }
+
   // One band per epic: its header opens the epic's drawer (the epic is not also a card in it). Epics with
   // nothing outside Done fold into one line after the others, unless the filter shows them.
   function laneNode(lane) {
@@ -869,8 +915,7 @@
           ? [meter(100 * lane.parent.sub.completed / lane.parent.sub.total, { tone: "good", label: "Sub-issues closed" }),
              el("span", { class: "muted", text: `${lane.parent.sub.completed}/${lane.parent.sub.total}` })] : null,
         laneTickets(lane)),
-      el("div", { class: "columns", "data-readiness": lane.columns.some((c) => c.readiness) || null },
-        lane.columns.filter((c) => !c.hidden).map((c) => columnNode(c, { inLane: true, lane: lane.key }))));
+      laneColumns(lane));
     if (lane.depth) node.dataset.depth = String(lane.depth);
     return node;
   }
@@ -879,12 +924,8 @@
   function laneTickets(lane) {
     const t = lane.tickets;
     if (!t || (lane.finished && !(shown.keepGoing || {})[lane.parent.item])) return null;
-    const parts = [[t.ready, "ready"], [t.blocked, "blocked"], [t.guarded, "guarded"], [t.running, "running"]]
-      .filter(([n]) => n).map(([n, what]) => `${n} ${what}`);
-    // A blocker read later can unblock a ticket, so none of these is a lower bound.
-    const read = shown.partial ? " of the cards read" : "";
     return [
-      parts.length ? el("span", { class: "lane-count muted", text: parts.join(" · ") + read }) : null,
+      laneCount([[t.ready, "ready"], [t.blocked, "blocked"], [t.guarded, "guarded"], [t.running, "running"]]),
       el("span", { class: "lane-actions" }, epicActions(lane.parent.item, "lane")),
     ];
   }
@@ -906,7 +947,7 @@
     const nothing = !open.length && !done.length
       ? el("p", { class: "column-empty", text: !v.folded ? `No cards ${hidden ? `outside ${name} ` : ""}match.`
         : shown.partial ? `Every card read of each epic here is in ${name}.` : `Every epic here has all its cards in ${name}.` }) : null;
-    return [...open.map(laneNode), nothing, fold, ...done.map(laneNode)].filter(Boolean);
+    return [...open.map((lane) => (lane.area ? areaNode(lane) : laneNode(lane))), nothing, fold, ...done.map(laneNode)].filter(Boolean);
   }
 
   function render() {
@@ -1012,6 +1053,6 @@
   if (kept.adding) adding = { id: kept.adding.id, draft: kept.adding.draft || {}, errors: {}, busy: false, alert: "" };
   // A later build may have saved a grouping this one does not know. The extension refuses it, so it is
   // dropped here and the tab opens grouped by the key beside it.
-  if (kept.filter && !["status", "epic"].includes(kept.filter.group)) delete kept.filter.group;
+  if (kept.filter && !["status", "epic", "area"].includes(kept.filter.group)) delete kept.filter.group;
   send("ready", kept.filter ? { filter: kept.filter } : {}); // with none, the extension has this board's last View
 })();

@@ -5,6 +5,8 @@
 const test = require("node:test");
 const { execFileSync } = require("node:child_process");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { page } = require("./harness-page");
 
@@ -151,6 +153,22 @@ test("the harness's board has areas on request: a long one, a card without, and 
   assert.deepEqual([large.area, new Set(large.rows.map((/** @type {any} */ r) => r.area)).size], [true, 12]);
 });
 
+test("the harness's boards group by area, each card in the option it names, with No area last where a card has none", async () => {
+  const grouped = async (/** @type {string} */ search) => {
+    const { toView, send } = page("board", search);
+    send({ command: "ready", filter: { group: "area" } });
+    await until(() => toView.some((m) => m.command === "board"));
+    const { view } = toView.find((m) => m.command === "board");
+    for (const lane of view.lanes) {
+      const cards = lane.columns.flatMap((/** @type {any} */ c) => c.rows.map((/** @type {string} */ item) => view.cards[item].area || "No area"));
+      assert.deepEqual(Array.from(new Set(cards)), [lane.area.name]);
+    }
+    return Array.from(view.lanes, (/** @type {any} */ lane) => lane.area.name);
+  };
+  assert.deepEqual(await grouped("?areas=1"), ["Engine", "Docs", "Art", "Documentation, tutorials and translated release notes", "No area"]);
+  assert.equal((await grouped("?cards=2000")).length, 12);
+});
+
 test("the harness's board opens the task on a card it began after the board was read, and refuses a second run", async () => {
   const { harness, send } = page("board");
   send({ command: "run", item: "PVTI_7", kind: "dev" });
@@ -195,6 +213,17 @@ test("the board timings give the size of the message the harness's board is sent
     const off = Number(row.split("│").at(-2)) - Buffer.byteLength(JSON.stringify(toView[0]));
     assert.ok(Math.abs(off) < 8, `${name}: ${off}`);
   }
+});
+
+test("the board timings leave out a grouping the other model does not have, rather than wait for it", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "timings-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const older = fs.readFileSync(path.join(__dirname, "../model.js"), "utf8").replace('["status", "epic", "area"]', '["status", "epic"]');
+  fs.writeFileSync(path.join(dir, "model.js"), older);
+  const printed = execFileSync(process.execPath, [path.join(__dirname, "board-timings.js"), "20", path.join(dir, "model.js")], { encoding: "utf8", timeout: 60000 });
+  assert.match(printed, /│ Epic /);
+  assert.doesNotMatch(printed, /│ Area/);
+  assert.match(printed, /Not in this model: Area, Area, by readiness/);
 });
 
 test("the board timings refuse a count the harness would answer with its own board", () => {

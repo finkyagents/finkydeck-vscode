@@ -34,7 +34,7 @@ function bigBoard(count = 2000, { epics = Math.ceil(count / 20) } = {}) {
     return {
       item: `PVTI_big${n}`, type: "ISSUE", issue_id: `I_big${n}`, number: n, repo: "acme/app", project: "app", title: title(n),
       state: status.name === "Done" ? "CLOSED" : "OPEN", status: status.name, status_id: status.id, priority: priority && priority.name, priority_id: priority && priority.id,
-      size: null, iteration: null, assignees: n % 4 ? [] : ["you"], labels: ["kind:implementation"], milestone: n % 6 ? null : "Beta", area: areas[n % areas.length],
+      size: null, iteration: null, assignees: n % 4 ? [] : ["you"], labels: ["kind:implementation"], milestone: n % 6 ? null : "Beta", area: areas[n % areas.length], area_id: `big-a${n % areas.length + 1}`,
       parent: parent ? { number: parent, title: title(parent), repo: "acme/app" } : null,
       sub: { total: under.length, completed: under.filter((child) => statusOf(child) === 4).length },
       prs: status.name === "Done" ? [{ number: count + n, state: "MERGED", url: `https://github.com/acme/app/pull/${count + n}` }] : [],

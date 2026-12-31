@@ -1380,8 +1380,12 @@ function epicOptions(rows) {
     .sort((a, b) => a.key.localeCompare(b.key, "en", { numeric: true }));
 }
 
-// What the board's cards are grouped by: "status", its columns alone, or "epic", a band of columns per parent epic.
-const GROUPS = ["status", "epic"];
+// What the board's cards are grouped by: "status", its columns alone; "epic", a band of columns per parent epic; or
+// "area", a band per option of the board's area field.
+const GROUPS = ["status", "epic", "area"];
+// An area's band is named by its option's id, and No area's by none, so neither is taken for an epic's or No epic's.
+const AREA = "area:";
+const LANE_KEY = new RegExp(`^${AREA}[\\w-]{0,100}$|^none$|${EPIC_KEY.source}`);
 
 // The board's filter as kept in the webview's state: only known keys, short text. An older build kept the
 // grouping as `lanes`, on or off: that is read where no `group` says better, and still written, so that a
@@ -1393,7 +1397,7 @@ function boardFilter(raw) {
            priority: text("priority"), milestone: text("milestone"), epic: EPIC_KEY.test(text("epic")) ? text("epic") : "",
            group, lanes: group === "epic", allDone: Boolean(raw && raw.allDone === true),
            laneDone: [...new Set((raw && Array.isArray(raw.laneDone) ? raw.laneDone : [])
-             .filter((key) => typeof key === "string" && (key === "none" || EPIC_KEY.test(key))))].slice(0, 100),
+             .filter((key) => typeof key === "string" && LANE_KEY.test(key)))].slice(0, 100),
            finished: Boolean(raw && raw.finished === true), readiness: Boolean(raw && raw.readiness === true),
            showDone: !(raw && raw.showDone === false), compact: Boolean(raw && raw.compact === true), needs: Boolean(raw && raw.needs === true) };
 }
@@ -1416,11 +1420,17 @@ function keepsCard(row, f, viewer) {
     && (!f.epic || epicOf(row) === f.epic || ownKey(row) === f.epic);
 }
 
+// Whether the board can be grouped by area. A field that is also the Status cannot: a move in a band would change the
+// card's band with its Status.
+const groupsByArea = (fields) => Boolean(fields && fields.area && fields.area.id !== (fields.status || {}).id);
+
 // A filter the board has no choice for, such as Priority on a board without it, is not offered, so a saved one
-// would hide cards with nothing to say why: it is set aside. The rest of the saved filter is in force.
+// would hide cards with nothing to say why: it is set aside. So is grouping by area on a board that cannot group by it. The
+// rest of the saved filter is in force.
 function filterInForce(saved, rows, fields) {
   const offered = { kind: rows.some(cardKind), priority: optionIds(fields && fields.priority).size, milestone: rows.some((row) => row.milestone), epic: rows.some(epicOf) };
-  return { ...saved, ...Object.fromEntries(Object.entries(offered).filter(([, any]) => !any).map(([key]) => [key, ""])) };
+  return { ...saved, ...(saved.group === "area" && !groupsByArea(fields) ? { group: "status" } : {}),
+           ...Object.fromEntries(Object.entries(offered).filter(([, any]) => !any).map(([key]) => [key, ""])) };
 }
 
 const newestFirst = (a, b) => String(b.updated || "").localeCompare(String(a.updated || ""));
@@ -1508,12 +1518,12 @@ function epicRun(epic, { rows, fields, filter, viewer }, skips) {
   return runOf(epic, under, filterInForce(boardFilter(filter), all, fields), viewer, skips);
 }
 
-// Grouped by epic and By readiness, an epic's band has these columns in place of the Status ones, each
+// Grouped by epic or area and By readiness, a band has these columns in place of the Status ones, each
 // shown only when it holds a card: what a deck task or an open pull request works; what can start (Ready);
 // what can start once tickets now ready or working close (Next); then each later round, as long as its
 // blockers' blockers go (Round 3 to 5, then Later); what waits on an issue not on this board or on work
 // with no ticket (Waits elsewhere); open issues with no readiness label; parked ones; and Done. A blocker
-// under another epic counts like one under this one.
+// under another epic, or in another area, counts like one of this band.
 const READINESS = [["working", "Working"], ["ready", "Ready"], ["next", "Next"], ["round3", "Round 3"], ["round4", "Round 4"],
                    ["round5", "Round 5"], ["later", "Later"], ["elsewhere", "Waits elsewhere"], ["open", "Not triaged"],
                    ["parked", "Parked"], ["done", "Done"]];
@@ -1616,7 +1626,7 @@ function epicOpen(children, finished) {
   return (key) => open(key, new Set());
 }
 
-// An epic's cards in READINESS columns, each in Priority order (`rank`), then fewest open blockers, then
+// A band's cards in READINESS columns, each in Priority order (`rank`), then fewest open blockers, then
 // number; Done newest first.
 function readinessColumns(cards, { place, rank, band }) {
   const placed = groupBy(cards, place);
@@ -1655,16 +1665,58 @@ function indentEpics(lanes, under) {
   }
 }
 
-// Grouped by epic: a band per parent epic with its progress and its open tickets' counts, and No epic last. An
-// epic that heads a band is not also a card. `f` is the filter; `children`, `epics`, `columns`, `columnOf` and `rank`
-// are boardView's.
-function epicBands(all, f, { children, epics, columns, columnOf, rank, cap }) {
-  const cards = columns.flatMap((c) => c.all);
-  const { order, under } = epicOrder(cards, firstBy(all, ownKey));
+// How a board's cards go into the columns of a band, whatever its bands are. `f` is the filter; `columns`, `columnOf`
+// and `rank` are boardView's. `cards` are those the filter shows, in the order of the columns; `inDone` and `isDone` say
+// whether a card is in a Done column, or is that or closed; `place` is its READINESS column over the whole board; and
+// `columnsOf` lays out one band's cards. No epic (no key) keeps the Status columns.
+function bandLayout(all, f, { columns, columnOf, rank, cap }) {
   const doneIds = new Set(columns.filter((c) => c.done).map((c) => c.id));
   const inDone = (row) => doneIds.has(columnOf(row));
   const isDone = (row) => row.state === "CLOSED" || row.state === "MERGED" || inDone(row);
   const place = readinessOf(all, isDone);
+  const columnsOf = (key, mine) => {
+    const band = { cap, open: f.laneDone.includes(key || "none"), showDone: f.showDone };
+    if (f.readiness && key) return readinessColumns(mine, { place, rank, band });
+    const byColumn = groupBy(mine, columnOf);
+    return columns.map(({ id, name, done }) => bandColumn({ id, name, done }, byColumn.get(id) || [], band));
+  };
+  return { cards: columns.flatMap((c) => c.all), inDone, isDone, place, columnsOf };
+}
+
+// What an area's heading counts of the issues in its band, epics aside (a pull request or a draft is no ticket): those done (closed, or in Done), and the open
+// ones, each of them at most once as worked, ready to start or blocked.
+function areaCounts(cards, place) {
+  const counts = { open: 0, ready: 0, working: 0, blocked: 0, done: 0 };
+  for (const row of cards) {
+    if (row.type !== "ISSUE" || cardKind(row) === "epic") continue;
+    const at = place(row);
+    counts[at === "done" ? "done" : "open"]++;
+    if (at === "working" || at === "ready") counts[at]++;
+    else if (at !== "done" && standing(row) === "blocked") counts.blocked++;
+  }
+  return counts;
+}
+
+// Grouped by area: a band per option of the board's area field, in the field's own order, then No area, which also has
+// the cards whose option the field no longer has. Each has its name and counts in `area`; one with no card to show is
+// left out. An epic is a card in the band of its own area. `layout` is what boardView gives bandLayout.
+function areaBands(all, f, area, layout) {
+  const { cards, place, columnsOf } = bandLayout(all, f, layout);
+  const names = new Map([...((area && area.options) || []).map((o) => [AREA + o.id, o.name]), [AREA, "No area"]]);
+  const keyOf = (row) => (names.has(AREA + row.area_id) ? AREA + row.area_id : AREA);
+  const held = groupBy(cards, keyOf);
+  const heading = (key) => ({ name: names.get(key), counts: areaCounts(held.get(key) || [], place) });
+  const bands = bandsBy(cards, { keyOf, order: [...names.keys()], heading, holds: () => true }, columnsOf);
+  const lanes = bands.filter((band) => band.columns.some((c) => c.total && !c.hidden))
+    .map(({ parent, ...band }) => ({ ...band, parent: null, area: parent, depth: 0, finished: false, tickets: null }));
+  return { lanes, folded: 0 };
+}
+
+// Grouped by epic: a band per parent epic with its progress and its open tickets' counts, and No epic last. An
+// epic that heads a band is not also a card. `f` is the filter; `children`, `epics` and `layout` are boardView's.
+function epicBands(all, f, { children, epics }, layout) {
+  const { cards, inDone, isDone, columnsOf } = bandLayout(all, f, layout);
+  const { order, under } = epicOrder(cards, firstBy(all, ownKey));
   // By readiness, a card is finished by its Done column's rule (closed, or in Done); else by Status.
   const finished = f.readiness ? isDone : inDone;
   const isOpen = epicOpen(children, finished);
@@ -1677,14 +1729,8 @@ function epicBands(all, f, { children, epics, columns, columnOf, rank, cap }) {
     const epic = epicRows.get(key);
     return { ...epics.get(key), item: epic ? epic.item : null, sub: epic ? epic.sub : null };
   };
-  const columnsOf = (key, mine) => {
-    const band = { cap, open: f.laneDone.includes(key || "none"), showDone: f.showDone };
-    if (f.readiness && key) return readinessColumns(mine, { place, rank, band });
-    const byColumn = groupBy(mine, columnOf);
-    return columns.map(({ id, name, done }) => bandColumn({ id, name, done }, byColumn.get(id) || [], band));
-  };
   const bands = bandsBy(cards, { keyOf: epicOf, order, heading, holds }, columnsOf).map((band) => ({
-    ...band, depth: 0,
+    ...band, area: null, depth: 0,
     finished: band.parent ? !isOpen(band.key) : false,  // No epic is not an epic: it never folds
     tickets: band.parent && band.parent.item ? laneTickets(children.get(band.key) || []) : null,
   }));
@@ -1699,13 +1745,15 @@ function epicBands(all, f, { children, epics, columns, columnOf, rank, cap }) {
  * newest (finkydeck.doneShown) unless allDone. Grouped by epic, each column is split by parent epic too, from
  * all the cards, not Done's cut: each lane's Done shows its `laneDoneShown` newest unless its key is in
  * laneDone; an epic that heads a lane is not also a card; and a lane with nothing outside Done is folded
- * away (counted in `folded`) unless `finished`, or the filter names one epic.
+ * away (counted in `folded`) unless `finished`, or the filter names one epic. Grouped by area, the lanes are the
+ * area field's options (areaBands), with the same cut of Done, and none is folded.
  * `doneStatus` is the Status a merge sets on this board (the deck's done_status), where a closed issue belongs: its
  * column is a Done one, as is one named Done. `done` names them. With showDone off they are still sent, `hidden`, so
  * that a card in one can be opened from a link, and finished lanes stay folded.
  * `badges` is boardBadges' for these rows. `needs` counts the cards whose task needs you among those the other filters
  * match, whether or not the filter's own `needs` then shows only them.
- * `area` says whether the board has an area field, so that its cards' areas are shown.
+ * `area` says whether the board has an area field, so that its cards' areas are shown, and `byArea` whether it can be
+ * grouped by them.
  * @param {any[]} rows @param {any} filter
  * @param {{ fields?: any, viewer?: string | null, doneShown?: number, laneDoneShown?: number, doneStatus?: string, keepSkips?: string[] | null, badges?: Record<string, { needs: boolean }> }} context
  */
@@ -1748,11 +1796,13 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
     return { id: column.id, name: column.name, done, hidden: done && !f.showDone, total: cards.length, more: cut ? cards.length - cap : 0, shown: cap,
              rows: cut ? cards.slice(0, cap) : cards, all: cards };
   });
-  const { lanes, folded } = f.group === "epic" ? epicBands(all, f, { children, epics, columns, columnOf, rank, cap: laneCap }) : { lanes: null, folded: 0 };
+  const layout = { columns, columnOf, rank, cap: laneCap };
+  const { lanes, folded } = f.group === "epic" ? epicBands(all, f, { children, epics }, layout)
+    : f.group === "area" ? areaBands(all, f, fields.area, layout) : { lanes: null, folded: 0 };
   return {
     filter: saved, columns: columns.map(({ all: _all, ...column }) => column), lanes, folded, done: columns.filter((c) => c.done).map((c) => c.name), subs: subIssues(all, children, statuses, doneStatus, f, viewer, keepSkips),
     blockers: blockerCards(all), repos: distinct((row) => row.repo), needs: needing.length, shown: shown.length, total: all.length, values,
-    area: Boolean(fields && fields.area),
+    area: Boolean(fields && fields.area), byArea: groupsByArea(fields),
   };
 }
 

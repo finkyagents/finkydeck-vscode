@@ -986,7 +986,99 @@ test("tickets of two repositories that share a number are cut at Run ready's cap
   }
 });
 
-const GROUPINGS = [{}, { group: "epic" }, { group: "epic", readiness: true }, { group: "epic", showDone: false }, { group: "epic", finished: true, q: "tiles" }];
+// A board with an area field of four options in an order of their own, and cards in the options `areas` gives by id.
+const areaBoard = { ...fields, area: { id: "A1", name: "Area", options: [["a-eng", "Engine"], ["a-docs", "Docs"], ["a-art", "Art"], ["a-web", "Website"]].map(([id, name]) => ({ id, name })) } };
+const placed = (/** @type {string | null} */ id, /** @type {any} */ row) => ({ ...row, area_id: id, area: id && (areaBoard.area.options.find((o) => o.id === id) || { name: "Gone" }).name });
+const finishedCard = { status_id: "s-done", status: "Done", state: "CLOSED" };
+const byArea = (/** @type {any[]} */ rows, /** @type {any} */ filter = {}, /** @type {any} */ context = {}) => /** @type {any} */ (
+  model.boardView(rows, { group: "area", ...filter }, { fields: areaBoard, ...context }));
+const bands = (/** @type {any} */ view) => view.lanes.map((/** @type {any} */ l) => [l.area.name, l.columns.filter((/** @type {any} */ c) => !c.hidden).flatMap((/** @type {any} */ c) => c.rows).map((/** @type {any} */ r) => r.number)]);
+
+test("by area, bands follow the field's own order with No area last, and no card is lost or an empty band shown", () => {
+  const rows = [placed("a-docs", card(1)), placed(null, card(2)), placed("a-eng", card(3, { status_id: "s-prog" })), placed("a-deleted", card(4)), placed("a-docs", card(5)),
+                placed("a-art", card(6, finishedCard)), card(7)]; // #7 as a deck that sends no area has it
+  const view = byArea(rows);
+  assert.deepEqual(bands(view), [["Engine", [3]], ["Docs", [5, 1]], ["Art", [6]], ["No area", [7, 4, 2]]]);
+  assert.deepEqual(view.lanes[0].columns.map((/** @type {any} */ c) => c.name), ["Backlog", "Ready", "In progress", "Done"]);
+  assert.equal(view.folded, 0, "an area is never finished: it does not fold");
+  // Filters come first: a band they leave nothing in goes, and so does one with nothing outside a hidden Done.
+  assert.deepEqual(bands(byArea(rows, { q: "#5" })), [["Docs", [5]]]);
+  assert.deepEqual(bands(byArea(rows, { showDone: false })), [["Engine", [3]], ["Docs", [5, 1]], ["No area", [7, 4, 2]]]);
+  assert.deepEqual(byArea([]).lanes, []);
+  // Every option of the field deleted, or none made yet: all the cards are in No area.
+  assert.deepEqual(bands(byArea(rows, {}, { fields: { ...fields, area: { id: "A1", name: "Area", options: [] } } })), [["No area", [7, 5, 4, 2, 1, 3, 6]]]);
+});
+
+test("a board without an area field is not grouped by area, and a saved choice of it waits for one that has it", () => {
+  const rows = [card(1), card(2, { status_id: "s-prog" })];
+  const view = model.boardView(rows, { group: "area", readiness: true }, { fields });
+  assert.deepEqual([view.lanes, view.filter.group], [null, "area"]);
+  assert.deepEqual(view.columns, model.boardView(rows, {}, { fields }).columns);
+  assert.deepEqual(model.boardDisplay({ group: "area" }).lanes, false, "an older build opens it by Status");
+  assert.equal(/** @type {any} */ (model.boardMessage({ command: "filter", filter: { group: "area" } }, { rows, fields })).filter.group, "area");
+});
+
+test("a board whose area field is its Status field is not grouped by area", () => {
+  const rows = [card(1), card(2, { status_id: "s-prog" })];
+  const same = { ...fields, area: fields.status };
+  const view = model.boardView(rows, { group: "area" }, { fields: same });
+  assert.deepEqual([view.lanes, view.byArea, view.area, view.filter.group], [null, false, true, "area"]);
+  assert.deepEqual(view.columns, model.boardView(rows, {}, { fields: same }).columns);
+  assert.equal(byArea(rows).byArea, true);
+});
+
+test("an area's heading counts issues alone: a pull request or a draft is a card in the band and no ticket", () => {
+  const rows = [card(1), card(2, { type: "PULL_REQUEST", state: "MERGED", status: "Done", status_id: "s-done" }),
+                card(3, { type: "PULL_REQUEST" }), card(4, { type: "DRAFT_ISSUE" })].map((row) => placed("a-eng", row));
+  for (const readiness of [false, true]) {
+    const [engine] = byArea(rows, { readiness }).lanes;
+    assert.deepEqual(engine.area.counts, { open: 1, ready: 0, working: 0, blocked: 0, done: 0 }, `readiness ${readiness}`);
+    assert.equal(engine.columns.reduce((/** @type {number} */ n, /** @type {any} */ c) => n + c.rows.length, 0), 4);
+  }
+});
+
+test("an epic is a card in the band of its own area, under none of its tickets' areas, and is not counted in the heading", () => {
+  const blockedBy = (/** @type {number} */ number) => flow("blocked", { blockers: [{ number, state: "OPEN" }] });
+  const parent = { number: 1, title: "One" };
+  const rows = [placed("a-art", card(1, { sub: { total: 7, completed: 2 } })), placed("a-eng", card(9, { parent, sub: { total: 1, completed: 1 }, ...finishedCard })),
+                placed("a-eng", card(2, { parent, flow: flow("ready") })), placed("a-eng", card(3, { parent, flow: blockedBy(2) })),
+                placed("a-eng", card(4, { flow: flow("ready"), task: { id: 7, state: "working" } })), placed("a-eng", card(5, { flow: blockedBy(99), status: "In progress", status_id: "s-prog" })),
+                placed("a-eng", card(6, { flow: flow("") })), placed("a-eng", card(7, finishedCard)), placed("a-eng", card(8, { state: "CLOSED" }))];
+  for (const readiness of [false, true]) {
+    const [engine, art] = byArea(rows, { readiness }).lanes;
+    // A closed issue is done whatever its Status, and one in progress is worked, though something still blocks it.
+    assert.deepEqual(engine.area, { name: "Engine", counts: { open: 5, ready: 1, working: 2, blocked: 1, done: 2 } }, `readiness ${readiness}`);
+    assert.deepEqual([art.area.name, Object.values(art.area.counts), art.columns.flatMap((/** @type {any} */ c) => c.rows).map((/** @type {any} */ r) => r.number)], ["Art", [0, 0, 0, 0, 0], [1]]);
+    assert.ok(engine.columns.some((/** @type {any} */ c) => c.rows.some((/** @type {any} */ r) => r.number === 9)), "a sub-epic is a card too");
+  }
+});
+
+test("an area's band by readiness counts rounds over the whole board, in No area too", () => {
+  const after = (/** @type {number} */ number) => flow("blocked", { blockers: [{ number, state: "OPEN" }] });
+  const rows = [placed("a-eng", card(1, { flow: flow("ready") })), placed("a-docs", card(2, { flow: after(1) })), placed("a-art", card(3, { flow: after(2) })),
+                placed(null, card(4, { flow: after(3) }))];
+  const columns = (/** @type {any} */ view) => view.lanes.map((/** @type {any} */ l) => [l.area.name, l.columns.map((/** @type {any} */ c) => c.name)]);
+  assert.deepEqual(columns(byArea(rows, { readiness: true })), [["Engine", ["Ready"]], ["Docs", ["Next"]], ["Art", ["Round 3"]], ["No area", ["Round 4"]]]);
+  assert.deepEqual(columns(byArea(rows, { readiness: true, q: "#4" })), [["No area", ["Round 4"]]], "a blocker the search hides still counts");
+});
+
+test("Done in an area's band shows its three newest until that band alone is shown whole", () => {
+  const rows = ["a-eng", "a-docs", null].flatMap((id, band) => [1, 2, 3, 4, 5].map((n) => placed(id, card(band * 5 + n, finishedCard))));
+  const done = (/** @type {any} */ view) => view.lanes.map((/** @type {any} */ l) => l.columns.at(-1)).map((/** @type {any} */ c) => [c.rows.map((/** @type {any} */ r) => r.number), c.more, c.total]);
+  for (const readiness of [false, true]) {
+    const view = byArea(rows, { readiness });
+    assert.deepEqual(done(view), [[[5, 4, 3], 2, 5], [[10, 9, 8], 2, 5], [[15, 14, 13], 2, 5]]);
+    assert.equal(view.lanes[0].area.counts.done, 5);
+    for (const lane of [0, 2]) {
+      const open = done(byArea(rows, { readiness, laneDone: [view.lanes[lane].key] })); // as Show all sends it
+      assert.deepEqual(open.map(([shown]) => shown.length), [0, 1, 2].map((n) => (n === lane ? 5 : 3)));
+    }
+    assert.deepEqual(done(byArea(rows, { readiness }, { laneDoneShown: 1 })).map(([shown]) => shown.length), [1, 1, 1]);
+  }
+});
+
+const GROUPINGS = [{}, { group: "epic" }, { group: "epic", readiness: true }, { group: "epic", showDone: false }, { group: "epic", finished: true, q: "tiles" },
+                   { group: "area" }, { group: "area", readiness: true }];
 
 // How many elements `run` reads of all the arrays it goes through, with a loop or an array's own method. One that stops
 // early counts whole.
