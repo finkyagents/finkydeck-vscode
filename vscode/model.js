@@ -1402,14 +1402,18 @@ function collapsedBands(raw) {
     .filter(([, { epic, area }]) => epic.length || area.length).slice(-COLLAPSED_BOARDS));
 }
 
-// The board's filter as kept in the webview's state: only known keys, short text. An older build kept the
-// grouping as `lanes`, on or off: that is read where no `group` says better, and still written, so that a
-// tab saved by this build opens grouped the same in that one.
+// Not cut short, as a part of an area's name would match none.
+const areaNames = (raw) => [...new Set((Array.isArray(raw) ? raw : []).filter((name) => typeof name === "string"))].slice(-500);
+
+// The board's filter as kept in the webview's state: only known keys, short text. `area` is a list of areas by name, ""
+// for No area; the other filters hold one value each. An older build kept the grouping as `lanes`, on or off: that is
+// read where no `group` says better, and still written, so that a tab saved by this build opens grouped the same in that
+// one.
 function boardFilter(raw) {
   const text = (key) => (raw && typeof raw[key] === "string" ? raw[key].trim().slice(0, 200) : "");
   const group = raw && GROUPS.includes(raw.group) ? raw.group : raw && raw.lanes === true ? "epic" : "status";
   return { q: text("q"), assignee: ASSIGNEES.includes(text("assignee")) ? text("assignee") : "", kind: text("kind"),
-           priority: text("priority"), milestone: text("milestone"), epic: EPIC_KEY.test(text("epic")) ? text("epic") : "",
+           priority: text("priority"), area: areaNames(raw && raw.area), milestone: text("milestone"), epic: EPIC_KEY.test(text("epic")) ? text("epic") : "",
            group, lanes: group === "epic", allDone: Boolean(raw && raw.allDone === true),
            laneDone: laneKeys(raw && raw.laneDone).slice(0, 100), collapsed: collapsedBands(raw && raw.collapsed),
            finished: Boolean(raw && raw.finished === true), readiness: Boolean(raw && raw.readiness === true),
@@ -1430,6 +1434,7 @@ function keepsCard(row, f, viewer) {
     && (f.assignee !== "unassigned" || !assignees.length)
     && (!f.kind || cardKind(row) === f.kind)
     && (!f.priority || row.priority === f.priority)
+    && (!f.inArea || f.inArea(row))
     && (!f.milestone || row.milestone === f.milestone)
     && (!f.epic || epicOf(row) === f.epic || ownKey(row) === f.epic);
 }
@@ -1438,12 +1443,23 @@ function keepsCard(row, f, viewer) {
 // a band would change the card's band with its Status.
 const groupsByArea = (fields) => Boolean(fields && fields.area && fields.area.id !== (fields.status || {}).id);
 
+// Whether a card is in one of the areas `names`, of those the board's area field offers, or null where it offers none of
+// them. A card is told by its option's id, as its name may be from before a rename, and one whose option was deleted is in
+// No area, as in the bands.
+function areaFilter(names, area) {
+  if (!area) return null;
+  const known = optionIds(area);
+  const wanted = new Set((area.options || []).filter((o) => names.includes(o.name)).map((o) => o.id));
+  if (names.includes("")) wanted.add(null);
+  return wanted.size ? (row) => wanted.has(known.has(row.area_id) ? row.area_id : null) : null;
+}
+
 // A filter the board has no choice for, such as Priority on a board without it, is not offered, so a saved one
-// would hide cards with nothing to say why: it is set aside. So is grouping by area on a board that cannot group by it. The
-// rest of the saved filter is in force.
+// would hide cards with nothing to say why: it is set aside. So is each area it does not offer, which media/board.js names
+// above the board, and grouping by area on a board that cannot group by it. The rest of the saved filter is in force.
 function filterInForce(saved, rows, fields) {
   const offered = { kind: rows.some(cardKind), priority: optionIds(fields && fields.priority).size, milestone: rows.some((row) => row.milestone), epic: rows.some(epicOf) };
-  return { ...saved, ...(saved.group === "area" && !groupsByArea(fields) ? { group: "status" } : {}),
+  return { ...saved, inArea: areaFilter(saved.area, fields && fields.area), ...(saved.group === "area" && !groupsByArea(fields) ? { group: "status" } : {}),
            ...Object.fromEntries(Object.entries(offered).filter(([, any]) => !any).map(([key]) => [key, ""])) };
 }
 
@@ -1805,7 +1821,7 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
     return [key, { key, repo, number: parent.number, title: String(parent.title || ""), label: epicLabel(repo, parent.number, many) }];
   }));
   const distinct = (pick) => [...new Set(all.map(pick).filter(Boolean))].sort();
-  const values = { kind: distinct(cardKind), priority: priorities, milestone: distinct((row) => row.milestone),
+  const values = { kind: distinct(cardKind), priority: priorities, area: [...new Set(((fields && fields.area && fields.area.options) || []).map((o) => o.name))], milestone: distinct((row) => row.milestone),
                    epic: [...epics.values()].sort((a, b) => byKey(a.key, b.key)) };
   // The filter handed back is the saved one, which the webview builds each change on, so a selection set aside here
   // comes back with the choices.
