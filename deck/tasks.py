@@ -3716,9 +3716,10 @@ def scan(cfg, task, title="", body="", head="HEAD"):
         found += [f"commit {sha[:10]}, the path of file {names.index(name) + 1} in `git diff --name-only {sha[:10]}^ {sha[:10]}`"
                   for name in sorted(hidden)]
         # One diff per commit: a NUL that --text prints from a binary file never runs into the next commit.
-        patch = tree_git(cfg, task, *common, "--text", "--full-index", "-U0", "--src-prefix=a/", "--dst-prefix=b/",
-                         raw=True, tree=False)
-        found += added_matches(patch.decode(errors="replace"), bad, f"commit {sha[:10]}", set(names) - hidden, binary)
+        patch = tree_git(cfg, task, *common, "--text", "-U0", "--src-prefix=a/", "--dst-prefix=b/", raw=True, tree=False)
+        # surrogateescape keeps a path's own bytes, which git is asked about by name.
+        found += added_matches(patch.decode(errors="surrogateescape"), bad, f"commit {sha[:10]}", set(names) - hidden,
+                               functools.partial(binary, sha))
     return found
 
 
@@ -3730,42 +3731,49 @@ def text_matches(bad, title, body, whose="the pull request's"):
 
 def header_path(line):
     """The path a diff's `+++ b/<path>` header names: git quotes one with unusual characters, C style, and
-    ends one that holds a space with a tab."""
+    ends one that holds a space with a tab. Bytes that are not UTF-8 stay as surrogates."""
     named = line[4:].rstrip("\t")
     if named.startswith('"') and named.endswith('"'):
-        named = codecs.escape_decode(named[1:-1].encode())[0].decode(errors="replace")
+        quoted = named[1:-1].encode(errors="surrogateescape")
+        named = codecs.escape_decode(quoted)[0].decode(errors="surrogateescape")
     return named.removeprefix("b/")
 
 
 def binary_files(cfg, task):
-    """A test for whether Git calls the file at `path`, whose content is `blob`, binary, by the .gitattributes of
-    the task's base. Not by the branch's own: it could mark a text file binary, and a short private name in it
+    """A test for whether Git calls the file at `path` in the commit `sha` binary, by the .gitattributes of the
+    task's base. Not by the branch's own: it could mark a text file binary, and a short private name in it
     would pass."""
     @functools.cache
     def own():  # has no info/attributes, which a session can write in the project's repository
         return own_repository(task, cfg["projects"][task["project"]])
 
+    def git(*args):  # precomposeunicode: git on macOS would otherwise change the bytes of a path it is given
+        return tools.run(["git", f"--git-dir={own()}", *SAFE, "--no-replace-objects", "-c", f"core.attributesFile={os.devnull}",
+                          "-c", "core.precomposeunicode=false", f"--attr-source={task['base']}", *args], folder(task), raw=True,
+                         shown=f"git {args[0]}")
+
     @functools.cache
-    def binary(path, blob):
-        asked = tools.run(["git", f"--git-dir={own()}", *SAFE, "--no-replace-objects", "-c", f"core.attributesFile={os.devnull}",
-                           f"--attr-source={task['base']}", "check-attr", "-z", "diff", "--", path], folder(task), raw=True)
-        declared = asked.split(b"\0")[2]  # path, attribute, value
-        if declared in (b"set", b"unset"):  # `binary` and `-diff` unset it
-            return declared == b"unset"
-        # Git's own test of a file's bytes.
-        return b"\0" in tree_git(cfg, task, "--no-replace-objects", "cat-file", "blob", blob, raw=True, tree=False)[:8000]
+    def empty():  # the tree with nothing in it: git's standard input is empty
+        return git("hash-object", "-t", "tree", "--stdin").decode("ascii").strip()
+
+    @functools.cache
+    def binary(sha, path):
+        # Against the empty tree, so only what the commit holds counts, not what it replaced. git counts no lines
+        # of a binary file. Its own answer: check-attr prints a diff driver named `unset` as it does `-diff`.
+        counted = git("diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", empty(), sha, "--", f":(literal){path}")
+        return counted.startswith(b"-\t-\t")
     return binary
 
 
 def added_matches(diff, bad, where, shown, binary):
-    """`path:line` for each added line of one commit's -U0 --full-index diff that `bad` matches. A path is
-    named only when it is in `shown`, git's own list of the commit's paths less the denied ones; any other
-    is `a file`, so a denied name is never printed. Lines are read without their \\r. Of a file that `binary`
-    says is one, given its path and its new content's object ID, `bad` is given only the runs of text."""
+    """`path:line` for each added line of one commit's -U0 diff that `bad` matches. A path is named only when
+    it is in `shown`, git's own list of the commit's paths less the denied ones, and is UTF-8; any other is
+    `a file`, so a denied name is never printed. Lines are read without their \\r. Of a file that `binary` says
+    is one, given its path, `bad` is given only the runs of text."""
     # A file's headers run from its `diff --git` line to its first hunk; inside a hunk every line is
     # content with a one-character prefix, so an added line that reads "++ x" ("+++ x" in the diff) is
     # scanned, not taken for a header.
-    found, path, named, blob, linked, at, in_hunk = [], "", "", "", False, 0, False
+    found, path, named, linked, at, in_hunk = [], "", "", False, 0, False
     for line in diff.split("\n"):
         if line.startswith("diff --git "):
             path, linked, in_hunk = "", False, False
@@ -3775,14 +3783,15 @@ def added_matches(diff, bad, where, shown, binary):
         elif not in_hunk:
             if line.startswith("+++ "):
                 named = header_path(line)
-                path = f"{named}:" if named in shown and not bad(named) else "a file, line "
-            elif line.startswith("index "):  # index <old>..<new>, then the mode when it did not change
-                blob = line.split()[1].partition("..")[2]
-            # A symbolic link or a submodule: Git reads it as text whatever its attributes, and a submodule has no blob.
-            linked = linked or line.endswith((" 120000", " 160000"))
+                printable = named == named.encode(errors="replace").decode()  # no bytes that are not UTF-8
+                path = f"{named}:" if printable and named in shown and not bad(named) else "a file, line "
+            # A symbolic link or a submodule, which git reads as text whatever its attributes. Its mode is read from
+            # the headers that give it alone: a `rename to` header ends with a name.
+            elif line.startswith(("new file mode ", "new mode ", "index ")):
+                linked = linked or line.endswith((" 120000", " 160000"))
         elif line.startswith("+"):
-            text = line[1:].rstrip("\r")
-            if any(map(bad, RUN.findall(text) if not linked and binary(named, blob) else [text])):
+            text = line[1:].rstrip("\r").encode(errors="surrogateescape").decode(errors="replace")
+            if any(map(bad, RUN.findall(text) if not linked and binary(named) else [text])):
                 found.append(f"{where}, {path}{at}")
             at += 1
     return found

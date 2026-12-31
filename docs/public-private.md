@@ -182,7 +182,8 @@ in them a pattern of three or four characters nearly always matches, and would h
 A file is binary when Git calls it binary:
 
 - a `.gitattributes` marks it `binary` or `-diff`;
-- or nothing there marks it `diff` or `-diff`, and there is a zero byte in its first 8,000 bytes.
+- or nothing there marks it `diff` or `-diff`, and there is a zero byte in its first 8,000 bytes. A named diff driver, such as `diff=word`, counts
+  as neither, unless your own Git configuration makes that driver binary.
 
 The `.gitattributes` that count are those of the base branch, as the task last took it. One that the branch adds or changes, and the
 clone's `.git/info/attributes`, do not change how a file is scanned. A link and a submodule are read as text.
