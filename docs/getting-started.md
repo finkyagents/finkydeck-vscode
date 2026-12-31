@@ -184,7 +184,7 @@ Nothing is lost while a task is held. Fix what the reason names, then press **Re
 | *The branch changes GitHub Actions workflows, which only you push* | Run the `git push` it names, then **Retry** and **Accept** |
 | *The branch is behind …, which has since changed GitHub Actions workflows* | The same: run the `git push` it names, then **Retry** and **Accept**. The task changed no workflow, but GitHub takes a new branch without the base's change as one that does |
 | *GitHub refused the push over GitHub Actions workflows* | The same `git push`, then **Retry** and **Accept** |
-| *Merging this pull request changes GitHub Actions workflows, which only you do* | Merge the pull request on GitHub, at the address it gives. The deck sees the merge within five minutes and finishes the task, with no **Retry** |
+| *Merging this pull request changes GitHub Actions workflows, which only you do* | Merge the pull request on GitHub, at the address it gives, if its last commit is still the one the reason names. The deck sees the merge within five minutes and finishes the task, with no **Retry** |
 | *has no deny list* | [Write the project's deny list](public-private.md#the-deny-list) |
 
 **FinkyDeck: Show the deck's log** has the rest. [Settings](settings.md) explains each setting, and

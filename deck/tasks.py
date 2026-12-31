@@ -4184,14 +4184,13 @@ def merge(cfg, task):
     try:
         if pull.get("mergeable") == "CONFLICTING":
             raise Hold("GitHub reports merge conflicts")
-        if changed := pull_workflows(cfg, task, pull):
-            raise Hold(owner_merges(task, changed))
+        if (changed := pull_workflows(cfg, task, pull)) and (why := owner_merges(task, changed)):
+            raise Hold(why)
         merge_pull(task, cfg["projects"][task["project"]], pull, message)
     except Hold as error:
         refused = WORKFLOW_REFUSED.search(error.said or str(error))
-        # Only the commit the deck pushed is handed over: what was added since has not been accepted.
-        if refused and pull.get("headRefOid") == task.get("pr_head"):
-            raise Hold(owner_merges(task, [refused[1]] if refused[1] else [])) from error
+        if refused and (why := owner_merges(task, [refused[1]] if refused[1] else [])):
+            raise Hold(why) from error
         # Words for a pull request that conflicts with its base; failing checks or a protected branch
         # make it not mergeable too, and Resolve would not help them.
         if re.search(r"cannot be cleanly created|merge conflicts?\b", str(error), re.IGNORECASE):
@@ -4228,9 +4227,14 @@ def pull_workflows(cfg, task, pull):
 
 
 def owner_merges(task, workflows):
-    """Why Merge leaves the pull request to the owner. The task stays on it, where the poll finds it merged."""
+    """Why Merge leaves the pull request to the owner. The task stays on it, where the poll finds it merged. "" when its
+    head is not the commit the deck pushed, as only that one has been accepted: it is read again here, because a push
+    may have landed since Merge first read it."""
+    head = task.get("pr_head")
+    if not head or github.pull(task["pr"]).get("headRefOid") != head:
+        return ""
     return (f"Merging this pull request changes GitHub Actions workflows, which only you do{named(workflows)}. Merge it on "
-            f"GitHub, at {task['pr']}; the deck finishes the task once it is merged there.")
+            f"GitHub, at {task['pr']}, only while its last commit is {head}; the deck finishes the task once it is merged there.")
 
 
 def checked_message(cfg, task, pull):
