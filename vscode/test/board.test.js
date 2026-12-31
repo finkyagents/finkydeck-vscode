@@ -1550,6 +1550,13 @@ test("grouped by area, a card moves in its own area's band, and a drop on anothe
   board.fire(board.column("In progress", 0), "drop");
   await board.settle();
   assert.deepEqual([board.sent, said()], [[["/api/board/move", "PVTI_29", "s1", "s2"]], ""]);
+
+  // By readiness no column takes a drop, so another area's band does not look as if it did.
+  const byReadiness = await moving(t, { filter: { group: "area", readiness: true } }, { items, area: areas });
+  const readiness = byReadiness.root.within().filter((/** @type {any} */ node) => node.attributes.class === "column");
+  assert.ok(readiness.length >= 2);
+  byReadiness.fire(byReadiness.card(29), "dragstart");
+  assert.deepEqual(readiness.map((/** @type {any} */ column) => byReadiness.fire(column, "dragover")), readiness.map(() => false));
 });
 
 test("a refused move puts the card back with the reason, and offers no Undo", async (t) => {
@@ -1761,6 +1768,9 @@ test("Group by offers Area on a board that names the field, and the filter stays
   const bare = await carded(t, { filter: { group: "area", readiness: true } }, {}, inAreas(states), {}, stateFields);
   assert.deepEqual([offers(bare), viewed(bare), bandsOf(bare)], [["Status", "Epic"], ["status", undefined, true], []]);
   assert.equal(bare.state().filter.group, "area", "it applies again once the board has the field");
+
+  const same = await carded(t, { filter: { group: "area" } }, {}, inAreas(states), {}, { ...stateFields, area: stateFields.status });
+  assert.deepEqual([offers(same), viewed(same)[0], bandsOf(same)], [["Status", "Epic"], "status", []], "an area field that is the Status field");
 });
 
 test("Done in an area's band shows all its cards when asked, and its newest again", async (t) => {

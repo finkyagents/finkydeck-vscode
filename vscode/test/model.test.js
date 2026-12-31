@@ -1018,6 +1018,25 @@ test("a board without an area field is not grouped by area, and a saved choice o
   assert.equal(/** @type {any} */ (model.boardMessage({ command: "filter", filter: { group: "area" } }, { rows, fields })).filter.group, "area");
 });
 
+test("a board whose area field is its Status field is not grouped by area", () => {
+  const rows = [card(1), card(2, { status_id: "s-prog" })];
+  const same = { ...fields, area: fields.status };
+  const view = model.boardView(rows, { group: "area" }, { fields: same });
+  assert.deepEqual([view.lanes, view.byArea, view.area, view.filter.group], [null, false, true, "area"]);
+  assert.deepEqual(view.columns, model.boardView(rows, {}, { fields: same }).columns);
+  assert.equal(byArea(rows).byArea, true);
+});
+
+test("an area's heading counts issues alone: a pull request or a draft is a card in the band and no ticket", () => {
+  const rows = [card(1), card(2, { type: "PULL_REQUEST", state: "MERGED", status: "Done", status_id: "s-done" }),
+                card(3, { type: "PULL_REQUEST" }), card(4, { type: "DRAFT_ISSUE" })].map((row) => placed("a-eng", row));
+  for (const readiness of [false, true]) {
+    const [engine] = byArea(rows, { readiness }).lanes;
+    assert.deepEqual(engine.area.counts, { open: 1, ready: 0, working: 0, blocked: 0, done: 0 }, `readiness ${readiness}`);
+    assert.equal(engine.columns.reduce((/** @type {number} */ n, /** @type {any} */ c) => n + c.rows.length, 0), 4);
+  }
+});
+
 test("an epic is a card in the band of its own area, under none of its tickets' areas, and is not counted in the heading", () => {
   const blockedBy = (/** @type {number} */ number) => flow("blocked", { blockers: [{ number, state: "OPEN" }] });
   const parent = { number: 1, title: "One" };
