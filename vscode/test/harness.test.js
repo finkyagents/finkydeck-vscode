@@ -93,6 +93,17 @@ test("the harness offers no Undo of quick moves that end where the card began", 
   assert.equal(harness.notices.filter((/** @type {any} */ n) => n.buttons.includes("Undo")).length, 0);
 });
 
+test("the harness offers a fresh card's run after a move to the Status of queued work, as the extension does", async () => {
+  // #29 is fresh, #32 guarded, #28 blocked, and #18 has a task; ?queued= names another Status for queued work.
+  for (const [search, item, buttons] of [["", "PVTI_14", ["Undo", "Implement"]], ["", "PVTI_15", ["Undo"]], ["", "PVTI_13", ["Undo"]], ["", "PVTI_4", ["Undo"]],
+                                         ["?queued=Ready", "PVTI_14", ["Undo"]]]) {
+    const { harness, send } = page("board", String(search));
+    send({ command: "move", item, status_id: "PVTSSF_o3" });
+    await until(() => harness.notices.length);
+    assert.deepEqual(Array.from(harness.notices[0].buttons), buttons, `${search} ${item}`);
+  }
+});
+
 test("the harness sets a card's area with Undo, puts a refused one back, and keeps one for the board it was made on", async () => {
   const opened = async (/** @type {string} */ search) => {
     const board = page("board", search);
