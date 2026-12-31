@@ -7,7 +7,7 @@
 // ?variant= picks a made-up state (preview, paused, setup, stopped, slow, slow-start: slow since the window opened, polling, unanswering, empty, one-board, restart, github, github-app, github-access, github-board, github-board-ended,
 // projects: the sidebar's tasks in three projects, missing: Claude Code in use but not installed; copilot: nothing but Copilot in use; hold: Claude's window full),
 // ?task= shows another of the made-up tasks on the task page, by its number or one of held, answered, merged and gone
-// (a question whose session is gone), ?modal=cancel answers modals with Cancel and ?move=fail, ?priority=fail and ?area=fail refuse those board writes.
+// (a question whose session is gone), ?modal=cancel answers modals with Cancel and ?move=fail, ?priority=fail and ?area=fail refuse those board writes (the last also a new issue's area).
 // ?wait=<ms> is how long a board write takes, long enough to pick the other board meanwhile.
 // ?areas=1 shows a board with an area field, ?cards=2000 a made-up one of that many cards, ?stale=1 a board GitHub no
 // longer answers for, and
@@ -412,7 +412,10 @@
         return notice(`Queued deck task #46 Spec: phase ${message.phase}`, ["Open"]);
       case "create": {
         if (!message.body) return toView({ command: "created", errors: message.errors });
-        const answer = await notice(`Create an issue in ${message.body.repo}?`, ["Create issue"], true);
+        const { area, start } = message.body;
+        const names = { status: nameOf("status", message.body.status) || "No status", board: project.title, area: area ? nameOf("area", area) : null };
+        const places = start ? [{ project: "app", path: "/tmp/app", repo: "acme/app" }] : [];
+        const answer = await notice(`Create an issue in ${message.body.repo}?\n\n${model.boardCreateConfirm(message.body, names, places)}`, ["Create issue"], true);
         if (answer !== "Create issue") return toView({ command: "created", cancelled: true });
         const status = Object.keys(S).find((k) => S[k] === message.body.status) || "backlog";
         const parent = rows.find((r) => r.item === message.body.parent);
@@ -420,9 +423,11 @@
         rows.push(card(130 + itemNo, message.body.title, status, { labels: [model.KIND_LABELS[message.body.kind] || "kind:research"],
                                                                      parent: parent ? { number: parent.number, title: parent.title } : null,
                                                                      priority: option ? option.name : null, body: message.body.body, ago: 5 }));
+        const failed = area && params.get("area") === "fail";
+        Object.assign(rows.at(-1), { area: failed ? null : nameOf("area", area), area_id: failed ? null : area });
         postBoard();
         toView({ command: "created", ok: true });
-        return notice(`Created ${message.body.repo}#${130 + itemNo - 1}`, ["Open on GitHub"]);
+        return notice(`Created ${message.body.repo}#${130 + itemNo - 1}${failed ? ". Its area was not set: GitHub refused the change" : ""}`, ["Open on GitHub"]);
       }
       default:
         return notice(`Runs ${message.command}`);

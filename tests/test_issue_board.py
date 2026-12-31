@@ -78,6 +78,9 @@ class IssueBoardTest(ProjectTest):
         self.assertEqual([(row["area"], row["area_id"]) for row in shown["items"]], [(None, None)])
         with self.assertRaisesRegex(tools.Hold, "^The board of solo/notes is its issues, which have no area field$"):
             board.set_area(self.cfg, KEY, "I_note5", self.option("status", "Ready"), None)
+        with self.assertRaisesRegex(tools.Hold, "^The board of solo/notes is its issues, which have no area field$"):
+            board.create(self.cfg, KEY, "solo/notes", "New", area=self.option("status", "Ready"))
+        self.assertNotIn("IssueCreate", self.github.ops())
         self.assertEqual(self.github.note_labels(5), ["Part", "Docs"])
 
     def test_a_move_swaps_the_column_label_and_can_be_undone(self):

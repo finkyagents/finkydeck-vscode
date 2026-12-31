@@ -155,8 +155,11 @@ again, so on a board that large a change of grouping can take a moment.
   names the checkout the task works in and the repository its pull request opens in. When the issues live
   apart from public code, development can also run
   [in the private checkout](public-private.md#implementation-work-in-the-private-repository).
-- **Add an issue:** `+` on a column opens a form: title, repository, kind, priority, parent epic,
-  description, and whether to start it at once. **Create issue** asks first.
+- **Add an issue:** `+` on a column opens a form: title, repository, kind, priority, [area](#a-tickets-area), parent
+  epic, description, and whether to start it at once. **Create issue** asks first, and names the column and the area. A
+  board with no area field has no **Area** in the form. If the board loses the field, or the area you chose, while the
+  form is open, the form keeps your choice as **No longer on the board** and makes no issue until you choose another or
+  **No area**. If the issue is made but its area cannot be set, the issue stays and the notice says so.
 - **Write spec** on a finished research epic queues a spec task for one phase. Spec tasks need the
   project's own spec skill (`workflows.spec`).
 
@@ -265,7 +268,8 @@ To set, change or clear a card's area, press `A` on it or open the menu in its d
 [Acting on a card](#acting-on-a-card). [The API](api.md#the-board) does the same. That writes this one field of the card
 and nothing else: no label, no assignee and no Status. The deck reads the card and the board's fields again first.
 When the card has another area than the one you saw, the field was renamed or removed on GitHub, or the field you
-named is the one that holds the Status, the deck says so and writes nothing. The changes you make to one card, of its
+named is the one that holds the Status, the deck says so and writes nothing. A new issue can be given its area in the
+[form that adds it](#acting-on-a-card): one the board no longer has is refused before the issue is made. The changes you make to one card, of its
 Status, Priority and area, are written one after another.
 
 When the board has no single-select field of that name, as after someone renames it on GitHub, the board opens as if
@@ -291,6 +295,8 @@ card left to show has no band.
 - **In the Status columns, a drop moves a card within its band** and changes only its Status. Dropped on another area's
   band, the card stays where it was and the board says why. The columns of **By readiness** take no drop, in the card's
   own band or another, and the board shows no message.
+- **`+` on a Status column of a band** opens the form that adds an issue with that band's area chosen, or **No area** in
+  the last band. You can choose another one there. The columns of **By readiness** have no `+`.
 
 On a board with no area field, or whose area field is its Status field, **Group by** does not offer it, and a tab that was
 grouped by area shows the Status columns.

@@ -970,6 +970,79 @@ class BoardTest(ProjectTest):
                 self.set_area(5, "o_Docs", "o_Engine", key)
         self.assertEqual((self.writes(), self.github.chosen(5, "Part")), ([], "Engine"))
 
+    def new_issue(self, **more):
+        return board.create(self.cfg, **({"key": "acme/1", "repo": "acme/widgets", "title": "Find out", "kind": "research",
+                                          "status": "s_ready"} | more))
+
+    def area_fails(self, failure):
+        """GitHub's double, with each write of the area field failing and every other one as it is."""
+        real = FakeGitHub.BoardMove
+
+        def move(github, variables):
+            if variables["input"]["fieldId"] == "F_Part":
+                raise failure
+            return real(github, variables)
+        return patch.object(FakeGitHub, "BoardMove", move)
+
+    def test_a_new_issue_gets_the_area_chosen_for_it_once_it_is_on_the_board(self):
+        self.named_area_board()
+        for option, name in (("o_Docs", "Docs"), (None, None)):
+            with self.subTest(option=option):
+                self.github.calls.clear()
+                made = self.new_issue(area=option)
+                number = made["issue"]["number"]
+                self.assertEqual((made["problems"], self.github.status(number), self.github.chosen(number, "Part")), ([], "Ready", name))
+                shown = self.rows()[number]
+                self.assertEqual((shown["area"], shown["area_id"]), (name, option))
+                written = [sent["fieldId"] for operation, sent in self.writes() if operation == "BoardMove"]
+                self.assertEqual(written, ["PVTSSF_status", *(["F_Part"] if option else [])])
+                self.assertEqual("BoardSchema" in self.github.ops(), bool(option))  # the fields are asked for only to write an area
+
+    def test_a_new_issue_with_an_area_the_board_lacks_is_refused_before_it_is_made(self):
+        self.named_area_board()
+        part = self.cfg["board_area"]
+        for name, areas, option, words in (
+                ("another field's option", part, "o_Desktop", "^That is not one of the board's Part options$"),
+                ("a Status", part, "s_ready", "^That is not one of the board's Part options$"),
+                ("no field named", {}, "o_Docs", "^Board acme/1 has no area field"),
+                ("no such field", {"acme/1": {"field": "Topic"}}, "o_Docs", '"Topic".* has no single-select field of that name'),
+                ("the Status field", {"acme/1": {"field": "Status"}}, "s_ready", "holds the board's Status")):
+            with self.subTest(name):
+                self.cfg["board_area"] = areas
+                with self.assertRaisesRegex(tools.Hold, words):
+                    self.new_issue(area=option)
+        self.cfg["board_area"] = part
+        self.github.selects["Part"] = ["Engine", "Art"]  # its option deleted on GitHub since the board was read
+        with self.assertRaisesRegex(tools.Hold, "^That is not one of the board's Part options$"):
+            self.new_issue(area="o_Docs")
+        self.assertEqual((self.writes(), list(self.rows())), ([], [5, 6]))
+
+    def test_a_new_issue_stays_and_says_so_when_its_area_could_not_be_set(self):
+        self.named_area_board()
+        with self.area_fails(tools.Hold("GitHub did not answer")):
+            made = self.new_issue(area="o_Docs")
+        self.assertEqual(made["problems"], ["Its area was not set: GitHub refused POST /graphql: GitHub did not answer"])
+        self.assertEqual((made["row"]["number"], made["row"]["status"], self.rows()[7]["area"]), (7, "Ready", None))
+        # Its Status failing leaves the area to be set, and a deck that stops on the way names the area it did not reach.
+        for failure, problems, area in ((tools.Hold("no"), ["Its Status was not set: no"], "Docs"),
+                                        (tools.Stopping("stop"), ["The deck stopped before its card was placed; refresh the board", "Its area was not set"], None)):
+            with self.subTest(failure=failure):
+                real = board.write_field
+
+                def write(target, name, *given, failure=failure, real=real):
+                    if name == "status":
+                        raise failure
+                    real(target, name, *given)
+                with patch("deck.board.write_field", write):
+                    made = self.new_issue(area="o_Docs")
+                self.assertEqual((made["problems"], self.github.chosen(made["issue"]["number"], "Part")), (problems, area))
+        with self.area_fails(tools.Stopping("stop")):
+            self.assertEqual(self.new_issue(area="o_Docs")["problems"][-1], "Its area was not set")
+        # An issue GitHub does not show on the board yet has no card to set it on.
+        with patch("deck.board.card_of", lambda *_: None):
+            made = self.new_issue(area="o_Docs")
+        self.assertEqual((made["row"], made["problems"]), (None, ["The issue is not on the board yet; refresh the board", "Its area was not set"]))
+
     def test_an_area_changed_or_a_card_gone_on_github_since_the_board_was_read_is_refused_and_shown(self):
         self.named_area_board()
         self.github.choose(self.github.items["PVTI_5"], "F_Part", "o_Art")
