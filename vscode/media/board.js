@@ -208,7 +208,7 @@
 
   // The options of a card's Priority or area, then `none`, which clears it. Empty on a board without the field.
   function optionMenu(row, field, none) {
-    const choice = (label, id) => ({ label, value: id, checked: (row[`${field}_id`] || null) === id, run: () => send(field, { item: row.item, option: id }) });
+    const choice = (label, id) => ({ label, value: id, checked: (row[`${field}_id`] || null) === id, run: () => send(field, { item: row.item, option: id, from: row[`${field}_id`] || null }) });
     const options = shown.fields[field];
     return options.length ? [...options.map((o) => choice(o.name, o.id)), { separator: true }, choice(none, null)] : [];
   }

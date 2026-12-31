@@ -26,7 +26,6 @@ loader._resolveFilename = function (/** @type {string} */ request, /** @type {un
 };
 /** @type {any} */ (require.cache).vscode = { id: "vscode", filename: "vscode", loaded: true, exports: vscode };
 const boardHost = require("../board");
-const model = require("../model");
 
 test("a forced read of the board list while one is under way reads it again once that one ends", async () => {
   /** @type {((answer: any) => void)[]} */

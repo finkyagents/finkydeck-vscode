@@ -272,6 +272,7 @@
   }
   let filter = {};
   const pending = new Map(); // "<field> <item>" -> the option on its way
+  const areaSet = new Set(); // cards given an area, drawn in their band whatever its Done cuts
   const moving = new Map(); // "<field> <item>" -> { count: its writes under way, back: the option before the first of them }
   // A board need not have a Status field, and a card can have no status: as board.js reads them.
   const statusOptions = () => (fields.status ? fields.status.options : []);
@@ -311,7 +312,7 @@
       command: "board", key: project.key, project, source: model.boardSource(project), boards: model.boardChoices(boardsAnswer), repos: model.createRepos(project, state.projects),
       viewer: harness.viewer || "you", fields: { status: statusOptions(), priority: fields.priority ? fields.priority.options : [], area: fields.area ? fields.area.options : [] },
       epics: model.epicOptions(rows),
-      view: model.packBoard(model.boardView(shown, filter, { fields, viewer: harness.viewer || "you", doneStatus, badges: worked })), badges: worked,
+      view: model.packBoard(model.boardView(shown, filter, { fields, viewer: harness.viewer || "you", doneStatus, badges: worked, keep: areaSet })), badges: worked,
       keepGoing, synced: NOW - 40, stale: params.has("stale"),
       error: params.has("stale") ? "GitHub did not answer: could not resolve host api.github.com" : "", problem: "", notice: typeof boardNotice === "string" ? boardNotice : "",
       hidden: model.boardHidden(boardHidden, boardPartial === true), partial: boardPartial === true,
@@ -328,6 +329,7 @@
     burst.count++;
     moving.set(at, burst);
     pending.set(at, option);
+    if (field === "area") areaSet.add(row.item);
     postBoard();
     await new Promise((r) => setTimeout(r, Number(params.get("wait")) || 250));
     if (--burst.count === 0) {
@@ -355,6 +357,7 @@
       rows = other.rows;
       fields.area = other.area;
       Object.assign(project, { key, title: boardsAnswer.boards.find((b) => b.key === key).title });
+      areaSet.clear();
     }
     toView({ command: "filter", key, id, filter });
     postBoard();
@@ -371,6 +374,7 @@
     switch (message.command) {
       case "ready": case "filter":
         filter = message.filter;
+        areaSet.clear();
         return postBoard();
       case "refresh":
         return postBoard();

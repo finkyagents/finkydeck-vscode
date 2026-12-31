@@ -277,7 +277,8 @@ card left to show has no band.
 - **An epic is an ordinary card** in the band of its own area, wherever its tickets are, and the heading does not count
   it.
 - **The columns** are the Status columns, or those of **By readiness**, whose rounds count blockers in every area. Each
-  band's Done shows its 3 newest (`finkydeck.laneDoneShown`), with **Show all** for the rest.
+  band's Done shows its 3 newest (`finkydeck.laneDoneShown`), with **Show all** for the rest. A Done card you give
+  another area also shows in its new band, until you change the View or a filter, or pick another board.
 - **A drop moves a card within its band** and changes only its Status. Dropped on another area's band, the card stays
   where it was and the board says why.
 

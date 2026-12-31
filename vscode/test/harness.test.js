@@ -97,7 +97,7 @@ test("the harness sets a card's area with Undo, puts a refused one back, and kee
     const last = () => board.toView.filter((m) => m.command === "board").at(-1);
     board.send({ command: "ready", filter: {} });
     await until(last);
-    return { ...board, last, area: () => last().view.cards.PVTI_14?.area, set: (/** @type {string | null} */ option) => board.send({ command: "area", item: "PVTI_14", option }),
+    return { ...board, last, area: () => last().view.cards.PVTI_14?.area, set: (/** @type {string | null} */ option) => board.send({ command: "area", item: "PVTI_14", option, from: last().view.cards.PVTI_14.area_id }),
              said: async (/** @type {number} */ n) => { await until(() => board.harness.notices.length >= n); return board.harness.notices.slice(-1)[0]; } };
   };
   const board = await opened("?areas=1");

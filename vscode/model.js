@@ -1575,9 +1575,9 @@ const byKey = (a, b) => a.localeCompare(b, "en", { numeric: true });
 
 // One column of a band with its cards, a Done one cut to its `cap` newest unless the band is `open` (Show all), and
 // `hidden` while Show done is off.
-function bandColumn(column, cards, { cap, open, showDone }) {
-  const cut = column.done && !open && cards.length > cap;
-  return { ...column, hidden: column.done && !showDone, total: cards.length, more: cut ? cards.length - cap : 0, shown: cap, open, rows: cut ? cards.slice(0, cap) : cards };
+function bandColumn(column, cards, { cap, open, showDone, keep }) {
+  const rows = column.done && !open ? cards.filter((row, at) => at < cap || keep?.has(row.item)) : cards;
+  return { ...column, hidden: column.done && !showDone, total: cards.length, more: cards.length - rows.length, shown: cap, open, rows };
 }
 
 /**
@@ -1665,13 +1665,13 @@ function indentEpics(lanes, under) {
 // and `rank` are boardView's. `cards` are those the filter shows, in the order of the columns; `inDone` and `isDone` say
 // whether a card is in a Done column, or is that or closed; `place` is its READINESS column over the whole board; and
 // `columnsOf` lays out one band's cards. No epic (no key) keeps the Status columns.
-function bandLayout(all, f, { columns, columnOf, rank, cap }) {
+function bandLayout(all, f, { columns, columnOf, rank, cap, keep }) {
   const doneIds = new Set(columns.filter((c) => c.done).map((c) => c.id));
   const inDone = (row) => doneIds.has(columnOf(row));
   const isDone = (row) => row.state === "CLOSED" || row.state === "MERGED" || inDone(row);
   const place = readinessOf(all, isDone);
   const columnsOf = (key, mine) => {
-    const band = { cap, open: f.laneDone.includes(key || "none"), showDone: f.showDone };
+    const band = { cap, keep, open: f.laneDone.includes(key || "none"), showDone: f.showDone };
     if (f.readiness && key) return readinessColumns(mine, { place, rank, band });
     const byColumn = groupBy(mine, columnOf);
     return columns.map(({ id, name, done }) => bandColumn({ id, name, done }, byColumn.get(id) || [], band));
@@ -1750,9 +1750,10 @@ function epicBands(all, f, { children, epics }, layout) {
  * match, whether or not the filter's own `needs` then shows only them.
  * `area` says whether the board has an area field, so that its cards' areas are shown and it can be grouped by them.
  * @param {any[]} rows @param {any} filter
- * @param {{ fields?: any, viewer?: string | null, doneShown?: number, laneDoneShown?: number, doneStatus?: string, keepSkips?: string[] | null, badges?: Record<string, { needs: boolean }> }} context
+ * @param {{ fields?: any, viewer?: string | null, doneShown?: number, laneDoneShown?: number, doneStatus?: string, keepSkips?: string[] | null, badges?: Record<string, { needs: boolean }>, keep?: Set<string> }} context
+ * A card in `keep` is drawn in its band whatever that band's Done cuts.
  */
-function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneDoneShown = LANE_DONE_SHOWN, doneStatus, keepSkips, badges = {} } = {}) {
+function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneDoneShown = LANE_DONE_SHOWN, doneStatus, keepSkips, badges = {}, keep } = {}) {
   const cap = Number.isInteger(doneShown) && doneShown > 0 ? doneShown : DONE_SHOWN;
   const laneCap = Number.isInteger(laneDoneShown) && laneDoneShown > 0 ? laneDoneShown : LANE_DONE_SHOWN;
   // Each open ticket carries `standing` for the webview, which has no model of its own.
@@ -1791,7 +1792,7 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
     return { id: column.id, name: column.name, done, hidden: done && !f.showDone, total: cards.length, more: cut ? cards.length - cap : 0, shown: cap,
              rows: cut ? cards.slice(0, cap) : cards, all: cards };
   });
-  const layout = { columns, columnOf, rank, cap: laneCap };
+  const layout = { columns, columnOf, rank, cap: laneCap, keep };
   const { lanes, folded } = f.group === "epic" ? epicBands(all, f, { children, epics }, layout)
     : f.group === "area" ? areaBands(all, f, fields.area, layout) : { lanes: null, folded: 0 };
   return {
@@ -1998,7 +1999,9 @@ function boardMessage(message, board) {
     const id = message.option;
     // Any card of a board with an area field can have an area: the deck lists no action for it.
     return (command === "area" ? fields.area : allows("priority")) && (id === null || (typeof id === "string" && optionIds(fields[command]).has(id)))
-      ? { command, row, option: id } : null;
+      // An area goes with the one the menu showed, which the deck compares with the card's.
+      && (command !== "area" || message.from === null || typeof message.from === "string")
+      ? { command, row, option: id, ...(command === "area" && { from: message.from }) } : null;
   }
   if (command === "run") return RUN_KINDS.includes(message.kind) && allows(message.kind) ? { command, row, kind: message.kind } : null;
   if (command === "runReady") {

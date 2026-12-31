@@ -120,7 +120,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     const rows = model.workedRows(data.items, badges).map((row) => {
       const lite = { ...row, body: undefined, kind: model.cardKind(row) };
       for (const field of Object.keys(WRITES)) {
-        const id = page.pending.get(cell(field, row.item));
+        const id = page.pending.get(cell(data, field, row.item));
         if (id !== undefined) Object.assign(lite, { [`${field}_id`]: id, [field]: optionName(data, field, id) });
       }
       return lite;
@@ -133,7 +133,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       repos: model.createRepos(data.project, now ? now.projects : []), viewer: data.viewer || null,
       fields: { status: options(data.fields.status), priority: options(data.fields.priority), area: options(data.fields.area) },
       epics: model.epicOptions(data.items),
-      view: model.packBoard(model.boardView(rows, page.filter, { fields: data.fields, viewer: data.viewer, doneShown: boardSettings().doneShown, laneDoneShown: boardSettings().laneDoneShown, doneStatus: data.done_status, keepSkips: data.keep_skips, badges })), badges,
+      view: model.packBoard(model.boardView(rows, page.filter, { fields: data.fields, viewer: data.viewer, doneShown: boardSettings().doneShown, laneDoneShown: boardSettings().laneDoneShown, doneStatus: data.done_status, keepSkips: data.keep_skips, badges, keep: page.kept })), badges,
       keepGoing: data.keep_going && typeof data.keep_going === "object" ? data.keep_going : {},
       synced: data.synced, stale: Boolean(data.stale), error: data.error || "", problem: page.problem,
       notice: typeof data.notice === "string" ? data.notice : "",
@@ -181,7 +181,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   }
 
   function setUp(panel, key, filter = displays()[key]) {
-    const page = { key, panel, data: null, filter: model.boardFilter(filter), pending: new Map(), moving: new Map(), turns: new Map(), signins: new Map(), problem: "", unreadable: false,
+    const page = { key, panel, data: null, filter: model.boardFilter(filter), pending: new Map(), moving: new Map(), kept: new Set(), turns: new Map(), signins: new Map(), problem: "", unreadable: false,
                    reads: 0, disposed: false, badges: "", ended: "", timer: null };
     pages.set(key, page);
     panel.iconPath = webview.icon(media);
@@ -260,6 +260,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
         return load(page);
       case "filter":
         page.filter = message.filter;
+        page.kept.clear(); // what Done shows is chosen anew
         keepDisplay(page);
         return post(page);
       case "refresh":
@@ -276,6 +277,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
         page.key = message.key;
         [page.data, page.problem, page.unreadable] = [null, "", false];
         page.pending.clear(); // a write on its way still lands on its own board; its answer is not shown here
+        page.kept.clear();
         pages.set(page.key, page);
         // The board picked opens with its own View choices, or the tab's when it has none, under the tab's
         // filters. The tab hears at once, so that its next change is not built on the other board's.
@@ -292,7 +294,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
         return change(page, "status", message.row, message.statusId, true);
       case "priority":
       case "area":
-        return change(page, message.command, message.row, message.option, true);
+        return change(page, message.command, message.row, message.option, true, message.from);
       case "run":
         return run(page, message.row, message.kind);
       case "runReady":
@@ -342,8 +344,12 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
 
   const rowNow = (page, key, item) => (page.data && page.key === key ? page.data.items.find((r) => r.item === item) : null);
 
-  // A field of a card, as page.pending and page.moving name it.
-  const cell = (field, item) => `${field} ${item}`;
+  // A field of a card, as page.pending and page.moving name it. A board's area field can be its Priority: the two
+  // are then one field on GitHub, so their writes share a name, and each goes from what the other left.
+  function cell(data, field, item) {
+    const id = (name) => data?.fields[name]?.id;
+    return `${field === "area" && id("area") && id("area") === id("priority") ? "priority" : field} ${item}`;
+  }
 
   // Whether an Undo may still put a card's `field` back: the card is on the board the write was made on, nothing else is
   // being written to the field, and it still holds the option `set` by that write. Otherwise it says why not.
@@ -355,7 +361,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
         : `this tab shows another board now. Open ${key} to change it.`}`);
       return null;
     }
-    if (page.moving.has(cell(field, item)) || (now[`${field}_id`] || null) !== set) {
+    if (page.moving.has(cell(page.data, field, item)) || (now[`${field}_id`] || null) !== set) {
       vscode.window.showInformationMessage(`${name} was not put back: it has changed since. It stays as the board shows it.`);
       return null;
     }
@@ -376,31 +382,33 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   // deck's reason, if it is refused. The writes of one card are sent one after another, whatever their fields, since the
   // answer to each is the whole card. Those of one field go each from what the one before left, so the last one wins.
   // Changes of a field made before the last one is written end in one notice. Its Undo puts back the option the deck had
-  // for the field before the first of them, only while it still holds what the last one set.
-  function change(page, field, row, option, offerUndo) {
+  // for the field before the first of them, only while it still holds what the last one set. `seen` is the option the
+  // menu showed, which can be older than the row the extension has read since.
+  function change(page, field, row, option, offerUndo, seen = row[`${field}_id`]) {
     const { item } = row;
     const target = option || null;
-    const at = cell(field, item);
-    const shown = row[`${field}_id`] || null;
+    const at = cell(page.data, field, item);
+    const shown = seen || null;
     if (!page.moving.has(at) && shown === target) return undefined;
     const key = page.key;
     const signin = readWith(page, key);
     const name = optionName(page.data, field, target);
     page.pending.set(at, target);
+    // A card given another area stays drawn in its new band, where Done may cut it, so that it keeps the focus.
+    if (at === cell(page.data, "area", item)) page.kept.add(item);
     post(page);
     // moving: cell -> { count: the writes not settled yet, held: the option the card has in the field, which starts as
     // the one it was shown with, landed: what its notice says }
     const queue = page.moving.get(at) || { count: 0, held: shown, landed: null };
     queue.count += 1;
     page.moving.set(at, queue);
-    const turn = (page.turns.get(item) || Promise.resolve()).then(() => write(page, { key, signin, field, row, target, name, offerUndo, queue })).catch(() => undefined);
+    const turn = (page.turns.get(item) || Promise.resolve()).then(() => write(page, { key, signin, field, at, row, target, name, offerUndo, queue })).catch(() => undefined);
     page.turns.set(item, turn);
     return turn;
   }
 
-  async function write(page, { key, signin, field, row, target, name, offerUndo, queue }) {
+  async function write(page, { key, signin, field, at, row, target, name, offerUndo, queue }) {
     const { item } = row;
-    const at = cell(field, item);
     const { failed } = wording(field, row);
     // The page holds a move of its own until it hears of its end.
     const settled = (said = {}) => {
