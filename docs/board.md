@@ -104,6 +104,11 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
     progress. A band's title opens the epic. Each band's Done shows its 3 newest (`finkydeck.laneDoneShown`).
     Epics whose cards are all done fold into one line at the end. A board that
     [names an area field](#a-tickets-area) also offers **Area**: [one band per area](#the-board-by-area).
+  - **The arrow in a band's heading** collapses the band to its heading and counts, and expands it again. **Collapse all**
+    and **Expand all**, beside **Group by**, do it for every band shown; one that a filter hides, or that is in the folded
+    line of finished epics, stays as it was. An epic's band and the bands of its sub-epics collapse each by itself. The
+    tab keeps which bands are collapsed for each board, by epic and by area apart, through updates, filters and a reload.
+    A new band starts expanded, and so do all of them when you close the tab and open the board again.
   - **By readiness**, offered when you group by epic or area, lays each band out by when a ticket can start instead of by
     Status: Working, Ready, Next, later rounds, Waits elsewhere, Not triaged, Parked and Done. These are
     not Statuses, so cards cannot be dropped there.

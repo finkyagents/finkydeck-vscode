@@ -308,11 +308,13 @@
       }
       return lite;
     });
+    const laid = model.boardView(shown, filter, { fields, viewer: harness.viewer || "you", doneStatus, badges: worked, keep: areaSet, board: project.key, partial: boardPartial === true });
+    filter = laid.filter;
     toView({
       command: "board", key: project.key, project, source: model.boardSource(project), boards: model.boardChoices(boardsAnswer), repos: model.createRepos(project, state.projects),
       viewer: harness.viewer || "you", fields: { status: statusOptions(), priority: fields.priority ? fields.priority.options : [], area: fields.area ? fields.area.options : [] },
       epics: model.epicOptions(rows),
-      view: model.packBoard(model.boardView(shown, filter, { fields, viewer: harness.viewer || "you", doneStatus, badges: worked, keep: areaSet })), badges: worked,
+      view: model.packBoard(laid), badges: worked,
       keepGoing, synced: NOW - 40, stale: params.has("stale"),
       error: params.has("stale") ? "GitHub did not answer: could not resolve host api.github.com" : "", problem: "", notice: typeof boardNotice === "string" ? boardNotice : "",
       hidden: model.boardHidden(boardHidden, boardPartial === true), partial: boardPartial === true,

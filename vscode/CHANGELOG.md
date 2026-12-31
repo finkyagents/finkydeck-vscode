@@ -37,6 +37,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   card dropped in another area's band stays where it was, and the board says why. The columns of **By readiness** take no
   drop. See
   [The board by area](../docs/board.md#the-board-by-area).
+- On a board grouped by epic or area, the arrow in a band's heading collapses it to its heading and counts, and
+  **Collapse all** and **Expand all**, under **View**, do it for every band shown. The tab keeps which are collapsed, for
+  each board and grouping, through updates, filters and a reload. See
+  [Columns, cards and filters](../docs/board.md#columns-cards-and-filters).
 - The Settings tab has a **Board area** section, where you choose that field for each Projects board from the
   single-select fields the deck last read from it, or **None**. A board the deck has not read yet takes a typed name, and
   a saved name that is no longer on the board is marked so and kept until you change it. See
