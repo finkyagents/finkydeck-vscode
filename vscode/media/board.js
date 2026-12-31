@@ -668,7 +668,8 @@
 
   // What the choice of cards with no area is called: never the name of one of the board's areas.
   function noAreaName() {
-    const taken = new Set(shown.view.values.area.map((name) => name.trim().toLowerCase()));
+    // The page shows a run of spaces as one, so names that differ only there look the same.
+    const taken = new Set(shown.view.values.area.map((name) => name.replace(/\s+/g, " ").trim().toLowerCase()));
     let label = "No area";
     while (taken.has(label.toLowerCase())) label += " (not set)";
     return label;
@@ -727,7 +728,8 @@
       setFilter({ area: chosen("area").filter((name) => !aside.includes(name)) });
     };
     return el("div", { class: "callout notice", "data-tone": "ask", role: "status" }, icon("info"), el("p", {},
-      el("span", { class: "aside-text", text }),
+      // Takes the focus, so that the arrow keys scroll many names: VS Code 1.90 does not give a scroller the focus by itself.
+      keyed(el("span", { class: "aside-text", tabindex: "0", role: "group", "aria-label": "Areas left out of the filter", text }), "area-aside-text"),
       keyed(button("Remove from the filter", forgetAreas, { kind: "link" }), "area-aside")));
   }
 
