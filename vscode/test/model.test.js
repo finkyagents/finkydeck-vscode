@@ -468,7 +468,7 @@ test("board filters: search, me or unassigned, kind, priority, milestone and epi
   assert.deepEqual(numbers({ epic: "o/site#9" }), []);
   assert.equal(model.boardFilter({ epic: "9" }).epic, "");  // a bare number names no one epic
   assert.deepEqual(model.boardFilter({ q: 5, assignee: "boss", epic: "x", lanes: "yes", extra: 1, laneDone: "o/fund#4", finished: 1, readiness: "on" }),
-                   { q: "", assignee: "", kind: "", priority: "", milestone: "", epic: "", lanes: false, allDone: false, laneDone: [], finished: false,
+                   { q: "", assignee: "", kind: "", priority: "", area: [], milestone: "", epic: "", lanes: false, allDone: false, laneDone: [], finished: false,
                      readiness: false, group: "status", showDone: true, compact: false, needs: false, collapsed: {} });
   assert.deepEqual(model.boardFilter({ laneDone: ["o/fund#4", "none", "o/fund#4", "4", 7, "<b>#1"] }).laneDone, ["o/fund#4", "none"]);
   const values = model.boardView(rows, {}, { fields }).values;
@@ -1032,6 +1032,53 @@ test("by area, bands follow the field's own order with No area last, and no card
   assert.deepEqual(byArea([]).lanes, []);
   // Every option of the field deleted, or none made yet: all the cards are in No area.
   assert.deepEqual(bands(byArea(rows, {}, { fields: { ...fields, area: { id: "A1", name: "Area", options: [] } } })), [["No area", [7, 5, 4, 2, 1, 3, 6]]]);
+});
+
+// "" in the filter's areas is No area.
+const areaRows = [placed("a-docs", card(1)), placed(null, card(2)), placed("a-eng", card(3, { labels: ["kind:implementation"], parent: { number: 9, title: "Epic" } })),
+                  placed("a-deleted", card(4)), placed("a-docs", card(5, { parent: { number: 9, title: "Epic" } })), placed("a-art", card(6)), card(7)];
+const keeps = (/** @type {any} */ filter, /** @type {any} */ boardFields = areaBoard) => model.boardView(areaRows, filter, { fields: boardFields }).columns
+  .flatMap((c) => c.rows.map((r) => r.number)).sort();
+
+test("the area filter keeps the cards of any area in it, No area among them, and adds to the other filters", () => {
+  assert.deepEqual([[], ["Docs"], ["Docs", "Engine"], [""], ["", "Art"]].map((area) => keeps({ area })),
+                   [[1, 2, 3, 4, 5, 6, 7], [1, 5], [1, 3, 5], [2, 4, 7], [2, 4, 6, 7]], "a card whose option was deleted is in No area, as in the bands");
+  const both = ["Docs", "Engine"];
+  assert.deepEqual([{ q: "#5" }, { epic: "o/fund#9" }, { kind: "implementation" }, { q: "#1", kind: "implementation" }].map((other) => keeps({ area: both, ...other })),
+                   [[5], [3, 5], [3], []]);
+  const view = byArea(areaRows, { area: ["Docs", ""] });
+  assert.deepEqual([bands(view), view.columns[0].total, view.shown, view.total], [[["Docs", [5, 1]], ["No area", [7, 4, 2]]], 5, 5, 7]);
+  assert.deepEqual([view.values.area, model.boardView(areaRows, {}, { fields }).values.area], [["Engine", "Docs", "Art", "Website"], []]);
+});
+
+test("an area the board no longer offers is left out of the filter but kept in it, so a renamed one hides no card by itself", () => {
+  const renamed = { ...areaBoard, area: { ...areaBoard.area, options: areaBoard.area.options.map((o) => (o.name === "Docs" ? { ...o, name: "Guides" } : o)) } };
+  const all = [1, 2, 3, 4, 5, 6, 7];
+  assert.deepEqual([["Docs"], ["Docs", "Engine"], ["Guides"], ["Docs", ""]].map((area) => keeps({ area }, renamed)), [all, [3], [1, 5], [2, 4, 7]],
+                   "a card read before the rename is told by its option, not by the name it was read with");
+  assert.deepEqual([["Docs"], [""], ["Docs", ""]].map((area) => keeps({ area }, fields)), [all, all, all], "a board with no area field");
+  assert.deepEqual(model.boardView(areaRows, { area: ["Docs", "Engine"] }, { fields: renamed }).filter.area, ["Docs", "Engine"]);
+  assert.deepEqual([keeps({ area: [""] }, { ...areaBoard, area: { ...areaBoard.area, options: [] } })], [all], "a field with no options has every card in No area");
+});
+
+test("the area filter is read from a tab's state as a list of names, and the other filters still as single ones", () => {
+  const read = (/** @type {any} */ area) => model.boardFilter({ area, kind: "epic", priority: "High" });
+  assert.deepEqual([undefined, null, "Docs", { 0: "Docs" }, ["Docs", "", 7, null, "Docs", ["Art"]]].map((area) => read(area).area), [[], [], [], [], ["Docs", ""]]);
+  assert.deepEqual([read([]).kind, read([]).priority], ["epic", "High"]);
+  const long = "a".repeat(300);
+  assert.deepEqual(read([long]).area, [long], "a name is not cut short: it would then match no option");
+  assert.equal("area" in model.boardDisplay({ area: ["Docs"] }), false, "it is no choice of the View");
+  const sent = (/** @type {any} */ filter) => /** @type {any} */ (model.boardMessage({ command: "filter", filter }, { rows: [], fields: areaBoard, filter: { area: ["Docs"], q: "x" } })).filter;
+  assert.deepEqual([sent({ q: "" }).area, sent({ area: ["Docs", ""] }).area, sent({ area: [] }).area, sent({ area: [""] }).q], [["Docs"], ["Docs", ""], [], "x"]);
+});
+
+test("an epic's batch says which tickets the area filter hides", () => {
+  const ready = { flow: { state: "ready", blockers: [], batch: true, why: null }, parent: { number: 9, title: "Epic" } };
+  const epic = card(9, { sub: { total: 2, completed: 0 } });
+  const rows = [epic, placed("a-docs", card(1, ready)), placed("a-eng", card(2, ready))];
+  const board = { rows, fields: areaBoard, filter: { area: ["Docs"] } };
+  assert.deepEqual(/** @type {any} */ (model.boardMessage({ command: "runReady", item: epic.item }, board)).tickets.map((/** @type {any} */ t) => [t.number, t.note]),
+                   [[1, ""], [2, "hidden by the filter"]]);
 });
 
 test("a board without an area field is not grouped by area, and a saved choice of it waits for one that has it", () => {

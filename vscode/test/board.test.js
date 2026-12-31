@@ -1927,6 +1927,91 @@ test("Group by offers Area on a board that names the field, and the filter stays
   assert.deepEqual([offers(same), viewed(same)[0], bandsOf(same)], [["Status", "Epic"], "status", []], "an area field that is the Status field");
 });
 
+// A board that names an area field, beside solo/5, which has none. `tick` changes one of the filter's checkboxes, by the
+// name of its area ("" is No area), `ticks` lists them, and `aside` is what the board says of the areas set aside.
+async function areaTab(/** @type {any} */ t, /** @type {any} */ saved = {}, /** @type {any} */ now = { fields: areaFields }) {
+  const rows = areaIds(inAreas(filterRows, "Docs", "Engine", "Docs", null));
+  const bare = { ...soloBoard(privateRow(5, "Plain")), project: { key: "solo/5", title: "Bare", repos: ["solo/notes"] } };
+  const board = await filtering(t, (route) => (route.endsWith("number=5") ? bare : { ...soloBoard(...rows), fields: now.fields }), saved);
+  const boxes = () => board.keys("filter-area-").map(board.at);
+  return { ...board,
+           ticks: () => boxes().map((box) => `${box.parent.textContent.trim()}${box.checked ? " *" : ""}`),
+           tick: async (/** @type {string} */ area) => {
+             const box = board.at(`filter-area-${area}`);
+             box.focus();
+             box.checked = !box.checked;
+             box.on.change();
+             await board.settle();
+           },
+           aside: () => board.at("area-aside")?.parent.textContent.replace(/\s+/g, " ").trim() || "",
+           reread: async (/** @type {any} */ fields) => { now.fields = fields; board.host.boardChanged("solo/4"); await board.settle(); },
+           pick: async (/** @type {string} */ from, /** @type {string} */ to) => { await board.host.send(from, { command: "pick", key: to }); await board.settle(); } };
+}
+
+test("areas are ticked and unticked under Filters, each counted and removable, and Clear filters unticks them all", async (t) => {
+  const board = await areaTab(t);
+  await board.press("filters");
+  assert.deepEqual(board.ticks(), ["Docs", "Engine", LONG_AREA, "No area"]);
+  await board.tick("Docs");
+  await board.tick("");
+  assert.equal(focused, board.at("filter-area-"), "the focus stays on the checkbox through the render");
+  assert.deepEqual(board.ticks(), ["Docs *", "Engine", LONG_AREA, "No area *"]);
+  assert.deepEqual(board.seen(), { cards: [1, 3, 4], count: "3 of 4", applied: ["Area: Docs", "Area: No area"], button: "Filters 2", open: ["true", true] });
+  assert.equal(columnsOf(board)[0], "Backlog, 3 cards");
+  await board.tick("");
+  assert.deepEqual([board.seen().cards, board.seen().applied], [[1, 3], ["Area: Docs"]]);
+  await board.tick("Engine");
+  board.escape(board.at("filter-area-Engine"));
+  assert.deepEqual([board.seen().open, focused], [["false", false], board.at("filters")]);
+  assert.deepEqual(board.seen().applied, ["Area: Docs", "Area: Engine"], "they show while the controls do not");
+  await board.press("applied-area-Docs");
+  assert.deepEqual([board.seen().cards, focused], [[2], board.at("applied-area-Engine")]);
+  const again = await areaTab(t, structuredClone(board.state()));
+  assert.deepEqual([again.seen().cards, again.seen().applied], [[2], ["Area: Engine"]], "a reload keeps them");
+  await board.press("filters-clear");
+  assert.deepEqual([board.seen().cards, board.seen().applied, [...board.state().filter.area]], [[1, 2, 3, 4], [], []]);
+});
+
+test("areas ticked before the board answers are all kept", async (t) => {
+  const board = await areaTab(t);
+  const post = board.webview.postMessage;
+  const answers = /** @type {any[]} */ ([]);
+  board.webview.postMessage = (/** @type {any} */ data) => answers.push(data);
+  await board.tick("Docs");
+  await board.tick("Engine");
+  for (const answer of answers) post(answer);
+  assert.deepEqual([board.seen().cards, board.seen().applied], [[1, 2, 3], ["Area: Docs", "Area: Engine"]]);
+});
+
+test("an area renamed on GitHub is set aside and named above the board, hides no card, and applies again under its name", async (t) => {
+  const renamed = { ...areaFields, area: { ...areaFields.area, options: areaFields.area.options.map((o) => (o.name === "Docs" ? { ...o, name: "Guides" } : o)) } };
+  const board = await areaTab(t, { filter: { area: ["Docs"] } });
+  assert.deepEqual([board.seen().cards, board.aside()], [[1, 3], ""]);
+  await board.reread(renamed);
+  assert.deepEqual([board.seen().cards, board.seen().applied, board.seen().button], [[1, 2, 3, 4], [], "Filters"]);
+  assert.match(board.aside(), /^This board has no area named "Docs" now, so the filter leaves it out\./);
+  await board.tick("Engine");
+  assert.deepEqual([board.seen().cards, board.seen().applied], [[2], ["Area: Engine"]]);
+  await board.reread(areaFields);
+  assert.deepEqual([board.seen().cards, board.seen().applied, board.aside()], [[1, 2, 3], ["Area: Docs", "Area: Engine"], ""]);
+  await board.reread(renamed);
+  await board.press("area-aside");
+  assert.deepEqual([[...board.state().filter.area], board.aside(), focused], [["Engine"], "", board.at("filters")]);
+});
+
+test("a board without the area field has no Area filter and says that it is set aside, and it applies again on the way back", async (t) => {
+  const board = await areaTab(t, { filter: { area: ["Docs", ""] } });
+  assert.deepEqual(board.seen().cards, [1, 3, 4]);
+  await board.pick("solo/4", "solo/5");
+  assert.deepEqual([board.keys("filter-area"), board.seen().cards, board.seen().applied, board.seen().button], [[], [5], [], "Filters"]);
+  assert.match(board.aside(), /^This board has no area field, so the area filter is set aside: "Docs", No area\./);
+  await board.pick("solo/5", "solo/4");
+  assert.deepEqual([board.seen().cards, board.seen().applied, board.aside()], [[1, 3, 4], ["Area: Docs", "Area: No area"], ""]);
+  await board.pick("solo/4", "solo/5");
+  await board.press("filters-clear");
+  assert.deepEqual([board.aside(), board.at("filters-clear"), [...board.state().filter.area]], ["", null, []]);
+});
+
 test("Done in an area's band shows all its cards when asked, and its newest again", async (t) => {
   const rows = areaIds([1, 2, 3, 4, 5, 6].map((n) => ({ ...mine(n), status: "Done", status_id: "s4", state: "CLOSED", area: n < 6 ? "Docs" : "Engine" })));
   const board = await carded(t, { filter: { group: "area" } }, {}, rows, {}, { ...areaFields, status: { options: [{ id: "s4", name: "Done" }] } });
@@ -2235,6 +2320,16 @@ test("the drawer's Area opens the same menu, sets an area where there was none a
   await board.press("drawer-area");
   await board.pick("No area"); // what it has already
   assert.deepEqual(board.sent, [toArea("a2", null, 6), toArea(null, "a2", 6)]);
+});
+
+test("a card given an area that the filter leaves out goes, and the focus with it to Filters", async (t) => {
+  const board = await triage(t, { filter: { area: ["Docs"] } });
+  board.key(5);
+  await board.pick("Engine");
+  assert.deepEqual([board.at("card-PVTI_5"), board.focus()], [null, "filters"]);
+  await board.answers[0]();
+  await board.undo(board.said[0]);
+  assert.equal(board.chips(5), "Docs");
 });
 
 test("a refused area goes back to the one before, with the reason and no Undo", async (t) => {
