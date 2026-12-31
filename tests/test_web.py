@@ -31,6 +31,7 @@ from support import REDACT_CASES, ROOT, TOKEN, FakeGitHub, ProjectTest, fake_com
 from windows_gaps import skip_gaps
 
 from deck import board, config, events, reviewers, system, tasks, tokens, tools, web, workers
+from deck import github as deck_github
 
 load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
@@ -876,6 +877,35 @@ class BoardCallTest(ApiTest):
             self.assertEqual(run["offered"]["viewer"], "kim")
             self.assertEqual(call("/api/board/run", "POST", run),
                              (409, {"error": "Issue #5 is assigned to me; take it over?", "assignees": ["me"]}))
+
+    def test_a_run_a_moves_notice_offered_edits_nothing_once_the_sign_in_changes_under_it(self):
+        self.widgets()
+        github = self.github
+        github.issue(5, "Five", "kind:implementation", status="In progress")["content"]["body"] = "**Blocked by:** #6"
+        github.issue(6, "Six", "kind:implementation", state="CLOSED")
+        call = self.api()
+        run = self.offered_run(call)
+        auth = deck_github.client().auth
+        auth.cached = False  # as the deck's own sign-in is: read again before every call
+        first = auth.token.return_value
+        # Another account signs in while GitHub is asked about the blocker, or as the issue is read for the brief.
+        for name in ("issue_state", "issue_text"):
+            with self.subTest(during=name):
+                auth.token.return_value = first
+                asked = getattr(deck_github, name)
+
+                def switched(*args, asked=asked):
+                    answer = asked(*args)
+                    auth.token.return_value = deck_github.Token("kims-token", None)
+                    return answer
+
+                with patch(f"deck.github.{name}", switched):
+                    code, answer = call("/api/board/run", "POST", run)
+                self.assertEqual(code, 409, answer)
+                self.assertRegex(answer["error"], "sign-in changed")
+                self.assertEqual((self.edits(), tasks.load_all()), ([], []))
+        code, made = call("/api/board/run", "POST", run)  # the sign-in now kept serves the next run
+        self.assertEqual((code, made.get("issue")), (200, 5), made)
 
     def test_run_from_a_card_reads_it_again_relabels_and_asks_before_a_takeover(self):
         self.widgets()
