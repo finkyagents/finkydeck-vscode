@@ -186,13 +186,15 @@
   // --- The board
 
   const S = { backlog: "PVTSSF_o1", ready: "PVTSSF_o2", progress: "PVTSSF_o3", review: "PVTSSF_o4", done: "PVTSSF_o5" };
+  const LONG_AREA = "Documentation, tutorials and translated release notes";
+  // Sound has no cards, as an option made for work not yet planned.
+  const areas = ["Engine", "Docs", "Sound", "Art", LONG_AREA].map((name, n) => ({ id: `PVTSSF_a${n + 1}`, name }));
   const fields = {
     status: { id: "PVTSSF_status", name: "Status", options: [{ id: S.backlog, name: "Backlog" }, { id: S.ready, name: "Ready" },
               { id: S.progress, name: "In progress" }, { id: S.review, name: "In review" }, { id: S.done, name: "Done" }] },
     priority: { id: "IF_priority", name: "Priority", options: [{ id: "P0", name: "Urgent" }, { id: "P1", name: "High" }, { id: "P2", name: "Medium" }, { id: "P3", name: "Low" }] },
-    area: params.get("areas") === "1" ? { id: "PVTSSF_area", name: "Area", options: [] } : null, size: null, iteration: null, workflows: [],
+    area: params.get("areas") === "1" ? { id: "PVTSSF_area", name: "Area", options: areas } : null, size: null, iteration: null, workflows: [],
   };
-  const LONG_AREA = "Documentation, tutorials and translated release notes";
   let itemNo = 0;
   const card = (number, title, status, extra = {}) => {
     const statusName = fields.status.options.find((o) => o.id === S[status]).name;
@@ -247,7 +249,12 @@
       { ago: 86400 * (n + 1), prs: [{ number: 60 + n, state: "MERGED", url: `https://github.com/acme/app/pull/${60 + n}` }], assignees: n % 3 ? ["you"] : ["kim-l"], more: { actions: ["move", "priority"] } })),
   ];
   // Cards of several areas, one with a long name, and some with none, as on a board where not every ticket has been given one.
-  if (fields.area) for (const row of rows) row.area = [LONG_AREA, "Docs", "Engine", "Art", null][row.number % 5];
+  if (fields.area) {
+    for (const row of rows) {
+      const option = areas.find((o) => o.name === [LONG_AREA, "Docs", "Engine", "Art", null][row.number % 5]);
+      Object.assign(row, { area: option ? option.name : null, area_id: option ? option.id : null });
+    }
+  }
   if (variant === "empty") rows = []; // a new board: its columns, no cards
   // ?done=<name>: the completed column under another name, as a board and [board_status] can have it.
   const doneStatus = params.get("done") || "Done";
