@@ -7,7 +7,8 @@
 // ?variant= picks a made-up state (preview, paused, setup, stopped, slow, slow-start: slow since the window opened, polling, unanswering, empty, one-board, restart, github, github-app, github-access, github-board, github-board-ended,
 // projects: the sidebar's tasks in three projects, missing: Claude Code in use but not installed; copilot: nothing but Copilot in use; hold: Claude's window full),
 // ?task= shows another of the made-up tasks on the task page, by its number or one of held, answered, merged and gone
-// (a question whose session is gone), ?modal=cancel answers modals with Cancel and ?move=fail refuses board moves.
+// (a question whose session is gone), ?modal=cancel answers modals with Cancel and ?move=fail, ?priority=fail and ?area=fail refuse those board writes.
+// ?wait=<ms> is how long a board write takes, long enough to pick the other board meanwhile.
 // ?areas=1 shows a board with an area field, ?cards=2000 a made-up one of that many cards, ?stale=1 a board GitHub no
 // longer answers for, and
 // ?state=<JSON> opens a view with the state VS Code kept for it (window.harness.state() gives it). window.harness.setTask(39, { needs_you: false }) changes a task under a board or the sidebar.
@@ -270,11 +271,12 @@
     Object.assign(fields, big.fields);
   }
   let filter = {};
-  const pending = new Map();
-  const moving = new Map(); // item -> { count: its moves under way, back: the Status before the first of them }
+  const pending = new Map(); // "<field> <item>" -> the option on its way
+  const areaSet = new Set(); // cards given an area, drawn in their band whatever its Done cuts
+  const moving = new Map(); // "<field> <item>" -> { count: its writes under way, back: the option before the first of them }
   // A board need not have a Status field, and a card can have no status: as board.js reads them.
   const statusOptions = () => (fields.status ? fields.status.options : []);
-  const statusOption = (id) => statusOptions().find((o) => o.id === id);
+  const nameOf = (field, id) => ((fields[field] ? fields[field].options : []).find((o) => o.id === id) || { name: null }).name;
   // ?data=zz-<name>.json beside this page: a GET /api/board answer saved from a deck, shown instead of the
   // made-up board. It is a real board's content: .gitignore keeps zz-*.json out of git.
   /** @type {unknown} what the saved answer says of a board read in part */
@@ -300,15 +302,17 @@
     const worked = badges();
     const shown = model.workedRows(rows, worked).map((r) => {
       const lite = { ...r, body: undefined, kind: model.cardKind(r) };
-      const option = statusOption(pending.get(r.item));
-      if (pending.has(r.item)) Object.assign(lite, { status_id: pending.get(r.item), status: option ? option.name : null });
+      for (const field of ["status", "priority", "area"]) {
+        const id = pending.get(`${field} ${r.item}`);
+        if (id !== undefined) Object.assign(lite, { [`${field}_id`]: id, [field]: nameOf(field, id) });
+      }
       return lite;
     });
     toView({
       command: "board", key: project.key, project, source: model.boardSource(project), boards: model.boardChoices(boardsAnswer), repos: model.createRepos(project, state.projects),
-      viewer: harness.viewer || "you", fields: { status: statusOptions(), priority: fields.priority ? fields.priority.options : [] },
+      viewer: harness.viewer || "you", fields: { status: statusOptions(), priority: fields.priority ? fields.priority.options : [], area: fields.area ? fields.area.options : [] },
       epics: model.epicOptions(rows),
-      view: model.packBoard(model.boardView(shown, filter, { fields, viewer: harness.viewer || "you", doneStatus, badges: worked })), badges: worked,
+      view: model.packBoard(model.boardView(shown, filter, { fields, viewer: harness.viewer || "you", doneStatus, badges: worked, keep: areaSet })), badges: worked,
       keepGoing, synced: NOW - 40, stale: params.has("stale"),
       error: params.has("stale") ? "GitHub did not answer: could not resolve host api.github.com" : "", problem: "", notice: typeof boardNotice === "string" ? boardNotice : "",
       hidden: model.boardHidden(boardHidden, boardPartial === true), partial: boardPartial === true,
@@ -316,6 +320,48 @@
   }
   // Keep going, as the deck's keep_going answers it: epic item -> { since, log }.
   const keepGoing = {};
+
+  // A card's field set as board.js sets it: shown at once, put back where it is refused, one notice with Undo at the end.
+  async function setField(row, field, option, undo) {
+    const at = `${field} ${row.item}`, id = `${field}_id`, key = project.key, name = nameOf(field, option);
+    const move = field === "status", card = move ? `#${row.number}` : `#${row.number}'s ${field}`;
+    const burst = moving.get(at) || { count: 0, back: row[id] || null };
+    burst.count++;
+    moving.set(at, burst);
+    pending.set(at, option);
+    if (field === "area") areaSet.add(row.item);
+    postBoard();
+    await new Promise((r) => setTimeout(r, Number(params.get("wait")) || 250));
+    if (--burst.count === 0) {
+      pending.delete(at);
+      moving.delete(at);
+    }
+    const error = params.get(move ? "move" : field) === "fail" ? "GitHub refused the change" : "";
+    if (!error) Object.assign(row, { [id]: option, [field]: name });
+    postBoard();
+    if (move) toView({ command: "moved", item: row.item, ...(error && { number: row.number, error }) });
+    if (error) return notice(`${card} ${move ? "did not move" : "was not set"}: ${error}`);
+    if (undo || burst.count || burst.back === option) return undefined;
+    if (await notice(move ? model.boardMoved(card, name || "No status") : `Set ${card} to ${name || "none"}`, ["Undo"]) !== "Undo") return undefined;
+    if (project.key !== key) return notice(`${card} was not put back: this tab shows another board now. Open ${key} to change it.`);
+    if (moving.has(at) || (row[id] || null) !== option) return notice(`${card} was not put back: it has changed since. It stays as the board shows it.`);
+    return setField(row, field, burst.back, true);
+  }
+
+  // The board not shown: its cards and its area field. Operations has a card of its own and no such field.
+  let shelved = { rows: [{ ...rows[0], item: "PVTI_ops", number: 1, title: "Renew the certificates", sub: { total: 0, completed: 0 }, area: null, area_id: null }], area: null };
+  function pickBoard({ key, id }) {
+    if (key !== project.key) {
+      const other = shelved;
+      shelved = { rows, area: fields.area };
+      rows = other.rows;
+      fields.area = other.area;
+      Object.assign(project, { key, title: boardsAnswer.boards.find((b) => b.key === key).title });
+      areaSet.clear();
+    }
+    toView({ command: "filter", key, id, filter });
+    postBoard();
+  }
 
   async function boardHost(raw) {
     await saved;
@@ -325,47 +371,21 @@
       return;
     }
     if (message.row) message.row = rows.find((r) => r.item === message.row.item); // the harness's own, which a move changes
-    const name = (id) => (statusOption(id) || { name: "No status" }).name;
     switch (message.command) {
       case "ready": case "filter":
         filter = message.filter;
+        areaSet.clear();
         return postBoard();
       case "refresh":
         return postBoard();
       case "detail":
         return toView({ command: "detail", row: { ...message.row, kind: model.cardKind(message.row) } });
-      case "move": {
-        const row = message.row;
-        const burst = moving.get(row.item) || { count: 0, back: row.status_id };
-        burst.count++;
-        moving.set(row.item, burst);
-        pending.set(row.item, message.statusId);
-        postBoard();
-        await new Promise((r) => setTimeout(r, 250));
-        if (--burst.count === 0) {
-          pending.delete(row.item);
-          moving.delete(row.item);
-        }
-        if (params.get("move") === "fail") {
-          postBoard();
-          toView({ command: "moved", item: row.item, number: row.number, error: "GitHub refused the change" });
-          return notice(`#${row.number} did not move: GitHub refused the change`);
-        }
-        const option = statusOption(message.statusId);
-        Object.assign(row, { status_id: message.statusId, status: option ? option.name : null });
-        postBoard();
-        toView({ command: "moved", item: row.item });
-        if (raw.undo || burst.count || burst.back === message.statusId) return undefined;
-        if (await notice(model.boardMoved(`#${row.number}`, name(message.statusId)), ["Undo"]) !== "Undo") return undefined;
-        if (moving.has(row.item) || row.status_id !== message.statusId) return notice(`#${row.number} was not put back: it has changed since. It stays as the board shows it.`);
-        return boardHost({ command: "move", item: row.item, status_id: burst.back, undo: true });
-      }
-      case "priority": {
-        const option = fields.priority.options.find((o) => o.id === message.option);
-        Object.assign(message.row, { priority: option ? option.name : null, priority_id: message.option });
-        postBoard();
-        return notice(`Set #${message.row.number}'s priority to ${option ? option.name : "none"}`, ["Undo"]);
-      }
+      case "move":
+        return setField(message.row, "status", message.statusId);
+      case "priority": case "area":
+        return setField(message.row, message.command, message.option);
+      case "pick":
+        return pickBoard(message);
       case "run": {
         const label = `${model.RUN_LABELS[message.kind]} #${message.row.number}`;
         const answer = await notice(model.boardRunConfirm(message.row, message.kind, undefined, [{ project: "app", path: "/tmp/app", repo: "acme/app" }]), [label], true);

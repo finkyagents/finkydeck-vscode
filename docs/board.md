@@ -126,7 +126,11 @@ again, so on a board that large a change of grouping can take a moment.
   band when you group by epic or area. The card moves at once and goes back if GitHub refuses. One notice then says where
   it went, also after several quick moves, and has **Undo**, which puts the card back where it was before them. Quick
   moves that end where the card began have no **Undo**. Undo first checks that the board tab still shows the card where the move put it. A change made on GitHub
-  that the tab has not read yet is not seen, and Undo can overwrite it. Priority has the same Undo.
+  that the tab has not read yet is not seen, and Undo can overwrite it. Priority, in the drawer under **More**, is set the
+  same way and has the same Undo.
+- **Area:** on a board that [names an area field](#a-tickets-area), focus a card and press `A`, or press its **Area** in the
+  drawer, and choose one of the board's areas or **No area**. It shows at once, goes back with the reason if GitHub
+  refuses, and has the same **Undo**.
 - **The drawer:** click a card, or press Enter. It says first which deck task works the card, why that task
   waits and when a usage limit resets, where the deck knows it, or what blocks the card. Under that is the
   likeliest action: **Attach** while the task's session asks you something and can be opened, **Review task**
@@ -248,11 +252,12 @@ the chip, or open the [drawer](#acting-on-a-card), to read it whole. A card with
 **No area**. The chip looks the same for every area: the colors GitHub gives the options are not used. A board that names
 no area field shows neither.
 
-The board tab does not set areas yet. [The API](api.md#the-board) gives each card's area, and can set, change or clear
-it. That writes this one field of the card and nothing else: no label, no assignee and no Status. The deck reads the card
-and the board's fields again first.
-When the card has another area than the one the caller saw, the field was renamed or removed on GitHub, or the field you
-named is the one that holds the Status, the deck says so and writes nothing.
+To set, change or clear a card's area, press `A` on it or open the menu in its drawer: see
+[Acting on a card](#acting-on-a-card). [The API](api.md#the-board) does the same. That writes this one field of the card
+and nothing else: no label, no assignee and no Status. The deck reads the card and the board's fields again first.
+When the card has another area than the one you saw, the field was renamed or removed on GitHub, or the field you
+named is the one that holds the Status, the deck says so and writes nothing. The changes you make to one card, of its
+Status, Priority and area, are written one after another.
 
 When the board has no single-select field of that name, as after someone renames it on GitHub, the board opens as if
 none were named. A line above its cards then names the setting and the fields it could be. A change of the setting
@@ -272,7 +277,8 @@ card left to show has no band.
 - **An epic is an ordinary card** in the band of its own area, wherever its tickets are, and the heading does not count
   it. A pull request or a draft that has a card of its own is in its area's band too, and is not counted.
 - **The columns** are the Status columns, or those of **By readiness**, whose rounds count blockers in every area. Each
-  band's Done shows its 3 newest (`finkydeck.laneDoneShown`), with **Show all** for the rest.
+  band's Done shows its 3 newest (`finkydeck.laneDoneShown`), with **Show all** for the rest. A Done card you give
+  another area also shows in its new band, until you change the View or a filter, or pick another board.
 - **In the Status columns, a drop moves a card within its band** and changes only its Status. Dropped on another area's
   band, the card stays where it was and the board says why. The columns of **By readiness** take no drop, in the card's
   own band or another, and the board shows no message.
@@ -313,7 +319,7 @@ The line about items from private repositories says `At least`. All this goes on
 ## What the deck writes to GitHub
 
 Only the writes behind Run, Write spec, Create issue, Move, Priority, Accept, Merge and Create ticket, a card's
-[area](#a-tickets-area) when a client of [the API](api.md#the-board) sets or clears it (`POST /api/board/area`), the
+[area](#a-tickets-area) when you set or clear it on the board or through [the API](api.md#the-board), the
 Status updates that follow a task, and after a merge, or `deck parents --close`, the
 [parents it finished](#parents-close-with-their-last-sub-issue), closed with a comment, and the labels of what it unblocked:
 a blocked research, implementation or spike ticket whose `**Blocked by:**` issues have all closed gets the

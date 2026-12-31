@@ -27,6 +27,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   for a ticket that has none. A board that names no such field looks as before, and one that has no field of the name says
   so above its cards. `GET /api/board` gives each card's area, and `POST /api/board/area` sets or clears it. See
   [Board area](../docs/settings.md#board-area) and [A ticket's area](../docs/board.md#a-tickets-area).
+- Set a ticket's area from the board: press `A` on a focused card, or **Area** in its drawer, and choose one of the board's
+  areas or **No area**. It shows at once, goes back with the reason if GitHub refuses, and its notice has **Undo**. A
+  Priority now shows at once too, and several quick changes of one end in one notice. The changes of one card are written
+  one after another. See [Acting on a card](../docs/board.md#acting-on-a-card).
 - A board that names an area field can be grouped by **Area**, under **View**: one band per area, in the board's own order,
   then **No area**, each with the number of its open, ready, working, blocked and done tickets. The columns in a band are
   the Status ones, or those of **By readiness**. An epic is a card in the band of its own area. In the Status columns, a

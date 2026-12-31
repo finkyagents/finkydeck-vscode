@@ -1,6 +1,6 @@
 // A GitHub Project board inside its webview. The extension sends the board already filtered and laid
 // out (model.boardView, packed by model.packBoard); this draws it, keeps the filter in the view state, and asks for everything
-// else with a message the extension checks (model.boardMessage): moves, Priority, Run, Write spec, a new
+// else with a message the extension checks (model.boardMessage): moves, Priority, area, Run, Write spec, a new
 // issue, opening a task or GitHub. Card text is set with textContent only; an issue's body is shown in
 // a <pre>, never as HTML or Markdown.
 "use strict";
@@ -206,29 +206,33 @@
   }
   const moveLabel = (row) => `Move #${row.number || ""} to`;
 
-  function priorityMenu(row) {
-    if (!row.actions.includes("priority") || !shown.fields.priority.length) return [];
-    return [...shown.fields.priority.map((o) => ({ label: o.name, value: o.id, checked: row.priority_id === o.id, run: () => send("priority", { item: row.item, option: o.id }) })),
-            { separator: true }, { label: "No priority", checked: !row.priority_id, run: () => send("priority", { item: row.item, option: null }) }];
+  // The options of a card's Priority or area, then `none`, which clears it. Empty on a board without the field.
+  function optionMenu(row, field, none) {
+    const choice = (label, id) => ({ label, value: id, checked: (row[`${field}_id`] || null) === id, run: () => send(field, { item: row.item, option: id, from: row[`${field}_id`] || null }) });
+    const options = shown.fields[field];
+    return options.length ? [...options.map((o) => choice(o.name, o.id)), { separator: true }, choice(none, null)] : [];
   }
+  const priorityMenu = (row) => (row.actions.includes("priority") ? optionMenu(row, "priority", "No priority") : []);
+  const areaMenu = (row) => optionMenu(row, "area", "No area");
 
   function specMenu(row) {
     return !row.actions.includes("spec") ? [] : [0, 1, 2, 3, 4, 5, 6].map((phase) => ({ label: `Phase ${phase}`, run: () => send("spec", { item: row.item, phase }) }));
   }
 
-  // The menu open under a button of the drawer, its choices worked out from the card (`choices(row)`), or null.
+  // The menu open under a button of the drawer or a card, its choices worked out from the card (`choices(row)`), or null.
   let opened = null;
   const offered = (items) => JSON.stringify(items.map((item) => [item.label, item.checked, item.value]));
-  function drawerMenu(key, label, choices) {
-    const row = rowOf(drawerItem), anchor = at(key);
+  function rowMenu(item, key, label, choices) {
+    const row = rowOf(item), anchor = at(key);
     const items = row && anchor ? choices(row) : [];
-    if (items.length) opened = { node: menu(anchor, items, label), item: row.item, key, choices, offered: offered(items) };
+    if (items.length) opened = { node: menu(anchor, items, label), item, key, choices, offered: offered(items) };
   }
+  const drawerMenu = (key, label, choices) => rowMenu(drawerItem, key, label, choices);
 
   // After a render the open menu stays only over the same card with the same choices, so none is left that no longer applies.
   function settleMenu() {
     if (!opened || !opened.node.isConnected) return;
-    const row = opened.item === drawerItem ? rowOf(drawerItem) : null;
+    const row = opened.item === drawerItem || !opened.key.startsWith("drawer-") ? rowOf(opened.item) : null;
     if (row && at(opened.key) && offered(opened.choices(row)) === opened.offered) return;
     closeMenu(false);
     if (row) (at(opened.key) || at("drawer-more"))?.focus();
@@ -294,8 +298,8 @@
       el("p", { class: "muted", text: "Keep going also starts the tickets that become ready later, such as after a merge, without asking again. You still review and merge each pull request." }));
   }
 
-  // Alt+Left and Alt+Right move a focused card a column over; M opens Move to; Enter opens the drawer. A key pressed on
-  // a button of the card is that button's.
+  // Alt+Left and Alt+Right move a focused card a column over; M opens Move to and A its areas; Enter opens the
+  // drawer. A key pressed on a button of the card is that button's.
   function cardKeys(event, row) {
     if (event.target !== event.currentTarget) return;
     const ids = shown.view.columns.filter((c) => !c.hidden).map((c) => c.id);
@@ -310,6 +314,9 @@
     } else if (event.key.toLowerCase() === "m" && !event.metaKey && !event.ctrlKey) {
       event.preventDefault();
       if (row.actions.includes("move")) menu(/** @type {any} */ (event.currentTarget), moveMenu(row), moveLabel(row));
+    } else if (event.key.toLowerCase() === "a" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      rowMenu(row.item, `card-${row.item}`, "Area", areaMenu);
     }
   }
 
@@ -811,9 +818,20 @@
     return groups.filter((group) => group.length).flatMap((group, n) => (n ? [{ separator: true }, ...group] : group));
   }
 
+  const popup = (node) => { node.setAttribute("aria-haspopup", "menu"); node.setAttribute("aria-expanded", "false"); return node; };
+
+  // A card's area in the drawer: a button that opens its menu, or only its name on a board that has none to choose.
+  function areaValue(row) {
+    const name = row.area || "No area";
+    if (!areaMenu(row).length) return name;
+    const node = popup(keyed(button(name, () => drawerMenu("drawer-area", "Area", areaMenu), { title: "Change the area", extra: "fact-menu" }), "drawer-area"));
+    node.setAttribute("aria-label", `Area: ${name}`);
+    node.append(icon("chevron-down"));
+    return node;
+  }
+
   // The drawer's one row: the leading action, an epic's Run ready and Keep going, and More.
   function actionRow(row, starts) {
-    const popup = (node) => { node.setAttribute("aria-haspopup", "menu"); node.setAttribute("aria-expanded", "false"); return node; };
     const lead = leading(row);
     const first = lead ? keyed(button(lead.label, lead.run, { kind: lead.quiet ? "secondary" : "", icon: lead.icon }), `drawer-do-${lead.name}`) : null;
     if (lead && lead.menu) popup(first);
@@ -840,7 +858,7 @@
     const facts = [
       ["Status", pending.has(row.item) ? columnName(pending.get(row.item)) : row.status || "No status"],
       ["Repository", row.repo || "Draft"],
-      ["Type", row.issue_type], ["Priority", row.priority], ["Area", shown.view.area ? row.area || "No area" : ""], ["Size", row.size], ["Iteration", row.iteration], ["Milestone", row.milestone],
+      ["Type", row.issue_type], ["Priority", row.priority], ["Area", shown.view.area ? areaValue(row) : ""], ["Size", row.size], ["Iteration", row.iteration], ["Milestone", row.milestone],
       ["Assignees", row.assignees.join(", ") || "Nobody"],
       ["Labels", row.labels.join(", ")],
       ["Updated", row.updated ? `${relTime(row.updated)} (${fullTime(row.updated)})` : ""],
@@ -860,7 +878,7 @@
         chips.length ? el("div", { class: "chips" }, chips) : null,
         actionRow(row, starts),
         starts ? epicStart(row.item) : null,
-        el("dl", { class: "facts" }, facts.flatMap(([name, value]) => [el("dt", { text: name }), el("dd", { text: value })])),
+        el("dl", { class: "facts" }, facts.flatMap(([name, value]) => [el("dt", { text: name }), el("dd", {}, value)])),
         blockerList(row),
         row.parent ? el("div", {}, el("h3", { text: "Parent epic" }), parentLine(row)) : null,
         row.sub && row.sub.total ? el("div", {}, el("h3", { text: "Sub-issues" }),
@@ -968,7 +986,7 @@
         shown.notice ? el("div", { class: "callout notice", "data-tone": "ask", role: "status" }, icon("info"), el("p", { text: shown.notice })) : null,
         shown.hidden ? el("div", { class: "callout notice", "data-tone": "ask", role: "status" }, icon("lock"), el("p", {}, `${shown.hidden.text}. `,
           shown.hidden.widen ? button("Sign in for private repositories too", () => send("widen"), { kind: "link" }) : null)) : null,
-        el("p", { class: "sr-only", id: "card-keys", text: "Enter opens the card. M moves it to a column; Alt with the left or right arrow moves it a column over. A move changes only its Status." }),
+        el("p", { class: "sr-only", id: "card-keys", text: `Enter opens the card. M moves it to a column; Alt with the left or right arrow moves it a column over. A move changes only its Status.${shown.fields.area.length ? " A sets its area." : ""}` }),
         // A new board with no cards still shows its columns, so the first issue can be added to one.
         el("main", { class: "board", "aria-label": shown.project.title, "data-compact": filter().compact || null }, v.total || v.columns.length ? body
           : el("div", { class: "empty-board" }, icon("project"), el("p", { text: "This board has no Status field yet. Add one to the project on GitHub, then refresh." }))),

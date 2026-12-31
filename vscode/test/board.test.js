@@ -258,15 +258,15 @@ test("a move under way when the sign-in changes puts no card back, and one queue
       shown.host.send("solo/4", { ...asked, item: hidden.item });
     }
     await shown.settle();
-    const first = [["/api/board/priority", "p1"], ["/api/board/move", "s1"]];
-    assert.deepEqual([...sent].sort().reverse(), first);
+    const first = [["/api/board/move", "s1"]]; // the rest wait for it
+    assert.deepEqual(sent, first);
     for (answer of after) {
       shown.host.boardChanged("solo/4");
       await shown.settle();
     }
     for (const done of answered) done({ ...hidden, status: "Ready", status_id: "s1", priority: "High", priority_id: "p1" });
     await shown.settle();
-    assert.deepEqual([...sent].sort().reverse(), first);
+    assert.deepEqual(sent, first);
     assert.doesNotMatch(shown.root.textContent, /Behind a door/);
     shown.host.settingsChanged(); // drawn again, from what the host holds
     assert.doesNotMatch(shown.root.textContent, /Behind a door/);
@@ -1721,8 +1721,8 @@ test("the drawer lists a card's area after its priority, No area where it has no
     return board.root.within().find((/** @type {any} */ node) => node.attributes.class === "facts").textContent.replace(/\s+/g, " ");
   };
   const board = await carded(t, {}, {}, inAreas(states, "Engine"), {}, areaFields);
-  assert.match(await facts(board, 1), /Priority Low Area Engine Assignees/);
-  assert.match(await facts(board, 3), /Priority Medium Area No area Size M/);
+  assert.match(await facts(board, 1), /Priority Low Area Engine +Assignees/);
+  assert.match(await facts(board, 3), /Priority Medium Area No area +Size M/);
   assert.doesNotMatch(await facts(await carded(t), 3), /area/i);
 });
 
@@ -1798,6 +1798,237 @@ test("a board without an area field draws the cards of fixtures/board-cards.html
     const board = await carded(t, {}, {}, /** @type {any[]} */ (rows), {}, fields);
     assert.deepEqual(states.map((row) => markup(board.at(`card-${row.item}`))), saved);
   }
+});
+
+// A board whose cards #5 (Docs) and #6 (no area) have an area, beside solo/5, which has no such field. The test answers
+// each write; `chips(n)` is a card's area, and `pick(name)` chooses from the open menu.
+async function triage(/** @type {any} */ t, /** @type {any} */ saved = {}) {
+  const areas = ["Docs", "Engine", "Art"].map((name, n) => ({ id: `a${n}`, name }));
+  const now = { fields: /** @type {any} */ ({ ...day.fields, area: { id: "a", name: "Area", options: areas } }),
+                items: [{ ...mine(5), area: "Docs", area_id: "a0" }, { ...mine(6), area: null, area_id: null }] };
+  const sent = /** @type {any[]} */ ([]), said = /** @type {any[]} */ ([]), errors = /** @type {string[]} */ ([]), bar = /** @type {string[]} */ ([]);
+  const answers = /** @type {((refusal?: string) => Promise<void>)[]} */ ([]);
+  Object.assign(vscode.window, {
+    showInformationMessage: (/** @type {string} */ text, /** @type {string[]} */ ...buttons) => new Promise((choose) => said.push({ text, buttons, choose })),
+    showErrorMessage: async (/** @type {string} */ text) => { errors.push(text); }, setStatusBarMessage: (/** @type {string} */ text) => bar.push(text),
+  });
+  const shown = tab("solo/4", async (method, route, body) => {
+    if (route === "/api/boards") return { boards: [{ key: "solo/4", title: "Lantern" }, { key: "solo/5", title: "Bare" }], problems: [] };
+    if (method === "GET") {
+      return structuredClone(route.endsWith("number=5") ? { ...soloBoard(mine(7)), project: { key: "solo/5", title: "Bare", repos: ["solo/notes"] }, fields: { ...day.fields, area: null } }
+        : { ...soloBoard(...now.items), fields: now.fields });
+    }
+    sent.push([route.replace("/api/board/", ""), body]);
+    return new Promise((done, refuse) => answers.push(async (refusal) => {
+      const row = /** @type {any} */ (now.items.find((r) => r.item === body.item)), from = row.status_id;
+      const field = "status_id" in body ? "status" : route.replace("/api/board/", ""), id = body.status_id ?? body.option;
+      const option = now.fields[field].options.find((/** @type {any} */ o) => o.id === id);
+      // Where the area field is the Priority, a write of either changes both, as the deck answers it.
+      const { area, priority } = now.fields;
+      const names = field !== "status" && area?.id && area.id === priority?.id ? ["area", "priority"] : [field];
+      if (refusal) refuse(new Error(refusal));
+      else {
+        for (const name of names) Object.assign(row, { [name]: option ? option.name : null, [`${name}_id`]: id });
+        done({ row: structuredClone(row), ...(field === "status" && { from }) });
+      }
+      await shown.settle();
+    }));
+  }, saved, { state: () => ({ tasks: [], projects: [], runner: {} }) });
+  t.after(shown.dispose);
+  await shown.settle();
+  const at = (/** @type {string} */ key) => /** @type {any} */ (shown.root.querySelector(`[data-key="${key}"]`));
+  const choices = () => shown.body.within().filter((node) => /^menuitem/.test(node.attributes.role));
+  const text = (/** @type {any} */ node) => node.textContent.trim();
+  return { ...shown, now, sent, said, errors, bar, answers, at, text, focus: () => focused?.dataset.key,
+           choices: () => choices().map((node) => `${text(node)}${node.attributes["aria-checked"] === "true" ? " *" : ""}`),
+           chips: (/** @type {number} */ n) => areaChips(at(`card-PVTI_${n}`)).map(text).join(),
+           key: (/** @type {number} */ n, /** @type {string} */ name = "a") => { at(`card-PVTI_${n}`).focus(); shown.pressKey(name); },
+           press: async (/** @type {string} */ key) => { at(key).focus(); at(key).on.click(click); await shown.settle(); },
+           pick: async (/** @type {string} */ name) => { choices().find((node) => text(node) === name)?.on.click(click); await shown.settle(); },
+           // `from` is the area the card shows in the fixture, unless the test says the menu showed another.
+           ask: (/** @type {any} */ message, n = 5) => { shown.host.send("solo/4", { item: `PVTI_${n}`, from: n === 5 ? "a0" : null, ...message }); },
+           reread: async (/** @type {any} */ change) => { Object.assign(now, change); shown.host.boardChanged("solo/4"); await shown.settle(); },
+           undo: async (/** @type {any} */ notice) => { notice.choose("Undo"); await shown.settle(); } };
+}
+const toArea = (/** @type {string | null} */ option, /** @type {string | null} */ from, n = 5) => ["area", { owner: "solo", number: 4, item: `PVTI_${n}`, option, from }];
+
+test("A on a focused card opens its areas: the one chosen shows at once, and its notice's Undo puts the one before back", async (t) => {
+  const board = await triage(t);
+  board.key(5);
+  assert.deepEqual(board.choices(), ["Docs *", "Engine", "Art", "No area"]);
+  await board.pick("Engine");
+  assert.deepEqual([board.chips(5), board.choices(), board.focus()], ["Engine", [], "card-PVTI_5"], "before GitHub answers");
+  await board.answers[0]();
+  assert.deepEqual(board.said.map(({ text, buttons }) => [text, buttons]), [["Set #5's area to Engine", ["Undo"]]]);
+  await board.undo(board.said[0]);
+  assert.equal(board.chips(5), "Docs");
+  await board.answers[1]();
+  assert.deepEqual(board.sent, [toArea("a1", "a0"), toArea("a0", "a1")]);
+  assert.deepEqual([board.chips(5), board.bar, board.said.length], ["Docs", ["Set #5's area back to Docs"], 1]);
+});
+
+test("the drawer's Area opens the same menu, sets an area where there was none and clears it, and keeps the focus", async (t) => {
+  const board = await triage(t);
+  await board.press("card-PVTI_6");
+  assert.deepEqual([board.text(board.at("drawer-area")), board.at("drawer-area").attributes["aria-label"]], ["No area", "Area: No area"]);
+  await board.press("drawer-area");
+  assert.deepEqual(board.choices(), ["Docs", "Engine", "Art", "No area *"]);
+  await board.pick("Art");
+  await board.answers[0]();
+  assert.deepEqual([board.text(board.at("drawer-area")), board.focus()], ["Art", "drawer-area"]);
+  await board.press("drawer-area");
+  await board.pick("No area");
+  await board.answers[1]();
+  assert.deepEqual([board.text(board.at("drawer-area")), board.chips(6), board.said[1].text], ["No area", "", "Set #6's area to none"]);
+  await board.press("drawer-area");
+  await board.pick("No area"); // what it has already
+  assert.deepEqual(board.sent, [toArea("a2", null, 6), toArea(null, "a2", 6)]);
+});
+
+test("a refused area goes back to the one before, with the reason and no Undo", async (t) => {
+  const board = await triage(t);
+  board.ask({ command: "area", option: "a1" });
+  await board.settle();
+  assert.equal(board.chips(5), "Engine");
+  await board.answers[0]("GitHub refused the change");
+  assert.deepEqual([board.chips(5), board.errors, board.said], ["Docs", ["#5's area was not set: GitHub refused the change"], []]);
+});
+
+test("the writes of one card go one at a time, each area from the one before, and another card's do not wait", async (t) => {
+  const board = await triage(t);
+  for (const message of [{ command: "move", status_id: "s1" }, { command: "area", option: "a1" }, { command: "area", option: "a2" }, { command: "priority", option: "p0" }]) board.ask(message);
+  board.ask({ command: "area", option: "a0" }, 6);
+  await board.settle();
+  assert.equal(board.chips(5), "Art");
+  assert.deepEqual(board.sent, [["move", { item: "PVTI_5", status_id: "s1", from: "s0" }], toArea("a0", null, 6)]);
+  await board.answers[0]();
+  assert.deepEqual([board.chips(5), board.sent.length], ["Art", 3], "the move's answer has the area of before");
+  for (const n of [2, 3, 4]) await board.answers[n]();
+  assert.deepEqual(board.sent.slice(2), [toArea("a1", "a0"), toArea("a2", "a1"), ["priority", { item: "PVTI_5", option: "p0" }]]);
+  assert.deepEqual(board.said.map(({ text }) => text), [`Moved #5 to Ready. ${STATUS_ONLY}`, "Set #5's area to Art", "Set #5's priority to Urgent"]);
+  await board.undo(board.said[1]);
+  await board.answers[5]();
+  assert.deepEqual([board.sent.at(-1), board.chips(5)], [toArea("a0", "a2"), "Docs"]);
+});
+
+test("an area whose answer arrives after the tab switched boards changes nothing there, and its Undo writes nothing", async (t) => {
+  const board = await triage(t);
+  board.ask({ command: "area", option: "a1" });
+  board.ask({ command: "area", option: "a2" });
+  board.ask({ command: "pick", key: "solo/5", id: 1 });
+  await board.settle();
+  const before = markup(board.root);
+  await board.answers[0]();
+  await board.answers[1]();
+  assert.deepEqual([markup(board.root), board.sent], [before, [toArea("a1", "a0"), toArea("a2", "a1")]]);
+  assert.equal(board.said[0].text, "Set #5's area to Art");
+  await board.undo(board.said[0]);
+  assert.match(board.said[1].text, /^#5's area was not put back: this tab shows another board now\. Open solo\/4/);
+  assert.equal(board.sent.length, 2);
+});
+
+test("an Undo of an area writes nothing once the card has another", async (t) => {
+  const board = await triage(t);
+  board.ask({ command: "area", option: "a1" });
+  await board.settle();
+  await board.answers[0]();
+  await board.reread({ items: [{ ...board.now.items[0], area: "Art", area_id: "a2" }] });
+  await board.undo(board.said[0]);
+  assert.deepEqual([board.said[1].text, board.sent.length, board.chips(5)], ["#5's area was not put back: it has changed since. It stays as the board shows it.", 1, "Art"]);
+});
+
+test("a board without an area field offers no area on A or in the drawer, and a menu of them goes with the field", async (t) => {
+  const board = await triage(t);
+  board.key(5);
+  assert.equal(board.choices().length, 4);
+  await board.reread({ fields: { ...board.now.fields, area: { ...board.now.fields.area, options: [{ id: "b0", name: "Docs" }] } } });
+  assert.deepEqual([board.choices(), board.focus()], [[], "card-PVTI_5"], "its choices are no longer the board's");
+  await board.press("card-PVTI_5");
+  board.at("drawer-area").focus();
+  await board.reread({ fields: day.fields });
+  assert.deepEqual([board.at("drawer-area"), board.focus()], [null, "drawer-more"]);
+  board.key(5);
+  assert.deepEqual(board.choices(), []);
+  assert.doesNotMatch(board.root.textContent, /A sets its area/);
+});
+
+// A board grouped by area: #5, the oldest card in Done, is in Docs, and Engine's Done already shows as many newer cards
+// as it can. `bandOf` names the band that draws a card.
+async function banded(/** @type {any} */ t) {
+  const board = await triage(t, { filter: { group: "area" } });
+  const closed = (/** @type {number} */ n, /** @type {string} */ area, /** @type {string} */ id, /** @type {string} */ updated) =>
+    mine(n, { state: "CLOSED", status: "Done", status_id: "s9", area, area_id: id, updated });
+  await board.reread({ fields: { ...board.now.fields, status: { options: [...day.fields.status.options, { id: "s9", name: "Done" }] } },
+                       items: [closed(5, "Docs", "a0", "2026-01-01T00:00:00Z"), ...[11, 12, 13].map((n) => closed(n, "Engine", "a1", `2026-02-${n}T00:00:00Z`))] });
+  const bands = () => board.root.within().filter((node) => node.attributes.class === "lane");
+  const bandOf = (/** @type {number} */ n) => bands().find((node) => node.contains(board.at(`card-PVTI_${n}`)))?.attributes["aria-label"];
+  return { ...board, bandOf };
+}
+
+test("grouped by area, a Done card goes to its new band with the focus, past the cards that band's Done shows", async (t) => {
+  const board = await banded(t);
+  assert.match(board.bandOf(5), /Docs/);
+  board.key(5);
+  await board.pick("Engine");
+  assert.match(board.bandOf(5) || "", /Engine/);
+  assert.equal(board.focus(), "card-PVTI_5");
+  await board.answers[0]();
+  assert.match(board.bandOf(5) || "", /Engine/);
+  assert.equal(board.focus(), "card-PVTI_5");
+});
+
+test("grouped by area, a refused area puts the card back in its band with the focus", async (t) => {
+  const board = await banded(t);
+  board.key(5);
+  await board.pick("Engine");
+  await board.answers[0]("GitHub refused the change");
+  assert.match(board.bandOf(5) || "", /Docs/);
+  assert.equal(board.focus(), "card-PVTI_5");
+});
+
+test("the area sent as the one before is the one the menu showed, not one read since and not yet shown", async (t) => {
+  const board = await triage(t);
+  const { webview } = board.panel, deliver = webview.postMessage;
+  webview.postMessage = () => true; // what the extension reads next is still on its way to the tab
+  await board.reread({ items: [{ ...board.now.items[0], area: "Engine", area_id: "a1" }] });
+  board.key(5);
+  await board.pick("Art");
+  webview.postMessage = deliver;
+  assert.deepEqual(board.sent, [toArea("a2", "a0")]);
+});
+
+test("where the area field is the Priority, a change of either goes from what the other one set", async (t) => {
+  const board = await triage(t);
+  const field = { id: "p", name: "Priority", options: ["Urgent", "High", "Low"].map((name, n) => ({ id: `p${n}`, name })) };
+  await board.reread({ fields: { ...board.now.fields, priority: field, area: field },
+                       items: [{ ...mine(5), priority: "Urgent", priority_id: "p0", area: "Urgent", area_id: "p0" }] });
+  board.ask({ command: "priority", option: "p1" });
+  await board.settle();
+  board.key(5);
+  assert.deepEqual(board.choices(), ["Urgent", "High *", "Low", "No area"]);
+  await board.pick("Low");
+  assert.equal(board.sent.length, 1);
+  await board.answers[0]();
+  assert.deepEqual(board.sent[1], toArea("p2", "p1"));
+  await board.answers[1]();
+  assert.deepEqual(board.said.map(({ text }) => text), ["Set #5's area to Low"]);
+  await board.undo(board.said[0]);
+  assert.deepEqual(board.sent[2], toArea("p0", "p2"));
+});
+
+test("where the area field is the Priority, a refused Priority leaves the area's notice and its Undo as the area wrote them", async (t) => {
+  const board = await triage(t);
+  const field = { id: "p", name: "Priority", options: ["Urgent", "High", "Low"].map((name, n) => ({ id: `p${n}`, name })) };
+  await board.reread({ fields: { ...board.now.fields, priority: field, area: field },
+                       items: [{ ...mine(5), priority: "Urgent", priority_id: "p0", area: "Urgent", area_id: "p0" }] });
+  board.ask({ command: "area", option: "p1", from: "p0" });
+  board.ask({ command: "priority", option: "p2" });
+  await board.settle();
+  await board.answers[0]();
+  await board.answers[1]("GitHub refused the change");
+  assert.deepEqual(board.said.map(({ text }) => text), ["Set #5's area to High"]);
+  await board.undo(board.said[0]);
+  assert.deepEqual(board.sent[2], toArea("p0", "p1"));
 });
 
 test("a card names its repository where the board's cards come from several, with the owner where two share a name", async (t) => {
