@@ -2082,6 +2082,23 @@ test("an area gone from the board since it was chosen is not left out in silence
   assert.deepEqual([board.sent, board.control("area").attributes["aria-invalid"], board.control("area-error").textContent], [[], "true", "Choose one of the board's areas"]);
 });
 
+test("an area chosen before the board lost its area field is cleared by you, not left out in silence", async (t) => {
+  const board = await addingTo(t);
+  await board.add("Backlog");
+  board.set("title", "Draw the map");
+  board.set("area", "a2");
+  await board.reread({ fields: { ...board.now.fields, area: null } });
+  assert.deepEqual(board.control("area").children.map((/** @type {any} */ option) => [option.attributes.value, option.textContent]),
+                   [["", "No area"], ["a2", "No longer on the board"]]);
+  assert.equal(board.control("area").value, "a2");
+  await board.submit();
+  assert.deepEqual([board.sent, board.asked, board.control("area-error").textContent],
+                   [[], [], "This board has no area field now: choose No area to create the issue without one"]);
+  board.set("area", "");
+  await board.submit();
+  assert.deepEqual([board.asked, board.sent[0][1].area], [['"Draw the map" goes in Backlog on Lantern.'], null]);
+});
+
 test("the add form has no Area on a board without the field, or whose area field is its Status", async (t) => {
   const status = { ...day.fields.status, id: "s" };
   for (const fields of [{ area: null }, { status, area: status }]) {

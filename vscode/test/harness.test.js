@@ -136,6 +136,7 @@ test("the harness gives a new issue the area its form sends, and can make the is
     board.send({ command: "create", form: { title: "Explain the setup", repo: "acme/app", kind: "dev", area: docs } });
     await until(() => board.harness.notices.length > 1);
     assert.equal(Object.values(last().view.cards).find((/** @type {any} */ r) => r.title === "Explain the setup").area, name);
+    assert.equal(board.harness.notices[0].text, 'Create an issue in acme/app?\n\n"Explain the setup" goes in No status on Launch plan, in the area Docs.');
     assert.match(board.harness.notices[1].text, /** @type {RegExp} */ (said));
   }
 });

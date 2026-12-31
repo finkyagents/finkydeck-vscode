@@ -482,6 +482,15 @@ class BoardTest(PersonalTest):
         made = board.create(self.cfg, KEY, "solo/open", "Found it", area="p_high")
         self.assertEqual((made["problems"], made["row"]["priority"], self.rows()[40]["area"]), ([], "High", "High"))
 
+    def test_a_new_issue_writes_a_field_that_is_both_its_priority_and_its_area_once(self):
+        self.cfg["board_area"] = {KEY: {"field": "Priority"}}
+        self.signed("project")
+        self.rows()
+        before = self.github.ops().count("BoardMove")
+        made = board.create(self.cfg, KEY, "solo/open", "Found it", priority="p_high", area="p_high")
+        self.assertEqual(self.github.ops().count("BoardMove") - before, 1)
+        self.assertEqual((made["problems"], made["row"]["priority"], self.rows()[40]["area"]), ([], "High", "High"))
+
     def test_an_issue_that_could_not_be_added_is_still_named(self):
         self.signed("project")
         self.rows()
