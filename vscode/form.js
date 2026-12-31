@@ -62,13 +62,15 @@ function create(context, { call, state, refresh, openTask, startDeck }) {
   }
 
   function choices() {
-    return (state().projects || []).map((p) => ({ name: p.name, kinds: model.kindChoices(p), place: model.projectPlace(p) }));
+    const now = state();
+    return ((now && now.projects) || []).map((p) => ({ name: p.name, kinds: model.kindChoices(p), place: model.projectPlace(p) }));
   }
 
   async function receive(form, raw) {
     const message = model.formMessage(raw); // every message the webview may send, checked
     if (!message) return;
     if (message.command === "ready") {
+      if (!state()) projects(); // says why the form has no project to choose, and offers Start
       post({ command: "init", projects: choices(), prefill: pending || {}, sending: form.sending }, form);
       pending = null;
     } else if (message.command === "cancel") {

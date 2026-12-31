@@ -38,9 +38,9 @@ function settings() {
   // settings.json can hold any JSON value here. This copy is only for messages and the port; every request
   // checks the setting itself through deckUrl(), which refuses whatever is not a loopback URL.
   const url = cfg.get("url");
-  const poll = Number(cfg.get("pollSeconds"));
+  const poll = cfg.get("pollSeconds"); // not converted first: null would read as 0, and some objects cannot be
   return { url: typeof url === "string" ? url.replace(/\/+$/, "") : "", home: home.replace(/^~(?=$|\/)/, os.homedir()),
-           poll: Math.max(5, Number.isFinite(poll) ? poll : POLL_SECONDS), notify: cfg.get("notify"), claude: cfg.get("claudeCommand") };
+           poll: Math.max(5, typeof poll === "number" && Number.isFinite(poll) ? poll : POLL_SECONDS), notify: cfg.get("notify"), claude: cfg.get("claudeCommand") };
 }
 
 // The URL every request to the deck goes to, checked before each one: anything but a loopback URL with a
@@ -88,10 +88,15 @@ async function call(method, route, sent = undefined, { timeout = method === "GET
   }
 }
 
-// The deck the window is on now, with what signs in to it.
+// The deck the window is on now, with what signs in to it. The settings may change while the token is read, and
+// one deck's token must not go to another's URL: nothing is sent then, and the change brings a new read.
 async function here() {
-  const url = deckUrl();
-  return { url, tokens: await bearers() };
+  const url = deckUrl(), { home } = settings();
+  const tokens = await bearers();
+  if (deckUrl() !== url || settings().home !== home) {
+    throw Object.assign(new Error("The deck settings changed while the sign-in was read, so nothing was sent"), { code: "MOVED" });
+  }
+  return { url, tokens };
 }
 
 /** @returns {Promise<string[]>} */
@@ -107,8 +112,7 @@ async function bearers() {
 // GET /api/events, the deck's event stream, for live.js. No timeout: it stays open; live.js aborts it.
 /** @param {AbortSignal} signal */
 async function openEvents(signal) {
-  const url = deckUrl();
-  const [bearer] = await bearers();
+  const { url, tokens: [bearer] } = await here();
   return fetch(url + "/api/events", { headers: { Authorization: `Bearer ${bearer}`, Accept: "text/event-stream" }, signal });
 }
 
