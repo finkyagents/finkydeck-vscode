@@ -31,6 +31,7 @@ from support import REDACT_CASES, ROOT, TOKEN, FakeGitHub, ProjectTest, fake_com
 from windows_gaps import skip_gaps
 
 from deck import board, config, events, reviewers, system, tasks, tokens, tools, web, workers
+from deck import github as deck_github
 
 load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
@@ -789,6 +790,139 @@ class BoardCallTest(ApiTest):
         self.assertEqual((code, made["issue"]["number"], made["issue"]["url"], made["row"]["number"], made["task"],
                           made["start_error"]), (200, 1, "https://github.com/acme/widgets/issues/1", 1, None,
                                                  "The deck stopped this command"))
+
+    def test_a_run_a_moves_notice_offered_is_checked_against_the_card_as_read_again(self):
+        self.widgets()
+        github = self.github
+        call = self.api()
+
+        def card(status="In progress", labels=("kind:implementation",), body="", pulls=(), **more):
+            node = github.issue(5, "Five", *labels, status=status, **more)
+            node["content"]["body"] = body
+            node["content"]["closedByPullRequestsReferences"]["nodes"] = [
+                {"number": number, "state": "OPEN", "url": f"https://github.com/acme/widgets/pull/{number}"} for number in pulls]
+
+        card()
+        github.issue(6, "Six", "kind:implementation")
+        shown = call("/api/board?owner=acme&number=1")[1]
+        row = next(row for row in shown["items"] if row["number"] == 5)
+        offered = {"board": "acme/1", "signin": shown["signin"], "viewer": shown["viewer"], "status_id": row["status_id"]}
+        self.assertEqual((shown["queued_status"], row["status"]), ("In progress", "In progress"))
+        run = {"item": "PVTI_5", "kind": "dev", "offered": offered}
+
+        def refused(words, sent=run):
+            code, answer = call("/api/board/run", "POST", sent)
+            self.assertEqual(code, 409, answer)
+            self.assertRegex(answer["error"], words)
+            self.assertEqual((self.edits(), tasks.load_all()), ([], []))
+
+        labels = self.cfg["labels"]
+        # Each changed on GitHub only: the deck's copy of the board still has the card as it was offered.
+        for words, change in (("has moved", {"status": "In review"}), ("has moved", {"status": None}),
+                              ("no longer offers", {"labels": ("kind:research",)}), ("no longer offers", {"labels": ()}),
+                              ("guarded", {"labels": ("kind:implementation", labels["guarded"])}),
+                              ("blocked or parked", {"labels": ("kind:implementation", labels["blocked"])}),
+                              ("blocked or parked", {"labels": ("kind:implementation", labels["parked"])}),
+                              ("waits", {"body": "**Blocked by:** #6"}), ("waits", {"body": "**Blocked by:** a review"}),
+                              ("open pull request", {"pulls": (9,)}), ("closed", {"state": "CLOSED"})):
+            with self.subTest(words=words, change=change):
+                card(**change)
+                refused(words)
+        card()
+        with patch("deck.board.blockers_read", lambda row: False):
+            refused("Blocked by")
+        for name, value in (("board", "acme/2"), ("signin", "another"), ("viewer", "kim"), ("status_id", "s_ready")):
+            refused("sign-in|another board|has moved", run | {"offered": offered | {name: value}})
+        for value in ("x", [], {}, offered | {"status_id": None}):
+            refused("offered", run | {"offered": value})
+        self.cfg["board_status"] = {"queued": "Ready"}
+        refused("has moved")
+        del self.cfg["board_status"]
+        code, made = call("/api/board/run", "POST", run)
+        self.assertEqual((code, made.get("issue")), (200, 5), made)
+
+    def offered_run(self, call):
+        """What a client sends for the run a move's notice offers on card #5, from the board as it reads it now."""
+        shown = call("/api/board?owner=acme&number=1")[1]
+        row = next(row for row in shown["items"] if row["number"] == 5)
+        offered = {"board": "acme/1", "signin": shown["signin"], "viewer": shown["viewer"], "status_id": row["status_id"]}
+        return {"item": "PVTI_5", "kind": "dev", "offered": offered}
+
+    def test_a_run_a_moves_notice_offered_asks_github_whether_its_blockers_are_still_closed(self):
+        self.widgets()
+        github = self.github
+        github.issue(5, "Five", "kind:implementation", status="In progress")["content"]["body"] = "**Blocked by:** #6"
+        github.issue(6, "Six", "kind:implementation", state="CLOSED")
+        call = self.api()
+        run = self.offered_run(call)
+
+        def refused(words):
+            code, answer = call("/api/board/run", "POST", run)
+            self.assertEqual(code, 409, answer)
+            self.assertRegex(answer["error"], words)
+            self.assertEqual((self.edits(), tasks.load_all()), ([], []))
+
+        self.fake.issue_states[6] = "OPEN"  # reopened on GitHub: the deck's copy of the board still has it closed
+        refused("Issue #5 still waits")
+        del self.fake.issue_states[6]
+        blocker = github.items.pop("PVTI_6")  # GitHub no longer answers for it
+        refused("Not Found")
+        github.items["PVTI_6"] = blocker
+        code, made = call("/api/board/run", "POST", run)
+        self.assertEqual((code, made.get("issue")), (200, 5), made)
+
+    def test_a_run_a_moves_notice_offered_is_refused_once_another_account_is_signed_in(self):
+        self.widgets()
+        self.github.issue(5, "Five", "kind:implementation", status="In progress", assignees=("me",))
+        call = self.api()
+        run = self.offered_run(call)
+
+        def refused(words):
+            code, answer = call("/api/board/run", "POST", run)
+            self.assertEqual(code, 409, answer)
+            self.assertRegex(answer["error"], words)
+            self.assertEqual((self.edits(), tasks.load_all()), ([], []))
+
+        self.github.fail = {"Viewer"}  # GitHub does not say who is signed in
+        refused("Viewer refused")
+        self.github.fail = set()
+        self.fake.login = "kim"  # signed out and in again as someone else, with the first login still read
+        with patch.object(self.github, "Viewer", lambda variables: {"viewer": {"login": "kim"}}):
+            refused("sign-in for board acme/1 changed")
+            # Offered again to the new account, the run asks before taking the issue over from the old one.
+            run = self.offered_run(call)
+            self.assertEqual(run["offered"]["viewer"], "kim")
+            self.assertEqual(call("/api/board/run", "POST", run),
+                             (409, {"error": "Issue #5 is assigned to me; take it over?", "assignees": ["me"]}))
+
+    def test_a_run_a_moves_notice_offered_edits_nothing_once_the_sign_in_changes_under_it(self):
+        self.widgets()
+        github = self.github
+        github.issue(5, "Five", "kind:implementation", status="In progress")["content"]["body"] = "**Blocked by:** #6"
+        github.issue(6, "Six", "kind:implementation", state="CLOSED")
+        call = self.api()
+        run = self.offered_run(call)
+        auth = deck_github.client().auth
+        auth.cached = False  # as the deck's own sign-in is: read again before every call
+        first = auth.token.return_value
+        # Another account signs in while GitHub is asked about the blocker, or as the issue is read for the brief.
+        for name in ("issue_state", "issue_text"):
+            with self.subTest(during=name):
+                auth.token.return_value = first
+                asked = getattr(deck_github, name)
+
+                def switched(*args, asked=asked):
+                    answer = asked(*args)
+                    auth.token.return_value = deck_github.Token("kims-token", None)
+                    return answer
+
+                with patch(f"deck.github.{name}", switched):
+                    code, answer = call("/api/board/run", "POST", run)
+                self.assertEqual(code, 409, answer)
+                self.assertRegex(answer["error"], "sign-in changed")
+                self.assertEqual((self.edits(), tasks.load_all()), ([], []))
+        code, made = call("/api/board/run", "POST", run)  # the sign-in now kept serves the next run
+        self.assertEqual((code, made.get("issue")), (200, 5), made)
 
     def test_run_from_a_card_reads_it_again_relabels_and_asks_before_a_takeover(self):
         self.widgets()

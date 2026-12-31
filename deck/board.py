@@ -338,9 +338,10 @@ def allowed_key(cfg, key):
     return key
 
 
-def viewer():
-    """Your GitHub login, for telling your own assignment from someone else's. Read once."""
-    if VIEWER["login"] is None:
+def viewer(fresh=False):
+    """Your GitHub login, for telling your own assignment from someone else's. Read once, and again when `fresh`: you
+    may have signed in as another account since."""
+    if fresh or VIEWER["login"] is None:
         VIEWER["login"] = graphql(VIEWER_QUERY)["viewer"]["login"]
     return VIEWER["login"]
 
@@ -887,12 +888,13 @@ def view(cfg, key):
     entry = entry_for(key)
     found = lookups(cfg, entry, tasks.load_all())
     # kind_labels: the label Run puts on a card it runs as research, dev or decision. done_status: the
-    # Status a merge sets on this board ([board_status] merged), where a closed issue's card belongs. destinations:
-    # where a Run of each kind on each repository's issues may work, for the question before it.
+    # Status a merge sets on this board ([board_status] merged), where a closed issue's card belongs. queued_status:
+    # the one a Run sets, so that a card moved there can be offered its run. destinations: where a Run of each kind
+    # on each repository's issues may work, for the question before it.
     said = [notice_of(entry["fields"] or {}), area_notice(cfg, key, entry["fields"])]
     return {"project": entry["project"], "fields": (entry["fields"] or {}) | {"area": found.area}, "kind_labels": tasks.kind_labels(cfg),
             "destinations": {repo: {kind: tasks.destinations(cfg, repo, kind) for kind in tasks.RUN_KINDS} for repo in found.projects},
-            "done_status": status_name(cfg, key, "merged"),
+            "done_status": status_name(cfg, key, "merged"), "queued_status": status_name(cfg, key, "queued"),
             "items": [decorate(cfg, row, entry, found) for row in entry["items"].values()],
             "synced": entry["synced"], "stale": stale(entry), "error": entry["error"], "hidden": hidden(key, entry),
             "signin": read_by(entry),

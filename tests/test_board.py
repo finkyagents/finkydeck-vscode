@@ -502,8 +502,11 @@ class BoardTest(ProjectTest):
         shown = board.view(self.cfg, "acme/1")
         self.assertEqual((shown["project"]["key"], board.viewer()), ("acme/1", "me"))
         self.assertEqual(shown["done_status"], "Done")  # where a closed issue's card belongs: the merged Status
-        self.cfg["board_status"] = {"merged": "Released", "acme/1": {"merged": "Shipped"}}
-        self.assertEqual(board.view(self.cfg, "acme/1")["done_status"], "Shipped")
+        self.assertEqual(shown["queued_status"], "In progress")  # where a Run moves a card
+        self.cfg["board_status"] = {"merged": "Released", "queued": "Doing", "acme/1": {"merged": "Shipped"}}
+        self.assertEqual([board.view(self.cfg, "acme/1")[name] for name in ("done_status", "queued_status")], ["Shipped", "Doing"])
+        self.cfg["board_status"]["acme/1"]["queued"] = "Building"
+        self.assertEqual(board.view(self.cfg, "acme/1")["queued_status"], "Building")
         self.cfg["board_status"] = {}
         other = next(row for row in shown["items"] if row["number"] == 6)
         self.assertEqual((other["project"], other["actions"]), (None, ["move", "priority"]))  # no deck project works there

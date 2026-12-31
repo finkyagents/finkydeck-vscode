@@ -35,8 +35,9 @@
   // "/" sends only to this page's own origin, which is where the view listens.
   const toView = (message) => setTimeout(() => window.postMessage(message, "/"), 0);
 
-  // VS Code's notice, with its buttons. A modal is answered with its first button unless ?modal=cancel.
-  function notice(text, buttons = [], modal = false) {
+  // VS Code's notice, with its buttons. A modal is answered with its first button unless ?modal=cancel; one that
+  // `waits` takes the keyboard and stays until a button is pressed, Cancel among them, or Escape.
+  function notice(text, buttons = [], modal = false, waits = false) {
     harness.notices.push({ text, buttons, modal });
     document.querySelectorAll(".harness-notice").forEach((n) => n.remove());
     const box = document.createElement("div");
@@ -47,15 +48,20 @@
     words.textContent = (modal ? "[modal] " : "") + text;
     box.append(words);
     return new Promise((resolve) => {
-      for (const label of buttons) {
+      const answer = (label) => { box.remove(); resolve(label); };
+      const [first] = [...buttons, ...(waits ? ["Cancel"] : [])].map((label) => {
         const b = document.createElement("button");
         b.textContent = label;
         b.className = "btn secondary";
-        b.addEventListener("click", () => { box.remove(); resolve(label); });
+        b.addEventListener("click", () => answer(buttons.includes(label) ? label : undefined));
         box.append(b);
-      }
+        return b;
+      });
       document.body.append(box);
-      if (modal) setTimeout(() => resolve(params.get("modal") === "cancel" ? undefined : buttons[0]), 50);
+      if (waits) {
+        box.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); answer(undefined); } });
+        first.focus();
+      } else if (modal) setTimeout(() => resolve(params.get("modal") === "cancel" ? undefined : buttons[0]), 50);
       setTimeout(() => { if (box.isConnected && !buttons.length) box.remove(); }, 6000);
     });
   }
@@ -208,7 +214,7 @@
       parent: extra.parent || null, sub: extra.sub || { total: 0, completed: 0 }, prs: extra.prs || [], updated: iso(extra.ago || number * 3000),
       trusted: true, url: `https://github.com/${extra.repo || "acme/app"}/issues/${number}`,
       body: extra.body || "## Why\nUsers on slow networks see the spinner for too long.\n\n## Done when\n- the page loads in under 2 s on 3G\n- <script>alert('not run')</script> shows as text",
-      task: null, actions: [...(extra.repo === "acme/site" ? [] : ["research", "dev"]), ...(extra.decision ? ["decision"] : []), "move", "priority"], ...(extra.more || {}),
+      blocked_by: [], task: null, actions: [...(extra.repo === "acme/site" ? [] : ["research", "dev"]), ...(extra.decision ? ["decision"] : []), "move", "priority"], ...(extra.more || {}),
       flow: extra.flow || (status === "done" || extra.sub || (extra.more || {}).state ? null : flow("", { why: `Issue #${number} is not labelled ready-for-agent` })),
     };
   };
@@ -259,6 +265,8 @@
   if (variant === "empty") rows = []; // a new board: its columns, no cards
   // ?done=<name>: the completed column under another name, as a board and [board_status] can have it.
   const doneStatus = params.get("done") || "Done";
+  // ?queued=<name>: the Status the deck says it sets on queued work; a saved board (?data=) says its own, or none.
+  let queuedStatus = params.get("queued") || "In progress";
   Object.assign(fields.status.options.find((o) => o.id === S.done), { name: doneStatus });
   for (const row of rows) if (row.status_id === S.done) row.status = doneStatus;
   const project = { key: "acme/7", id: "PVT_x", owner: "acme", number: 7, title: "Launch plan", url: "https://github.com/orgs/acme/projects/7", closed: false,
@@ -291,6 +299,7 @@
     Object.assign(fields, { area: null }, answer.fields);
     Object.assign(project, answer.project);
     harness.viewer = answer.viewer;
+    queuedStatus = answer.queued_status;
     boardNotice = answer.notice;
     boardPartial = answer.partial;
     boardHidden = answer.hidden;
@@ -344,7 +353,13 @@
     if (move) toView({ command: "moved", item: row.item, ...(error && { number: row.number, error }) });
     if (error) return notice(`${card} ${move ? "did not move" : "was not set"}: ${error}`);
     if (undo || burst.count || burst.back === option) return undefined;
-    if (await notice(move ? model.boardMoved(card, name || "No status") : `Set ${card} to ${name || "none"}`, ["Undo"]) !== "Undo") return undefined;
+    const offered = () => (move && project.key === key && !moving.has(at) ? model.movedRun(row.item, option, known()) : null);
+    const run = offered(), buttons = ["Undo", ...(run ? [model.RUN_LABELS[run.kind]] : [])];
+    const choice = await notice(move ? model.boardMoved(card, name || "No status") : `Set ${card} to ${name || "none"}`, buttons);
+    if (run && choice === buttons[1]) {
+      return offered() ? boardHost({ command: "run", item: row.item, kind: run.kind }, true) : notice(`${card} was not started: the board no longer offers that run. No task was queued.`);
+    }
+    if (choice !== "Undo") return undefined;
     if (project.key !== key) return notice(`${card} was not put back: this tab shows another board now. Open ${key} to change it.`);
     if (moving.has(at) || (row[id] || null) !== option) return notice(`${card} was not put back: it has changed since. It stays as the board shows it.`);
     return setField(row, field, burst.back, true);
@@ -365,9 +380,14 @@
     postBoard();
   }
 
-  async function boardHost(raw) {
+  // What a message is checked against, and a move's notice.
+  const known = () => ({ rows: model.workedRows(rows, badges()), fields, boards: boardsAnswer, key: project.key, repos: model.createRepos(project, state.projects), hidden: boardHidden, filter,
+                         viewer: harness.viewer || "you", queued: queuedStatus });
+
+  // `waits`: the question before a run waits for your choice.
+  async function boardHost(raw, waits = false) {
     await saved;
-    const message = model.boardMessage(raw, { rows: model.workedRows(rows, badges()), fields, boards: boardsAnswer, key: project.key, repos: model.createRepos(project, state.projects), hidden: boardHidden, filter, viewer: harness.viewer || "you" });
+    const message = model.boardMessage(raw, known());
     if (!message) {
       harness.refused = (harness.refused || 0) + 1;
       return;
@@ -390,7 +410,7 @@
         return pickBoard(message);
       case "run": {
         const label = `${model.RUN_LABELS[message.kind]} #${message.row.number}`;
-        const answer = await notice(model.boardRunConfirm(message.row, message.kind, undefined, [{ project: "app", path: "/tmp/app", repo: "acme/app" }]), [label], true);
+        const answer = await notice(model.boardRunConfirm(message.row, message.kind, undefined, [{ project: "app", path: "/tmp/app", repo: "acme/app" }]), [label], true, waits);
         if (answer === label) notice(`Queued deck task #45 ${message.row.title}`, ["Open"]);
         return undefined;
       }

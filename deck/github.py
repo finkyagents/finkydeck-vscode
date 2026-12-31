@@ -193,6 +193,18 @@ class Client:
         self.direct = urllib.request.build_opener(NoRedirect(), *handlers)
         self.lock = threading.Lock()
         self.held: Token | None = None
+        self.bound = threading.local()  # the token one_sign_in holds this thread to
+
+    @contextlib.contextmanager
+    def one_sign_in(self):
+        """While it lasts, this thread's calls go with the token the first of them would, or not at all: each is a
+        Hold once `auth` gives another, as after a sign-in as someone else. What was confirmed for one account is
+        then never done as another. A refresh of the token is a Hold too."""
+        self.bound.token = self.token()
+        try:
+            yield
+        finally:
+            del self.bound.token
 
     def acting_as(self, auth: AuthProvider):
         """A client of the same API with the token `auth` gives, such as a bot App's."""
@@ -254,7 +266,9 @@ class Client:
                 if not usable(held.value):
                     raise tools.Hold("The GitHub token provider gave no usable token")
                 self.held = held
-            return held.value
+        if getattr(self.bound, "token", held.value) != held.value:
+            raise tools.Hold("The GitHub sign-in changed while the run was being started; press Run again")
+        return held.value
 
     def send(self, method, url, body, token, graphql):
         if tools.STOPPING.is_set():

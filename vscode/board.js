@@ -2,8 +2,8 @@
 // open already and reopened after a reload (a WebviewPanelSerializer). The deck reads and writes
 // GitHub; this reads GET /api/board, lays it out with model.boardView and packs it with model.packBoard, and acts on the webview's
 // messages once model.boardMessage has checked them against the board this panel holds. Moving a card
-// and setting its Priority or its area ask nothing and offer Undo; Run and an epic's Run ready (they assign issues)
-// and creating an issue ask first, with a modal.
+// and setting its Priority or its area ask nothing and offer Undo, and a move to the Status of queued work offers the
+// card's Run too; Run and an epic's Run ready (they assign issues) and creating an issue ask first, with a modal.
 "use strict";
 
 const vscode = require("vscode");
@@ -97,7 +97,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   function known(page) {
     const data = page.data || { items: [], fields: {}, project: { repos: [] } };
     const now = state();
-    return { rows: model.workedRows(data.items, badgesOf(data.items)), fields: data.fields, filter: page.filter, viewer: data.viewer, boards: listed.answer, key: page.key, hidden: data.hidden,
+    return { rows: model.workedRows(data.items, badgesOf(data.items)), fields: data.fields, filter: page.filter, viewer: data.viewer, boards: listed.answer, key: page.key, hidden: data.hidden, queued: data.queued_status,
              repos: model.createRepos(data.project, now ? now.projects : []) };
   }
 
@@ -425,7 +425,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       if (page.moving.get(at) !== queue) return; // a sign-in since then ended this one, and a newer write may wait
       page.moving.delete(at);
       if (page.key === key) page.pending.delete(at);
-      if (queue.landed && !page.disposed) landed(page, key, row, queue.landed);
+      if (queue.landed && !page.disposed) landed(page, key, signin, row, queue.landed);
     };
     if (readWith(page, key) !== signin) {
       settle();
@@ -458,28 +458,61 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   }
 
   // Says what a card's writes to a field left in it, once the last of them is written. An Undo, and writes that end
-  // where they began, leave nothing to undo.
-  function landed(page, key, row, { field, target, to, back, offerUndo }) {
+  // where they began, leave nothing to undo. A fresh card moved to the Status of queued work can be run from its notice.
+  function landed(page, key, signin, row, { field, target, to, back, offerUndo }) {
     const said = wording(field, row);
     if (!offerUndo || back === target) {
       vscode.window.setStatusBarMessage(said.back(to), 4000);
       return;
     }
+    const offered = field === "status" && page.key === key ? model.movedRun(row.item, target, known(page)) : null;
+    const start = offered ? [model.RUN_LABELS[offered.kind]] : [];
+    const moved = { key, signin, viewer: page.data?.viewer, item: row.item, target, kind: offered?.kind, name: said.name };
     // Not awaited: the notice stays until it is dismissed, and the write is done already.
-    vscode.window.showInformationMessage(said.done(to), "Undo").then((choice) => {
+    vscode.window.showInformationMessage(said.done(to), "Undo", ...start).then((choice) => {
+      if (choice && choice === start[0]) return void runMoved(page, moved);
       if (choice !== "Undo") return;
       const still = undoable(page, key, field, row.item, target, said.name);
       if (still) change(page, field, still, back, false);
     });
   }
 
+  // The run a move's notice offered, while it may still start: this tab shows the board the move was made on, read with the
+  // same sign-in, and the card is where the move put it and still offers that run. Otherwise it says why not.
+  function runnable(page, { key, signin, viewer, item, target, kind, name }) {
+    const gone = page.disposed || page.key !== key;
+    const now = gone ? null : rowNow(page, key, item);
+    const run = now ? model.movedRun(item, target, known(page)) : null;
+    const why = gone ? `its tab no longer shows ${key}`
+      : page.problem ? "the deck could not read its board"
+      : readWith(page, key) !== signin || page.data.viewer !== viewer ? "the sign-in for its board changed"
+      : !now ? "the board does not show it now"
+      : page.moving.has(cell(page.data, "status", item)) || now.status_id !== target ? "it has moved since"
+      : !run || run.kind !== kind ? "the board no longer offers that run" : "";
+    if (!why) return run;
+    vscode.window.showInformationMessage(`${name} was not started: ${why}. No task was queued.`);
+    return null;
+  }
+
+  // The run chosen on a move's notice, which can be hours old: the board and the tasks are read again before its question,
+  // the one the drawer's Run asks, and what they say is checked once more before each request.
+  const runMoved = (page, moved) => once(moved, async () => {
+    await load(page);
+    await refresh();
+    const now = runnable(page, moved);
+    // What was read here is the deck's copy of the board, so the deck checks its fresh read of the card against this.
+    const offered = { board: moved.key, signin: moved.signin ?? null, viewer: moved.viewer ?? null, status_id: moved.target };
+    if (now) await run(page, now.row, now.kind, () => runnable(page, moved), offered);
+  });
+
   function queued(created) {
     vscode.window.showInformationMessage(`Queued deck task #${created.id} ${created.title}`, "Open")
       .then((choice) => choice === "Open" && openTask(created));
   }
 
-  // Run on a card assigns the issue on GitHub, so it asks first; someone else assigned asks again.
-  async function run(page, row, kind) {
+  // Run on a card assigns the issue on GitHub, so it asks first; someone else assigned asks again. `still` says, before
+  // each request, whether it may still be sent; `offered` is what a move's notice offered the run on.
+  async function run(page, row, kind, still = () => true, offered = undefined) {
     const label = `${model.RUN_LABELS[kind]} #${row.number}`;
     const labels = page.data && page.data.kind_labels;
     const places = model.runDestinations(page.data, row.repo, kind);
@@ -490,10 +523,10 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     if (!answer || !buttons.has(answer)) return;
     const destination = buttons.get(answer);
     let takeover;
-    for (;;) {
+    while (still()) {
       try {
         const created = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `${label}…` },
-          () => call("POST", "/api/board/run", { item: row.item, kind, ...(destination ? { destination } : {}), ...(takeover ? { takeover } : {}) }));
+          () => call("POST", "/api/board/run", { item: row.item, kind, ...(offered ? { offered } : {}), ...(destination ? { destination } : {}), ...(takeover ? { takeover } : {}) }));
         queued(created);
         break;
       } catch (error) {
@@ -514,8 +547,8 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     await load(page);
   }
 
-  // One Run ready or Keep going at a time for an epic, from its question until the board is read again: another click on
-  // it meanwhile would ask about tickets that are being started.
+  // One Run ready or Keep going at a time for an epic, and one run from the move notices of a card, from its question until
+  // the board is read again: another click on it meanwhile would ask about tickets that are being started.
   const asking = new Set();
   async function once(epic, work) {
     if (asking.has(epic.item)) return;

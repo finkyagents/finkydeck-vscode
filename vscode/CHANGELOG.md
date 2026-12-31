@@ -4,6 +4,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- After you move a card to the Status the deck gives queued work, *In progress* by default, the notice offers the run of
+  its kind beside **Undo**, such as **Implement**. The move alone still starts nothing: the button asks the question
+  **Run** always asks. A card with a task or an open pull request, one that is blocked, parked or guarded, and one with
+  no kind get only **Undo**. See [Acting on a card](../docs/board.md#acting-on-a-card).
 - **Accept** no longer holds a task because a short pattern of the project's deny list matches the bytes of an image or
   another binary file by chance. In a binary file, one with a zero byte near its start or that the base branch's
   `.gitattributes` marks binary, the scan now reads only runs of 12 or more printable ASCII characters, so it misses a

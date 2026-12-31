@@ -1427,17 +1427,29 @@ const standing = (/** @type {number} */ n) => ({ status: ladder[n].name, status_
 const STATUS_ONLY = "Only its Status changed: no task was started, accepted or merged.";
 async function moving(/** @type {any} */ t, /** @type {any} */ saved = {}, /** @type {any} */ change = {}) {
   const parent = (/** @type {number} */ number) => ({ number, title: `Epic ${number}`, repo: "solo/notes" });
-  const now = { signin: "wide", items: [{ ...mine(29), ...standing(1), actions: ["dev", "move"], parent: parent(3), task: { id: 45, state: "working" } },
-    { ...mine(5), ...standing(0), parent: parent(4) }, { ...mine(6), ...standing(2), actions: [] }], area: null, ...change };
+  const now = /** @type {any} */ ({ signin: "wide", items: [{ ...mine(29), ...standing(1), actions: ["dev", "move"], parent: parent(3), task: { id: 45, state: "working" } },
+    { ...mine(5), ...standing(0), parent: parent(4) }, { ...mine(6), ...standing(2), actions: [] }], area: null, ...change });
+  now.tasks ||= [work({ issue: 29 })];
   const sent = /** @type {any[]} */ ([]), said = /** @type {any[]} */ ([]), errors = /** @type {string[]} */ ([]), bar = /** @type {string[]} */ ([]);
   const answers = /** @type {((refusal?: string) => Promise<void>)[]} */ ([]);
+  const asked = /** @type {any[]} */ ([]), runs = /** @type {any[]} */ ([]);
+  Object.assign(vscode, { ProgressLocation: {} });
   Object.assign(vscode.window, {
     showInformationMessage: (/** @type {string} */ text, /** @type {string[]} */ ...buttons) => new Promise((choose) => said.push({ text, buttons, choose })),
+    showWarningMessage: (/** @type {string} */ text, /** @type {any} */ options, /** @type {string[]} */ ...buttons) => new Promise((choose) => asked.push({ text, modal: options.modal, buttons, choose })),
+    withProgress: (/** @type {any} */ _options, /** @type {() => any} */ start) => start(),
     showErrorMessage: async (/** @type {string} */ text) => { errors.push(text); }, setStatusBarMessage: (/** @type {string} */ text) => bar.push(text),
   });
   const shown = tab("solo/4", async (method, route, body) => {
-    if (route === "/api/boards") return { boards: [], problems: [] };
-    if (method === "GET") return structuredClone({ ...soloBoard(...now.items), fields: { status: { options: ladder }, area: now.area }, signin: now.signin });
+    if (route === "/api/boards") return { boards: now.boards || [], problems: [] };
+    if (method === "GET") {
+      if (now.unread) throw new Error(now.unread);
+      return structuredClone({ ...soloBoard(...now.items), fields: { status: { options: ladder }, area: now.area }, signin: now.signin, viewer: now.viewer, queued_status: now.queued });
+    }
+    if (route === "/api/board/run") {
+      runs.push(body);
+      return now.run(body);
+    }
     sent.push([route, body.item, body.from, body.status_id]);
     return new Promise((done, refuse) => answers.push(async (refusal) => {
       const row = /** @type {any} */ (now.items.find((r) => r.item === body.item));
@@ -1446,7 +1458,7 @@ async function moving(/** @type {any} */ t, /** @type {any} */ saved = {}, /** @
       else done({ row: structuredClone(Object.assign(row, standing(ladder.findIndex((o) => o.id === body.status_id)))), from });
       await shown.settle();
     }));
-  }, saved, { state: () => ({ tasks: [work({ issue: 29 })], projects: [], runner: {} }) });
+  }, saved, { state: () => ({ tasks: now.tasks, projects: [], runner: {} }) });
   t.after(shown.dispose);
   await shown.settle();
   const columns = () => shown.root.within().filter((node) => node.attributes.class === "column");
@@ -1458,7 +1470,9 @@ async function moving(/** @type {any} */ t, /** @type {any} */ saved = {}, /** @
   // Fires a drag event at a node and then at what holds it, as a page bubbles it, and says whether one of them took it.
   const fire = (/** @type {any} */ node, /** @type {string} */ name) => { const e = event(); for (let at = node; at; at = at.parent) at.on[name]?.(e); return e.prevented; };
   const where = (/** @type {number} */ number) => columns().find((node) => node.contains(card(number)))?.attributes["aria-label"].split(",")[0];
-  return { ...shown, now, sent, said, errors, bar, answers, column, card, fire, where,
+  return { ...shown, now, sent, said, errors, bar, asked, runs, answers, column, card,
+           choose: async (/** @type {any} */ box, /** @type {string | undefined} */ label) => { box.choose(label); await shown.settle(); },
+           fire, where,
            targets: () => columns().filter((node) => "drop" in node.dataset).map((node) => node.attributes["aria-label"].split(",")[0]),
            move: (/** @type {number} */ to, number = 29) => { shown.host.send("solo/4", { command: "move", item: `PVTI_${number}`, status_id: `s${to}` }); },
            reread: async (/** @type {any} */ change) => { Object.assign(now, change); shown.host.boardChanged("solo/4"); await shown.settle(); },
@@ -1646,6 +1660,143 @@ test("an Undo writes nothing once the card has moved on or another sign-in no lo
   await board.undo(board.said[2]);
   assert.match(board.said[3].text, /^#29 was not put back: the board does not show it now/);
   assert.deepEqual([board.sent.length, board.where(5)], [2, "Backlog"]);
+});
+
+// #29 as a fresh ticket on that board, on a deck that names the Status of queued work, moved there by its first move.
+const fresh = (/** @type {any} */ more = {}) => ({ ...mine(29), ...standing(1), labels: ["kind:implementation"], blocked_by: [], flow: { state: "ready", blockers: [], untracked: [], guarded: false }, ...more });
+// What the notice's run tells the deck it was offered on.
+const offered = { board: "solo/4", signin: "wide", viewer: "sam", status_id: "s2" };
+async function started(/** @type {any} */ t, /** @type {any} */ card = {}, /** @type {any} */ change = {}) {
+  const board = await moving(t, {}, { items: [fresh(card), { ...mine(5), ...standing(0) }], tasks: [], queued: "In progress", viewer: "sam", ...change });
+  board.now.run ||= async () => {
+    const task = work({ id: 46, issue: 29, state: "queued" });
+    board.now.tasks = [task];
+    Object.assign(board.now.items[0], { task, actions: ["move"] });
+    return { id: 46, title: "Card 29" };
+  };
+  board.move(2);
+  await board.settle();
+  await board.answers[0]();
+  return board;
+}
+
+test("a fresh card moved to the Status of queued work offers its run beside Undo: moving or cancelling queues nothing, confirming queues one task", async (t) => {
+  const board = await started(t);
+  assert.deepEqual(board.said.map(({ text, buttons }) => [text, buttons]), [[`Moved #29 to In progress. ${STATUS_ONLY}`, ["Undo", "Implement"]]]);
+  assert.deepEqual([board.asked, board.runs], [[], []], "the move alone starts and asks nothing");
+  await board.choose(board.said[0], "Implement");
+  assert.deepEqual([board.asked.length, board.asked[0].modal, board.asked[0].buttons], [1, true, ["Implement #29"]]);
+  assert.match(board.asked[0].text, /^Start a development task on solo\/notes #29\?/);
+  await board.choose(board.asked[0], undefined);
+  assert.deepEqual([board.runs, board.where(29), board.sent.length], [[], "In progress", 1]);
+
+  const again = await started(t);
+  await again.choose(again.said[0], "Implement");
+  await again.choose(again.asked[0], "Implement #29");
+  assert.deepEqual([again.runs, again.asked.length, again.said.at(-1).text], [[{ item: "PVTI_29", kind: "dev", offered }], 1, "Queued deck task #46 Card 29"]);
+
+  const undone = await started(t);
+  await undone.undo(undone.said[0]);
+  await undone.answers[1]();
+  assert.deepEqual([undone.where(29), undone.bar, undone.said.length, undone.asked, undone.runs], ["Ready", ["Moved #29 back to Ready"], 1, [], []]);
+});
+
+test("the run a move's notice offers asks before it takes an issue over", async (t) => {
+  const taken = Object.assign(new Error("Assigned to kim"), { status: 409, body: { assignees: ["kim"] } });
+  const board = await started(t, { assignees: ["kim"] }, { run: async (/** @type {any} */ body) => { if (!body.takeover) throw taken; return { id: 46, title: "Card 29" }; } });
+  await board.choose(board.said[0], "Implement");
+  await board.choose(board.asked[0], "Implement #29");
+  assert.match(board.asked[1].text, /^#29 is assigned to kim\. Take it over\?/);
+  await board.choose(board.asked[1], "Take it over");
+  assert.deepEqual(board.runs, [{ item: "PVTI_29", kind: "dev", offered }, { item: "PVTI_29", kind: "dev", offered, takeover: ["kim"] }]);
+});
+
+test("a move's notice offers the run the card's drawer leads with, and none where one cannot be told to be allowed", async (t) => {
+  const flow = fresh().flow;
+  const offers = async (/** @type {any} */ card, /** @type {any} */ change = {}) => {
+    const board = await started(t, card, change);
+    assert.equal(board.said[0].buttons[0], "Undo");
+    board.card(29).on.click(click);
+    await board.settle();
+    const lead = board.root.within().find((/** @type {any} */ node) => /^drawer-do-/.test(node.dataset.key || ""));
+    return [board.said[0].buttons.slice(1).join(), lead ? lead.textContent.trim() : ""];
+  };
+  for (const [kind, label] of [["research", "Research"], ["implementation", "Implement"], ["spike", "Implement"], ["decision", "Decision"]]) {
+    assert.deepEqual(await offers({ kind }), [label, label], kind);
+  }
+  const none = /** @type {[string, any, any?][]} */ ([
+    ["a task works it", {}, { tasks: [work({ issue: 29 })] }], ["an open pull request works it", { prs: [{ number: 9, state: "OPEN" }] }],
+    ["guarded", { flow: { ...flow, guarded: true } }], ["blocked", { flow: { ...flow, state: "blocked" } }], ["parked", { flow: { ...flow, state: "parked" } }],
+    ["ready, with an open blocker", { flow: { ...flow, blockers: [{ repo: null, number: 5, state: "OPEN" }] } }],
+    ["no label, with a blocker that has no ticket", { flow: { ...flow, state: "", untracked: ["A review"] } }],
+    ["a Blocked by line the deck could not read", { blocked_by: null }], ["not an open ticket", { flow: null }],
+    ["no kind", { labels: [] }], ["another kind", { kind: "chore" }], ["a run the deck does not allow", { actions: ["research", "move"] }],
+    ["another Status for queued work", {}, { queued: "Ready" }], ["a Status the board lacks", {}, { queued: "Doing" }], ["a deck that names none", {}, { queued: undefined }]]);
+  for (const [name, card, change] of none) assert.equal((await offers(card, change))[0], "", name);
+  assert.equal((await offers({}, { queued: "in PROGRESS" }))[0], "Implement", "the deck finds the Status whatever its case");
+  const refused = await moving(t, {}, { items: [fresh()], tasks: [], queued: "In progress" });
+  refused.move(2);
+  await refused.settle();
+  await refused.answers[0]("GitHub refused the change");
+  assert.deepEqual([refused.said, refused.errors.length], [[], 1]);
+});
+
+test("a move's old notice starts nothing once the card, its board or the sign-in is no longer as it was", async (t) => {
+  const later = /** @type {[RegExp, (board: any) => Promise<any> | void][]} */ ([
+    [/it has moved since/, (board) => { Object.assign(board.now.items[0], standing(3)); }], // on GitHub, and not read here yet
+    [/it has moved since/, async (board) => { board.move(3); await board.settle(); }], // still on its way
+    [/the board does not show it now/, (board) => { board.now.items.shift(); }],
+    [/the sign-in for its board changed/, (board) => { board.now.signin = "narrow"; }],
+    [/the sign-in for its board changed/, (board) => { board.now.viewer = "kim"; }],
+    [/the deck could not read its board/, (board) => { board.now.unread = "GitHub did not answer"; }],
+    [/the board no longer offers that run/, (board) => { board.now.tasks = [work({ issue: 29 })]; }],
+    [/the board no longer offers that run/, (board) => { board.now.items[0].flow.guarded = true; }],
+    [/the board no longer offers that run/, (board) => { board.now.items[0].labels = ["kind:research"]; }],
+    [/the board no longer offers that run/, (board) => { board.now.queued = "Ready"; }],
+    [/its tab no longer shows solo\/4/, (board) => board.host.send("solo/4", { command: "pick", key: "solo/5" })],
+    [/its tab no longer shows solo\/4/, (board) => { board.dispose(); }]]);
+  const boards = [{ key: "solo/4", title: "Lantern" }, { key: "solo/5", title: "Bare" }];
+  for (const [why, change] of later) {
+    const early = await started(t, {}, { boards });
+    await change(early);
+    await early.choose(early.said[0], "Implement");
+    assert.match(early.said[1].text, new RegExp(`^#29 was not started: ${why.source}\\. No task was queued\\.$`));
+    assert.deepEqual([early.asked, early.runs], [[], []], why.source);
+
+    const late = await started(t, {}, { boards }); // while its question is open
+    await late.choose(late.said[0], "Implement");
+    await change(late);
+    late.host.boardChanged("*");
+    await late.settle();
+    await late.choose(late.asked[0], "Implement #29");
+    assert.match(late.said.at(-1).text, why);
+    assert.deepEqual(late.runs, [], why.source);
+  }
+});
+
+test("the deck's refusal of the run a move's notice offered is shown, and nothing is queued", async (t) => {
+  // The board the deck answers with is its own copy, so the card still looks as it was offered.
+  const refusal = Object.assign(new Error("Issue #29 is guarded: run it from its card"), { status: 409, body: {} });
+  const board = await started(t, {}, { run: async () => { throw refusal; } });
+  await board.choose(board.said[0], "Implement");
+  await board.choose(board.asked[0], "Implement #29");
+  assert.deepEqual([board.errors, board.said.length], [["#29 did not start: Issue #29 is guarded: run it from its card"], 1]);
+});
+
+test("two notices of one card, moved there twice, ask once and queue one task", async (t) => {
+  const board = await started(t);
+  board.move(1);
+  await board.settle();
+  await board.answers[1]();
+  assert.deepEqual(board.said[1].buttons, ["Undo"], "another Status than that of queued work offers no run");
+  board.move(2);
+  await board.settle();
+  await board.answers[2]();
+  await board.choose(board.said[0], "Implement");
+  await board.choose(board.said[2], "Implement");
+  assert.equal(board.asked.length, 1);
+  await board.choose(board.asked[0], "Implement #29");
+  assert.equal(board.runs.length, 1);
 });
 
 // A board of the states a card can be in, as its lines say them: `line(n)` is one card's top line, title and status line.

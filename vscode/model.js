@@ -2079,6 +2079,25 @@ function boardMessage(message, board) {
   return /^https:\/\/github\.com\//.test(url || "") ? { command, url } : null;
 }
 
+// The run a card's drawer leads with, by the kind the card carries.
+const KIND_RUNS = { research: "research", implementation: "dev", spike: "dev", decision: "decision" };
+
+// The run to offer on the card `item` after a move to the Status option `status`, as the message its drawer would send,
+// or null. Only where the move did what a Run does to the Status (`queued`, the deck's queued_status), and only for a
+// fresh ticket: of a known kind, neither guarded, blocked nor parked, and worked by no task or open pull request. What
+// the deck does not say, such as a Blocked by line it could not read, counts against it.
+/** @param {string} item @param {string | null} status @param {any} board what boardMessage takes, and `queued` @returns {any} */
+function movedRun(item, status, board) {
+  const wanted = typeof board.queued === "string" ? board.queued.toLowerCase() : "";
+  const queued = ((board.fields.status && board.fields.status.options) || []).find((o) => o.name.toLowerCase() === wanted);
+  const row = board.rows.find((r) => r.item === item);
+  if (!queued || queued.id !== status || !row || row.status_id !== status) return null;
+  const flow = flowOf(row);
+  if (!flow || flow.guarded || worked(row) || ["blocked", "parked"].includes(standing(row))) return null;
+  if (openBlockers(row) || !Array.isArray(row.blocked_by)) return null;
+  return boardMessage({ command: "run", item, kind: KIND_RUNS[cardKind(row)] }, board);
+}
+
 // Where a Run of `kind` on `repo`'s issues may work, as the deck listed it with the board: [{ project, path, repo }],
 // the default first. Empty from a deck that lists none, which then takes no choice either.
 function runDestinations(data, repo, kind) {
@@ -2683,7 +2702,7 @@ module.exports = {
   KINDS, kindChoices, projectPlace, taskForm, specPrompt, localPath, projectFor, checkoutPath, selectionPrompt, FORM_COMMANDS, formMessage,
   taskCard, boardChoices, boardSource, boardHidden, boardProblems, heardReads, sidebarModel, SIDEBAR_COMMANDS, sidebarMessage, githubLink, GITHUB_PROBLEMS, INSTALL_PROBLEMS, tokenStore, githubModel, boardCode, githubRequestKey, githubRequested,
   RUN_KINDS, RUN_LABELS, KIND_LABELS, PHASES, DONE_SHOWN, LANE_DONE_SHOWN, cardKind, needsYou, boardFilter, boardDisplay, boardView, packBoard, epicOf, epicOptions, boardBadges, endedTasks, workedRows, createRepos, boardCreate, boardCreateConfirm,
-  READINESS, readinessOf, BOARD_COMMANDS, boardMessage, boardMoved, runDestinations, runPlaces, bulkPlaces, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, epicRun, laneTickets, takeoverConfirm,
+  READINESS, readinessOf, BOARD_COMMANDS, boardMessage, boardMoved, movedRun, runDestinations, runPlaces, bulkPlaces, boardRunConfirm, boardReadyConfirm, boardReadySummary, keepGoingConfirm, epicRun, laneTickets, takeoverConfirm,
   TASK_ACTIONS, validTaskId, taskTabs, taskPage, worktreePath, findingPlace, FILE_SCHEME, filePath, parseFilePath, fileRoute,
   diffSides, changeItem, ticketTitle, PAGE_COMMANDS, pageMessage, LOG_LIMIT, logSession, logTail,
   SETTINGS_COMMANDS, settingsMessage, settingsView, settingId, settingInput, settingBoards,
