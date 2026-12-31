@@ -16,7 +16,7 @@
   let asked = null; // the filter as this tab has changed it; only the tab does, so an answer to an earlier change is behind
   let switching = null; // from a pick until its own filter arrives: { id, patch: what was changed meanwhile }
   let picks = 0; // numbers each pick, for its reply to be told from an earlier one of the same board
-  let adding = null; // the column the add form is open in: { id, draft, errors, busy, alert }
+  let adding = null; // the column the add form is open in: { id, lane: its area's band, draft, errors, busy, alert }
   let problem = "";
   const pending = new Map(); // item -> the column it was dropped in, until the extension answers
 
@@ -475,14 +475,15 @@
     });
   }
 
-  function addForm(column) {
+  // `place`: the column's name, and its band's where it is in one.
+  function addForm(column, place) {
     const draft = adding.draft;
     const field = (name, label, control) => {
       control.id = `add-${name}`;
       control.dataset.key = `add-${name}`;
       control.setAttribute("aria-invalid", adding.errors[name] ? "true" : "false");
       control.setAttribute("aria-describedby", `add-${name}-error`);
-      control.addEventListener("input", () => { draft[name] = control.value; save({ adding: { id: adding.id, draft } }); });
+      control.addEventListener("input", () => { draft[name] = control.value; save({ adding: { id: adding.id, lane: adding.lane, draft } }); });
       if (draft[name] !== undefined) control.value = draft[name];
       return el("label", { class: "field" }, el("span", { text: label }), control,
         el("span", { class: "field-error", id: `add-${name}-error`, text: adding.errors[name] || "" }));
@@ -491,12 +492,16 @@
     const repos = shown.repos;
     if (draft.repo === undefined && repos.length) draft.repo = repos[0];
     const epics = shown.epics;
-    const form = el("form", { class: "add", novalidate: true, "aria-label": `New issue in ${column.name}` },
+    // An option gone from the board since it was chosen stays, for the check to refuse: left out, it would be no area.
+    const areas = shown.view.byArea ? [["", "No area"], ...shown.fields.area.map((o) => [o.id, o.name])] : [];
+    if (areas.length && draft.area && !areas.some(([id]) => id === draft.area)) areas.push([draft.area, "No longer on the board"]);
+    const form = el("form", { class: "add", novalidate: true, "aria-label": `New issue in ${place}` },
       field("title", "Title", el("input", { class: "input", maxlength: 256, autocomplete: "off", required: true })),
       repos.length > 1 ? field("repo", "Repository", select(repos.map((r) => [r, r]))) : null,
       el("div", { class: "add-row" },
         field("kind", "Kind", select([["research", "Research"], ["dev", "Implementation"], ["decision", "Decision"], ["", "No kind"]])),
         shown.fields.priority.length ? field("priority", "Priority", select([["", "None"], ...shown.fields.priority.map((o) => [o.id, o.name])])) : null),
+      areas.length ? field("area", "Area", select(areas)) : null,
       epics.length ? field("parent", "Parent epic", select([["", "None"], ...epics.map((e) => [e.item, `${e.label} ${e.title}`])])) : null,
       field("body", "Description", el("textarea", { class: "input", rows: 4 })),
       field("start", "Start now", select([["", "No, just add it"], ["research", "Run research"], ["dev", "Run implementation"]])),
@@ -510,7 +515,7 @@
       event.preventDefault();
       if (adding.busy) return;
       const values = {};
-      for (const name of ["title", "repo", "kind", "priority", "parent", "body", "start"]) {
+      for (const name of ["title", "repo", "kind", "priority", "area", "parent", "body", "start"]) {
         const control = /** @type {any} */ (form.querySelector(`#add-${name}`));
         values[name] = control ? control.value : name === "repo" ? repos[0] || "" : "";
       }
@@ -541,20 +546,33 @@
       : null;
   }
 
-  function columnNode(column, { inLane = false, lane = "" } = {}) {
+  // Whether the add form shows in this column: of the band it was opened in when grouped by area, or of the first band
+  // where that one is not drawn, as after a refresh that leaves it no card.
+  function addsHere(column, lane) {
+    if (!adding || adding.id !== column.id) return false;
+    const lanes = shown.view.lanes || [];
+    return lane === (lanes.some((l) => l.key === adding.lane) ? adding.lane : lanes.length ? lanes[0].key : "");
+  }
+
+  // `area`: the name of the area whose band the column is in.
+  function columnNode(column, { inLane = false, lane = "", area = "" } = {}) {
+    const adds = !inLane || area; // no epic's band has a form
+    const form = adds && addsHere(column, lane);
+    const place = area ? `${column.name}, ${area}` : column.name;
     const cards = el("div", { class: "column-cards" }, column.rows.map(card));
-    if (!column.rows.length && !(adding && adding.id === column.id && !inLane)) {
+    if (!column.rows.length && !form) {
       cards.append(el("p", { class: "column-empty", text: inLane ? "" : "No cards" }));
     }
     const tone = column.done ? "good" : STATUS_TONE[String(column.name).toLowerCase()] || "idle";
-    const canAdd = !inLane && column.id !== null && shown.repos.length;
-    const add = canAdd ? button(`Add an issue to ${column.name}`, () => {
-      adding = { id: column.id, draft: {}, errors: {}, busy: false, alert: "" };
+    const canAdd = adds && !column.readiness && column.id !== null && shown.repos.length;
+    const add = canAdd ? button(`Add an issue to ${place}`, () => {
+      const option = shown.fields.area.find((o) => lane === `area:${o.id}`); // none in No area's band
+      adding = { id: column.id, lane, draft: option ? { area: option.id } : {}, errors: {}, busy: false, alert: "" };
       render();
       const title = document.getElementById("add-title");
       if (title) title.focus();
     }, { kind: "icon", icon: "add" }) : null;
-    if (add) add.dataset.key = `add-to-${column.id}`;
+    if (add) add.dataset.key = `add-to-${lane}${column.id}`;
     const total = column.total ?? column.rows.length;
     const cardsSpoken = `${total} card${total === 1 ? "" : "s"}`;
     const spoken = !shown.partial ? cardsSpoken : column.readiness ? `${cardsSpoken} read` : `at least ${cardsSpoken}`;
@@ -563,7 +581,7 @@
         el("h2", {}, el("span", { class: "swatch", "aria-hidden": "true" }), el("span", { text: column.name }),
           el("span", { class: "count", text: columnCount(column, total) })),
         column.readiness ? null : el("span", { class: "drop-hint", "aria-hidden": "true", text: "Status only" }), add),
-      adding && adding.id === column.id && !inLane ? addForm(column) : null,
+      form ? addForm(column, place) : null,
       cards,
       inLane ? laneDoneLinks(column, lane) : null,
       !inLane && column.more ? button(`Show all ${counted(column.total)}`, () => setFilter({ allDone: true }), { kind: "link", extra: "show-all" }) : null,
@@ -909,7 +927,7 @@
   }
 
   const laneColumns = (lane) => el("div", { class: "columns", "data-readiness": lane.columns.some((c) => c.readiness) || null },
-    lane.columns.filter((c) => !c.hidden).map((c) => columnNode(c, { inLane: true, lane: lane.key })));
+    lane.columns.filter((c) => !c.hidden).map((c) => columnNode(c, { inLane: true, lane: lane.key, area: lane.area ? lane.area.name : "" })));
 
   // What a band's heading counts in one line: `counts` as [how many, of what].
   function laneCount(counts) {
@@ -1048,7 +1066,7 @@
       if (message.errors) {
         adding.errors = message.errors;
         render();
-        const first = ["title", "repo", "kind", "priority", "parent", "body", "start"].find((name) => message.errors[name]);
+        const first = ["title", "repo", "kind", "priority", "area", "parent", "body", "start"].find((name) => message.errors[name]);
         const field = first && document.getElementById(`add-${first}`);
         if (field) field.focus();
         return;
@@ -1068,7 +1086,7 @@
   });
 
   const kept = load();
-  if (kept.adding) adding = { id: kept.adding.id, draft: kept.adding.draft || {}, errors: {}, busy: false, alert: "" };
+  if (kept.adding) adding = { id: kept.adding.id, lane: kept.adding.lane || "", draft: kept.adding.draft || {}, errors: {}, busy: false, alert: "" };
   // A later build may have saved a grouping this one does not know. The extension refuses it, so it is
   // dropped here and the tab opens grouped by the key beside it.
   if (kept.filter && !["status", "epic", "area"].includes(kept.filter.group)) delete kept.filter.group;

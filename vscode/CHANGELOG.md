@@ -31,6 +31,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   areas or **No area**. It shows at once, goes back with the reason if GitHub refuses, and its notice has **Undo**. A
   Priority now shows at once too, and several quick changes of one end in one notice. The changes of one card are written
   one after another. See [Acting on a card](../docs/board.md#acting-on-a-card).
+- Choose a new issue's area as you add it: the form `+` opens has **Area** on a board that names an area field. Grouped by
+  area, each band's Status columns have a `+` too, which starts from that band's area. The question before the issue is
+  made names the area, and an area that could not be set afterwards is said in the notice. `POST /api/board/item` takes
+  `area`. See [Acting on a card](../docs/board.md#acting-on-a-card).
 - A board that names an area field can be grouped by **Area**, under **View**: one band per area, in the board's own order,
   then **No area**, each with the number of its open, ready, working, blocked and done tickets. The columns in a band are
   the Status ones, or those of **By readiness**. An epic is a card in the band of its own area. In the Status columns, a

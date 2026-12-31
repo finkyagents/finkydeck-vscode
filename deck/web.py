@@ -988,7 +988,7 @@ def new_item(cfg, sent):
     if sent.get("parent") is not None and (not isinstance(sent["parent"], str) or not board.ITEM.fullmatch(sent["parent"])):
         raise Hold("parent is a board item id or null")
     made = board.create(cfg, key, sent.get("repo", ""), sent.get("title", ""), sent.get("body", ""), sent.get("kind", ""),
-                        option_id(sent, "priority"), sent.get("parent"), option_id(sent, "status"))
+                        option_id(sent, "priority"), sent.get("parent"), option_id(sent, "status"), option_id(sent, "area"))
     # From here the issue exists: everything is answered with a 200 that names it, never a 409 that
     # would have the client create it again.
     answer = {"issue": made["issue"], "row": None, "task": None, "problems": made["problems"]}

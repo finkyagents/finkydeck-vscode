@@ -11,7 +11,8 @@ and a read never takes tasks.LOCK:
 - BOARD_LOCK guards CACHE, the board list and the watch list, and is never held across a GitHub call.
 - FETCH_LOCK lets one board read run against GitHub at a time: the loop's sync, or a first open.
 - AREA_LOCK lets one area write run at a time, from its read of the card to the read after it, so of two requests
-  that saw the same area only one writes. It is taken before the two above.
+  that saw the same area only one writes. It is taken before the two above. A new issue's area is written without it:
+  nobody has seen that card yet.
 
 A write (a move, a Priority, an area, a new card) lands in the cached board at once and is noted in its
 `written` times. A read that began before that write lands around it (land), so a sync in flight
@@ -1234,8 +1235,7 @@ def set_area(cfg, key, item, option_id, seen):
     it). `seen` is the id of the option the caller saw there, or None: the card is read again first, and one that has
     another by now is refused and left as it is. Returns the row."""
     allowed_key(cfg, key)
-    if issue_board.repo_of(key):
-        raise Hold(f"The board of {issue_board.repo_of(key)} is its issues, which have no area field")
+    refuse_issues_board(key)
     found, entry, _ = locate(item)
     if found != key:
         raise Hold(f"That item is not on board {key}")
@@ -1248,6 +1248,12 @@ def set_area(cfg, key, item, option_id, seen):
             raise Hold(f"The card's {area['name']} is now {held['name']}, not what it was when you chose; nothing was changed")
         write_field({"key": key, "project_id": entry["project"]["id"], "item_id": item}, "area", area, chosen)
         return refreshed(key, row, lambda card: as_picked(key, card, area["name"], chosen), read_by(entry))
+
+
+def refuse_issues_board(key):
+    """Refuse an area write on a board of a repository's issues, whose Status and Priority are labels."""
+    if issue_board.repo_of(key):
+        raise Hold(f"The board of {issue_board.repo_of(key)} is its issues, which have no area field")
 
 
 def area_to_write(cfg, key, entry):
@@ -1272,12 +1278,13 @@ def area_to_write(cfg, key, entry):
     return area
 
 
-def create(cfg, key, repo, title, body="", kind="", priority=None, parent=None, status=None):
+def create(cfg, key, repo, title, body="", kind="", priority=None, parent=None, status=None, area=None):
     """A real issue in a configured repository, on this board: labelled with its kind, its Priority and
-    parent set as it is created, then its Status. Returns {issue, row, problems}: once GitHub has made
-    the issue it is always returned, with its number and URL, so a client never makes it twice. Finding
-    its card, setting its Status and reading the card are each reported in `problems` when they fail,
-    with `row` None when the card could not be read. A stop of the deck or a disk error while the card
+    parent set as it is created, then its Status and the option `area` of the board's area field, both
+    checked before it is made. Returns {issue, row, problems}: once GitHub has made the issue it is always
+    returned, with its number and URL, so a client never makes it twice. Finding its card, setting its
+    Status or its area and reading the card are each reported in `problems` when they fail, with `row`
+    None when the card could not be read. A stop of the deck or a disk error while the card
     is placed is reported the same way: raised, it would lose the issue's number and URL."""
     allowed_key(cfg, key)
     entry = entry_for(key)
@@ -1285,6 +1292,8 @@ def create(cfg, key, repo, title, body="", kind="", priority=None, parent=None, 
     if only and str(repo).lower() != only:
         raise Hold(f"This board shows the issues of {only} alone; create the issue there")
     labels = checked_new(cfg, repo, title, body, kind)
+    unset = [] if area is None else [area_of_new(cfg, key, entry, area, priority)]
+    entry = entry_for(key)  # the area's check may have read the board whole again
     fields = current_fields(key, entry)
     apart = bool(only) or own_board(key)  # the App, which makes the issue, cannot put it on such a board or set its Priority
     made = new_issue(entry, fields, repo, title, body, kind, labels, priority, parent, status, apart)
@@ -1292,13 +1301,15 @@ def create(cfg, key, repo, title, body="", kind="", priority=None, parent=None, 
     made = {"id": issue["id"], "number": issue["number"], "url": issue["url"], "repo": repo}
     problems, row = [], None
     try:
-        row = place(key, entry, fields, issue, made, status, problems, priority if apart else None)
+        row = place(key, entry, fields, issue, made, status, problems, priority if apart else None, unset)
     except (AttributeError, KeyError, TypeError, ValueError) as error:  # the issue exists either way
         problems.append(f"GitHub's answer was not what the deck expected: {type(error).__name__}: {error}")
     except tools.Stopping:
         problems.append("The deck stopped before its card was placed; refresh the board")
     except OSError as error:
         problems.append(f"Its card could not be placed: {error}")
+    if unset:
+        problems.append("Its area was not set")
     return {"issue": made, "row": row, "problems": problems}
 
 
@@ -1315,6 +1326,18 @@ def checked_new(cfg, repo, title, body, kind):
     if kind and kind not in labels:
         raise Hold("Kind is research, dev or decision")
     return labels
+
+
+def area_of_new(cfg, key, entry, option_id, priority):
+    """The board's area field and the option of it for a new issue, checked before the issue is made. That field can be
+    the Priority of a personal account's board: it holds one option, so a `priority` given with it must be the same."""
+    refuse_issues_board(key)
+    field = area_to_write(cfg, key, entry)
+    chosen = option(field, option_id, field["name"])
+    held = entry_for(key)["fields"].get("priority")
+    if held and held["id"] == field["id"] and priority not in (None, option_id):
+        raise Hold("The board's area field is its Priority field; choose the same option in both, or in one")
+    return field, chosen
 
 
 def new_issue(entry, fields, repo, title, body, kind, labels, priority, parent, status, apart):
@@ -1352,10 +1375,11 @@ def addable(key, repo, found):
                    "added. Sign in for private repositories too, or create it on the board of the repository's issues")
 
 
-def place(key, entry, fields, issue, made, status, problems, priority=None):
+def place(key, entry, fields, issue, made, status, problems, priority, unset):
     """After GitHub made the issue: find its card on this board (noted in `made`), or add it to a personal account's,
-    set its Status, and its `priority` where createIssue could not, and read the card. Returns the row, or None; what
-    fails goes in `problems`."""
+    set its Status, its `priority` where createIssue could not, and its area, and read the card. Returns the row, or
+    None; what fails goes in `problems`. `unset` holds the area field and the option to set, if any: it is emptied once
+    that is written or its failure is in `problems`, so what is left there says that the area was never reached."""
     project_id = entry["project"]["id"]
     try:
         item = card_of(key, project_id, issue)
@@ -1374,6 +1398,12 @@ def place(key, entry, fields, issue, made, status, problems, priority=None):
             write_field(target, "priority", fields["priority"], option(fields["priority"], priority, "Priority"))
     except Hold as problem:
         problems.append(f"Its Status {'or Priority ' if priority is not None else ''}was not set: {problem}")
+    if unset:
+        try:
+            write_field(target, "area", *unset[0])
+        except Hold as problem:
+            problems.append(f"Its area was not set: {problem}")
+        unset.clear()
     try:
         return refresh(key, item)
     except Hold as problem:

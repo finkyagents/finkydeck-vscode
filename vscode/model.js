@@ -1420,8 +1420,8 @@ function keepsCard(row, f, viewer) {
     && (!f.epic || epicOf(row) === f.epic || ownKey(row) === f.epic);
 }
 
-// Whether the board can be grouped by area. A field that is also the Status cannot: a move in a band would change the
-// card's band with its Status.
+// Whether the board can be grouped by area, and a new issue given one. A field that is also the Status cannot: a move in
+// a band would change the card's band with its Status.
 const groupsByArea = (fields) => Boolean(fields && fields.area && fields.area.id !== (fields.status || {}).id);
 
 // A filter the board has no choice for, such as Priority on a board without it, is not offered, so a saved one
@@ -1949,13 +1949,18 @@ function boardCreate(form, { rows, fields, repos, key }) {
   if (text("kind") && !RUN_KINDS.includes(text("kind"))) errors.kind = "Choose research, implementation or decision";
   if (text("priority") && !optionIds(fields && fields.priority).has(text("priority"))) errors.priority = "Choose one of the board's priorities";
   if (text("status") && !optionIds(fields && fields.status).has(text("status"))) errors.status = "Choose one of the board's columns";
+  if (text("area") && !(groupsByArea(fields) && optionIds(fields.area).has(text("area")))) errors.area = "Choose one of the board's areas";
+  // A personal account's board can name its Priority field as its area field, which holds one option for both.
+  else if (text("area") && text("priority") && fields.priority && fields.area.id === fields.priority.id && text("area") !== text("priority")) {
+    errors.area = "Area and Priority are the same field on this board: choose the same in both, or in one";
+  }
   const parent = text("parent") ? (rows || []).find((r) => r.item === text("parent") && r.type === "ISSUE") : null;
   if (text("parent") && !parent) errors.parent = "Choose an epic on this board";
   if (!["", "research", "dev"].includes(text("start"))) errors.start = "Start it as research or implementation, or not now";
   const [owner, number] = String(key || "").split("/");
   const body = Object.keys(errors).length ? null : {
     owner, number: /^[0-9]+$/.test(number) ? Number(number) : number, repo, title, body: text("body"), kind: text("kind") || text("start"),
-    priority: text("priority") || null, parent: parent ? parent.item : null, status: text("status") || null, start: text("start"),
+    priority: text("priority") || null, parent: parent ? parent.item : null, status: text("status") || null, area: text("area") || null, start: text("start"),
   };
   return { errors, body };
 }
