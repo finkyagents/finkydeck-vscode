@@ -1909,7 +1909,7 @@ function boardCreate(form, { rows, fields, repos, key }) {
   return { errors, body };
 }
 
-const BOARD_COMMANDS = new Set(["ready", "refresh", "filter", "pick", "detail", "move", "priority", "run", "runReady", "keepGoing", "spec", "create", "openTask",
+const BOARD_COMMANDS = new Set(["ready", "refresh", "filter", "pick", "detail", "move", "priority", "area", "run", "runReady", "keepGoing", "spec", "create", "openTask",
   "attach", "openUrl", "openProject", "addProject", "widen"]);
 
 function patched(filter, patch) {
@@ -1949,9 +1949,10 @@ function boardMessage(message, board) {
     return allows("move") && (id === null || (typeof id === "string" && optionIds(fields.status).has(id)))
       ? { command, row, statusId: id } : null;
   }
-  if (command === "priority") {
+  if (command === "priority" || command === "area") {
     const id = message.option;
-    return allows("priority") && (id === null || (typeof id === "string" && optionIds(fields.priority).has(id)))
+    // Any card of a board with an area field can have an area: the deck lists no action for it.
+    return (command === "area" ? fields.area : allows("priority")) && (id === null || (typeof id === "string" && optionIds(fields[command]).has(id)))
       ? { command, row, option: id } : null;
   }
   if (command === "run") return RUN_KINDS.includes(message.kind) && allows(message.kind) ? { command, row, kind: message.kind } : null;

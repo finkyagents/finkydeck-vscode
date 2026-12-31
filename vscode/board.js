@@ -2,7 +2,7 @@
 // open already and reopened after a reload (a WebviewPanelSerializer). The deck reads and writes
 // GitHub; this reads GET /api/board, lays it out with model.boardView and packs it with model.packBoard, and acts on the webview's
 // messages once model.boardMessage has checked them against the board this panel holds. Moving a card
-// and setting its Priority ask nothing and offer Undo; Run and an epic's Run ready (they assign issues)
+// and setting its Priority or its area ask nothing and offer Undo; Run and an epic's Run ready (they assign issues)
 // and creating an issue ask first, with a modal.
 "use strict";
 
@@ -13,6 +13,13 @@ const webview = require("./webview");
 const VIEW_TYPE = "finkydeck.board";
 const PICKED = "finkydeck.board"; // the last board opened or picked, in globalState
 const DISPLAYS = "finkydeck.boardDisplays"; // board -> its choices under View (model.boardDisplay), in globalState
+// The fields of a card that its menus set, each by the deck's own route: what that is sent for the `option` chosen, on
+// the board `key`, where the card held `from`.
+const WRITES = {
+  status: { route: "/api/board/move", body: ({ item, option, from }) => ({ item, status_id: option, from }) },
+  priority: { route: "/api/board/priority", body: ({ item, option }) => ({ item, option }) },
+  area: { route: "/api/board/area", body: ({ key, item, option, from }) => ({ owner: key.split("/")[0], number: Number(key.split("/")[1]), item, option, from }) },
+};
 const LIST_MS = 5 * 60 * 1000; // the board list is read again after this long
 
 // finkydeck.boardPollSeconds: a visible board is read at least this often, which keeps the deck watching
@@ -108,14 +115,13 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     }
     const { data } = page;
     const now = state();
-    // A move on its way is shown where it was dropped, even if a read in between still has it where it was.
+    // A write on its way is shown as it was chosen, even if a read in between still has the card as it was.
     const badges = badgesOf(data.items);
     const rows = model.workedRows(data.items, badges).map((row) => {
       const lite = { ...row, body: undefined, kind: model.cardKind(row) };
-      if (page.pending.has(row.item)) {
-        const id = page.pending.get(row.item);
-        const option = (data.fields.status ? data.fields.status.options : []).find((o) => o.id === id);
-        Object.assign(lite, { status_id: id, status: option ? option.name : null });
+      for (const field of Object.keys(WRITES)) {
+        const id = page.pending.get(cell(field, row.item));
+        if (id !== undefined) Object.assign(lite, { [`${field}_id`]: id, [field]: optionName(data, field, id) });
       }
       return lite;
     });
@@ -125,7 +131,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     page.panel.webview.postMessage({
       command: "board", key: page.key, project: data.project, source: model.boardSource(data.project), boards: model.boardChoices(listed.answer),
       repos: model.createRepos(data.project, now ? now.projects : []), viewer: data.viewer || null,
-      fields: { status: options(data.fields.status), priority: options(data.fields.priority) },
+      fields: { status: options(data.fields.status), priority: options(data.fields.priority), area: options(data.fields.area) },
       epics: model.epicOptions(data.items),
       view: model.packBoard(model.boardView(rows, page.filter, { fields: data.fields, viewer: data.viewer, doneShown: boardSettings().doneShown, laneDoneShown: boardSettings().laneDoneShown, doneStatus: data.done_status, keepSkips: data.keep_skips, badges })), badges,
       keepGoing: data.keep_going && typeof data.keep_going === "object" ? data.keep_going : {},
@@ -139,7 +145,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   // is null on a board that has none of its own. undefined once the deck has said that none reads the board.
   const readWith = (page, key) => page.signins.get(key);
 
-  // That sign-in is another now, or none: a card read with the one before may be one it does not show. So no move is
+  // That sign-in is another now, or none: a card read with the one before may be one it does not show. So no write is
   // still on its way here: one not sent yet is not sent, and what comes back for one that was is dropped (write, replace).
   function signedWith(page, signin) {
     if (page.signins.has(page.key) && readWith(page, page.key) !== signin) {
@@ -175,7 +181,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   }
 
   function setUp(panel, key, filter = displays()[key]) {
-    const page = { key, panel, data: null, filter: model.boardFilter(filter), pending: new Map(), moving: new Map(), signins: new Map(), problem: "", unreadable: false,
+    const page = { key, panel, data: null, filter: model.boardFilter(filter), pending: new Map(), moving: new Map(), turns: new Map(), signins: new Map(), problem: "", unreadable: false,
                    reads: 0, disposed: false, badges: "", ended: "", timer: null };
     pages.set(key, page);
     panel.iconPath = webview.icon(media);
@@ -269,7 +275,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
         pages.delete(page.key);
         page.key = message.key;
         [page.data, page.problem, page.unreadable] = [null, "", false];
-        page.pending.clear(); // a move on its way still lands on its own board; its answer is not shown here
+        page.pending.clear(); // a write on its way still lands on its own board; its answer is not shown here
         pages.set(page.key, page);
         // The board picked opens with its own View choices, or the tab's when it has none, under the tab's
         // filters. The tab hears at once, so that its next change is not built on the other board's.
@@ -283,9 +289,10 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
       case "detail":
         return page.panel.webview.postMessage({ command: "detail", row: { ...message.row, kind: model.cardKind(message.row) } });
       case "move":
-        return move(page, message.row, message.statusId, true);
+        return change(page, "status", message.row, message.statusId, true);
       case "priority":
-        return priority(page, message.row, message.option);
+      case "area":
+        return change(page, message.command, message.row, message.option, true);
       case "run":
         return run(page, message.row, message.kind);
       case "runReady":
@@ -330,16 +337,17 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     else page.data.items.push(row);
   }
 
-  function statusName(page, id) {
-    const option = (page.data && page.data.fields.status ? page.data.fields.status.options : []).find((o) => o.id === id);
-    return option ? option.name : "No status";
-  }
+  const optionName = (data, field, id) => ((data && data.fields[field] ? data.fields[field].options : []).find((o) => o.id === id) || { name: null }).name;
+  const statusName = (page, id) => optionName(page.data, "status", id) || "No status";
 
   const rowNow = (page, key, item) => (page.data && page.key === key ? page.data.items.find((r) => r.item === item) : null);
 
-  // Whether an Undo may still put a card back: it is on the board the write was made on, nothing else is
-  // being written to it, and it still holds what that write set. Otherwise it says why not.
-  function undoable(page, key, item, holds, name) {
+  // A field of a card, as page.pending and page.moving name it.
+  const cell = (field, item) => `${field} ${item}`;
+
+  // Whether an Undo may still put a card's `field` back: the card is on the board the write was made on, nothing else is
+  // being written to the field, and it still holds the option `set` by that write. Otherwise it says why not.
+  function undoable(page, key, field, item, set, name) {
     if (page.disposed) return null;
     const now = rowNow(page, key, item);
     if (!now) {
@@ -347,120 +355,111 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
         : `this tab shows another board now. Open ${key} to change it.`}`);
       return null;
     }
-    if (page.moving.has(item) || !holds(now)) {
+    if (page.moving.has(cell(field, item)) || (now[`${field}_id`] || null) !== set) {
       vscode.window.showInformationMessage(`${name} was not put back: it has changed since. It stays as the board shows it.`);
       return null;
     }
     return now;
   }
 
-  // A move: shown at once, then written; put back, with the deck's reason, if it is refused. Moves of one
-  // card are written one after another, each from where the one before left it, so the last one wins.
-  // Moves made before the last one is written end in one notice. Its Undo moves the card back to the Status the
-  // deck had for it before the first of them, only while it is still where the last one put it.
-  function move(page, row, statusId, offerUndo) {
-    const item = row.item;
-    const target = statusId || null;
-    if (!page.moving.has(item) && (row.status_id || null) === target) return undefined;
-    const key = page.key;
-    const signin = readWith(page, key);
-    page.pending.set(item, target);
-    post(page);
-    // moving: item -> { chain: the last write queued, count: the writes not settled yet, landed: what its notice says }
-    const queue = page.moving.get(item) || { chain: Promise.resolve(), count: 0, landed: null };
-    queue.count += 1;
-    queue.chain = queue.chain.then(() => write(page, key, signin, row, target, offerUndo, queue)).catch(() => undefined);
-    page.moving.set(item, queue);
-    return queue.chain;
+  // What the notices of a write say: of a move, or of a Priority or an area, which have the card's name in them.
+  function wording(field, row) {
+    const card = `#${row.number || ""}`;
+    if (field === "status") {
+      return { name: card, failed: `${card} did not move`, done: (to) => model.boardMoved(card, to), back: (to) => `Moved ${card} back to ${to}` };
+    }
+    const name = `${row.number ? card : `"${row.title}"`}'s ${field}`;
+    return { name, failed: `${name} was not set`, done: (to) => `Set ${name} to ${to}`, back: (to) => `Set ${name} back to ${to}` };
   }
 
-  async function write(page, key, signin, row, target, offerUndo, queue) {
-    const item = row.item;
-    const name = `#${row.number || ""}`.trim();
-    // Where the card is now: where the move before this one left it, or where it was shown.
-    const now = rowNow(page, key, item) || row;
-    const from = now.status_id || null;
-    // The last of the queued moves shows the card as the deck now has it.
+  // Sets a card's `field` (one of WRITES) to an option, or to none: shown at once, then written; put back, with the
+  // deck's reason, if it is refused. The writes of one card are sent one after another, whatever their fields, since the
+  // answer to each is the whole card. Those of one field go each from what the one before left, so the last one wins.
+  // Changes of a field made before the last one is written end in one notice. Its Undo puts back the option the deck had
+  // for the field before the first of them, only while it still holds what the last one set.
+  function change(page, field, row, option, offerUndo) {
+    const { item } = row;
+    const target = option || null;
+    const at = cell(field, item);
+    const shown = row[`${field}_id`] || null;
+    if (!page.moving.has(at) && shown === target) return undefined;
+    const key = page.key;
+    const signin = readWith(page, key);
+    const name = optionName(page.data, field, target);
+    page.pending.set(at, target);
+    post(page);
+    // moving: cell -> { count: the writes not settled yet, held: the option the card has in the field, which starts as
+    // the one it was shown with, landed: what its notice says }
+    const queue = page.moving.get(at) || { count: 0, held: shown, landed: null };
+    queue.count += 1;
+    page.moving.set(at, queue);
+    const turn = (page.turns.get(item) || Promise.resolve()).then(() => write(page, { key, signin, field, row, target, name, offerUndo, queue })).catch(() => undefined);
+    page.turns.set(item, turn);
+    return turn;
+  }
+
+  async function write(page, { key, signin, field, row, target, name, offerUndo, queue }) {
+    const { item } = row;
+    const at = cell(field, item);
+    const { failed } = wording(field, row);
+    // The page holds a move of its own until it hears of its end.
+    const settled = (said = {}) => {
+      post(page);
+      if (field === "status" && !page.disposed) page.panel.webview.postMessage({ command: "moved", item, ...said });
+    };
+    // The last of the queued writes shows the card as the deck now has it.
     const settle = () => {
       queue.count -= 1;
       if (queue.count) return;
-      if (page.moving.get(item) !== queue) return; // a sign-in since then ended this one, and a newer move may wait
-      page.moving.delete(item);
-      if (page.key === key) page.pending.delete(item);
-      if (queue.landed && !page.disposed) moved(page, key, item, name, queue.landed);
+      if (page.moving.get(at) !== queue) return; // a sign-in since then ended this one, and a newer write may wait
+      page.moving.delete(at);
+      if (page.key === key) page.pending.delete(at);
+      if (queue.landed && !page.disposed) landed(page, key, field, row, queue.landed);
     };
     if (readWith(page, key) !== signin) {
       settle();
-      page.panel.webview.postMessage({ command: "moved", item });
-      vscode.window.showErrorMessage(`${name} did not move: the sign-in for its board changed before the move was sent.`);
+      settled();
+      vscode.window.showErrorMessage(`${failed}: the sign-in for its board changed before it was sent.`);
       return;
     }
+    const from = queue.held;
     if (from === target) {
       settle();
-      post(page);
-      page.panel.webview.postMessage({ command: "moved", item });
+      settled();
       return;
     }
     try {
-      const answer = await call("POST", "/api/board/move", { item, status_id: target, from });
+      const answer = await call("POST", WRITES[field].route, WRITES[field].body({ key, item, option: target, from }));
       replace(page, key, answer.row, signin);
-      // Named from the answer: a card moved to no Status still has a column on a personal account's board.
-      const column = page.key === key ? statusName(page, answer.row ? answer.row.status_id : target) : "its new column";
+      queue.held = answer.row ? answer.row[`${field}_id`] || null : target;
+      // A move is named from the answer: a card moved to no Status still has a column on a personal account's board.
+      const to = field !== "status" ? name || "none" : page.key === key ? statusName(page, queue.held) : "its new column";
       const back = queue.landed && queue.landed.offerUndo ? queue.landed.back : answer.from === undefined ? from : answer.from;
       // No notice, and so no Undo, of a card this tab may not show.
-      if (readWith(page, key) === signin) queue.landed = { target, column, back, offerUndo };
+      if (readWith(page, key) === signin) queue.landed = { target, to, back, offerUndo };
       settle();
-      post(page);
-      page.panel.webview.postMessage({ command: "moved", item });
+      settled();
     } catch (error) {
       settle();
-      post(page);
-      page.panel.webview.postMessage({ command: "moved", item, number: row.number, error: model.messageOf(error) });
-      vscode.window.showErrorMessage(`${name} did not move: ${model.messageOf(error)}`);
+      settled({ number: row.number, error: model.messageOf(error) });
+      vscode.window.showErrorMessage(`${failed}: ${model.messageOf(error)}`);
     }
   }
 
-  // Says where a card's moves left it, once the last of them is written. An Undo, and moves that end where they
-  // began, leave nothing to undo.
-  function moved(page, key, item, name, { target, column, back, offerUndo }) {
+  // Says what a card's writes to a field left in it, once the last of them is written. An Undo, and writes that end
+  // where they began, leave nothing to undo.
+  function landed(page, key, field, row, { target, to, back, offerUndo }) {
+    const said = wording(field, row);
     if (!offerUndo || back === target) {
-      vscode.window.setStatusBarMessage(`Moved ${name} back to ${column}`, 4000);
+      vscode.window.setStatusBarMessage(said.back(to), 4000);
       return;
     }
-    // Not awaited: the notice stays until it is dismissed, and the move is done already.
-    vscode.window.showInformationMessage(model.boardMoved(name, column), "Undo").then((choice) => {
+    // Not awaited: the notice stays until it is dismissed, and the write is done already.
+    vscode.window.showInformationMessage(said.done(to), "Undo").then((choice) => {
       if (choice !== "Undo") return;
-      const still = undoable(page, key, item, (r) => (r.status_id || null) === target, name);
-      if (still) move(page, still, back, false);
+      const still = undoable(page, key, field, row.item, target, said.name);
+      if (still) change(page, field, still, back, false);
     });
-  }
-
-  async function priority(page, row, option) {
-    const key = page.key;
-    const signin = readWith(page, key);
-    const before = { priority: row.priority, priority_id: row.priority_id };
-    const name = `#${row.number}'s priority`;
-    try {
-      const answer = await call("POST", "/api/board/priority", { item: row.item, option });
-      replace(page, key, answer.row, signin);
-      post(page);
-      if (readWith(page, key) !== signin) return;
-      const set = answer.row ? answer.row.priority_id || null : option || null;
-      vscode.window.showInformationMessage(`Set ${name} to ${(answer.row && answer.row.priority) || "none"}`, "Undo").then(async (choice) => {
-        if (choice !== "Undo") return;
-        if (!undoable(page, key, row.item, (r) => (r.priority_id || null) === set, name)) return;
-        const now = readWith(page, key);
-        try {
-          const undone = await call("POST", "/api/board/priority", { item: row.item, option: before.priority_id || null });
-          replace(page, key, undone.row, now);
-          post(page);
-        } catch (error) {
-          vscode.window.showErrorMessage(`${name} was not put back: ${model.messageOf(error)}`);
-        }
-      });
-    } catch (error) {
-      vscode.window.showErrorMessage(`${name} was not set: ${model.messageOf(error)}`);
-    }
   }
 
   function queued(created) {
