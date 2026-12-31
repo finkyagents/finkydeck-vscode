@@ -5,8 +5,9 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 ## Unreleased
 
 - **Accept** no longer holds a task because a short pattern of the project's deny list matches the bytes of an image or
-  another binary file by chance. In a binary file the scan now reads only runs of 12 or more printable ASCII characters,
-  so it misses a private string in a shorter run. Text files, paths, commit messages and the pull request's title and
+  another binary file by chance. In a binary file, one with a zero byte near its start or that the base branch's
+  `.gitattributes` marks binary, the scan now reads only runs of 12 or more printable ASCII characters, so it misses a
+  private string in a shorter run. Text files, paths, commit messages and the pull request's title and
   body are scanned as before. See [The deny list](../docs/public-private.md#the-deny-list).
 - **Merge** on a pull request that changes a GitHub Actions workflow says to merge it on GitHub, where it gave GitHub's
   refusal and nothing to do about it. The deck finishes the task once it is merged there. **Accept** also holds a new
