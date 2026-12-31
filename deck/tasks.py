@@ -3747,10 +3747,13 @@ def binary_files(cfg, task):
     def own():  # has no info/attributes, which a session can write in the project's repository
         return own_repository(task, cfg["projects"][task["project"]])
 
-    def git(*args):  # precomposeunicode: git on macOS would otherwise change the bytes of a path it is given
-        return tools.run(["git", f"--git-dir={own()}", *SAFE, "--no-replace-objects", "-c", f"core.attributesFile={os.devnull}",
-                          "-c", "core.precomposeunicode=false", f"--attr-source={task['base']}", *args], folder(task), raw=True,
-                         shown=f"git {args[0]}")
+    # precomposeunicode: git on macOS would otherwise change the bytes of a path it is given. bigFileThreshold: git calls
+    # a file above it binary unread, so the user's own setting could hide text; this is the most every build takes.
+    asked = ("-c", f"core.attributesFile={os.devnull}", "-c", "core.precomposeunicode=false", "-c", "core.bigFileThreshold=4095m")
+
+    def git(*args):
+        return tools.run(["git", f"--git-dir={own()}", *SAFE, "--no-replace-objects", *asked, f"--attr-source={task['base']}", *args],
+                         folder(task), raw=True, shown=f"git {args[0]}")
 
     @functools.cache
     def empty():  # the tree with nothing in it: git's standard input is empty

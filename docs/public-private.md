@@ -185,6 +185,9 @@ A file is binary when Git calls it binary:
 - or nothing there marks it `diff` or `-diff`, and there is a zero byte in its first 8,000 bytes. A named diff driver, such as `diff=word`, counts
   as neither, unless your own Git configuration makes that driver binary.
 
+A large file is not binary for its size: your own `core.bigFileThreshold` does not lower the size from which the scan
+takes one for binary.
+
 The `.gitattributes` that count are those of the base branch, as the task last took it. One that the branch adds or changes, and the
 clone's `.git/info/attributes`, do not change how a file is scanned. A link and a submodule are read as text.
 
