@@ -786,7 +786,8 @@ class TasksTest(ProjectTest):
     def test_a_push_github_refuses_over_a_workflow_is_held_for_the_owner_to_push(self):
         self.on_github()
         task = self.ready_task()
-        hook = self.refuse_pushes(self.origin, self.PUSH_REFUSED)
+        # More than an error message keeps of what git prints follows the words, as long paths and addresses can.
+        hook = self.refuse_pushes(self.origin, self.PUSH_REFUSED + "\n" + "and more that git prints " * 30)
         head = self.assert_held_for_the_owners_push(task, "GitHub refused the push over GitHub Actions workflows")
         self.assertNotIn("without `workflows` permission", task["reason"])
         hook.unlink()  # GitHub takes the owner's push
