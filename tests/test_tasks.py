@@ -684,6 +684,16 @@ class TasksTest(ProjectTest):
         found = tasks.scan(self.cfg, task)
         self.assertEqual([place.partition(", ")[2] for place in found], ["a.txt:1", "b.md:1"])
 
+    def test_the_size_from_which_git_calls_a_file_binary_does_not_hide_a_line_of_text(self):
+        self.public()
+        self.deny(r"REF-[A-J]\d")
+        task = self.ready_public()
+        self.commit_files(task, {"notes.txt": b"REF-A5\n"})
+        lowered = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.bigFileThreshold", "GIT_CONFIG_VALUE_0": "1"}
+        with patch.dict(os.environ, lowered):
+            found = tasks.scan(self.cfg, task)
+        self.assertEqual([place.partition(", ")[2] for place in found], ["notes.txt:1"])
+
     def test_a_link_and_a_submodule_are_scanned_as_text(self):
         self.public()
         self.deny(r"^Subproject commit", r"^REF-A5$")
