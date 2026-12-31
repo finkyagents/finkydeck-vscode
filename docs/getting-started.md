@@ -154,7 +154,7 @@ You can run tasks and open pull requests with no board at all.
 | Organization Issue fields | Read |
 
 It asks for no permission to change workflows. When a branch changes a file under `.github/workflows`, you push it
-yourself.
+yourself and merge its pull request on GitHub. You also push a new branch that is behind such a change on its base.
 [SECURITY.md](https://github.com/finkyagents/finkydeck-vscode/blob/v0.4.0/SECURITY.md#secrets) says where the keys and
 tokens are kept.
 
@@ -182,6 +182,9 @@ Nothing is lost while a task is held. Fix what the reason names, then press **Re
 | *… runs without a network: packages it needs belong in the project's prepare command* | Move what the `lint` or `test` command downloads to `prepare` in the project's settings, then **Retry**. See [When the environment fails](workflows.md#when-the-environment-fails) |
 | *The session finished without changing any file* | Read the task's report and log, and say more in the next task |
 | *The branch changes GitHub Actions workflows, which only you push* | Run the `git push` it names, then **Retry** and **Accept** |
+| *The branch is behind …, which has since changed GitHub Actions workflows* | The same: run the `git push` it names, then **Retry** and **Accept**. The task changed no workflow, but GitHub takes a new branch without the base's change as one that does |
+| *GitHub refused the push over GitHub Actions workflows* | The same `git push`, then **Retry** and **Accept** |
+| *Merging this pull request changes GitHub Actions workflows, which only you do* | Merge the pull request on GitHub, at the address it gives. The deck sees the merge within five minutes and finishes the task, with no **Retry** |
 | *has no deny list* | [Write the project's deny list](public-private.md#the-deny-list) |
 
 **FinkyDeck: Show the deck's log** has the rest. [Settings](settings.md) explains each setting, and

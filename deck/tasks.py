@@ -82,6 +82,8 @@ WAKE_MOST = 3600
 # A session can write anything into its worktree. These switch off the git settings that run commands.
 SAFE = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "diff.external="]
 WORKFLOWS = ".github/workflows"  # GitHub Actions workflows: GitHub refuses a push that changes one without that permission
+# GitHub's words for that refusal, of a push or a merge, and the file it names. A long path can be cut from the front.
+WORKFLOW_REFUSED = re.compile(r"(?:update workflow `?([^`\n]+?)`? )?without `?workflows`? permission")
 
 
 def folder(task):
@@ -1313,18 +1315,20 @@ def resolve(cfg, task):
     if not work(task).exists():
         raise Hold("The task's worktree is gone, so there is no branch to merge into")
     project = cfg["projects"][task["project"]]
-    # The base the pull request has now: it may have been retargeted since the deck opened it.
-    branch = pull_request(cfg, task)["baseRefName"]
-    if not re.fullmatch(r"[\w./-]+", branch) or branch.startswith("-") or ".." in branch:
-        raise Hold(f"The pull request's base branch is not one the deck will fetch: {branch[:100]}")
-    base = f"{project['remote']}/{branch}"
-    fetch(task, project, branch, base)
-    sha = tools.git("rev-parse", "--verify", f"{base}^{{commit}}", cwd=project["path"]).strip()
-    task.update(state="queued", resolving={"ref": base, "sha": sha}, round=task["round"] + 1)
+    branch, sha = pull_base(task, project, pull_request(cfg, task))
+    task.update(state="queued", resolving={"ref": f"{project['remote']}/{branch}", "sha": sha}, round=task["round"] + 1)
     task.pop("conflicts", None)
     task.pop("resolve_error", None)
     task.pop("revision", None)  # an earlier round's note: a Retry in a later round must not be handed it
     save(task)
+
+
+def pull_base(task, project, pull):
+    """The base branch `pull` has now, as it may have been retargeted since the deck opened it, and its commit."""
+    branch = pull["baseRefName"]
+    if not re.fullmatch(r"[\w./-]+", branch) or branch.startswith("-") or ".." in branch:
+        raise Hold(f"The pull request's base branch is not one the deck will fetch: {branch[:100]}")
+    return branch, fetched(task, project, branch)
 
 
 def fix_brief(cfg, task, note=""):
@@ -3826,11 +3830,15 @@ def accept(cfg, task):
 
 
 def push(cfg, task, url, pushed):
-    """Push exactly that commit to that branch: no tags (push.followTags) and no submodules go with it. A resolved
-    merge GitHub would not take goes back to its pull request; any other push that fails leaves the task ready."""
+    """Push exactly that commit to that branch: no tags (push.followTags) and no submodules go with it. One GitHub
+    refuses over a workflow is held for the owner to push. A resolved merge it would not take for another reason goes
+    back to its pull request; any other push that fails leaves the task ready."""
     try:
         remote_git(cfg, task, url, "push", "--no-follow-tags", "--recurse-submodules=no", url, f"{pushed}:refs/heads/{task['branch']}")
     except Hold as error:
+        if refused := WORKFLOW_REFUSED.search(str(error)):
+            hold_for_owners_push(cfg, task, pushed, "GitHub refused the push over GitHub Actions workflows, which the deck may "
+                                 "not change, so only you can push it", [refused[1]] if refused[1] else [])
         if task.get("resolved") != task["round"]:
             raise
         back_to_pull_request(task, f"The resolved merge could not be pushed: {error}")
@@ -4021,35 +4029,78 @@ def fetch(task, project, branch, tracking):
     tools.run([*local, own, f"+{ref}:{ref}"], project["path"], 120, shown="git fetch")
 
 
+def fetched(task, project, branch):
+    """The commit `branch` of the project's remote is at now, fetched into the project's copy of it."""
+    copy = f"{project['remote']}/{branch}"
+    fetch(task, project, branch, copy)
+    return tools.git("rev-parse", "--verify", f"refs/remotes/{copy}^{{commit}}", cwd=project["path"]).strip()
+
+
 def workflow_changes(cfg, task, pushed):
     """The GitHub Actions workflow files the branch changes from the task's base to `pushed`: in any commit of its
     own, and in its sum, which a merge's own resolution can change."""
-    common = ("--no-replace-objects", "--literal-pathspecs")
-    each = tree_git(cfg, task, *common, "log", "--full-history", "--no-renames", "--format=", "--name-only", "-z",
-                    f"{task['base']}..{pushed}", "--", WORKFLOWS, raw=True, tree=False)
-    whole = tree_git(cfg, task, *common, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", task["base"], pushed,
-                     "--", WORKFLOWS, raw=True, tree=False)
-    return sorted({os.fsdecode(name) for name in (each + b"\0" + whole).split(b"\0") if name})
+    each = tree_git(cfg, task, "--no-replace-objects", "--literal-pathspecs", "log", "--full-history", "--no-renames", "--format=",
+                    "--name-only", "-z", f"{task['base']}..{pushed}", "--", WORKFLOWS, raw=True, tree=False)
+    return sorted({*path_names(each), *workflow_diff(cfg, task, task["base"], pushed)})
+
+
+def workflow_diff(cfg, task, *commits):
+    """The GitHub Actions workflow files that differ between two commits, or that `base...head` changes since the two parted."""
+    return path_names(tree_git(cfg, task, "--no-replace-objects", "--literal-pathspecs", "diff", "--no-ext-diff", "--no-renames",
+                               "--name-only", "-z", *commits, "--", WORKFLOWS, raw=True, tree=False))
+
+
+def path_names(listed):
+    """The paths in git's -z output, each once, sorted."""
+    return sorted({os.fsdecode(name) for name in listed.split(b"\0") if name})
+
+
+def behind_workflows(cfg, task, pushed, url):
+    """The workflow files in which `pushed`, whose own commits change none, differs from its base as GitHub has it now.
+    GitHub reads a new branch without a change its base has since had as one that changes those files, and refuses it from
+    the deck's App. A branch that is already there, as a pull request's is, only gains its new commits; and a push that
+    goes as you, as over SSH, is not the App's to be refused."""
+    if task.get("pr") or not tools.github_https_repo(url):
+        return []
+    project = cfg["projects"][task["project"]]
+    base = fetched(task, project, project["base"].removeprefix(f"{project['remote']}/"))
+    return workflow_diff(cfg, task, base, pushed)
 
 
 def owner_pushed(cfg, task, pushed, url):
-    """Whether the owner has pushed `pushed` to the task's branch, as one that changes a workflow needs; False when it
-    changes none. Neither GitHub App the deck pushes as may change a workflow, and over SSH the deck would push as
-    you: either way a session's workflow is yours to publish. Until you have, the task is held; Accept then finds the
-    commit there, pushes nothing, and opens the pull request. `url` is push_url's: where `git push <remote>` goes."""
-    changed = workflow_changes(cfg, task, pushed)
+    """Whether the owner has pushed `pushed` to the task's branch, as one that changes a workflow, or is behind a change
+    of one, needs; False for any other. Neither GitHub App the deck pushes as may change a workflow, and over SSH the
+    deck would push as you: either way a session's workflow is yours to publish. Until you have, the task is held;
+    Accept then finds the commit there, pushes nothing, and opens the pull request. `url` is push_url's: where
+    `git push <remote>` goes."""
+    project, ref = cfg["projects"][task["project"]], f"refs/heads/{task['branch']}"
+    changed, why = workflow_changes(cfg, task, pushed), "The branch changes GitHub Actions workflows, which only you push"
+    if not changed:
+        changed = behind_workflows(cfg, task, pushed, url)
+        base = project["base"].removeprefix(f"{project['remote']}/")
+        why = (f"The branch is behind {project['remote']}/{base}, which has since changed GitHub Actions workflows, "
+               "so only you can push it")
     if not changed:
         return False
-    project, ref = cfg["projects"][task["project"]], f"refs/heads/{task['branch']}"
     # ls-remote lists every ref whose name ends in the pattern: only the branch's own counts.
     listed = remote_git(cfg, task, url, "ls-remote", url, ref).splitlines()
     if f"{pushed}\t{ref}" in listed:
         return True
-    task["owner_push"] = True
-    hold_ready(task, "The branch changes GitHub Actions workflows, which only you push: "
-               f"{', '.join(changed[:20])}" + (f" and {len(changed) - 20} more" if len(changed) > 20 else "")
-               + f". Push it yourself with `git push {project['remote']} {pushed}:{ref}`, then Retry and Accept.")
+    hold_for_owners_push(cfg, task, pushed, why, changed)
     return False
+
+
+def hold_for_owners_push(cfg, task, pushed, why, workflows):
+    """Hold a ready task until the owner pushes `pushed` to its branch, over `workflows`; Retry then starts no session."""
+    task["owner_push"] = True
+    hold_ready(task, f"{why}{named(workflows)}. Push it yourself with `git push {cfg['projects'][task['project']]['remote']} "
+               f"{pushed}:refs/heads/{task['branch']}`, then Retry and Accept.")
+
+
+def named(workflows):
+    """`: a, b and 3 more`, for the end of a reason; "" when GitHub's refusal named no file."""
+    more = f" and {len(workflows) - 20} more" if len(workflows) > 20 else ""
+    return f": {', '.join(workflows[:20])}{more}" if workflows else ""
 
 
 def pushed_ledger(cfg, task, pushed):
@@ -4120,8 +4171,12 @@ def merge(cfg, task):
     try:
         if pull.get("mergeable") == "CONFLICTING":
             raise Hold("GitHub reports merge conflicts")
+        if changed := pull_workflows(cfg, task, pull):
+            raise Hold(owner_merges(task, changed))
         merge_pull(task, cfg["projects"][task["project"]], pull, message)
     except Hold as error:
+        if refused := WORKFLOW_REFUSED.search(str(error)):
+            raise Hold(owner_merges(task, [refused[1]] if refused[1] else [])) from error
         # Words for a pull request that conflicts with its base; failing checks or a protected branch
         # make it not mergeable too, and Resolve would not help them.
         if re.search(r"cannot be cleanly created|merge conflicts?\b", str(error), re.IGNORECASE):
@@ -4142,6 +4197,24 @@ def merge(cfg, task):
         # drops auto_merge if GitHub turns it off.
         task.update(auto_merge=True, pr_checked=0)
     save(task)
+
+
+def pull_workflows(cfg, task, pull):
+    """The workflow files the task's open pull request changes, which GitHub lets no App of the deck's merge. A branch
+    that took in its base's own change of one, as a merge of the base does, changes none. When git cannot tell, as with
+    no worktree or network, none are named: the merge is then sent, and GitHub's refusal says the same."""
+    head = task.get("pr_head")
+    with contextlib.suppress(Hold):
+        if head and pull.get("state") == "OPEN" and workflow_changes(cfg, task, head):
+            _, base = pull_base(task, cfg["projects"][task["project"]], pull)
+            return workflow_diff(cfg, task, f"{base}...{head}")
+    return []
+
+
+def owner_merges(task, workflows):
+    """Why Merge leaves the pull request to the owner. The task stays on it, where the poll finds it merged."""
+    return (f"Merging this pull request changes GitHub Actions workflows, which only you do{named(workflows)}. Merge it on "
+            f"GitHub, at {task['pr']}; the deck finishes the task once it is merged there.")
 
 
 def checked_message(cfg, task, pull):
