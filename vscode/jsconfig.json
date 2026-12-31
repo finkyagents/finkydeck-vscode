@@ -5,7 +5,6 @@
     "lib": ["es2022"],
     "strict": true,
     "noImplicitAny": false,
-    "strictNullChecks": false,
     "checkJs": true,
     "allowJs": true,
     "noEmit": true,

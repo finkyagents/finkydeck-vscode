@@ -185,7 +185,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
 
   function setUp(panel, key, filter = displays()[key]) {
     const page = { key, panel, data: null, filter: model.boardFilter(filter), pending: new Map(), moving: new Map(), kept: new Set(), turns: new Map(), signins: new Map(), problem: "", unreadable: false,
-                   reads: 0, disposed: false, badges: "", ended: "", timer: null };
+                   reads: 0, disposed: false, badges: "", ended: "", timer: /** @type {NodeJS.Timeout | undefined} */ (undefined) };
     pages.set(key, page);
     panel.iconPath = webview.icon(media);
     panel.webview.options = webview.options(media);
@@ -512,6 +512,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
 
   // Run on a card assigns the issue on GitHub, so it asks first; someone else assigned asks again. `still` says, before
   // each request, whether it may still be sent; `offered` is what a move's notice offered the run on.
+  /** @param {any} page @param {any} row @param {string} kind @param {() => any} [still] @param {Record<string, unknown>} [offered] */
   async function run(page, row, kind, still = () => true, offered = undefined) {
     const label = `${model.RUN_LABELS[kind]} #${row.number}`;
     const labels = page.data && page.data.kind_labels;

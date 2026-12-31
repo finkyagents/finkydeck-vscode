@@ -55,6 +55,7 @@ function create(context, { call, state, refresh, openTask, startDeck }) {
     panel = own;
   }
 
+  /** @param {any} message @param {{ panel: vscode.WebviewPanel, disposed: boolean }} [form] */
   function post(message, form = undefined) {
     const target = form ? (form.disposed ? undefined : form.panel) : panel;
     if (target) target.webview.postMessage(message);

@@ -26,7 +26,7 @@ function create({ open, changed, linked, debounce = 250, quiet = 45000, first = 
   let ended = "unreachable";
   let pending = /** @type {NodeJS.Timeout | null} */ (null);
   const topics = new Set(); // what changed since the last call of `changed`
-  let backoff = /** @type {NodeJS.Timeout | null} */ (null);
+  let backoff = /** @type {NodeJS.Timeout | undefined} */ (undefined);
   let wake = /** @type {(() => void) | null} */ (null);
 
   function setMode(next) {

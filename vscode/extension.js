@@ -25,9 +25,10 @@ const SEEN = "finkydeck.announced";
 const ACTIONS = model.COMMAND_ACTIONS;
 
 const SLOW_RETRY = 1000; // ms after a read of the state that timed out, before the next one
+const POLL_SECONDS = 15; // finkydeck.pollSeconds' default, for a value that is no number
 const LIVE_POLL_SECONDS = 60; // while the stream is up, a slow read anyway: uptime, and a safety net
-/** @type {ReturnType<typeof signin.create> | null} */
-let signIn = null; // the window's sign-in (signin.js), set up in activate
+/** @type {ReturnType<typeof signin.create>} */
+let signIn; // the window's sign-in (signin.js), set up in activate before anything reads it
 let ready = Promise.resolve(); // until the integration tests' token is stored, no call signs in
 let refusedUrl = /** @type {unknown} */ (undefined); // the finkydeck.url last refused, so its notice shows once
 
@@ -37,8 +38,9 @@ function settings() {
   // settings.json can hold any JSON value here. This copy is only for messages and the port; every request
   // checks the setting itself through deckUrl(), which refuses whatever is not a loopback URL.
   const url = cfg.get("url");
+  const poll = Number(cfg.get("pollSeconds"));
   return { url: typeof url === "string" ? url.replace(/\/+$/, "") : "", home: home.replace(/^~(?=$|\/)/, os.homedir()),
-           poll: Math.max(5, cfg.get("pollSeconds")), notify: cfg.get("notify"), claude: cfg.get("claudeCommand") };
+           poll: Math.max(5, Number.isFinite(poll) ? poll : POLL_SECONDS), notify: cfg.get("notify"), claude: cfg.get("claudeCommand") };
 }
 
 // The URL every request to the deck goes to, checked before each one: anything but a loopback URL with a
@@ -95,7 +97,7 @@ async function here() {
 /** @returns {Promise<string[]>} */
 async function bearers() {
   await ready;
-  const tokens = signIn ? await signIn.bearers() : [];
+  const tokens = await signIn.bearers();
   if (!tokens.length) {
     throw Object.assign(new Error(`This window is not paired with the deck in ${settings().home} yet; Start pairs it`), { code: "NO_TOKEN" });
   }
@@ -131,12 +133,12 @@ async function readState(again = true) {
     }
     let paired;
     try {
-      paired = again && signIn !== null && (await signIn.repair());
+      paired = again && (await signIn.repair());
     } catch (problem) {
       throw Object.assign(new Error(model.redact(`${model.messageOf(error)}. Pairing failed: ${model.messageOf(problem)}`)), { status, code });
     }
     if (paired) return readState(false);
-    if (status === 401 && signIn && (await signIn.paired())) {
+    if (status === 401 && (await signIn.paired())) {
       throw Object.assign(new Error(`The deck at ${settings().url} does not know this window's sign-in, though ${settings().home} ` +
         "pairs it: that deck runs with another home folder (finkydeck.home), or run FinkyDeck: Reset sign-in"), { status: 401 });
     }
@@ -352,7 +354,7 @@ function activate(context) {
     if (!recorded || !settings().notify) return; // the first run only records what already waits
     const { home } = settings(); // a notice may be clicked after the window moved to another deck home
     for (const task of fresh) {
-      const choices = [task.attachable && model.validSession(task.session_id) ? "Attach" : null, "Open"].filter(Boolean);
+      const choices = [...(task.attachable && model.validSession(task.session_id) ? ["Attach"] : []), "Open"];
       vscode.window.showInformationMessage(`Deck #${task.id} ${task.title}: ${task.status}`, ...choices).then((choice) => {
         if (choice === "Attach") attach(task.id, task.session_id, task.worktree, home);
         if (choice === "Open") openTask(task);

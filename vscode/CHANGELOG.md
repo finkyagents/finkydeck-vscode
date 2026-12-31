@@ -4,6 +4,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- A `finkydeck.pollSeconds` that is not a number counts as the default, 15 seconds. It made the window read the deck's
+  tasks without a pause.
+- A window whose `finkydeck.home` changes while its sign-in is being read takes the new home's sign-in. It took none, and
+  pairing in that moment replaced the token kept for that home.
 - After you move a card to the Status the deck gives queued work, *In progress* by default, the notice offers the run of
   its kind beside **Undo**, such as **Implement**. The move alone still starts nothing: the button asks the question
   **Run** always asks. A card with a task or an open pull request, one that is blocked, parked or guarded, and one with
