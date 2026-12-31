@@ -32,11 +32,13 @@ USAGE = ["claude", "-p", "--restricted", "--strict-mcp-config", "--mcp-config", 
 class Hold(Exception):
     """The task, or the whole queue, needs the owner's attention."""
 
-    def __init__(self, *args, printed="", logged=""):
+    def __init__(self, *args, printed="", logged="", said=""):
         super().__init__(*args)
         self.logged = logged  # what deck.log says in place of a message that quotes something private
         # What a command that failed had written to its standard output, for the caller alone: no message holds it.
         self.printed = printed if isinstance(printed, str) else ""
+        # All of what a failed command said of it, redacted: the message keeps only its end.
+        self.said = said
 
 
 class Stopping(Exception):
@@ -228,8 +230,8 @@ def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None
             raise Hold(refused[1])
         # What gh, git and claude print on failure ends up in the task, the sidebar and deck.log: redacted
         # before it is cut, so a cut never leaves half a secret that no longer matches.
-        detail = redact(detail.strip())[-400:]
-        raise Hold(f"`{shown}` failed: {detail}", printed=done.stdout)
+        detail = redact(detail.strip())
+        raise Hold(f"`{shown}` failed: {detail[-400:]}", printed=done.stdout, said=detail)
     return done.stdout
 
 

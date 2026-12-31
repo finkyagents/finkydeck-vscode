@@ -3836,7 +3836,7 @@ def push(cfg, task, url, pushed):
     try:
         remote_git(cfg, task, url, "push", "--no-follow-tags", "--recurse-submodules=no", url, f"{pushed}:refs/heads/{task['branch']}")
     except Hold as error:
-        if refused := WORKFLOW_REFUSED.search(str(error)):
+        if refused := WORKFLOW_REFUSED.search(error.said or str(error)):
             hold_for_owners_push(cfg, task, pushed, "GitHub refused the push over GitHub Actions workflows, which the deck may "
                                  "not change, so only you can push it", [refused[1]] if refused[1] else [])
         if task.get("resolved") != task["round"]:
