@@ -1095,12 +1095,13 @@ test("the collapsed bands of a saved filter are read for each board and grouping
   }
   assert.deepEqual(read({ "acme/7": { epic: ["none", "none", 4, "4", "<b>#1", "o/fund#4"], size: ["none"] } }), { "acme/7": { epic: ["none", "o/fund#4"], area: [] } });
   // Past the limits, the bands and the boards collapsed last are kept: a toggle still takes effect.
-  // A board is read up to 5,000 items, so it has no more bands than that.
-  const many = Array.from({ length: 6000 }, (_, n) => `o/fund#${n + 1}`);
+  // A board is read up to 5,000 items, and a card created since can add a band: those are all kept too.
+  const many = Array.from({ length: 12000 }, (_, n) => `o/fund#${n + 1}`);
+  assert.equal(read({ "acme/7": { epic: many.slice(0, 5001) } })["acme/7"].epic.length, 5001);
   const kept = read({ "acme/7": { epic: many } })["acme/7"].epic;
-  assert.deepEqual([kept.length, kept.at(-1)], [5000, "o/fund#6000"]);
+  assert.deepEqual([kept.length, kept.at(-1)], [10000, "o/fund#12000"]);
   const boards = Object.keys(read(Object.fromEntries(many.map((_, n) => [`acme/${n + 1}`, { epic: ["none"] }]))));
-  assert.deepEqual([boards.length, boards.at(-1)], [10, "acme/6000"]);
+  assert.deepEqual([boards.length, boards.at(-1)], [10, "acme/12000"]);
 });
 
 test("a band collapsed on this board as it is grouped is marked so with its cards kept, and any other is expanded", () => {

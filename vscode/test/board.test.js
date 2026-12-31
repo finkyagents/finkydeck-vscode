@@ -1962,6 +1962,16 @@ test("Collapse all leaves no card on a board of more than a thousand bands", asy
   assert.deepEqual(board.keys("card-"), []);
 });
 
+test("Collapse all leaves no card on a board that a new card has taken past 5,000 bands", async (t) => {
+  let rows = Array.from({ length: 5000 }, (_, n) => mine(n + 1, { parent: { number: 10000 + n, title: "Epic", repo: "solo/notes" } }));
+  const board = await filtering(t, () => soloBoard(...rows), { filter: { group: "epic" } });
+  rows = [...rows, mine(5001)]; // under no epic, so No epic is one band more
+  board.host.boardChanged("solo/4");
+  await board.settle();
+  await board.press("bands-collapse");
+  assert.deepEqual([board.keys("card-"), board.state().filter.collapsed["solo/4"].epic.length], [[], 5001]);
+});
+
 test("a board that could not be read offers no Collapse all over another board's ungrouped cards", async (t) => {
   const displays = { "solo/5": { group: "epic" } };
   const globalState = { get: (/** @type {string} */ key) => (key === "finkydeck.boardDisplays" ? displays : undefined), update: async () => {} };
