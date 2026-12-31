@@ -627,6 +627,49 @@ class TasksTest(ProjectTest):
         self.assertIn("a run of plain text", searched)
         self.assertEqual([text for text in searched if "short" in text or "tail" in text or "\x00" in text], [])
 
+    def test_a_binary_file_renamed_to_a_name_that_ends_like_a_file_mode_stays_binary(self):
+        self.public()
+        self.deny(r"REF-[A-J]\d")
+        task = self.ready_public()
+        held = PNG + b"\x00" + b"the same row\n" * 50
+        self.commit_files(task, {"logo.png": held})
+        for old, new in (("logo.png", "logo 120000"), ("logo 120000", "logo 160000")):
+            tools.git("mv", old, new, cwd=tasks.work(task))
+            held += b"\x00REF-A5\x00\n"
+            self.commit_files(task, {new: held}, "Rename and change it")
+        self.assertEqual(tasks.scan(self.cfg, task), [])
+
+    def commit_entry(self, task, name, held):
+        """Commit the file `name`, holding `held`, through the index alone: not every file system takes every name."""
+        tree = tasks.work(task)
+        (tree / "held").write_bytes(held)
+        blob = tools.git("hash-object", "-w", "--no-filters", "held", cwd=tree).strip()
+        (tree / "held").unlink()
+        tools.git("update-index", "--add", "--cacheinfo", f"100644,{blob},{name}", cwd=tree)
+        tools.git("commit", "-qm", "Add a file", cwd=tree)
+
+    @unittest.skipIf(WINDOWS, "Windows has no file name that is not text")
+    def test_the_base_is_asked_about_a_name_that_is_not_utf_8_by_its_own_bytes(self):
+        self.public()
+        self.deny(r"REF-[A-J]\d")
+        self.declare(b"caf\xe9.dat binary\n")
+        task = self.ready_public()
+        for name in (b"caf\xe9.dat", b"caf\xe8.txt"):
+            self.commit_entry(task, os.fsdecode(name), b"\x01REF-A5\xff\n")
+        for quoted in ("true", "false"):  # git quotes such a name in the patch, or prints its bytes
+            tools.git("config", "core.quotePath", quoted, cwd=self.repo)
+            found = tasks.scan(self.cfg, task)
+            self.assertEqual([place.partition(", ")[2] for place in found], ["a file, line 1"])
+
+    def test_a_diff_driver_named_like_a_setting_does_not_make_text_binary(self):
+        self.public()
+        self.deny(r"REF-[A-J]\d")
+        self.declare(b"*.txt diff=unset\n*.md diff=set\n")
+        task = self.ready_public()
+        self.commit_files(task, {"a.txt": b"REF-A5\n", "b.md": b"REF-A5\n"})
+        found = tasks.scan(self.cfg, task)
+        self.assertEqual([place.partition(", ")[2] for place in found], ["a.txt:1", "b.md:1"])
+
     def test_a_link_and_a_submodule_are_scanned_as_text(self):
         self.public()
         self.deny(r"^Subproject commit", r"^REF-A5$")
