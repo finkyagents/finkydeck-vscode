@@ -91,6 +91,39 @@ test("the harness offers no Undo of quick moves that end where the card began", 
   assert.equal(harness.notices.filter((/** @type {any} */ n) => n.buttons.includes("Undo")).length, 0);
 });
 
+test("the harness sets a card's area with Undo, puts a refused one back, and keeps one for the board it was made on", async () => {
+  const opened = async (/** @type {string} */ search) => {
+    const board = page("board", search);
+    const last = () => board.toView.filter((m) => m.command === "board").at(-1);
+    board.send({ command: "ready", filter: {} });
+    await until(last);
+    return { ...board, last, area: () => last().view.cards.PVTI_14?.area, set: (/** @type {string | null} */ option) => board.send({ command: "area", item: "PVTI_14", option }),
+             said: async (/** @type {number} */ n) => { await until(() => board.harness.notices.length >= n); return board.harness.notices.slice(-1)[0]; } };
+  };
+  const board = await opened("?areas=1");
+  assert.equal(board.area(), null);
+  const docs = board.last().fields.area.find((/** @type {any} */ o) => o.name === "Docs");
+  board.set(docs.id);
+  await until(() => board.area() === "Docs");
+  const notice = await board.said(1);
+  assert.deepEqual([notice.text, Array.from(notice.buttons)], ["Set #29's area to Docs", ["Undo"]]);
+
+  const refused = await opened("?areas=1&area=fail");
+  refused.set(docs.id);
+  assert.equal((await refused.said(1)).text, "#29's area was not set: GitHub refused the change");
+  assert.equal(refused.area(), null);
+
+  const switched = await opened("?areas=1");
+  switched.set(docs.id);
+  switched.send({ command: "pick", key: "acme/2", id: 1 });
+  await until(() => switched.last().key === "acme/2");
+  await switched.said(1);
+  assert.deepEqual([switched.last().key, switched.last().view.area, switched.area()], ["acme/2", false, undefined]);
+  switched.send({ command: "pick", key: "acme/7", id: 2 });
+  await until(() => switched.last().key === "acme/7");
+  assert.equal(switched.area(), "Docs");
+});
+
 test("the harness's sidebar checks each message the way the extension does", async () => {
   const { harness, send } = page("sidebar");
   send({ command: "openTask", id: 999 });

@@ -755,6 +755,12 @@ test("a board's webview may move, prioritise and run only its own cards, as they
   assert.equal(check({ command: "move", item: "PVTI_99", status_id: "s-ready" }), null);  // not on this board
   assert.equal(check({ command: "priority", item: "PVTI_1", option: "p-high" }).option, "p-high");
   assert.equal(check({ command: "priority", item: "PVTI_1", option: "s-ready" }), null);
+  const area = (/** @type {any} */ option, item = "PVTI_2", held = { ...fields, area: { options: [{ id: "a-docs", name: "Docs" }] } }) =>
+    model.boardMessage({ command: "area", item, option }, { ...board, fields: held });
+  assert.deepEqual([area("a-docs").option, area("a-docs").row.item, area(null).option], ["a-docs", "PVTI_2", null]);  // whatever the card's actions
+  for (const option of ["s-ready", "p-high", undefined, 1]) assert.equal(area(option), null, String(option));  // not one of its areas
+  assert.equal(area("a-docs", "PVTI_99"), null);  // not on this board
+  for (const option of ["a-docs", null]) assert.equal(area(option, "PVTI_1", { ...fields, area: null }), null);  // a board without the field
   assert.equal(check({ command: "run", item: "PVTI_1", kind: "dev" }).kind, "dev");
   assert.equal(check({ command: "run", item: "PVTI_1", kind: "decision" }), null);
   assert.equal(check({ command: "spec", item: "PVTI_3", phase: 2 }).phase, 2);
