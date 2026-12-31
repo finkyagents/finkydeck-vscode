@@ -104,6 +104,38 @@ test("the harness offers a fresh card's run after a move to the Status of queued
   }
 });
 
+test("the harness takes the Status of queued work from a saved board, and offers no run where it names none", async () => {
+  const row = { item: "PVTI_9", type: "ISSUE", number: 9, repo: "acme/app", title: "A card", state: "OPEN", status: "Ready", status_id: "a",
+                labels: ["kind:implementation"], blocked_by: [], prs: [], sub: { total: 0, completed: 0 }, task: null, actions: ["dev", "move"],
+                flow: { state: "ready", blockers: [], untracked: [], guarded: false } };
+  const options = [{ id: "a", name: "Ready" }, { id: "b", name: "Doing" }, { id: "c", name: "In progress" }];
+  for (const [queued, status, buttons] of /** @type {const} */ ([["Doing", "b", ["Undo", "Implement"]], ["Doing", "c", ["Undo"]], [undefined, "c", ["Undo"]]])) {
+    const answer = { items: [row], fields: { status: { options } }, project: { key: "acme/7", title: "Launch plan" }, viewer: "you", queued_status: queued };
+    const { harness, send } = page("board", "?data=zz-board.json&queued=In%20progress", { "zz-board.json": answer });
+    send({ command: "move", item: "PVTI_9", status_id: status });
+    await until(() => harness.notices.length);
+    assert.deepEqual(Array.from(harness.notices[0].buttons), buttons, `${queued} ${status}`);
+  }
+});
+
+test("the harness's question before a notice's run waits for a choice, and Cancel or Escape queues nothing", async () => {
+  for (const [choice, queued] of /** @type {const} */ ([["Implement #29", true], ["Cancel", false], ["Escape", false]])) {
+    const { harness, send, body } = page("board");
+    send({ command: "move", item: "PVTI_14", status_id: "PVTSSF_o3" });
+    await until(() => harness.notices.length);
+    const button = (/** @type {string} */ label) => body.children.at(-1).children.find((/** @type {any} */ c) => c.textContent === label);
+    button("Implement").on.click();
+    await until(() => harness.notices.length === 2);
+    for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(harness.notices.length, 2, "nothing is answered for you");
+    assert.ok(button("Implement #29").focused, "the keyboard is on the question");
+    if (choice === "Escape") body.children.at(-1).on.keydown({ key: "Escape", preventDefault() {} });
+    else button(choice).on.click();
+    for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(harness.notices.some((/** @type {any} */ n) => n.text.startsWith("Queued deck task")), queued, choice);
+  }
+});
+
 test("the harness sets a card's area with Undo, puts a refused one back, and keeps one for the board it was made on", async () => {
   const opened = async (/** @type {string} */ search) => {
     const board = page("board", search);

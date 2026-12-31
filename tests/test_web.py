@@ -773,6 +773,56 @@ class BoardCallTest(ApiTest):
                           made["start_error"]), (200, 1, "https://github.com/acme/widgets/issues/1", 1, None,
                                                  "The deck stopped this command"))
 
+    def test_a_run_a_moves_notice_offered_is_checked_against_the_card_as_read_again(self):
+        self.widgets()
+        github = self.github
+        call = self.api()
+
+        def card(status="In progress", labels=("kind:implementation",), body="", pulls=(), **more):
+            node = github.issue(5, "Five", *labels, status=status, **more)
+            node["content"]["body"] = body
+            node["content"]["closedByPullRequestsReferences"]["nodes"] = [
+                {"number": number, "state": "OPEN", "url": f"https://github.com/acme/widgets/pull/{number}"} for number in pulls]
+
+        card()
+        github.issue(6, "Six", "kind:implementation")
+        shown = call("/api/board?owner=acme&number=1")[1]
+        row = next(row for row in shown["items"] if row["number"] == 5)
+        offered = {"board": "acme/1", "signin": shown["signin"], "viewer": shown["viewer"], "status_id": row["status_id"]}
+        self.assertEqual((shown["queued_status"], row["status"]), ("In progress", "In progress"))
+        run = {"item": "PVTI_5", "kind": "dev", "offered": offered}
+
+        def refused(words, sent=run):
+            code, answer = call("/api/board/run", "POST", sent)
+            self.assertEqual(code, 409, answer)
+            self.assertRegex(answer["error"], words)
+            self.assertEqual((self.edits(), tasks.load_all()), ([], []))
+
+        labels = self.cfg["labels"]
+        # Each changed on GitHub only: the deck's copy of the board still has the card as it was offered.
+        for words, change in (("has moved", {"status": "In review"}), ("has moved", {"status": None}),
+                              ("no longer offers", {"labels": ("kind:research",)}), ("no longer offers", {"labels": ()}),
+                              ("guarded", {"labels": ("kind:implementation", labels["guarded"])}),
+                              ("blocked or parked", {"labels": ("kind:implementation", labels["blocked"])}),
+                              ("blocked or parked", {"labels": ("kind:implementation", labels["parked"])}),
+                              ("waits", {"body": "**Blocked by:** #6"}), ("waits", {"body": "**Blocked by:** a review"}),
+                              ("open pull request", {"pulls": (9,)}), ("closed", {"state": "CLOSED"})):
+            with self.subTest(words=words, change=change):
+                card(**change)
+                refused(words)
+        card()
+        with patch("deck.board.blockers_read", lambda row: False):
+            refused("Blocked by")
+        for name, value in (("board", "acme/2"), ("signin", "another"), ("viewer", "kim"), ("status_id", "s_ready")):
+            refused("sign-in|another board|has moved", run | {"offered": offered | {name: value}})
+        for value in ("x", [], {}, offered | {"status_id": None}):
+            refused("offered", run | {"offered": value})
+        self.cfg["board_status"] = {"queued": "Ready"}
+        refused("has moved")
+        del self.cfg["board_status"]
+        code, made = call("/api/board/run", "POST", run)
+        self.assertEqual((code, made.get("issue")), (200, 5), made)
+
     def test_run_from_a_card_reads_it_again_relabels_and_asks_before_a_takeover(self):
         self.widgets()
         github = self.github

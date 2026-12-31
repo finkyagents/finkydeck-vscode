@@ -9,9 +9,13 @@ const vm = require("node:vm");
 const root = path.join(__dirname, "..");
 const harness = path.join(__dirname, "harness");
 
+// It keeps what is appended and listened for, so that a test can press a notice's buttons.
 function element() {
-  return { className: "", dataset: {}, textContent: "", isConnected: false, classList: { add() {} },
-           setAttribute() {}, append() {}, remove() {}, addEventListener() {} };
+  const made = /** @type {any} */ ({ className: "", dataset: {}, textContent: "", isConnected: false, classList: { add() {} },
+    children: [], on: {}, setAttribute() {}, remove() {}, focus() { made.focused = true; },
+    append: (/** @type {any[]} */ ...more) => made.children.push(...more),
+    addEventListener: (/** @type {string} */ name, /** @type {any} */ run) => { made.on[name] = run; } });
+  return made;
 }
 
 /**
@@ -40,7 +44,7 @@ function page(view, search = "", files = {}, model = path.join(root, "model.js")
   run(path.join(__dirname, "fixtures/big-board.js"));
   run(path.join(harness, "harness.js"));
   const api = context.acquireVsCodeApi();
-  return { toView, harness: context.harness, send: (/** @type {any} */ message) => api.postMessage(message) };
+  return { toView, harness: context.harness, body: document.body, send: (/** @type {any} */ message) => api.postMessage(message) };
 }
 
 module.exports = { page };

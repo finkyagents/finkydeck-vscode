@@ -1661,6 +1661,8 @@ test("an Undo writes nothing once the card has moved on or another sign-in no lo
 
 // #29 as a fresh ticket on that board, on a deck that names the Status of queued work, moved there by its first move.
 const fresh = (/** @type {any} */ more = {}) => ({ ...mine(29), ...standing(1), labels: ["kind:implementation"], blocked_by: [], flow: { state: "ready", blockers: [], untracked: [], guarded: false }, ...more });
+// What the notice's run tells the deck it was offered on.
+const offered = { board: "solo/4", signin: "wide", viewer: "sam", status_id: "s2" };
 async function started(/** @type {any} */ t, /** @type {any} */ card = {}, /** @type {any} */ change = {}) {
   const board = await moving(t, {}, { items: [fresh(card), { ...mine(5), ...standing(0) }], tasks: [], queued: "In progress", viewer: "sam", ...change });
   board.now.run ||= async () => {
@@ -1688,7 +1690,7 @@ test("a fresh card moved to the Status of queued work offers its run beside Undo
   const again = await started(t);
   await again.choose(again.said[0], "Implement");
   await again.choose(again.asked[0], "Implement #29");
-  assert.deepEqual([again.runs, again.asked.length, again.said.at(-1).text], [[{ item: "PVTI_29", kind: "dev" }], 1, "Queued deck task #46 Card 29"]);
+  assert.deepEqual([again.runs, again.asked.length, again.said.at(-1).text], [[{ item: "PVTI_29", kind: "dev", offered }], 1, "Queued deck task #46 Card 29"]);
 
   const undone = await started(t);
   await undone.undo(undone.said[0]);
@@ -1703,7 +1705,7 @@ test("the run a move's notice offers asks before it takes an issue over", async 
   await board.choose(board.asked[0], "Implement #29");
   assert.match(board.asked[1].text, /^#29 is assigned to kim\. Take it over\?/);
   await board.choose(board.asked[1], "Take it over");
-  assert.deepEqual(board.runs, [{ item: "PVTI_29", kind: "dev" }, { item: "PVTI_29", kind: "dev", takeover: ["kim"] }]);
+  assert.deepEqual(board.runs, [{ item: "PVTI_29", kind: "dev", offered }, { item: "PVTI_29", kind: "dev", offered, takeover: ["kim"] }]);
 });
 
 test("a move's notice offers the run the card's drawer leads with, and none where one cannot be told to be allowed", async (t) => {
@@ -1767,6 +1769,15 @@ test("a move's old notice starts nothing once the card, its board or the sign-in
     assert.match(late.said.at(-1).text, why);
     assert.deepEqual(late.runs, [], why.source);
   }
+});
+
+test("the deck's refusal of the run a move's notice offered is shown, and nothing is queued", async (t) => {
+  // The board the deck answers with is its own copy, so the card still looks as it was offered.
+  const refusal = Object.assign(new Error("Issue #29 is guarded: run it from its card"), { status: 409, body: {} });
+  const board = await started(t, {}, { run: async () => { throw refusal; } });
+  await board.choose(board.said[0], "Implement");
+  await board.choose(board.asked[0], "Implement #29");
+  assert.deepEqual([board.errors, board.said.length], [["#29 did not start: Issue #29 is guarded: run it from its card"], 1]);
 });
 
 test("two notices of one card, moved there twice, ask once and queue one task", async (t) => {
