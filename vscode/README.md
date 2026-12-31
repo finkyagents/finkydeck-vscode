@@ -87,7 +87,8 @@ The deck keeps running when VS Code is closed.
 - **Codex only reviews.** It cannot be the worker.
 - **Copilot's usage limits cannot be read**, so `stop_at_percent` does not hold its tasks: one that reaches a limit
   waits for your **Retry**. A Copilot task of a project that sets `add_dirs` is held; empty the setting to run it.
-- **A change to a GitHub Actions workflow** is yours to push: the GitHub App asks for no permission to do it.
+- **A change to a GitHub Actions workflow** is yours to push, and to merge on GitHub: the GitHub App asks for no
+  permission to do it. So is pushing a new branch that is behind such a change on its base.
 - **The worker is not sandboxed.** It runs as you, in the permission mode you set. Read
   [what FinkyDeck trusts](../SECURITY.md#what-finkydeck-trusts) first.
 

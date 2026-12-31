@@ -4,6 +4,11 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- **Merge** on a pull request that changes a GitHub Actions workflow says to merge it on GitHub, where it gave GitHub's
+  refusal and nothing to do about it. The deck finishes the task once it is merged there. **Accept** also holds a new
+  branch that is behind a workflow change on its base, which GitHub refuses from the deck's App, and names the `git push`
+  to run, as it does for a branch that changes a workflow itself. See
+  [When something is missing](../docs/getting-started.md#when-something-is-missing).
 - A task whose lint or test run failed on its environment is held, where the worker was sent to fix what it could not.
   A `prepare` command that fails is run once more, and holds the task if it fails again. A `lint` or `test` command that
   could not look up a host or fetch a package holds it too: those commands run without a network, so what they download

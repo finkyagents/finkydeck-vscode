@@ -79,6 +79,10 @@ A **Fix checks** or **Resolve** round is linted and tested like any other, but n
 before its pull request opened. It then waits for you as Ready, and **Accept** pushes it. A Fix checks round that
 changes nothing leaves the pull request as it was, and its report says why.
 
+A pull request that changes a file under `.github/workflows` you merge on GitHub, as GitHub refuses that merge from
+the deck's App. **Merge** says so, and the deck finishes the task when it next reads the pull request. Where the base
+changed the same file, or the deck cannot compare the two, it sends the merge and says the same if GitHub refuses it.
+
 ## The contract
 
 Each task runs in a git worktree the deck made for it, on the task's own branch, whose name starts with
