@@ -113,6 +113,7 @@ test("the harness sets a card's area with Undo, puts a refused one back, and kee
   const refused = await opened("?areas=1&area=fail");
   refused.set(docs.id);
   assert.equal((await refused.said(1)).text, "#29's area was not set: GitHub refused the change");
+  await until(() => refused.area() === null); // the notice is up a turn before the board that puts the area back
   assert.equal(refused.area(), null);
 
   const switched = await opened("?areas=1");
