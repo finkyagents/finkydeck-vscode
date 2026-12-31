@@ -102,8 +102,9 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   close and open again starts with the ones it had last. So does one you pick in another board's tab.
   - **Group by** is **Status**, the columns alone, or **Epic**: one band of columns per parent epic, with its
     progress. A band's title opens the epic. Each band's Done shows its 3 newest (`finkydeck.laneDoneShown`).
-    Epics whose cards are all done fold into one line at the end.
-  - **By readiness**, offered when you group by epic, lays each band out by when a ticket can start instead of by
+    Epics whose cards are all done fold into one line at the end. A board that
+    [names an area field](#a-tickets-area) also offers **Area**: [one band per area](#the-board-by-area).
+  - **By readiness**, offered when you group by epic or area, lays each band out by when a ticket can start instead of by
     Status: Working, Ready, Next, later rounds, Waits elsewhere, Not triaged, Parked and Done. These are
     not Statuses, so cards cannot be dropped there.
   - **Show done** is on. Turn it off to hide the Done column, in each band too, and the finished epics, which one
@@ -121,9 +122,9 @@ again, so on a board that large a change of grouping can take a moment.
 
 - **Move:** drag a card to another column, or focus it and press `M` (**Move to**), or `Alt+←` and
   `Alt+→`. A move changes only the card's Status: it starts, accepts and merges no task, and the card keeps its parent
-  epic. While you drag, the columns that take the card are outlined. Its own column is not, nor is another epic's band
-  when you group by epic. The card moves at once and goes back if GitHub refuses. One notice then says where it went,
-  also after several quick moves, and has **Undo**, which puts the card back where it was before them. Quick
+  epic and its area. While you drag, the columns that take the card are outlined. Its own column is not, nor is another
+  band when you group by epic or area. The card moves at once and goes back if GitHub refuses. One notice then says where
+  it went, also after several quick moves, and has **Undo**, which puts the card back where it was before them. Quick
   moves that end where the card began have no **Undo**. Undo first checks that the board tab still shows the card where the move put it. A change made on GitHub
   that the tab has not read yet is not seen, and Undo can overwrite it. Priority has the same Undo.
 - **The drawer:** click a card, or press Enter. It says first which deck task works the card, why that task
@@ -257,6 +258,26 @@ When the board has no single-select field of that name, as after someone renames
 none were named. A line above its cards then names the setting and the fields it could be. A change of the setting
 applies when the deck reads `config.toml` again, with no restart, and the deck does not read the board from GitHub for it.
 
+### The board by area
+
+**Group by** › **Area**, under [View](#columns-cards-and-filters), shows each area's tickets together, whichever epic they
+are under. There is one band per option of the field, in the order the board has them on GitHub, then **No area**. That
+last band also has the cards whose option was deleted on GitHub. The search and filters apply first, and an area with no
+card left to show has no band.
+
+- **A band's heading** has the area's name and counts its tickets that the filters match: open, ready, working, blocked
+  and done, such as `4 open · 1 ready · 2 working · 5 done`. A count of zero is left out. Done are those closed or in
+  Done. Of the open ones, a ticket is working while a deck task or an open pull request works it, or its Status is In
+  progress or In review. Else it is ready or blocked, as its status line says, or only open.
+- **An epic is an ordinary card** in the band of its own area, wherever its tickets are, and the heading does not count
+  it.
+- **The columns** are the Status columns, or those of **By readiness**, whose rounds count blockers in every area. Each
+  band's Done shows its 3 newest (`finkydeck.laneDoneShown`), with **Show all** for the rest.
+- **A drop moves a card within its band** and changes only its Status. Dropped on another area's band, the card stays
+  where it was and the board says why.
+
+On a board with no area field **Group by** does not offer it, and a tab that was grouped by area shows the Status columns.
+
 ## Keeping in sync
 
 GitHub cannot push board changes to the deck, so the deck checks each board VS Code read in the last two
@@ -283,8 +304,8 @@ that GitHub lists among them included, and the newest 5,000 issues of a personal
 more, a line above the board says how many the deck read and how many there are. The rest are in no column, and a
 ticket that one of them blocks is left out of Run ready. The counts of cards on the columns and the header are then of
 the cards read and end in `+`, as in `12+`. Some of what the board counts can fall as more is read, so it says it is of
-the cards read instead: a column of **By readiness** says `12 read`, an epic's band `2 ready · 1 blocked of the cards
-read`, the folded line `1 epic with every card read in Done`, and an epic's drawer `2 more not among the cards read`.
+the cards read instead: a column of **By readiness** says `12 read`, an epic's or area's band `2 ready · 1 blocked of the
+cards read`, the folded line `1 epic with every card read in Done`, and an epic's drawer `2 more not among the cards read`.
 The line about items from private repositories says `At least`. All this goes once a full read reaches every item.
 
 ## What the deck writes to GitHub

@@ -22,6 +22,11 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   for a ticket that has none. A board that names no such field looks as before, and one that has no field of the name says
   so above its cards. `GET /api/board` gives each card's area, and `POST /api/board/area` sets or clears it. See
   [Board area](../docs/settings.md#board-area) and [A ticket's area](../docs/board.md#a-tickets-area).
+- A board that names an area field can be grouped by **Area**, under **View**: one band per area, in the board's own order,
+  then **No area**, each with the number of its open, ready, working, blocked and done tickets. The columns in a band are
+  the Status ones, or those of **By readiness**. An epic is a card in the band of its own area. A card dropped in another
+  area's band stays where it was, and the board says why. See
+  [The board by area](../docs/board.md#the-board-by-area).
 - The Settings tab has a **Board area** section, where you choose that field for each Projects board from the
   single-select fields the deck last read from it, or **None**. A board the deck has not read yet takes a typed name, and
   a saved name that is no longer on the board is marked so and kept until you change it. See
