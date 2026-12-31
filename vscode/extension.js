@@ -31,6 +31,7 @@ const LIVE_POLL_SECONDS = 60; // while the stream is up, a slow read anyway: upt
 let signIn; // the window's sign-in (signin.js), set up in activate before anything reads it
 let ready = Promise.resolve(); // until the integration tests' token is stored, no call signs in
 let refusedUrl = /** @type {unknown} */ (undefined); // the finkydeck.url last refused, so its notice shows once
+let deckChanges = 0; // goes up when finkydeck.url or finkydeck.home changes
 
 function settings() {
   const cfg = vscode.workspace.getConfiguration("finkydeck");
@@ -91,9 +92,10 @@ async function call(method, route, sent = undefined, { timeout = method === "GET
 // The deck the window is on now, with what signs in to it. The settings may change while the token is read, and
 // one deck's token must not go to another's URL: nothing is sent then, and the change brings a new read.
 async function here() {
-  const url = deckUrl(), { home } = settings();
+  const url = deckUrl(), { home } = settings(), changes = deckChanges;
   const tokens = await bearers();
-  if (deckUrl() !== url || settings().home !== home) {
+  // The count catches a change that was undone while the token was read, which leaves both values as they were.
+  if (deckChanges !== changes || deckUrl() !== url || settings().home !== home) {
     throw Object.assign(new Error("The deck settings changed while the sign-in was read, so nothing was sent"), { code: "MOVED" });
   }
   return { url, tokens };
@@ -565,7 +567,10 @@ function activate(context) {
       if (event.affectsConfiguration("finkydeck")) {
         schedule();
         const moved = event.affectsConfiguration("finkydeck.url") || event.affectsConfiguration("finkydeck.home");
-        if (moved) forget();
+        if (moved) {
+          deckChanges += 1;
+          forget();
+        }
         refresh();
         if (moved) {
           stream.restart();
