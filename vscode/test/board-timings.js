@@ -29,21 +29,28 @@ const badges = model.boardBadges(rows, tasks);
 const groupings = { "Status": {}, "Status, searching": { q: "tiles" }, "Epic": { group: "epic" }, "Epic, searching": { group: "epic", q: "tiles" },
                     "Epic, by readiness": { group: "epic", readiness: true }, "Epic, all shown": { group: "epic", finished: true },
                     "Area": { group: "area" }, "Area, by readiness": { group: "area", readiness: true } };
-// The message a harness page sends its board for `filter`: the first one it posts.
+// The message a harness page sends its board for `filter`: the first one it posts, or none where the model refuses
+// the filter, as an older one does a grouping it does not have.
 async function sent(/** @type {any} */ filter) {
-  const { toView, send } = page("board", `?cards=${Number(cards)}`, {}, path.resolve(other));
+  const { toView, harness, send } = page("board", `?cards=${Number(cards)}`, {}, path.resolve(other));
   send({ command: "ready", filter });
-  while (!toView.length) await new Promise((resolve) => setImmediate(resolve));
+  while (!toView.length && !harness.refused) await new Promise((resolve) => setImmediate(resolve));
   return toView[0];
 }
 
 (async () => {
   console.log(`${rows.length} cards, ${tasks.length} tasks. Badges: ${timed(() => model.boardBadges(rows, tasks))} ms`);
   const table = {};
+  const refused = [];
   for (const [name, filter] of Object.entries(groupings)) {
     const message = await sent(filter);
+    if (!message) {
+      refused.push(name);
+      continue;
+    }
     table[name] = { "layout ms": timed(() => model.boardView(rows, filter, { fields, badges })), "to JSON ms": timed(() => JSON.stringify(message)),
                     "message bytes": Buffer.byteLength(JSON.stringify(message)) };
   }
   console.table(table);
+  if (refused.length) console.log(`Not in this model: ${refused.join(", ")}`);
 })();

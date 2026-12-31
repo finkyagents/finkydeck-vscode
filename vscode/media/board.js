@@ -638,11 +638,11 @@
   // for a board that has the field: one without it is laid out by Status (model.boardView).
   function viewControls() {
     const f = filter();
-    const by = f.group === "area" && !shown.view.area ? "status" : f.group;
+    const by = f.group === "area" && !shown.view.byArea ? "status" : f.group;
     const group = el("select", { class: "input", "data-key": "view-group",
       // `lanes` is how an older build reads the grouping from the tab's state.
       on: { change: () => setFilter({ group: group.value, lanes: group.value === "epic" }) } },
-      [["status", "Status"], ["epic", "Epic"], ...(shown.view.area ? [["area", "Area"]] : [])].map(([value, text]) => el("option", { value, text })));
+      [["status", "Status"], ["epic", "Epic"], ...(shown.view.byArea ? [["area", "Area"]] : [])].map(([value, text]) => el("option", { value, text })));
     group.value = by;
     const check = (key, label, title, on, change) => {
       const box = el("input", { type: "checkbox", "data-key": `view-${key}`, on: { change: () => change(box.checked) } });
@@ -878,14 +878,15 @@
 
   // --- The page
 
-  // An area's band: its name and its counts, none left out but zeros.
+  // An area's band: its name and its counts, none left out but zeros. By readiness no column takes a drop, so there is
+  // none to explain.
   function areaNode(lane) {
     const { name, counts } = lane.area;
     const node = el("section", { class: "lane", "aria-label": `Area: ${name}` },
       el("header", { class: "lane-head" }, el("h2", {}, el("span", { title: name, text: name })),
         laneCount(["open", "ready", "working", "blocked", "done"].map((what) => [counts[what], what]))),
       laneColumns(lane));
-    explainDrop(node, lane.key);
+    if (!lane.columns.some((c) => c.readiness)) explainDrop(node, lane.key);
     return node;
   }
 
