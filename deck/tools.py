@@ -67,7 +67,7 @@ def read_so_far(data, output):
 
 
 class Run:
-    """A test run, lint run or review under way, for stop_run: its commands, each with when it began, and whether it was
+    """A test run, lint run or review under way, for stop_run: its commands, each with when its leader began, and whether it was
     stopped. The group id of a command stays its own until the run ends (system.start_reserved), so what an ended command
     left running is still found. A command whose group no process holds any more is taken off the list."""
     stopped = False
@@ -102,7 +102,9 @@ def spawn(args, cwd=None, timeout=60, env=None, during=None, **output):
             child = system.start_group(args, **options)
         CHILDREN[child] = time.time()
         if during:
-            during.children[child] = CHILDREN[child]
+            # The system's own start time, which still_runs asks for again: the deck may note a command late. The
+            # command is not reaped yet, so its pid is still its own.
+            during.children[child] = system.began_at(child.pid) or CHILDREN[child]
         list_children()
     try:
         out, err = child.communicate(timeout=timeout)
