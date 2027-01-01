@@ -1254,7 +1254,7 @@ def job_of(cfg, task, again, skill=None):
         job = research_job(project, task, again)
     else:
         job = dev_job(project, again)
-    return head, job + checks_told(cfg, task)
+    return head, job + checks_told(cfg, task, again)
 
 
 def lint_told(cfg, task):
@@ -1270,12 +1270,20 @@ def lint_told(cfg, task):
     return f" The deck runs `{command}` on your commits when you finish, and a failure {goes}: run it once before you finish."
 
 
-def checks_told(cfg, task):
-    """The brief's sentences on the commands the deck runs on a dev task's commits; "" for any other task."""
+def checks_told(cfg, task, again):
+    """The brief's sentences on the commands the deck runs on a dev task's commits; "" for any other task. `again`: the
+    round revises work that is already on the branch."""
     if task["kind"] != "dev":
         return ""
     project, told = cfg["projects"][task["project"]], lint_told(cfg, task)
-    if project["test"]:
+    if project["test"] and again and not project["revise_whole_test"] and system.has_sandbox():
+        # Without a sandbox the deck runs no project command, so the session's own run would be the only one.
+        goes = "comes back to you" if revises(cfg, task) else "goes to the owner"
+        told += (f" The deck runs the whole command, `{project['test']}`, on your commits when you finish, and a failure "
+                 f"{goes}: in this revision round, leave that run to the deck. Before you finish, run the tests that cover "
+                 "what you changed, and any part of the command that the repository's instructions name for a revision "
+                 "round, never two runs at the same time, and finish only when they pass.")
+    elif project["test"]:
         # The deck runs the command itself after every round, so a session that also runs it over and
         # over, or twice at once, only makes a slow suite slower for every other task.
         told += (f" The deck runs `{project['test']}` on your commits when you finish, and a failure comes back "
