@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import sys
+import unittest
 from unittest.mock import patch
 
 from support import REDACT_CASES, ROOT, ProjectTest, fake_command
@@ -161,11 +162,61 @@ class ResearchTest(ProjectTest):
             tasks.accept(self.cfg, task)
         self.assertEqual(tools.git("ls-remote", "origin", task["branch"], cwd=self.repo), "")
 
-    def test_a_list_left_under_another_letter_case_is_not_committed(self):
+    def test_a_list_left_under_another_letter_case_is_shown_and_not_committed(self):
         task = self.started()
         (tasks.work(task) / proposals.FILE.lower()).write_text(listed(proposal()), encoding="utf-8")
-        task = self.hand_back(task)
+        opening = tasks.system.open_no_follow
+
+        def exact(name, *args, **kwargs):
+            """Open as a checkout that tells letter cases apart does, which the one these tests run in may not."""
+            if proposals.named(str(name)) and name not in tasks.system.names_in(kwargs["dir_fd"]):
+                raise FileNotFoundError(name)
+            return opening(name, *args, **kwargs)
+        with patch.object(tasks.system, "open_no_follow", exact):
+            task = self.hand_back(task)
+        self.assertEqual([item["title"] for item in self.shown(task)["items"]], ["Cache the index"])
         self.assertEqual((task["state"], self.committed(task)), ("reviewing", ["README.md", "note.md"]))
+        self.assertNotIn(proposals.FILE.lower(), [path.name for path in tasks.work(task).iterdir()])
+
+    def test_two_files_of_that_name_give_no_list(self):
+        task = self.started()
+        (tasks.work(task) / proposals.FILE).write_text(listed(proposal()), encoding="utf-8")
+        names = tasks.system.names_in
+
+        def both(folder):
+            # As a checkout that tells letter cases apart lists them; this one may hold only one of the two.
+            found = names(folder)
+            return [*found, proposals.FILE.lower()] if proposals.FILE in found else found
+        with patch.object(tasks.system, "names_in", both):
+            task = self.hand_back(task)
+        self.assertEqual((task["state"], self.shown(task)["items"]), ("reviewing", []))
+        self.assertIn("more than one", self.shown(task)["problem"])
+        self.assertEqual(self.committed(task), ["README.md", "note.md"])
+
+    @unittest.skipIf(sys.platform == "win32", "Windows moves no folder that is held open")
+    def test_what_is_left_out_of_the_commit_is_listed_in_the_folder_held_open(self):
+        task = self.started()
+        tree = tasks.work(task)
+        (tree / proposals.FILE).mkdir()
+        unlink = tasks.system.unlink_in
+
+        def moved(name, folder):
+            if name == proposals.FILE:  # the path now leads to another folder, which holds nothing
+                tree.rename(tree.with_name("aside"))
+                tree.mkdir()
+            unlink(name, folder)
+        with patch.object(tasks.system, "unlink_in", moved):
+            self.assertEqual(tasks.take_report(self.cfg, task), [proposals.FILE])
+
+    @unittest.skipIf(sys.platform == "win32", "Windows takes no line break in a file's name")
+    def test_accept_pushes_a_file_whose_name_only_ends_as_the_lists_does(self):
+        other = f"\n{proposals.FILE}"
+        task = self.started()
+        (tasks.work(task) / other).write_text("Not the list.\n", encoding="utf-8")
+        task = self.hand_back(task)
+        task, = self.tick("done")
+        tasks.accept(self.cfg, task)
+        self.assertEqual(task["state"], "pr_open")
 
     def test_a_staged_folder_of_that_name_is_not_committed(self):
         task = self.started()
