@@ -104,7 +104,7 @@ event.
 | Call | What it does |
 |---|---|
 | `POST /api/task` `{project, kind, title, prompt, issue?}` | Queue a task, as the New task form does. `kind` is `research`, `dev`, `spec`, `decision` or `command`; `issue` is an optional issue number |
-| `GET /api/task/<id>` | One task with its report, the reviewer's findings, test run, tickets, brief and your answers. Once this round's lint run has ended, `lint` also has its `command`, exit `code` (`null` when it has none, as for a skipped run) and `output`, redacted. `attempts` lists what each session and review asked for and ran on ([Attempts](#attempts)). `notes` holds what else to know about the task, one line each, and `run_notes` those of them that only record how its rounds ran, which the task page folds under **Run details**. `findings` holds only the reviewer's |
+| `GET /api/task/<id>` | One task with its report, the reviewer's findings, test run, tickets, brief and your answers. Once this round's lint run has ended, `lint` also has its `command`, exit `code` (`null` when it has none, as for a skipped run) and `output`, redacted. `attempts` lists what each session and review asked for and ran on ([Attempts](#attempts)). `notes` holds what else to know about the task, one line each, and `run_notes` those of them that only record how its rounds ran, which the task page folds under **Run details**. `findings` holds only the reviewer's. `proposals` holds the [tickets a research task proposes](workflows.md#research): `{round, problem, items}`, each item with the fields of its file and `ticked`; `problem` says why there is no list, and is empty when there is one. It is `null` for a task that has handed none back |
 | `GET /api/task/<id>/log` | The worker session's output, redacted. For Copilot, every turn, oldest first: when it began and how it ended, your words to it, what Copilot said, one line per tool call, and its errors |
 | `GET /api/task/<id>/changes` | The files changed since the task's base commit, untracked ones too, with lines added and removed |
 | `GET /api/task/<id>/file?side=base\|work&path=` | One changed file, as it was at the base commit or as it is in the worktree. Links, `..`, absolute paths and files over 1 MB are refused |
@@ -119,6 +119,7 @@ event.
 | `POST /api/task/<id>/answer` `{words}` | Send your words (up to 4,000 characters) to a session that ended its turn on a question, or that replied, as its next turn. Only for an agent that asks between turns; Claude Code is answered in its own session |
 | `POST /api/task/<id>/cut` | From a merged spec, queue the project's tickets skill (`workflows.tickets`) to cut it into tickets |
 | `POST /api/task/<id>/ticket` `{title}` | Create an issue from a research report and queue its development |
+| `POST /api/task/<id>/proposals` `{round, index, ticked}` | Keep with the task whether you want one of its proposals: `index` is its place in `items`, from 0. Refused with 409 when `round` is not the one of the list the task has now. Creates no issue |
 
 ### Attempts
 

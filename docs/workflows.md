@@ -282,6 +282,32 @@ skill and, in `DECK_REPORT.md`, to list the questions it answered and those left
 of its note. With `workflows.research` empty, the task runs the deck's own brief: a note under `notes_dir`
 that cites a primary source for every claim and ends with the tickets it supports.
 
+With a skill or without, a rule of the brief also asks for those tickets as a list the deck can read, in
+`DECK_PROPOSALS.json` beside the report, uncommitted too. It is one JSON object:
+
+```json
+{"proposals": [{"title": "Cache the index", "why": "Each search reads it from disk.", "change": "Keep it in memory.",
+  "acceptance": ["A second search reads no file."], "files": ["src/index.py"], "size": "S",
+  "needs_owner": false, "security_review": false, "blocked_by": ["Split the index from the search", 42]},
+ {"title": "Split the index from the search", "why": "They share one module.", "change": "Give each its own.",
+  "acceptance": ["The search tests pass unchanged."], "files": [], "size": "M",
+  "needs_owner": false, "security_review": false, "blocked_by": []}]}
+```
+
+- Every key is required and no other is taken. `size` is `S`, `M` or `L`; `files` and `blocked_by` may be empty.
+- `blocked_by` names another proposal by its exact title, or an issue by its number. Titles are one line and differ, and
+  proposals never block each other in a circle.
+- An empty list, `{"proposals": []}`, says that the research supports no ticket.
+- At most 30 proposals in a file of at most 200,000 bytes: a title has up to 120 characters, `why` and `change` up to
+  4,000 each, and a list up to 30 entries of up to 500.
+
+The deck takes the file out of the worktree, so it is in neither the branch nor the pull request, and keeps the list with
+the round. The task's page shows it under the report as **Proposed tickets**, each with a tick you can take away; your
+choice is kept with the task. A revision round hands back a whole new list, which replaces the earlier one and your
+choice; a round that only resolves conflicts or fixes checks leaves it. A list that is missing or that the deck cannot
+take never holds the task: the page says that the research handed back no list, and why. The deck creates no issue from
+the list.
+
 ### `dev`
 
 Started with **Run** on a board card, as development, **Run ready** on an epic, or

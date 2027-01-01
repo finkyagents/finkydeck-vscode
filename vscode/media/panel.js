@@ -120,6 +120,33 @@
     return el("pre", { ...props, class: `text${props.class ? " " + props.class : ""}` }, text || "");
   }
 
+  // The tickets a research session handed back with its report (tasks.proposed), each with a tick for the owner's choice.
+  // Nothing for a task that was asked for none, or an older deck.
+  function proposedTickets(list) {
+    if (!list) return [];
+    const head = el("h3", {}, "Proposed tickets");
+    if (list.problem) return [head, el("p", { class: "note" }, `The research handed back no list of tickets: ${list.problem}.`)];
+    if (!list.items.length) return [head, el("p", { class: "note" }, "The research says that it supports no ticket.")];
+    return [head, el("p", { class: "note" }, "Untick what you do not want. Your choice is kept with the task and creates no issue."),
+      el("ul", { class: "findings proposals" }, list.items.map((item, index) => proposal(list.round, item, index)))];
+  }
+
+  function proposal(round, item, index) {
+    const id = `proposal-${round}-${index}`;
+    const box = el("input", { type: "checkbox", id, "aria-describedby": `${id}-facts`, on: { change: () => {
+      item.ticked = box.checked; // drawn again before the deck answers, the page still shows the choice
+      send("proposal", { round, index, ticked: box.checked });
+    } } });
+    box.checked = item.ticked;
+    const facts = [`Size ${item.size}`, item.needs_owner ? "Needs the owner" : "", item.security_review ? "Needs a security review" : ""].filter(Boolean).join(" \u00b7 ");
+    const lines = (values) => el("ul", {}, values.map((value) => el("li", {}, value)));
+    const rows = [["Why", item.why], ["Change", item.change], ["Acceptance", lines(item.acceptance)],
+      item.files.length ? ["Touches", lines(item.files)] : null,
+      item.blocked_by.length ? ["Blocked by", item.blocked_by.map((name) => (typeof name === "number" ? `#${name}` : name)).join("; ")] : null];
+    return el("li", {}, el("label", { class: "pick", for: id }, box, el("span", {}, item.title)), el("p", { class: "meta", id: `${id}-facts` }, facts),
+      el("dl", { class: "details" }, rows.filter((row) => row !== null).map(([label, value]) => el("div", {}, el("dt", {}, label), el("dd", {}, value)))));
+  }
+
   const PANELS = {
     question(task, page) {
       const asking = task.waiting && task.asked;
@@ -133,6 +160,8 @@
       ];
     },
     report(task) {
+      const proposed = proposedTickets(task.proposals);
+      if (!task.report) return proposed;
       const made = (task.tickets || []).map((t) => el("li", {}, `${t.url} → `, button(`Open task #${t.task}`, "openTicketTask", { id: Number(t.task) }, "link")));
       const input = el("input", { id: "ticket-title", class: "input", maxlength: 120, autocomplete: "off", "aria-describedby": "ticket-note" });
       input.value = typeof ticketDraft === "string" ? ticketDraft : task.title;
@@ -153,6 +182,7 @@
       return [
         el("div", { class: "bar" }, el("h2", {}, "Report"), button("Copy report", "copyReport", {}, "secondary")),
         pre(task.report, { class: "report" }),
+        proposed,
         el("h3", {}, "Ticket"),
         made.length ? el("ul", { class: "tickets" }, made) : null,
         form,

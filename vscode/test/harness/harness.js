@@ -463,6 +463,16 @@
     answered: { ...tasks[1], ...session, state: "answered", status: "Answered", last: "The limiter already exists, so I changed nothing.", actions: ["close", "reject"] },
     merged: { ...tasks[2], state: "merged", status: "Merged", tone: "neutral", actions: [] },
     gone: { ...tasks[0], attachable: false, actions: ["reject"] },
+    research: { ...tasks[2], kind_label: "Research", proposals: { round: 2, problem: "", items: [
+      { title: "Keep each key's bucket in Redis", why: "Each server counts on its own, so a key gets its limit once per server.",
+        change: "Move the token bucket to Redis, with a script that takes a token in one step.\n\nFall back to the bucket in memory while Redis is away.",
+        acceptance: ["Two servers share one limit.", "A request is still answered while Redis is away."],
+        files: ["src/limits.ts", "src/redis/a-module-with-a-long-name-that-has-to-wrap-on-a-narrow-page/token-bucket-script.lua"],
+        size: "M", needs_owner: false, security_review: false, blocked_by: [], ticked: true },
+      { title: "<img src=x onerror=alert(1)> Show the limit's use in the **dashboard**", why: "<script>alert(1)</script> stays text, and [so does a link](https://example.com).",
+        change: "A chart per key.", acceptance: ["The chart shows the last hour."], files: [], size: "S", needs_owner: true, security_review: true,
+        blocked_by: ["Keep each key's bucket in Redis", 42], ticked: false }] } },
+    nolist: { ...tasks[2], kind_label: "Research", proposals: { round: 1, problem: "the session left no DECK_PROPOSALS.json", items: [] } },
   };
   const named = params.get("task") || "";
   const picked = (Object.hasOwn(pageTasks, named) && pageTasks[named]) || tasks.find((t) => String(t.id) === named) || tasks[variant === "preview" ? 0 : 1];
@@ -506,6 +516,10 @@
     if (!message) return;
     if (message.command === "ready" || message.command === "refresh") toView({ command: "render", page: model.taskPage(detail) });
     else if (message.command === "changes") toView({ command: "changes", request: message.request, answer: changes, items: changes.files.map((c) => ({ path: c.path, old_path: c.old_path, ...model.changeItem(c) })) });
+    else if (message.command === "proposal") {
+      detail.proposals.items[message.index].ticked = message.ticked;
+      toView({ command: "render", page: model.taskPage(detail) });
+    }
     else if (message.command === "log") toView({ command: "log", session: detail.session_id, text: "● Reading src/limits.ts\n● Writing the token bucket\n✔ Tests pass", cut: 0 });
     else notice(`Runs ${message.command}${message.action ? ` ${message.action}` : ""}`);
   }

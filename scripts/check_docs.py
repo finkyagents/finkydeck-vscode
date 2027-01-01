@@ -385,7 +385,7 @@ def expected(tree):
     root, version = tree.root, tree.package["version"]
     files = {f"extension/{vsix.PACKAGED_AS.get(name, name)}": (root / "vscode" / name).read_bytes() for name in vsix.SHIPPED}
     files |= {f"extension/runtime/{name}": (root / name).read_bytes() for name in tree.files
-              if re.fullmatch(r"deck/([^/]+\.py|findings\.schema\.json)", name)}
+              if re.fullmatch(r"deck/([^/]+\.py|(findings|proposals)\.schema\.json)", name)}
     return files | {
         "[Content_Types].xml": vsix.TYPES.encode(), "extension.vsixmanifest": vsix.manifest(tree.package).encode(),
         "extension/README.md": vsix.readme(tree.read(LISTING), tree.package).encode(),

@@ -35,6 +35,7 @@ from . import (
     github,
     parents,
     preflight,
+    proposals,
     redact,
     reviewers,
     system,
@@ -149,29 +150,97 @@ def take_report(cfg, task):
     try:
         if keep_report(task, tree):
             system.unlink_in(REPORT, tree)
+        if task["kind"] == "research":
+            take_proposals(task, tree)
     finally:
         system.close_folder(tree)
 
 
 def keep_report(task, tree):
     """Keep the report in the worktree open as `tree`, redacted, as the task's; False when there is none."""
-    try:
-        handle = system.open_no_follow(REPORT, os.O_RDONLY | system.NO_WAIT, dir_fd=tree)
-    except FileNotFoundError:
+    data = handed_back(REPORT, tree, 200_001)
+    if data is None:
         return False
-    except OSError as error:
-        raise Hold(f"{REPORT} is a link, not a file the session wrote") from error
-    with os.fdopen(handle, "rb") as file:
-        found = os.fstat(handle)
-        if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1:
-            raise Hold(f"{REPORT} is not a plain file of its own")
-        data = file.read(200_001)
     if len(data) > 200_000:
         raise Hold(f"{REPORT} is larger than 200,000 bytes")
     # Kept with the line ends the session wrote: the report is read back as text, which takes either.
     (folder(task) / "report.md").write_text(redact.redact(data.decode(errors="replace")), encoding="utf-8", newline="")
     task["reported"] = task["round"]  # a round that writes none leaves this one in place
     return True
+
+
+def handed_back(name, tree, most):
+    """Up to `most` bytes of the plain file `name` a session left at the top of the worktree open as `tree`; None when
+    there is none."""
+    try:
+        handle = system.open_no_follow(name, os.O_RDONLY | system.NO_WAIT, dir_fd=tree)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise Hold(f"{name} is a link, not a file the session wrote") from error
+    found = os.fstat(handle)
+    if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1:
+        os.close(handle)
+        raise Hold(f"{name} is not a plain file of its own")
+    with os.fdopen(handle, "rb") as file:
+        return file.read(most)
+
+
+def proposals_file(task, number):
+    """The list of proposals the deck kept of the task's round `number`."""
+    return folder(task) / f"proposals-{number}.json"
+
+
+def take_proposals(task, tree):
+    """Keep the list of tickets a research session proposes as its round's, and take whatever is there out of the
+    worktree, so that it reaches no commit. A list that is missing or not one the deck takes never holds the task: the
+    page says why there is none. A round whose brief asks for no list keeps the one there is."""
+    number = task["round"]
+    kept = proposals_file(task, number)
+    if not (task.get("resolving") or task.get("fixing")):
+        try:
+            data = handed_back(proposals.FILE, tree, proposals.BYTES + 1)
+            if data is not None:
+                config.write_private(kept, json.dumps(proposals.read(data), indent=1) + "\n", replace=True)
+                task["proposals"] = {"round": number}
+            elif (task.get("proposals") or {}).get("round") != number:
+                # One kept already is of an earlier session of this round, or of a deck that ended before it saved the task.
+                task["proposals"] = {"round": number} if kept.is_file() else {
+                    "round": number, "problem": f"the session left no {proposals.FILE}"}
+        except Hold as problem:
+            task["proposals"] = {"round": number, "problem": str(problem)}
+    try:
+        system.remove_in(proposals.FILE, tree)
+    except OSError as error:  # left there, the commit to come would hold it
+        raise Hold(f"The deck could not take {proposals.FILE} out of the worktree: {error}") from error
+
+
+def proposed(task):
+    """What the task's page shows of the proposals last handed back: their round, each with whether the owner keeps it
+    ticked, or why there is no list. None for a task that has handed none back."""
+    said = task.get("proposals")
+    if not said:
+        return None
+    shown = {"round": said["round"], "problem": said.get("problem", ""), "items": []}
+    if not shown["problem"]:
+        try:
+            items = json.loads(proposals_file(task, said["round"]).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return shown | {"problem": "the deck no longer has the list it kept"}
+        shown["items"] = [proposals.clean(item) | {"ticked": index not in said.get("unticked", [])} for index, item in enumerate(items)]
+    return shown
+
+
+def choose_proposal(task, number, index, ticked):
+    """Keep with the task whether the owner wants proposal `index` of the list of round `number`."""
+    shown = proposed(task)
+    if not shown or type(number) is not int or number != shown["round"]:
+        raise Hold("That is not the list of proposals this task has now")
+    if type(index) is not int or not 0 <= index < len(shown["items"]) or type(ticked) is not bool:
+        raise Hold("Name a proposal of the list by its place, and say whether it is ticked")
+    unticked = set(task["proposals"].get("unticked", [])) - {index} | (set() if ticked else {index})
+    task["proposals"]["unticked"] = sorted(unticked)
+    save(task)
 
 
 FILE_LIMIT = 1_000_000  # the largest file the extension's diff reads
@@ -1221,7 +1290,7 @@ Rules:
   question as plain text (pseudocode, a call tree, a file tree or a diff; the deck shows no Mermaid),
   and each option's own shape in that option's preview.
 - When you are done, write {REPORT} at the top of the worktree and leave it uncommitted: what you
-  did, how you checked it, and any question only the owner can answer.{outline}{public}
+  did, how you checked it, and any question only the owner can answer.{outline}{proposals.ASKED if task["kind"] == "research" else ""}{public}
 {note}"""
 
 

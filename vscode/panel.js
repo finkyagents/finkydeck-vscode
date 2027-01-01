@@ -1,6 +1,6 @@
 // The task page: one webview per task, opened from the sidebar, a notice or the board, and brought forward when it
 // is already open. It shows the status and the deck's actions, then tabs: the question or last message,
-// the report (with Create ticket), Codex findings, the changes, the tests, the session output and the
+// the report (with the tickets it proposes and Create ticket), Codex findings, the changes, the tests, the session output and the
 // brief. The webview only displays: every message it sends is checked (model.pageMessage) and the task
 // it acts on is the panel's own.
 "use strict";
@@ -12,7 +12,7 @@ const webview = require("./webview");
 const VIEW_TYPE = "finkydeck.task";
 
 function create(context, { call, act, attach, refresh, changes }) {
-  /** @type {Map<number, { id: number, panel: vscode.WebviewPanel, detail: any, files: any, reads: number, log: any, disposed: boolean, sending: boolean }>} */
+  /** @type {Map<number, { id: number, panel: vscode.WebviewPanel, detail: any, files: any, reads: number, log: any, disposed: boolean, sending: boolean, ticks: number, ticked: Promise<unknown>, refused: string }>} */
   const pages = new Map();
   const media = vscode.Uri.joinPath(context.extensionUri, "media");
 
@@ -24,7 +24,9 @@ function create(context, { call, act, attach, refresh, changes }) {
   async function load(page) {
     try {
       const before = page.detail;
-      page.detail = await call("GET", `/api/task/${page.id}`);
+      const detail = await call("GET", `/api/task/${page.id}`);
+      if (page.ticks) return; // it may not have the ticks still on their way, and the last of them reads again
+      page.detail = detail;
       if (!before || before.updated !== page.detail.updated) {
         page.files = null; // the task moved: its changes are read again,
         page.reads += 1; // and a read begun before is dropped
@@ -52,7 +54,7 @@ function create(context, { call, act, attach, refresh, changes }) {
     const panel = vscode.window.createWebviewPanel(VIEW_TYPE, `#${id} ${task.title || ""}`.trim(), vscode.ViewColumn.Active, {
       ...webview.options(media), enableFindWidget: true,
     });
-    const page = { id, panel, detail: null, files: null, reads: 0, log: null, disposed: false, sending: false };
+    const page = { id, panel, detail: null, files: null, reads: 0, log: null, disposed: false, sending: false, ticks: 0, ticked: Promise.resolve(), refused: "" };
     pages.set(id, page);
     panel.iconPath = webview.icon(media);
     panel.webview.html = webview.html(panel.webview, media, {
@@ -89,6 +91,8 @@ function create(context, { call, act, attach, refresh, changes }) {
         return undefined;
       case "ticket":
         return ticket(page, message.title);
+      case "proposal":
+        return tick(page, message);
       case "copyReport":
         if (task && task.report) {
           await vscode.env.clipboard.writeText(task.report);
@@ -158,6 +162,22 @@ function create(context, { call, act, attach, refresh, changes }) {
       }
     }
     return post(page, { command: "log", ...page.log });
+  }
+
+  // Ticks are sent one at a time, so that the deck keeps the last. The page shows each at once, and is drawn from the
+  // deck's answer again after the last one on its way, which also takes back a tick the deck refused.
+  async function tick(page, { round, index, ticked }) {
+    page.ticks += 1;
+    page.detail.proposals.items[index].ticked = ticked; // for a page made again meanwhile
+    page.ticked = page.ticked.then(() => call("POST", `/api/task/${page.id}/proposals`, { round, index, ticked }))
+      .catch((error) => { page.refused = `The deck did not keep that choice: ${model.messageOf(error)}`; });
+    await page.ticked;
+    page.ticks -= 1;
+    if (page.ticks) return;
+    const { refused } = page;
+    page.refused = "";
+    await load(page);
+    if (refused) post(page, { command: "problem", text: refused });
   }
 
   // Create ticket and queue development: a GitHub issue from the report, so it asks first.

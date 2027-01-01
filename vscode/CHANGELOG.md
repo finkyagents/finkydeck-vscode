@@ -4,6 +4,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- A research task now hands back the tickets it proposes as a list, and its page shows them under the report, each with a
+  tick, its size, what it changes and what blocks it. Untick what you do not want: the choice is kept with the task. The
+  deck creates no issue from the list, and **Create ticket and queue development** is there as before. A research skill of
+  your own is asked for the same list. See [`research`](../docs/workflows.md#research).
 - Every reviewer is now told what critical, warning and suggestion mean, and names what reaches a critical or warning
   finding. What it cannot show to be reachable, and wording or style, is a suggestion, which starts no revision round and
   comes to you with the work. `revise_on` keeps its values and its default. See
