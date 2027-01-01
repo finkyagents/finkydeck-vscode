@@ -2322,6 +2322,18 @@ class EventStreamTest(ApiTest):
             refused = self.stream(server)  # a stopping deck opens no new stream
             self.assertEqual((refused.status, json.loads(refused.read())["error"]), (503, "The deck is stopping"))
 
+    def test_a_change_made_while_a_stream_opens_is_announced_on_it(self):
+        call, end_headers = self.api(), web.Handler.end_headers
+
+        def change(handler):
+            """The client has the headers, and a task is saved before the stream does anything more."""
+            end_headers(handler)
+            events.bump("tasks")
+        with patch("deck.events.PING", 0.1), patch.object(web.Handler, "end_headers", change):
+            stream = self.stream(call.server)
+            self.assertEqual(self.frame(stream), [": connected"])
+            self.assertEqual(self.frame(stream), ["event: tasks", 'data: {"rev": 1}'])
+
     def test_a_stream_ends_when_its_client_goes(self):
         self.sign_in()
         with patch("deck.events.PING", 0.1):
