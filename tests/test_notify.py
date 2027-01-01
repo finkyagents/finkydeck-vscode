@@ -8,6 +8,7 @@ import http.client
 import io
 import json
 import queue
+import re
 import socket
 import threading
 import time
@@ -265,18 +266,32 @@ class NoticeTest(NotifyTest):
 
     @unittest.skipIf(system.WINDOWS, "a backslash in a folder's name is a POSIX thing")
     def test_a_backslash_in_the_name_of_a_folder_above_a_worktree_hides_no_path(self):
+        home = config.HOME.parent / "owner\\." / "deck"
+        self.check_cut([(home, f"{home}/tasks/1/work/prices.py"), (home, f"{home}//tasks/./1/work/prices.py")])
+
+    @unittest.skipIf(system.WINDOWS, "shell escapes with a backslash are a POSIX thing")
+    def test_a_path_into_a_worktree_is_cut_as_a_shell_escapes_it(self):
+        spelled = []
+        for name in ("owner\\team", "owner\\\\team", "my (old) shop's & co"):
+            home = config.HOME.parent / name / "deck"
+            literal = f"{home}/tasks/1/work/prices.py"
+            unquoted = re.sub(r"([^\w/.-])", r"\\\1", literal)
+            double_quoted = literal.replace("\\", "\\\\")
+            spelled += [(home, literal), (home, unquoted), (home, double_quoted)]
+        self.check_cut(spelled)
+
+    def check_cut(self, spelled):
+        """A notice and the digest cut a title at its path, for each (deck home, path into a task's worktree there)."""
         self.poll()
         self.settings(digest_at="18:00")
         self.digest(2026, 3, 1, 12)
-        home = config.HOME.parent / "owner\\." / "deck"
-        paths = [f"{home}/tasks/1/work/prices.py", f"{home}//tasks/./1/work/prices.py"]
-        for path in paths:
-            self.add("Fix it", state="held", worktree=str(home / "tasks" / "1" / "work"))
-            tasks.save(tasks.load_all()[-1] | {"title": f"Fix {path}"})
+        for home, path in spelled:
+            task = self.add("Fix it", state="held", worktree=str(home / "tasks" / "1" / "work"))
+            tasks.save(task | {"title": f"Fix {path}"})
         sent = self.poll()
         body, = self.digest(2026, 3, 1, 19)
         for entries in (sent, body["held"]):
-            self.assertEqual([entry["title"] for entry in entries], ["Fix «path»"] * len(paths))
+            self.assertEqual([entry["title"] for entry in entries], ["Fix «path»"] * len(spelled))
 
     def test_a_long_title_takes_no_time_to_search_for_a_path(self):
         task = self.add()
@@ -433,6 +448,27 @@ class DeliveryTest(NotifyTest):
             with reached.get(timeout=3) as theirs:
                 theirs.settimeout(3)
                 self.assertEqual(theirs.recv(1), b"")  # closed, with nothing of the notice on it
+
+    def test_nothing_is_dialled_once_the_time_is_up(self):
+        dialled = []
+        with self.assertRaises(TimeoutError):
+            notify.dialled(dialled.append, ("hooks.example.invalid",), time.monotonic() - 1)
+        time.sleep(0.1)  # a dial would be in a thread of its own
+        self.assertEqual(dialled, [])
+
+    def test_a_connection_made_after_the_time_is_up_is_closed_and_not_handed_on(self):
+        ours, theirs = socket.socketpair()
+        self.addCleanup(ours.close)
+        clock = [0]
+
+        def dial():
+            clock[0] = 10  # the time is up before the thread that waits for the dial goes on
+            return ours
+        with theirs, patch.object(notify, "time", SimpleNamespace(monotonic=lambda: clock[0])):
+            with self.assertRaises(TimeoutError):
+                notify.dialled(dial, (), 5)
+            theirs.settimeout(3)
+            self.assertEqual(theirs.recv(1), b"")
 
     def test_a_redirect_is_not_followed(self):
         self.poll()
