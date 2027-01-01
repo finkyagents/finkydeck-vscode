@@ -60,7 +60,7 @@
    "scope": "deck",
    "type": "choice",
    "default": "warning",
-   "help": "The least serious finding that sends work back for a revision; the rest come to you with the work",
+   "help": "The least serious finding that sends work back for a revision: warning lets only suggestions through to you, critical lets warnings through too",
    "group": "Work",
    "apply": "live",
    "choices": [

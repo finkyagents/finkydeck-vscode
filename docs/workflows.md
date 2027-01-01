@@ -135,6 +135,31 @@ itself while the task has run fewer rounds than `review_rounds`, lint rounds not
 the work comes to you as Ready, with the failed run or the findings. **Send back** on Ready work starts one
 more round with your note and what the work came with: the failed lint run or tests, or the findings (see [Work](settings.md#work)).
 
+### What a finding's severity means
+
+Every reviewer gets the same three definitions, for a first review and for the check of a revision:
+
+- **critical**: a stated acceptance check fails, or in normal use the change loses or corrupts data, exposes a secret,
+  weakens a security boundary or stops a main action from working.
+- **warning**: a defect a user or maintainer can reach by a path the reviewer names, or a document that now says
+  something untrue.
+- **suggestion**: anything else worth saying: wording, style, structure, a state the reviewer cannot show to be
+  reachable, or a rule about the size of the change.
+
+The reviewer is told to name, in a critical or warning finding, the input or state that reaches it, and to give one that
+cannot as a suggestion. In the check of a revision, an earlier finding keeps its severity unless the revision changed
+what it affects.
+
+[`revise_on`](settings.md#work) sets which findings start a revision round by themselves:
+
+| `revise_on` | Starts a round | Comes to you with the work, without a round |
+|---|---|---|
+| `warning`, the default | A critical or a warning | Suggestions |
+| `critical` | A critical | Warnings and suggestions |
+
+A round that starts gets all the review's findings, the less serious ones too. Findings that came to you are on the
+task's page, and **Send back** gives them to the worker.
+
 ### When the environment fails
 
 A lint or test run can fail for a reason no change to the code mends. The deck then holds the task and starts no

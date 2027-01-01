@@ -21,7 +21,8 @@
         "properties": {
           "severity": {
             "type": "string",
-            "enum": ["critical", "warning", "suggestion"]
+            "enum": ["critical", "warning", "suggestion"],
+            "description": "critical: a stated acceptance check fails, or in normal use the change loses or corrupts data, exposes a secret, weakens a security boundary or stops a main action from working.\nwarning: a defect a user or maintainer can reach by a path the reviewer names, or a document that now says something untrue.\nsuggestion: anything else worth saying: wording, style, structure, a state the reviewer cannot show to be reachable, or a rule about the size of the change."
           },
           "file": {
             "type": ["string", "null"],
@@ -37,7 +38,7 @@
           },
           "why_it_matters": {
             "type": "string",
-            "description": "The correctness or stated-requirement consequence. A finding with no consequence is a suggestion."
+            "description": "The consequence and, for a critical or warning finding, the input or state that reaches it. A finding that cannot name one is a suggestion."
           },
           "fix": {
             "type": ["string", "null"],
