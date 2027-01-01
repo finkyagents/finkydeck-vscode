@@ -233,7 +233,7 @@ class NoticeTest(NotifyTest):
         self.cfg["projects"]["other"] = self.cfg["projects"]["demo"] | {"path": str(spaced)}
         titles = [f"Fix {trees / 'deck-1' / 'prices.py'} today", f"Fix {trees / 'deck-1' / 'My Files' / 'prices.py'}",
                   f"Fix {spaced / '.claude' / 'worktrees' / 'deck-9' / 'prices.py'}", "Fix .claude/worktrees/deck-1/prices.py",
-                  "Fix (/elsewhere/.claude/worktrees/deck-2/prices.py)", f"Fix {'x' * 190} {trees / 'deck-1' / 'prices.py'}"]
+                  f"Fix ({trees / 'deck-2' / 'prices.py'})", f"Fix {'x' * 190} {trees / 'deck-1' / 'prices.py'}"]
         for title in titles:
             self.add(title, state="held")
         elsewhere = self.add("Fix it", state="held", worktree=str(config.HOME.parent / "own tree"))
@@ -254,7 +254,7 @@ class NoticeTest(NotifyTest):
         self.digest(2026, 3, 1, 12)
         own = config.HOME.parent / "own tree"
         paths = [f"{self.repo}/.claude/./worktrees/deck-1/prices.py", f"{self.repo}/./.claude//worktrees/./deck-1/prices.py",
-                 "/elsewhere/.claude/./././worktrees/deck-2/prices.py", ".claude/./worktrees/./deck-1/prices.py",
+                 f"{self.repo}/.claude/./././worktrees/deck-2/prices.py", ".claude/./worktrees/./deck-1/prices.py",
                  f"{own.parent}/./own tree/prices.py"]
         for path in paths:
             self.add("Fix it", state="held", worktree=str(own))
@@ -287,10 +287,27 @@ class NoticeTest(NotifyTest):
         doubled = literal.replace("\\", "\\\\")
         every = "".join(f"\\{mark}" for mark in literal)
         self.check_cut([(home, doubled.replace("/deck/", "\\/deck/")), (home, literal.replace("/tasks/", "/\\ta\\sks/")),
-                        (home, every), (home, literal.replace("/work/", "\\/\\./work/")),
-                        (home, "/elsewhere/.c\\laude\\/w\\orktrees/deck-2/prices.py"),
-                        (home, "/tmp/Private\\ Folder/.c\\laude\\/w\\orktrees/deck-2/prices.py"),
-                        (home, "/tmp/My\\ Own\\\tFolder/.claude/worktrees/deck-2/prices.py")])
+                        (home, every), (home, literal.replace("/work/", "\\/\\./work/"))])
+
+    def test_a_title_that_names_a_worktree_of_no_project_of_the_deck_is_left_out_whole(self):
+        self.poll()
+        self.settings(digest_at="18:00")
+        self.digest(2026, 3, 1, 12)
+        known = f"{self.repo}/.claude/worktrees/deck-1/prices.py"
+        titles = ["Fix /elsewhere/.claude/worktrees/deck-2/prices.py", "Fix (/elsewhere/./.claude//worktrees/deck-2/prices.py)",
+                  "Fix /tmp/Private Folder/.claude/worktrees/deck-2/prices.py",
+                  'Fix "/tmp/Private Folder/.claude/worktrees/deck-2/prices.py"',
+                  r"Fix C:\Private Folder\.claude\worktrees\deck-2\prices.py",
+                  f"Compare /elsewhere/.claude/worktrees/deck-2/prices.py with {known}"]
+        if not system.WINDOWS:  # shell escapes with a backslash are a POSIX thing
+            titles += [r"Fix /tmp/Private\ Folder/.c\laude\/w\orktrees/deck-2/prices.py",
+                       "Fix /tmp/My\\ Own\\\tFolder/.claude/worktrees/deck-2/prices.py"]
+        for title in [*titles, f"Compare {known} with /elsewhere/.claude/worktrees/deck-2/prices.py"]:
+            self.add(title, state="held")
+        sent = self.poll()
+        body, = self.digest(2026, 3, 1, 19)
+        for entries in (sent, body["held"]):
+            self.assertEqual([entry["title"] for entry in entries], ["«path»"] * len(titles) + ["Compare «path»"])
 
     def check_cut(self, spelled):
         """A notice and the digest cut a title at its path, for each (deck home, path into a task's worktree there)."""
