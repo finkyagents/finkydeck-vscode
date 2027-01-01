@@ -145,7 +145,7 @@ def skipped(cfg, rows):
 
 def start(cfg, key, head, item, login, guard):
     """Start one ticket of the epic `head` as development, as Run ready does. The ticket is read again,
-    and so is each blocker its Blocked by line names that is on this board (1 point each), so a blocker
+    and so is each of its blockers that is on this board (1 point each), so a blocker
     reopened since the board was last read keeps it waiting; then it is checked as Run ready checks it
     and queued, with no takeover. `guard` runs just before the issue is reserved. Returns the task;
     anything that stops it is a Hold (or the error that did)."""

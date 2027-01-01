@@ -82,9 +82,12 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   the [drawer](#acting-on-a-card) has them. A task that waits on a usage limit says **Rate limited**, and one whose
   review waits says **Review waits**. An epic's card also has [Run ready and Keep going](#run-ready-and-keep-going).
 - **Where a ticket stands.** The status line of an open ticket also shows **Ready**, **Blocked by #12, #14** (its open
-  blockers), **Parked** or **Guarded**, from its labels (see [Labels](settings.md#labels)) and from the
-  `**Blocked by:**` line in its description. `owner/repo#7` there names another repository's issue. In
-  every column but Done, ready tickets come first and blocked and parked ones last, dimmed.
+  blockers), **Parked** or **Guarded**, from its labels (see [Labels](settings.md#labels)) and from its
+  blockers. Those are the issues that the `**Blocked by:**` line in its description names, where `owner/repo#7` is another
+  repository's issue, and the ones GitHub's own **Blocked by** links name, each counted once. A blocker on this board has
+  the state of its card. One that is not has the state GitHub gave with the link, and counts as open when only the line
+  names it. So does a linked issue that GitHub does not let the deck read. In every column but Done, ready tickets come
+  first and blocked and parked ones last, dimmed.
 - **Search and filters:** search by number or title in the toolbar. **Filters** opens the rest: assignee
   (anyone, you, unassigned), kind, priority, milestone and epic. Press it again, or `Escape`, to put them
   away. The button counts the selections, and each stays below the toolbar as a button that removes it.
@@ -204,7 +207,8 @@ working on it already, or a kind that has its own **Run**.
 
 **Run ready** queues, as development, a batch of the tickets under the epic that are open,
 labelled ready and `kind:implementation`, not guarded, with no open pull request, assigned to nobody but
-you, and whose Blocked by line names only issues closed on this board. A batch holds at most 50 tickets;
+you, and whose [blockers](#columns-cards-and-filters), from the Blocked by line and from GitHub's links, are all closed. An
+issue only the line names must be on this board for the deck to know that it is closed. A batch holds at most 50 tickets;
 on an epic with more, the rest are not in the request and not in its answer, so press Run ready again
 for them. It lists the batch, says where the tickets work, and asks first. They always
 work in the default place, so give a ticket that belongs in a private checkout the `guarded` label first.
@@ -330,6 +334,14 @@ minutes (`board_watch_seconds`):
 - a changed stamp reads the items updated since the day before;
 - a changed count, or 15 minutes (`board_full_minutes`), reads the whole board again.
 
+Each read of a card brings its **Blocked by** links with it. A linked issue that is not on the board can close without its
+ticket changing, so the ticket may show it as open until the next full read. Before **Run ready** or **Keep going** starts a
+ticket, the deck reads the ticket and its links again.
+
+By GitHub's [formula](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api), a page
+of 100 items of a Projects board takes about 8 points, 1 of them for the links, and one of an issues board about 4. A full
+read of 5,000 items takes about 400 points, or 200, of the 5,000 an account has each hour.
+
 A renamed single-select field or option also reads the whole board again, as soon as a card read since shows
 the new name. A board that [names an area field](#a-tickets-area) shows it without such a card: when the board's update
 time has changed, the deck reads its fields for 1 point more, and reads the whole board again if they differ. A card with more than 100 field values takes 1 point more for each further 100 when it is read.
@@ -358,4 +370,6 @@ Status updates that follow a task, and after a merge, or `deck parents --close`,
 [parents it finished](#parents-close-with-their-last-sub-issue), closed with a comment, and the labels of what it unblocked:
 a blocked research, implementation or spike ticket whose `**Blocked by:**` issues have all closed gets the
 `ready` label, and a blocked decision whose `**Fed by:**` issues have all closed gets the `owner` label.
+These labels follow the lines alone: a ticket that gets the `ready` label while an issue GitHub links still blocks it stays
+blocked on the board, and one that only GitHub's links block keeps the `blocked` label until you change it.
 Worker sessions are told not to push. A command task writes whatever its own skill writes.

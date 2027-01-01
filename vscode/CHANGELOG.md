@@ -4,6 +4,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- A ticket now also waits on the issues GitHub's own **Blocked by** links name, not only on those of the `**Blocked by:**`
+  line in its description. **Run ready** and **Keep going** start it once the blockers of both kinds are closed, and its card
+  and drawer name them. A linked issue in another repository or on no board counts as closed once it is. See
+  [Columns, cards and filters](../docs/board.md#columns-cards-and-filters).
 - A research task now hands back the tickets it proposes as a list, and its page shows them under the report, each with a
   tick, its size, what it changes and what blocks it. Untick what you do not want: the choice is kept with the task. The
   deck creates no issue from the list, and **Create ticket and queue development** is there as before. A research skill of

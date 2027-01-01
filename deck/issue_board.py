@@ -13,11 +13,12 @@ from .tools import Hold
 
 MARK = "repo:"
 WRITES = threading.Lock()  # held over a label swap, so two moves of one card leave it one column label
-# An issue as a card shows it, on either kind of board.
+# An issue as a card shows it, on either kind of board. GitHub takes at most 50 blocked-by links on an issue.
 ISSUE_FIELDS = """id number title url state body updatedAt authorAssociation repository { nameWithOwner }
       labels(first: 100) { nodes { name } pageInfo { hasNextPage endCursor } } assignees(first: 10) { nodes { login } } milestone { title }
       parent { number title repository { nameWithOwner } } subIssuesSummary { total completed }
-      closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { nodes { number state url } }"""
+      closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { nodes { number state url } }
+      blockedBy(first: 100) { totalCount nodes { number state repository { nameWithOwner } } }"""
 CARD = f"{ISSUE_FIELDS} repository {{ id }} issueType {{ name }}"
 REPO = """query IssueBoard($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {
   id nameWithOwner url updatedAt isArchived owner { __typename login } } }"""

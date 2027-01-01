@@ -134,7 +134,7 @@
     const worked = row.task || (row.prs || []).some((p) => p.state === "OPEN");
     if (state === "ready" && !worked) parts.push({ text: "Ready", icon: "play", tone: "good", title: flow.batch ? "Ready: Run ready on its epic starts it" : "Ready" });
     if (state === "blocked") {
-      const labelled = flow.state === "ready" ? "Labelled ready, but its Blocked by line still waits on:" : "Waits on:";
+      const labelled = flow.state === "ready" ? "Labelled ready, but it still waits on:" : "Waits on:";
       const why = [...openBlockers(flow).map((b) => `${ref(b)}${b.state ? "" : " (not on this board)"}`),
                    ...(flow.untracked || []).map((text) => `No ticket: ${text}`)];
       parts.push({ text: blockedText(flow, short), icon: "circle-slash", tone: "bad",

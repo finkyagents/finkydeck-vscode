@@ -882,18 +882,18 @@ def ticket_refusal(cfg, row):
     if not board.blockers_read(row):
         return f"Issue #{number} has a Blocked by line the deck cannot read"
     if found["untracked"] or any(blocker["state"] != "CLOSED" for blocker in found["blockers"]):
-        return f"Issue #{number} still waits on what its Blocked by line names"
+        return f"Issue #{number} still waits on what it is blocked by"
     if any(pull.get("state") == "OPEN" for pull in row.get("prs") or ()):
         return f"Issue #{number} has an open pull request"
     return None
 
 
 def reopened(row):
-    """Why a card's Blocked by line still holds it back on GitHub, or None. The card's blockers are resolved against the
+    """Why one of a card's blockers still holds it back on GitHub, or None. The card's blockers are resolved against the
     deck's copy of the board, so one reopened since still reads as closed there. One GitHub cannot answer for is a Hold."""
     for blocker in row["flow"]["blockers"]:
         if github.issue_state(blocker["repo"] or row["repo"], blocker["number"]) != "CLOSED":
-            return f"Issue #{row.get('number')} still waits on what its Blocked by line names"
+            return f"Issue #{row.get('number')} still waits on what it is blocked by"
     return None
 
 
