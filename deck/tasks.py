@@ -145,12 +145,12 @@ def same_folder(handle, path):
 
 def take_report(cfg, task):
     """Move the session's report out of the worktree, refusing links, on the way to the worktree too, and oversized
-    files. True when something the session left of its proposals is still there, which the commit is not to take."""
+    files. Returns take_proposals' answer for research, and None for other work, which has no list."""
     tree = open_work(cfg, task)
     try:
         if keep_report(task, tree):
             system.unlink_in(REPORT, tree)
-        return task["kind"] == "research" and take_proposals(cfg, task, tree)
+        return take_proposals(cfg, task, tree) if task["kind"] == "research" else None
     finally:
         system.close_folder(tree)
 
@@ -193,16 +193,20 @@ def proposals_file(task, number):
 def take_proposals(cfg, task, tree):
     """Keep the list of tickets a research session proposes as its round's, and take the file out of the worktree. A list
     that is missing or not one the deck takes never holds the task: the page says why there is none. A round whose brief
-    asks for no list keeps the one there is. What the project itself tracks under the name stays and is never read. True
-    when something the session left there stays, such as a folder: the commit to come is not to take it."""
-    own = tree_git(cfg, task, "--literal-pathspecs", "ls-tree", task["base"], "--", proposals.FILE, tree=False).strip()
+    asks for no list keeps the one there is. What the project itself tracks under the name stays and is never read, and
+    the answer is None. Otherwise it is what the session left there under the name, such as a folder: the commit to come
+    is not to take it."""
+    # A resolve session merges a newer base, and what that one tracks is the project's too.
+    bases = [task["base"], *([task["resolving"]["sha"]] if task.get("resolving") else [])]
+    own = any(proposals.named(path) for base in bases
+              for path in path_names(tree_git(cfg, task, "ls-tree", "-z", "--name-only", base, raw=True, tree=False)))
     if not (task.get("resolving") or task.get("fixing")):
         keep_proposals(task, tree, own)
     if own:
-        return False
+        return None
     with contextlib.suppress(OSError):  # never a folder and what it holds, which the deck did not make
         system.unlink_in(proposals.FILE, tree)
-    return os.path.lexists(work(task) / proposals.FILE)
+    return [path.name for path in work(task).iterdir() if proposals.named(path.name)]
 
 
 def keep_proposals(task, tree, own):
@@ -2508,15 +2512,25 @@ def collect_report(cfg, task):
         raise
 
 
+def unstage_listed(cfg, task):
+    """Take out of the index what the session staged of a list, which the exclusion from `git add` would leave there for
+    the commit. The worktree keeps its files."""
+    staged = tree_git(cfg, task, "diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD", raw=True)
+    if names := [path for path in path_names(staged) if proposals.named(path)]:
+        tree_git(cfg, task, "--literal-pathspecs", "reset", "-q", "HEAD", "--", *names)
+
+
 def collect(cfg, task):
     """A session finished: keep its report, commit what it left, send it on."""
     left = take_report(cfg, task)
-    # What is left of a list is in no commit: the deck's own takes all but that path.
-    rest = ["--", ".", f":(top,exclude,literal){proposals.FILE}"] if left else []
+    # What is left of a list is in no commit: the deck's own takes all but those paths.
+    rest = ["--", ".", *(f":(top,exclude,literal){name}" for name in left)] if left else []
     why = task.get("resolving") and unmerged(cfg, task)
     if why:
         unresolved(cfg, task, why)
         return
+    if left is not None:
+        unstage_listed(cfg, task)
     if task.get("fixing") and not tree_git(cfg, task, "status", "--porcelain", *rest).strip() and (
             tree_git(cfg, task, "rev-parse", "HEAD").strip() == task["fixing"]["head"]):
         # Nothing this branch can fix: the pull request stays as it was, and the report says why.
@@ -3969,11 +3983,12 @@ def accept(cfg, task):
 
 def refuse_listed(cfg, task, pushed):
     """Hold research whose branch has a commit that adds or changes the list of proposals: a later commit that removes
-    the file leaves it in the history that is pushed."""
-    held = tree_git(cfg, task, "--no-replace-objects", "--literal-pathspecs", "log", "--full-history", "--diff-merges=separate",
-                    "--no-renames", "--diff-filter=d", "--format=", "--name-only", "-z", f"{task['base']}..{pushed}", "--", proposals.FILE,
-                    raw=True, tree=False)
-    if path_names(held):
+    the file leaves it in the history that is pushed. A merge counts for what differs from each of its parents, so not
+    for a file it takes unchanged from the base."""
+    held = tree_git(cfg, task, "--no-replace-objects", "log", "--diff-merges=combined", "--no-renames", "--diff-filter=d",
+                    "--format=", "--name-only", "-z", f"{task['base']}..{pushed}", raw=True, tree=False)
+    # A line end of the empty format, where git writes one, is not part of the path after it.
+    if any(proposals.named(path.lstrip("\n")) for path in path_names(held)):
         hold_ready(task, f"A commit on the branch holds {proposals.FILE}, which is for the deck alone and stays in the "
                    "history that a push sends. Nothing was pushed. Retry has a session take it out, rewriting the commits "
                    "it is in.")

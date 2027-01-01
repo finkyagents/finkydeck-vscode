@@ -64,7 +64,7 @@ function taskPage(/** @type {any} */ saved) {
     row: () => drawn("group"),
     menu: () => (menus.length ? menus[0].children.map((/** @type {any} */ item) => item.children[0]) : null),
     focused: () => page.activeElement && page.activeElement.id,
-    show: (/** @type {any} */ page, /** @type {number=} */ render) => listen({ data: { command: "render", page, render } }),
+    show: (/** @type {any} */ page, render = 0) => listen({ data: { command: "render", page, render } }),
     // A reply to the last time the page asked for the changes, unless the answer names an earlier one.
     changes: (/** @type {any} */ answer) => listen({ data: { command: "changes",
       request: sent.filter((message) => message.command === "changes").at(-1)?.request, ...answer } }),

@@ -12,12 +12,17 @@ const webview = require("./webview");
 const VIEW_TYPE = "finkydeck.task";
 
 function create(context, { call, deck, act, attach, refresh, changes }) {
-  /** @type {Map<number, { id: number, panel: vscode.WebviewPanel, detail: any, files: any, reads: number, log: any, disposed: boolean, sending: boolean, loads: number, from: string, ticks: number, ticked: Promise<unknown>, refused: string }>} */
+  /** @type {Map<number, { id: number, panel: vscode.WebviewPanel, detail: any, files: any, reads: number, log: any, disposed: boolean, sending: boolean, loads: number, from: string, drawn: number, ticks: number, ticked: Promise<unknown>, refused: string }>} */
   const pages = new Map();
   const media = vscode.Uri.joinPath(context.extensionUri, "media");
 
   function post(page, message) {
     if (!page.disposed) page.panel.webview.postMessage(message);
+  }
+
+  // `render` stands for the deck the task was read from; a tick made on the page hands it back.
+  function render(page) {
+    post(page, { command: "render", page: model.taskPage(page.detail), render: page.drawn });
   }
 
   // Reads the task again and shows it. A refusal keeps what was shown, with the reason above it.
@@ -30,6 +35,7 @@ function create(context, { call, deck, act, attach, refresh, changes }) {
       // A later read answers for this one, and one made while ticks are on their way may not have them all.
       if (turn !== page.loads || page.ticks) return;
       page.detail = detail;
+      if (from !== page.from) page.drawn += 1;
       page.from = from;
       if (!before || before.updated !== page.detail.updated) {
         page.files = null; // the task moved: its changes are read again,
@@ -37,7 +43,7 @@ function create(context, { call, deck, act, attach, refresh, changes }) {
       }
       if (page.log && page.log.session !== model.logSession(page.detail)) page.log = null; // a new session: its own output
       page.panel.title = `#${page.id} ${page.detail.title}`;
-      post(page, { command: "render", page: model.taskPage(page.detail) });
+      render(page);
     } catch (error) {
       if (turn !== page.loads) return;
       post(page, { command: "problem", text: `The deck could not show task #${page.id}: ${model.messageOf(error)}` });
@@ -59,7 +65,7 @@ function create(context, { call, deck, act, attach, refresh, changes }) {
     const panel = vscode.window.createWebviewPanel(VIEW_TYPE, `#${id} ${task.title || ""}`.trim(), vscode.ViewColumn.Active, {
       ...webview.options(media), enableFindWidget: true,
     });
-    const page = { id, panel, detail: null, files: null, reads: 0, log: null, disposed: false, sending: false, loads: 0, from: "", ticks: 0, ticked: Promise.resolve(), refused: "" };
+    const page = { id, panel, detail: null, files: null, reads: 0, log: null, disposed: false, sending: false, loads: 0, from: "", drawn: 0, ticks: 0, ticked: Promise.resolve(), refused: "" };
     pages.set(id, page);
     panel.iconPath = webview.icon(media);
     panel.webview.html = webview.html(panel.webview, media, {
@@ -85,7 +91,7 @@ function create(context, { call, deck, act, attach, refresh, changes }) {
     const task = page.detail;
     switch (message.command) {
       case "ready":
-        if (task) post(page, { command: "render", page: model.taskPage(task) });
+        if (task) render(page);
         else await load(page);
         return;
       case "act":
@@ -97,7 +103,8 @@ function create(context, { call, deck, act, attach, refresh, changes }) {
       case "ticket":
         return ticket(page, message.title);
       case "proposal":
-        return tick(page, message);
+        // A render of the deck the page was on before names that deck's task, not this one's of the same number.
+        return message.render === page.drawn ? tick(page, message) : undefined;
       case "copyReport":
         if (task && task.report) {
           await vscode.env.clipboard.writeText(task.report);

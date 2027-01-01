@@ -25,6 +25,12 @@ ASKED = f"""
   each at most 500. `{{"proposals": []}}` says that the research supports no ticket."""
 
 
+def named(path):
+    """Whether a worktree's path is the list, or in a folder of its name. In any letter case: a checkout that ignores
+    case gives the deck `deck_proposals.json` when it asks for the file."""
+    return path.split("/")[0].casefold() == FILE.casefold()
+
+
 def clean(value):
     """A parsed value with each text in it redacted and without the space around it."""
     if isinstance(value, str):

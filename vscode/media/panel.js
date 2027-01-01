@@ -15,6 +15,7 @@
   let ticketNote = { text: "", error: false };
   let detailsOpen = Boolean((vscode.getState() || {}).details);
   let problem = "";
+  let drawn; // what the last render stands for, handed back with a tick (panel.js)
   let awaited = ""; // the changed file the keyboard was on, while the list is read again
   const TONES = { good: "good", warn: "ask", bad: "bad", active: "run", neutral: "idle" };
   const CLASSES = { "": "btn", secondary: "btn secondary", link: "link-btn", quiet: "btn quiet" };
@@ -135,7 +136,7 @@
     const id = `proposal-${round}-${index}`;
     const box = el("input", { type: "checkbox", id, "aria-describedby": `${id}-facts`, on: { change: () => {
       item.ticked = box.checked; // drawn again before the deck answers, the page still shows the choice
-      send("proposal", { round, index, ticked: box.checked });
+      send("proposal", { round, index, ticked: box.checked, render: drawn });
     } } });
     box.checked = item.ticked;
     const facts = [`Size ${item.size}`, item.needs_owner ? "Needs the owner" : "", item.security_review ? "Needs a security review" : ""].filter(Boolean).join(" \u00b7 ");
@@ -346,6 +347,7 @@
       const first = !shown;
       const before = shown && shown.task;
       shown = message.page;
+      drawn = message.render;
       problem = "";
       if (!first && before.updated !== shown.task.updated) {
         // The task moved: what the tabs read on demand is read again when shown.

@@ -308,9 +308,10 @@ choice; a round that only resolves conflicts or fixes checks leaves it. A list t
 take never holds the task: the page says that the research handed back no list, and why. The deck creates no issue from
 the list.
 
-If the session commits the file itself, **Accept** holds the task and pushes nothing, as the file is still in the history
-of the branch; **Retry** has a session rewrite those commits. A folder left under that name is neither removed nor
-committed. A project that tracks a `DECK_PROPOSALS.json` of its own keeps it, and gets no list.
+The deck knows the file by its name in any letter case. If the session commits it, **Accept** holds the task and pushes
+nothing, as the file is still in the history of the branch; **Retry** has a session rewrite those commits. A folder left
+under that name is neither removed nor committed. A project that tracks a `DECK_PROPOSALS.json` of its own keeps it, and
+gets no list, also when the file comes with a base that a resolve session merges.
 
 ### `dev`
 

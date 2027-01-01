@@ -2435,9 +2435,9 @@ function pageMessage(message, task) {
     return place ? { command, ...place } : null;
   }
   if (command === "proposal") {
-    const { round, index, ticked } = message;
+    const { round, index, ticked, render } = message;
     const held = Number.isInteger(index) && index >= 0 && index < proposalsOf(task).length && task.proposals.round === round;
-    return held && typeof ticked === "boolean" ? { command, round, index, ticked } : null;
+    return held && typeof ticked === "boolean" && Number.isSafeInteger(render) ? { command, round, index, ticked, render } : null;
   }
   if (command === "openTicketTask") {
     const made = (task.tickets || []).find((t) => t && validTaskId(t.task) && Number(t.task) === message.id);
