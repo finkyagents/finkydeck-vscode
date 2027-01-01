@@ -285,7 +285,7 @@ The labels the deck reads on issues and writes to them.
 |---|---|---|
 | `labels.blocked` | `blocked` | An issue that waits on others; Run refuses it |
 | `labels.parked` | `parked` | An issue set aside; Run refuses it |
-| `labels.ready` | `ready-for-agent` | A ticket whose blockers have all closed; the deck adds it after a merge |
+| `labels.ready` | `ready-for-agent` | A ticket that is ready to start. The deck adds it to a blocked ticket after a merge, once the issues of its `**Blocked by:**` line have all closed; [Run ready](board.md#run-ready-and-keep-going) still waits on the ones GitHub's own **Blocked by** links name |
 | `labels.guarded` | `guarded` | A ticket a person should start; Run ready and Keep going leave it to its own Run |
 | `labels.research` | `kind:research` | A research issue |
 | `labels.implementation` | `kind:implementation` | An implementation issue, run as development |

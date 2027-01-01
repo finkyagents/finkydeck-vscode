@@ -628,6 +628,7 @@ class FakeGitHub:
         self.issue_fields = True  # the App's installation has the organization's Issue fields permission
         self.notes = {}  # issue number -> the issue GitHub returns, in solo/notes, a personal account's repository
         self.selects = {}  # a further single-select field of the board -> its options' names; pick() sets one
+        self.links = {}  # issue id -> the nodes of its blocked-by links; link() sets them
 
     def project(self):
         return {"id": "PVT_acme1", "number": 1, "title": "Widgets", "url": "https://github.com/orgs/acme/projects/1",
@@ -667,13 +668,30 @@ class FakeGitHub:
             "subIssuesSummary": {"total": sub[0], "completed": sub[1]}, "closedByPullRequestsReferences": {"nodes": []}}
         return self.notes[number]
 
+    def link(self, issue, *blockers):
+        """Have GitHub's own blocked-by links of an issue, by its id, name `blockers`, each (repository, number, state),
+        or None for one GitHub counts and does not show."""
+        self.links[issue] = [blocker and {"number": blocker[1], "state": blocker[2], "repository": {"nameWithOwner": blocker[0]}}
+                             for blocker in blockers]
+
+    def linked(self, issue):
+        """An issue with its blocked-by links, where the query asks for them."""
+        asked = re.search(r"blockedBy\(first: (\d+)", self.query)
+        if not asked or not (issue or {}).get("id") or issue.get("__typename") == "PullRequest":
+            return issue
+        updated = {(content["repository"]["nameWithOwner"].lower(), content["number"]): content["updatedAt"]
+                   for content in (item["content"] for item in self.items.values()) if "repository" in content}
+        nodes = [node and {"updatedAt": updated.get((node["repository"]["nameWithOwner"].lower(), node["number"]), NOW)} | node
+                 for node in self.links.get(issue["id"], [])]
+        return issue | {"blockedBy": {"totalCount": len(nodes), "nodes": nodes[:int(asked[1])]}}
+
     def note_labels(self, number):
         return [label["name"] for label in self.notes[number]["labels"]["nodes"]]
 
     def labelled(self, issue, after=0):
         """An issue with the page of its labels after `after`, as many as the query asks for."""
         size, nodes = int(re.search(r"labels\(first: (\d+)", self.query)[1]), issue["labels"]["nodes"]
-        return issue | {"labels": {"nodes": nodes[after:after + size],
+        return self.linked(issue) | {"labels": {"nodes": nodes[after:after + size],
                                    "pageInfo": {"hasNextPage": after + size < len(nodes), "endCursor": str(after + size)}}}
 
     def relabel(self, number, added, removed):
@@ -711,7 +729,7 @@ class FakeGitHub:
         if not isinstance(values, list):
             return node
         size = int(re.search(r"fieldValues\(first: (\d+)", self.query)[1])
-        return node | {"fieldValues": {"nodes": values[after:after + size], "pageInfo": {
+        return node | {"content": self.linked(node["content"]), "fieldValues": {"nodes": values[after:after + size], "pageInfo": {
             "hasNextPage": after + size < len(values), "endCursor": str(after + size)}}}
 
     def chosen(self, number, field):

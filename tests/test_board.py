@@ -824,6 +824,112 @@ class BoardTest(ProjectTest):
         board.sync("acme/1")
         self.assertNotIn("BoardSchema", github.ops())
 
+    def ticket(self, number, line="nothing", *blockers):
+        """A ready ticket of the epic #30 whose Blocked by line is `line` and whose links on GitHub name `blockers` (FakeGitHub.link)."""
+        node = self.github.issue(number, f"Ticket {number}", "kind:implementation", "ready-for-agent", parent=30)
+        node["content"]["body"] = f"**Blocked by:** {line}\n"
+        self.github.link(f"I_{number}", *blockers)
+
+    def test_a_ticket_waits_on_its_blocked_by_line_and_its_links_on_github_together(self):
+        self.widgets()
+        ours, site, both, linked = "acme/widgets", "acme/site", ["line", "github"], ["github"]
+        self.ticket(5)
+        self.github.issue(6, "Closed", state="CLOSED", status="Done")
+        self.github.issue(7, "Merged", kind="PullRequest", state="MERGED")
+        self.ticket(11, "Build it, #5")
+        self.ticket(12, "nothing", (ours, 5, "OPEN"))
+        self.ticket(13, "ACME/Widgets#5", ("Acme/Widgets", 5, "OPEN"))
+        self.ticket(14, "nothing", (site, 5, "CLOSED"))
+        self.ticket(15, "#90", (ours, 90, "CLOSED"))  # on no board: the link alone knows its state
+        self.ticket(16, "nothing", (ours, 91, "OPEN"))
+        self.ticket(17, "#7")  # a pull request has no state as a blocker, and GitHub links none
+        self.ticket(18, "nothing", (ours, 6, "OPEN"))  # closed since the link was read: its own card is newer
+        self.github.links["I_18"][0]["updatedAt"] = "2026-11-21T12:00:00Z"
+        self.ticket(19, "#5", (site, 8, "OPEN"))
+        self.ticket(20, "nothing", (site, 8, "CLOSED"), None)
+        self.ticket(21, "Work with no ticket yet", (site, 8, "CLOSED"))
+        board.viewer()
+        rows = self.rows()
+        self.assertEqual({number: [tuple(blocker.values()) for blocker in rows[number]["flow"]["blockers"]] for number in range(11, 22)}, {
+            11: [(None, 5, "OPEN")], 12: [(None, 5, "OPEN", linked)], 13: [(None, 5, "OPEN", both)], 14: [(site, 5, "CLOSED", linked)],
+            15: [(None, 90, "CLOSED", both)], 16: [(None, 91, "OPEN", linked)], 17: [(None, 7, None)], 18: [(None, 6, "CLOSED", linked)],
+            19: [(None, 5, "OPEN", ["line"]), (site, 8, "OPEN", linked)], 20: [(site, 8, "CLOSED", linked)], 21: [(site, 8, "CLOSED", linked)]})
+        self.assertEqual({number: rows[number]["flow"]["why"] for number in range(11, 22)}, {
+            11: "Issue #11 still waits on #5", 12: "Issue #12 still waits on #5", 13: "Issue #13 still waits on #5", 14: None, 15: None,
+            16: "Issue #16 still waits on #91", 17: "Issue #17 still waits on #7", 18: None, 19: "Issue #19 still waits on #5, acme/site#8",
+            20: "Issue #20 is blocked on GitHub by an issue the deck cannot read", 21: "Issue #21 still waits on work with no ticket"})
+        self.assertEqual({number for number, row in rows.items() if (row["flow"] or {}).get("batch")}, {5, 14, 15, 18})
+        self.assertEqual((rows[14]["links"], "links" in rows[11]), ([{"repo": site, "number": 5, "state": "CLOSED", "updated": NOW}], False))
+        self.assertEqual({number: (rows[number]["flow"]["untracked"], rows[number]["flow"].get("unreadable")) for number in (14, 20, 21)},
+                         {14: ([], None), 20: ([], 1), 21: (["Work with no ticket yet"], None)})
+
+    def test_a_blocker_reopened_since_its_card_was_read_holds_back_a_ticket_read_again(self):
+        self.widgets()
+        self.github.issue(5, "Closed", state="CLOSED", status="Done")
+        self.ticket(12, "#5", ("acme/widgets", 5, "CLOSED"))
+        self.assertTrue(self.rows()[12]["flow"]["batch"])
+        self.github.items["PVTI_5"]["content"] |= {"state": "OPEN", "updatedAt": "2099-01-01T00:00:00Z"}
+        self.github.link("I_12", ("acme/widgets", 5, "OPEN"))
+        board.refresh("acme/1", "PVTI_12")  # the ticket alone: the blocker's card still says closed
+        flow = self.rows()[12]["flow"]
+        self.assertEqual((flow["blockers"][0]["state"], flow["why"]), ("OPEN", "Issue #12 still waits on #5"))
+
+    def test_a_card_and_a_link_of_one_moment_that_disagree_hold_the_ticket_back(self):
+        # GitHub's times are in whole seconds: a close and a reopen within one leave two states with one time.
+        self.widgets()
+        self.github.issue(5, "Closed", state="CLOSED", status="Done")
+        self.github.issue(6, "Open")
+        self.ticket(12, "#5", ("acme/widgets", 5, "CLOSED"))
+        self.ticket(13, "#6", ("acme/widgets", 6, "OPEN"))
+        self.rows()
+        for issue, number, state in (("I_12", 5, "OPEN"), ("I_13", 6, "CLOSED")):
+            self.github.link(issue, ("acme/widgets", number, state))
+            board.refresh("acme/1", f"PVTI_{issue[2:]}")  # the ticket alone: the blocker's card is as it was
+            flow = self.rows()[int(issue[2:])]["flow"]
+            self.assertEqual((flow["blockers"][0]["state"], flow["batch"]), ("OPEN", False))
+
+    def test_a_blocker_github_links_that_closes_lets_its_ticket_start(self):
+        self.widgets()
+        self.ticket(5)
+        self.ticket(12, "nothing", ("acme/widgets", 5, "OPEN"))
+        self.assertFalse(self.rows()[12]["flow"]["batch"])
+        self.github.items["PVTI_5"]["content"] |= {"state": "CLOSED", "updatedAt": "2099-01-01T00:00:00Z"}
+        board.sync("acme/1")
+        self.assertTrue(self.rows()[12]["flow"]["batch"])
+
+    def test_a_copy_saved_before_rows_kept_their_links_starts_nothing_and_is_read_whole(self):
+        self.widgets()
+        self.ticket(12)
+        board.viewer()
+        self.assertTrue(self.rows()[12]["flow"]["batch"])
+        self.github.link("I_12", ("acme/site", 8, "OPEN"))
+        saved = board.disk("acme/1")
+        old = json.loads(saved.read_text(encoding="utf-8"))
+        del old["links"]
+        saved.write_text(json.dumps(old), encoding="utf-8")
+        board.CACHE.clear()
+        unread = "Issue #12 has links on GitHub the deck has not read yet; refresh the board"
+        self.assertEqual(self.rows()[12]["flow"]["why"], unread)
+        self.github.fail = {"BoardSchema"}
+        board.sync("acme/1")  # refused, and saved again with its error
+        board.CACHE.clear()
+        self.assertEqual(self.rows()[12]["flow"]["why"], unread)
+        self.github.fail = set()
+        board.sync("acme/1")  # the stamp has not changed
+        self.assertEqual(self.rows()[12]["flow"]["why"], "Issue #12 still waits on acme/site#8")
+        board.CACHE.clear()
+        self.github.calls.clear()
+        board.sync("acme/1")
+        self.assertEqual(self.github.ops(), ["BoardStamp"])  # the new copy needs no full read
+
+    def test_a_card_an_old_copy_left_with_unread_links_keeps_the_full_read_due(self):
+        self.widgets()
+        self.ticket(12)
+        self.rows()
+        row = board.CACHE["acme/1"]["items"]["PVTI_12"]
+        board.merge_row("acme/1", row | {"links": None})
+        self.assertEqual(board.CACHE["acme/1"]["full_at"], 0)
+
     def test_every_single_select_field_is_in_the_schema_and_its_chosen_option_on_each_row(self):
         self.widgets()
         github = self.github
@@ -1636,6 +1742,7 @@ class BoardTest(ProjectTest):
         with patch("deck.board.MAX_PAGES", 1):
             board.sync("acme/1", full=True)
         notice = board.view(self.cfg, "acme/1")["notice"]
+        self.assertIn("left out of Run ready unless GitHub's own Blocked by link says that one is closed", notice)
         self.github.page = 100
         for number in (2, 3):
             self.github.items[f"PVTI_{number}"]["content"] |= {"title": "Renamed", "updatedAt": "2099-01-01T00:00:00Z"}

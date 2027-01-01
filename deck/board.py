@@ -545,6 +545,7 @@ def row_of(node, own=False):
     summary = content.get("subIssuesSummary") or {}
     def nodes(name):
         return ((content.get(name) or {}).get("nodes") or [])
+    links = links_of(content)
     return {
         "item": node["id"], "type": node.get("type") or "", "issue_type": (content.get("issueType") or {}).get("name"), "issue_id": content.get("id"),
         "number": content.get("number"), "repo": (content.get("repository") or {}).get("nameWithOwner"),
@@ -566,7 +567,7 @@ def row_of(node, own=False):
         "trusted": content.get("authorAssociation") in tools.TRUSTED,
         "url": content.get("url"), "body": (content.get("body") or "")[:BODY_LIMIT],
         "blocked_by": blockers_of(content.get("body")),
-    }
+    } | ({"links": links} if links else {})
 
 
 def blockers_of(body):
@@ -582,10 +583,26 @@ def blockers_of(body):
     return [entry | {"text": entry["text"][:ENTRY_LIMIT]} for entry in entries]
 
 
+def links_of(content):
+    """The issues GitHub's own blocked-by links of an issue name, each {repo, number, state, updated}: state OPEN or
+    CLOSED, updated when that issue last changed, its repo lowercased. One that GitHub counts and does not show, as in a
+    repository the token may not read, has null for all four: the deck cannot tell that it is closed."""
+    found = content.get("blockedBy") or {}
+    shown = [{"repo": node["repository"]["nameWithOwner"].lower(), "number": node["number"], "state": node["state"], "updated": node["updatedAt"]}
+             for node in found.get("nodes") or [] if node]
+    return shown + [{"repo": None, "number": None, "state": None, "updated": None}] * (found.get("totalCount", 0) - len(shown))
+
+
+def links_read(row):
+    """Whether the deck has read a row's blocked-by links: a row without `links` has none, and load_disk gives None to
+    one saved before rows kept them."""
+    return row.get("links", ()) is not None
+
+
 def blockers_read(row):
-    """Whether a row carries its Blocked by entries: one saved before rows kept them does not, nor one
+    """Whether a row carries its Blocked by entries and its links: one saved before rows kept them does not, nor one
     whose line the deck could not read (None)."""
-    return isinstance(row.get("blocked_by"), list)
+    return isinstance(row.get("blocked_by"), list) and links_read(row)
 
 
 def all_values(key, node):
@@ -625,7 +642,7 @@ def cut_notice(key, read, total):
     if issue_board.repo_of(key):
         return issue_board.cut_notice(read, total)
     return (f"The deck read only the first {read:,} of this board's {total:,} items. The rest are in no column and no count, "
-            "and a ticket that one of them blocks is left out of Run ready.")
+            "and a ticket that one of them blocks is left out of Run ready unless GitHub's own Blocked by link says that one is closed.")
 
 
 def notice_of(fields):
@@ -697,7 +714,10 @@ def load_disk(key):
         entry = json.loads(disk(key).read_text(encoding="utf-8"))
         entry["items"] = {row["item"]: row for row in entry["items"]}
         rows = entry["items"].values()
-        if "selects" not in (entry.get("fields") or {}) or not all("blocked_by" in row and "selects" in row for row in rows):
+        if "links" not in entry:
+            for row in rows:
+                row["links"] = None
+        if "selects" not in (entry.get("fields") or {}) or not all("blocked_by" in row and "selects" in row and links_read(row) for row in rows):
             entry["full_at"] = 0  # saved before boards kept these: the next sync reads the board whole
         if "seen" not in entry:
             entry["full_at"] = 0  # nor does this copy say what was read: it may be cut and not say so
@@ -723,6 +743,7 @@ def save_disk(key, entry):
     folder = disk(key).parent
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     kept = {name: entry[name] for name in ("project", "fields", "names", "stamp", "synced", "full_at", "own", "blank", "seen") if name in entry}
+    kept["links"] = True  # a row without links has none, where a copy saved before rows kept them cannot tell
     try:
         config.write_private(disk(key), json.dumps(kept | {"items": list(entry["items"].values())}), replace=True)
     except OSError as error:  # the board still works from memory
@@ -730,9 +751,9 @@ def save_disk(key, entry):
 
 
 def due(entry):
-    """A cached board, its full read still due while a row lacks its single-select options: a write can keep one from a
-    copy saved by an earlier version when the card cannot be read again, and no delta is sure to bring it."""
-    if not all("selects" in row for row in entry["items"].values()):
+    """A cached board, its full read still due while a row lacks its single-select options or its links: a write can keep
+    one from a copy saved by an earlier version when the card cannot be read again, and no delta is sure to bring it."""
+    if not all("selects" in row and links_read(row) for row in entry["items"].values()):
         entry["full_at"] = 0
     return entry
 
@@ -948,8 +969,9 @@ def open_tasks(cfg, all_tasks):
 
 
 def states_of(entry):
-    """Each issue on a board as (repository, number) -> OPEN or CLOSED, for reading its Blocked by lines."""
-    return {((row.get("repo") or "").lower(), row["number"]): row["state"]
+    """Each issue on a board as (repository, number) -> (OPEN or CLOSED, when it last changed), for the state of a
+    ticket's blockers."""
+    return {((row.get("repo") or "").lower(), row["number"]): (row["state"], row.get("updated") or "")
             for row in entry["items"].values() if row.get("type") == "ISSUE" and isinstance(row.get("number"), int)}
 
 
@@ -966,16 +988,38 @@ def lookups(cfg, entry, all_tasks):
     return Lookups(repos(cfg), open_tasks(cfg, all_tasks), states_of(entry), area_field(cfg, entry["project"]["key"], entry["fields"]))
 
 
+def blockers_in(row, states):
+    """The issues a ticket's Blocked by line and its links on GitHub name, each once, as {repo, number, state}: repo is
+    null for an issue of the ticket's own repository, and state is the newer of what that issue's card on this board and
+    GitHub's link say, OPEN when they disagree and carry the same time, else None. On a ticket with links, `sources` says what named each: "line", "github" or both."""
+    own, links = (row.get("repo") or "").lower(), row.get("links") or ()
+    def key(ref):
+        return ref["repo"] if ref["repo"] != own else None, ref["number"]
+    # Never the body: it is cut, and a later Blocked by line would be missed.
+    line = {key(ref) for entry in row.get("blocked_by") or [] for ref in entry["refs"]}
+    linked = {key(link): (link["state"], link.get("updated") or "") for link in links if link["number"]}
+    found = []
+    for repo, number in sorted(line | linked.keys(), key=lambda ref: (ref[0] or "", ref[1])):
+        seen = [found_in for found_in in (states.get((repo or own, number)), linked.get((repo, number))) if found_in]
+        # A card and a ticket's links are read at different times: either can be the one from before a close or a reopen.
+        # GitHub's times are in whole seconds, so one time does not say which of the two is older: OPEN holds the ticket.
+        state = max(seen, key=lambda one: (one[1], one[0] == "OPEN"))[0] if seen else None
+        blocker = {"repo": repo, "number": number, "state": state}
+        sources = [name for name, named in (("line", line), ("github", linked)) if (repo, number) in named]
+        found.append(blocker | ({"sources": sources} if links else {}))
+    return found
+
+
 def flow(cfg, row, task, states):
     """Where an open ticket stands, for its card and its epic's Run ready. A closed issue is no ticket and says
     only that it does not wait for the owner, {"needs_owner": False}. None for anything else (an epic, a
     pull request, a draft). An open ticket's:
 
     state: parked, blocked or ready, from its labels ("" when it has none of them); guarded: it carries
-    the guarded label; needs_owner: it carries the owner label, whatever its state; blockers: each
-    reference on its Blocked by line, {repo, number, state}, repo being null for an issue of the ticket's
-    own repository and state that issue's when it is on this board (OPEN or CLOSED, else None); untracked:
-    the entries with no reference, work that has no ticket yet or is the owner's own; batch: Run ready on
+    the guarded label; needs_owner: it carries the owner label, whatever its state; blockers: the
+    issues its Blocked by line and its links on GitHub name (blockers_in); untracked: the line's entries
+    with no reference, work that has no ticket yet or is the owner's own; unreadable, only when there are
+    some: how many links name an issue that GitHub does not show; batch: Run ready on
     its epic starts it; why: why it does not, in words for you, or None when it does (see refusal)."""
     if row.get("type") != "ISSUE" or (row.get("sub") or {}).get("total"):
         return None
@@ -984,22 +1028,20 @@ def flow(cfg, row, task, states):
     labels, names = set(row.get("labels") or ()), cfg["labels"]
     state = ("parked" if names["parked"] in labels else "blocked" if names["blocked"] in labels
              else "ready" if names["ready"] in labels else "")
-    entries = row.get("blocked_by") or []  # never the body: it is cut, and a later Blocked by line would be missed
-    own = (row.get("repo") or "").lower()
-    refs = sorted({(ref["repo"] if ref["repo"] != own else None, ref["number"]) for entry in entries for ref in entry["refs"]},
-                  key=lambda ref: (ref[0] or "", ref[1]))
     found = {"state": state, "guarded": names["guarded"] in labels, "needs_owner": names["owner"] in labels,
-             "blockers": [{"repo": repo, "number": number, "state": states.get((repo or own, number))} for repo, number in refs],
-             "untracked": [entry["text"][:200] for entry in entries if not entry["refs"]]}
+             "blockers": blockers_in(row, states),
+             "untracked": [entry["text"][:200] for entry in row.get("blocked_by") or [] if not entry["refs"]]}
+    unreadable = sum(not link["number"] for link in row.get("links") or ())
+    if unreadable:
+        found["unreadable"] = unreadable
     why = refusal(cfg, row, task, found)
     return found | {"batch": why is None, "why": why}
 
 
 def refusal(cfg, row, task, found):
     """Why Run ready on its epic leaves this ticket out, or None when it starts it. On top of
-    tasks.ready_refusal: no pull request of it is open, nobody but you is assigned, and every blocker on
-    its Blocked by line is closed on this board. One that is open, not on this board, or has no ticket yet keeps it out, whatever its
-    label says, and so does a row whose Blocked by line the deck has not read."""
+    tasks.ready_refusal: no pull request of it is open, nobody but you is assigned, and nothing it
+    is blocked by holds it back (waiting), whatever its label says."""
     number = row.get("number")
     if not found or "state" not in found:  # a closed issue's says only needs_owner
         return f"Issue #{number} is not an open ticket"
@@ -1013,14 +1055,25 @@ def refusal(cfg, row, task, found):
     others = [person for person in row.get("assignees") or () if person.lower() != me]
     if others:
         return f"Issue #{number} is assigned to {', '.join(others)}; run it from its card"
-    if not blockers_read(row):
+    return waiting(row, found)
+
+
+def waiting(row, found):
+    """What a ticket still waits on, in words, or None: an issue its Blocked by line or its links on GitHub name that is
+    not known to be closed, work that has no ticket yet, or a line or links the deck has not read."""
+    number = row.get("number")
+    if not isinstance(row.get("blocked_by"), list):
         return (f"Issue #{number} has a Blocked by line the deck cannot read; fix the line" if "blocked_by" in row
                 else f"Issue #{number} has a Blocked by line the deck has not read yet; refresh the board")
-    waiting = [f"{b['repo'] or ''}#{b['number']}" for b in found["blockers"] if b["state"] != "CLOSED"]
-    if waiting:
-        return f"Issue #{number} still waits on {', '.join(waiting)}"
+    if not links_read(row):
+        return f"Issue #{number} has links on GitHub the deck has not read yet; refresh the board"
+    still = [f"{b['repo'] or ''}#{b['number']}" for b in found["blockers"] if b["state"] != "CLOSED"]
+    if still:
+        return f"Issue #{number} still waits on {', '.join(still)}"
     if found["untracked"]:
         return f"Issue #{number} still waits on work with no ticket"
+    if found.get("unreadable"):
+        return f"Issue #{number} is blocked on GitHub by an issue the deck cannot read"
     return None
 
 
