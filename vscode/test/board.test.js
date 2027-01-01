@@ -1730,7 +1730,7 @@ test("a move's notice offers the run the card's drawer leads with, and none wher
     ["guarded", { flow: { ...flow, guarded: true } }], ["blocked", { flow: { ...flow, state: "blocked" } }], ["parked", { flow: { ...flow, state: "parked" } }],
     ["ready, with an open blocker", { flow: { ...flow, blockers: [{ repo: null, number: 5, state: "OPEN" }] } }],
     ["no label, with a blocker that has no ticket", { flow: { ...flow, state: "", untracked: ["A review"] } }],
-    ["a Blocked by line the deck could not read", { blocked_by: null }], ["not an open ticket", { flow: null }],
+    ["a Blocked by line the deck could not read", { blocked_by: null }], ["not an open ticket", { flow: null }], ["closed", { flow: { needs_owner: false } }],
     ["no kind", { labels: [] }], ["another kind", { kind: "chore" }], ["a run the deck does not allow", { actions: ["research", "move"] }],
     ["another Status for queued work", {}, { queued: "Ready" }], ["a Status the board lacks", {}, { queued: "Doing" }], ["a deck that names none", {}, { queued: undefined }]]);
   for (const [name, card, change] of none) assert.equal((await offers(card, change))[0], "", name);

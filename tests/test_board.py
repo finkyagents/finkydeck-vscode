@@ -704,7 +704,7 @@ class BoardTest(ProjectTest):
         rows = self.rows()
         flows = {number: row["flow"] for number, row in rows.items()}
         self.assertIsNone(flows[30])  # an epic is not a ticket
-        self.assertIsNone(flows[29])  # nor is a closed issue
+        self.assertEqual(flows[29], {"needs_owner": False})  # nor is a closed issue, which waits for nobody
         self.assertEqual(flows[31], {"state": "ready", "guarded": False, "needs_owner": False, "blockers": [], "untracked": [],
                                      "batch": True, "why": None})
         self.assertEqual(flows[32], {"state": "ready", "guarded": True, "needs_owner": False, "blockers": [], "untracked": [],
@@ -717,7 +717,7 @@ class BoardTest(ProjectTest):
         self.assertEqual(flows[40]["blockers"], [{"repo": None, "number": 12, "state": None}])
         self.assertEqual(flows[41]["blockers"], [{"repo": "acme/site", "number": 29, "state": None}])
         self.assertEqual(flows[42]["blockers"], [{"repo": None, "number": 29, "state": "CLOSED"}])
-        self.assertEqual({number for number, flow in flows.items() if flow and flow["batch"]}, {31, 37, 42})
+        self.assertEqual({number for number, flow in flows.items() if flow and flow.get("batch")}, {31, 37, 42})
         self.assertEqual(flows[38]["state"], "parked")
         reasons = {number: board.refusal(self.cfg, row, None, row["flow"]) for number, row in rows.items()}
         self.assertEqual(reasons, {
@@ -734,7 +734,7 @@ class BoardTest(ProjectTest):
             42: None,
             43: "Issue #43 still waits on work with no ticket"})
         # A client shows these words, so it never works the reasons out by itself.
-        self.assertEqual({number: flow["why"] for number, flow in flows.items() if flow},
+        self.assertEqual({number: flow["why"] for number, flow in flows.items() if flow and "why" in flow},
                          {number: reason for number, reason in reasons.items() if number not in (29, 30)})
         # A ticket with an open pull request is worked already, in or outside the deck.
         github.items["PVTI_31"]["content"]["closedByPullRequestsReferences"]["nodes"] = [
@@ -759,15 +759,15 @@ class BoardTest(ProjectTest):
         def waiting(rows):
             return {number: row["flow"] and row["flow"]["needs_owner"] for number, row in rows.items()}
         rows = self.rows()
-        self.assertEqual(waiting(rows), {30: None, 31: True, 32: True, 33: None, 34: True, 35: False, 36: False})
+        self.assertEqual(waiting(rows), {30: None, 31: True, 32: True, 33: False, 34: True, 35: False, 36: False})
         # It is no state of its own, and Run ready starts the same tickets with it as without it.
-        self.assertEqual({number: row["flow"]["state"] for number, row in rows.items() if row["flow"]},
+        self.assertEqual({number: row["flow"]["state"] for number, row in rows.items() if row["state"] == "OPEN" and row["flow"]},
                          {31: "", 32: "blocked", 34: "ready", 35: "ready", 36: "ready"})
-        self.assertEqual({number for number, row in rows.items() if row["flow"] and row["flow"]["batch"]}, {34, 35, 36})
+        self.assertEqual({number for number, row in rows.items() if row["flow"] and row["flow"].get("batch")}, {34, 35, 36})
 
         # The label is the one the settings name, with no new read of GitHub.
         self.cfg["labels"] = self.cfg["labels"] | {"owner": "ask-me"}
-        self.assertEqual(waiting(self.rows()), {30: None, 31: False, 32: False, 33: None, 34: False, 35: False, 36: True})
+        self.assertEqual(waiting(self.rows()), {30: None, 31: False, 32: False, 33: False, 34: False, 35: False, 36: True})
 
     def test_a_blocked_by_line_past_the_body_preview_still_holds_the_ticket_back(self):
         self.widgets()
