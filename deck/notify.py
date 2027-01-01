@@ -244,8 +244,10 @@ def untreed(cfg, task):
         starts.append(placed(title, separator, known))
     else:
         escapes = re.compile(r"\\+")
-        starts += [found(title, escapes, lambda bare, sought=sought: placed(bare, separator, sought))
-                   for sought in (known, marked)]
+        # An escaped space is part of its word, so an unknown project's path starts before it: no gap for `marked`.
+        joined = re.sub(r"\\\s", "__", title)  # as long as the title, so that a place in one is a place in the other
+        starts += [found(text, escapes, lambda bare, sought=sought: placed(bare, separator, sought))
+                   for text, sought in ((title, known), (joined, marked))]
     starts = [start for start in starts if start is not None]
     return title[:min(starts)] + "«path»" if starts else title
 
