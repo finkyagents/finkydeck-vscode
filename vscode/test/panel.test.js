@@ -557,3 +557,39 @@ test("a page made again numbers its requests after the ones before it", () => {
   again.changes({ ...listed("old.ts"), request: earlier });
   assert.equal(buttons(again.panel(), "old.ts").length, 0);
 });
+
+// The report of a research task that handed back `proposals`, and every text it draws.
+const research = (/** @type {any} */ proposals, report = "All done.") =>
+  model.taskPage({ id: 7, state: "ready", title: "A task", status: "Ready", prompt: "Look.", report, proposals });
+/** @type {(node: any) => string[]} */
+const texts = (node) => (Array.isArray(node) ? node.flatMap(texts) : node && typeof node === "object" ? texts(node.children) : node ? [String(node)] : []);
+const proposed = (/** @type {any} */ extra) => ({ title: "<b>Cache</b> the index", why: "It is slow.", change: "Keep it.", acceptance: ["It is fast."], files: ["a.py"],
+  size: "S", needs_owner: false, security_review: false, blocked_by: [], ticked: true, ...extra });
+
+test("the report lists each proposed ticket with a tick, as text, and a tick is sent with its round", () => {
+  const view = taskPage({ tab: "report" });
+  view.show(research({ round: 2, problem: "", items: [proposed({}), proposed({ title: "Warm it up", needs_owner: true, security_review: true, blocked_by: ["<b>Cache</b> the index", 12], ticked: false })] }));
+  const said = texts(view.panel());
+  for (const text of ["<b>Cache</b> the index", "Warm it up", "It is slow.", "Keep it.", "It is fast.", "a.py", "Size S · Needs the owner · Needs a security review",
+                      "<b>Cache</b> the index; #12"]) assert.ok(said.includes(text), `${text} in ${said.join(" | ")}`);
+  const [first, second] = [0, 1].map((index) => view.find(`proposal-2-${index}`));
+  assert.deepEqual([first.checked, second.checked], [true, false]);
+  first.checked = false;
+  first.props.on.change();
+  assert.deepEqual({ ...view.sent.at(-1) }, { command: "proposal", round: 2, index: 0, ticked: false });
+  view.log({ session: "", text: "" }); // drawn again before the deck has answered: the choice still shows
+  assert.equal(view.find("proposal-2-0").checked, false);
+  assert.ok(view.find("ticket-submit"), "the one issue from the whole report is still offered");
+});
+
+test("a research task with no list says so, one that supports no ticket says that, and other tasks say neither", () => {
+  const view = taskPage({ tab: "report" });
+  const said = (/** @type {any} */ proposals, report = "All done.") => { view.show(research(proposals, report)); return texts(view.panel()).join(" | "); };
+  assert.match(said({ round: 1, problem: "the session left no file", items: [] }), /handed back no list of tickets: the session left no file/);
+  assert.match(said({ round: 1, problem: "", items: [] }), /supports no ticket/);
+  assert.doesNotMatch(said(null), /Proposed tickets/);
+  assert.doesNotMatch(said(undefined), /Proposed tickets/);
+  // A session that wrote a list and no report: the list still has a tab, with nothing to copy or open an issue from.
+  assert.match(said({ round: 1, problem: "", items: [proposed({})] }, ""), /It is slow/);
+  assert.equal(view.find("ticket-submit"), null);
+});

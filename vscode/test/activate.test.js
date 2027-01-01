@@ -429,6 +429,38 @@ test("a New task form that loads when the deck has gone says so, and still shows
   assert.deepEqual(form.posted, [{ command: "init", projects: [], prefill: { prompt: "Fix it" }, sending: false }]);
 });
 
+test("ticks of proposals reach the deck one at a time, in order, and the page is drawn again once the last one is kept", async (t) => {
+  const row = { id: 7, title: "Look", project: "fund", kind_label: "Research", status: "Ready", state: "ready", tone: "good", needs_you: true, actions: [], updated: 1 };
+  const state = { tasks: [row], projects: [], runner: { slots: 1, in_use: 0, limits: {}, windows: [] }, deck: { version: "0.3.0", started: 1, pid: 1 } };
+  const items = [{ title: "A", ticked: true }, { title: "B", ticked: true }];
+  const detail = { ...row, proposals: { round: 1, problem: "", items } };
+  /** @type {any[]} */
+  const kept = [];
+  let open = 0;
+  const fake = fakeVscode({ remoteName: undefined, settings: DEFAULTS });
+  const { answer } = await activate(fake, t, "darwin", /** @type {any} */ (async (/** @type {string} */ route, /** @type {any} */ request) => {
+    if (route !== "/api/task/7/proposals") return Response.json(structuredClone(route === "/api/state" ? state : route === "/api/task/7" ? detail : {}));
+    assert.equal(++open, 1, "one at a time");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    open -= 1;
+    const sent = JSON.parse(request.body);
+    kept.push(sent);
+    if (sent.index === 1) return Response.json({ error: "No such proposal" }, { status: 409 });
+    items[sent.index].ticked = sent.ticked;
+    return Response.json({});
+  }));
+  await answer.sidebarMessage({ command: "openTask", id: 7 });
+  const page = fake.panels[fake.panels.length - 1];
+  await page.receive({ command: "ready" });
+  page.posted.length = 0;
+  const tick = (/** @type {number} */ index, /** @type {boolean} */ ticked) => answer.pageMessage(7, { command: "proposal", round: 1, index, ticked });
+  await Promise.all([tick(1, false), tick(0, false), tick(0, true), tick(0, false)]);
+  assert.deepEqual(kept.map((sent) => [sent.round, sent.index, sent.ticked]), [[1, 1, false], [1, 0, false], [1, 0, true], [1, 0, false]]);
+  assert.deepEqual(page.posted.map((message) => message.command), ["render", "problem"]);
+  assert.deepEqual(page.posted[0].page.task.proposals.items.map((/** @type {any} */ item) => item.ticked), [false, true]);
+  assert.match(page.posted[1].text, /No such proposal/);
+});
+
 for (const url of [null, 8770, ["http://127.0.0.1:8770"], { host: "127.0.0.1" }]) {
   test(`a finkydeck.url of ${JSON.stringify(url)} still activates, says once that it is refused, and sends nothing`, async (t) => {
     const fake = fakeVscode({ remoteName: undefined, settings: { ...DEFAULTS, url } });
