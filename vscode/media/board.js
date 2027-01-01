@@ -681,33 +681,43 @@
   // What a filter holds: nothing, one value or a list of them.
   const chosen = (key) => [filter()[key] || []].flat();
 
-  // The areas in the filter that this board does not offer now, which model.boardView leaves out of it.
-  const areasAside = () => chosen("area").filter((name) => !shown.view.area || (name && !shown.view.values.area.includes(name)));
+  // The filters that take several values, in their order under Filters, by what the board is said to have none of.
+  const LISTS = { kind: "kinds", priority: "priorities", milestone: "milestones", epic: "epics", area: "area field" };
 
-  // What the choice of cards with no area is called: never the name of one of the board's areas.
-  function noAreaName() {
+  // What this board has to choose from in one of them, "" last for the cards with none. Empty where it is not offered.
+  function offers(key) {
+    const { values, area } = shown.view;
+    const own = key === "epic" ? values.epic.map((e) => e.key) : values[key];
+    return own.length || (key === "area" && area) ? [...own, ""] : [];
+  }
+
+  // The values in the filter that this board does not offer now, which the model leaves out of it.
+  function aside(key) {
+    const offered = offers(key);
+    return chosen(key).filter((value) => !offered.includes(value));
+  }
+  const anyAside = () => Object.keys(LISTS).some((key) => aside(key).length);
+
+  // How a value is called: one the board does not have by what the filter keeps of it, and "" never by the name of
+  // one of the board's own.
+  function valueName(key, value) {
+    const { values } = shown.view;
+    if (key === "kind" && value) return KIND_NAMES[value] || value;
+    const epic = key === "epic" && values.epic.find((e) => e.key === value);
+    if (value) return epic ? `${epic.label} ${epic.title}` : value;
     // The page shows a run of spaces as one, so names that differ only there look the same.
-    const taken = new Set(shown.view.values.area.map((name) => name.replace(/\s+/g, " ").trim().toLowerCase()));
-    let label = "No area";
+    const taken = new Set(offers(key).map((name) => name.replace(/\s+/g, " ").trim().toLowerCase()));
+    let label = `No ${key}`;
     while (taken.has(label.toLowerCase())) label += " (not set)";
     return label;
   }
 
-  // The filters this board has choices for: { key, label, any, choices: [value, text] }. model.boardView sets a
-  // saved selection aside where its filter is left out here. One that is not among the choices is added to them,
-  // so that it still has a name and its selector is not blank. Area, which takes several, has none of those: see areasAside.
+  // The filters this board has choices for: { key, label, choices: [value, text] }, and `any` for the one that takes a
+  // single value.
   function offeredFilters() {
-    const { kind, priority, area, milestone, epic } = shown.view.values;
-    const offer = (key, label, any, choices, name = (value) => value) => ({ key, label, any, choices: choices.length
-      ? [...choices, ...chosen(key).filter((value) => !choices.some(([v]) => v === value)).map((value) => [value, name(value)])] : [] });
-    const kindName = (k) => KIND_NAMES[k] || k;
     return [
-      offer("assignee", "Assignee", "Anyone", [["me", shown.viewer ? `Me (${shown.viewer})` : "Me"], ["unassigned", "Unassigned"]]),
-      offer("kind", "Kind", "Any kind", kind.map((k) => [k, kindName(k)]), kindName),
-      offer("priority", "Priority", "Any priority", priority.map((p) => [p, p])),
-      offer("milestone", "Milestone", "Any milestone", milestone.map((m) => [m, m])),
-      offer("epic", "Epic", "Any epic", epic.map((e) => [e.key, `${e.label} ${e.title}`])),
-      { key: "area", label: "Area", many: true, choices: shown.view.area ? [...area.map((name) => [name, name]), ["", noAreaName()]] : [] },
+      { key: "assignee", label: "Assignee", any: "Anyone", choices: [["me", shown.viewer ? `Me (${shown.viewer})` : "Me"], ["unassigned", "Unassigned"]] },
+      ...Object.keys(LISTS).map((key) => ({ key, label: key[0].toUpperCase() + key.slice(1), any: "", choices: offers(key).map((value) => [value, valueName(key, value)]) })),
     ].filter((f) => f.choices.length);
   }
 
@@ -731,24 +741,40 @@
       return el("label", { class: "check", title: text }, box, el("span", { text }));
     });
     return el("div", { class: "field many", role: "group", "aria-label": label }, el("span", { "aria-hidden": "true", text: label }),
-      el("div", { class: "checks" }, boxes));
+      el("div", { class: "checks", "data-key": `checks-${key}` }, boxes));
   }
 
-  // Says which of the filter's areas do not apply here, so that more cards than were asked for have a reason.
+  // Renders with the filters scrolled where they were, so that several values can be ticked one after the other.
+  function keepScroll(render) {
+    const keys = ["filters-controls", ...Object.keys(LISTS).map((key) => `checks-${key}`)];
+    const tops = keys.map((key) => at(key)?.scrollTop || 0);
+    render();
+    keys.forEach((key, n) => {
+      const node = at(key);
+      if (node && tops[n]) node.scrollTop = tops[n];
+    });
+  }
+
+  // Says which of the filters' values do not apply here, so that more cards than were asked for have a reason.
   function asideNotice() {
-    const aside = areasAside();
-    if (!aside.length) return null;
-    const names = aside.map((name) => (name ? `"${name}"` : "No area"));
-    const text = !shown.view.area ? `This board has no area field, so the area filter is set aside: ${names.join(", ")}. `
-      : `This board has no area named ${names.join(" or ")} now, so the filter leaves ${aside.length === 1 ? "it" : "them"} out. `;
-    const forgetAreas = () => {
+    if (!anyAside()) return null;
+    const said = (key) => {
+      const gone = aside(key);
+      if (!gone.length) return "";
+      const names = gone.map((value) => (value ? `"${valueName(key, value)}"` : valueName(key, value)));
+      // The board's fields name every area and priority; the others are known from the cards that were read.
+      const lacks = shown.partial && key !== "area" && key !== "priority" ? "The cards read so far have no" : "This board has no";
+      return !offers(key).length ? `${lacks} ${LISTS[key]}, so the ${key} filter is set aside: ${names.join(", ")}. `
+        : `${lacks} ${key} named ${names.join(" or ")} now, so the filter leaves ${gone.length === 1 ? "it" : "them"} out. `;
+    };
+    const forget = () => {
       focusOn("filters");
-      setFilter({ area: chosen("area").filter((name) => !aside.includes(name)) });
+      setFilter(Object.fromEntries(Object.keys(LISTS).map((key) => [key, offers(key)]).map(([key, offered]) => [key, chosen(key).filter((value) => offered.includes(value))])));
     };
     return el("div", { class: "callout notice", "data-tone": "ask", role: "status" }, icon("info"), el("p", {},
       // Takes the focus, so that the arrow keys scroll many names: VS Code 1.90 does not give a scroller the focus by itself.
-      keyed(el("span", { class: "aside-text", tabindex: "0", role: "group", "aria-label": "Areas left out of the filter", text }), "area-aside-text"),
-      keyed(button("Remove from the filter", forgetAreas, { kind: "link" }), "area-aside")));
+      keyed(el("span", { class: "aside-text", tabindex: "0", role: "group", "aria-label": "Left out of the filters", text: Object.keys(LISTS).map(said).join("") }), "aside-text"),
+      keyed(button("Remove from the filters", forget, { kind: "link" }), "aside")));
   }
 
   // Moves the focus before a control that has it goes: keepFocus then carries it through the re-render.
@@ -828,9 +854,8 @@
 
   // The selections in force, one button each, which removes it. They show whether the controls do or not.
   function appliedFilters(offered) {
-    const aside = areasAside();
-    const applied = offered.flatMap(({ key, label, choices }) => chosen(key).filter((value) => key !== "area" || !aside.includes(value)).map((value) => (
-      { key, value, id: `applied-${key}-${value}`, text: `${label}: ${choices.find(([v]) => v === value)[1]}` })));
+    const applied = offered.flatMap(({ key, label, choices }) => chosen(key).flatMap((value) => choices.filter(([v]) => v === value))
+      .map(([value, text]) => ({ key, value, id: `applied-${key}-${value}`, text: `${label}: ${text}` })));
     return applied.map(({ key, value, id, text }, at) => {
       const remove = () => {
         const held = filter()[key];
@@ -878,10 +903,10 @@
     });
     const offered = offeredFilters();
     const applied = appliedFilters(offered);
-    const clear = f.q || f.needs || applied.length || areasAside().length ? keyed(button("Clear filters", () => {
+    const clear = f.q || f.needs || applied.length || anyAside() ? keyed(button("Clear filters", () => {
       focusOn("filters");
       clearTimeout(typing);
-      setFilter({ q: "", assignee: "", kind: "", priority: "", area: [], milestone: "", epic: "", needs: false });
+      setFilter({ q: "", assignee: "", kind: [], priority: [], area: [], milestone: [], epic: [], needs: false });
     }, { kind: "link" }), "filters-clear") : null;
     const synced = el("span", { title: shown.error || (shown.synced ? `Read from GitHub ${fullTime(shown.synced)}` : ""), "data-stale": shown.stale || null },
       shown.stale ? `Stale${shown.error ? `: ${shown.error}` : ""}` : shown.synced ? `Synced ${relTime(shown.synced)}` : "");
@@ -897,7 +922,7 @@
         doneHidden() ? el("span", { title: "Show done, under View, shows it again", text: `${doneName()} hidden` }) : null, synced,
         keyed(button("Refresh", () => send("refresh"), { kind: "icon", icon: "refresh" }), "refresh"),
         keyed(button("Open the board on GitHub", () => send("openProject"), { kind: "icon", icon: "link-external" }), "open-project")),
-      panel("filters", "Filters", offered.map((f) => (f.many ? filterChecks(f) : filterSelect(f)))), panel("view", "View", viewControls()),
+      panel("filters", "Filters", offered.map((f) => (f.any ? filterSelect(f) : filterChecks(f)))), panel("view", "View", viewControls()),
       applied.length ? el("div", { class: "applied-row", role: "group", "aria-label": "Applied filters" },
         el("div", { class: "applied-chips" }, applied), clear) : null);
   }
@@ -1118,7 +1143,7 @@
     // By readiness, a closed card is in the Done column whatever Status it has, so no Status is named.
     const name = v.filter.readiness ? "Done" : doneName();
     const said = `${count} epic${count === 1 ? "" : "s"} with every card ${shown.partial ? "read " : ""}in ${name}`;
-    const fold = count && (hidden || !v.filter.epic)
+    const fold = count && (hidden || !v.filter.epic.some((key) => offers("epic").includes(key)))
       ? el("div", { class: "lane-fold" }, el("span", { class: "muted", text: hidden ? `${said} ${count === 1 ? "is" : "are"} hidden` : said }),
           keyed(hidden ? button("Show done", () => { focusOn("view"); setFilter({ showDone: true }); }, { kind: "link" })
             : button(v.folded ? "Show" : "Hide", () => setFilter({ finished: !filter().finished }), { kind: "link" }), "lanes-finished"))
@@ -1140,7 +1165,7 @@
       zones = [];
       const v = shown.view;
       const body = v.lanes ? lanes(v) : [el("div", { class: "columns" }, v.columns.filter((c) => !c.hidden).map((c) => columnNode(c)))];
-      root.replaceChildren(...[
+      const drawn = [
         header(),
         problem ? el("div", { class: "callout error notice", role: "alert" }, icon("error"), el("p", { text: problem })) : null,
         // What the deck says of a board it read in part, such as one whose Priority the App may not read.
@@ -1152,14 +1177,15 @@
         // A new board with no cards still shows its columns, so the first issue can be added to one.
         el("main", { class: "board", "aria-label": shown.project.title, "data-compact": filter().compact || null }, v.total || v.columns.length ? body
           : el("div", { class: "empty-board" }, icon("project"), el("p", { text: "This board has no Status field yet. Add one to the project on GitHub, then refresh." }))),
-        drawer()].filter(Boolean));
+        drawer()].filter(Boolean);
+      keepScroll(() => root.replaceChildren(...drawn));
       root.setAttribute("aria-busy", "false");
       // A drawer's control that is gone, such as a run once its task began, leaves the keyboard on More. A card that
       // no longer needs you, on a board of those alone, leaves it on that toggle; one that went to a hidden column, on
-      // View; one that went to a collapsed band, on that band's toggle; and one given an area the filter leaves out, on
-      // Filters.
+      // View; one that went to a collapsed band, on that band's toggle; and one given an area or a priority the filter
+      // leaves out, on Filters.
     }, { otherwise: (node) => (String(node.dataset.key || "").startsWith("drawer-") && (at("drawer-more") || document.getElementById("drawer-close")))
-      || bandToggle(String(node.dataset.key || "").replace(/^card-/, "")) || (filter().needs ? at("needs") : doneHidden() ? at("view") : chosen("area").length ? at("filters") : null) });
+      || bandToggle(String(node.dataset.key || "").replace(/^card-/, "")) || (filter().needs ? at("needs") : doneHidden() ? at("view") : chosen("area").length || chosen("priority").length ? at("filters") : null) });
     settleMenu();
   }
 
