@@ -40,43 +40,55 @@ class Hook(BaseHTTPRequestHandler):
         self.server.got.append((self.path, self.headers["Content-Type"],
                                 json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
         self.send_response(self.server.answers.pop(0) if self.server.answers else 204)
+        if self.server.trickle:
+            return self.trickle()
         self.send_header("Location", "https://elsewhere.example.invalid/")
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    def trickle(self):
+        """Headers that keep coming, each well within a read's own timeout, until the other end gives up."""
+        self.flush_headers()
+        with contextlib.suppress(OSError):
+            for number in range(100):
+                self.wfile.write(f"X-{number}: more\r\n".encode())
+                time.sleep(0.05)
+            self.wfile.write(b"Content-Length: 0\r\n\r\n")
 
     def log_message(self, format, *args):
         pass
 
 
-class Wire(urllib.request.HTTPSHandler):
+class Wire(notify.Bounded):
     """Carries each HTTPS request to the local server."""
 
     def __init__(self, server):
         super().__init__()
-        self.server, self.calls = server, []
-
-    def https_open(self, req):
-        self.calls.append((req.host, req.timeout))
-        server = self.server
+        self.calls = []
 
         class Line(http.client.HTTPConnection):
             def connect(self):
                 self.sock, theirs = socket.socketpair()
+                self.sock.settimeout(self.timeout)
 
                 def answer():
-                    with theirs:
+                    with contextlib.suppress(OSError), theirs:
                         Hook(theirs, ("127.0.0.1", 50000), server)
                 threading.Thread(target=answer, daemon=True).start()
-        return self.do_open(Line, req)
+        self.connection = Line
+
+    def https_open(self, req):
+        self.calls.append((req.host, req.timeout))
+        return super().https_open(req)
 
 
 class NotifyTest(ProjectTest):
     def setUp(self):
         super().setUp()
         config.make_home()
-        self.hook = SimpleNamespace(got=[], answers=[])
-        self.wire, opener = Wire(self.hook), notify.opener
-        for name, stand_in in (("opener", lambda: opener(self.wire)), ("RETRY_AFTER", 0)):
+        self.hook = SimpleNamespace(got=[], answers=[], trickle=False)
+        self.wire = Wire(self.hook)
+        for name, stand_in in (("Bounded", lambda: self.wire), ("RETRY_AFTER", 0)):
             patcher = patch.object(notify, name, stand_in)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -180,6 +192,30 @@ class NoticeTest(NotifyTest):
                 self.assertEqual(entry.keys() - {"event"}, ENTRY)
                 self.assertEqual(entry["title"], "Sort prices «redacted:github»")
 
+    def test_a_title_is_cut_at_a_path_into_a_worktree_in_a_notice_and_in_a_digest(self):
+        self.poll()
+        self.settings(digest_at="18:00")
+        self.digest(2026, 3, 1, 12)
+        trees = self.repo / ".claude" / "worktrees"
+        spaced = config.HOME.parent / "My Projects" / "shop"
+        self.cfg["projects"]["other"] = self.cfg["projects"]["demo"] | {"path": str(spaced)}
+        titles = [f"Fix {trees / 'deck-1' / 'prices.py'} today", f"Fix {trees / 'deck-1' / 'My Files' / 'prices.py'}",
+                  f"Fix {spaced / '.claude' / 'worktrees' / 'deck-9' / 'prices.py'}", "Fix .claude/worktrees/deck-1/prices.py",
+                  "Fix (/elsewhere/.claude/worktrees/deck-2/prices.py)", f"Fix {'x' * 190} {trees / 'deck-1' / 'prices.py'}"]
+        for title in titles:
+            self.add(title, state="held")
+        elsewhere = self.add("Fix it", state="held", worktree=str(config.HOME.parent / "own tree"))
+        tasks.save(elsewhere | {"title": f"Fix {config.HOME.parent / 'own tree' / 'prices.py'}"})
+        self.add("Ignore .claude/worktrees in the search", state="held")
+        sent = self.poll()
+        body, = self.digest(2026, 3, 1, 19)
+        for entries in (sent, body["held"]):
+            found = [entry["title"] for entry in entries]
+            self.assertEqual(found[:5], ["Fix «path»"] * 4 + ["Fix «path»"])
+            self.assertEqual(found[6:], ["Fix «path»", "Ignore .claude/worktrees in the search"])
+        for private in ("prices", "deck-1", "deck-9", "Projects", "Files", "own tree", str(trees)):
+            self.assertNotIn(private, json.dumps([sent, body], ensure_ascii=False))
+
     def test_only_the_events_the_setting_names_are_sent_and_a_later_change_announces_no_old_one(self):
         self.poll()
         self.settings(events=["held"])
@@ -209,6 +245,36 @@ class NoticeTest(NotifyTest):
         tasks.save(task)
         self.assertEqual(len(self.poll()), 1)
 
+    def test_a_hold_is_a_hold_while_the_question_its_session_asked_is_still_kept(self):
+        self.poll()
+        self.settings(events=["held"], digest_at="18:00")
+        self.digest(2026, 3, 1, 12)
+        task = self.add(state="working", waiting="input needed", waiting_since=at(2026, 3, 1, 11))
+        self.assertEqual(self.poll(), [])
+        tasks.save(task | {"state": "held", "held_from": "working"})
+        self.assertEqual([(body["event"], body["reason"]) for body in self.poll()], [("held", "Held while it worked")])
+        body, = self.digest(2026, 3, 1, 19)
+        self.assertEqual((len(body["held"]), body["waiting"]), (1, []))
+
+    def test_a_retry_that_is_held_again_between_two_looks_is_announced(self):
+        self.poll()
+        task = self.add(state="held", held_from="working", reason="x")
+        self.assertEqual(len(self.poll()), 1)
+        tasks.retry(self.cfg, task)
+        self.assertEqual(task["state"], "queued")
+        tasks.save(task | {"state": "held", "held_from": "queued", "reason": "x"})
+        self.assertEqual([body["reason"] for body in self.poll()], ["Held while it started"])
+        tasks.save(tasks.get(task["id"]) | {"note": "x"})
+        self.assertEqual(self.poll(), [])  # the same hold, saved again
+
+    def test_a_retry_refused_at_once_is_a_new_hold(self):
+        self.poll()
+        task = self.add(state="held", held_from="reviewing", reason="x")
+        self.assertEqual(len(self.poll()), 1)
+        with patch.object(tasks, "begin_review", lambda _, held: held.update(state="held", held_from="reviewing")):
+            tasks.retry(self.cfg, task)
+        self.assertEqual(len(self.poll()), 1)
+
     def test_a_stopping_deck_leaves_what_it_did_not_send_for_its_next_start(self):
         self.poll()
         self.add(state="held")
@@ -231,6 +297,28 @@ class DeliveryTest(NotifyTest):
         self.assertEqual(self.poll(), [])
         self.assertEqual(tasks.get(task["id"]), task)
         self.assertEqual(self.said.getvalue(), "The notice for task #2 was not delivered: HTTP 503\n")
+
+    def test_an_address_removed_or_replaced_before_the_retry_gets_no_second_try(self):
+        self.poll()
+        for change in (notify.drop, lambda: notify.keep("https://other.example.invalid/in")):
+            notify.keep(ADDRESS)
+            self.hook.answers = [500]
+            self.add(state="ready")
+            waited = SimpleNamespace(is_set=lambda: False, wait=lambda _, change=change: change())
+            with patch.object(self, "stop", waited):
+                self.assertEqual(len(self.poll()), 1)
+        self.assertEqual({host for host, _ in self.wire.calls}, {"hooks.example.invalid"})
+        self.assertEqual(self.said.getvalue().count("HTTP 500"), 2)
+
+    def test_an_answer_that_trickles_in_past_the_timeout_is_given_up_on(self):
+        self.poll()
+        self.hook.trickle = True
+        self.add(state="ready")
+        began = time.monotonic()
+        with patch.object(notify, "TIMEOUT", 0.3):
+            self.poll()
+        self.assertLess(time.monotonic() - began, 3)  # both tries; each answer would take 5 seconds
+        self.assertIn("was not delivered: TimeoutError", self.said.getvalue())
 
     def test_a_redirect_is_not_followed(self):
         self.poll()
@@ -316,6 +404,29 @@ class DigestTest(NotifyTest):
     @staticmethod
     def stamp(text):
         return datetime.datetime.fromisoformat(text).timestamp()
+
+    def test_a_time_moved_later_after_the_day_s_digest_sends_no_second_one_that_day(self):
+        self.settings(digest_at="09:00")
+        self.digest(2026, 3, 1, 8)
+        self.assertEqual(len(self.digest(2026, 3, 1, 9)), 1)
+        self.settings(digest_at="18:00")
+        self.assertEqual(self.digest(2026, 3, 1, 12), [])
+        self.assertEqual(self.digest(2026, 3, 1, 18), [])
+        self.settings(digest_at="")
+        self.digest(2026, 3, 1, 19)
+        self.settings(digest_at="20:00")
+        self.digest(2026, 3, 1, 19, 30)
+        self.assertEqual(self.digest(2026, 3, 1, 20), [])
+        self.assertEqual(len(self.digest(2026, 3, 2, 20)), 1)
+
+    def test_a_time_moved_later_keeps_what_the_next_digest_covers(self):
+        self.settings(digest_at="09:00")
+        self.digest(2026, 3, 1, 8)
+        self.digest(2026, 3, 1, 9)
+        self.settings(digest_at="18:00")
+        self.digest(2026, 3, 1, 18)
+        body, = self.digest(2026, 3, 2, 18)
+        self.assertEqual(self.stamp(body["since"]), at(2026, 3, 1, 9))
 
     def test_a_digest_missed_while_the_deck_was_off_goes_once_at_its_next_start(self):
         self.settings(digest_at="18:00")
