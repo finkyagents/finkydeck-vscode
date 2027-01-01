@@ -75,10 +75,12 @@ queued. Save anything you want from a job's temporary folder before you merge.
 
 **Reject** stops the task's lint run, its tests or its review too, with what each started. A run stopped so leaves no
 result. Each is given up to 5 seconds to be gone, one after the other, so with tests beside a review the answer can take
-10. Then the deck removes the worktree, also when a process still runs.
+10. Then the deck tries to remove the worktree, also when a process still runs. It can fail to, as on Windows while a
+process holds a file there open: **Reject** then answers with an error, the task is not *Rejected*, and it keeps its slot
+while the process runs. Choose **Reject** again once that process has ended.
 
 The task's slot is free only once those processes are gone, so the next task never starts beside them. When one could not
-be stopped, the task is *Rejected*, its status names the process group that still runs, and it keeps its slot until that
+be stopped and the worktree is gone, the task is *Rejected*, its status names the process group that still runs, and it keeps its slot until that
 group ends, also after the deck restarts. The same holds for a test run the deck stopped earlier, when its review sent the
 work back, if a process of it still runs at the time of the **Reject**. Such a process is most often stuck in the system,
 as on a network disk that does not answer: clear that, or restart the machine, to free the slot sooner.

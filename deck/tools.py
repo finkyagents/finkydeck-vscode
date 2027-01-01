@@ -75,6 +75,7 @@ class Run:
     def __init__(self):
         self.children: dict[subprocess.Popen, float] = {}
         self.releases: list[Callable[[], None]] = []
+        self.killed: set[subprocess.Popen] = set()  # the commands a timeout has killed
 
 
 RUNS: dict[str, Run] = {}  # by the path of the result it will leave; read and changed with CHILDREN_LOCK held
@@ -94,7 +95,7 @@ def spawn(args, cwd=None, timeout=60, env=None, during=None, **output):
             raise Stopping("The deck is stopping" if STOPPING.is_set() else "The deck stopped this run")
         options = dict(cwd=folder_of(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE, **output)
-        if during and (not review or can_reserve(args, env, output.get("pass_fds"))):
+        if during and (not review or can_reserve(args, options["cwd"], env, output.get("pass_fds"))):
             child, release = system.start_reserved(args, **options)
             during.releases.append(release)
         else:
@@ -108,6 +109,8 @@ def spawn(args, cwd=None, timeout=60, env=None, during=None, **output):
     except subprocess.TimeoutExpired:
         with CHILDREN_LOCK:
             end_group(child, system.KILL)
+            if during:  # the kill ends what holds its group's id too, so once reaped that id can be a stranger's
+                during.killed.add(child)
         try:
             out, err = child.communicate(timeout=5)
         except subprocess.TimeoutExpired as late:
@@ -131,12 +134,21 @@ def spawn(args, cwd=None, timeout=60, env=None, during=None, **output):
     return subprocess.CompletedProcess(args, child.returncode, out, err)
 
 
-def can_reserve(args, env, pass_fds):
+def found_from(name, cwd, env):
+    """Whether a command that starts in the folder `cwd` with `env` finds `name`: a relative entry of its PATH, and a
+    relative `name`, are taken from there, not from the deck's folder. A path may hold a colon, so no PATH is made of
+    these: each file is asked for."""
+    start = Path(cwd or "").absolute()
+    folders = os.get_exec_path(env) if Path(name).name == name else [""]
+    return any(shutil.which(str(start / folder / name)) for folder in folders)
+
+
+def can_reserve(args, cwd, env, pass_fds):
     """Whether a review's command can start with its group's id reserved (system.start_reserved). The shell that does it
     would hide that a command is not installed, and takes a descriptor that one given descriptors may need."""
     if system.WINDOWS:  # no shell: the job holds the id
         return True
-    return not pass_fds and shutil.which(args[0], path=os.pathsep.join(os.get_exec_path(env))) is not None
+    return not pass_fds and found_from(args[0], cwd, env)
 
 
 def list_children():
@@ -210,11 +222,14 @@ def stop_run(result, wait=5):
             return None
         run.stopped = True
         children = {child: began for child, began in run.children.items() if system.group_alive(child.pid)}
-        for child in children:  # with the lock held: spawn neither adds to the list nor lets go of a command meanwhile
+        # With the lock held: spawn neither adds to the list nor lets go of a command meanwhile
+        for child in children.keys() - run.killed:  # a timed-out command has had its kill, and its id may not be its own
             end_group(child, system.KILL)
     deadline = time.monotonic() + wait
     while (left := [child for child in children if system.group_alive(child.pid)]) and time.monotonic() < deadline:
         time.sleep(0.02)
+    # A timed-out command's id may be a stranger's by now, which still_runs tells by when its leader began
+    left = [child for child in left if child not in run.killed or still_runs({"pid": child.pid, "began": children[child]})]
     UNSTOPPED.extend(left)
     return [{"pid": child.pid, "began": children[child]} for child in left]
 
@@ -298,9 +313,8 @@ def cannot_start(name: str, cwd=None, env=None):
     path = os.pathsep.join(folders)
     if system.WINDOWS:  # a relative or empty entry names a folder from where the deck runs
         found = shutil.which(name, path=os.pathsep.join(str(Path(folder)) for folder in folders))
-    else:  # from where the command runs, whose path may hold a colon: so no PATH is made of these, each file is asked for
-        start = Path(cwd or "").absolute()
-        found = any(shutil.which(str(start / folder / name)) for folder in folders)
+    else:
+        found = found_from(name, cwd, env)
     if Path(name).name != name or found:
         return redact(f"`{name}` cannot start: it, or the program its first line names, is not there. Install it again")
     log_searched(name, path)

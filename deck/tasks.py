@@ -595,10 +595,12 @@ def stop_runs(task):
 
 def stop_tests_beside(task):
     """Stop the round's tests where they still run, before the task goes on without them; whether they did. What could not
-    be stopped is noted on the task, for a later Reject to count (stop_runs): by then another round's tests are asked for."""
+    be stopped is noted on the task, for a later Reject to count (stop_runs): by then another round's tests are asked for.
+    The note is saved at once, into the record as it was: the deck may end before the rest of this step is saved."""
     left = tools.stop_run(tests_file(task))
     if left:
         task["outlived"] = task.get("outlived", []) + [command | {"of": "tests"} for command in left]
+        save(read(folder(task) / "task.json") | {"outlived": task["outlived"]})
     return left is not None
 
 
