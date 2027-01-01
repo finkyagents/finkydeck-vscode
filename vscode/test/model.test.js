@@ -1161,8 +1161,15 @@ test("every epic a board can offer stays ticked and applied, the first ticked to
   const epic = rows.map((_, n) => `o/fund#${n + 1}`);
   const view = model.boardView(rows, { epic }, { fields });
   assert.deepEqual([view.filter.epic.length, view.shown], [501, 501]);
-  // A board is read up to 5,000 items, each of which can be an epic and name another as its parent; and No epic.
-  assert.equal(model.boardFilter({ epic: [...Array.from({ length: 10000 }, (_, n) => `o/fund#${n}`), ""] }).epic.length, 10001);
+});
+
+test("the epics ticked on other boards do not push a board's own out of the tab's filter", () => {
+  const rows = [card(1, under(1)), card(2)];
+  // A tab carries its ticks from board to board: after this board's one, 4,000 on each of two others and 2,002 on a third.
+  const epic = ["o/fund#1", ...Array.from({ length: 10002 }, (_, n) => `o/other#${n + 1}`)];
+  const message = model.boardMessage({ command: "filter", filter: { epic } }, { rows, fields, filter: {} });
+  const view = model.boardView(rows, message.filter, { fields });
+  assert.deepEqual([view.filter.epic.length, view.shown], [10003, 1]);
 });
 
 test("finished epics fold unless the filter names an epic that the board has", () => {
