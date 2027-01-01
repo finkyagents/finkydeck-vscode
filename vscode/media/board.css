@@ -27,10 +27,13 @@ body { background: var(--vscode-editor-background); overflow: hidden; }
 .check { display: flex; align-items: center; gap: var(--space-3); min-height: 26px; cursor: pointer; }
 .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--vscode-checkbox-background, var(--vscode-focusBorder)); }
 .check input:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
-/* A filter's checkboxes over the panel's whole width. A field of many options scrolls, so that the cards keep their room;
-   its padding leaves the first checkbox's outline whole. */
-.field.many { grid-column: 1 / -1; min-width: 0; }
-.checks { display: flex; flex-wrap: wrap; gap: 0 var(--space-5); margin: 0 -3px; padding: 0 3px; max-height: 84px; overflow-y: auto; }
+/* The filters side by side where there is room. A field of many options scrolls, and so do the filters together, so that
+   the cards keep their room; the padding leaves a control's outline whole. */
+.controls.filters { grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: var(--space-3) var(--space-5);
+                    max-height: 40vh; margin: -3px -3px 0; padding: 3px; overflow-y: auto; }
+.filters select { max-width: 220px; }
+.field.many { min-width: 0; align-content: start; }
+.checks { display: flex; flex-wrap: wrap; gap: 0 var(--space-5); margin: -3px; padding: 3px; max-height: 90px; overflow-y: auto; }
 .checks .check { min-width: 0; }
 .checks .check span { overflow-wrap: anywhere; }
 .applied-row { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center; min-width: 0; }
