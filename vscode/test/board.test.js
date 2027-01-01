@@ -1109,20 +1109,22 @@ test("a card with no readiness label, or a parked one, still says what a GitHub 
   assert.match(board.at("card-PVTI_4").textContent, /Blocked · 1 unreadable/);
 });
 
-test("a blocked ticket is told to wait for a merge only when its Blocked by line lets one move it", async (t) => {
+test("a blocked ticket is told to wait for a merge only when its line or a link lets one move it", async (t) => {
   const blocked = (/** @type {object[]} */ blockers) => ({ state: "blocked", blockers, batch: false, why: "" });
   const closed = (/** @type {string[]} */ sources, /** @type {string | null} */ repo = null) => ({ repo, number: 9, state: "CLOSED", sources });
   const titles = async (/** @type {object[]} */ blockers) => {
     const board = await epicTab(t, [epicRows[0], { ...epicRows[1], flow: blocked(blockers) }]);
     return board.at("card-PVTI_2").within().map((/** @type {any} */ node) => node.attributes.title || "").join("\n");
   };
-  // No line, or the last link removed; links only; and a line naming another repository, which a merge does not read.
-  for (const blockers of [[], [closed(["github"])], [closed(["line"], "other/repo")]]) {
+  // No line, or the last link removed; and another repository's issue that only the line names, whose state a merge does not read.
+  for (const blockers of [[], [closed(["line"], "other/repo")], [closed(["line", "github"]), closed(["line"], "other/repo")]]) {
     const said = await titles(blockers);
     assert.match(said, /blocked label still needs to change/);
     assert.doesNotMatch(said, /next merge/);
   }
-  assert.match(await titles([closed(["line", "github"])]), /moves it to ready after the next merge/);
+  for (const blockers of [[closed(["line"])], [closed(["github"])], [closed(["line", "github"], "other/repo"), closed(["line"])]]) {
+    assert.match(await titles(blockers), /moves it to ready after the next merge/);
+  }
 });
 
 test("an epic's card and drawer start its ready tickets as one confirmed batch, once however often they are pressed", async (t) => {

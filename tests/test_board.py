@@ -863,6 +863,35 @@ class BoardTest(ProjectTest):
         self.assertEqual({number: (rows[number]["flow"]["untracked"], rows[number]["flow"].get("unreadable")) for number in (14, 20, 21)},
                          {14: ([], None), 20: ([], 1), 21: (["Work with no ticket yet"], None)})
 
+    def test_a_merge_marks_ready_only_what_the_boards_own_check_then_starts(self):
+        self.widgets()
+        ours, site = "acme/widgets", "acme/site"
+        self.github.issue(40, "Merged", state="CLOSED", status="Done")
+        self.github.issue(50, "Open")
+        self.ticket(11, "#40")
+        self.ticket(12, "#40", (ours, 50, "OPEN"))
+        self.ticket(13, "nothing", (site, 5, "CLOSED"))
+        self.ticket(14, "#40", (site, 6, "OPEN"))
+        self.ticket(15, "#40", None)
+        self.ticket(16, "acme/site#5")
+        tickets = {number: self.github.items[f"PVTI_{number}"]["content"] for number in range(11, 17)}
+        for number, content in tickets.items():
+            content["labels"]["nodes"][1] = {"name": "blocked"}
+            self.fake.blocked_rows.append({"number": number, "body": content["body"], "labels": content["labels"]["nodes"], "author_association": "OWNER"})
+        task = tasks.add(self.cfg, "widgets", "dev", "Build it", "Work the issue", issue=40)
+        task.update(state="merged", unblock="pending", unblock_since=time.time())
+        tasks.unblock(self.cfg, task)
+        self.assertEqual((task["unblock"], task["unblocked"]), ("done", [11, 13]))
+        for number in task["unblocked"]:
+            tickets[number]["labels"]["nodes"][1] = {"name": "ready-for-agent"}
+        board.viewer()
+        flows = {number: self.rows()[number]["flow"] for number in tickets}
+        self.assertEqual([number for number, flow in flows.items() if flow["batch"]], [11, 13])
+        # The card of each one left blocked names what holds it.
+        self.assertEqual({number: [(b["number"], b["state"]) for b in flow["blockers"] if b["state"] != "CLOSED"] or flow.get("unreadable")
+                          for number, flow in flows.items() if not flow["batch"]},
+                         {12: [(50, "OPEN")], 14: [(6, "OPEN")], 15: 1, 16: [(5, None)]})
+
     def test_a_blocker_reopened_since_its_card_was_read_holds_back_a_ticket_read_again(self):
         self.widgets()
         self.github.issue(5, "Closed", state="CLOSED", status="Done")
