@@ -1010,16 +1010,24 @@ def blockers_in(row, states):
     return found
 
 
+def holds(row, states):
+    """What a ticket's Blocked by line and its links on GitHub name, for waiting: blockers (blockers_in); untracked, the
+    line's entries with no reference, work that has no ticket yet or is the owner's own; unreadable, only when there are
+    some: how many links name an issue that GitHub does not show."""
+    found = {"blockers": blockers_in(row, states),
+             "untracked": [entry["text"][:200] for entry in row.get("blocked_by") or [] if not entry["refs"]]}
+    unreadable = sum(not link["number"] for link in row.get("links") or ())
+    return found | ({"unreadable": unreadable} if unreadable else {})
+
+
 def flow(cfg, row, task, states):
     """Where an open ticket stands, for its card and its epic's Run ready. A closed issue is no ticket and says
     only that it does not wait for the owner, {"needs_owner": False}. None for anything else (an epic, a
     pull request, a draft). An open ticket's:
 
     state: parked, blocked or ready, from its labels ("" when it has none of them); guarded: it carries
-    the guarded label; needs_owner: it carries the owner label, whatever its state; blockers: the
-    issues its Blocked by line and its links on GitHub name (blockers_in); untracked: the line's entries
-    with no reference, work that has no ticket yet or is the owner's own; unreadable, only when there are
-    some: how many links name an issue that GitHub does not show; batch: Run ready on
+    the guarded label; needs_owner: it carries the owner label, whatever its state; blockers,
+    untracked and unreadable: what its Blocked by line and its links on GitHub name (holds); batch: Run ready on
     its epic starts it; why: why it does not, in words for you, or None when it does (see refusal)."""
     if row.get("type") != "ISSUE" or (row.get("sub") or {}).get("total"):
         return None
@@ -1028,12 +1036,7 @@ def flow(cfg, row, task, states):
     labels, names = set(row.get("labels") or ()), cfg["labels"]
     state = ("parked" if names["parked"] in labels else "blocked" if names["blocked"] in labels
              else "ready" if names["ready"] in labels else "")
-    found = {"state": state, "guarded": names["guarded"] in labels, "needs_owner": names["owner"] in labels,
-             "blockers": blockers_in(row, states),
-             "untracked": [entry["text"][:200] for entry in row.get("blocked_by") or [] if not entry["refs"]]}
-    unreadable = sum(not link["number"] for link in row.get("links") or ())
-    if unreadable:
-        found["unreadable"] = unreadable
+    found = {"state": state, "guarded": names["guarded"] in labels, "needs_owner": names["owner"] in labels} | holds(row, states)
     why = refusal(cfg, row, task, found)
     return found | {"batch": why is None, "why": why}
 

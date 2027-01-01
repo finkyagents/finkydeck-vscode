@@ -285,13 +285,13 @@ The labels the deck reads on issues and writes to them.
 |---|---|---|
 | `labels.blocked` | `blocked` | An issue that waits on others; Run refuses it |
 | `labels.parked` | `parked` | An issue set aside; Run refuses it |
-| `labels.ready` | `ready-for-agent` | A ticket that is ready to start. The deck adds it to a blocked ticket after a merge, once the issues of its `**Blocked by:**` line have all closed; [Run ready](board.md#run-ready-and-keep-going) still waits on the ones GitHub's own **Blocked by** links name |
+| `labels.ready` | `ready-for-agent` | A ticket that is ready to start. The deck adds it to a blocked ticket after a merge, once the issues that its `**Blocked by:**` line and GitHub's own **Blocked by** links name have [all closed](board.md#what-the-deck-writes-to-github) |
 | `labels.guarded` | `guarded` | A ticket a person should start; Run ready and Keep going leave it to its own Run |
 | `labels.research` | `kind:research` | A research issue |
 | `labels.implementation` | `kind:implementation` | An implementation issue, run as development |
 | `labels.spike` | `kind:spike` | A spike, run as development |
 | `labels.decision` | `kind:decision` | A decision for the owner |
-| `labels.owner` | `needs-owner-decision` | A decision whose `**Fed by:**` issues have all closed; the deck adds it after a merge |
+| `labels.owner` | `needs-owner-decision` | A decision whose `**Fed by:**` issues and blockers have all closed; the deck adds it after a merge |
 | `labels.section` | `section:` | The prefix of a research epic's section label, such as `section:C` |
 | `labels.keep_open` | `["epic"]` | A parent issue you close yourself. The deck [closes any other](board.md#parents-close-with-their-last-sub-issue) once its sub-issues are all completed, but never one with a section label |
 

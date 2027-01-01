@@ -384,8 +384,17 @@ Only the writes behind Run, Write spec, Create issue, Move, Priority, Accept, Me
 [area](#a-tickets-area) when you set or clear it on the board or through [the API](api.md#the-board), the
 Status updates that follow a task, and after a merge, or `deck parents --close`, the
 [parents it finished](#parents-close-with-their-last-sub-issue), closed with a comment, and the labels of what it unblocked:
-a blocked research, implementation or spike ticket whose `**Blocked by:**` issues have all closed gets the
-`ready` label, and a blocked decision whose `**Fed by:**` issues have all closed gets the `owner` label.
-These labels follow the lines alone: a ticket that gets the `ready` label while an issue GitHub links still blocks it stays
-blocked on the board, and one that only GitHub's links block keeps the `blocked` label until you change it.
+a blocked research, implementation or spike ticket whose [blockers](#columns-cards-and-filters), from its `**Blocked by:**`
+line and from GitHub's **Blocked by** links, have all closed gets the `ready` label. A blocked decision needs a
+`**Fed by:**` line: it gets the `owner` label once the issues on that line and its blockers have all closed.
+
+A merge takes the state of another repository's issue from GitHub's link. So a ticket keeps the `blocked` label, until you
+change it, when only its line names such an issue, when its line has an entry with no issue number, or when GitHub links an
+issue the deck cannot read. One whose last blocker you removed keeps it too, as it then names none. When GitHub does not
+answer for the links, no ticket moves, and the deck tries again for `unblock_give_up_minutes`.
+
+For an issue of the ticket's own repository the merge asks GitHub, so it need not be on the board. Run ready
+[does need that](#run-ready-and-keep-going) of one only the line names: such a ticket gets the `ready` label and still shows
+as blocked.
+
 Worker sessions are told not to push. A command task writes whatever its own skill writes.

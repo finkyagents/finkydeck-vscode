@@ -118,13 +118,13 @@
   // Whether a GitHub link holds a ticket back, which the card says whatever the ticket's label.
   const linkHolds = (flow) => !!flow.unreadable || openBlockers(flow).some((b) => (b.sources || []).includes("github"));
 
-  // A merge moves a ticket's labels for its Blocked by line alone, and only when that line names issues of the
-  // ticket's own repository.
+  // A merge moves a ticket's labels once every blocker is closed. It reads the state of another repository's issue from
+  // GitHub's link alone, so one that only the line names keeps the label, and so does a ticket with no blocker left.
   function unblockedText(flow) {
-    const line = (flow.blockers || []).filter((b) => !b.sources || b.sources.includes("line"));
-    return line.length && line.every((b) => !b.repo)
+    const blockers = flow.blockers || [];
+    return blockers.length && blockers.every((b) => !b.repo || (b.sources || []).includes("github"))
       ? "Its blockers are closed; the deck moves it to ready after the next merge"
-      : "Its blockers are closed, but the blocked label still needs to change: no Blocked by line lets a merge do it";
+      : "Its blockers are closed, but the blocked label still needs to change: no Blocked by line or GitHub link lets a merge do it";
   }
 
   function blockedText(flow, short) {
