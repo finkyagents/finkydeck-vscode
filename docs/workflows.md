@@ -34,7 +34,7 @@ skips that step. Only development tasks are linted. The deck pushes nothing befo
 | Held | Something needs a person; the reason is shown, most often with the command that fixes it | **Retry** once it is fixed; **Reject**. Work held because [the environment of its lint or test run failed](#when-the-environment-fails) can also be sent back |
 | PR open | The deck follows the pull request's checks, and whether it conflicts with its base | **Merge**; **Resolve** a conflict; **Fix checks** |
 | Merged | The pull request merged | **Cut tickets** on a spec, when the project names a tickets skill |
-| Rejected | You rejected the task, or its pull request was closed without a merge | Nothing more: the branch is still there |
+| Rejected | You rejected the task, or its pull request was closed without a merge. [A lint run, tests or a review under way](#rejecting-work-under-way) were stopped | Nothing more: the branch is still there |
 | Closed | You closed a task that had replied | Nothing more |
 
 In the sidebar a task's row shows **Attach**, where its session can be opened, and one next step, such as **Accept**,
@@ -70,6 +70,18 @@ What sends work back to the worker, and how often, is in [Revision rounds](#revi
 After a merge the deck also removes the temporary files of the task's finished Claude Code jobs, those of earlier
 rounds included. It keeps the jobs' records and transcripts, and skips a job that still has work in progress or
 queued. Save anything you want from a job's temporary folder before you merge.
+
+### Rejecting work under way
+
+**Reject** stops the task's lint run, its tests or its review too, with what each started, before it removes the
+worktree. A run stopped so leaves no result. The task's slot is free only once those processes are gone, so the next task
+never starts beside them. That takes a moment; after 5 seconds the deck waits no longer. The task is then *Rejected*, its
+status names the process group that still runs, and it keeps its slot until that group ends, also after the deck restarts.
+Such a process is most often stuck in the system, as on a network disk that does not answer: clear that, or restart the
+machine, to free the slot sooner.
+
+The deck finds what a command started by its process group. A process that left the group, as a daemon does, is neither
+stopped nor counted.
 
 ### Once the pull request is open
 

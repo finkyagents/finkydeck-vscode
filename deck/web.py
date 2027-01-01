@@ -411,14 +411,14 @@ def waiting_for(task):
 def status(task):
     """The one line that says where a task stands, and its tone."""
     state = task["state"]
+    if left := tasks.unstopped(task):
+        return "warn", f"{tasks.state_label(task)}, but the deck could not stop {left}; the task keeps its slot until that ends"
     if tasks.waiting(task):
         return "warn", waiting_for(task)
     if state == "working" and task.get("rate_limited"):
         return "warn", f"Rate limited: {task['rate_limited'].rstrip('.')}; the deck wakes it after the reset"
     if state == "held":
         return "warn", f"Held: {task.get('reason') or 'see the task'}"
-    if state == "answered":
-        return "good", tasks.state_label(task)
     if state == "ready":
         return ready_status(task)
     if state == "pr_open":

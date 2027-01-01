@@ -67,42 +67,48 @@ def read_so_far(data, output):
 
 
 class Run:
-    """A test or lint run under way, for stop_tests: its commands, and whether it was stopped. Each command's group id
-    stays its own until the run ends (system.start_reserved), so what an ended command left running is still found."""
+    """A test run, lint run or review under way, for stop_run: its commands, each with when it began, and whether it was
+    stopped. The group id of a test or lint run's command stays its own until the run ends (system.start_reserved), so
+    what an ended command left running is still found. A review's command is listed only until it ends."""
     stopped = False
 
     def __init__(self):
-        self.children: list[subprocess.Popen] = []
+        self.children: dict[subprocess.Popen, float] = {}
         self.releases: list[Callable[[], None]] = []
 
 
 RUNS: dict[str, Run] = {}  # by the path of the result it will leave; read and changed with CHILDREN_LOCK held
+REVIEW = threading.local()  # `during`: the Run of the review this thread carries out, which every command it runs is part of
+# The commands a stop could not end. Kept, so that on Windows the job of each is still found by its name (system.group_alive).
+UNSTOPPED: list[subprocess.Popen] = []
 
 
 def spawn(args, cwd=None, timeout=60, env=None, during=None, **output):
     """Run a command to its end, as subprocess.run(capture_output=True) does, in folder_of(cwd) and a process group of
     its own, so a timeout or the deck stopping ends the command and whatever it started (stop_children). `during` is
-    the Run it is part of, which stop_tests can stop alone."""
+    the test or lint Run it is part of, which stop_run can stop alone; a command of a review is part of that review's."""
+    reserved, during = during is not None, during or getattr(REVIEW, "during", None)
     with CHILDREN_LOCK:
         if STOPPING.is_set() or (during and during.stopped):
             raise Stopping("The deck is stopping" if STOPPING.is_set() else "The deck stopped this run")
         options = dict(cwd=folder_of(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE, **output)
-        if during:
+        if during and reserved:
             child, release = system.start_reserved(args, **options)
-            during.children.append(child)
             during.releases.append(release)
-        else:
+        else:  # a review's too: a shell before it, as start_reserved puts, would hide that an agent is not installed
             child = system.start_group(args, **options)
         CHILDREN[child] = time.time()
+        if during:
+            during.children[child] = CHILDREN[child]
         list_children()
     try:
         out, err = child.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         with CHILDREN_LOCK:
             end_group(child, system.KILL)
-            if during:  # once the command is reaped its group's id can be a stranger's, so stop_tests must not have it
-                during.children.remove(child)
+            if during:  # once the command is reaped its group's id can be a stranger's, so stop_run must not have it
+                during.children.pop(child, None)
         try:
             out, err = child.communicate(timeout=5)
         except subprocess.TimeoutExpired as late:
@@ -116,6 +122,8 @@ def spawn(args, cwd=None, timeout=60, env=None, during=None, **output):
     finally:
         with CHILDREN_LOCK:
             CHILDREN.pop(child, None)
+            if during and not reserved:
+                during.children.pop(child, None)
             list_children()
     if STOPPING.is_set() or (during and during.stopped):
         raise Stopping("The deck stopped this command")
@@ -183,21 +191,37 @@ def stop_children(grace=5):
 
 
 def stop_tests(result, wait=5):
-    """End the test run that writes `result`, with what it started, and nothing else the deck runs. It then leaves no
-    result. False when no such run is under way: one that has just ended keeps its result. What it started has `wait`
-    seconds to be gone, so that it does not write to the worktree beside the next session."""
+    """stop_run, for a caller that asks only whether there was a run to stop."""
+    return stop_run(result, wait) is not None
+
+
+def stop_run(result, wait=5):
+    """End the test run, lint run or review that writes `result`, with what it started, and nothing else the deck runs.
+    It then leaves no result. None when no such run is under way: one that has just ended keeps its result. What it
+    started has `wait` seconds to be gone, so that it does not write to the worktree beside the next session, or run
+    beside the next task. Returns the commands of which something still runs then, as still_runs takes each."""
     with CHILDREN_LOCK:
         run = RUNS.pop(str(result), None)
         if run is None:
-            return False
+            return None
         run.stopped = True
-        children = [child for child in run.children if system.group_alive(child.pid)]
+        children = {child: began for child, began in run.children.items() if system.group_alive(child.pid)}
         for child in children:  # with the lock held: spawn neither adds to the list nor lets go of a command meanwhile
             end_group(child, system.KILL)
     deadline = time.monotonic() + wait
-    while any(system.group_alive(child.pid) for child in children) and time.monotonic() < deadline:
+    while (left := [child for child in children if system.group_alive(child.pid)]) and time.monotonic() < deadline:
         time.sleep(0.02)
-    return True
+    UNSTOPPED.extend(left)
+    return [{"pid": child.pid, "began": children[child]} for child in left]
+
+
+def still_runs(command):
+    """Whether anything of a command stop_run could not end still runs. No other process is given a group's id while
+    one of the group is left, but after a restart of the machine one may have it: its leader began at another time."""
+    if not system.group_alive(command["pid"]):
+        return False
+    start = system.began_at(command["pid"])  # None once the leader has ended, whatever else of the group runs
+    return start is None or -1 <= command["began"] - start <= 3  # as in reap
 
 
 def run(args, cwd=None, timeout=60, raw=False, pass_fds=(), shown=None, env=None):
@@ -1221,22 +1245,29 @@ def note_ran(result, ran):
 
 def review_in_thread(result, work):
     """Run `work` in a thread named for `result`. The findings it returns are redacted into `result`, mode
-    0600; what it raises goes to a .error file beside it, unless the deck is stopping."""
+    0600; what it raises goes to a .error file beside it, unless the deck is stopping or stopped the review (stop_run)."""
     result.with_suffix(".ran").unlink(missing_ok=True)  # an earlier attempt's is no evidence of this one
+    during = Run()
 
     def run_it():
+        REVIEW.during = during
         try:
             review = scrubbed(work())
             temp = result.with_suffix(".tmp")
             with os.fdopen(system.open_no_follow(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC), "w",
                            encoding="utf-8") as file:
                 json.dump(review, file, indent=1)
-            temp.replace(result)
+            with CHILDREN_LOCK:  # so stop_run either finds the run and there are no findings, or finds none and there are
+                if not during.stopped:
+                    temp.replace(result)
+                    RUNS.pop(str(result), None)
         except (Hold, Stopping, OSError) as error:
-            if not STOPPING.is_set():
+            if not (STOPPING.is_set() or during.stopped):
                 result.with_suffix(".error").write_text(redact(str(error)), encoding="utf-8")
+        finally:
+            REVIEW.during = None
 
-    threading.Thread(target=run_it, daemon=True, name=str(result)).start()
+    run_in_thread(result, during, run_it)
 
 
 # The test command runs code the session wrote, so it gets only what a build needs, and runs in a
@@ -1444,7 +1475,7 @@ def start_tests(cwd, command, result, readable=(), timeout=1200, prepare="", env
                                     "attempts": attempts, "network": network[0] if network else "",
                                     "seconds": round(time.monotonic() - began), "output": redact(output)[-50_000:]} | handed),
                         encoding="utf-8")
-        with CHILDREN_LOCK:  # so stop_tests either finds the run and there is no result, or finds none and there is one
+        with CHILDREN_LOCK:  # so stop_run either finds the run and there is no result, or finds none and there is one
             if not during.stopped:
                 temp.replace(result)
                 RUNS.pop(str(result), None)
@@ -1453,7 +1484,7 @@ def start_tests(cwd, command, result, readable=(), timeout=1200, prepare="", env
 
 
 def run_in_thread(result, during, work):
-    """Run `work`, which carries out the Run `during`, in a thread named for `result`, where stop_tests finds it."""
+    """Run `work`, which carries out the Run `during`, in a thread named for `result`, where stop_run finds it."""
     def run_it():
         try:
             work()
@@ -1461,7 +1492,7 @@ def run_in_thread(result, during, work):
             with CHILDREN_LOCK:
                 if RUNS.get(str(result)) is during:
                     del RUNS[str(result)]
-                for release in during.releases:  # the run is out of stop_tests' reach, or it has ended what it found
+                for release in during.releases:  # the run is out of stop_run's reach, or it has ended what it found
                     release()
 
     with CHILDREN_LOCK:
