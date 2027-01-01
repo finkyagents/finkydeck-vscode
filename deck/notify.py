@@ -244,7 +244,8 @@ def untreed(cfg, task):
         starts.append(placed(title, separator, known))
     else:
         escapes = re.compile(r"\\+")
-        starts += [found(title, escapes, lambda bare: placed(bare, separator, pattern)) for pattern in (known, marked)]
+        starts += [found(title, escapes, lambda bare, sought=sought: placed(bare, separator, sought))
+                   for sought in (known, marked)]
     starts = [start for start in starts if start is not None]
     return title[:min(starts)] + "«path»" if starts else title
 

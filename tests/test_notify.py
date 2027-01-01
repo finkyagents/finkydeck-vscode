@@ -478,9 +478,8 @@ class DeliveryTest(NotifyTest):
             dialled.append(True)
             return SimpleNamespace(close=lambda: None)
         with patch.object(notify, "time", SimpleNamespace(monotonic=lambda: clock[0])), \
-                patch.object(notify, "threading", SimpleNamespace(Thread=Late)):
-            with self.assertRaises(TimeoutError):
-                notify.dialled(dial, (), 5)
+                patch.object(notify, "threading", SimpleNamespace(Thread=Late)), self.assertRaises(TimeoutError):
+            notify.dialled(dial, (), 5)
         self.assertEqual(dialled, [])
 
     def test_a_connection_made_after_the_time_is_up_is_closed_and_not_handed_on(self):
