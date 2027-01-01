@@ -659,6 +659,18 @@ class WorkflowsDocTest(unittest.TestCase):
         spec = " ".join(section(read("docs/workflows.md"), "`spec`").split())
         self.assertIn("between the task's base and the branch", spec)
 
+    def test_the_guide_gives_the_severities_in_the_words_every_reviewer_gets(self):
+        findings = json.loads(tools.SCHEMA.read_text(encoding="utf-8"))["properties"]["findings"]
+        meaning = findings["items"]["properties"]["severity"]["description"].splitlines()
+        self.assertEqual(tuple(line.split(":")[0] for line in reversed(meaning)), tasks.SEVERITIES)
+        guide = " ".join(section(read("docs/workflows.md"), "What a finding's severity means").split())
+        for line in meaning:
+            name, _, words = line.partition(": ")
+            with self.subTest(severity=name):
+                self.assertIn(f"- **{name}**: {words}", guide)
+        for choice in config.SETTINGS["deck", "revise_on"].choices:
+            self.assertIn(f"`{choice}`", guide)
+
 
 class LifecycleTest(unittest.TestCase):
     """How a task moves, in docs/workflows.md, against the deck's states and what each allows."""
