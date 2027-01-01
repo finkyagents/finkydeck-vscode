@@ -35,6 +35,9 @@ It runs, in order:
   in the 22 line, which CI uses, or Node.js 24 or newer: the pinned ESLint refuses older ones. Run
   `npm ci` in `vscode/` once first.
 
+The one exception is an agent in a revision round whose brief leaves the whole command to the deck: it runs
+[the parts AGENTS.md names](AGENTS.md#the-gate), and the deck runs the gate on its commits.
+
 `sh scripts/check.sh lint`, `test` or `vscode` runs one part. CI runs the lint and type check on Linux,
 the tests on macOS and Windows, the extension's checks on Linux and Windows, every pre-commit hook, and
 `scripts/lint-commits.sh` on the pull request's commits.

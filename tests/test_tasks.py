@@ -1399,6 +1399,22 @@ class TasksTest(ProjectTest):
         task, = self.tick("done")
         self.assertEqual((task["state"], task["review"]["verdict"], len(self.fake.launched)), ("ready", "REVISE", 2))
 
+    def test_the_deck_runs_the_whole_test_command_after_a_revision_that_leaves_it_to_the_deck(self):
+        self.cfg["projects"]["demo"]["revise_whole_test"] = False
+        self.fake.verdicts = ["REVISE"]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in range(3):
+            task, = self.tick("done")  # the tests pass and Codex asks for a revision: round 2
+        self.assertEqual((task["state"], task["round"]), ("working", 2))
+        self.assertIn("leave that run to the deck", self.fake.launched[-1]["prompt"])
+        self.edit(task, "two\n")
+        task, = self.tick("done")
+        self.assertEqual(json.loads(tasks.tests_file(task).read_text(encoding="utf-8"))["command"], "make test")
+        task = self.tick_to(task, "ready")
+        self.assertEqual((task["tests"]["passed"], task["tests"]["round"], len(self.fake.prepares)), (True, 2, 2))
+
     def test_a_revision_round_started_in_the_same_second_as_the_first_gets_a_session_name_of_its_own(self):
         self.fake.verdicts = ["REVISE"]
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
@@ -2347,6 +2363,65 @@ class TasksTest(ProjectTest):
         for task in (dev, research):  # the rules every brief has: commit on the deck's branch, never push
             self.assertIn("Commit your work on this branch. Do not push", tasks.brief(self.cfg, task))
 
+    WHOLE = (" The deck runs `make test` on your commits when you finish, and a failure comes back to you. While you work, run "
+             "only the tests that cover what you change. Run the whole command once, at the end, never two runs at the same "
+             "time, and finish only when it passes.")
+
+    def checks_of(self, whole, sandbox=True, **changed):
+        """The brief's words on the checks of a dev task `changed` is set on, with revise_whole_test `whole`, on a
+        system with a test sandbox or without one; None leaves the setting at its default."""
+        if whole is not None:
+            self.cfg["projects"]["demo"]["revise_whole_test"] = whole
+        task = {"id": 1, "project": "demo", "kind": "dev", "title": "Add a file", "prompt": "Create a.txt", "branch": "deck/1",
+                "round": 1, "pr": "https://github.com/o/r/pull/7"} | changed
+        with patch("deck.system.has_sandbox", return_value=sandbox), patch("deck.tasks.failed_checks", return_value="- links"):
+            return tasks.brief(self.cfg, task)
+
+    def test_a_revision_round_may_leave_the_whole_test_command_to_the_deck(self):
+        for skill in ("", "build-it"):
+            self.cfg["projects"]["demo"]["workflows"] = {"dev": skill} if skill else {}
+            with self.subTest(skill=skill):
+                text = self.checks_of(False, round=2)
+                self.assertIn("The deck runs the whole command, `make test`, on your commits when you finish, and a failure "
+                              "comes back to you: in this revision round, leave that run to the deck.", text)
+                self.assertIn("run the tests that cover what you changed, and any part of the command that the repository's "
+                              "instructions name for a revision round", text)
+                self.assertNotIn("Run the whole command", text)
+
+    def test_a_revision_round_that_leaves_the_tests_to_the_deck_says_where_a_failure_goes(self):
+        owner = "on your commits when you finish, and a failure goes to the owner: in this revision round"
+        for changed in ({"round": 3}, {"round": 2, "sent_back": {"round": 2, "text": ""}}):
+            with self.subTest(changed=changed):
+                self.assertIn(owner, self.checks_of(False, **changed))
+        self.assertNotIn(owner, self.checks_of(False, round=3, lint_fixes=1))  # a lint round uses up no review round
+
+    def test_only_a_revision_round_leaves_the_whole_test_command_to_the_deck(self):
+        whole = {"first": (self.WHOLE, {}),
+                 "fix checks": (" Run `make test` once at the end and finish only when it passes.",
+                                {"round": 2, "fixing": {"head": "abc", "checks": []}}),
+                 "resolve": (" Run `make test` once the merge is resolved and finish only when it passes.",
+                             {"round": 2, "resolving": {"ref": "origin/main", "sha": "abc"}})}
+        for name, (words, changed) in whole.items():
+            with self.subTest(name):
+                text = self.checks_of(False, **changed)
+                self.assertIn(words, text)
+                self.assertEqual(text, self.checks_of(True, **changed))
+
+    def test_a_revision_round_runs_the_whole_test_command_unless_the_project_says_otherwise(self):
+        for whole in (None, True):  # unset first: the setting stays once it is made
+            with self.subTest(whole=whole):
+                self.assertIn(self.WHOLE, self.checks_of(whole, round=2))
+
+    def test_with_no_sandbox_a_revision_round_runs_the_whole_test_command_whatever_the_setting(self):
+        text = self.checks_of(False, sandbox=False, round=2)
+        self.assertIn(self.WHOLE, text)
+        self.assertEqual(text, self.checks_of(True, sandbox=False, round=2))
+
+    def test_a_project_with_no_test_command_is_told_of_none_in_a_revision_round(self):
+        self.cfg["projects"]["demo"]["test"] = ""
+        self.assertEqual(self.checks_of(False, round=2), self.checks_of(True, round=2))
+        self.assertNotIn("The deck runs", self.checks_of(False, round=2))
+
     def test_with_review_off_the_built_in_briefs_promise_no_codex_review(self):
         demo = self.cfg["projects"]["demo"]
         demo["reviewer"] = demo["reviewer"] | {"agent": ""}  # no review: finished work goes straight to Ready
@@ -3162,10 +3237,12 @@ class TasksTest(ProjectTest):
         task = self.resolved_task()
         self.refuse_pushes(Path(self.temp.name).resolve() / "origin.git", "refusing this push")
         before = task["pr_head"]
+        self.record_gits()
         with self.assertRaisesRegex(tools.Hold, "by hand"):
             tasks.accept(self.cfg, task)
-        self.assertEqual((task["state"], task["conflicts"], task["pr_head"]), ("pr_open", True, before))
-        self.assertIn("refusing this push", task["resolve_error"])
+        self.assertEqual((task["state"], task["conflicts"], task["pr_head"], len(self.pushes())), ("pr_open", True, before, 1))
+        # Only the deck's own words: it keeps the end of what git said, which a long temporary path can fill.
+        self.assertIn("The resolved merge could not be pushed: `git push` failed", task["resolve_error"])
         self.assertTrue(any("could not be pushed" in note and "by hand" in note for note in web.notes(task)))
         self.fake.pr_view["mergeable"] = "MERGEABLE"  # you resolved it on the pull request
         task["pr_checked"] = 0

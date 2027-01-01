@@ -8,6 +8,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   line in its description. **Run ready** and **Keep going** start it once the blockers of both kinds are closed, and its card
   and drawer name them. A linked issue in another repository or on no board counts as closed once it is. See
   [Columns, cards and filters](../docs/board.md#columns-cards-and-filters).
+- A project can leave the whole test command of a revision round to the deck: with `revise_whole_test = false`, the
+  session runs the tests that cover its change and any checks the repository's instructions name for a revision round,
+  and the deck runs the whole command on its commits as before. The default, `true`, changes nothing. See
+  [Who runs the tests in a revision round](../docs/workflows.md#who-runs-the-tests-in-a-revision-round).
 - A research task now hands back the tickets it proposes as a list, and its page shows them under the report, each with a
   tick, its size, what it changes and what blocks it. Untick what you do not want: the choice is kept with the task. The
   deck creates no issue from the list, and **Create ticket and queue development** is there as before. A research skill of
