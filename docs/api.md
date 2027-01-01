@@ -180,7 +180,8 @@ when it does not, gives the reason in words; otherwise `why` is `null`.
 
 `flow.blockers` lists the issues that the ticket's `**Blocked by:**` line and GitHub's own blocked-by links name, each once,
 as `{repo, number, state}`. `repo` is `null` for an issue of the ticket's own repository. `state` is `OPEN` or `CLOSED`: that
-of the card when the issue is on this board, or that of the link when GitHub gave it for a later change of the issue. Off the
+of the card when the issue is on this board, or that of the link when GitHub gave it for a later change of the issue. When
+the two differ and GitHub gave both for the same second, it is `OPEN`. Off the
 board it is what GitHub gave with the link, and `null` when only the line names it.
 On a ticket with links each also has `sources`, `["line"]`, `["github"]` or `["line", "github"]`; without `sources`, the
 line named it. Anything but `CLOSED` holds the ticket back. `flow.untracked` has the line's entries that name no issue, and

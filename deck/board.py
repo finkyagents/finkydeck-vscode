@@ -991,7 +991,7 @@ def lookups(cfg, entry, all_tasks):
 def blockers_in(row, states):
     """The issues a ticket's Blocked by line and its links on GitHub name, each once, as {repo, number, state}: repo is
     null for an issue of the ticket's own repository, and state is the newer of what that issue's card on this board and
-    GitHub's link say, the card's when both saw the same change, else None. On a ticket with links, `sources` says what named each: "line", "github" or both."""
+    GitHub's link say, OPEN when they disagree and carry the same time, else None. On a ticket with links, `sources` says what named each: "line", "github" or both."""
     own, links = (row.get("repo") or "").lower(), row.get("links") or ()
     def key(ref):
         return ref["repo"] if ref["repo"] != own else None, ref["number"]
@@ -1002,7 +1002,8 @@ def blockers_in(row, states):
     for repo, number in sorted(line | linked.keys(), key=lambda ref: (ref[0] or "", ref[1])):
         seen = [found_in for found_in in (states.get((repo or own, number)), linked.get((repo, number))) if found_in]
         # A card and a ticket's links are read at different times: either can be the one from before a close or a reopen.
-        state = max(seen, key=lambda one: one[1])[0] if seen else None
+        # GitHub's times are in whole seconds, so one time does not say which of the two is older: OPEN holds the ticket.
+        state = max(seen, key=lambda one: (one[1], one[0] == "OPEN"))[0] if seen else None
         blocker = {"repo": repo, "number": number, "state": state}
         sources = [name for name, named in (("line", line), ("github", linked)) if (repo, number) in named]
         found.append(blocker | ({"sources": sources} if links else {}))

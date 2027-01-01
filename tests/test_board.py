@@ -844,6 +844,7 @@ class BoardTest(ProjectTest):
         self.ticket(16, "nothing", (ours, 91, "OPEN"))
         self.ticket(17, "#7")  # a pull request has no state as a blocker, and GitHub links none
         self.ticket(18, "nothing", (ours, 6, "OPEN"))  # closed since the link was read: its own card is newer
+        self.github.links["I_18"][0]["updatedAt"] = "2026-11-21T12:00:00Z"
         self.ticket(19, "#5", (site, 8, "OPEN"))
         self.ticket(20, "nothing", (site, 8, "CLOSED"), None)
         self.ticket(21, "Work with no ticket yet", (site, 8, "CLOSED"))

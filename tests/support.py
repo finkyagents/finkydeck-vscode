@@ -681,7 +681,7 @@ class FakeGitHub:
             return issue
         updated = {(content["repository"]["nameWithOwner"].lower(), content["number"]): content["updatedAt"]
                    for content in (item["content"] for item in self.items.values()) if "repository" in content}
-        nodes = [node and node | {"updatedAt": updated.get((node["repository"]["nameWithOwner"].lower(), node["number"]), NOW)}
+        nodes = [node and {"updatedAt": updated.get((node["repository"]["nameWithOwner"].lower(), node["number"]), NOW)} | node
                  for node in self.links.get(issue["id"], [])]
         return issue | {"blockedBy": {"totalCount": len(nodes), "nodes": nodes[:int(asked[1])]}}
 
