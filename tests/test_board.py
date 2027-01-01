@@ -859,8 +859,8 @@ class BoardTest(ProjectTest):
             20: "Issue #20 is blocked on GitHub by an issue the deck cannot read", 21: "Issue #21 still waits on work with no ticket"})
         self.assertEqual({number for number, row in rows.items() if (row["flow"] or {}).get("batch")}, {5, 14, 15, 18})
         self.assertEqual((rows[14]["links"], "links" in rows[11]), ([{"repo": site, "number": 5, "state": "CLOSED", "updated": NOW}], False))
-        self.assertEqual({number: (rows[number]["flow"]["untracked"], rows[number]["flow"]["unreadable"]) for number in (14, 20, 21)},
-                         {14: ([], 0), 20: ([], 1), 21: (["Work with no ticket yet"], 0)})
+        self.assertEqual({number: (rows[number]["flow"]["untracked"], rows[number]["flow"].get("unreadable")) for number in (14, 20, 21)},
+                         {14: ([], None), 20: ([], 1), 21: (["Work with no ticket yet"], None)})
 
     def test_a_blocker_reopened_since_its_card_was_read_holds_back_a_ticket_read_again(self):
         self.widgets()

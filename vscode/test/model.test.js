@@ -906,7 +906,7 @@ test("a ticket blocked by an issue the deck cannot read stands as blocked and wa
   const rows = [card(30, { labels: ["kind:implementation"], sub: { total: 1, completed: 0 } }), ticket(31, flow("ready", { unreadable: 1 }))];
   assert.equal(model.boardView(rows, {}, { fields }).columns[0].rows.find((r) => r.number === 31).standing, "blocked");
   const lane = laneOf(model.boardView(rows, { lanes: true, readiness: true }, { fields, laneDoneShown: 3 }), "o/fund#30");
-  assert.deepEqual(lane.columns.filter((c) => c.rows.some((r) => r.number === 31)).map((c) => c.key), ["elsewhere"]);
+  assert.deepEqual(lane.columns.filter((c) => c.rows.some((r) => r.number === 31)).map((c) => c.id), ["readiness:elsewhere"]);
 });
 
 test("by readiness, an epic's band has columns for what works, can start, starts next, later, or waits elsewhere", () => {
