@@ -1399,6 +1399,22 @@ class TasksTest(ProjectTest):
         task, = self.tick("done")
         self.assertEqual((task["state"], task["review"]["verdict"], len(self.fake.launched)), ("ready", "REVISE", 2))
 
+    def test_the_deck_runs_the_whole_test_command_after_a_revision_that_leaves_it_to_the_deck(self):
+        self.cfg["projects"]["demo"]["revise_whole_test"] = False
+        self.fake.verdicts = ["REVISE"]
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        for _ in range(3):
+            task, = self.tick("done")  # the tests pass and Codex asks for a revision: round 2
+        self.assertEqual((task["state"], task["round"]), ("working", 2))
+        self.assertIn("leave that run to the deck", self.fake.launched[-1]["prompt"])
+        self.edit(task, "two\n")
+        task, = self.tick("done")
+        self.assertEqual(json.loads(tasks.tests_file(task).read_text(encoding="utf-8"))["command"], "make test")
+        task = self.tick_to(task, "ready")
+        self.assertEqual((task["tests"]["passed"], task["tests"]["round"], len(self.fake.prepares)), (True, 2, 2))
+
     def test_a_revision_round_started_in_the_same_second_as_the_first_gets_a_session_name_of_its_own(self):
         self.fake.verdicts = ["REVISE"]
         tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
