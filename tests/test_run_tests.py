@@ -122,15 +122,41 @@ class RunTests(unittest.TestCase):
         self.write(test_a=module("pass", top=once) + "    if first:\n        def test_gone(self):\n            pass\n")
         self.assert_failed(self.run_all(), "ran 1 of the 2 tests", "FAILED: test_a")
 
-    def test_the_modules_of_packages_run_too(self):
+    def package(self):
         inner = self.folder / "tests" / "inner"
         inner.mkdir()
         (inner / "__init__.py").touch()
+        return inner
+
+    def test_the_modules_of_packages_run_too_each_in_a_process_of_its_own(self):
+        self.package()
+        note = "pathlib.Path(type(self).__module__ + '.pid').write_text(str(os.getpid()))"
         # One with a name of its own, and one named as a module above it is.
-        self.write(test_a=module("pass"), **{"inner/test_deep": module("pass"), "inner/test_a": module("pass", "pass")})
+        self.write(test_a=module(note), **{"inner/test_deep": module("pass"), "inner/test_a": module(note, "pass")})
         done = self.run_all()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.summary(done), (4, 0, "OK"))
+        pids = [(self.folder / f"{name}.pid").read_text(encoding="utf-8") for name in ("test_a", "inner.test_a")]
+        self.assertNotEqual(*pids)
+
+    def test_the_tests_a_package_has_of_its_own_run_once(self):
+        inner = self.package()
+        note = "pathlib.Path('ran').open('a').write(type(self).__module__ + '\\n')"
+        (inner / "__init__.py").write_text(module(note), encoding="utf-8")
+        self.write(**{"inner/test_a": module(note), "inner/test_b": module(note)})
+        done = self.run_all()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.summary(done), (3, 0, "OK"))
+        ran = (self.folder / "ran").read_text(encoding="utf-8").split()
+        self.assertEqual(sorted(ran), ["inner", "inner.test_a", "inner.test_b"])
+
+    def test_a_module_of_a_package_that_does_not_import_or_skips_itself_is_named_as_such(self):
+        self.package()
+        self.write(**{"inner/test_broken": "import no_such_module_anywhere\n",
+                      "inner/test_skipped": "import unittest\nraise unittest.SkipTest('no such thing here')\n"})
+        done = self.run_all()
+        self.assert_failed(done, "No module named 'no_such_module_anywhere'")
+        self.assertEqual(self.summary(done), (2, 1, "FAILED: inner.test_broken"))
 
     def test_no_tests_at_all_fails_the_run(self):
         self.assert_failed(self.run_all(), "FAILED")
