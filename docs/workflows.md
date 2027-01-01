@@ -148,9 +148,10 @@ rounds:
 | A revision round, after a failed lint or test run, findings or **Send back** | The tests that cover what it changed, and any part of the command that the repository's instructions name for a revision round |
 | The first round, **Fix checks** and **Resolve** | The whole command, as with `true` |
 
-Without a test sandbox, as on Windows, the deck [holds a task of a project that sets `test`](first-task.md#on-windows)
-before it starts, so no session is briefed and neither it nor the deck runs the command. A brief that the deck does
-write on such a system asks for the whole command, whatever the setting says.
+Without a test sandbox, as on Windows, the deck runs no `test` command. It
+[holds a task of a project that sets one](first-task.md#on-windows) before the task's first session. A task that already
+has its worktree, as when `test` was set after it started, is not held then: the session of its next round is asked for
+the whole command, whatever the setting says, and the deck holds the task when the round reaches the tests.
 
 If `CLAUDE.md` or `AGENTS.md` asks for the whole command before every commit, give it the same exception and name the
 parts to run, or the session has two rules that differ. A failure that the session did not see shows in the deck's run,
