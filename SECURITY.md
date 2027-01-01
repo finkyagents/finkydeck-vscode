@@ -175,7 +175,7 @@ values, credentials in URLs, `password=`, `secret=`, `token=` and `api_key=` val
 tokens once they have signed in to it. A request's path, where `deck.log` notes one, has every string
 of a token's shape hidden, signed in or not. The reason `deck.log` gives for a refused action also has each match of a
 [deny list](docs/public-private.md#the-deny-list) replaced, by a mark that names the list. The outputs are `deck.log`, each task's history, reason and messages, the reviewer's findings and
-errors, test output, reports and the session log the task page shows. The extension redacts its notices
+errors, test output, reports, proposed tickets and the session log the task page shows. The extension redacts its notices
 and the log tab with the same patterns; both sides are tested against one shared set of cases.
 
 Redaction matches shapes, so a secret in another form passes through. These are not redacted at all:
@@ -253,7 +253,7 @@ Everything lives in the deck's home, `~/.finkydeck` (or `FINKYDECK_HOME`), creat
 | `deck.log` | The deck's output, redacted, mode 0600, rotated at 5 MB keeping two older files |
 | `deck.pid` | The running deck's pid |
 | `github.lock` | Empty; held while the GitHub sign-in is written, replaced or dropped |
-| `tasks/<id>/` | Each task's record, report, test output and the reviewer's findings; removed `keep_finished_days` after the task finishes |
+| `tasks/<id>/` | Each task's record, report, the tickets its research proposes, test output and the reviewer's findings; removed `keep_finished_days` after the task finishes |
 | `boards/` | The boards' last-read rows, mode 0600; a board's copy goes when it leaves the list |
 | `keep_going.json` | The Keep going switches |
 | `deny/<project>.txt` | The deny lists you write (see [public code, private issues](docs/public-private.md)) |

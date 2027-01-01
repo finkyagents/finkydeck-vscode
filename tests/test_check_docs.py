@@ -56,6 +56,7 @@ PAGES = {
     "vscode/package-lock.json": json.dumps({"version": "1.2.0", "packages": {"": {"version": "1.2.0"}}}),
     "deck/__main__.py": "print('deck')\n",
     "deck/findings.schema.json": "{}",
+    "deck/proposals.schema.json": "{}",
 }
 
 

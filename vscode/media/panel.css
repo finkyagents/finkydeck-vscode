@@ -42,6 +42,13 @@ pre.said { border-left: var(--rail) solid var(--state-ask); }
 .details div { display: grid; grid-template-columns: 8em minmax(0, 1fr); gap: var(--space-3); }
 .details dt { color: var(--muted); }
 .details dd { margin: 0; overflow-wrap: anywhere; }
+/* A proposed ticket: its title is the label of its tick. */
+.pick { display: flex; align-items: flex-start; gap: var(--space-3); font-weight: 600; cursor: pointer; width: fit-content; max-width: 100%; }
+.pick span { min-width: 0; overflow-wrap: anywhere; }
+.pick input { flex: none; width: 16px; height: 16px; margin: 1px 0 0; accent-color: var(--vscode-checkbox-background, var(--vscode-focusBorder)); }
+.pick input:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+.proposals dd { white-space: pre-wrap; }
+.proposals dd li { display: list-item; list-style: disc; margin-left: var(--space-5); padding: 0; border: 0; }
 .severity { font-weight: 600; }
 .severity-critical { color: var(--vscode-errorForeground); }
 .severity-warning { color: var(--vscode-editorWarning-foreground, var(--state-ask)); }

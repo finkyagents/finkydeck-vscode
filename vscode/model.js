@@ -2251,13 +2251,18 @@ function validTaskId(id) {
   return /^[0-9]{1,9}$/.test(String(id)) && Number(id) > 0;
 }
 
+// The tickets a research task proposes, as the deck sent them; none for a task or a deck without any.
+function proposalsOf(task) {
+  return task.proposals && Array.isArray(task.proposals.items) ? task.proposals.items : [];
+}
+
 // The tabs a task's page has, in order, and the one it opens on: the question while one waits, then
 // the report, then the findings. The brief is always there.
 function taskTabs(task) {
   const tabs = [];
   if (task.waiting && task.asked) tabs.push({ key: "question", label: "Question" });
   else if (task.state === "answered" && task.last) tabs.push({ key: "question", label: "Last message" });
-  if (task.report) tabs.push({ key: "report", label: "Report" });
+  if (task.report || task.proposals) tabs.push({ key: "report", label: "Report" });
   if ((task.findings && task.findings.length) || task.review) tabs.push({ key: "findings", label: task.findings_by ? `${task.findings_by} findings` : "Findings" });
   if (task.worktree) tabs.push({ key: "changes", label: "Changes" });
   if (task.tests) tabs.push({ key: "tests", label: "Tests" });
@@ -2402,7 +2407,7 @@ function ticketTitle(value) {
 // The messages a task page's webview may send, each checked before anything acts on it. The page's
 // task id is the panel's own, never the webview's. Returns the message as used, or null.
 const PAGE_COMMANDS = new Set(["ready", "refresh", "act", "attach", "ticket", "copyReport", "log", "changes", "openChange",
-  "openFinding", "openTicketTask", "openWorktree", "openPullRequest"]);
+  "openFinding", "openTicketTask", "openWorktree", "openPullRequest", "proposal"]);
 
 /** @returns {any} */
 function pageMessage(message, task) {
@@ -2429,6 +2434,11 @@ function pageMessage(message, task) {
     const finding = Number.isInteger(index) && index >= 0 ? (task.findings || [])[index] : null;
     const place = finding && findingPlace(finding, task.worktree);
     return place ? { command, ...place } : null;
+  }
+  if (command === "proposal") {
+    const { round, index, ticked, render } = message;
+    const held = Number.isInteger(index) && index >= 0 && index < proposalsOf(task).length && task.proposals.round === round;
+    return held && typeof ticked === "boolean" && Number.isSafeInteger(render) ? { command, round, index, ticked, render } : null;
   }
   if (command === "openTicketTask") {
     const made = (task.tickets || []).find((t) => t && validTaskId(t.task) && Number(t.task) === message.id);

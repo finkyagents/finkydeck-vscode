@@ -1486,20 +1486,32 @@ def read_review(result):
     return review
 
 
+def matches(value, spec):
+    """Whether a parsed JSON value is of a schema, in the few words the deck's own schemas use: every property an
+    object names is required, and it has no other."""
+    kinds = {"string": str, "integer": int, "boolean": bool, "null": type(None), "array": list, "object": dict}
+    types = spec["type"] if isinstance(spec["type"], list) else [spec["type"]]
+    if type(value) not in [kinds[kind] for kind in types] or ("enum" in spec and value not in spec["enum"]):
+        return False
+    if isinstance(value, dict):
+        return set(value) == set(spec["required"]) and all(
+            matches(item, spec["properties"][key]) for key, item in value.items())
+    return in_bounds(value, spec) and (not isinstance(value, list) or all(matches(item, spec["items"]) for item in value))
+
+
+def in_bounds(value, spec):
+    """Whether a text's length, a list's length or a whole number is within what its schema allows, where it says."""
+    if type(value) not in (str, list, int):
+        return True
+    least, most = {str: ("minLength", "maxLength"), list: ("minItems", "maxItems"), int: ("minimum", "maximum")}[type(value)]
+    size = value if isinstance(value, int) else len(value)
+    return spec.get(least, size) <= size <= spec.get(most, size)
+
+
 def review_problem(review):
     """Why a parsed review is not one the deck takes: "do not match the schema" or "disagree with its
     verdict"; empty when it is."""
-    def valid(value, spec):
-        kinds = {"string": str, "integer": int, "null": type(None), "array": list, "object": dict}
-        types = spec["type"] if isinstance(spec["type"], list) else [spec["type"]]
-        if type(value) not in [kinds[kind] for kind in types] or ("enum" in spec and value not in spec["enum"]):
-            return False
-        if isinstance(value, dict):
-            return set(value) == set(spec["required"]) and all(
-                valid(item, spec["properties"][key]) for key, item in value.items())
-        return not isinstance(value, list) or all(valid(item, spec["items"]) for item in value)
-
-    if not valid(review, json.loads(SCHEMA.read_text(encoding="utf-8"))):
+    if not matches(review, json.loads(SCHEMA.read_text(encoding="utf-8"))):
         return "do not match the schema"
     serious = any(finding["severity"] in ("critical", "warning") for finding in review["findings"])
     return "disagree with its verdict" if serious != (review["verdict"] == "REVISE") else ""

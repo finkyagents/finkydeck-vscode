@@ -79,8 +79,9 @@ class VsixTest(DeckTest):
             changelog, licence = archive.read("extension/CHANGELOG.md"), archive.read("extension/LICENSE.txt")
         carried = {f"extension/runtime/deck/{name}" for name in (
             "__main__.py", "attempts.py", "board.py", "board_signin.py", "config.py", "copilot.py", "events.py", "github.py", "issue_board.py", "keep.py", "onboard.py",
-            "parents.py", "preflight.py", "redact.py", "reviewers.py", "rs256.py", "system.py",
-            "tasks.py", "tokens.py", "tools.py", "turns.py", "vsix.py", "web.py", "workers.py", "findings.schema.json", "VERSION")}
+            "parents.py", "preflight.py", "proposals.py", "redact.py", "reviewers.py", "rs256.py", "system.py",
+            "tasks.py", "tokens.py", "tools.py", "turns.py", "vsix.py", "web.py", "workers.py", "findings.schema.json",
+            "proposals.schema.json", "VERSION")}
         self.assertEqual(names, {"[Content_Types].xml", "extension.vsixmanifest", "extension/package.json",
                                  "extension/README.md", "extension/CHANGELOG.md", "extension/LICENSE.txt", "extension/extension.js", "extension/model.js", "extension/daemon.js",
                                  "extension/form.js", "extension/panel.js", "extension/runtime.js", "extension/changes.js",
@@ -94,9 +95,9 @@ class VsixTest(DeckTest):
                                  "extension/media/settings.js", "extension/media/settings.css",
                                  "extension/media/codicon.css", "extension/media/codicon.ttf",
                                  "extension/media/codicon-LICENSE.txt"} | carried)
-        # The deck ships whole: every module and the findings schema.
+        # The deck ships whole: every module and both schemas.
         self.assertEqual({p.relative_to(DECK).as_posix() for p in vsix.runtime_files()},
-                         {p.name for p in DECK.glob("*.py")} | {"findings.schema.json"})
+                         {p.name for p in DECK.glob("*.py")} | {"findings.schema.json", "proposals.schema.json"})
         self.assertEqual((changelog, licence), ((ROOT / "vscode/CHANGELOG.md").read_bytes(), (ROOT / "vscode/LICENSE").read_bytes()))
         self.assertTrue(icon.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(struct.unpack(">II", icon[16:24]), (256, 256))  # the PNG header's width and height

@@ -1617,6 +1617,24 @@ test("a page's webview may send only known commands, about its own task's action
   assert.equal(model.pageMessage({ command: "ticket", title: {} }, shown), null);
 });
 
+test("a task with no report has the Report tab while it has a list of proposals, or why there is none", () => {
+  for (const problem of ["", "the session left no file"]) {
+    const tabs = model.taskTabs(detail({ report: "", proposals: { round: 1, problem, items: [] } }));
+    assert.ok(tabs.some((tab) => tab.key === "report"), problem || "an empty list");
+  }
+  for (const proposals of [undefined, null]) assert.ok(!model.taskTabs(detail({ report: "", proposals })).some((tab) => tab.key === "report"));
+});
+
+test("a page's webview may tick only a proposal of the list its task has now", () => {
+  const shown = detail({ proposals: { round: 2, problem: "", items: [{ title: "A", ticked: true }, { title: "B", ticked: true }] } });
+  const sent = { command: "proposal", round: 2, index: 1, ticked: false, render: 3 };
+  assert.deepEqual(model.pageMessage({ ...sent, more: 1 }, shown), sent);
+  for (const wrong of [{ round: 1 }, { round: "2" }, { index: 2 }, { index: -1 }, { index: "1" }, { index: 0.5 }, { ticked: "no" }, { ticked: undefined }, { render: "3" }, { render: undefined }]) {
+    assert.equal(model.pageMessage({ ...sent, ...wrong }, shown), null, JSON.stringify(wrong));
+  }
+  for (const proposals of [undefined, null, { round: 2, problem: "no list", items: [] }]) assert.equal(model.pageMessage(sent, detail({ proposals })), null);
+});
+
 test("long session output keeps its end", () => {
   assert.deepEqual(model.logTail("short"), { text: "short", cut: 0 });
   const long = model.logTail("a" + "b".repeat(model.LOG_LIMIT));

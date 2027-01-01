@@ -15,7 +15,7 @@ from urllib.parse import urljoin, urlsplit
 from . import redact, system, tools
 
 SOURCE = Path(__file__).resolve().parents[1] / "vscode"
-RUNTIME = Path(__file__).resolve().parent  # deck/: its modules and the Codex findings schema ship
+RUNTIME = Path(__file__).resolve().parent  # deck/: its modules and schemas ship
 SHIPPED = ("package.json", "README.md", "CHANGELOG.md", "LICENSE", "extension.js", "model.js", "daemon.js", "form.js", "panel.js", "changes.js", "runtime.js",
            "live.js", "signin.js", "github.js", "sidebar.js", "board.js", "settings.js", "webview.js", "media/deck.svg", "media/deck-light.svg", "media/deck-dark.svg",
            "media/icon.png", "media/form.js", "media/form.css", "media/panel.js", "media/panel.css", "media/ui.js", "media/ui.css", "media/sidebar.js", "media/sidebar.css", "media/board.js",
@@ -106,8 +106,8 @@ def manifest(package):
 
 
 def runtime_files():
-    """The deck files the extension ships, as paths under deck/: every module and the Codex findings schema."""
-    return [*sorted(RUNTIME.glob("*.py")), RUNTIME / "findings.schema.json"]
+    """The deck files the extension ships, as paths under deck/: every module and the schemas they check with."""
+    return [*sorted(RUNTIME.glob("*.py")), RUNTIME / "findings.schema.json", RUNTIME / "proposals.schema.json"]
 
 
 def build(target_dir, checkout=False):

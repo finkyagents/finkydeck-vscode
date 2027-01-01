@@ -751,7 +751,8 @@ def task_detail(cfg, task):
                                    "answers": [{"at": item["at"], "text": item["text"]} for item in task.get("messages", [])],
                                    "asked": task.get("asked") or "", "last": task.get("last") or "",
                                    "tests": tests, "run_notes": run_notes(task),
-                                   "attempts": attempts.view(task), "tickets": task.get("tickets", [])} | lint_detail(task)
+                                   "attempts": attempts.view(task), "tickets": task.get("tickets", []),
+                                   "proposals": tasks.proposed(task)} | lint_detail(task)
 
 
 def changes_view(cfg, task):
@@ -1101,7 +1102,7 @@ def board_answer(cfg, method, path, params, sent):
         raise Hold("The deck is stopping") from error
 
 
-TASK_PATH = re.compile(r"/api/task/([0-9]+)(?:/(accept|merge|reject|retry|revise|resolve|fix|close|cut|answer|ticket|log|changes|file))?")
+TASK_PATH = re.compile(r"/api/task/([0-9]+)(?:/(accept|merge|reject|retry|revise|resolve|fix|close|cut|answer|ticket|proposals|log|changes|file))?")
 TASK_READS = (None, "log", "changes", "file")  # what a GET on a task reads; every other name is a POST
 REASON_MOST = 300  # the characters of a refusal's reason that deck.log keeps
 
@@ -1149,9 +1150,12 @@ def task_read(cfg, task, sub, params):
 
 
 def task_action(cfg, task, sub, sent):
-    """POST /api/task/<id>/<action>: the action tasks.<action> takes, or a ticket from the report."""
+    """POST /api/task/<id>/<action>: the action tasks.<action> takes, a ticket from the report, or
+    the owner's choice of a proposal."""
     if sub == "ticket":
         tasks.ticket(cfg, task, text_field(sent, "title").strip() or task["title"])
+    elif sub == "proposals":
+        tasks.choose_proposal(task, sent.get("round"), sent.get("index"), sent.get("ticked"))
     elif sub == "revise":
         tasks.revise(cfg, task, text_field(sent, "note"))
     elif sub == "answer":
