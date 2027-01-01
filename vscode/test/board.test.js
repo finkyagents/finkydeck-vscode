@@ -1056,13 +1056,20 @@ test("a card with no readiness label, or a parked one, still says what a GitHub 
   assert.match(board.at("card-PVTI_4").textContent, /Blocked · 1 unreadable/);
 });
 
-test("a blocked ticket that only GitHub's links held is told to change its label, not to wait for a merge", async (t) => {
-  const closed = (/** @type {string[]} */ sources) => ({ state: "blocked", blockers: [{ repo: null, number: 9, state: "CLOSED", sources }], batch: false, why: "" });
-  const board = await epicTab(t, [epicRows[0], { ...epicRows[1], flow: closed(["github"]) }, { ...epicRows[2], flow: closed(["line", "github"]) }]);
-  const titles = (/** @type {string} */ key) => board.at(key).within().map((/** @type {any} */ node) => node.attributes.title || "").join("\n");
-  assert.match(titles("card-PVTI_2"), /blocked label still needs to change/);
-  assert.doesNotMatch(titles("card-PVTI_2"), /next merge/);
-  assert.match(titles("card-PVTI_3"), /moves it to ready after the next merge/);
+test("a blocked ticket is told to wait for a merge only when its Blocked by line lets one move it", async (t) => {
+  const blocked = (/** @type {object[]} */ blockers) => ({ state: "blocked", blockers, batch: false, why: "" });
+  const closed = (/** @type {string[]} */ sources, /** @type {string | null} */ repo = null) => ({ repo, number: 9, state: "CLOSED", sources });
+  const titles = async (/** @type {object[]} */ blockers) => {
+    const board = await epicTab(t, [epicRows[0], { ...epicRows[1], flow: blocked(blockers) }]);
+    return board.at("card-PVTI_2").within().map((/** @type {any} */ node) => node.attributes.title || "").join("\n");
+  };
+  // No line, or the last link removed; links only; and a line naming another repository, which a merge does not read.
+  for (const blockers of [[], [closed(["github"])], [closed(["line"], "other/repo")]]) {
+    const said = await titles(blockers);
+    assert.match(said, /blocked label still needs to change/);
+    assert.doesNotMatch(said, /next merge/);
+  }
+  assert.match(await titles([closed(["line", "github"])]), /moves it to ready after the next merge/);
 });
 
 test("an epic's card and drawer start its ready tickets as one confirmed batch, once however often they are pressed", async (t) => {
