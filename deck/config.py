@@ -199,7 +199,7 @@ SCHEMA = (
             example="make test"),
     Setting("revise_whole_test", "project", "bool", True,
             "A revision round's session runs the whole test command before it finishes; false: it runs the tests that cover "
-            "its change, and the deck alone runs the whole command, as it does after every round", "Project"),
+            "its change and leaves the whole command to the deck's test run", "Project"),
     Setting("lint", "project", "str", "",
             "A command the deck runs on a dev task's commits before the tests, in the test sandbox with no network", "Project",
             pattern=r"[^\x00]{0,2000}", example="ruff check ."),

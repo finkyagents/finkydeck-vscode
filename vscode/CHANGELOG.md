@@ -5,8 +5,8 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 ## Unreleased
 
 - A project can leave the whole test command of a revision round to the deck: with `revise_whole_test = false`, the
-  session runs only the tests that cover its change, and the deck runs the whole command on its commits as before. The
-  default, `true`, changes nothing. See
+  session runs the tests that cover its change and any checks the repository's instructions name for a revision round,
+  and the deck runs the whole command on its commits as before. The default, `true`, changes nothing. See
   [Who runs the tests in a revision round](../docs/workflows.md#who-runs-the-tests-in-a-revision-round).
 - A research task now hands back the tickets it proposes as a list, and its page shows them under the report, each with a
   tick, its size, what it changes and what blocks it. Untick what you do not want: the choice is kept with the task. The
