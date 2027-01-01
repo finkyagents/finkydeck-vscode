@@ -288,7 +288,9 @@ class NoticeTest(NotifyTest):
         every = "".join(f"\\{mark}" for mark in literal)
         self.check_cut([(home, doubled.replace("/deck/", "\\/deck/")), (home, literal.replace("/tasks/", "/\\ta\\sks/")),
                         (home, every), (home, literal.replace("/work/", "\\/\\./work/")),
-                        (home, "/elsewhere/.c\\laude\\/w\\orktrees/deck-2/prices.py")])
+                        (home, "/elsewhere/.c\\laude\\/w\\orktrees/deck-2/prices.py"),
+                        (home, "/tmp/Private\\ Folder/.c\\laude\\/w\\orktrees/deck-2/prices.py"),
+                        (home, "/tmp/My\\ Own\\\tFolder/.claude/worktrees/deck-2/prices.py")])
 
     def check_cut(self, spelled):
         """A notice and the digest cut a title at its path, for each (deck home, path into a task's worktree there)."""
@@ -469,10 +471,15 @@ class DeliveryTest(NotifyTest):
     def test_nothing_is_dialled_by_a_thread_that_starts_after_the_time_is_up(self):
         clock, dialled = [0], []
 
-        class Late(threading.Thread):
-            def run(self):
-                clock[0] = 10  # the time is up before this thread first runs
-                super().run()
+        class Late:
+            """A thread that first runs once the time is up, and is done before `start` returns."""
+
+            def __init__(self, target, **_):
+                self.target = target
+
+            def start(self):
+                clock[0] = 10
+                self.target()
 
         def dial():
             dialled.append(True)
