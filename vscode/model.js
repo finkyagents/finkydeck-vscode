@@ -1405,10 +1405,9 @@ function collapsedBands(raw) {
 
 // The board's filters that take several values. Each holds a list, with "" for the cards that have none: no area, no epic.
 const LISTS = ["kind", "priority", "area", "milestone", "epic"];
-// A value is not cut short, as a part of a name would match none. Nor is a choice a board offers dropped from a list:
-// each of the items read can be an epic and name another as its parent, and "" is one more.
-const LIST_VALUES = COLLAPSED_BANDS + 1;
-const namesIn = (raw) => [...new Set((Array.isArray(raw) ? raw : []).filter((name) => typeof name === "string"))].slice(-LIST_VALUES);
+// A value is not cut short, as a part of a name would match none. Nor is a list cut to a count: a tab carries its filters
+// from board to board, so a cut would drop a value ticked on another board.
+const namesIn = (raw) => [...new Set((Array.isArray(raw) ? raw : []).filter((name) => typeof name === "string"))];
 
 // The board's filter as kept in the webview's state: only known keys, short text. An older build kept one kind, priority,
 // milestone and epic, each as a string, "" for any: that is read as a list of one, or of none. It kept the grouping as
