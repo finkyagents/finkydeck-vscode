@@ -1405,8 +1405,10 @@ function collapsedBands(raw) {
 
 // The board's filters that take several values. Each holds a list, with "" for the cards that have none: no area, no epic.
 const LISTS = ["kind", "priority", "area", "milestone", "epic"];
-// A value is not cut short, as a part of a name would match none.
-const namesIn = (raw) => [...new Set((Array.isArray(raw) ? raw : []).filter((name) => typeof name === "string"))].slice(-500);
+// A value is not cut short, as a part of a name would match none. Nor is a choice a board offers dropped from a list:
+// each of the items read can be an epic and name another as its parent, and "" is one more.
+const LIST_VALUES = COLLAPSED_BANDS + 1;
+const namesIn = (raw) => [...new Set((Array.isArray(raw) ? raw : []).filter((name) => typeof name === "string"))].slice(-LIST_VALUES);
 
 // The board's filter as kept in the webview's state: only known keys, short text. An older build kept one kind, priority,
 // milestone and epic, each as a string, "" for any: that is read as a list of one, or of none. It kept the grouping as
@@ -1443,12 +1445,16 @@ function keepsCard(row, f, viewer) {
 // a band would change the card's band with its Status.
 const groupsByArea = (fields) => Boolean(fields && fields.area && fields.area.id !== (fields.status || {}).id);
 
+const epicCards = (rows) => rows.filter((row) => row.sub && row.sub.total && ownKey(row));
+
 // The values this board has for each filter that takes several, beside "" for none.
 /** @param {any[]} rows @param {any} fields @returns {{ kind: string[], priority: string[], area: string[], milestone: string[], epic: string[] }} */
 function filterValues(rows, fields) {
   const distinct = (pick) => [...new Set(rows.map(pick).filter(Boolean))].sort();
   const names = (field) => [...new Set(((field && field.options) || []).map((o) => o.name))];
-  return { kind: distinct(cardKind), priority: names(fields && fields.priority), area: names(fields && fields.area), milestone: distinct((row) => row.milestone), epic: distinct(epicOf) };
+  // An epic is also one by its own card, though none of its sub-issues is on the board.
+  const epic = [...new Set([...distinct(epicOf), ...epicCards(rows).map(ownKey)])].sort();
+  return { kind: distinct(cardKind), priority: names(fields && fields.priority), area: names(fields && fields.area), milestone: distinct((row) => row.milestone), epic };
 }
 
 // The part of a saved filter that applies to a board with these `values`: a value it does not have, such as a renamed
@@ -1840,7 +1846,9 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
   }));
   const distinct = (pick) => [...new Set(all.map(pick).filter(Boolean))].sort();
   const offered = filterValues(all, fields);
-  const values = { ...offered, epic: [...epics.values()].sort((a, b) => byKey(a.key, b.key)) };
+  const childless = epicCards(all).filter((row) => !epics.has(ownKey(row)))
+    .map((row) => ({ key: ownKey(row), repo: row.repo, number: row.number, title: String(row.title || ""), label: epicLabel(row.repo, row.number, many) }));
+  const values = { ...offered, epic: [...epics.values(), ...childless].sort((a, b) => byKey(a.key, b.key)) };
   // The filter handed back is the saved one, which the webview builds each change on, so a selection set aside here
   // comes back with the choices.
   const saved = boardFilter(filter);

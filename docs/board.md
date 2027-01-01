@@ -99,8 +99,8 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   out the epics themselves. Where the board has a value of its own by that name, such as an area called **No area**, the
   checkbox for cards with none reads **No area (not set)**.
 - **A value the board no longer has** is left out of its filter, so it hides no cards, and a line above the cards names it:
-  an area or a priority someone renamed on GitHub, a milestone that no card has now, an epic with no sub-issue left on the
-  board. Tick the new name, if there is one, and press **Remove from the filters** to drop the old one. A board without the
+  an area or a priority someone renamed on GitHub, a milestone that no card has now, an epic with neither its own card nor a sub-issue
+  on the board. Tick the new name, if there is one, and press **Remove from the filters** to drop the old one. A board without the
   whole filter, such as one with no area field that you pick in the same tab, names what it sets aside in the same way. What
   you leave there applies again on a board that has it.
 - **2 need you**, beside the number of cards, counts the cards whose deck task the sidebar lists under **Needs you**:
