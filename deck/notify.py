@@ -23,6 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import Any, cast
 
 from . import config, events, github, redact, system, tasks, tools
 
@@ -90,11 +91,15 @@ class Bounded(urllib.request.HTTPSHandler):
     alone, which an answer that trickles in never passes: the connection is shut down instead, and `late` says so, as
     http.client may take headers cut short for whole ones."""
 
-    connection = http.client.HTTPSConnection
+    connection: Any = http.client.HTTPSConnection  # the class a connection is made from
+
+    def __init__(self):
+        super().__init__()
+        self.late, self.timer = threading.Event(), cast("threading.Timer | None", None)
 
     def https_open(self, req):
         handler, ends = self, time.monotonic() + req.timeout
-        self.late, self.timer = threading.Event(), None
+        self.late.clear()
 
         class Connection(self.connection):
             def connect(self):
@@ -102,7 +107,7 @@ class Bounded(urllib.request.HTTPSHandler):
                 handler.timer = threading.Timer(max(0, ends - time.monotonic()), handler.cut, (self.sock,))
                 handler.timer.daemon = True
                 handler.timer.start()
-        return self.do_open(Connection, req)
+        return self.do_open(cast("Any", Connection), req)
 
     def cut(self, sock):
         self.late.set()
@@ -131,9 +136,9 @@ def post(where, body):
             error.close()
         failed = fault(error)
     finally:
-        if getattr(handler, "timer", None):
+        if handler.timer:
             handler.timer.cancel()
-    return "TimeoutError" if getattr(handler, "late", None) and handler.late.is_set() else failed
+    return "TimeoutError" if handler.late.is_set() else failed
 
 
 def deliver(body, name, stop):
