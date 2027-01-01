@@ -1,9 +1,11 @@
 """Run the Python tests, each module in a process of its own, several at once:
     python3 -X utf8 scripts/run_tests.py    every tests/test*.py under the current folder; the gate runs this
 TEST_PROCESSES sets how many run at once; 4 do without it. Each module runs as `python -m unittest discover` runs it alone,
-with a temporary folder of its own. What a module that failed printed is shown whole, as it ends. The run passes only if every
-module does and as many tests ran as `unittest discover` finds, so one that ends early cannot pass for one with fewer tests."""
+with a temporary folder of its own; files of one name in different packages run together. What a module that failed printed is
+shown whole, as it ends. A module passes only if its unittest wrote its result, which one that ends early never does, and the
+run only if as many tests ran as `unittest discover` finds."""
 
+import json
 import os
 import re
 import signal
@@ -16,6 +18,14 @@ from pathlib import Path
 from typing import NamedTuple
 
 TESTS = "tests"
+# The seconds of the longer modules, as measured with 4 at once: they say which starts first. Any other module stands at
+# PER_TEST seconds a test, so a new one needs no entry here.
+SECONDS = {"test_tasks": 241, "test_web": 48, "test_board": 27, "test_attempts": 25, "test_tools": 24, "test_copilot": 24,
+           "test_cli": 18, "test_run_tests": 17, "test_turns": 13, "test_reviewers": 13, "test_lint": 12,
+           "test_destinations": 12, "test_preflight": 11, "test_signin": 11, "test_personal_board": 10,
+           "test_idle_sessions": 9, "test_keep": 8, "test_release": 8, "test_onboard": 8, "test_check_docs": 7,
+           "test_agent_setup": 6, "test_parents": 5, "test_windows": 5}
+PER_TEST = 0.1
 SLOWEST = 10  # how many modules the run lists
 STOPS = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK") if hasattr(signal, name)]
 
@@ -24,6 +34,7 @@ class Module(NamedTuple):
     name: str
     child: subprocess.Popen
     output: Path
+    result: Path  # what its unittest writes once its tests have run
     began: float
 
 
@@ -40,38 +51,49 @@ def count(pattern):
     return unittest.TestLoader().discover(TESTS, pattern=pattern).countTestCases()
 
 
-def start(name, folder, env):
+def run_module(name, result):
+    """Run one module's tests as `python -m unittest discover` does, then write what they came to in the file `result`,
+    which nothing they print can stand in for."""
+    sys.argv = ["python -m unittest", "discover", "-s", TESTS, "-p", f"{name}.py"]
+    sys.path[0] = str(Path.cwd())
+    ran = unittest.main(module=None, exit=False).result
+    text = json.dumps({"tests": ran.testsRun, "skipped": len(ran.skipped), "passed": ran.wasSuccessful()})
+    Path(result).write_text(text, encoding="utf-8")
+    return 0 if ran.wasSuccessful() else 1
+
+
+def start(name, folder, own, env):
     """Start the module in the group of this process, so that what ends the group, as Ctrl+C or the deck does, ends it too.
     Its output goes to a file: a pipe would stay open for as long as anything the module left running."""
-    own = folder / name
     own.mkdir()
-    output = folder / f"{name}.txt"
+    output, result = folder / f"{name}.txt", folder / f"{name}.json"
     with output.open("wb") as file:
         child = subprocess.Popen(
-            [sys.executable, "-X", "utf8", "-u", "-m", "unittest", "discover", "-s", TESTS, "-p", f"{name}.py"],
+            [sys.executable, "-X", "utf8", "-u", str(Path(__file__).resolve()), "--module", name, str(result)],
             stdin=subprocess.DEVNULL, stdout=file, stderr=subprocess.STDOUT,
             env=env | dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(own)))
-    return Module(name, child, output, time.monotonic())
+    return Module(name, child, output, result, time.monotonic())
 
 
 def ended(module, expected):
     """What became of a module whose process has ended, with its output shown if it failed."""
     seconds = time.monotonic() - module.began
     text = module.output.read_text(encoding="utf-8", errors="replace")
-    # The last one is the module's own: a test can print that of another unittest it ran.
-    ran = re.findall(r"^Ran (\d+) tests? in [\d.]+s$\s*(.*)", text, re.MULTILINE)
-    tests, verdict = (int(ran[-1][0]), ran[-1][1]) if ran else (0, "")
-    skipped = re.search(r"skipped=(\d+)", verdict)
+    try:
+        ran = json.loads(module.result.read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # it ended before it wrote one, or while it did
+        ran = None
+    tests, skipped = (ran["tests"], ran["skipped"]) if ran else (0, 0)
     problem = ""
-    if not ran:
-        problem = f"ended with exit code {module.child.returncode} and no summary"
+    if ran is None:
+        problem = f"ended with exit code {module.child.returncode} before its tests did"
     elif tests != expected:
         problem = f"ran {tests} of the {expected} tests discovery finds"
-    elif module.child.returncode:
+    elif not ran["passed"] or module.child.returncode:
         problem = f"exit code {module.child.returncode}"
     if problem:
         print(f"===== {module.name}: {problem}\n{text}\n===== end of {module.name}", flush=True)
-    return Ended(module.name, tests, int(skipped[1]) if skipped else 0, seconds, problem)
+    return Ended(module.name, tests, skipped, seconds, problem)
 
 
 def end(children):
@@ -86,14 +108,16 @@ def end(children):
 
 def run(found, processes, env, stopped):
     """Run the modules in `found`, a dict of each one's number of tests, and return what became of each, or None when a
-    signal stopped the run. No time is known beforehand, so the most tests stand for the longest: that module starts
-    first, or it would still run alone once the others are done."""
-    waiting = sorted(found, key=lambda name: -found[name])
+    signal stopped the run. The longest starts first (SECONDS), or it would still run alone once the others are done."""
+    waiting = sorted(found, key=lambda name: -SECONDS.get(name, found[name] * PER_TEST))
     running, done = [], []
+    # Short names: a test makes Unix sockets in folders beneath its module's, and their paths have little room.
     with tempfile.TemporaryDirectory(prefix="t", ignore_cleanup_errors=True) as made:
+        started = 0
         while (waiting or running) and not stopped:
             while waiting and len(running) < processes and not stopped:
-                running.append(start(waiting.pop(0), Path(made), env))
+                running.append(start(waiting.pop(0), Path(made), Path(made) / str(started), env))
+                started += 1
             time.sleep(0.02)
             over = [module for module in running if module.child.poll() is not None]
             if stopped:
@@ -123,6 +147,8 @@ def report(done, total, seconds):
 
 
 def main():
+    if sys.argv[1:2] == ["--module"]:
+        return run_module(*sys.argv[2:])
     wanted = os.environ.get("TEST_PROCESSES") or "4"
     if not re.fullmatch(r"[1-9]\d*", wanted, re.ASCII):
         print(f"TEST_PROCESSES is {wanted!r}: give the number of test modules to run at once, 1 or more", file=sys.stderr)
@@ -134,7 +160,8 @@ def main():
             signal.signal(stop, lambda number, _: stopped.append(number))
     began, env = time.monotonic(), dict(os.environ)  # the modules' environment, before importing them here can change it
     sys.path[0] = str(Path.cwd())  # where `python -m unittest` looks, in place of this script's folder
-    found = {path.stem: tests for path in sorted(Path(TESTS).glob("test*.py")) if (tests := count(path.name))}
+    names = sorted({path.stem for path in Path(TESTS).rglob("test*.py")})  # those of packages among them
+    found = {name: tests for name in names if (tests := count(f"{name}.py"))}
     total = count("test*.py")
     done = run(found, int(wanted), env, stopped)
     if done is None:

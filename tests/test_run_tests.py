@@ -24,13 +24,28 @@ def module(*bodies, top=""):
     return f"import os, pathlib, signal, sys, tempfile, time, unittest\n{top}\nclass T(unittest.TestCase):\n{tests}"
 
 
+# Runs the runner, and ends its group once its input closes, as it does when the test process ends, however that ends. A
+# stop of the run above reaches that process, and not the group the runner has of its own.
+LIFELINE = """import os, runpy, sys, threading
+sys.path.insert(0, sys.argv[1])
+from deck import system
+def watch():
+    os.read(0, 1)
+    system.end_group(os.getpid(), system.KILL)
+threading.Thread(target=watch, daemon=True).start()
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
 def command():
     return [sys.executable, "-X", "utf8", str(RUNNER)]
 
 
 def start_runner(folder, env, **options):
     """The runner in a group of its own, as the deck starts a project's tests."""
-    return system.start_group(command(), cwd=folder, env=env, **options)
+    watched = [sys.executable, "-X", "utf8", "-c", LIFELINE, str(ROOT), str(RUNNER)]
+    return system.start_group(watched, cwd=folder, env=env, stdin=subprocess.PIPE, **options)
 
 
 class RunTests(unittest.TestCase):
@@ -188,6 +203,7 @@ class RunTests(unittest.TestCase):
             path.unlink(missing_ok=True)
         child = start_runner(self.folder, self.env | {"TEST_PROCESSES": "2"},
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", **options)
+        self.addCleanup(child.stdin.close)
         self.addCleanup(child.stdout.close)
         self.addCleanup(child.wait)
         self.addCleanup(system.end_group, child.pid, system.KILL)
@@ -229,6 +245,7 @@ class RunTests(unittest.TestCase):
                 for path in noted:
                     path.unlink(missing_ok=True)
                 child = start_runner(outer, self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.addCleanup(child.stdin.close)
                 self.addCleanup(child.wait)
                 self.addCleanup(system.end_group, child.pid, system.KILL)
                 self.until(lambda: all(path.exists() for path in noted) and noted[0].read_text(encoding="utf-8"))
@@ -244,7 +261,8 @@ class RunTests(unittest.TestCase):
             with self.subTest(sig):
                 child = self.started()
                 child.send_signal(sig)
-                output, _ = child.communicate(timeout=20)
+                child.wait(20)  # communicate would close the input, which ends the group
+                output = child.stdout.read()
                 self.assertEqual(child.returncode, 128 + sig)
                 self.assertIn("Stopped while these ran: test_a, test_b", output)
                 self.until(lambda child=child: not system.group_alive(child.pid))
