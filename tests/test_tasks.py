@@ -5157,6 +5157,28 @@ class ReviewBesideTestsTest(ProjectTest):
             self.assertEqual((task["state"], tasks.uses_slot(task)), ("rejected", True))
             self.assertIn("process group 4242 of its tests", web.status(task)[1])
 
+    def test_tests_that_outlive_the_stop_for_a_revision_are_saved_before_the_round_goes_on(self):
+        self.fake.verdicts = ["REVISE"]
+        task = self.begin()
+        stop_run, saved = tools.stop_run, []
+
+        def outlived(result, wait=5):
+            stopped = stop_run(result, wait)
+            return [{"pid": 4242, "began": 1000.0}] if result.name == "tests-1.json" else stopped
+
+        def need_worker(cfg, task):  # the deck ends here, before the pass saves the task
+            saved.extend(tasks.load_all())
+            raise KeyboardInterrupt
+        with patch("deck.tools.stop_run", outlived), patch("deck.tasks.need_worker", need_worker), \
+                self.assertRaises(KeyboardInterrupt):
+            self.end(task, tasks.review_file)
+        task, = saved  # as a deck that starts again reads it
+        self.assertEqual((task["state"], task["round"], [left["pid"] for left in task.get("outlived", [])]),
+                         ("reviewing", 1, [4242]))
+        with patch("deck.tools.still_runs", lambda command: True):
+            tasks.reject(self.cfg, task)
+            self.assertTrue(tasks.uses_slot(task))
+
     def test_an_approval_before_the_tests_end_waits_for_them_and_accept_is_refused(self):
         task = self.end(self.begin(), tasks.review_file)
         self.assertEqual((task["state"], task["review"]["verdict"]), ("testing", "APPROVED"))

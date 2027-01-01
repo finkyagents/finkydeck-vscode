@@ -582,6 +582,45 @@ class CommandTest(ToolsTest):
             tools.start_tests(self.repo, "sleep 30", result, timeout=1)
         self.assertEqual((stopped, signalled, result.exists()), ([[]], [], False))
 
+    @unittest.skipIf(sys.platform == "win32", "a POSIX process group; a Windows job is found by a handle the deck holds")
+    def test_a_stop_as_a_timed_out_command_is_reaped_signals_no_group_that_took_its_id(self):
+        result, began = Path(self.temp.name) / "tests-1.json", tools.Run()
+        communicate, stopped, signalled = subprocess.Popen.communicate, [], []
+
+        def stop_as_reaped(child, input=None, timeout=None):
+            read = communicate(child, input, timeout)  # raises at the run's own timeout
+            if timeout == 5:  # reaped, and spawn has not looked at the group since: its id can be a stranger's
+                later = time.time() + 60
+                with patch.object(system, "group_alive", lambda pid: True), \
+                        patch.object(system, "began_at", lambda pid: later), \
+                        patch.object(system, "end_group", lambda pid, sig: signalled.append(pid)):
+                    stopped.append(tools.stop_run(result, wait=0))
+            return read
+
+        def command():
+            with contextlib.suppress(subprocess.TimeoutExpired, tools.Stopping):
+                tools.spawn(["sleep", "30"], timeout=0.2, during=began)
+        with inline_threads(), patch.object(subprocess.Popen, "communicate", stop_as_reaped):
+            tools.run_in_thread(result, began, command)
+        self.assertEqual((stopped, signalled), ([[]], []))
+
+    @unittest.skipIf(sys.platform == "win32", "a POSIX shell holds the id; on Windows the command's job does")
+    def test_a_review_command_found_by_a_relative_path_entry_keeps_its_groups_id(self):
+        result, noted = Path(self.temp.name) / "review-1.json", Path(self.temp.name).resolve() / "first"
+        (self.repo / "bin").mkdir()
+        fake_command(self.repo / "bin" / "reviewer", '#!/bin/sh\necho $$ >> "$1"\n')
+        env = os.environ | {"PATH": f"bin{os.pathsep}{os.environ['PATH']}"}
+        held = []
+
+        def work():
+            tools.run(["reviewer", str(noted)], self.repo, env=env)
+            first = int(noted.read_text(encoding="utf-8"))
+            tools.run(["reviewer", str(noted)], self.repo, env=env)  # the second turn: the first one's id is still its own
+            held.append(system.group_alive(first))
+        with inline_threads():
+            tools.review_in_thread(result, work)
+        self.assertEqual(held, [True])
+
     def test_a_stop_during_a_commands_timeout_names_the_group_that_outlived_the_kill(self):
         result, ran, killed, began = Path(self.temp.name) / "tests-1.json", [], threading.Event(), tools.Run()
         start_group = system.start_group
