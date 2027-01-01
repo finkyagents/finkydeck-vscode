@@ -33,6 +33,7 @@ EVERY = 5  # seconds between looks at the tasks: the task loop passes at most th
 TIMEOUT = 5  # seconds the webhook has to answer
 RETRY_AFTER = 2  # seconds before the one retry
 TITLE_MOST = 200
+SPARE = re.compile(r"(?<=[\\/])(?:\.?[\\/])+")  # a path's doubled separators and `.` components, which name nothing
 LISTS = ("started", "held", "waiting", "merged")  # a digest's
 
 
@@ -87,32 +88,47 @@ def address():
 
 
 class Bounded(urllib.request.HTTPSHandler):
-    """HTTPS whose whole answer must be in within TIMEOUT of the request's start. urllib's own timeout bounds each read
-    alone, which an answer that trickles in never passes: the connection is shut down instead, and `late` says so, as
-    http.client may take headers cut short for whole ones."""
+    """HTTPS that must be connected, through a proxy when one is set, and answered within TIMEOUT of the request's start.
+    urllib's own timeout bounds each read alone, which an answer that trickles in never passes: the connection is shut
+    down instead, and `late` says so, as http.client may take headers cut short for whole ones."""
 
     connection: Any = http.client.HTTPSConnection  # the class a connection is made from
 
     def __init__(self):
         super().__init__()
         self.late, self.timer = threading.Event(), cast("threading.Timer | None", None)
+        self.held = cast("socket.socket | None", None)
 
     def https_open(self, req):
         handler, ends = self, time.monotonic() + req.timeout
         self.late.clear()
 
         class Connection(self.connection):
-            def connect(self):
-                super().connect()
-                handler.timer = threading.Timer(max(0, ends - time.monotonic()), handler.cut, (self.sock,))
-                handler.timer.daemon = True
-                handler.timer.start()
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                dial = self._create_connection  # what http.client opens its socket with, before a proxy or TLS
+                self._create_connection = lambda *to: handler.watch(dial(*to), ends)
         return self.do_open(cast("Any", Connection), req)
+
+    def watch(self, sock, ends):
+        """Have `sock` shut down at `ends`. A second handle on it is kept for that: TLS takes the socket over for one of
+        its own, and its handshake must be cut off too."""
+        self.held = sock.dup()
+        self.timer = threading.Timer(max(0, ends - time.monotonic()), self.cut, (self.held,))
+        self.timer.daemon = True
+        self.timer.start()
+        return sock
 
     def cut(self, sock):
         self.late.set()
         with contextlib.suppress(OSError):  # closed already
-            socket.socket.shutdown(sock, socket.SHUT_RDWR)  # SSLSocket's own would change what the reading thread uses
+            sock.shutdown(socket.SHUT_RDWR)
+
+    def done(self):
+        if self.timer:
+            self.timer.cancel()
+        if self.held:
+            self.held.close()
 
 
 def fault(error):
@@ -136,8 +152,7 @@ def post(where, body):
             error.close()
         failed = fault(error)
     finally:
-        if handler.timer:
-            handler.timer.cancel()
+        handler.done()
     return "TimeoutError" if handler.late.is_set() else failed
 
 
@@ -158,11 +173,25 @@ def deliver(body, name, stop):
 
 def untreed(cfg, task):
     """The task's title up to where it first names a path into a worktree: the task's own, or one of any project's. The
-    rest goes too, since a name with a space in it does not show where such a path ends."""
+    rest goes too, since a name with a space in it does not show where such a path ends. A title may be long, so each
+    search takes time in proportion to it."""
+    title = task["title"]
+    plain = SPARE.sub("", title)  # searched in place of the title, so that each spelling of a path is one
     trees = [tasks.work(task), *(Path(project["path"], *tasks.WORKTREES) for project in cfg["projects"].values())]
     parts = (r"[\\/]+".join(map(re.escape, re.split(r"[\\/]+", str(tree)))) for tree in trees)
-    found = re.search("|".join([*parts, r"\S*\.claude[\\/]+worktrees[\\/]+(?=\S)"]), task["title"], re.IGNORECASE)
-    return task["title"] if found is None else task["title"][:found.start()] + "«path»"
+    named = re.search("|".join(parts), plain, re.IGNORECASE)
+    starts = [named.start()] if named else []
+    marked = re.search(r"\.claude[\\/]worktrees[\\/](?=\S)", plain, re.IGNORECASE)
+    if marked:  # a worktree of a project the deck does not have: back to where its path starts
+        starts.append(marked.start() - len(cast("re.Match", re.match(r"\S*", plain[:marked.start()][::-1]))[0]))
+    if not starts:
+        return title
+    end = min(starts)  # in `plain`: add what was left out of the title before it
+    for spare in SPARE.finditer(title):
+        if spare.start() >= end:
+            break
+        end += len(spare[0])
+    return title[:end] + "«path»"
 
 
 def entry(cfg, task, need):
