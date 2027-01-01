@@ -4,6 +4,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- A ticket now also waits on the issues GitHub's own **Blocked by** links name, not only on those of the `**Blocked by:**`
+  line in its description. **Run ready** and **Keep going** start it once the blockers of both kinds are closed, and its card
+  and drawer name them. A linked issue in another repository or on no board counts as closed once it is. See
+  [Columns, cards and filters](../docs/board.md#columns-cards-and-filters).
 - The board's milestone, epic, kind and priority filters take several values at once, as the area filter does, each with a
   checkbox for the cards that have none: **No milestone**, **No epic**, **No kind**, **No priority**. A card shows when it
   has one of the ticked values in every filter you use. A value the board no longer has hides no cards now: a line above

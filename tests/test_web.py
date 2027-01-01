@@ -871,6 +871,23 @@ class BoardCallTest(ApiTest):
         code, made = call("/api/board/run", "POST", run)
         self.assertEqual((code, made.get("issue")), (200, 5), made)
 
+    def test_a_run_a_moves_notice_offered_asks_github_about_the_blockers_it_links_too(self):
+        self.widgets()
+        self.github.issue(5, "Five", "kind:implementation", status="In progress")
+        self.github.link("I_5", ("acme/widgets", 6, "CLOSED"))
+        call = self.api()
+        run = self.offered_run(call)
+        self.fake.issue_states[6] = "OPEN"  # reopened since GitHub gave the link
+        code, answer = call("/api/board/run", "POST", run)
+        self.assertEqual((code, answer["error"]), (409, "Issue #5 still waits on what it is blocked by"))
+        self.fake.issue_states[6] = "CLOSED"
+        self.github.link("I_5", None)  # an issue GitHub counts and does not show
+        code, answer = call("/api/board/run", "POST", run)
+        self.assertEqual((code, answer["error"]), (409, "Issue #5 still waits on what it is blocked by"))
+        self.github.link("I_5", ("acme/widgets", 6, "CLOSED"))
+        code, made = call("/api/board/run", "POST", run)
+        self.assertEqual((code, made.get("issue")), (200, 5), made)
+
     def test_a_run_a_moves_notice_offered_is_refused_once_another_account_is_signed_in(self):
         self.widgets()
         self.github.issue(5, "Five", "kind:implementation", status="In progress", assignees=("me",))

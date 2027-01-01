@@ -1089,6 +1089,42 @@ async function epicTab(/** @type {any} */ t, /** @type {any[]} */ rows, /** @typ
   return { now, asked, sent, at, press, update, drawer, root: shown.root, settle: shown.settle };
 }
 
+test("a blocker GitHub links that the deck cannot read is not said to be work with no ticket", async (t) => {
+  const flow = { state: "ready", blockers: [], untracked: [], unreadable: 1, batch: false, why: "Issue #3 is blocked on GitHub by an issue the deck cannot read" };
+  const board = await epicTab(t, [epicRows[0], { ...epicRows[2], flow }]);
+  const card = board.at("card-PVTI_3");
+  assert.match(card.textContent, /Blocked · 1 unreadable/);
+  assert.doesNotMatch(card.textContent, /no ticket/i);
+  card.on.keydown({ key: "Enter", target: card, currentTarget: card, preventDefault() {} });
+  assert.match(board.drawer(), /Blocked by.*An issue GitHub links, which the deck cannot read.*Unknown/);
+  assert.doesNotMatch(board.drawer(), /no ticket/i);
+});
+
+test("a card with no readiness label, or a parked one, still says what a GitHub link holds it on", async (t) => {
+  const held = (/** @type {string} */ state) => ({ state, blockers: [{ repo: null, number: 9, state: "OPEN", sources: ["github"] }], batch: false, why: "" });
+  const board = await epicTab(t, [epicRows[0], { ...epicRows[1], flow: held("") }, { ...epicRows[2], flow: held("parked") },
+    { ...epicRows[3], flow: { state: "", blockers: [], unreadable: 1, batch: false, why: "" } }]);
+  assert.match(board.at("card-PVTI_2").textContent, /Blocked by #9/);
+  assert.match(board.at("card-PVTI_3").textContent, /Blocked by #9.*Parked/);
+  assert.match(board.at("card-PVTI_4").textContent, /Blocked · 1 unreadable/);
+});
+
+test("a blocked ticket is told to wait for a merge only when its Blocked by line lets one move it", async (t) => {
+  const blocked = (/** @type {object[]} */ blockers) => ({ state: "blocked", blockers, batch: false, why: "" });
+  const closed = (/** @type {string[]} */ sources, /** @type {string | null} */ repo = null) => ({ repo, number: 9, state: "CLOSED", sources });
+  const titles = async (/** @type {object[]} */ blockers) => {
+    const board = await epicTab(t, [epicRows[0], { ...epicRows[1], flow: blocked(blockers) }]);
+    return board.at("card-PVTI_2").within().map((/** @type {any} */ node) => node.attributes.title || "").join("\n");
+  };
+  // No line, or the last link removed; links only; and a line naming another repository, which a merge does not read.
+  for (const blockers of [[], [closed(["github"])], [closed(["line"], "other/repo")]]) {
+    const said = await titles(blockers);
+    assert.match(said, /blocked label still needs to change/);
+    assert.doesNotMatch(said, /next merge/);
+  }
+  assert.match(await titles([closed(["line", "github"])]), /moves it to ready after the next merge/);
+});
+
 test("an epic's card and drawer start its ready tickets as one confirmed batch, once however often they are pressed", async (t) => {
   const board = await epicTab(t, epicRows);
   assert.match(board.at("card-run-PVTI_1").textContent, /Run ready \(2\)/);

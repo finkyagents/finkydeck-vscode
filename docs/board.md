@@ -82,9 +82,15 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   the [drawer](#acting-on-a-card) has them. A task that waits on a usage limit says **Rate limited**, and one whose
   review waits says **Review waits**. An epic's card also has [Run ready and Keep going](#run-ready-and-keep-going).
 - **Where a ticket stands.** The status line of an open ticket also shows **Ready**, **Blocked by #12, #14** (its open
-  blockers), **Parked** or **Guarded**, from its labels (see [Labels](settings.md#labels)) and from the
-  `**Blocked by:**` line in its description. `owner/repo#7` there names another repository's issue. In
-  every column but Done, ready tickets come first and blocked and parked ones last, dimmed.
+  blockers), **Parked** or **Guarded**, from its labels (see [Labels](settings.md#labels)) and from its
+  blockers. Those are the issues that the `**Blocked by:**` line in its description names, where `owner/repo#7` is another
+  repository's issue, and the ones GitHub's own **Blocked by** links name, each counted once. A blocker on this board has
+  the state of its card, unless a link read after a later change of the issue says otherwise, as after it is reopened.
+  One that is not on the board has the state GitHub gave with the link, and counts as open when only the line names it.
+  A linked issue that GitHub does not let the deck read counts as open too, and the card says how many are
+  **unreadable**. A ticket with none of these labels, or a parked one, shows **Blocked by** too while a GitHub link holds
+  it. In every column but Done, ready tickets come first and blocked and parked
+  ones last, dimmed.
 - **Search and filters:** search by number or title in the toolbar. **Filters** opens the rest: assignee
   (anyone, you, unassigned), kind, priority, milestone, epic and, on a board that [names an area field](#a-tickets-area),
   area. Press it again, or `Escape`, to put them away. The button counts the selections, and each stays below the toolbar
@@ -123,7 +129,10 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
     A new band starts expanded, and so do all of them when you close the tab and open the board again.
   - **By readiness**, offered when you group by epic or area, lays each band out by when a ticket can start instead of by
     Status: Working, Ready, Next, later rounds, Waits elsewhere, Not triaged, Parked and Done. These are
-    not Statuses, so cards cannot be dropped there.
+    not Statuses, so cards cannot be dropped there. A blocker that a GitHub link calls open still counts when its
+    card looks done: when that card reads as closed, a ticket that stands as blocked is under Waits elsewhere. It
+    stands so when it is labelled blocked, or labelled ready and still waiting. One with neither label stays under Not
+    triaged, and a parked one under Parked.
   - **Show done** is on. Turn it off to hide the Done column, in each band too, and the finished epics, which one
     line still counts. The toolbar then says **Done hidden**. Nothing changes on GitHub, an epic's progress and
     drawer still count its finished tickets, and **Move to** still offers Done. Turn it on again and Done shows as many
@@ -209,7 +218,8 @@ working on it already, or a kind that has its own **Run**.
 
 **Run ready** queues, as development, a batch of the tickets under the epic that are open,
 labelled ready and `kind:implementation`, not guarded, with no open pull request, assigned to nobody but
-you, and whose Blocked by line names only issues closed on this board. A batch holds at most 50 tickets;
+you, and whose [blockers](#columns-cards-and-filters), from the Blocked by line and from GitHub's links, are all closed. An
+issue only the line names must be on this board for the deck to know that it is closed. A batch holds at most 50 tickets;
 on an epic with more, the rest are not in the request and not in its answer, so press Run ready again
 for them. It lists the batch, says where the tickets work, and asks first. They always
 work in the default place, so give a ticket that belongs in a private checkout the `guarded` label first.
@@ -335,6 +345,17 @@ minutes (`board_watch_seconds`):
 - a changed stamp reads the items updated since the day before;
 - a changed count, or 15 minutes (`board_full_minutes`), reads the whole board again.
 
+Each read of a card brings its **Blocked by** links with it. A linked issue that is not on the board can close without its
+ticket changing, so the ticket may show it as open until the next full read. Before **Run ready** or **Keep going** starts a
+ticket, the deck reads the ticket and its links again.
+
+A read of a whole board of 5,000 items, links included, took 302 points on a Projects board and 202 on an issues
+board: 50 pages of 100 items at 6 points each, or 4, one for the board's fields or its repository, and one for the stamp.
+Those are the [costs](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)
+GitHub reported for the deck's own queries, reading 5,000 different items of a public board of each kind. No item there
+needed a further request; one with more than 100 field values, or on an issues board more than 100 labels, does. An
+account has 5,000 points an hour, so a board of that size read whole every 15 minutes takes about 1,200 of them, or 800.
+
 A renamed single-select field or option also reads the whole board again, as soon as a card read since shows
 the new name. A board that [names an area field](#a-tickets-area) shows it without such a card: when the board's update
 time has changed, the deck reads its fields for 1 point more, and reads the whole board again if they differ. A card with more than 100 field values takes 1 point more for each further 100 when it is read.
@@ -348,8 +369,10 @@ removed when the board leaves the list.
 
 The deck reads at most 5,000 items of a board, 100 at a time: the first 5,000 of a Projects board, archived items
 that GitHub lists among them included, and the newest 5,000 issues of a personal account's issues board. When there are
-more, a line above the board says how many the deck read and how many there are. The rest are in no column, and a
-ticket that one of them blocks is left out of Run ready. The counts of cards on the columns and the header are then of
+more, a line above the board says how many the deck read and how many there are. The rest are in no column. A ticket
+that waits on one of them is left out of Run ready, and so is one whose `**Blocked by:**` line alone names one, closed
+or not, as the deck cannot tell. A **Blocked by** link of GitHub brings the state with it, so a ticket whose linked
+blocker is closed is not held back. The counts of cards on the columns and the header are then of
 the cards read and end in `+`, as in `12+`. Some of what the board counts can fall as more is read, so it says it is of
 the cards read instead: a column of **By readiness** says `12 read`, an epic's or area's band `2 ready · 1 blocked of the
 cards read`, the folded line `1 epic with every card read in Done`, and an epic's drawer `2 more not among the cards read`.
@@ -363,4 +386,6 @@ Status updates that follow a task, and after a merge, or `deck parents --close`,
 [parents it finished](#parents-close-with-their-last-sub-issue), closed with a comment, and the labels of what it unblocked:
 a blocked research, implementation or spike ticket whose `**Blocked by:**` issues have all closed gets the
 `ready` label, and a blocked decision whose `**Fed by:**` issues have all closed gets the `owner` label.
+These labels follow the lines alone: a ticket that gets the `ready` label while an issue GitHub links still blocks it stays
+blocked on the board, and one that only GitHub's links block keeps the `blocked` label until you change it.
 Worker sessions are told not to push. A command task writes whatever its own skill writes.

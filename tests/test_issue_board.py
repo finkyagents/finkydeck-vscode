@@ -179,6 +179,16 @@ class IssueBoardTest(ProjectTest):
         self.assertEqual([task["issue"] for task in tasks.load_all()], [5])
         self.assertIn("Started #5", keep.on_board(KEY)["I_note2"]["log"][-1]["text"])
 
+    def test_a_ticket_waits_on_the_issues_github_links_as_its_blockers(self):
+        self.github.note(5, "Fix it", "kind:implementation", "ready-for-agent", parent=2)
+        self.github.note(6, "Then this", "kind:implementation", "ready-for-agent", parent=2)
+        self.github.link("I_note6", ("solo/notes", 5, "OPEN"), ("solo/tools", 1, "CLOSED"))
+        flow = self.rows()[6]["flow"]
+        self.assertEqual((flow["batch"], flow["why"]), (False, "Issue #6 still waits on #5"))
+        self.assertEqual(flow["blockers"], [{"repo": None, "number": 5, "state": "OPEN", "sources": ["github"]},
+                                            {"repo": "solo/tools", "number": 1, "state": "CLOSED", "sources": ["github"]}])
+        self.assertEqual(board.refresh(KEY, "I_note6")["links"][0]["number"], 5)
+
     def test_the_cache_the_stamp_and_the_watch_treat_it_as_a_projects_board(self):
         self.github.note(5, "Fix it")
         self.rows()
@@ -276,6 +286,7 @@ class IssueBoardTest(ProjectTest):
             shown = board.view(self.cfg, KEY)
         self.assertEqual([(row["number"], row["priority"]) for row in shown["items"]], [(3, "High"), (2, "High")])
         self.assertIn("2 newest of the repository's 3 issues", shown["notice"])
+        self.assertIn("left out of Run ready unless GitHub's own Blocked by link says that one is closed", shown["notice"])
         board.sync(KEY)
         self.assertEqual(board.view(self.cfg, KEY)["notice"], shown["notice"])  # kept until the board is read whole
         board.sync(KEY, full=True)
