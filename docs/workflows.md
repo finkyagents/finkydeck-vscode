@@ -150,9 +150,12 @@ The reviewer is told to name, in a critical or warning finding, the input or sta
 cannot as a suggestion. In the check of a revision, an earlier finding keeps its severity unless the revision changed
 what it affects.
 
-[`revise_on`](settings.md#work) sets which findings start a revision round by themselves:
+[`revise_on`](settings.md#work) sets which findings start a revision round by themselves. While the deck has an automatic
+revision round left, a finding at least this serious starts one: `warning` lets only suggestions through to you,
+`critical` lets warnings through too. With no round left, as with `review_rounds = 1` or after a round you sent back, every
+finding comes to you (see [Revision rounds](#revision-rounds)).
 
-| `revise_on` | Starts a round | Comes to you with the work, without a round |
+| `revise_on` | Starts a round, while one is left | Comes to you with the work, without a round |
 |---|---|---|
 | `warning`, the default | A critical or a warning | Suggestions |
 | `critical` | A critical | Warnings and suggestions |
