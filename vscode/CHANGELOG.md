@@ -2,6 +2,13 @@
 
 FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
+## Unreleased
+
+- Every reviewer is now told what critical, warning and suggestion mean, and names what reaches a critical or warning
+  finding. What it cannot show to be reachable, and wording or style, is a suggestion, which starts no revision round and
+  comes to you with the work. `revise_on` keeps its values and its default. See
+  [What a finding's severity means](../docs/workflows.md#what-a-findings-severity-means).
+
 ## 0.5.0 (preview)
 
 The board can show, set, group and filter by a ticket's area, the sidebar and the task page put what needs you first, and

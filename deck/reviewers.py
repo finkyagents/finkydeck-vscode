@@ -155,12 +155,23 @@ def structured(out):
     return review
 
 
+def severity_rules(recheck):
+    """What each severity means, for the prompt of any reviewer. The findings schema holds the words, so a reviewer
+    given the schema and one given the prompt alone read the same."""
+    schema = json.loads(tools.SCHEMA.read_text(encoding="utf-8"))
+    meaning = schema["properties"]["findings"]["items"]["properties"]["severity"]["description"]
+    kept = " An earlier finding keeps its severity unless the revision changed what it affects." if recheck else ""
+    return ("Severity of a finding:\n" + "\n".join(f"- {line}" for line in meaning.splitlines()) +
+            "\nA critical or warning finding names in why_it_matters the input or state that reaches it. One that cannot "
+            f"is a suggestion.{kept}")
+
+
 # Copilot has no output schema it enforces, so its prompt shows the shape and the deck checks the reply.
 # An example rather than the schema itself: given the schema, a model may answer with the schema.
 SHAPE = """
 
 The shape your reply must have (an example, not a schema):
-{"verdict": "APPROVED or REVISE", "summary": "one sentence", "findings": [{"severity": "critical, warning or suggestion", "file": "repo-relative path or null", "line": 1, "claim": "one sentence stating the defect", "why_it_matters": "the consequence", "fix": "the change that would close it, or null"}]}
+{"verdict": "APPROVED or REVISE", "summary": "one sentence", "findings": [{"severity": "critical, warning or suggestion", "file": "repo-relative path or null", "line": 1, "claim": "one sentence stating the defect", "why_it_matters": "the consequence, and the input or state that reaches it", "fix": "the change that would close it, or null"}]}
 
 Rules: exactly these keys, no others. line is an integer or null. findings is [] when there is nothing to report. verdict is REVISE only when a finding is critical or a warning.
 

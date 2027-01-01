@@ -2737,6 +2737,8 @@ What to check:
 What the revision left unchanged was reviewed before. Outside the owner's request, do not review it again and report a new finding there only when it is critical.
 Finish after checking every earlier finding, every changed line and any request from the owner.
 
+{reviewers.severity_rules(recheck=True)}
+
 Output: the JSON schema you were given. Set verdict to REVISE only when a finding is critical or a warning.
 
 Task: {task['title']}
@@ -2750,13 +2752,15 @@ The author's report on the revision (written by the session whose work you are c
 {said}"""
     else:
         commits = (task["base"], task["head"])
-        prompt = f"""Goal: give an independent review of commits {task['base']}..{task['head']} of this repository against the task below. Report only findings that affect correctness or the task's stated requirements. A clean change with no findings is a valid result.
+        prompt = f"""Goal: give an independent review of commits {task['base']}..{task['head']} of this repository against the task below. Report what affects correctness or the task's stated requirements, and as a suggestion anything else worth saying. A clean change with no findings is a valid result.
 
 Context: read the diff and the repository's own instructions (AGENTS.md or CLAUDE.md), and any file the diff depends on. Do not run the test suite: your sandbox is read-only.{test_summary(cfg, task)}{owner}
 
 What to check, for every changed file:
 {checks}
 You are finished when every changed file has been checked against each item. Do not stop at the first finding.
+
+{reviewers.severity_rules(recheck=False)}
 
 Output: the JSON schema you were given. Set verdict to REVISE only when a finding is critical or a warning.
 

@@ -113,7 +113,9 @@ SCHEMA = (
     Setting("lint_rounds", "deck", "int", 2,
             "Rounds the deck starts on its own to fix a failed lint run, counted apart from review_rounds", "Work", min=0, max=10),
     Setting("revise_on", "deck", "choice", "warning",
-            "The least serious finding that sends work back for a revision; the rest come to you with the work", "Work",
+            "While the deck has an automatic revision round left, a finding at least this serious starts one: warning "
+            "lets only suggestions through to you, critical lets warnings through too. With no round left, as with "
+            "review_rounds = 1 or after a round you sent back, every finding comes to you", "Work",
             choices=("warning", "critical")),
     Setting("review_beside_tests", "deck", "bool", False,
             "Start a round's review with its tests, and stop the tests when the review sends the work back", "Work"),

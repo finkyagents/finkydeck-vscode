@@ -20,6 +20,7 @@ from windows_gaps import skip_gaps
 
 from deck import config, reviewers, tasks, tools
 
+REAL_START_REVIEW = tools.start_review  # before a test fakes it
 load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
 
@@ -186,6 +187,52 @@ class ReviewersTest(ProjectTest):
         for words in ("Goal: check a revision", f"git diff {reviewed} {task['head']}", "Off by one"):
             self.assertIn(words, again["prompt"], words)
         self.assertEqual((task["round"], task["review"]["verdict"], self.fake.review_args), (2, "APPROVED", []))
+
+    def test_every_reviewer_gets_the_same_severities_for_a_review_and_for_a_recheck(self):
+        """What reaches each agent's command, not what the deck handed the reviewer."""
+        meaning = SCHEMA_ECHO["properties"]["findings"]["items"]["properties"]["severity"]["description"]
+        self.assertEqual([line.split(":")[0] for line in meaning.splitlines()], ["critical", "warning", "suggestion"])
+        finding = {"severity": "critical", "file": "a.txt", "line": 1, "claim": "Off by one", "why_it_matters": "Breaks",
+                   "fix": None}
+        revise = {"verdict": "REVISE", "summary": "Read it.", "findings": [finding]}
+        tools._admission.update(at=time.time(), hold=None, policy=(self.cfg["stop_at_percent"], config.night(self.cfg)))
+        os.environ["HOME"] = str(Path(self.temp.name).resolve() / "user")  # no folder Copilot trusts
+        for agent in ("codex", "claude", "copilot"):
+            with self.subTest(agent=agent):
+                first, again = self.prompts_of(agent, [revise, APPROVED])
+                for prompt in (first, again):
+                    for line in meaning.splitlines():
+                        self.assertEqual(prompt.count(line), 1, line)
+                    self.assertIn("names in why_it_matters the input or state that reaches it", prompt)
+                self.assertIn("Goal: check a revision", again)
+                kept = "An earlier finding keeps its severity unless the revision changed what it affects"
+                self.assertEqual((kept in first, kept in again), (False, True))
+
+    def prompts_of(self, agent, replies):
+        """The prompts `agent`'s command is run with while a new task is reviewed on `replies`, one per round."""
+        self.cfg["projects"]["demo"]["reviewer"] = {"agent": agent}
+        prompts, others, start_review = [], tools.run, REAL_START_REVIEW
+
+        def run(args, cwd=None, timeout=60, raw=False, env=None, **passed):
+            if args[0] not in ("codex", "claude", "copilot"):
+                return others(args, cwd, timeout, raw, env=env, **passed)
+            prompts.append(args[args.index("-p") + 1] if agent == "copilot" else args[-1])
+            reply = replies[len(prompts) - 1]
+            if agent == "codex":
+                args[args.index("-o") + 1].write_text(json.dumps(reply), encoding="utf-8")
+            return result_of(reply) if agent == "claude" else stream(json.dumps(reply))
+
+        with patch("deck.tools.run", run), patch("deck.tools.start_review", start_review), inline_threads():
+            tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+            task = self.tick()[-1]
+            for text in ("one\n", "two\n"):
+                self.edit(task, text)
+                for _ in range(6):
+                    task = self.tick("done")[-1]
+                    if task["state"] in ("working", "ready", "held"):
+                        break
+        self.assertEqual((task["state"], task["round"], len(prompts)), ("ready", 2, 2), task.get("reason"))
+        return prompts
 
     def test_a_review_waits_while_its_reviewer_holds_it(self):
         self.double.held = "double window 90%"

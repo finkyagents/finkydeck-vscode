@@ -46,7 +46,7 @@ kept.
 | `stage_minutes` | `90` | A working session is stopped after this long; time spent waiting for you does not count |
 | `review_rounds` | `3` | Rounds of work, including the first, before failed tests or the reviewer's findings come to you. `3` allows two revisions automatically and `1` allows none. **Send back** always asks for one more round |
 | `lint_rounds` | `2` | Rounds the deck starts on its own to fix a failed lint run, counted apart from `review_rounds` |
-| `revise_on` | `warning` | The least serious finding that sends work back for a revision; `critical` sends back only critical ones |
+| `revise_on` | `warning` | While the deck has an automatic revision round left, a finding at least this serious starts one: `warning` lets only suggestions through to you, `critical` lets warnings through too. With no round left, as with `review_rounds = 1` or after a round you sent back, every finding comes to you. See [What a finding's severity means](workflows.md#what-a-findings-severity-means) |
 | `review_beside_tests` | `false` | Start a round's review with its test run, and stop the tests when the review sends the work back. Ready still waits for both to finish: see [The review beside the tests](workflows.md#the-review-beside-the-tests) |
 | `skills_path` | empty | A folder of skills that a stage's skill comes from first, such as `~/dev-skills`: see [Skills from outside the repository](#skills-from-outside-the-repository). A project's own `skills_path` replaces it |
 | `port` | `8770` | The port the deck's API listens on, on 127.0.0.1. Applies after a restart |

@@ -1764,6 +1764,26 @@ class TasksTest(ProjectTest):
         self.assertTrue(tasks.sends_back(self.cfg | {"revise_on": "warning"}, warning))
         self.assertFalse(tasks.sends_back(self.cfg | {"revise_on": "warning"}, {"findings": [{"severity": "suggestion"}]}))
 
+    def test_a_review_with_only_suggestions_starts_no_round_and_its_findings_reach_you(self):
+        self.cfg["review_rounds"] = 3
+        wording = {"severity": "suggestion", "file": "a.txt", "line": 1, "claim": "Say it shorter",
+                   "why_it_matters": "It reads better", "fix": None}
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        self.fake.goes_on.add("review")  # its findings are written below
+        while task["state"] != "reviewing":
+            task, = self.tick("done")
+        result = tasks.review_file(task)
+        self.fake.pending[result] = json.dumps({"verdict": "APPROVED", "summary": "One wording.", "findings": [wording]})
+        self.fake.end(result)
+        task, = self.tick("done")
+        self.assertEqual((task["state"], task["round"], task["review"]["verdict"], len(self.fake.launched)),
+                         ("ready", 1, "APPROVED", 1))
+        self.assertEqual(web.task_detail(self.cfg, task)["findings"], [wording])
+        tasks.revise(self.cfg, task)  # and Send back gives them to the worker when you want them closed
+        self.assertIn("Say it shorter", task["revision"])
+
     def test_a_new_round_stops_the_old_session_and_still_hears_what_you_told_it(self):
         self.cfg["review_rounds"] = 3
         self.fake.verdicts = ["REVISE", "REVISE"]
