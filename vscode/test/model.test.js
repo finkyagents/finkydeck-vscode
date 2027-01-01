@@ -1148,6 +1148,23 @@ test("an epic's drawer lists all its sub-issues whatever the filters hide, and n
   assert.deepEqual(notes({ milestone: ["Gone"] }), notes({}), "one that left the board is not what the tickets are compared with");
 });
 
+test("an epic whose last sub-issue left the board is still a choice of the Epic filter, and no card with no epic", () => {
+  // o/fund#1 still counts its sub-issue on GitHub, but that ticket is on the board no more.
+  const rows = [card(1, { sub: { total: 1, completed: 0 } }), card(2, { sub: { total: 1, completed: 0 } }), card(3, under(2)), card(4)];
+  assert.deepEqual([["o/fund#1"], [""]].map((epic) => lists({ epic }, rows)), [[1], [4]]);
+  const { epic } = model.boardView(rows, {}, { fields: areaBoard }).values;
+  assert.deepEqual(epic.map((/** @type {any} */ e) => [e.key, e.label, e.title]), [["o/fund#1", "#1", "Issue 1"], ["o/fund#2", "#2", "Epic 2"]]);
+});
+
+test("every epic a board can offer stays ticked and applied, the first ticked too", () => {
+  const rows = Array.from({ length: 501 }, (_, n) => card(n + 1000, under(n + 1)));
+  const epic = rows.map((_, n) => `o/fund#${n + 1}`);
+  const view = model.boardView(rows, { epic }, { fields });
+  assert.deepEqual([view.filter.epic.length, view.shown], [501, 501]);
+  // A board is read up to 5,000 items, each of which can be an epic and name another as its parent; and No epic.
+  assert.equal(model.boardFilter({ epic: [...Array.from({ length: 10000 }, (_, n) => `o/fund#${n}`), ""] }).epic.length, 10001);
+});
+
 test("finished epics fold unless the filter names an epic that the board has", () => {
   const rows = [card(1, { sub: { total: 1, completed: 1 } }), card(3, { ...under(1), ...finishedCard }), card(4)];
   const folded = (/** @type {any} */ epic) => model.boardView(rows, { group: "epic", epic }, { fields }).folded;
