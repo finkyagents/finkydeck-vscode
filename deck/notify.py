@@ -97,6 +97,8 @@ def dialled(dial, to, ends):
 
     def run():
         try:
+            if time.monotonic() >= ends:  # this thread may first run only now
+                raise TimeoutError
             found.set_result(dial(*to))
         except Exception as error:  # noqa: BLE001 -- raised again by found.result
             found.set_exception(error)
@@ -196,42 +198,54 @@ def deliver(body, name, stop):
         print(f"{name} was not delivered: {failed}", file=sys.stderr, flush=True)
 
 
-def found(title, separator, pattern):
-    """Where `pattern` starts in `title`, or None. It is searched for with the doubled separators and `.` components left
-    out, which name nothing, so that each spelling of a path is one. Each step takes time in proportion to the title."""
-    spare = re.compile(rf"(?<={separator})(?:\.?{separator})+")
-    plain = spare.sub("", title)
-    match = re.search(pattern, plain, re.IGNORECASE)
-    if match is None:
-        return None
-    end = match.start()  # in `plain`: add what was left out of the title before it
-    for left in spare.finditer(title):
-        if left.start() >= end:
-            break
-        end += len(left[0])
-    return end
+def found(title, left_out, search):
+    """Where `search` finds its match in `title` with every `left_out` gone, as a place in `title` itself, or None. Each
+    step takes time in proportion to the title."""
+    start = search(left_out.sub("", title))
+    if start is not None:
+        for left in left_out.finditer(title):  # add what was left out before it
+            if left.start() >= start:
+                break
+            start += len(left[0])
+    return start
 
 
-def folder(name):
-    """A pattern for one folder's name in a POSIX path, as it is and as a shell escapes it: each backslash of the name
-    may be doubled, and any other mark may have one before it. A run of backslashes is one step, so a long one takes no
-    longer to search for."""
-    return "".join(rf"\\{{{len(part)},{2 * len(part)}}}" if part[0] == "\\" else
-                   "".join(mark if mark.isalnum() else rf"\\?{re.escape(mark)}" for mark in part)
-                   for part in re.findall(r"\\+|[^\\]+", name))
+def spare(separator):
+    """The doubled separators and `.` components of a path, which name nothing."""
+    return re.compile(rf"(?<={separator})(?:\.?{separator})+")
+
+
+def placed(title, separator, pattern):
+    """Where `pattern` first starts in `title`, or None. It is searched for with what is spare left out, so that each
+    spelling of a path is one."""
+    def search(plain):
+        match = re.search(pattern, plain, re.IGNORECASE)
+        return match and match.start()
+    return found(title, spare(separator), search)
 
 
 def untreed(cfg, task):
     """The task's title up to where it first names a path into a worktree: the task's own, or one of any project's. The
-    rest goes too, since a name with a space in it does not show where such a path ends."""
+    rest goes too, since a name with a space in it does not show where such a path ends.
+
+    A POSIX shell takes a backslash before any mark for that mark alone, so except on Windows a path is also searched for
+    with every backslash gone, from the title and from the folders' names alike."""
     title = task["title"]
-    # In a folder's name a backslash is a character like another, except on Windows.
-    separator, named = (r"[\\/]", re.escape) if system.WINDOWS else ("/", folder)
     trees = [tasks.work(task), *(Path(project["path"], *tasks.WORKTREES) for project in cfg["projects"].values())]
-    known = "|".join(f"{separator}+".join(map(named, re.split(separator, str(tree)))) for tree in trees)
     # A worktree of a project the deck does not have, as any platform spells it: from where its path starts.
-    marked = found(title, r"[\\/]", r"(?<!\S)\S*?\.claude[\\/]worktrees[\\/](?=\S)")
-    starts = [start for start in (found(title, separator, known), marked) if start is not None]
+    marked = r"(?<!\S)\S*?\.claude[\\/]worktrees[\\/](?=\S)"
+    starts = [placed(title, r"[\\/]", marked)]
+    if system.WINDOWS:
+        separator, names = r"[\\/]", [str(tree) for tree in trees]
+    else:
+        separator, names = "/", [spare("/").sub("", str(tree).replace("\\", "")) for tree in trees]
+    known = "|".join(f"{separator}+".join(map(re.escape, re.split(separator, name))) for name in names)
+    if system.WINDOWS:
+        starts.append(placed(title, separator, known))
+    else:
+        escapes = re.compile(r"\\+")
+        starts += [found(title, escapes, lambda bare: placed(bare, separator, pattern)) for pattern in (known, marked)]
+    starts = [start for start in starts if start is not None]
     return title[:min(starts)] + "«path»" if starts else title
 
 
