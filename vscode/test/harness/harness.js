@@ -245,7 +245,7 @@
     card(29, "Session timeout is too short on mobile", "ready", { parent: epicA, labels: ["kind:implementation", "ready-for-agent"], flow: flow("ready", { batch: true }) }),
     card(32, "Store the payment provider's API key in the keychain", "backlog", { parent: epicA, priority: "High", labels: ["kind:implementation", "ready-for-agent", "guarded"],
       flow: flow("ready", { guarded: true, why: "Issue #32 is guarded; run it from its card" }) }),
-    card(33, "Show the signed-in devices on the account page", "backlog", { parent: epicA, priority: "Low", labels: ["kind:implementation", "ready-for-agent"], flow: flow("ready", { batch: true }) }),
+    card(33, "Show the signed-in devices on the account page", "backlog", { parent: epicA, priority: "Low", milestone: "1.0", labels: ["kind:implementation", "ready-for-agent"], flow: flow("ready", { batch: true }) }),
     card(34, "Sign out every device after a password change", "backlog", { parent: epicA, labels: ["kind:implementation", "blocked"],
       flow: flow("blocked", { blockers: [{ number: 33, state: "OPEN" }], why: "Issue #34 is blocked or parked" }) }),
     // Closed on GitHub, but a later pull request's link moved its card back: the epic's drawer flags it.
