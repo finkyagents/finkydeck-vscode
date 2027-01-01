@@ -409,7 +409,7 @@ class DeliveryTest(NotifyTest):
 
     def test_a_name_or_an_address_that_is_slow_to_connect_is_given_up_on_and_sent_nothing(self):
         self.poll()
-        reached = queue.Queue()  # the other end of each a connection that was made after the deck had given up on it
+        reached = queue.Queue()  # the other end of each connection made after the deck had given up on it
 
         def resolve(*_, **__):
             time.sleep(1)
