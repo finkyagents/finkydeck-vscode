@@ -631,6 +631,15 @@
    "default": ""
   },
   {
+   "key": "revise_whole_test",
+   "scope": "project",
+   "type": "bool",
+   "default": true,
+   "help": "A revision round's session runs the whole test command before it finishes; false: it runs the tests that cover its change, and the deck alone runs the whole command, as it does after every round",
+   "group": "Project",
+   "apply": "live"
+  },
+  {
    "key": "lint",
    "scope": "project",
    "type": "str",

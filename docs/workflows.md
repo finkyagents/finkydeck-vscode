@@ -135,6 +135,24 @@ itself while the task has run fewer rounds than `review_rounds`, lint rounds not
 the work comes to you as Ready, with the failed run or the findings. **Send back** on Ready work starts one
 more round with your note and what the work came with: the failed lint run or tests, or the findings (see [Work](settings.md#work)).
 
+### Who runs the tests in a revision round
+
+The deck runs the whole `test` command itself on the commits of each round that reaches the tests, and only that run
+counts as the work's test result. The brief of a development task has the session run the command once as well, before it
+finishes. Where the command is slow, set
+`revise_whole_test = false` for the project (see [Projects](settings.md#projects)) to drop that second run from revision
+rounds:
+
+| Round | What the session runs before it finishes, with `revise_whole_test = false` |
+|---|---|
+| A revision round, after a failed lint or test run, findings or **Send back** | The tests that cover what it changed, and any part of the command that the repository's instructions name for a revision round |
+| The first round, **Fix checks** and **Resolve** | The whole command, as with `true` |
+| Any round where the system has no test sandbox, as on Windows | The whole command, because the deck cannot run it |
+
+If `CLAUDE.md` or `AGENTS.md` asks for the whole command before every commit, give it the same exception and name the
+parts to run, or the session has two rules that differ. A failure that the session did not see shows in the deck's run,
+and uses a round like any failed test run.
+
 ### What a finding's severity means
 
 Every reviewer gets the same three definitions, for a first review and for the check of a revision:

@@ -16,6 +16,13 @@ Run `sh scripts/check.sh` before every commit; it must exit 0. It runs:
 - `scripts/check_docs.py`: the documents' links, and the pages the docs index must lead to;
 - the extension's `npm run check` (`tsc`, then ESLint) and `npm test`, once `npm ci` has run in `vscode/`.
 
+One exception: when the deck's brief for a revision round leaves the whole command to the deck, run only these parts
+before you commit, and the deck runs the gate on your commits:
+
+- `sh scripts/check.sh lint`;
+- the Python test modules of the files you changed, such as `test_tasks.py` for `deck/tasks.py`, each as shown below;
+- `sh scripts/check.sh vscode`, for a change in `vscode/`.
+
 `sh scripts/check.sh lint`, `test` or `vscode` runs one part. CI runs the lint and type check on Linux,
 the tests on macOS and Windows, the extension's checks on Linux and Windows, `pre-commit run --all-files` and its manual stage (gitleaks on the committed history),
 and `scripts/lint-commits.sh` on the pull request's commits, on every pull request, one from a fork too,
