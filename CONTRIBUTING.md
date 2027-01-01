@@ -25,7 +25,7 @@ It runs, in order:
   (`--python-platform`), at the versions pinned in `pyproject.toml` and
   `uv.lock` (`uv sync --locked` installs them);
 - the Python tests, with `unittest` on a Python 3.11 or newer that [uv](https://docs.astral.sh/uv/)
-  finds;
+  finds: `scripts/run_tests.py` runs each test module in a process of its own, four at once;
 - `scripts/lint-public.sh`: no private names, home paths, plan references or history narration in the
   code, the scripts or these documents;
 - `scripts/lint-platform.sh`: calls that tie the deck to one operating system stay in `deck/system.py`;
@@ -42,6 +42,17 @@ It runs on every pull request, one from a fork too, and needs no secret. It also
 `.vsix` on macOS and keeps it on the run as the `finkydeck-vsix` artifact, for a reviewer to install. A
 pull request merges once the `ci` check passes and CodeQL has scanned it without finding a new error or
 a new security alert of high severity or above.
+
+To run one Python test module, or every one in one process, with a Python 3.11 or newer as `python3` (on Windows,
+write `py`):
+
+    python3 -X utf8 -m unittest discover -s tests -p test_board.py
+    python3 -X utf8 -m unittest discover -s tests
+
+The gate's run ends with its ten slowest modules and one line of tests, seconds, skips and the modules that failed, and
+shows all that a failed module printed. The variable `TEST_PROCESSES` sets how many modules run at once: 4 when it is
+not set, and 1 runs them one after the other. So a test shares nothing with the tests of another module: it uses no
+fixed port and writes no file outside its temporary folder.
 
 The tests use a temporary git repository and fake the worker, the reviewer and GitHub. The extension's
 tests run under plain `node --test`, without VS Code.

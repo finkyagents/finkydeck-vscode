@@ -2,7 +2,8 @@
 # The gate: lint, type check and tests. Run it before every commit; CI runs the same parts.
 #   sh scripts/check.sh          everything
 #   sh scripts/check.sh lint     ruff, ty, the repository lints and the documents' links (CI runs this on Linux)
-#   sh scripts/check.sh test     the Python tests (CI runs this on macOS and Windows)
+#   sh scripts/check.sh test     the Python tests, each module in its own process, TEST_PROCESSES (4) at once
+#                                (CI runs this on macOS and Windows)
 #   sh scripts/check.sh vscode   the extension's type check, ESLint and tests, once vscode/package.json exists
 #                                (CI runs this on Linux and Windows)
 # The tests run on a Python 3.11 or newer that uv finds, not on whatever python3 comes first on PATH
@@ -25,7 +26,7 @@ lint() {
 }
 
 tests() {
-  "$(uv python find --system '>=3.11')" -X utf8 -m unittest discover -s tests  # 3.11: the oldest the deck supports
+  "$(uv python find --system '>=3.11')" -X utf8 scripts/run_tests.py  # 3.11: the oldest the deck supports
 }
 
 vscode() {
