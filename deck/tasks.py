@@ -585,12 +585,21 @@ def tests_beside(task):
 def stop_runs(task):
     """Stop the round's lint run, tests and review, whichever of them run. What could not be stopped is kept on the task,
     saved at once: it holds the slot whatever becomes of the rest of a Reject."""
-    left = left_running(task)
+    left = left_running(task) + [command for command in task.pop("outlived", []) if tools.still_runs(command)]
     for name, result in (("lint run", lint_file), ("tests", tests_file), ("review", review_file)):
         left += [command | {"of": name} for command in tools.stop_run(result(task)) or []]
     if left:
         task["left_running"] = left
         save(task)
+
+
+def stop_tests_beside(task):
+    """Stop the round's tests where they still run, before the task goes on without them; whether they did. What could not
+    be stopped is noted on the task, for a later Reject to count (stop_runs): by then another round's tests are asked for."""
+    left = tools.stop_run(tests_file(task))
+    if left:
+        task["outlived"] = task.get("outlived", []) + [command | {"of": "tests"} for command in left]
+    return left is not None
 
 
 def left_running(task):
@@ -2638,7 +2647,7 @@ def after_lint(cfg, task):
 def begin_beside(cfg, task):
     """Start the round's tests and its review together. A Retry can run a round again, on another commit: what an
     earlier attempt at it left goes first, so that neither result is taken for this commit's."""
-    tools.stop_tests(tests_file(task))
+    stop_tests_beside(task)
     for left in (tests_file(task), review_file(task)):
         left.unlink(missing_ok=True)
     for key in ("review", "tests"):  # and the summaries the task keeps of them
@@ -3384,7 +3393,7 @@ def end_tests(task):
     """For a round its review sends back: stop the tests that still run beside it. Returns what the revision's note says
     of them: that they were stopped, or how they failed."""
     result = tests_file(task)
-    if tools.stop_tests(result) or not result.is_file():
+    if stop_tests_beside(task) or not result.is_file():
         task.pop("tests", None)  # an earlier round's: this one has none
         task["tests_stopped"] = task["round"]
         return "\nThe deck stopped its test run on these commits when that review came in, so the tests have no result."

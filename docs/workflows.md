@@ -73,12 +73,15 @@ queued. Save anything you want from a job's temporary folder before you merge.
 
 ### Rejecting work under way
 
-**Reject** stops the task's lint run, its tests or its review too, with what each started, before it removes the
-worktree. A run stopped so leaves no result. The task's slot is free only once those processes are gone, so the next task
-never starts beside them. That takes a moment; after 5 seconds the deck waits no longer. The task is then *Rejected*, its
-status names the process group that still runs, and it keeps its slot until that group ends, also after the deck restarts.
-Such a process is most often stuck in the system, as on a network disk that does not answer: clear that, or restart the
-machine, to free the slot sooner.
+**Reject** stops the task's lint run, its tests or its review too, with what each started. A run stopped so leaves no
+result. Each is given up to 5 seconds to be gone, one after the other, so with tests beside a review the answer can take
+10. Then the deck removes the worktree, also when a process still runs.
+
+The task's slot is free only once those processes are gone, so the next task never starts beside them. When one could not
+be stopped, the task is *Rejected*, its status names the process group that still runs, and it keeps its slot until that
+group ends, also after the deck restarts. The same holds for a test run the deck stopped earlier, when its review sent the
+work back, if a process of it still runs at the time of the **Reject**. Such a process is most often stuck in the system,
+as on a network disk that does not answer: clear that, or restart the machine, to free the slot sooner.
 
 The deck finds what a command started by its process group. A process that left the group, as a daemon does, is neither
 stopped nor counted.

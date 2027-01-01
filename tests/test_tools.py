@@ -495,13 +495,13 @@ class CommandTest(ToolsTest):
         with patch.object(system, "sandboxed", lambda rules, args: args):  # macOS nests no sandbox
             for name in ("one", "two"):
                 tools.start_tests(self.repo, shlex.join(["sh", "-c", script, str(folder / name)]), folder / f"{name}.json", timeout=60)
-            self.addCleanup(tools.stop_tests, folder / "two.json")
+            self.addCleanup(tools.stop_run, folder / "two.json")
             deadline = time.time() + 5
             while not all((folder / name).exists() and (folder / name).read_text(encoding="utf-8").strip()
                           for name in ("one", "two")) and time.time() < deadline:
                 time.sleep(0.02)
             began = time.monotonic()
-            self.assertTrue(tools.stop_tests(folder / "one.json"))
+            self.assertEqual(tools.stop_run(folder / "one.json"), [])
             self.assertLess(time.monotonic() - began, 5)
         with self.assertRaises(ProcessLookupError):  # a killed process is listed until the system has reaped it
             while time.time() < deadline + 5:
@@ -522,13 +522,13 @@ class CommandTest(ToolsTest):
         command = shlex.join(["sh", "-c", 'echo > "$0"; sleep 30', str(ran)])
         with patch.object(system, "sandboxed", lambda rules, args: args):  # macOS nests no sandbox
             tools.start_tests(self.repo, command, result, prepare=prepare, timeout=60)
-            self.addCleanup(tools.stop_tests, result)
+            self.addCleanup(tools.stop_run, result)
             deadline = time.time() + 5
             while not ran.exists() and time.time() < deadline:
                 time.sleep(0.02)
             pid = int(helper.read_text(encoding="utf-8"))
             self.addCleanup(subprocess.run, ["kill", "-9", str(pid)], capture_output=True, check=False)
-            self.assertTrue(tools.stop_tests(result))
+            self.assertEqual(tools.stop_run(result), [])
         with self.assertRaises(ProcessLookupError):  # a killed process is listed until the system has reaped it
             while time.time() < deadline + 5:
                 os.kill(pid, 0)
@@ -542,13 +542,13 @@ class CommandTest(ToolsTest):
         command = shlex.join(["sh", "-c", 'echo > "$0"; sleep 30', str(ran)])
         with patch.object(system, "sandboxed", lambda rules, args: args):  # macOS nests no sandbox
             tools.start_tests(self.repo, command, result, prepare=prepare, timeout=60)
-            self.addCleanup(tools.stop_tests, result)
+            self.addCleanup(tools.stop_run, result)
             deadline = time.time() + 5
             while not ran.exists() and time.time() < deadline:
                 time.sleep(0.02)
             pgid = int(group.read_text(encoding="utf-8"))
             os.killpg(pgid, 0)  # an empty group's id can be given to a stranger, whom the stop would then kill
-            self.assertTrue(tools.stop_tests(result))
+            self.assertEqual(tools.stop_run(result), [])
         self.assert_group_goes(pgid)
 
     @unittest.skipIf(sys.platform == "win32", "a POSIX process group; a Windows job is found by a handle the deck holds")
@@ -569,19 +569,18 @@ class CommandTest(ToolsTest):
     @unittest.skipIf(sys.platform == "win32", "a POSIX process group; a Windows job is found by a handle the deck holds")
     def test_a_stop_after_a_commands_timeout_signals_no_group_that_the_timeout_ended(self):
         result = Path(self.temp.name) / "tests-1.json"
-        communicate, stopped, signalled = subprocess.Popen.communicate, [], []
+        redact, stopped, signalled = tools.redact, [], []
 
-        def stop_after_teardown(child, input=None, timeout=None):
-            read = communicate(child, input, timeout)  # raises at the run's own timeout
-            if timeout == 5 and str(result) in tools.RUNS:  # the command is reaped, so its id can be a stranger's now
+        def stop_after_teardown(text):
+            if not stopped and str(result) in tools.RUNS:  # the command is reaped, so its id can be a stranger's now
                 with patch.object(system, "group_alive", lambda pid: True), \
                         patch.object(system, "end_group", lambda pid, sig: signalled.append(pid)):
-                    stopped.append(tools.stop_tests(result, wait=0))
-            return read
+                    stopped.append(tools.stop_run(result, wait=0))
+            return redact(text)
         with inline_threads(), patch.object(system, "sandboxed", lambda rules, args: args), \
-                patch.object(subprocess.Popen, "communicate", stop_after_teardown):
+                patch.object(tools, "redact", stop_after_teardown):
             tools.start_tests(self.repo, "sleep 30", result, timeout=1)
-        self.assertEqual((stopped, signalled, result.exists()), ([True], [], False))
+        self.assertEqual((stopped, signalled, result.exists()), ([[]], [], False))
 
     def test_a_stop_during_a_commands_timeout_names_the_group_that_outlived_the_kill(self):
         result, ran, killed, began = Path(self.temp.name) / "tests-1.json", [], threading.Event(), tools.Run()
@@ -606,7 +605,7 @@ class CommandTest(ToolsTest):
 
         def sandboxed(rules, args):
             started.append(args)
-            self.assertTrue(tools.stop_tests(result))
+            self.assertEqual(tools.stop_run(result), [])
             return args
         with inline_threads(), patch.object(system, "sandboxed", sandboxed):
             tools.start_tests(self.repo, "true", result, prepare="true")
@@ -616,7 +615,7 @@ class CommandTest(ToolsTest):
         result = Path(self.temp.name) / "tests-1.json"
         with inline_threads(), patch.object(system, "sandboxed", lambda rules, args: [sys.executable, "-c", "pass"]):
             tools.start_tests(self.repo, "true", result)
-        self.assertFalse(tools.stop_tests(result))
+        self.assertIsNone(tools.stop_run(result))
         self.assertTrue(result.exists())
 
     def test_a_review_stopped_between_its_commands_starts_no_other_and_leaves_neither_findings_nor_an_error(self):

@@ -68,8 +68,8 @@ def read_so_far(data, output):
 
 class Run:
     """A test run, lint run or review under way, for stop_run: its commands, each with when it began, and whether it was
-    stopped. The group id of a test or lint run's command stays its own until the run ends (system.start_reserved), so
-    what an ended command left running is still found. A review's command is listed only until it ends."""
+    stopped. The group id of a command stays its own until the run ends (system.start_reserved), so what an ended command
+    left running is still found. A command whose group no process holds any more is taken off the list."""
     stopped = False
 
     def __init__(self):
@@ -87,16 +87,17 @@ def spawn(args, cwd=None, timeout=60, env=None, during=None, **output):
     """Run a command to its end, as subprocess.run(capture_output=True) does, in folder_of(cwd) and a process group of
     its own, so a timeout or the deck stopping ends the command and whatever it started (stop_children). `during` is
     the test or lint Run it is part of, which stop_run can stop alone; a command of a review is part of that review's."""
-    reserved, during = during is not None, during or getattr(REVIEW, "during", None)
+    review = getattr(REVIEW, "during", None) if during is None else None
+    during = during or review
     with CHILDREN_LOCK:
         if STOPPING.is_set() or (during and during.stopped):
             raise Stopping("The deck is stopping" if STOPPING.is_set() else "The deck stopped this run")
         options = dict(cwd=folder_of(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE, **output)
-        if during and reserved:
+        if during and (not review or can_reserve(args, env, output.get("pass_fds"))):
             child, release = system.start_reserved(args, **options)
             during.releases.append(release)
-        else:  # a review's too: a shell before it, as start_reserved puts, would hide that an agent is not installed
+        else:
             child = system.start_group(args, **options)
         CHILDREN[child] = time.time()
         if during:
@@ -107,8 +108,6 @@ def spawn(args, cwd=None, timeout=60, env=None, during=None, **output):
     except subprocess.TimeoutExpired:
         with CHILDREN_LOCK:
             end_group(child, system.KILL)
-            if during:  # once the command is reaped its group's id can be a stranger's, so stop_run must not have it
-                during.children.pop(child, None)
         try:
             out, err = child.communicate(timeout=5)
         except subprocess.TimeoutExpired as late:
@@ -122,12 +121,22 @@ def spawn(args, cwd=None, timeout=60, env=None, during=None, **output):
     finally:
         with CHILDREN_LOCK:
             CHILDREN.pop(child, None)
-            if during and not reserved:
+            # An id that no process holds can be given to a stranger, whom stop_run must not signal. A command the
+            # timeout's kill did not end stays listed: while any process of a group runs, its id is its own.
+            if during and not system.group_alive(child.pid):
                 during.children.pop(child, None)
             list_children()
     if STOPPING.is_set() or (during and during.stopped):
         raise Stopping("The deck stopped this command")
     return subprocess.CompletedProcess(args, child.returncode, out, err)
+
+
+def can_reserve(args, env, pass_fds):
+    """Whether a review's command can start with its group's id reserved (system.start_reserved). The shell that does it
+    would hide that a command is not installed, and takes a descriptor that one given descriptors may need."""
+    if system.WINDOWS:  # no shell: the job holds the id
+        return True
+    return not pass_fds and shutil.which(args[0], path=os.pathsep.join(os.get_exec_path(env))) is not None
 
 
 def list_children():
@@ -188,11 +197,6 @@ def stop_children(grace=5):
         with contextlib.suppress(subprocess.TimeoutExpired):
             child.wait(max(0, deadline - time.monotonic()))
         end_group(child, system.KILL)  # anything it started is gone too, even when it already exited
-
-
-def stop_tests(result, wait=5):
-    """stop_run, for a caller that asks only whether there was a run to stop."""
-    return stop_run(result, wait) is not None
 
 
 def stop_run(result, wait=5):
