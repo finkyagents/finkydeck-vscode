@@ -601,6 +601,28 @@ class CommandTest(ToolsTest):
         self.assertFalse(tools.stop_tests(result))
         self.assertTrue(result.exists())
 
+    def test_a_review_stopped_between_its_commands_starts_no_other_and_leaves_neither_findings_nor_an_error(self):
+        result, done = Path(self.temp.name) / "review-1.json", []
+
+        def work():
+            tools.run([sys.executable, "-c", "pass"])
+            self.assertEqual(tools.stop_run(result), [])  # its command has ended, so nothing is left running
+            self.assertIsNone(tools.stop_run(result))
+            done.append("first")
+            tools.run([sys.executable, "-c", "pass"])
+            done.append("second")
+        with inline_threads():
+            tools.review_in_thread(result, work)
+        self.assertEqual((done, [path.name for path in result.parent.glob("review-1*")]), (["first"], []))
+        tools.run([sys.executable, "-c", "pass"])  # the stop was that review's alone
+
+    def test_a_process_group_id_used_again_since_is_not_what_a_stop_left_running(self):
+        left = {"pid": 4242, "began": 1000.0}
+        for alive, start, runs in ((True, 999.0, True), (True, None, True), (True, 5000.0, False), (False, 999.0, False)):
+            with self.subTest(alive=alive, start=start), patch.object(system, "group_alive", lambda pid, alive=alive: alive), \
+                    patch.object(system, "began_at", lambda pid, start=start: start):
+                self.assertIs(tools.still_runs(left), runs)
+
     @unittest.skipIf(sys.platform == "win32", "a POSIX session and SIGKILL; test_windows checks Windows' Job Objects")
     def test_a_timeout_holds_even_when_the_command_leaves_its_process_group(self):
         escaped = Path(self.temp.name) / "escaped"
