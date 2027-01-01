@@ -3237,11 +3237,12 @@ class TasksTest(ProjectTest):
         task = self.resolved_task()
         self.refuse_pushes(Path(self.temp.name).resolve() / "origin.git", "refusing this push")
         before = task["pr_head"]
+        self.record_gits()
         with self.assertRaisesRegex(tools.Hold, "by hand"):
             tasks.accept(self.cfg, task)
-        self.assertEqual((task["state"], task["conflicts"], task["pr_head"]), ("pr_open", True, before))
-        # The error keeps only the end of what git said, which a long temporary path can fill: this line is near the end.
-        self.assertIn("pre-receive hook declined", task["resolve_error"])
+        self.assertEqual((task["state"], task["conflicts"], task["pr_head"], len(self.pushes())), ("pr_open", True, before, 1))
+        # Only the deck's own words: it keeps the end of what git said, which a long temporary path can fill.
+        self.assertIn("The resolved merge could not be pushed: `git push` failed", task["resolve_error"])
         self.assertTrue(any("could not be pushed" in note and "by hand" in note for note in web.notes(task)))
         self.fake.pr_view["mergeable"] = "MERGEABLE"  # you resolved it on the pull request
         task["pr_checked"] = 0
