@@ -9,7 +9,8 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   comes to you with the work. `revise_on` keeps its values and its default. See
   [What a finding's severity means](../docs/workflows.md#what-a-findings-severity-means).
 - In the API, each open ticket's `flow` has a new `needs_owner`: whether the issue has the label `labels.owner` names, so
-  it waits for your decision. No view shows it yet. See [The board](../docs/api.md#the-board).
+  it waits for your decision. A closed issue's `flow`, `null` before, now holds `needs_owner: false`
+  alone. No view shows it yet. See [The board](../docs/api.md#the-board).
 
 ## 0.5.0 (preview)
 

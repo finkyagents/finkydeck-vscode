@@ -967,8 +967,9 @@ def lookups(cfg, entry, all_tasks):
 
 
 def flow(cfg, row, task, states):
-    """Where an open ticket stands, for its card and its epic's Run ready, or None for anything else
-    (an epic, a closed issue, a pull request, a draft):
+    """Where an open ticket stands, for its card and its epic's Run ready. A closed issue is no ticket and says
+    only that it does not wait for the owner, {"needs_owner": False}. None for anything else (an epic, a
+    pull request, a draft). An open ticket's:
 
     state: parked, blocked or ready, from its labels ("" when it has none of them); guarded: it carries
     the guarded label; needs_owner: it carries the owner label, whatever its state; blockers: each
@@ -976,8 +977,10 @@ def flow(cfg, row, task, states):
     own repository and state that issue's when it is on this board (OPEN or CLOSED, else None); untracked:
     the entries with no reference, work that has no ticket yet or is the owner's own; batch: Run ready on
     its epic starts it; why: why it does not, in words for you, or None when it does (see refusal)."""
-    if row.get("type") != "ISSUE" or row.get("state") != "OPEN" or (row.get("sub") or {}).get("total"):
+    if row.get("type") != "ISSUE" or (row.get("sub") or {}).get("total"):
         return None
+    if row.get("state") != "OPEN":
+        return {"needs_owner": False}
     labels, names = set(row.get("labels") or ()), cfg["labels"]
     state = ("parked" if names["parked"] in labels else "blocked" if names["blocked"] in labels
              else "ready" if names["ready"] in labels else "")
@@ -998,7 +1001,7 @@ def refusal(cfg, row, task, found):
     its Blocked by line is closed on this board. One that is open, not on this board, or has no ticket yet keeps it out, whatever its
     label says, and so does a row whose Blocked by line the deck has not read."""
     number = row.get("number")
-    if not found:
+    if not found or "state" not in found:  # a closed issue's says only needs_owner
         return f"Issue #{number} is not an open ticket"
     held = tasks.ready_refusal(cfg, row, task)
     if held:

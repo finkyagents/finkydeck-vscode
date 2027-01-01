@@ -1468,7 +1468,8 @@ const newestFirst = (a, b) => String(b.updated || "").localeCompare(String(a.upd
 
 // Where an open ticket stands, as the deck read it (row.flow): ready ones first in a column, then the
 // rest, then blocked ones with the fewest open blockers first, then parked. A row without a flow ranks with the rest.
-const flowOf = (row) => (row && row.flow && typeof row.flow === "object" ? row.flow : null);
+// A closed issue's flow says only needs_owner, and has no state: it is not an open ticket's.
+const flowOf = (row) => (row && row.flow && typeof row.flow.state === "string" ? row.flow : null);
 const openBlockers = (row) => {
   const flow = flowOf(row);
   return flow ? (flow.blockers || []).filter((b) => b && b.state !== "CLOSED").length + (flow.untracked || []).length : 0;
