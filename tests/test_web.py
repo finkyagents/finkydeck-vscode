@@ -881,6 +881,10 @@ class BoardCallTest(ApiTest):
         code, answer = call("/api/board/run", "POST", run)
         self.assertEqual((code, answer["error"]), (409, "Issue #5 still waits on what it is blocked by"))
         self.fake.issue_states[6] = "CLOSED"
+        self.github.link("I_5", None)  # an issue GitHub counts and does not show
+        code, answer = call("/api/board/run", "POST", run)
+        self.assertEqual((code, answer["error"]), (409, "Issue #5 still waits on what it is blocked by"))
+        self.github.link("I_5", ("acme/widgets", 6, "CLOSED"))
         code, made = call("/api/board/run", "POST", run)
         self.assertEqual((code, made.get("issue")), (200, 5), made)
 

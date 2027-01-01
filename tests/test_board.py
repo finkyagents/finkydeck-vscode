@@ -858,8 +858,20 @@ class BoardTest(ProjectTest):
             16: "Issue #16 still waits on #91", 17: "Issue #17 still waits on #7", 18: None, 19: "Issue #19 still waits on #5, acme/site#8",
             20: "Issue #20 is blocked on GitHub by an issue the deck cannot read", 21: "Issue #21 still waits on work with no ticket"})
         self.assertEqual({number for number, row in rows.items() if (row["flow"] or {}).get("batch")}, {5, 14, 15, 18})
-        self.assertEqual((rows[14]["links"], "links" in rows[11], rows[20]["flow"]["untracked"]),
-                         ([{"repo": site, "number": 5, "state": "CLOSED"}], False, ["An issue GitHub links as a blocker, which the deck cannot read"]))
+        self.assertEqual((rows[14]["links"], "links" in rows[11]), ([{"repo": site, "number": 5, "state": "CLOSED", "updated": NOW}], False))
+        self.assertEqual({number: (rows[number]["flow"]["untracked"], rows[number]["flow"]["unreadable"]) for number in (14, 20, 21)},
+                         {14: ([], 0), 20: ([], 1), 21: (["Work with no ticket yet"], 0)})
+
+    def test_a_blocker_reopened_since_its_card_was_read_holds_back_a_ticket_read_again(self):
+        self.widgets()
+        self.github.issue(5, "Closed", state="CLOSED", status="Done")
+        self.ticket(12, "#5", ("acme/widgets", 5, "CLOSED"))
+        self.assertTrue(self.rows()[12]["flow"]["batch"])
+        self.github.items["PVTI_5"]["content"] |= {"state": "OPEN", "updatedAt": "2099-01-01T00:00:00Z"}
+        self.github.link("I_12", ("acme/widgets", 5, "OPEN"))
+        board.refresh("acme/1", "PVTI_12")  # the ticket alone: the blocker's card still says closed
+        flow = self.rows()[12]["flow"]
+        self.assertEqual((flow["blockers"][0]["state"], flow["why"]), ("OPEN", "Issue #12 still waits on #5"))
 
     def test_a_blocker_github_links_that_closes_lets_its_ticket_start(self):
         self.widgets()
@@ -1715,6 +1727,7 @@ class BoardTest(ProjectTest):
         with patch("deck.board.MAX_PAGES", 1):
             board.sync("acme/1", full=True)
         notice = board.view(self.cfg, "acme/1")["notice"]
+        self.assertIn("left out of Run ready unless GitHub's own Blocked by link says that one is closed", notice)
         self.github.page = 100
         for number in (2, 3):
             self.github.items[f"PVTI_{number}"]["content"] |= {"title": "Renamed", "updatedAt": "2099-01-01T00:00:00Z"}

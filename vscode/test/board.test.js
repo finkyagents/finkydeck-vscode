@@ -1036,6 +1036,17 @@ async function epicTab(/** @type {any} */ t, /** @type {any[]} */ rows, /** @typ
   return { now, asked, sent, at, press, update, drawer, root: shown.root, settle: shown.settle };
 }
 
+test("a blocker GitHub links that the deck cannot read is not said to be work with no ticket", async (t) => {
+  const flow = { state: "ready", blockers: [], untracked: [], unreadable: 1, batch: false, why: "Issue #3 is blocked on GitHub by an issue the deck cannot read" };
+  const board = await epicTab(t, [epicRows[0], { ...epicRows[2], flow }]);
+  const card = board.at("card-PVTI_3");
+  assert.match(card.textContent, /Blocked · 1 unreadable/);
+  assert.doesNotMatch(card.textContent, /no ticket/i);
+  card.on.keydown({ key: "Enter", target: card, currentTarget: card, preventDefault() {} });
+  assert.match(board.drawer(), /Blocked by.*An issue GitHub links, which the deck cannot read.*Unknown/);
+  assert.doesNotMatch(board.drawer(), /no ticket/i);
+});
+
 test("an epic's card and drawer start its ready tickets as one confirmed batch, once however often they are pressed", async (t) => {
   const board = await epicTab(t, epicRows);
   assert.match(board.at("card-run-PVTI_1").textContent, /Run ready \(2\)/);

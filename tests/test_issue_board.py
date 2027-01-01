@@ -286,6 +286,7 @@ class IssueBoardTest(ProjectTest):
             shown = board.view(self.cfg, KEY)
         self.assertEqual([(row["number"], row["priority"]) for row in shown["items"]], [(3, "High"), (2, "High")])
         self.assertIn("2 newest of the repository's 3 issues", shown["notice"])
+        self.assertIn("left out of Run ready unless GitHub's own Blocked by link says that one is closed", shown["notice"])
         board.sync(KEY)
         self.assertEqual(board.view(self.cfg, KEY)["notice"], shown["notice"])  # kept until the board is read whole
         board.sync(KEY, full=True)

@@ -679,7 +679,10 @@ class FakeGitHub:
         asked = re.search(r"blockedBy\(first: (\d+)", self.query)
         if not asked or not (issue or {}).get("id") or issue.get("__typename") == "PullRequest":
             return issue
-        nodes = self.links.get(issue["id"], [])
+        updated = {(content["repository"]["nameWithOwner"].lower(), content["number"]): content["updatedAt"]
+                   for content in (item["content"] for item in self.items.values()) if "repository" in content}
+        nodes = [node and node | {"updatedAt": updated.get((node["repository"]["nameWithOwner"].lower(), node["number"]), NOW)}
+                 for node in self.links.get(issue["id"], [])]
         return issue | {"blockedBy": {"totalCount": len(nodes), "nodes": nodes[:int(asked[1])]}}
 
     def note_labels(self, number):
