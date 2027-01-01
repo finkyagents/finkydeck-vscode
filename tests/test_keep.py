@@ -249,6 +249,33 @@ class KeepTest(ProjectTest):
         with self.assertRaisesRegex(tools.Hold, "^Issue #37 still waits on #32$"):
             keep.start(self.cfg, "acme/1", head, "PVTI_37", "me", None)
 
+    def test_neither_keep_going_nor_run_ready_starts_a_ticket_github_links_to_an_open_blocker(self):
+        self.cfg["max_parallel"] = 5
+        for number in (31, 32, 33):
+            self.ticket(number)
+        self.github.link("I_31", ("acme/site", 8, "OPEN"))
+        self.github.link("I_32", ("acme/site", 8, "CLOSED"))
+        board.view(self.cfg, "acme/1")
+        self.github.link("I_33", ("acme/site", 9, "OPEN"))  # linked since the board was read
+        keep.switch(self.cfg, "PVTI_30", True)
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.issues(), [32])
+        self.assertIn("#33 did not start: Issue #33 still waits on acme/site#9",
+                      [line["text"] for line in keep.on_board("acme/1")["PVTI_30"]["log"]])
+        answer = web.run_ready(self.cfg, "PVTI_30", ["PVTI_31", "PVTI_33"])
+        self.assertEqual((answer["started"], [one["reason"] for one in answer["skipped"]]),
+                         ([], ["Issue #31 still waits on acme/site#8", "Issue #33 still waits on acme/site#9"]))
+
+    def test_a_blocker_github_links_is_read_again_before_its_ticket_starts(self):
+        self.ticket(31)
+        self.github.issue(29, "Done before", "kind:implementation", state="CLOSED", status="Done")
+        self.github.link("I_31", ("acme/widgets", 29, "CLOSED"))
+        board.view(self.cfg, "acme/1")
+        self.github.items["PVTI_29"]["content"]["state"] = "OPEN"  # reopened since the board was read
+        _, _, head = keep.epic_of("PVTI_30")
+        with self.assertRaisesRegex(tools.Hold, "^Issue #31 still waits on #29$"):
+            keep.start(self.cfg, "acme/1", head, "PVTI_31", "me", None)
+
     def test_a_pass_builds_the_boards_lookups_once_for_all_of_an_epics_tickets(self):
         for number in range(31, 37):
             self.ticket(number, "nothing", "guarded")  # looked at in each pass, and never started by it
