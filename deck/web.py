@@ -25,6 +25,7 @@ from . import (
     events,
     github,
     keep,
+    notify,
     onboard,
     preflight,
     redact,
@@ -369,8 +370,13 @@ READ = ("claude", "codex")  # the agents whose usage windows the deck reads
 # What a task is and where it stands, in the words the extension shows.
 
 
+def need(task):
+    """What a task needs you for, one of config.NOTICES, or "" for nothing."""
+    return "waiting" if tasks.waiting(task) else task["state"] if task["state"] in NEEDS else ""
+
+
 def needs_you(task):
-    return task["state"] in NEEDS or bool(tasks.waiting(task))
+    return bool(need(task))
 
 
 def allowed(task, cfg=None):
@@ -424,6 +430,28 @@ def status(task):
     if state == "merged":
         return merged_status(task)
     return TONES.get(state, "neutral"), tasks.state_label(task)
+
+
+# What a task was doing when it was held, by the state it was held from.
+HELD_WHILE = {"queued": "it started", "working": "it worked", "linting": "its lint command ran", "testing": "it ran the tests",
+              "reviewing": "it was reviewed", "ready": "it was ready", "answered": "its session had replied",
+              "pr_open": "its pull request was open"}
+
+
+def notice(task):
+    """What a task needs you for, and why, for a notice that leaves this machine: in the deck's own words alone. status
+    also gives a hold's reason and a limit's message, which may quote a command, a path or what a session wrote."""
+    event, state = need(task), task["state"]
+    if event == "waiting":
+        why = waiting_for(task)
+    elif state == "held":
+        during = HELD_WHILE.get(task.get("held_from"))
+        why = f"Held while {during}" if during else "Held"
+    elif state in ("ready", "pr_open"):
+        why = status(task)[1]
+    else:
+        why = tasks.state_label(task)
+    return event, why
 
 
 def beside_tests(task):
@@ -1807,6 +1835,7 @@ def serving(cfg, port):
             threading.Thread(target=limits_loop, args=(cfg,), daemon=True).start()
             threading.Thread(target=board.board_loop, args=(cfg, SHUTTING), daemon=True).start()
             threading.Thread(target=keep.loop, args=(cfg, SHUTTING), daemon=True).start()
+            threading.Thread(target=notify.loop, args=(cfg, SHUTTING, notice), daemon=True).start()
             print(f"FinkyDeck API at http://127.0.0.1:{server.server_port}/api/ - the VS Code extension signs in "
                   f"with a token it keeps in its SecretStorage; {config.HOME / tokens.FILE} holds only hashes "
                   f"({len(SIGN_IN.current())} paired)", flush=True)

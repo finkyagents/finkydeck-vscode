@@ -56,7 +56,8 @@ repository. [What FinkyDeck sends where](docs/privacy.md) lists what leaves your
 ## Secrets
 
 The deck stores no credential of its own but token hashes and, once you sign in to GitHub with it, that
-sign-in in your login Keychain, with the one for a personal account's Projects boards if you make it. It redacts the secret shapes it knows from
+sign-in in your login Keychain, with the one for a personal account's Projects boards and the address for notices if you
+give them. It redacts the secret shapes it knows from
 its log and the records it keeps (see [Redaction](#redaction)). Text it reads from GitHub and from your
 files keeps its original content.
 
@@ -125,6 +126,15 @@ files keeps its original content.
   contents, whatever more the App's manifest grants; it keeps the token in memory until five minutes before it
   lapses, and drops it when GitHub refuses it, as Accept tries a kept one on the repository before it pushes.
   The deck still pushes with your git credentials.
+- **The address for notices** is a webhook of yours, the deck's one destination that is neither GitHub nor your git
+  remote. Whoever has such an address can often write to its channel, so it is kept as a secret: in a login Keychain item of
+  the service `finkydeck.notify`, one for each deck home, read by `deck notify-url` on standard input. `config.toml` refuses
+  one, and no log, setting, webview or API answer holds it. Only an `https://` address is taken, checked again before each
+  notice; redirects are not followed, and nothing in the webhook's answer is read but its status. A notice holds a task's
+  project, number, title and state, and a reason in the deck's own fixed words, never a hold's message, which may quote
+  a path, an issue or a session. The title goes through the deck's [redaction](#redaction), and is the issue's title
+  for a task from an issue: give an address only to a place that may show the titles of your private issues. Notices run
+  apart from the tasks, and one that fails changes none of them. `deck notify-url --remove` drops the address.
 - **On Windows** the items the login Keychain keeps on macOS are generic credentials in Credential Manager,
   your own, kept on this computer and not roamed, each named `<service>/<account>` with the same service and
   account. The deck reads and writes them through Windows's own calls, so no secret passes through another
@@ -256,6 +266,7 @@ Everything lives in the deck's home, `~/.finkydeck` (or `FINKYDECK_HOME`), creat
 | `tasks/<id>/` | Each task's record, report, the tickets its research proposes, test output and the reviewer's findings; removed `keep_finished_days` after the task finishes |
 | `boards/` | The boards' last-read rows, mode 0600; a board's copy goes when it leaves the list |
 | `keep_going.json` | The Keep going switches |
+| `notify.json` | The number of each task that needs you, with what it was last seen to need, and when the last digest was sent, mode 0600; no address |
 | `deny/<project>.txt` | The deny lists you write (see [public code, private issues](docs/public-private.md)) |
 | `runtime/` | The copies of the deck that VS Code starts. The deck runs in its home, not in there, and is told where its code is through `PYTHONPATH`; with `PYTHONSAFEPATH`, Python loads no module from the home. It passes neither on to what it starts, which gets your own `PYTHONPATH` back. `starts/` in there names the process whose Start has the copies, a VS Code window or the deck it started, by its pid and when it began, so no other window replaces one that is about to run |
 

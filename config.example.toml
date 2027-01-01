@@ -44,6 +44,10 @@
 # unblock_give_up_minutes = 60     # After a merge, how long the deck keeps trying to unblock the tickets it waited on
 # keep_finished_days = 30          # A finished task's folder (report, test output, reviews) is removed after this many days; 0 keeps it
 
+# Notices
+# notify.events = ["waiting", "held", "ready", "answered", "pr_open"] # What a notice is sent for, once `deck notify-url` keeps an address: waiting (a session asks you), held, ready, answered, pr_open
+# notify.digest_at = ""            # When a digest of what started, is held, waits and merged is sent each day, in local time; empty: none, e.g. "18:00"
+
 # Board
 # board_watch_seconds = 120        # A board stays watched this long after VS Code last read it
 # board_check_seconds = 30         # How often a watched board is checked for changes (1 point)

@@ -4,6 +4,11 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- The deck can tell you outside VS Code when a task newly needs you: a question, a hold, work that is ready, a reply or an
+  open pull request. Give it a webhook address with `python3 -m deck notify-url`, and it posts a small JSON body there, with
+  no issue text, path or diff. Set `notify.digest_at` for a daily digest of what started, is held, waits and merged, and
+  `notify.events` to choose what sends a notice. Nothing is sent until you give an address. See
+  [Notices](../docs/settings.md#notices).
 - A project can leave the whole test command of a revision round to the deck: with `revise_whole_test = false`, the
   session runs the tests that cover its change and any checks the repository's instructions name for a revision round,
   and the deck runs the whole command on its commits as before. The default, `true`, changes nothing. See

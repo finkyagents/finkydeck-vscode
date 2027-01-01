@@ -137,6 +137,9 @@ The ones you are most likely to change:
 | `stop_at_percent` (deck) | `75` | No new work once a usage window is this full |
 | `test`, `reviewer.agent` (project) | empty, the deck's | The project's test command, and the agent that reviews its work; an empty agent is no review |
 
+With VS Code closed, the deck can post a notice to a webhook of yours when a task needs you, and a digest once a day: see
+[Notices](../docs/settings.md#notices).
+
 Every setting is described in [the settings guide](../docs/settings.md).
 
 ## Troubleshooting
@@ -169,7 +172,7 @@ deck's needs and prints the fix for each; the installed extension does the same 
 - The extension runs only in a local window that you trust. In a remote window (SSH, WSL, a container,
   Codespaces) it shows one message and starts nothing; in Restricted Mode or a virtual workspace it stays off.
 - FinkyDeck sends no telemetry. It talks to GitHub as the user you signed in with its GitHub App (and, if you set one up, with your token for a personal account's Projects board), and the agents talk to their own
-  services with their own sign-ins.
+  services with their own sign-ins. If you give it a webhook address, it also posts [notices](../docs/settings.md#notices) there when a task needs you.
 - Secrets in logs, reports and test output are redacted before they are written or shown.
 - On macOS a project's `test` and `lint` commands run in a sandbox that reaches only this machine's network
   (loopback) and cannot read your credential folders. Its `prepare` command runs before them, in the same sandbox

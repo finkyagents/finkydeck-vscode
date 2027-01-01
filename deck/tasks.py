@@ -4602,6 +4602,7 @@ def finish(cfg, task, state, force=True):
         print(f"Task #{task['id']}: could not remove the copy of its skill, {beside(task)} in {repo}/{'/'.join(WORKTREES)}: "
               f"{redact.redact(str(error))}", file=sys.stderr, flush=True)
     if state == "merged":
+        task["merged_at"] = time.time()
         with contextlib.suppress(Hold):
             tools.git("branch", "-D", task["branch"], cwd=repo)
         if task.get("issue") and issues_of(cfg, task):

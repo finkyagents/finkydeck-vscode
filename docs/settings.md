@@ -208,6 +208,54 @@ such as `agents.codex.command = "/opt/codex/bin/codex"`.
 | `unblock_give_up_minutes` | `60` | After a merge, how long the deck keeps trying to unblock the tickets that waited on it |
 | `keep_finished_days` | `30` | A finished task's folder (report, test output, reviews) is removed after this many days; `0` keeps it |
 
+### Notices
+
+The deck can tell you outside VS Code that a task waits for you, by posting to one webhook address of yours. It sends
+nothing until you give it one, on standard input:
+
+```sh
+python3 -m deck notify-url
+```
+
+Paste the address, press Enter, then Ctrl-D (on Windows, Ctrl-Z and Enter). It must be an `https://` address with no user
+name in it. The address often lets whoever has it write to your channel, so the deck keeps it in your login Keychain, or
+on Windows in Credential Manager, one for each deck home, and `config.toml` refuses one. A running deck uses it from its
+next notice. `python3 -m deck notify-url --remove` drops it, and nothing is sent any more.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `notify.events` | `["waiting", "held", "ready", "answered", "pr_open"]` | What a notice is sent for: a session asks you something or needs a permission (`waiting`), or the task is held, is ready for you, has a reply or has its pull request open. `[]` sends none, and leaves the digest |
+| `notify.digest_at` | empty | The time of day, such as `18:00` in this machine's local time, when a digest is sent. Empty sends none |
+
+Each notice is a `POST` with a JSON body:
+
+```json
+{"event": "held", "project": "widget", "task": 12, "title": "Sort the plan files", "state": "held",
+ "reason": "Held while it ran the tests"}
+```
+
+`state` is the task's state in [the API](api.md). `reason` is always one of the deck's own sentences: a hold's full message
+may quote a command, a path or an issue, so it stays on the task's page. The title is the task's own, with any secret the
+deck knows the shape of taken out; for a task from an issue it is the issue's title.
+
+The digest has the same fields for each task, in lists. `started` and `merged` are what happened since the digest before;
+`held` and `waiting` are what needs you as it is sent, `waiting` holding every event but `held`:
+
+```json
+{"event": "digest", "since": "2026-03-01T18:00:03+01:00", "until": "2026-03-02T18:00:01+01:00",
+ "started": [], "held": [], "waiting": [], "merged": []}
+```
+
+- A task sends one notice each time it starts to need you. What already waits when a deck first looks, or while there is no
+  address, is not announced later. The deck looks every 5 seconds.
+- The webhook has 5 seconds to answer with a 2xx status; a redirect counts as a failure. The deck tries once more, then
+  drops the notice with a line in `deck.log` that leaves the address out. A failed notice never holds a task. When an answer
+  is lost on its way, the second try can deliver the same notice twice.
+- The first digest covers the time since you set `notify.digest_at`. One missed while the deck was off is sent when it
+  starts.
+- The body has no chat service's own format. A Slack or Teams address, say, needs something between that turns these fields
+  into a message.
+
 ### Board
 
 See [the board](board.md) for what these change.

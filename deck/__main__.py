@@ -29,6 +29,7 @@ from . import (
     config,
     copilot,
     github,
+    notify,
     onboard,
     parents,
     preflight,
@@ -539,6 +540,8 @@ def parser():
     create.add_argument("--replace", action="store_true", help="create one in place of the App github_app_client_id or github_app_id names")
     key = sub.add_parser("app-key", help=f"keep a GitHub App's private key, read as PEM on standard input, in {store}")
     key.add_argument("app_id", type=int, help="the App's id, which a project's bot.app_id names")
+    hook = sub.add_parser("notify-url", help=f"keep the https address notices go to, read on standard input, in {store}")
+    hook.add_argument("--remove", action="store_true", help="drop the address: no notice is sent")
     flows = sub.add_parser("workflows", help="the stage skills a folder of skills holds").add_subparsers(
         dest="workflows_action", required=True)
     flows = flows.add_parser("check", help="check a folder of skills against the stage contract in docs/workflows.md")
@@ -700,6 +703,16 @@ def app_key_command(args):
     print(f"The private key of GitHub App {args.app_id} is in {system.secret_store()}. Delete the .pem file you read it from.")
 
 
+def notify_url_command(args):
+    """deck notify-url: the webhook address from standard input, never from an argument that ps shows, to the Keychain."""
+    if args.remove:
+        notify.drop()
+        print(f"No notice is sent any more: the address is no longer in {system.secret_store()}.")
+        return
+    host = notify.keep(sys.stdin.read())
+    print(f"Notices go to {host}. The address is in {system.secret_store()}; a running deck uses it from its next notice.")
+
+
 def app_command(cfg, args):
     """deck app create: the one-shot page that creates the App, opened in a browser, served until it is done."""
     previous = onboard.app_set(cfg)
@@ -726,7 +739,7 @@ def reap_command(_args):
 WITHOUT_CONFIG = {"doctor": doctor_command, "init": init_command, "add-project": add_project_command,
                   "config": config_command, "pair": tokens.command, "list": list_command, "pairs": pairs_command, "vscode": vscode_command,
                   "reap": reap_command, "signin": signin_command, "signout": signout_command,
-                  "app-key": app_key_command, "board": board_command}
+                  "app-key": app_key_command, "notify-url": notify_url_command, "board": board_command}
 TOKEN_MOST = 4096  # characters read of a pasted token: GitHub's are far shorter
 
 
