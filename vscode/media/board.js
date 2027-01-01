@@ -112,14 +112,18 @@
   // model.boardView's standing: a ticket labelled ready that still waits on a blocker stands as blocked.
   const standing = (row) => (typeof row.standing === "string" ? row.standing : row.flow ? row.flow.state : "");
 
+  // One line for each link to an issue that GitHub counts and does not show.
+  const unreadable = (flow) => Array.from({ length: flow.unreadable || 0 }, () => "An issue GitHub links, which the deck cannot read");
+
   function blockedText(flow, short) {
     const open = openBlockers(flow).map(ref);
     const untracked = (flow.untracked || []).length;
     if (short) return "Blocked";
     // At most two on the card; the chip's tooltip and the drawer list them all.
     const named = open.length > 2 ? `${open.slice(0, 2).join(", ")} +${open.length - 2}` : open.join(", ");
-    const head = open.length ? `Blocked by ${named}` : untracked ? "Blocked" : "Blocked · its blockers are closed";
-    return untracked ? `${head} · ${untracked} with no ticket` : head;
+    const rest = [untracked && `${untracked} with no ticket`, flow.unreadable && `${flow.unreadable} unreadable`].filter(Boolean);
+    const head = open.length ? `Blocked by ${named}` : rest.length ? "Blocked" : "Blocked · its blockers are closed";
+    return [head, ...rest].join(" · ");
   }
 
   // Ready, Blocked by (its open blockers, and entries with no ticket yet), Parked and Guarded, each { text, icon, tone,
@@ -136,7 +140,7 @@
     if (state === "blocked") {
       const labelled = flow.state === "ready" ? "Labelled ready, but it still waits on:" : "Waits on:";
       const why = [...openBlockers(flow).map((b) => `${ref(b)}${b.state ? "" : " (not on this board)"}`),
-                   ...(flow.untracked || []).map((text) => `No ticket: ${text}`)];
+                   ...(flow.untracked || []).map((text) => `No ticket: ${text}`), ...unreadable(flow)];
       parts.push({ text: blockedText(flow, short), icon: "circle-slash", tone: "bad",
                    title: why.length ? `${labelled}\n${why.join("\n")}` : "Its blockers are closed; the deck moves it to ready after the next merge" });
     }
@@ -151,10 +155,10 @@
     : el("span", { class: "chip", "data-tone": part.tone, title: part.title, text: part.text })));
 
   // The drawer's Blocked by: each blocker, a link to its card when it is on this board, then the entries
-  // with no ticket, as the issue's text has them.
+  // with no ticket, as the issue's text has them, then the linked issues the deck cannot read.
   function blockerList(row) {
     const flow = row.flow;
-    if (!flow || (!(flow.blockers || []).length && !(flow.untracked || []).length)) return null;
+    if (!flow || (!(flow.blockers || []).length && !(flow.untracked || []).length && !flow.unreadable)) return null;
     const cardOf = (b) => (shown.view.blockers || {})[`${String(b.repo || row.repo || "").toLowerCase()}#${b.number}`];
     return el("div", {}, el("h3", { text: "Blocked by" }),
       el("ul", { class: "subs", "aria-label": "Blocked by" },
@@ -168,7 +172,9 @@
             el("span", { class: "sub-meta muted", text: closed ? "Closed" : b.state === "OPEN" ? "Open" : "Not on this board" }));
         }),
         (flow.untracked || []).map((text) => el("li", { "data-untracked": "" }, icon("circle-large-outline", "sub-state"),
-          el("span", { text }), el("span", { class: "sub-meta muted", text: "No ticket" })))));
+          el("span", { text }), el("span", { class: "sub-meta muted", text: "No ticket" }))),
+        unreadable(flow).map((text) => el("li", { "data-unreadable": "" }, icon("circle-large-outline", "sub-state"),
+          el("span", { text }), el("span", { class: "sub-meta muted", text: "Unknown" })))));
   }
 
   // An epic's sub-issues, each one a link to its card, with its Status. A closed issue outside Done says so.

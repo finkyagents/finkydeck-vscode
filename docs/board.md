@@ -85,8 +85,10 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   blockers), **Parked** or **Guarded**, from its labels (see [Labels](settings.md#labels)) and from its
   blockers. Those are the issues that the `**Blocked by:**` line in its description names, where `owner/repo#7` is another
   repository's issue, and the ones GitHub's own **Blocked by** links name, each counted once. A blocker on this board has
-  the state of its card. One that is not has the state GitHub gave with the link, and counts as open when only the line
-  names it. So does a linked issue that GitHub does not let the deck read. In every column but Done, ready tickets come
+  the state of its card, unless a link read after a later change of the issue says otherwise, as after it is reopened.
+  One that is not on the board has the state GitHub gave with the link, and counts as open when only the line names it.
+  A linked issue that GitHub does not let the deck read counts as open too, and the card says how many are
+  **unreadable**. In every column but Done, ready tickets come
   first and blocked and parked ones last, dimmed.
 - **Search and filters:** search by number or title in the toolbar. **Filters** opens the rest: assignee
   (anyone, you, unassigned), kind, priority, milestone and epic. Press it again, or `Escape`, to put them
@@ -355,8 +357,10 @@ removed when the board leaves the list.
 
 The deck reads at most 5,000 items of a board, 100 at a time: the first 5,000 of a Projects board, archived items
 that GitHub lists among them included, and the newest 5,000 issues of a personal account's issues board. When there are
-more, a line above the board says how many the deck read and how many there are. The rest are in no column, and a
-ticket that one of them blocks is left out of Run ready. The counts of cards on the columns and the header are then of
+more, a line above the board says how many the deck read and how many there are. The rest are in no column. A ticket
+that waits on one of them is left out of Run ready, and so is one whose `**Blocked by:**` line alone names one, closed
+or not, as the deck cannot tell. A **Blocked by** link of GitHub brings the state with it, so a ticket whose linked
+blocker is closed is not held back. The counts of cards on the columns and the header are then of
 the cards read and end in `+`, as in `12+`. Some of what the board counts can fall as more is read, so it says it is of
 the cards read instead: a column of **By readiness** says `12 read`, an epic's or area's band `2 ready · 1 blocked of the
 cards read`, the folded line `1 epic with every card read in Done`, and an epic's drawer `2 more not among the cards read`.

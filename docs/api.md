@@ -180,12 +180,14 @@ when it does not, gives the reason in words; otherwise `why` is `null`.
 
 `flow.blockers` lists the issues that the ticket's `**Blocked by:**` line and GitHub's own blocked-by links name, each once,
 as `{repo, number, state}`. `repo` is `null` for an issue of the ticket's own repository. `state` is `OPEN` or `CLOSED`: that
-of the card when the issue is on this board, else what GitHub gave with the link, and `null` when only the line names it.
+of the card when the issue is on this board, or that of the link when GitHub gave it for a later change of the issue. Off the
+board it is what GitHub gave with the link, and `null` when only the line names it.
 On a ticket with links each also has `sources`, `["line"]`, `["github"]` or `["line", "github"]`; without `sources`, the
 line named it. Anything but `CLOSED` holds the ticket back. `flow.untracked` has the line's entries that name no issue, and
-one entry for links to issues GitHub does not let the deck read. The row has what was read: `blocked_by`, the line's entries
+`flow.unreadable`, present only when there are any, counts the links to issues GitHub does not let the deck read. Either holds the
+ticket back too. The row has what was read: `blocked_by`, the line's entries
 as `{text, refs: [{repo, number}]}`, `null` when the deck cannot read the line, and `links`, the linked issues as
-`{repo, number, state}`, all `null` for one the deck cannot read. A row with no links has no `links`; `links` is `null` in a copy
+`{repo, number, state, updated}`, `updated` being when the linked issue last changed, all `null` for one the deck cannot read. A row with no links has no `links`; `links` is `null` in a copy
 saved by an earlier version of the deck until the board is read again, which the deck does at once; until then no ticket
 of it is in a batch.
 

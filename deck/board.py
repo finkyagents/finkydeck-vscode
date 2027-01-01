@@ -55,7 +55,6 @@ LABELS = {key: config.DEFAULTS[key] for key in ("board_labels", "board_status")}
 STALE_AFTER = 90  # a board last synced longer ago than this shows as stale
 BODY_LIMIT = 4096  # the first part of an issue's body a row carries
 ENTRY_LIMIT = 200  # the text a row keeps of each entry on its Blocked by line
-UNSHOWN = "An issue GitHub links as a blocker, which the deck cannot read"  # such a link among a flow's untracked
 MAX_PAGES = 50  # 5,000 items
 TITLE_LIMIT, NEW_BODY_LIMIT = 256, 65536
 
@@ -585,13 +584,13 @@ def blockers_of(body):
 
 
 def links_of(content):
-    """The issues GitHub's own blocked-by links of an issue name, each {repo, number, state}, OPEN or CLOSED, its repo
-    lowercased. One that GitHub counts and does not show, as in a repository the token may not read, has null for all
-    three: the deck cannot tell that it is closed."""
+    """The issues GitHub's own blocked-by links of an issue name, each {repo, number, state, updated}: state OPEN or
+    CLOSED, updated when that issue last changed, its repo lowercased. One that GitHub counts and does not show, as in a
+    repository the token may not read, has null for all four: the deck cannot tell that it is closed."""
     found = content.get("blockedBy") or {}
-    shown = [{"repo": node["repository"]["nameWithOwner"].lower(), "number": node["number"], "state": node["state"]}
+    shown = [{"repo": node["repository"]["nameWithOwner"].lower(), "number": node["number"], "state": node["state"], "updated": node["updatedAt"]}
              for node in found.get("nodes") or [] if node]
-    return shown + [{"repo": None, "number": None, "state": None}] * (found.get("totalCount", 0) - len(shown))
+    return shown + [{"repo": None, "number": None, "state": None, "updated": None}] * (found.get("totalCount", 0) - len(shown))
 
 
 def links_read(row):
@@ -643,7 +642,7 @@ def cut_notice(key, read, total):
     if issue_board.repo_of(key):
         return issue_board.cut_notice(read, total)
     return (f"The deck read only the first {read:,} of this board's {total:,} items. The rest are in no column and no count, "
-            "and a ticket that one of them blocks is left out of Run ready.")
+            "and a ticket that one of them blocks is left out of Run ready unless GitHub's own Blocked by link says that one is closed.")
 
 
 def notice_of(fields):
@@ -970,8 +969,9 @@ def open_tasks(cfg, all_tasks):
 
 
 def states_of(entry):
-    """Each issue on a board as (repository, number) -> OPEN or CLOSED, for the state of a ticket's blockers."""
-    return {((row.get("repo") or "").lower(), row["number"]): row["state"]
+    """Each issue on a board as (repository, number) -> (OPEN or CLOSED, when it last changed), for the state of a
+    ticket's blockers."""
+    return {((row.get("repo") or "").lower(), row["number"]): (row["state"], row.get("updated") or "")
             for row in entry["items"].values() if row.get("type") == "ISSUE" and isinstance(row.get("number"), int)}
 
 
@@ -990,17 +990,20 @@ def lookups(cfg, entry, all_tasks):
 
 def blockers_in(row, states):
     """The issues a ticket's Blocked by line and its links on GitHub name, each once, as {repo, number, state}: repo is
-    null for an issue of the ticket's own repository, and state is that issue's on this board, else what GitHub gave with
-    the link, else None. On a ticket with links, `sources` says what named each: "line", "github" or both."""
+    null for an issue of the ticket's own repository, and state is the newer of what that issue's card on this board and
+    GitHub's link say, the card's when both saw the same change, else None. On a ticket with links, `sources` says what named each: "line", "github" or both."""
     own, links = (row.get("repo") or "").lower(), row.get("links") or ()
     def key(ref):
         return ref["repo"] if ref["repo"] != own else None, ref["number"]
     # Never the body: it is cut, and a later Blocked by line would be missed.
     line = {key(ref) for entry in row.get("blocked_by") or [] for ref in entry["refs"]}
-    linked = {key(link): link["state"] for link in links if link["number"]}
+    linked = {key(link): (link["state"], link.get("updated") or "") for link in links if link["number"]}
     found = []
     for repo, number in sorted(line | linked.keys(), key=lambda ref: (ref[0] or "", ref[1])):
-        blocker = {"repo": repo, "number": number, "state": states.get((repo or own, number)) or linked.get((repo, number))}
+        seen = [found_in for found_in in (states.get((repo or own, number)), linked.get((repo, number))) if found_in]
+        # A card and a ticket's links are read at different times: either can be the one from before a close or a reopen.
+        state = max(seen, key=lambda one: one[1])[0] if seen else None
+        blocker = {"repo": repo, "number": number, "state": state}
         sources = [name for name, named in (("line", line), ("github", linked)) if (repo, number) in named]
         found.append(blocker | ({"sources": sources} if links else {}))
     return found
@@ -1014,8 +1017,8 @@ def flow(cfg, row, task, states):
     state: parked, blocked or ready, from its labels ("" when it has none of them); guarded: it carries
     the guarded label; needs_owner: it carries the owner label, whatever its state; blockers: the
     issues its Blocked by line and its links on GitHub name (blockers_in); untracked: the line's entries
-    with no reference, work that has no ticket yet or is the owner's own, and UNSHOWN for links to issues
-    that GitHub does not show; batch: Run ready on
+    with no reference, work that has no ticket yet or is the owner's own; unreadable, only when there are
+    some: how many links name an issue that GitHub does not show; batch: Run ready on
     its epic starts it; why: why it does not, in words for you, or None when it does (see refusal)."""
     if row.get("type") != "ISSUE" or (row.get("sub") or {}).get("total"):
         return None
@@ -1024,10 +1027,12 @@ def flow(cfg, row, task, states):
     labels, names = set(row.get("labels") or ()), cfg["labels"]
     state = ("parked" if names["parked"] in labels else "blocked" if names["blocked"] in labels
              else "ready" if names["ready"] in labels else "")
-    unshown = [UNSHOWN for link in row.get("links") or () if not link["number"]][:1]
     found = {"state": state, "guarded": names["guarded"] in labels, "needs_owner": names["owner"] in labels,
              "blockers": blockers_in(row, states),
-             "untracked": [entry["text"][:200] for entry in row.get("blocked_by") or [] if not entry["refs"]] + unshown}
+             "untracked": [entry["text"][:200] for entry in row.get("blocked_by") or [] if not entry["refs"]]}
+    unreadable = sum(not link["number"] for link in row.get("links") or ())
+    if unreadable:
+        found["unreadable"] = unreadable
     why = refusal(cfg, row, task, found)
     return found | {"batch": why is None, "why": why}
 
@@ -1064,10 +1069,10 @@ def waiting(row, found):
     still = [f"{b['repo'] or ''}#{b['number']}" for b in found["blockers"] if b["state"] != "CLOSED"]
     if still:
         return f"Issue #{number} still waits on {', '.join(still)}"
-    if found["untracked"] == [UNSHOWN]:
-        return f"Issue #{number} is blocked on GitHub by an issue the deck cannot read"
     if found["untracked"]:
         return f"Issue #{number} still waits on work with no ticket"
+    if found.get("unreadable"):
+        return f"Issue #{number} is blocked on GitHub by an issue the deck cannot read"
     return None
 
 

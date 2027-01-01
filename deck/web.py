@@ -881,7 +881,7 @@ def ticket_refusal(cfg, row):
         return f"Issue #{number} is blocked or parked"
     if not board.blockers_read(row):
         return f"Issue #{number} has a Blocked by line the deck cannot read"
-    if found["untracked"] or any(blocker["state"] != "CLOSED" for blocker in found["blockers"]):
+    if found["untracked"] or found.get("unreadable") or any(blocker["state"] != "CLOSED" for blocker in found["blockers"]):
         return f"Issue #{number} still waits on what it is blocked by"
     if any(pull.get("state") == "OPEN" for pull in row.get("prs") or ()):
         return f"Issue #{number} has an open pull request"

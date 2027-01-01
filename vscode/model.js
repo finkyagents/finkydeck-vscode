@@ -1472,11 +1472,12 @@ const newestFirst = (a, b) => String(b.updated || "").localeCompare(String(a.upd
 const flowOf = (row) => (row && row.flow && typeof row.flow.state === "string" ? row.flow : null);
 const openBlockers = (row) => {
   const flow = flowOf(row);
-  return flow ? (flow.blockers || []).filter((b) => b && b.state !== "CLOSED").length + (flow.untracked || []).length : 0;
+  if (!flow) return 0;
+  return (flow.blockers || []).filter((b) => b && b.state !== "CLOSED").length + (flow.untracked || []).length + (flow.unreadable || 0);
 };
 // Where a ticket stands for the board: its label's state, except that one labelled ready whose Blocked by
-// line still names a blocker not closed on this board, or work with no ticket, stands as blocked, as Run
-// ready treats it. "" for a ticket with none of the labels, null for anything that is not an open ticket.
+// line or links on GitHub still name a blocker not known to be closed, or work with no ticket, stands as
+// blocked, as Run ready treats it. "" for a ticket with none of the labels, null for anything that is not an open ticket.
 function standing(row) {
   const flow = flowOf(row);
   if (!flow) return null;
@@ -1555,7 +1556,7 @@ function epicRun(epic, { rows, fields, filter, viewer }, skips) {
 // shown only when it holds a card: what a deck task or an open pull request works; what can start (Ready);
 // what can start once tickets now ready or working close (Next); then each later round, as long as its
 // blockers' blockers go (Round 3 to 5, then Later); what waits on an issue not on this board or on work
-// with no ticket (Waits elsewhere); open issues with no readiness label; parked ones; and Done. A blocker
+// with no ticket or a linked issue the deck cannot read (Waits elsewhere); open issues with no readiness label; parked ones; and Done. A blocker
 // under another epic, or in another area, counts like one of this band.
 const READINESS = [["working", "Working"], ["ready", "Ready"], ["next", "Next"], ["round3", "Round 3"], ["round4", "Round 4"],
                    ["round5", "Round 5"], ["later", "Later"], ["elsewhere", "Waits elsewhere"], ["open", "Not triaged"],
@@ -1572,7 +1573,8 @@ function readinessOf(rows, isDone) {
   const levels = new Map();
   // How many rounds of tickets must close before this one can start: 0 when it is worked or ready;
   // Infinity when it is not scheduled at all: parked, with no readiness label, not a ticket (an epic), or
-  // waiting on such a one, on an issue not on this board, on work with no ticket, or on a loop of blockers.
+  // waiting on such a one, on an issue not on this board or that cannot be read, on work with no ticket, or on a
+  // loop of blockers.
   const level = (row, seen) => {
     if (levels.has(row.item)) return /** @type {number} */ (levels.get(row.item));
     const flow = flowOf(row);
@@ -1581,7 +1583,7 @@ function readinessOf(rows, isDone) {
     if (working(row) || standing(row) === "ready") found = 0;
     else if (!flow || standing(row) !== "blocked") found = Infinity;
     else {
-      if ((flow.untracked || []).length) found = Infinity;
+      if ((flow.untracked || []).length || flow.unreadable) found = Infinity;
       for (const b of flow.blockers || []) {
         if (!b || b.state === "CLOSED") continue;
         const target = byKey.get(blockerKey(row, b));
