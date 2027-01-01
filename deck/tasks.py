@@ -81,7 +81,7 @@ RETIRED_ISSUES = "retired_issues.json"  # in the tasks folder: the issues of the
 WAKE_AFTER = 600  # seconds before a woken session that is still rate limited is woken again; doubles each time
 WAKE_MOST = 3600
 # A session can write anything into its worktree. These switch off the git settings that run commands.
-SAFE = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "diff.external="]
+SAFE = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "diff.external=", "-c", "log.showSignature=false"]
 WORKFLOWS = ".github/workflows"  # GitHub Actions workflows: GitHub refuses a push that changes one without that permission
 # GitHub's words for that refusal, of a push or a merge, and the file it names. Search all that was said: a message is cut.
 WORKFLOW_REFUSED = re.compile(r"(?:update workflow `?([^`\n]+?)`? )?without `?workflows`? permission")
@@ -3970,8 +3970,8 @@ def accept(cfg, task):
 def refuse_listed(cfg, task, pushed):
     """Hold research whose branch has a commit that adds or changes the list of proposals: a later commit that removes
     the file leaves it in the history that is pushed."""
-    held = tree_git(cfg, task, "--no-replace-objects", "--literal-pathspecs", "log", "--full-history", "-m", "--no-renames",
-                    "--diff-filter=d", "--format=", "--name-only", "-z", f"{task['base']}..{pushed}", "--", proposals.FILE,
+    held = tree_git(cfg, task, "--no-replace-objects", "--literal-pathspecs", "log", "--full-history", "--diff-merges=separate",
+                    "--no-renames", "--diff-filter=d", "--format=", "--name-only", "-z", f"{task['base']}..{pushed}", "--", proposals.FILE,
                     raw=True, tree=False)
     if path_names(held):
         hold_ready(task, f"A commit on the branch holds {proposals.FILE}, which is for the deck alone and stays in the "
