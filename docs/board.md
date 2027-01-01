@@ -125,7 +125,9 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   - **By readiness**, offered when you group by epic or area, lays each band out by when a ticket can start instead of by
     Status: Working, Ready, Next, later rounds, Waits elsewhere, Not triaged, Parked and Done. These are
     not Statuses, so cards cannot be dropped there. A blocker that a GitHub link calls open still counts when its
-    card looks done: when that card reads as closed, the ticket is under Waits elsewhere.
+    card looks done: when that card reads as closed, a ticket that stands as blocked is under Waits elsewhere. It
+    stands so when it is labelled blocked, or labelled ready and still waiting. One with neither label stays under Not
+    triaged, and a parked one under Parked.
   - **Show done** is on. Turn it off to hide the Done column, in each band too, and the finished epics, which one
     line still counts. The toolbar then says **Done hidden**. Nothing changes on GitHub, an epic's progress and
     drawer still count its finished tickets, and **Move to** still offers Done. Turn it on again and Done shows as many
