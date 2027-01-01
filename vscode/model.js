@@ -1403,18 +1403,21 @@ function collapsedBands(raw) {
     .filter(([, { epic, area }]) => epic.length || area.length).slice(-COLLAPSED_BOARDS));
 }
 
-// Not cut short, as a part of an area's name would match none.
-const areaNames = (raw) => [...new Set((Array.isArray(raw) ? raw : []).filter((name) => typeof name === "string"))].slice(-500);
+// The board's filters that take several values. Each holds a list, with "" for the cards that have none: no area, no epic.
+const LISTS = ["kind", "priority", "area", "milestone", "epic"];
+// A value is not cut short, as a part of a name would match none.
+const namesIn = (raw) => [...new Set((Array.isArray(raw) ? raw : []).filter((name) => typeof name === "string"))].slice(-500);
 
-// The board's filter as kept in the webview's state: only known keys, short text. `area` is a list of areas by name, ""
-// for No area; the other filters hold one value each. An older build kept the grouping as `lanes`, on or off: that is
-// read where no `group` says better, and still written, so that a tab saved by this build opens grouped the same in that
-// one.
+// The board's filter as kept in the webview's state: only known keys, short text. An older build kept one kind, priority,
+// milestone and epic, each as a string, "" for any: that is read as a list of one, or of none. It kept the grouping as
+// `lanes`, on or off: that is read where no `group` says better, and still written, so that a tab saved by this build
+// opens grouped the same in that one.
 function boardFilter(raw) {
   const text = (key) => (raw && typeof raw[key] === "string" ? raw[key].trim().slice(0, 200) : "");
+  const list = (key) => namesIn(raw && (raw[key] && typeof raw[key] === "string" ? [raw[key]] : raw[key]));
   const group = raw && GROUPS.includes(raw.group) ? raw.group : raw && raw.lanes === true ? "epic" : "status";
-  return { q: text("q"), assignee: ASSIGNEES.includes(text("assignee")) ? text("assignee") : "", kind: text("kind"),
-           priority: text("priority"), area: areaNames(raw && raw.area), milestone: text("milestone"), epic: EPIC_KEY.test(text("epic")) ? text("epic") : "",
+  return { q: text("q"), assignee: ASSIGNEES.includes(text("assignee")) ? text("assignee") : "", kind: list("kind"),
+           priority: list("priority"), area: namesIn(raw && raw.area), milestone: list("milestone"), epic: list("epic").filter((key) => !key || EPIC_KEY.test(key)),
            group, lanes: group === "epic", allDone: Boolean(raw && raw.allDone === true),
            laneDone: laneKeys(raw && raw.laneDone).slice(0, 100), collapsed: collapsedBands(raw && raw.collapsed),
            finished: Boolean(raw && raw.finished === true), readiness: Boolean(raw && raw.readiness === true),
@@ -1433,35 +1436,47 @@ function keepsCard(row, f, viewer) {
   return (!f.q || `#${row.number || ""} ${row.title || ""}`.toLowerCase().includes(f.q.toLowerCase()))
     && (f.assignee !== "me" || (Boolean(me) && assignees.includes(me)))
     && (f.assignee !== "unassigned" || !assignees.length)
-    && (!f.kind || cardKind(row) === f.kind)
-    && (!f.priority || row.priority === f.priority)
-    && (!f.inArea || f.inArea(row))
-    && (!f.milestone || row.milestone === f.milestone)
-    && (!f.epic || epicOf(row) === f.epic || ownKey(row) === f.epic);
+    && f.matches.every((matches) => matches(row));
 }
 
 // Whether the board can be grouped by area, and a new issue given one. A field that is also the Status cannot: a move in
 // a band would change the card's band with its Status.
 const groupsByArea = (fields) => Boolean(fields && fields.area && fields.area.id !== (fields.status || {}).id);
 
-// Whether a card is in one of the areas `names`, of those the board's area field offers, or null where it offers none of
-// them. A card is told by its option's id, as its name may be from before a rename, and one whose option was deleted is in
-// No area, as in the bands.
-function areaFilter(names, area) {
-  if (!area) return null;
-  const known = optionIds(area);
-  const wanted = new Set((area.options || []).filter((o) => names.includes(o.name)).map((o) => o.id));
-  if (names.includes("")) wanted.add(null);
-  return wanted.size ? (row) => wanted.has(known.has(row.area_id) ? row.area_id : null) : null;
+// The values this board has for each filter that takes several, beside "" for none.
+/** @param {any[]} rows @param {any} fields @returns {{ kind: string[], priority: string[], area: string[], milestone: string[], epic: string[] }} */
+function filterValues(rows, fields) {
+  const distinct = (pick) => [...new Set(rows.map(pick).filter(Boolean))].sort();
+  const names = (field) => [...new Set(((field && field.options) || []).map((o) => o.name))];
+  return { kind: distinct(cardKind), priority: names(fields && fields.priority), area: names(fields && fields.area), milestone: distinct((row) => row.milestone), epic: distinct(epicOf) };
 }
 
-// A filter the board has no choice for, such as Priority on a board without it, is not offered, so a saved one
-// would hide cards with nothing to say why: it is set aside. So is each area it does not offer, which media/board.js names
-// above the board, and grouping by area on a board that cannot group by it. The rest of the saved filter is in force.
-function filterInForce(saved, rows, fields) {
-  const offered = { kind: rows.some(cardKind), priority: optionIds(fields && fields.priority).size, milestone: rows.some((row) => row.milestone), epic: rows.some(epicOf) };
-  return { ...saved, inArea: areaFilter(saved.area, fields && fields.area), ...(saved.group === "area" && !groupsByArea(fields) ? { group: "status" } : {}),
-           ...Object.fromEntries(Object.entries(offered).filter(([, any]) => !any).map(([key]) => [key, ""])) };
+// The part of a saved filter that applies to a board with these `values`: a value it does not have, such as a renamed
+// area or a milestone its last card has left, would hide cards with nothing to say why, so it is set aside, and
+// media/board.js names it above the board. So is grouping by area on a board that cannot group by it. `matches` has a test
+// of a card for each list in force: the card has one of its values, or none of the board's where the list has "".
+function filterInForce(saved, values, fields) {
+  const named = (field) => new Map(((field && field.options) || []).map((o) => [o.id, o.name]));
+  const areas = named(fields && fields.area), priorities = named(fields && fields.priority);
+  // A card is told by its option's id, as the name it was read with may be from before a rename. An epic is in its own
+  // choice, beside its parent's.
+  const read = { kind: (row) => [cardKind(row)], priority: (row) => [priorities.get(row.priority_id) || row.priority], area: (row) => [areas.get(row.area_id)],
+                 milestone: (row) => [row.milestone], epic: (row) => [epicOf(row), ownKey(row)] };
+  /** @type {Record<string, string[]>} */
+  const lists = {};
+  const matches = [];
+  for (const key of LISTS) {
+    const known = new Set(values[key]);
+    const none = known.size > 0 || Boolean(key === "area" && fields && fields.area);
+    const wanted = new Set(saved[key].filter((value) => (value ? known.has(value) : none)));
+    lists[key] = [...wanted];
+    const holds = (row) => {
+      const own = read[key](row).filter((value) => known.has(value));
+      return own.length ? own.some((value) => wanted.has(value)) : wanted.has("");
+    };
+    if (wanted.size) matches.push(holds);
+  }
+  return { ...saved, ...lists, matches, ...(saved.group === "area" && !groupsByArea(fields) ? { group: "status" } : {}) };
 }
 
 const newestFirst = (a, b) => String(b.updated || "").localeCompare(String(a.updated || ""));
@@ -1523,17 +1538,17 @@ function whyNot(row) {
 
 // What Run ready on an epic starts: `batch`, at most READY_MOST tickets, `beyond`, how many more wait for another press,
 // and `left` as laneTickets has it. The batch is the whole epic's, so each ticket's `note` says when the filter `f`
-// hides it, and its milestone when that is not the one filtered by or, without such a filter, the epic's. `keep` is
+// hides it, and its milestone when that is not one filtered by or, without such a filter, the epic's. `keep` is
 // every ticket Keep going has to start, uncapped: all that can start but those in `skips`, the items it never starts,
 // which `batch` marks `skipped`. `unknown` says the deck cannot tell which those are (`skips` is null); `long`, that
 // the batch is more than a question names.
 /** @param {any} epic @param {any[]} children @param {any} f @param {string | null} [viewer] @param {string[] | null} [skips] */
 function runOf(epic, children, f, viewer, skips = []) {
   const { batch, left } = laneTickets(children);
-  const milestone = f.milestone || epic.milestone;
+  const milestones = f.milestone.length ? f.milestone : [epic.milestone].filter(Boolean);
   // No ticket here has a task, so none needs you: a board showing only what does hides them all.
   const note = (row) => [!f.needs && keepsCard(row, f, viewer) ? "" : "hidden by the filter",
-                         !milestone || row.milestone === milestone ? "" : row.milestone ? `milestone ${row.milestone}` : "no milestone"].filter(Boolean).join(", ");
+                         !milestones.length || milestones.includes(row.milestone || "") ? "" : row.milestone ? `milestone ${row.milestone}` : "no milestone"].filter(Boolean).join(", ");
   const skipped = new Set(skips || []), byItem = firstBy(children, (row) => row.item);
   const noted = batch.map((t) => ({ ...t, note: note(byItem.get(t.item)), ...(skipped.has(t.item) ? { skipped: true } : {}) }));
   const offered = noted.slice(0, READY_MOST);
@@ -1548,7 +1563,7 @@ function runOf(epic, children, f, viewer, skips = []) {
 function epicRun(epic, { rows, fields, filter, viewer }, skips) {
   const [all, key] = [rows || [], ownKey(epic)];
   const under = key && epic.sub && epic.sub.total ? all.filter((r) => epicOf(r) === key) : [];
-  return runOf(epic, under, filterInForce(boardFilter(filter), all, fields), viewer, skips);
+  return runOf(epic, under, filterInForce(boardFilter(filter), filterValues(all, fields), fields), viewer, skips);
 }
 
 // Grouped by epic or area and By readiness, a band has these columns in place of the Status ones, each
@@ -1767,7 +1782,7 @@ function epicBands(all, f, { children, epics }, layout) {
     finished: band.parent ? !isOpen(band.key) : false,  // No epic is not an epic: it never folds
     tickets: band.parent && band.parent.item ? laneTickets(children.get(band.key) || []) : null,
   }));
-  const shown = foldEpics(bands, under, !f.showDone || (!f.finished && !f.epic));
+  const shown = foldEpics(bands, under, !f.showDone || (!f.finished && !f.epic.length));
   indentEpics(shown.lanes, under);
   return shown;
 }
@@ -1793,7 +1808,7 @@ function foldBands(lanes, f, board, bands) {
  * newest (finkydeck.doneShown) unless allDone. Grouped by epic, each column is split by parent epic too, from
  * all the cards, not Done's cut: each lane's Done shows its `laneDoneShown` newest unless its key is in
  * laneDone; an epic that heads a lane is not also a card; and a lane with nothing outside Done is folded
- * away (counted in `folded`) unless `finished`, or the filter names one epic. Grouped by area, the lanes are the
+ * away (counted in `folded`) unless `finished`, or the filter has epics. Grouped by area, the lanes are the
  * area field's options (areaBands), with the same cut of Done, and none is folded.
  * `doneStatus` is the Status a merge sets on this board (the deck's done_status), where a closed issue belongs: its
  * column is a Done one, as is one named Done. `done` names them. With showDone off they are still sent, `hidden`, so
@@ -1824,12 +1839,12 @@ function boardView(rows, filter, { fields, viewer, doneShown = DONE_SHOWN, laneD
     return [key, { key, repo, number: parent.number, title: String(parent.title || ""), label: epicLabel(repo, parent.number, many) }];
   }));
   const distinct = (pick) => [...new Set(all.map(pick).filter(Boolean))].sort();
-  const values = { kind: distinct(cardKind), priority: priorities, area: [...new Set(((fields && fields.area && fields.area.options) || []).map((o) => o.name))], milestone: distinct((row) => row.milestone),
-                   epic: [...epics.values()].sort((a, b) => byKey(a.key, b.key)) };
+  const offered = filterValues(all, fields);
+  const values = { ...offered, epic: [...epics.values()].sort((a, b) => byKey(a.key, b.key)) };
   // The filter handed back is the saved one, which the webview builds each change on, so a selection set aside here
   // comes back with the choices.
   const saved = boardFilter(filter);
-  const f = filterInForce(saved, all, fields);
+  const f = filterInForce(saved, offered, fields);
   const known = new Set(statuses.map((o) => o.id));
   const matched = all.filter((row) => keepsCard(row, f, viewer));
   const needing = matched.filter((row) => badges[row.item] && badges[row.item].needs);
