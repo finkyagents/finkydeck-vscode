@@ -2262,6 +2262,15 @@ class EventStreamTest(ApiTest):
                 continue
             lines.append(line.decode().rstrip("\n"))
 
+    def event(self, response):
+        """The next frame that is no ping: on a slow machine the stream may be quiet for PING seconds before the
+        change the test makes. Ten seconds of pings alone answer the last ping."""
+        deadline = time.time() + 10
+        frame = self.frame(response)
+        while frame == [": ping"] and time.time() < deadline:
+            frame = self.frame(response)
+        return frame
+
     def closed(self):
         """Whether every stream has ended within five seconds."""
         deadline = time.time() + 5
@@ -2285,13 +2294,13 @@ class EventStreamTest(ApiTest):
             # A saved task is an event, and the stream never waits on tasks.LOCK: it is held here throughout.
             with tasks.LOCK:
                 tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
-                self.assertEqual(self.frame(first), ["event: tasks", 'data: {"rev": 1}'])
+                self.assertEqual(self.event(first), ["event: tasks", 'data: {"rev": 1}'])
                 self.assertEqual(self.frame(first), [": ping"])  # quiet for PING seconds
                 events.bump("limits")
                 events.bump("limits")
-                frame = self.frame(first)
+                frame = self.event(first)
                 if frame == ["event: limits", 'data: {"rev": 1}']:  # the second bump may come as a frame of its own
-                    frame = self.frame(first)
+                    frame = self.event(first)
                 self.assertEqual(frame, ["event: limits", 'data: {"rev": 2}'])
             # Eight streams at most; the ninth is refused until one closes.
             more = [self.stream(server) for _ in range(events.MAX_STREAMS - 1)]
@@ -2302,7 +2311,7 @@ class EventStreamTest(ApiTest):
             self.assertEqual((ninth.status, json.loads(ninth.read())["error"]), (429, "At most 8 event streams may be open"))
             # Pause is an event too; then the deck stops, and every stream ends cleanly.
             self.assertEqual(call("/api/pause", "POST", {})[0], 200)
-            self.assertEqual(self.frame(first), ["event: status", 'data: {"rev": 1}'])
+            self.assertEqual(self.event(first), ["event: status", 'data: {"rev": 1}'])
             code, stopping = call("/api/shutdown", "POST", {})
             self.assertEqual((code, stopping["stopping"]), (200, True))
             for response in [first, *more]:  # what each had not read yet, then the end
