@@ -873,6 +873,20 @@ class BoardTest(ProjectTest):
         flow = self.rows()[12]["flow"]
         self.assertEqual((flow["blockers"][0]["state"], flow["why"]), ("OPEN", "Issue #12 still waits on #5"))
 
+    def test_a_card_and_a_link_of_one_moment_that_disagree_hold_the_ticket_back(self):
+        # GitHub's times are in whole seconds: a close and a reopen within one leave two states with one time.
+        self.widgets()
+        self.github.issue(5, "Closed", state="CLOSED", status="Done")
+        self.github.issue(6, "Open")
+        self.ticket(12, "#5", ("acme/widgets", 5, "CLOSED"))
+        self.ticket(13, "#6", ("acme/widgets", 6, "OPEN"))
+        self.rows()
+        for issue, number, state in (("I_12", 5, "OPEN"), ("I_13", 6, "CLOSED")):
+            self.github.link(issue, ("acme/widgets", number, state))
+            board.refresh("acme/1", f"PVTI_{issue[2:]}")  # the ticket alone: the blocker's card is as it was
+            flow = self.rows()[int(issue[2:])]["flow"]
+            self.assertEqual((flow["blockers"][0]["state"], flow["batch"]), ("OPEN", False))
+
     def test_a_blocker_github_links_that_closes_lets_its_ticket_start(self):
         self.widgets()
         self.ticket(5)
