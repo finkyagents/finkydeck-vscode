@@ -178,8 +178,9 @@ test("the harness gives a new issue the area its form sends, and can make the is
     const last = () => board.toView.filter((m) => m.command === "board").at(-1);
     const docs = last().fields.area.find((/** @type {any} */ o) => o.name === "Docs").id;
     board.send({ command: "create", form: { title: "Explain the setup", repo: "acme/app", kind: "dev", area: docs } });
-    await until(() => board.harness.notices.length > 1);
-    assert.equal(Object.values(last().view.cards).find((/** @type {any} */ r) => r.title === "Explain the setup").area, name);
+    const made = () => Object.values(last().view.cards).find((/** @type {any} */ r) => r.title === "Explain the setup");
+    await until(() => board.harness.notices.length > 1 && made()); // the notice is up a turn before the board with the new card
+    assert.equal(made()?.area, name);
     assert.equal(board.harness.notices[0].text, 'Create an issue in acme/app?\n\n"Explain the setup" goes in No status on Launch plan, in the area Docs.');
     assert.match(board.harness.notices[1].text, /** @type {RegExp} */ (said));
   }
