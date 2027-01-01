@@ -3240,7 +3240,8 @@ class TasksTest(ProjectTest):
         with self.assertRaisesRegex(tools.Hold, "by hand"):
             tasks.accept(self.cfg, task)
         self.assertEqual((task["state"], task["conflicts"], task["pr_head"]), ("pr_open", True, before))
-        self.assertIn("refusing this push", task["resolve_error"])
+        # The error keeps only the end of what git said, which a long temporary path can fill: this line is near the end.
+        self.assertIn("pre-receive hook declined", task["resolve_error"])
         self.assertTrue(any("could not be pushed" in note and "by hand" in note for note in web.notes(task)))
         self.fake.pr_view["mergeable"] = "MERGEABLE"  # you resolved it on the pull request
         task["pr_checked"] = 0
