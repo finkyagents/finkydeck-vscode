@@ -9,6 +9,7 @@ sessions, a hold's reason among it, may quote an issue, a path or a secret, so n
 It runs in a thread of its own and takes no lock, so that an address that hangs or refuses never holds a task. What was
 announced is in <deck home>/notify.json, written before each notice goes: one that fails twice is dropped, and one is not
 sent again after a restart."""
+import concurrent.futures
 import contextlib
 import datetime
 import hashlib
@@ -33,7 +34,6 @@ EVERY = 5  # seconds between looks at the tasks: the task loop passes at most th
 TIMEOUT = 5  # seconds the webhook has to answer
 RETRY_AFTER = 2  # seconds before the one retry
 TITLE_MOST = 200
-SPARE = re.compile(r"(?<=[\\/])(?:\.?[\\/])+")  # a path's doubled separators and `.` components, which name nothing
 LISTS = ("started", "held", "waiting", "merged")  # a digest's
 
 
@@ -87,6 +87,25 @@ def address():
 # One notice
 
 
+def dialled(dial, to, ends):
+    """`dial(*to)`, or TimeoutError at `ends`. Looking a name up takes no timeout, and each address it has takes a whole
+    one of its own, so the dial has a thread that is not waited for past `ends`. A connection it makes later is closed,
+    with nothing sent on it."""
+    found = concurrent.futures.Future()
+
+    def run():
+        try:
+            found.set_result(dial(*to))
+        except Exception as error:  # noqa: BLE001 -- raised again by found.result
+            found.set_exception(error)
+    threading.Thread(target=run, daemon=True).start()
+    try:
+        return found.result(max(0, ends - time.monotonic()))
+    except concurrent.futures.TimeoutError:
+        found.add_done_callback(lambda late: late.exception() is None and late.result().close())
+        raise TimeoutError from None
+
+
 class Bounded(urllib.request.HTTPSHandler):
     """HTTPS that must be connected, through a proxy when one is set, and answered within TIMEOUT of the request's start.
     urllib's own timeout bounds each read alone, which an answer that trickles in never passes: the connection is shut
@@ -107,7 +126,7 @@ class Bounded(urllib.request.HTTPSHandler):
             def __init__(self, *args, **kwargs):
                 super().__init__(*args, **kwargs)
                 dial = self._create_connection  # what http.client opens its socket with, before a proxy or TLS
-                self._create_connection = lambda *to: handler.watch(dial(*to), ends)
+                self._create_connection = lambda *to: handler.watch(dialled(dial, to, ends), ends)
         return self.do_open(cast("Any", Connection), req)
 
     def watch(self, sock, ends):
@@ -171,27 +190,34 @@ def deliver(body, name, stop):
         print(f"{name} was not delivered: {failed}", file=sys.stderr, flush=True)
 
 
+def found(title, separator, pattern):
+    """Where `pattern` starts in `title`, or None. It is searched for with the doubled separators and `.` components left
+    out, which name nothing, so that each spelling of a path is one. Each step takes time in proportion to the title."""
+    spare = re.compile(rf"(?<={separator})(?:\.?{separator})+")
+    plain = spare.sub("", title)
+    match = re.search(pattern, plain, re.IGNORECASE)
+    if match is None:
+        return None
+    end = match.start()  # in `plain`: add what was left out of the title before it
+    for left in spare.finditer(title):
+        if left.start() >= end:
+            break
+        end += len(left[0])
+    return end
+
+
 def untreed(cfg, task):
     """The task's title up to where it first names a path into a worktree: the task's own, or one of any project's. The
-    rest goes too, since a name with a space in it does not show where such a path ends. A title may be long, so each
-    search takes time in proportion to it."""
+    rest goes too, since a name with a space in it does not show where such a path ends."""
     title = task["title"]
-    plain = SPARE.sub("", title)  # searched in place of the title, so that each spelling of a path is one
+    # In a folder's name a backslash is a character like another, except on Windows.
+    separator = r"[\\/]" if system.WINDOWS else "/"
     trees = [tasks.work(task), *(Path(project["path"], *tasks.WORKTREES) for project in cfg["projects"].values())]
-    parts = (r"[\\/]+".join(map(re.escape, re.split(r"[\\/]+", str(tree)))) for tree in trees)
-    named = re.search("|".join(parts), plain, re.IGNORECASE)
-    starts = [named.start()] if named else []
-    marked = re.search(r"\.claude[\\/]worktrees[\\/](?=\S)", plain, re.IGNORECASE)
-    if marked:  # a worktree of a project the deck does not have: back to where its path starts
-        starts.append(marked.start() - len(cast("re.Match", re.match(r"\S*", plain[:marked.start()][::-1]))[0]))
-    if not starts:
-        return title
-    end = min(starts)  # in `plain`: add what was left out of the title before it
-    for spare in SPARE.finditer(title):
-        if spare.start() >= end:
-            break
-        end += len(spare[0])
-    return title[:end] + "«path»"
+    known = "|".join(f"{separator}+".join(map(re.escape, re.split(separator, str(tree)))) for tree in trees)
+    # A worktree of a project the deck does not have, as any platform spells it: from where its path starts.
+    marked = found(title, r"[\\/]", r"(?<!\S)\S*?\.claude[\\/]worktrees[\\/](?=\S)")
+    starts = [start for start in (found(title, separator, known), marked) if start is not None]
+    return title[:min(starts)] + "«path»" if starts else title
 
 
 def entry(cfg, task, need):

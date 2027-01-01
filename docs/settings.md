@@ -249,7 +249,8 @@ The digest has the same fields for each task, in lists. `started` and `merged` a
 
 - A task sends one notice each time it starts to need you. What already waits when a deck first looks, or while there is no
   address, is not announced later. The deck looks every 5 seconds.
-- The webhook has 5 seconds to answer with a 2xx status; a redirect counts as a failure. The deck tries once more,
+- Each try has 5 seconds, from looking the address's name up to the webhook's answer, which must be a 2xx status; a
+  redirect counts as a failure. The deck tries once more,
   unless you removed or changed the address meanwhile, then drops the notice with a line in `deck.log` that leaves the
   address out. A failed notice never holds a task. When an answer
   is lost on its way, the second try can deliver the same notice twice.

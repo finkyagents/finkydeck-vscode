@@ -7,6 +7,7 @@ import datetime
 import http.client
 import io
 import json
+import queue
 import socket
 import threading
 import time
@@ -408,7 +409,7 @@ class DeliveryTest(NotifyTest):
 
     def test_a_name_or_an_address_that_is_slow_to_connect_is_given_up_on_and_sent_nothing(self):
         self.poll()
-        reached = []  # what came over a connection that was made after the deck had given up on it
+        reached = queue.Queue()  # the other end of each a connection that was made after the deck had given up on it
 
         def resolve(*_, **__):
             time.sleep(1)
@@ -417,7 +418,7 @@ class DeliveryTest(NotifyTest):
         def dial(address, timeout, source_address=None):
             time.sleep(1)  # as each address of a name that drops what is sent to it takes the whole of a timeout
             ours, theirs = socket.socketpair()
-            reached.append(theirs)
+            reached.put(theirs)
             return ours
         for name, slow in (("getaddrinfo", resolve), ("create_connection", dial)):
             with self.subTest(name), patch.object(notify, "TIMEOUT", 0.2), patch.object(notify, "Bounded", Wire.__base__), \
@@ -428,9 +429,8 @@ class DeliveryTest(NotifyTest):
                 self.assertLess(time.monotonic() - began, 0.9)  # both tries; each would take 1 second
                 self.assertIn("was not delivered: TimeoutError", self.said.getvalue())
                 self.said.truncate(0)
-        self.assertEqual(len(reached), 2)
-        for theirs in reached:
-            with theirs:
+        for _ in range(2):
+            with reached.get(timeout=3) as theirs:
                 theirs.settimeout(3)
                 self.assertEqual(theirs.recv(1), b"")  # closed, with nothing of the notice on it
 
