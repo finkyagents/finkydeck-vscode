@@ -58,6 +58,34 @@ class Hook(BaseHTTPRequestHandler):
         pass
 
 
+def answered(answer, timeout):
+    """One end of a socket pair, for the deck; `answer` has the other, in a thread of its own."""
+    ours, theirs = socket.socketpair()
+    ours.settimeout(timeout)
+
+    def run():
+        with contextlib.suppress(OSError), theirs:
+            answer(theirs)
+    threading.Thread(target=run, daemon=True).start()
+    return ours
+
+
+def slow_tunnel(theirs):
+    """A proxy that takes 3 seconds over its answer to CONNECT, each line well within a read's own timeout."""
+    theirs.recv(65536)
+    theirs.sendall(b"HTTP/1.1 200 Connection established\r\n")
+    for number in range(60):
+        theirs.sendall(f"X-{number}: more\r\n".encode())
+        time.sleep(0.05)
+
+
+class Paired(socket.socket):
+    """An end of a socket pair where http.client takes a TCP socket, whose options it sets."""
+
+    def setsockopt(self, *args):
+        pass
+
+
 class Wire(notify.Bounded):
     """Carries each HTTPS request to the local server."""
 
@@ -65,15 +93,18 @@ class Wire(notify.Bounded):
         super().__init__()
         self.calls = []
 
-        class Line(http.client.HTTPConnection):
-            def connect(self):
-                self.sock, theirs = socket.socketpair()
-                self.sock.settimeout(self.timeout)
+        def dial(address, timeout, source_address=None):
+            return answered(lambda theirs: Hook(theirs, ("127.0.0.1", 50000), server), timeout)
 
-                def answer():
-                    with contextlib.suppress(OSError), theirs:
-                        Hook(theirs, ("127.0.0.1", 50000), server)
-                threading.Thread(target=answer, daemon=True).start()
+        class Line(http.client.HTTPConnection):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self._create_connection = dial
+
+            def connect(self):
+                plain = self._create_connection((self.host, self.port), self.timeout)
+                self.sock = socket.socket(fileno=plain.detach())  # TLS takes a socket over in the same way
+                self.sock.settimeout(self.timeout)
         self.connection = Line
 
     def https_open(self, req):
@@ -215,6 +246,30 @@ class NoticeTest(NotifyTest):
         for private in ("prices", "deck-1", "deck-9", "Projects", "Files", "own tree", str(trees)):
             self.assertNotIn(private, json.dumps([sent, body], ensure_ascii=False))
 
+    def test_a_path_into_a_worktree_is_cut_however_it_is_spelled(self):
+        self.poll()
+        self.settings(digest_at="18:00")
+        self.digest(2026, 3, 1, 12)
+        own = config.HOME.parent / "own tree"
+        paths = [f"{self.repo}/.claude/./worktrees/deck-1/prices.py", f"{self.repo}/./.claude//worktrees/./deck-1/prices.py",
+                 "/elsewhere/.claude/./././worktrees/deck-2/prices.py", ".claude/./worktrees/./deck-1/prices.py",
+                 f"{own.parent}/./own tree/prices.py"]
+        for path in paths:
+            self.add("Fix it", state="held", worktree=str(own))
+            tasks.save(tasks.load_all()[-1] | {"title": f"See a//b/./c then {path}"})
+        sent = self.poll()
+        body, = self.digest(2026, 3, 1, 19)
+        for entries in (sent, body["held"]):
+            self.assertEqual([entry["title"] for entry in entries], ["See a//b/./c then «path»"] * len(paths))
+
+    def test_a_long_title_takes_no_time_to_search_for_a_path(self):
+        task = self.add()
+        for long in ("x" * 200_000, "/" * 100_000, "/." * 50_000, "x/" * 100_000):
+            with self.subTest(long[:2]):
+                began = time.monotonic()
+                notify.entry(self.cfg, task | {"title": long}, web.notice)
+                self.assertLess(time.monotonic() - began, 2)
+
     def test_only_the_events_the_setting_names_are_sent_and_a_later_change_announces_no_old_one(self):
         self.poll()
         self.settings(events=["held"])
@@ -317,6 +372,23 @@ class DeliveryTest(NotifyTest):
         with patch.object(notify, "TIMEOUT", 0.3):
             self.poll()
         self.assertLess(time.monotonic() - began, 3)  # both tries; each answer would take 5 seconds
+        self.assertIn("was not delivered: TimeoutError", self.said.getvalue())
+
+    def test_a_proxy_that_is_slow_to_open_the_tunnel_is_given_up_on(self):
+        self.poll()
+        self.add(state="ready")
+
+        def dial(address, timeout, source_address=None):
+            tunnel = Paired(fileno=answered(slow_tunnel, timeout).detach())
+            tunnel.settimeout(timeout)
+            return tunnel
+        began = time.monotonic()
+        with patch.object(notify, "TIMEOUT", 0.3), patch.object(notify, "Bounded", Wire.__base__), \
+                patch("urllib.request.getproxies", lambda: {"https": "http://proxy.example.invalid:3128"}), \
+                patch("urllib.request.proxy_bypass", lambda _: False), \
+                patch.object(socket, "create_connection", dial):
+            self.poll()
+        self.assertLess(time.monotonic() - began, 2.5)  # both tries; each tunnel would take 3 seconds
         self.assertIn("was not delivered: TimeoutError", self.said.getvalue())
 
     def test_a_redirect_is_not_followed(self):
