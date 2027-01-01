@@ -145,13 +145,12 @@ def same_folder(handle, path):
 
 def take_report(cfg, task):
     """Move the session's report out of the worktree, refusing links, on the way to the worktree too, and oversized
-    files."""
+    files. True when something the session left of its proposals is still there, which the commit is not to take."""
     tree = open_work(cfg, task)
     try:
         if keep_report(task, tree):
             system.unlink_in(REPORT, tree)
-        if task["kind"] == "research":
-            take_proposals(task, tree)
+        return task["kind"] == "research" and take_proposals(cfg, task, tree)
     finally:
         system.close_folder(tree)
 
@@ -191,28 +190,48 @@ def proposals_file(task, number):
     return folder(task) / f"proposals-{number}.json"
 
 
-def take_proposals(task, tree):
-    """Keep the list of tickets a research session proposes as its round's, and take whatever is there out of the
-    worktree, so that it reaches no commit. A list that is missing or not one the deck takes never holds the task: the
-    page says why there is none. A round whose brief asks for no list keeps the one there is."""
-    number = task["round"]
-    kept = proposals_file(task, number)
+def take_proposals(cfg, task, tree):
+    """Keep the list of tickets a research session proposes as its round's, and take the file out of the worktree. A list
+    that is missing or not one the deck takes never holds the task: the page says why there is none. A round whose brief
+    asks for no list keeps the one there is. What the project itself tracks under the name stays and is never read. True
+    when something the session left there stays, such as a folder: the commit to come is not to take it."""
+    own = tree_git(cfg, task, "--literal-pathspecs", "ls-tree", task["base"], "--", proposals.FILE, tree=False).strip()
     if not (task.get("resolving") or task.get("fixing")):
-        try:
-            data = handed_back(proposals.FILE, tree, proposals.BYTES + 1)
-            if data is not None:
-                config.write_private(kept, json.dumps(proposals.read(data), indent=1) + "\n", replace=True)
-                task["proposals"] = {"round": number}
-            elif (task.get("proposals") or {}).get("round") != number:
-                # One kept already is of an earlier session of this round, or of a deck that ended before it saved the task.
-                task["proposals"] = {"round": number} if kept.is_file() else {
-                    "round": number, "problem": f"the session left no {proposals.FILE}"}
-        except Hold as problem:
-            task["proposals"] = {"round": number, "problem": str(problem)}
+        keep_proposals(task, tree, own)
+    if own:
+        return False
+    with contextlib.suppress(OSError):  # never a folder and what it holds, which the deck did not make
+        system.unlink_in(proposals.FILE, tree)
+    return os.path.lexists(work(task) / proposals.FILE)
+
+
+def keep_proposals(task, tree, own):
+    """Record for the task the list this session handed back, or why there is none. `own`: the project tracks the name."""
+    number, session = task["round"], task.get("session")
+    said = {"round": number, "session": session}
+    kept = proposals_file(task, number)
     try:
-        system.remove_in(proposals.FILE, tree)
-    except OSError as error:  # left there, the commit to come would hold it
-        raise Hold(f"The deck could not take {proposals.FILE} out of the worktree: {error}") from error
+        if own:
+            raise Hold(f"the project tracks a {proposals.FILE} of its own, so the deck reads none")
+        data = handed_back(proposals.FILE, tree, proposals.BYTES + 1)
+        if data is not None:
+            listed = {"session": session, "proposals": proposals.read(data)}
+            config.write_private(kept, json.dumps(listed, indent=1) + "\n", replace=True)
+        elif (task.get("proposals") or {}).get("session") == session:
+            return  # collected before: the deck took the file then
+        elif kept_by(kept) != session:  # else a deck that ended before it saved the task kept this session's list
+            said["problem"] = f"the session left no {proposals.FILE}"
+    except Hold as problem:
+        said["problem"] = str(problem)
+    task["proposals"] = said
+
+
+def kept_by(kept):
+    """The session whose list the file `kept` holds; None when there is no such list."""
+    try:
+        return json.loads(kept.read_text(encoding="utf-8"))["session"]
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def proposed(task):
@@ -224,8 +243,8 @@ def proposed(task):
     shown = {"round": said["round"], "problem": said.get("problem", ""), "items": []}
     if not shown["problem"]:
         try:
-            items = json.loads(proposals_file(task, said["round"]).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            items = json.loads(proposals_file(task, said["round"]).read_text(encoding="utf-8"))["proposals"]
+        except (OSError, ValueError, KeyError):
             return shown | {"problem": "the deck no longer has the list it kept"}
         shown["items"] = [proposals.clean(item) | {"ticked": index not in said.get("unticked", [])} for index, item in enumerate(items)]
     return shown
@@ -2491,19 +2510,21 @@ def collect_report(cfg, task):
 
 def collect(cfg, task):
     """A session finished: keep its report, commit what it left, send it on."""
-    take_report(cfg, task)
+    left = take_report(cfg, task)
+    # What is left of a list is in no commit: the deck's own takes all but that path.
+    rest = ["--", ".", f":(top,exclude,literal){proposals.FILE}"] if left else []
     why = task.get("resolving") and unmerged(cfg, task)
     if why:
         unresolved(cfg, task, why)
         return
-    if task.get("fixing") and not tree_git(cfg, task, "status", "--porcelain").strip() and (
+    if task.get("fixing") and not tree_git(cfg, task, "status", "--porcelain", *rest).strip() and (
             tree_git(cfg, task, "rev-parse", "HEAD").strip() == task["fixing"]["head"]):
         # Nothing this branch can fix: the pull request stays as it was, and the report says why.
         task.update(state="pr_open", pr_checked=0, unfixed=task["round"])
         del task["fixing"]
         return
-    if tree_git(cfg, task, "status", "--porcelain").strip():
-        tree_git(cfg, task, "add", "-A")
+    if tree_git(cfg, task, "status", "--porcelain", *rest).strip():
+        tree_git(cfg, task, "add", "-A", *rest)
         # A public project's task title is its private issue's, so its commit says only whose it is.
         tree_git(cfg, task, "commit", "-m", f"Deck task {task['id']}" if is_public(cfg, task) else task["title"])
     task["head"] = tree_git(cfg, task, "rev-parse", "HEAD").strip()
@@ -3893,6 +3914,8 @@ def accept(cfg, task):
     # session left the worktree's HEAD.
     pushed = tree_git(cfg, task, "--no-replace-objects", "rev-parse", "--verify", f"refs/heads/{task['branch']}^{{commit}}",
                       tree=False).strip()
+    if task["kind"] == "research":
+        refuse_listed(cfg, task, pushed)
     lines = pushed_ledger(cfg, task, pushed)
     title, text = ("", "") if task.get("pr") else pr_text(cfg, task, lines)
     base = project["base"].removeprefix(f"{project['remote']}/")
@@ -3942,6 +3965,18 @@ def accept(cfg, task):
     link_issue(cfg, task)
     want_board(cfg, task, "accepted")
     save(task)
+
+
+def refuse_listed(cfg, task, pushed):
+    """Hold research whose branch has a commit that adds or changes the list of proposals: a later commit that removes
+    the file leaves it in the history that is pushed."""
+    held = tree_git(cfg, task, "--no-replace-objects", "--literal-pathspecs", "log", "--full-history", "-m", "--no-renames",
+                    "--diff-filter=d", "--format=", "--name-only", "-z", f"{task['base']}..{pushed}", "--", proposals.FILE,
+                    raw=True, tree=False)
+    if path_names(held):
+        hold_ready(task, f"A commit on the branch holds {proposals.FILE}, which is for the deck alone and stays in the "
+                   "history that a push sends. Nothing was pushed. Retry has a session take it out, rewriting the commits "
+                   "it is in.")
 
 
 def push(cfg, task, url, pushed):

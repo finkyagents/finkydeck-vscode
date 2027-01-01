@@ -11,8 +11,8 @@ const webview = require("./webview");
 
 const VIEW_TYPE = "finkydeck.task";
 
-function create(context, { call, act, attach, refresh, changes }) {
-  /** @type {Map<number, { id: number, panel: vscode.WebviewPanel, detail: any, files: any, reads: number, log: any, disposed: boolean, sending: boolean, ticks: number, ticked: Promise<unknown>, refused: string }>} */
+function create(context, { call, deck, act, attach, refresh, changes }) {
+  /** @type {Map<number, { id: number, panel: vscode.WebviewPanel, detail: any, files: any, reads: number, log: any, disposed: boolean, sending: boolean, loads: number, from: string, ticks: number, ticked: Promise<unknown>, refused: string }>} */
   const pages = new Map();
   const media = vscode.Uri.joinPath(context.extensionUri, "media");
 
@@ -22,11 +22,15 @@ function create(context, { call, act, attach, refresh, changes }) {
 
   // Reads the task again and shows it. A refusal keeps what was shown, with the reason above it.
   async function load(page) {
+    const turn = ++page.loads;
     try {
       const before = page.detail;
+      const from = deck();
       const detail = await call("GET", `/api/task/${page.id}`);
-      if (page.ticks) return; // it may not have the ticks still on their way, and the last of them reads again
+      // A later read answers for this one, and one made while ticks are on their way may not have them all.
+      if (turn !== page.loads || page.ticks) return;
       page.detail = detail;
+      page.from = from;
       if (!before || before.updated !== page.detail.updated) {
         page.files = null; // the task moved: its changes are read again,
         page.reads += 1; // and a read begun before is dropped
@@ -35,6 +39,7 @@ function create(context, { call, act, attach, refresh, changes }) {
       page.panel.title = `#${page.id} ${page.detail.title}`;
       post(page, { command: "render", page: model.taskPage(page.detail) });
     } catch (error) {
+      if (turn !== page.loads) return;
       post(page, { command: "problem", text: `The deck could not show task #${page.id}: ${model.messageOf(error)}` });
     }
   }
@@ -54,7 +59,7 @@ function create(context, { call, act, attach, refresh, changes }) {
     const panel = vscode.window.createWebviewPanel(VIEW_TYPE, `#${id} ${task.title || ""}`.trim(), vscode.ViewColumn.Active, {
       ...webview.options(media), enableFindWidget: true,
     });
-    const page = { id, panel, detail: null, files: null, reads: 0, log: null, disposed: false, sending: false, ticks: 0, ticked: Promise.resolve(), refused: "" };
+    const page = { id, panel, detail: null, files: null, reads: 0, log: null, disposed: false, sending: false, loads: 0, from: "", ticks: 0, ticked: Promise.resolve(), refused: "" };
     pages.set(id, page);
     panel.iconPath = webview.icon(media);
     panel.webview.html = webview.html(panel.webview, media, {
@@ -165,11 +170,17 @@ function create(context, { call, act, attach, refresh, changes }) {
   }
 
   // Ticks are sent one at a time, so that the deck keeps the last. The page shows each at once, and is drawn from the
-  // deck's answer again after the last one on its way, which also takes back a tick the deck refused.
+  // deck's answer again after the last one on its way, which also takes back a tick the deck refused. A tick goes only
+  // to the deck the task was read from: another's task of this number is not the one shown.
   async function tick(page, { round, index, ticked }) {
     page.ticks += 1;
     page.detail.proposals.items[index].ticked = ticked; // for a page made again meanwhile
-    page.ticked = page.ticked.then(() => call("POST", `/api/task/${page.id}/proposals`, { round, index, ticked }))
+    const { from } = page;
+    const send = () => {
+      if (deck() !== from) throw new Error("the deck settings changed, so nothing was sent");
+      return call("POST", `/api/task/${page.id}/proposals`, { round, index, ticked });
+    };
+    page.ticked = page.ticked.then(send)
       .catch((error) => { page.refused = `The deck did not keep that choice: ${model.messageOf(error)}`; });
     await page.ticked;
     page.ticks -= 1;

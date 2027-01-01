@@ -462,25 +462,26 @@ test("ticks of proposals reach the deck one at a time, in order, and the page is
 });
 
 // The task page of a research task whose list has two ticked proposals; `route` answers all but /api/state.
-/** @param {import("node:test").TestContext} t @param {(route: string, request: any, items: any[]) => Promise<any>} route */
+/** @param {import("node:test").TestContext} t @param {(route: string, request: any, items: any[], detail: () => Response) => Promise<any>} route */
 async function proposalsPage(t, route) {
   const row = { id: 7, title: "Look", project: "fund", kind_label: "Research", status: "Ready", state: "ready", tone: "good", needs_you: true, actions: [], updated: 1 };
   const state = { tasks: [row], projects: [], runner: { slots: 1, in_use: 0, limits: {}, windows: [] }, deck: { version: "0.3.0", started: 1, pid: 1 } };
   const items = [{ title: "A", ticked: true }, { title: "B", ticked: true }];
   const settings = { ...DEFAULTS };
   const fake = fakeVscode({ remoteName: undefined, settings });
+  const detail = () => Response.json(structuredClone({ ...row, proposals: { round: 1, problem: "", items } }));
   const { answer } = await activate(fake, t, "darwin", /** @type {any} */ (async (/** @type {string} */ path, /** @type {any} */ request) => {
     if (path === "/api/state") return Response.json(state);
     if (!path.startsWith("/api/task/7")) return Response.json({});
-    return route(path, request, items);
+    return route(path, request, items, detail);
   }));
   await answer.sidebarMessage({ command: "openTask", id: 7 });
   const page = fake.panels[fake.panels.length - 1];
   await page.receive({ command: "ready" });
   page.posted.length = 0;
-  const detail = () => Response.json(structuredClone({ ...row, proposals: { round: 1, problem: "", items } }));
   const tick = (/** @type {number} */ index) => answer.pageMessage(7, { command: "proposal", round: 1, index, ticked: false });
-  return { fake, settings, page, items, detail, tick };
+  const reopen = () => answer.sidebarMessage({ command: "openTask", id: 7 }); // an open page is read again
+  return { fake, settings, page, tick, reopen };
 }
 const pause = () => new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -489,8 +490,8 @@ test("ticks still queued when the deck settings change are not sent to the other
   const kept = [];
   let release = () => {};
   const held = new Promise((resolve) => { release = () => resolve(undefined); });
-  const look = await proposalsPage(t, async (path, request) => {
-    if (path !== "/api/task/7/proposals") return look.detail();
+  const look = await proposalsPage(t, async (path, request, items, detail) => {
+    if (path !== "/api/task/7/proposals") return detail();
     kept.push(JSON.parse(request.body).index);
     await held;
     return Response.json({});
@@ -508,12 +509,12 @@ test("ticks still queued when the deck settings change are not sent to the other
 test("a read of the task begun before a tick does not draw over the read made after it", async (t) => {
   let slow = false;
   let release = () => {};
-  const look = await proposalsPage(t, async (path, request, items) => {
+  const look = await proposalsPage(t, async (path, request, items, detail) => {
     if (path === "/api/task/7/proposals") {
       items[JSON.parse(request.body).index].ticked = false;
       return Response.json({});
     }
-    const answered = look.detail(); // what the deck held when it was asked
+    const answered = detail(); // what the deck held when it was asked
     if (slow) {
       slow = false;
       await new Promise((resolve) => { release = () => resolve(undefined); });
@@ -521,11 +522,11 @@ test("a read of the task begun before a tick does not draw over the read made af
     return answered;
   });
   slow = true;
-  const early = look.page.receive({ command: "refresh" });
+  await look.reopen();
   await pause();
   await look.tick(0);
   release();
-  await early;
+  await pause();
   const drawn = look.page.posted.filter((message) => message.command === "render").at(-1);
   assert.deepEqual(drawn.page.task.proposals.items.map((/** @type {any} */ item) => item.ticked), [false, true]);
 });

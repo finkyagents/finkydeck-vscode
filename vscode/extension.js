@@ -186,14 +186,15 @@ function activate(context) {
   const newTask = form.create(context, { call, state: () => current.state, refresh: () => refresh(), openTask: (t) => openTask(t),
                                          startDeck: () => vscode.commands.executeCommand("finkydeck.start") });
   const changes = changesView.create(context, { call });
-  const pages = panel.create(context, { call, act: (name, task) => act(name, task),
+  const deckNamed = () => { const { url, home } = settings(); return `${url}\n${home}`; };
+  const pages = panel.create(context, { call, deck: deckNamed, act: (name, task) => act(name, task),
                                         attach: (id, session, cwd) => attach(id, session, cwd), refresh: () => refresh(), changes });
   const board = boards.create(context, { call, state: () => current.state, openTask: (t) => openTask(t),
                                          attach: (id, session, cwd) => attach(id, session, cwd), refresh: () => refresh(),
                                          changed: () => side.update() });
   const config = settingsTab.create(context, { deck, refresh: () => refresh() });
   const github = githubSignIn.create(context, { call, here, changed: () => side.update(), signedIn: () => deck.signedIn(),
-                                                deck: () => { const { url, home } = settings(); return `${url}\n${home}`; },
+                                                deck: deckNamed,
                                                 commands: { configSet: deck.configSet, reloadConfig: deck.reloadConfig,
                                                             boardToken: deck.boardToken, boardSignOut: deck.boardSignOut } });
   const side = sidebar.create(context, { snapshot, known: () => ({ tasks: current.state ? current.state.tasks : [], boards: board.listed().answer,

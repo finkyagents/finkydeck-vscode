@@ -174,7 +174,13 @@ class ResearchTest(ProjectTest):
 
     def test_a_list_the_deck_cannot_remove_holds_nothing_and_is_not_committed(self):
         task = self.started()
-        with patch.object(tasks.system, "unlink_in", side_effect=PermissionError("refused")):
+        unlink = tasks.system.unlink_in
+
+        def refuse(name, folder):
+            if name == proposals.FILE:
+                raise PermissionError("refused")
+            unlink(name, folder)
+        with patch.object(tasks.system, "unlink_in", refuse):
             task = self.hand_back(task, "{")
         self.assertEqual((task["state"], self.committed(task)), ("reviewing", ["README.md", "note.md"]))
 

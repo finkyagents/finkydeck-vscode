@@ -2261,7 +2261,7 @@ function taskTabs(task) {
   const tabs = [];
   if (task.waiting && task.asked) tabs.push({ key: "question", label: "Question" });
   else if (task.state === "answered" && task.last) tabs.push({ key: "question", label: "Last message" });
-  if (task.report || proposalsOf(task).length) tabs.push({ key: "report", label: "Report" });
+  if (task.report || task.proposals) tabs.push({ key: "report", label: "Report" });
   if ((task.findings && task.findings.length) || task.review) tabs.push({ key: "findings", label: task.findings_by ? `${task.findings_by} findings` : "Findings" });
   if (task.worktree) tabs.push({ key: "changes", label: "Changes" });
   if (task.tests) tabs.push({ key: "tests", label: "Tests" });

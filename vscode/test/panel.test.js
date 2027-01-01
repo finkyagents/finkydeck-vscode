@@ -489,7 +489,7 @@ async function extensionPage(/** @type {() => Promise<any>} */ read) {
   const changes = { reread() {}, read, openDiff: (/** @type {number} */ id, /** @type {any} */ change) => opened.push(change.path) };
   const task = { id: 7, state: "done", title: "A task", status: "Done", prompt: "Do it.", updated: 1 };
   const call = async () => ({ ...task });
-  const pages = require("../panel").create({ extensionUri: "ext" }, { call, act() {}, attach() {}, refresh() {}, changes });
+  const pages = require("../panel").create({ extensionUri: "ext" }, { call, deck: () => "deck", act() {}, attach() {}, refresh() {}, changes });
   pages.open({ id: 7 });
   Module._resolveFilename = resolve;
   await receive({ command: "ready" });
