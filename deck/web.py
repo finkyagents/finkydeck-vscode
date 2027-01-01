@@ -1609,6 +1609,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(json.dumps({"error": f"At most {events.MAX_STREAMS} event streams may be open"}),
                                 "application/json", HTTPStatus.TOO_MANY_REQUESTS)
         try:
+            # Read before the answer starts: a change that comes while it is sent is then an event, not missed.
+            seen = events.revisions()
             # respond() always sends a length; a stream has none, so it ends when the connection closes.
             self.close_connection = True
             self.send_response(HTTPStatus.OK)
@@ -1618,7 +1620,6 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(b": connected\n\n")
-            seen = events.revisions()
             while True:
                 moved = events.wait(seen)
                 if moved is None or SHUTTING.is_set():

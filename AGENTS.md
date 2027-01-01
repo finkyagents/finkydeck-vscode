@@ -9,7 +9,8 @@ Run `sh scripts/check.sh` before every commit; it must exit 0. It runs:
 
 - `ruff check`, and `ty check --error-on-warning` once each for Linux, macOS and Windows, pinned in
   `pyproject.toml` and `uv.lock` (`uv sync --locked` installs them);
-- the Python tests: `unittest` on Python 3.11 or newer;
+- the Python tests: `scripts/run_tests.py` on Python 3.11 or newer, which runs each `unittest` module in a process of
+  its own, four at once;
 - `scripts/lint-public.sh`: no private names, home paths or plan references in the repository;
 - `scripts/lint-platform.sh`: the platform rule below;
 - `scripts/check_docs.py`: the documents' links, and the pages the docs index must lead to;
@@ -19,6 +20,14 @@ Run `sh scripts/check.sh` before every commit; it must exit 0. It runs:
 the tests on macOS and Windows, the extension's checks on Linux and Windows, `pre-commit run --all-files` and its manual stage (gitleaks on the committed history),
 and `scripts/lint-commits.sh` on the pull request's commits, on every pull request, one from a fork too,
 without secrets. It also builds the `.vsix` on macOS and attaches it to the run.
+
+While you work, run only the modules your change reaches. To see whether a failure comes from modules running at the same
+time, run everything in one process (`python3` is 3.11 or newer; on Windows, `py`):
+
+    python3 -X utf8 -m unittest discover -s tests -p test_board.py   # one module, as the gate runs it
+    python3 -X utf8 -m unittest discover -s tests                    # every module in one process
+
+`TEST_PROCESSES=1 sh scripts/check.sh test` keeps a process for each module and runs them one after the other.
 
 `sh scripts/lint-public.sh --history` is not part of the gate. It searches every commit on every ref
 instead of the files: lines added or removed, paths under the private folders `.gitignore` lists, and

@@ -79,7 +79,7 @@ class CiWorkflow(unittest.TestCase):
     def test_the_tests_run_in_utf8_mode(self):
         # Python 3.11 on Windows reads and writes text in the console's code page, which has no emoji.
         script = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
-        self.assertRegex(script, r'\n  "\$\(uv python find [^\n]*\)" -X utf8 -m unittest discover -s tests')
+        self.assertRegex(script, r'\n  "\$\(uv python find [^\n]*\)" -X utf8 scripts/run_tests\.py')
 
     def test_the_type_check_reads_the_deck_as_each_system_runs_it(self):
         # ty checks for the system it runs on unless told otherwise, and the lint job runs on Linux alone: each
