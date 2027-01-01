@@ -872,7 +872,7 @@ def seen_of(offered):
 def ticket_refusal(cfg, row):
     """Why a card as just read is no ticket to offer a run on, or None. A drawer's Run still runs some of these."""
     number, found = row.get("number"), row["flow"]
-    if not found:
+    if not found or "state" not in found:  # a closed issue's says only needs_owner
         return f"Issue #{number} is closed, or is not a ticket"
     if found["guarded"]:
         return f"Issue #{number} is guarded: run it from its card"

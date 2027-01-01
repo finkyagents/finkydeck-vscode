@@ -387,7 +387,7 @@ class BoardTest(ProjectTest):
             "updated": NOW, "trusted": True, "url": "https://github.com/acme/widgets/issues/5", "body": None,
             "blocked_by": [], "selects": {"Status": {"id": "s_backlog", "name": "Backlog"}}, "area": None, "area_id": None, "task": None,
             "actions": ["research", "dev", "move", "priority"],
-            "flow": {"state": "", "guarded": False, "blockers": [], "untracked": [], "batch": False,
+            "flow": {"state": "", "guarded": False, "needs_owner": False, "blockers": [], "untracked": [], "batch": False,
                      "why": "Issue #5 is not an implementation ticket; run it from its card"}})
         self.assertEqual(len(question["body"]), 4096)
         self.assertEqual((rows["PVTI_7"]["type"], rows["PVTI_7"]["state"], rows["PVTI_7"]["actions"]),
@@ -704,18 +704,20 @@ class BoardTest(ProjectTest):
         rows = self.rows()
         flows = {number: row["flow"] for number, row in rows.items()}
         self.assertIsNone(flows[30])  # an epic is not a ticket
-        self.assertIsNone(flows[29])  # nor is a closed issue
-        self.assertEqual(flows[31], {"state": "ready", "guarded": False, "blockers": [], "untracked": [], "batch": True, "why": None})
-        self.assertEqual(flows[32], {"state": "ready", "guarded": True, "blockers": [], "untracked": [], "batch": False,
-                                     "why": "Issue #32 is guarded; run it from its card"})
-        self.assertEqual(flows[33], {"state": "blocked", "guarded": False, "blockers": [{"repo": None, "number": 31, "state": "OPEN"}],
+        self.assertEqual(flows[29], {"needs_owner": False})  # nor is a closed issue, which waits for nobody
+        self.assertEqual(flows[31], {"state": "ready", "guarded": False, "needs_owner": False, "blockers": [], "untracked": [],
+                                     "batch": True, "why": None})
+        self.assertEqual(flows[32], {"state": "ready", "guarded": True, "needs_owner": False, "blockers": [], "untracked": [],
+                                     "batch": False, "why": "Issue #32 is guarded; run it from its card"})
+        self.assertEqual(flows[33], {"state": "blocked", "guarded": False, "needs_owner": False,
+                                     "blockers": [{"repo": None, "number": 31, "state": "OPEN"}],
                                      "untracked": ["Area D, phase 1 work", "The owner's sessions (owner-run, no ticket)"],
                                      "batch": False, "why": "Issue #33 is blocked or parked"})
         self.assertEqual(flows[37]["blockers"], [{"repo": None, "number": 29, "state": "CLOSED"}])
         self.assertEqual(flows[40]["blockers"], [{"repo": None, "number": 12, "state": None}])
         self.assertEqual(flows[41]["blockers"], [{"repo": "acme/site", "number": 29, "state": None}])
         self.assertEqual(flows[42]["blockers"], [{"repo": None, "number": 29, "state": "CLOSED"}])
-        self.assertEqual({number for number, flow in flows.items() if flow and flow["batch"]}, {31, 37, 42})
+        self.assertEqual({number for number, flow in flows.items() if flow and flow.get("batch")}, {31, 37, 42})
         self.assertEqual(flows[38]["state"], "parked")
         reasons = {number: board.refusal(self.cfg, row, None, row["flow"]) for number, row in rows.items()}
         self.assertEqual(reasons, {
@@ -732,7 +734,7 @@ class BoardTest(ProjectTest):
             42: None,
             43: "Issue #43 still waits on work with no ticket"})
         # A client shows these words, so it never works the reasons out by itself.
-        self.assertEqual({number: flow["why"] for number, flow in flows.items() if flow},
+        self.assertEqual({number: flow["why"] for number, flow in flows.items() if flow and "why" in flow},
                          {number: reason for number, reason in reasons.items() if number not in (29, 30)})
         # A ticket with an open pull request is worked already, in or outside the deck.
         github.items["PVTI_31"]["content"]["closedByPullRequestsReferences"]["nodes"] = [
@@ -741,6 +743,31 @@ class BoardTest(ProjectTest):
         row = self.rows()[31]
         self.assertEqual((row["flow"]["batch"], board.refusal(self.cfg, row, None, row["flow"])),
                          (False, "Issue #31 has an open pull request (#88); run it from its card"))
+
+    def test_a_ticket_with_the_owner_label_says_it_waits_for_the_owner_beside_its_state(self):
+        self.widgets()
+        github, owner = self.github, "needs-owner-decision"
+        github.issue(30, "Engine", "kind:implementation", owner, sub=(5, 0))
+        github.issue(31, "Choose the format", owner, parent=30)
+        github.issue(32, "Choose the colours", "kind:decision", "blocked", owner, parent=30)
+        github.issue(33, "Chosen before", "kind:decision", owner, state="CLOSED", status="Done", parent=30)
+        ready = ("kind:implementation", "ready-for-agent")
+        for number, labels in ((34, (*ready, owner)), (35, ready), (36, (*ready, "ask-me"))):
+            github.issue(number, f"Ticket {number}", *labels, parent=30)["content"]["body"] = "**Blocked by:** nothing\n"
+        board.viewer()
+
+        def waiting(rows):
+            return {number: row["flow"] and row["flow"]["needs_owner"] for number, row in rows.items()}
+        rows = self.rows()
+        self.assertEqual(waiting(rows), {30: None, 31: True, 32: True, 33: False, 34: True, 35: False, 36: False})
+        # It is no state of its own, and Run ready starts the same tickets with it as without it.
+        self.assertEqual({number: row["flow"]["state"] for number, row in rows.items() if row["state"] == "OPEN" and row["flow"]},
+                         {31: "", 32: "blocked", 34: "ready", 35: "ready", 36: "ready"})
+        self.assertEqual({number for number, row in rows.items() if row["flow"] and row["flow"].get("batch")}, {34, 35, 36})
+
+        # The label is the one the settings name, with no new read of GitHub.
+        self.cfg["labels"] = self.cfg["labels"] | {"owner": "ask-me"}
+        self.assertEqual(waiting(self.rows()), {30: None, 31: False, 32: False, 33: False, 34: False, 35: False, 36: True})
 
     def test_a_blocked_by_line_past_the_body_preview_still_holds_the_ticket_back(self):
         self.widgets()
