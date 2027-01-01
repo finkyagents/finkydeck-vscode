@@ -1617,6 +1617,14 @@ test("a page's webview may send only known commands, about its own task's action
   assert.equal(model.pageMessage({ command: "ticket", title: {} }, shown), null);
 });
 
+test("a task with no report has the Report tab while it has a list of proposals, or why there is none", () => {
+  for (const problem of ["", "the session left no file"]) {
+    const tabs = model.taskTabs(detail({ report: "", proposals: { round: 1, problem, items: [] } }));
+    assert.ok(tabs.some((tab) => tab.key === "report"), problem || "an empty list");
+  }
+  for (const proposals of [undefined, null]) assert.ok(!model.taskTabs(detail({ report: "", proposals })).some((tab) => tab.key === "report"));
+});
+
 test("a page's webview may tick only a proposal of the list its task has now", () => {
   const shown = detail({ proposals: { round: 2, problem: "", items: [{ title: "A", ticked: true }, { title: "B", ticked: true }] } });
   const sent = { command: "proposal", round: 2, index: 1, ticked: false };

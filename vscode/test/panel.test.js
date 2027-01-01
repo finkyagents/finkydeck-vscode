@@ -592,4 +592,6 @@ test("a research task with no list says so, one that supports no ticket says tha
   // A session that wrote a list and no report: the list still has a tab, with nothing to copy or open an issue from.
   assert.match(said({ round: 1, problem: "", items: [proposed({})] }, ""), /It is slow/);
   assert.equal(view.find("ticket-submit"), null);
+  assert.match(said({ round: 1, problem: "the session left no file", items: [] }, ""), /handed back no list of tickets/);
+  assert.match(said({ round: 1, problem: "", items: [] }, ""), /supports no ticket/);
 });

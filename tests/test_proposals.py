@@ -4,6 +4,7 @@ it out of the branch and the pull request, and keeps the owner's choice of them 
 import json
 import re
 import subprocess
+from unittest.mock import patch
 
 from support import REDACT_CASES, ROOT, ProjectTest
 from test_web import ApiTest
@@ -127,13 +128,68 @@ class ResearchTest(ProjectTest):
         self.assertEqual((self.committed(task), pushed), (["README.md", "note.md"],) * 2)
         self.assertNotIn("Cache the index", json.dumps(self.fake.sent("CreatePull")))
 
-    def test_a_list_the_session_committed_is_taken_off_the_branch(self):
+    def test_accept_pushes_no_commit_that_holds_the_list(self):
         task = self.started()
         (tasks.work(task) / proposals.FILE).write_text(listed(proposal()), encoding="utf-8")
         for args in (["add", "-A"], ["commit", "-qm", "All of it"]):
             subprocess.run(["git", *args], cwd=tasks.work(task), check=True)
         task = self.hand_back(task)
         self.assertEqual((self.committed(task), len(self.shown(task)["items"])), (["README.md", "note.md"], 1))
+        task, = self.tick("done")
+        with self.assertRaisesRegex(tools.Hold, f"commit.*{proposals.FILE}.*Nothing was pushed"):
+            tasks.accept(self.cfg, task)
+        self.assertEqual((task["state"], tools.git("ls-remote", "origin", task["branch"], cwd=self.repo)), ("held", ""))
+        tasks.retry(self.cfg, task)
+        task, = self.tick()
+        subprocess.run(["git", "reset", "-q", "--soft", task["base"]], cwd=tasks.work(task), check=True)
+        subprocess.run(["git", "commit", "-qm", "The note"], cwd=tasks.work(task), check=True)
+        task = self.hand_back(task, note="Findings, again.\n")
+        task, = self.tick("done")
+        tasks.accept(self.cfg, task)
+        self.assertEqual(tools.git("log", "--format=%h", f"origin/{task['branch']}", "--", proposals.FILE, cwd=self.repo), "")
+
+    def tracked(self, path):
+        """The project tracks `path` before the task starts."""
+        (self.repo / path).parent.mkdir(exist_ok=True)
+        (self.repo / path).write_text("the project's own\n", encoding="utf-8", newline="")
+        for args in (["add", "-A"], ["commit", "-qm", "Own file"], ["push", "-q", "origin", "main"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True)
+
+    def assert_left_alone(self, path):
+        self.tracked(path)
+        task = self.hand_back(self.started())
+        self.assertEqual((task["state"], self.committed(task)), ("reviewing", sorted([path, "README.md", "note.md"])))
+        self.assertEqual((tasks.work(task) / path).read_text(encoding="utf-8"), "the project's own\n")
+        self.assertEqual(self.shown(task)["items"], [])
+        self.assertIn("tracks", self.shown(task)["problem"])
+        task, = self.tick("done")
+        tasks.accept(self.cfg, task)
+        self.assertEqual(task["state"], "pr_open")
+
+    def test_a_file_of_that_name_the_project_tracks_stays(self):
+        self.assert_left_alone(proposals.FILE)
+
+    def test_a_folder_of_that_name_the_project_tracks_stays(self):
+        self.assert_left_alone(f"{proposals.FILE}/keep.txt")
+
+    def test_a_list_the_deck_cannot_remove_holds_nothing_and_is_not_committed(self):
+        task = self.started()
+        with patch.object(tasks.system, "unlink_in", side_effect=PermissionError("refused")):
+            task = self.hand_back(task, "{")
+        self.assertEqual((task["state"], self.committed(task)), ("reviewing", ["README.md", "note.md"]))
+
+    def test_a_retry_that_writes_no_list_does_not_show_the_earlier_sessions(self):
+        task = self.started()
+        tree = tasks.work(task)
+        (tree / proposals.FILE).write_text(listed(proposal()), encoding="utf-8")
+        (tree / tasks.REPORT).write_text("Compared two.\n", encoding="utf-8")
+        task, = self.tick("done")
+        self.assertEqual((task["state"], len(self.shown(task)["items"])), ("held", 1))  # no file changed
+        tasks.retry(self.cfg, task)
+        task, = self.tick()
+        task = self.hand_back(task)
+        self.assertEqual((task["round"], self.shown(task)["items"]), (1, []))
+        self.assertIn("left no", self.shown(task)["problem"])
 
     def test_a_missing_or_malformed_list_holds_nothing_and_says_why_there_is_none(self):
         def link(path):
@@ -156,6 +212,8 @@ class ResearchTest(ProjectTest):
                 self.assertEqual((task["state"], tasks.report(task)), ("reviewing", "Compared two.\n"))
                 self.assertEqual((self.committed(task), self.shown(task)["items"]), (["README.md", "note.md"], []))
                 self.assertIn(problem, self.shown(task)["problem"])
+                if plant is folder:
+                    self.assertTrue((tree / proposals.FILE / "inside.txt").is_file())
         self.assertEqual((self.repo / "README.md").read_text(encoding="utf-8"), "start\n")
 
     def test_a_revision_rounds_list_replaces_the_earlier_one_and_its_choice(self):
