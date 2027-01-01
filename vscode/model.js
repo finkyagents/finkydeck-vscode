@@ -1587,7 +1587,8 @@ function readinessOf(rows, isDone) {
       for (const b of flow.blockers || []) {
         if (!b || b.state === "CLOSED") continue;
         const target = byKey.get(blockerKey(row, b));
-        if (target && isDone(target)) continue;
+        // A linked blocker still OPEN holds the ticket though its card looks done: the card may be the older read.
+        if (target && isDone(target) && !(b.state === "OPEN" && (b.sources || []).includes("github"))) continue;
         found = Math.max(found, target ? level(target, new Set([...seen, row.item])) + 1 : Infinity);
       }
     }

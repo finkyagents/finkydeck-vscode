@@ -88,8 +88,9 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   the state of its card, unless a link read after a later change of the issue says otherwise, as after it is reopened.
   One that is not on the board has the state GitHub gave with the link, and counts as open when only the line names it.
   A linked issue that GitHub does not let the deck read counts as open too, and the card says how many are
-  **unreadable**. In every column but Done, ready tickets come
-  first and blocked and parked ones last, dimmed.
+  **unreadable**. A ticket with none of these labels, or a parked one, shows **Blocked by** too while a GitHub link holds
+  it. In every column but Done, ready tickets come first and blocked and parked
+  ones last, dimmed.
 - **Search and filters:** search by number or title in the toolbar. **Filters** opens the rest: assignee
   (anyone, you, unassigned), kind, priority, milestone and epic. Press it again, or `Escape`, to put them
   away. The button counts the selections, and each stays below the toolbar as a button that removes it.
@@ -123,7 +124,8 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
     A new band starts expanded, and so do all of them when you close the tab and open the board again.
   - **By readiness**, offered when you group by epic or area, lays each band out by when a ticket can start instead of by
     Status: Working, Ready, Next, later rounds, Waits elsewhere, Not triaged, Parked and Done. These are
-    not Statuses, so cards cannot be dropped there.
+    not Statuses, so cards cannot be dropped there. A blocker that a GitHub link calls open still counts when its
+    card looks done: when that card reads as closed, the ticket is under Waits elsewhere.
   - **Show done** is on. Turn it off to hide the Done column, in each band too, and the finished epics, which one
     line still counts. The toolbar then says **Done hidden**. Nothing changes on GitHub, an epic's progress and
     drawer still count its finished tickets, and **Move to** still offers Done. Turn it on again and Done shows as many

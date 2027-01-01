@@ -115,6 +115,17 @@
   // One line for each link to an issue that GitHub counts and does not show.
   const unreadable = (flow) => Array.from({ length: flow.unreadable || 0 }, () => "An issue GitHub links, which the deck cannot read");
 
+  // Whether a GitHub link holds a ticket back, which the card says whatever the ticket's label.
+  const linkHolds = (flow) => !!flow.unreadable || openBlockers(flow).some((b) => (b.sources || []).includes("github"));
+
+  // A merge moves a ticket's labels for its Blocked by line alone, so one only links held keeps its label.
+  function unblockedText(flow) {
+    const blockers = flow.blockers || [];
+    return blockers.length && blockers.every((b) => b.sources && !b.sources.includes("line"))
+      ? "Its blockers are closed, but the blocked label still needs to change: only GitHub's links named them"
+      : "Its blockers are closed; the deck moves it to ready after the next merge";
+  }
+
   function blockedText(flow, short) {
     const open = openBlockers(flow).map(ref);
     const untracked = (flow.untracked || []).length;
@@ -137,12 +148,12 @@
     // Ready says it can start: not once a deck task or an open pull request works it.
     const worked = row.task || (row.prs || []).some((p) => p.state === "OPEN");
     if (state === "ready" && !worked) parts.push({ text: "Ready", icon: "play", tone: "good", title: flow.batch ? "Ready: Run ready on its epic starts it" : "Ready" });
-    if (state === "blocked") {
+    if (state === "blocked" || linkHolds(flow)) {
       const labelled = flow.state === "ready" ? "Labelled ready, but it still waits on:" : "Waits on:";
       const why = [...openBlockers(flow).map((b) => `${ref(b)}${b.state ? "" : " (not on this board)"}`),
                    ...(flow.untracked || []).map((text) => `No ticket: ${text}`), ...unreadable(flow)];
       parts.push({ text: blockedText(flow, short), icon: "circle-slash", tone: "bad",
-                   title: why.length ? `${labelled}\n${why.join("\n")}` : "Its blockers are closed; the deck moves it to ready after the next merge" });
+                   title: why.length ? `${labelled}\n${why.join("\n")}` : unblockedText(flow) });
     }
     if (state === "parked") parts.push({ text: "Parked", icon: "debug-pause", tone: "idle" });
     if (flow.guarded) parts.push({ text: "Guarded", icon: "shield", tone: "ask", title: GUARDED });
