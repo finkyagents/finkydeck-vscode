@@ -170,11 +170,13 @@ A board row has `item`, `type` (`ISSUE`, `PULL_REQUEST` or `DRAFT_ISSUE`), `issu
 `state`, `status`, `priority`, `size`, `iteration`, `assignees`, `labels`, `milestone`, `parent`, `sub`
 (sub-issues total and completed), `prs`, `updated`, `trusted` (written by the repository's owner, members
 or collaborators), `url` and the first 4 KB of `body`, plus the deck's own `project`, `kind`, `task`,
-`actions` and `flow` (where an open ticket stands: ready, blocked by what, parked or guarded). In `flow`,
-`batch` says whether Run ready on its epic starts the ticket, and `why`, when it does not, gives the reason in
-words; otherwise `why` is `null`. Beside the rows, `keep_skips` lists the items Keep going never starts,
-because the issue already had a deck task. It is `null` while the deck cannot read its task history, when Keep going
-starts nothing.
+`actions` and `flow` (where an open ticket stands: ready, blocked by what, parked or guarded; `null` for an epic,
+a closed issue, a pull request and a draft). In `flow`, `needs_owner` is `true` when the issue has the label
+[`labels.owner`](settings.md#labels) names, so it waits for your decision. It changes neither `state` nor `batch`:
+a ticket can be blocked and wait for you. `batch` says whether Run ready on its epic starts the ticket, and `why`,
+when it does not, gives the reason in words; otherwise `why` is `null`. Beside the rows, `keep_skips` lists the
+items Keep going never starts, because the issue already had a deck task. It is `null` while the deck cannot read its
+task history, when Keep going starts nothing.
 
 `done_status` and `queued_status` are the names of the Status a merge and a run set on this board, as
 [Board status](settings.md#board-status) has them. The board may have no option of that name.

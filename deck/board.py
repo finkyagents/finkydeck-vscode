@@ -971,11 +971,11 @@ def flow(cfg, row, task, states):
     (an epic, a closed issue, a pull request, a draft):
 
     state: parked, blocked or ready, from its labels ("" when it has none of them); guarded: it carries
-    the guarded label; blockers: each reference on its Blocked by line, {repo, number, state}, repo
-    being null for an issue of the ticket's own repository and state that issue's when it is on this
-    board (OPEN or CLOSED, else None); untracked: the entries with no reference, work that has no ticket
-    yet or is the owner's own; batch: Run ready on its epic starts it; why: why it does not, in words for
-    you, or None when it does (see refusal)."""
+    the guarded label; needs_owner: it carries the owner label, whatever its state; blockers: each
+    reference on its Blocked by line, {repo, number, state}, repo being null for an issue of the ticket's
+    own repository and state that issue's when it is on this board (OPEN or CLOSED, else None); untracked:
+    the entries with no reference, work that has no ticket yet or is the owner's own; batch: Run ready on
+    its epic starts it; why: why it does not, in words for you, or None when it does (see refusal)."""
     if row.get("type") != "ISSUE" or row.get("state") != "OPEN" or (row.get("sub") or {}).get("total"):
         return None
     labels, names = set(row.get("labels") or ()), cfg["labels"]
@@ -985,7 +985,7 @@ def flow(cfg, row, task, states):
     own = (row.get("repo") or "").lower()
     refs = sorted({(ref["repo"] if ref["repo"] != own else None, ref["number"]) for entry in entries for ref in entry["refs"]},
                   key=lambda ref: (ref[0] or "", ref[1]))
-    found = {"state": state, "guarded": names["guarded"] in labels,
+    found = {"state": state, "guarded": names["guarded"] in labels, "needs_owner": names["owner"] in labels,
              "blockers": [{"repo": repo, "number": number, "state": states.get((repo or own, number))} for repo, number in refs],
              "untracked": [entry["text"][:200] for entry in entries if not entry["refs"]]}
     why = refusal(cfg, row, task, found)
