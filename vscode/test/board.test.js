@@ -473,9 +473,11 @@ async function filtering(/** @type {any} */ t, /** @type {(route: string) => any
   const at = (/** @type {string} */ key) => /** @type {any} */ (shown.root.querySelector(`[data-key="${key}"]`));
   const keys = (/** @type {string} */ start) => shown.root.within().map((node) => node.dataset.key || "").filter((key) => key.startsWith(start));
   const press = async (/** @type {string} */ key) => { at(key).on.click(click); await shown.settle(); };
+  // A filter takes a value: its select holds it, or the checkbox for it is ticked, or unticked.
   const choose = async (/** @type {string} */ key, /** @type {string} */ value) => {
-    Object.assign(at(`filter-${key}`), { value });
-    at(`filter-${key}`).on.change();
+    const box = at(`filter-${key}-${value}`);
+    Object.assign(box || at(`filter-${key}`), box ? { checked: !box.checked } : { value });
+    (box || at(`filter-${key}`)).on.change();
     await shown.settle();
   };
   // One of View's controls: its select takes a value, its checkboxes true or false.
@@ -649,9 +651,10 @@ test("Escape closes the filters from Clear filters or a card, not while it close
 
 test("a filter the board offers no choice for is absent and hides no card, and its selection applies again where there is one", async (t) => {
   const bare = { ...soloBoard(privateRow(5, "Plain"), privateRow(6, "Simple")), project: { key: "solo/5", title: "Bare", repos: ["solo/notes"] } };
-  const saved = { priority: "High", milestone: "Beta", epic: "solo/notes#9", kind: "research" };
+  const saved = { priority: "High", milestone: "Beta" };
   const board = await filtering(t, (route) => (route.endsWith("number=5") ? bare : filterBoard), { filter: { milestone: "Beta" } });
-  assert.deepEqual(board.keys("filter-"), ["filter-assignee", "filter-priority", "filter-milestone"]);
+  assert.deepEqual(board.keys("filter-"), ["filter-assignee", "filter-priority-High", "filter-priority-Low", "filter-priority-",
+                                               "filter-milestone-1.0", "filter-milestone-Beta", "filter-milestone-"]);
   assert.deepEqual(board.seen().cards, [1, 2, 4]);
   await board.host.send("solo/4", { command: "filter", filter: saved });
   assert.deepEqual(board.seen().applied, ["Priority: High", "Milestone: Beta"]);
@@ -662,17 +665,52 @@ test("a filter the board offers no choice for is absent and hides no card, and i
   await board.settle();
   assert.deepEqual(board.keys("filter-"), ["filter-assignee"]);
   assert.deepEqual(board.seen(), { cards: [5, 6], count: "2", applied: [], button: "Filters", open: ["false", false] });
-  assert.equal(board.at("filters-clear"), null);
+  assert.equal(board.at("aside").parent.textContent.trim().replace(/\s+/g, " "), 'This board has no priorities, so the priority filter is set aside: "High". '
+    + 'This board has no milestones, so the milestone filter is set aside: "Beta". Remove from the filters');
   await board.host.send("solo/5", { command: "pick", key: "solo/4" });
   await board.settle();
   assert.deepEqual([board.seen().cards, board.seen().applied], [[1], ["Priority: High", "Milestone: Beta"]]);
 });
 
-test("a selection the board has no card for stays in view, so the empty board says why", async (t) => {
-  const board = await filtering(t, () => filterBoard, { filter: { milestone: "Alpha" } });
-  assert.deepEqual([board.seen().cards, board.seen().count, board.seen().applied], [[], "0 of 4", ["Milestone: Alpha"]]);
-  assert.equal(board.at("filter-milestone").value, "Alpha");
-  assert.match(board.at("filter-milestone").textContent, /Alpha/);
+test("values that left the board are set aside and named, each filter's by itself, and go together when asked", async (t) => {
+  const filter = { kind: ["decision"], priority: ["High", "Soon"], milestone: ["Alpha", "Beta", "Old"], epic: ["solo/notes#9", ""] };
+  const parent = { number: 1, title: "Lamps", repo: "solo/notes" };
+  const rows = [{ ...filterRows[0], kind: "research" }, { ...filterRows[1], parent }, ...filterRows.slice(2)];
+  const board = await filtering(t, () => ({ ...filterBoard, items: rows }), { filter });
+  const said = () => board.at("aside")?.parent.textContent.replace(/\s+/g, " ").trim();
+  assert.deepEqual([board.seen().cards, board.seen().applied], [[], ["Priority: High", "Milestone: Beta", "Epic: No epic"]], "#1 is an epic");
+  assert.equal(said(), 'This board has no kind named "Decision" now, so the filter leaves it out. This board has no priority named "Soon" now, so the filter leaves it out. '
+    + 'This board has no milestone named "Alpha" or "Old" now, so the filter leaves them out. This board has no epic named "solo/notes#9" now, so the filter leaves it out. Remove from the filters');
+  await board.press("aside");
+  const held = board.state().filter;
+  assert.deepEqual([said(), focused, ...["kind", "priority", "milestone", "epic"].map((key) => [...held[key]])], [undefined, board.at("filters"), [], ["High"], ["Beta"], [""]]);
+});
+
+test("milestones are ticked and unticked like areas, with No milestone last, and each is removed by itself", async (t) => {
+  const board = await filtering(t, () => ({ ...filterBoard, items: [...filterRows, privateRow(5, "Plain")] }));
+  await board.press("filters");
+  for (const value of ["Beta", "1.0", ""]) await board.choose("milestone", value);
+  assert.deepEqual([board.seen().cards, board.seen().applied], [[1, 2, 3, 4, 5], ["Milestone: Beta", "Milestone: 1.0", "Milestone: No milestone"]]);
+  await board.press("applied-milestone-Beta");
+  assert.deepEqual([board.seen().cards, board.seen().button], [[3, 5], "Filters 2"]);
+  await board.choose("milestone", "1.0");
+  assert.deepEqual([board.seen().cards, [...board.state().filter.milestone]], [[5], [""]]);
+  await board.press("filters-clear");
+  assert.deepEqual([board.seen().cards.length, [...board.state().filter.milestone]], [5, []]);
+});
+
+test("the filters stay scrolled where they were as a value is ticked", async (t) => {
+  const board = await filtering(t, () => filterBoard);
+  await board.press("filters");
+  board.at("filters-controls").scrollTop = 120;
+  board.at("checks-milestone").scrollTop = 30;
+  await board.choose("milestone", "Beta");
+  assert.deepEqual(["filters-controls", "checks-milestone", "checks-priority"].map((key) => board.at(key).scrollTop || 0), [120, 30, 0]);
+});
+
+test("on a board read in part, a milestone no card read has is said to be missing from those alone", async (t) => {
+  const board = await filtering(t, () => ({ ...filterBoard, partial: true }), { filter: { milestone: "Alpha", priority: "Soon" } });
+  assert.match(board.at("aside").parent.textContent, /^This board has no priority named "Soon" now.*The cards read so far have no milestone named "Alpha" now, so the filter leaves it out\./);
 });
 
 test("Escape collapses the filters and returns the focus; a refresh and a reopened tab keep them as they were", async (t) => {
@@ -684,8 +722,8 @@ test("Escape collapses the filters and returns the focus; a refresh and a reopen
   assert.deepEqual(board.seen().open, ["true", true]);
   const again = await filtering(t, () => filterBoard, structuredClone(board.state()));
   assert.deepEqual(again.seen(), { cards: [2], count: "1 of 4", applied: ["Priority: Low"], button: "Filters 1", open: ["true", true] });
-  again.at("filter-priority").focus();
-  again.escape(again.at("filter-priority"));
+  again.at("filter-priority-Low").focus();
+  again.escape(again.at("filter-priority-Low"));
   assert.deepEqual(again.seen().open, ["false", false]);
   assert.equal(focused, again.at("filters"));
 });
@@ -762,8 +800,23 @@ test("Clear filters leaves View's choices, and a filter leaves Show done as it w
   await board.choose("epic", "solo/notes#1");
   await board.press("filters-clear");
   const { epic, group, readiness, showDone } = board.state().filter;
-  assert.deepEqual([epic, group, readiness, showDone], ["", "epic", true, false]);
+  assert.deepEqual([[...epic], group, readiness, showDone], [[], "epic", true, false]);
   assert.equal(board.seen().button, "Filters", "View's choices are not counted as filters");
+});
+
+test("the line of finished epics stays while the filter names only an epic that left the board", async (t) => {
+  const folded = async (/** @type {string} */ epic) => (await filtering(t, () => finishedWork(), { filter: { group: "epic", epic } })).at("lanes-finished")?.textContent.trim();
+  assert.deepEqual([await folded("solo/notes#99"), await folded("solo/notes#2")], ["Show", undefined]);
+});
+
+test("a card given a priority the filter leaves out hands the focus to Filters", async (t) => {
+  const answer = structuredClone(filterBoard);
+  const board = await filtering(t, () => answer, { filter: { priority: ["High"] } });
+  board.at("card-PVTI_1").focus();
+  answer.items[0].priority = "Low";
+  board.host.boardChanged("solo/4");
+  await board.settle();
+  assert.deepEqual([board.seen().cards, focused], [[], board.at("filters")]);
 });
 
 test("a renamed completed column is the one Show done hides, and an empty board keeps its other columns", async (t) => {
@@ -829,7 +882,7 @@ test("another board picked in a tab opens with its own View choices, under the t
   };
   await pickBoard("solo/5");
   assert.deepEqual([viewed(board), board.seen().applied.length], [["status", undefined, true], 1]);
-  assert.deepEqual([board.state().key, board.state().filter.showDone, board.state().filter.epic], ["solo/5", true, "solo/notes#1"]);
+  assert.deepEqual([board.state().key, board.state().filter.showDone, [...board.state().filter.epic]], ["solo/5", true, ["solo/notes#1"]]);
   await board.press("filters-clear"); // the next change the tab sends is built on this board's choices
   const views = () => Object.values(kept.get("finkydeck.boardDisplays"));
   assert.deepEqual(views(), [closed, source]);
@@ -1944,7 +1997,7 @@ async function areaTab(/** @type {any} */ t, /** @type {any} */ saved = {}, /** 
              box.on.change();
              await board.settle();
            },
-           aside: () => board.at("area-aside")?.parent.textContent.replace(/\s+/g, " ").trim() || "",
+           aside: () => board.at("aside")?.parent.textContent.replace(/\s+/g, " ").trim() || "",
            reread: async (/** @type {any} */ fields) => { now.fields = fields; board.host.boardChanged("solo/4"); await board.settle(); },
            pick: async (/** @type {string} */ from, /** @type {string} */ to) => { await board.host.send(from, { command: "pick", key: to }); await board.settle(); } };
 }
@@ -1996,7 +2049,7 @@ test("an area renamed on GitHub is set aside and named above the board, hides no
   await board.reread(areaFields);
   assert.deepEqual([board.seen().cards, board.seen().applied, board.aside()], [[1, 2, 3], ["Area: Docs", "Area: Engine"], ""]);
   await board.reread(renamed);
-  await board.press("area-aside");
+  await board.press("aside");
   assert.deepEqual([[...board.state().filter.area], board.aside(), focused], [["Engine"], "", board.at("filters")]);
 });
 
@@ -2036,12 +2089,12 @@ test("an area named No area with two spaces, which the board shows as one, is to
 
 test("the names of the areas set aside take the keyboard's focus, so that the arrow keys scroll them, and keep it through a refresh", async (t) => {
   const board = await areaTab(t, { filter: { area: ["Gone"] } });
-  const text = board.at("area-aside-text");
+  const text = board.at("aside-text");
   assert.match(text.textContent, /no area named "Gone"/);
-  assert.deepEqual([text.attributes.tabindex, text.attributes.role, text.attributes["aria-label"]], ["0", "group", "Areas left out of the filter"]);
+  assert.deepEqual([text.attributes.tabindex, text.attributes.role, text.attributes["aria-label"]], ["0", "group", "Left out of the filters"]);
   text.focus();
   await board.reread(areaFields);
-  assert.deepEqual([focused === board.at("area-aside-text"), focused === text], [true, false]);
+  assert.deepEqual([focused === board.at("aside-text"), focused === text], [true, false]);
 });
 
 test("the applied selections are a list of their own, and Clear filters stays outside it", async (t) => {

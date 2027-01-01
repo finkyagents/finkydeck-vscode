@@ -86,18 +86,23 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
   `**Blocked by:**` line in its description. `owner/repo#7` there names another repository's issue. In
   every column but Done, ready tickets come first and blocked and parked ones last, dimmed.
 - **Search and filters:** search by number or title in the toolbar. **Filters** opens the rest: assignee
-  (anyone, you, unassigned), kind, priority, milestone and epic. Press it again, or `Escape`, to put them
-  away. The button counts the selections, and each stays below the toolbar as a button that removes it.
-  **Clear filters** removes them all, and the search. A filter the board has no choice for, such as
-  milestone where no card has one, is not offered. A selection you made for it on another board hides no
-  cards here, and applies again on a board that has it.
-- **Filter by area:** on a board that [names an area field](#a-tickets-area), **Filters** also has a checkbox for each
-  area and one for **No area**. Tick as many as you want: a card in any of them shows, if it matches the other filters
-  too. **No area** alone finds the tickets nobody has given one yet. An area the board no longer has, as after someone
-  renames its option on GitHub, is left out of the filter, and a line above the cards names it. Tick the new name, and
-  press **Remove from the filter** to drop the old one. Where the
-  board has an area of its own called **No area**, the checkbox for cards with none reads **No area (not set)**. A board with no area field has no such checkboxes, and names the
-  areas it sets aside in the same way. They apply again on a board that has them.
+  (anyone, you, unassigned), kind, priority, milestone, epic and, on a board that [names an area field](#a-tickets-area),
+  area. Press it again, or `Escape`, to put them away. The button counts the selections, and each stays below the toolbar
+  as a button that removes it. **Clear filters** removes them all, and the search. A filter the board has no choice for,
+  such as milestone where no card has one, is not offered.
+- **Several values at once:** kind, priority, milestone, epic and area have a checkbox for each value. Tick as many as you
+  want: a card with any of a filter's ticked values shows, if it matches the other filters too. So two epics, two milestones
+  and the area Engine show the cards of either epic that are in either milestone and in Engine. An epic's own card counts
+  as one of its epic.
+- **Cards with none:** the last checkbox of each is **No kind**, **No priority**, **No milestone**, **No epic** or
+  **No area**. Alone it finds the tickets nobody has given one yet, and it can be ticked beside others. **No epic** leaves
+  out the epics themselves. Where the board has a value of its own by that name, such as an area called **No area**, the
+  checkbox for cards with none reads **No area (not set)**.
+- **A value the board no longer has** is left out of its filter, so it hides no cards, and a line above the cards names it:
+  an area or a priority someone renamed on GitHub, a milestone that no card has now, an epic with neither its own card nor a sub-issue
+  on the board. Tick the new name, if there is one, and press **Remove from the filters** to drop the old one. A board without the
+  whole filter, such as one with no area field that you pick in the same tab, names what it sets aside in the same way. What
+  you leave there applies again on a board that has it.
 - **2 need you**, beside the number of cards, counts the cards whose deck task the sidebar lists under **Needs you**:
   it asks you something, is held, has an answer for you, is ready for review or has its pull request open. A task that
   waits for a usage limit or a free slot does not count. The count covers the cards that the search and filters match,
@@ -192,7 +197,7 @@ Both cover the whole epic: the board's filter never limits them. The drawer list
 start now, and the question before each names the first 12 with their titles and the rest by number. With more
 than 12 to start, **Run ready** and **Keep going** on the card or the band open the drawer first, so you see
 every title before you press either there. The drawer and the question mark a ticket the filter hides, and one in
-another milestone than the one you filter by or, without that filter, than the epic's. The drawer also marks a
+another milestone than those you filter by or, without that filter, than the epic's. The drawer also marks a
 ticket that Keep going leaves out because it already had a deck task, and Keep going's question does not name it.
 On an epic with more than one batch holds, the drawer also lists the further ready tickets that Keep going has to
 start. While the deck cannot read its task history, the drawer and the question say that Keep going starts nothing
@@ -240,7 +245,7 @@ Priority is the organization's issue field, not a board field, so it is the same
 is on. The GitHub App reads it with the organization's **Issue fields** permission (read); setting an
 issue's Priority is a write to the issue, which the App's Issues permission covers. An installation
 without Issue fields still reads the board, but with Priority off: no card shows a Priority, the board and
-its new-issue form offer none, a Priority filter saved earlier is set aside until Priority is back, and a
+its new-issue form offer none, a Priority filter saved earlier is set aside, and named above the cards, until Priority is back, and a
 note above the board that names the permission and the organization's installations page. Setup in the
 sidebar and `deck doctor` name it too, with the installation's settings page. An App the deck made
 before it asked for Issue fields needs it from the App's owner first: in the App's settings, under

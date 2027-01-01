@@ -9,6 +9,11 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   no issue text, path or diff. Set `notify.digest_at` for a daily digest of what started, is held, waits and merged, and
   `notify.events` to choose what sends a notice. Nothing is sent until you give an address. See
   [Notices](../docs/settings.md#notices).
+- The board's milestone, epic, kind and priority filters take several values at once, as the area filter does, each with a
+  checkbox for the cards that have none: **No milestone**, **No epic**, **No kind**, **No priority**. A card shows when it
+  has one of the ticked values in every filter you use. A value the board no longer has hides no cards now: a line above
+  them names it, and **Remove from the filters** drops it. The filters of a tab you already have open are kept. See
+  [Columns, cards and filters](../docs/board.md#columns-cards-and-filters).
 - A project can leave the whole test command of a revision round to the deck: with `revise_whole_test = false`, the
   session runs the tests that cover its change and any checks the repository's instructions name for a revision round,
   and the deck runs the whole command on its commits as before. The default, `true`, changes nothing. See
