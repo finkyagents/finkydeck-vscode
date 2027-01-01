@@ -12,7 +12,6 @@ import threading
 import time
 import tomllib
 import unittest
-import urllib.request
 from http.server import BaseHTTPRequestHandler
 from types import SimpleNamespace
 from unittest.mock import patch

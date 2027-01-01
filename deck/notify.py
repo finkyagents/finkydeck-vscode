@@ -3,8 +3,8 @@
 
 The address may itself let its holder write to a channel, so it is a secret: it is kept in the login Keychain, never in
 config.toml, a log or an answer. A body holds the task's project, number, title and state, and why it needs the owner in
-the deck's own words. A title is cut where it names a path into a worktree. What a task keeps from commands and sessions, a hold's reason among it, may quote an issue, a
-path or a secret, so none of it is sent.
+the deck's own words. A title is cut where it names a path into a worktree. What a task keeps from commands and
+sessions, a hold's reason among it, may quote an issue, a path or a secret, so none of it is sent.
 
 It runs in a thread of its own and takes no lock, so that an address that hangs or refuses never holds a task. What was
 announced is in <deck home>/notify.json, written before each notice goes: one that fails twice is dropped, and one is not
@@ -171,7 +171,8 @@ def entry(cfg, task, need):
 
 def load():
     """notify.json: `told`, what each task that needs the owner was last seen to need; `digest`, when the last digest
-    went, which the next one covers from; and `day`, the date of the time it was due at. One that is missing or cannot be read is empty: what waits then is recorded, not announced."""
+    went, which the next one covers from; and `day`, the date of the time it was due at. One that is missing or cannot
+    be read is empty: what waits then is recorded, not announced."""
     try:
         kept = json.loads((config.HOME / FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
