@@ -342,13 +342,13 @@ Each read of a card brings its **Blocked by** links with it. A linked issue that
 ticket changing, so the ticket may show it as open until the next full read. Before **Run ready** or **Keep going** starts a
 ticket, the deck reads the ticket and its links again.
 
-GitHub puts the [cost](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api) of a
-page of 100 items, links included, at 6 points on a Projects board and 4 on an issues board. No full read of 5,000 items
-has been measured. Its 50 item pages are estimated, each at the cost of that one page, at 300 points, or 200, of the
-5,000 an account has each hour, and at 1,200 or 800 an hour for one such board read whole every 15 minutes. By that
-estimate it fits. The estimate leaves out the rest of a full read: the board's fields, the 1-point stamp, and the further
-requests for a card of a Projects board with more than 100 field values or an issue of an issues board with more than
-100 labels.
+A read of a whole board of 5,000 items, links included, takes 302 points on a Projects board and 202 on an issues board:
+50 pages of 100 items at 6 points each, or 4, one for the board's fields or its repository, and one for the stamp.
+GitHub reported those [costs](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)
+for the 52 requests of such a read, sent to a board of 361 items whose pages were read over again, as a page costs what it
+asks for, however many items it gets. An account has 5,000 points an hour, so a board read whole every 15 minutes takes
+about 1,200 of them, or 800. An issue of an issues board with more than 100 labels takes further requests, which are not
+counted here.
 
 A renamed single-select field or option also reads the whole board again, as soon as a card read since shows
 the new name. A board that [names an area field](#a-tickets-area) shows it without such a card: when the board's update
