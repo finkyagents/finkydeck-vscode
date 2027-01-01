@@ -59,6 +59,9 @@ What sends work back to the worker, and how often, is in [Revision rounds](#revi
 - **On what.** The branch is `<branch_prefix><id>-<title>`, such as `deck/12-add-a-test`, cut from the project's
   `base`, which the deck fetches first when it is a branch of the remote. [A public project's](public-private.md#what-makes-a-project-public) branch is
   `<branch_prefix><id>`, with no title.
+- **Later rounds stay on that commit.** A revision round, **Send back** or **Retry** goes on in the same worktree, and the
+  deck does not bring in what was merged to `base` since. Only **Resolve** has a session merge the newer base. See
+  [When the failure is already fixed on the base](#when-the-failure-is-already-fixed-on-the-base).
 - **What git leaves out.** Files git ignores or does not track, such as a `.env` or installed packages, are not in a
   new worktree. A project's `prepare` command can install what its tests need.
 - **When it goes.** Reject removes the worktree, with anything not committed in it, and keeps the branch. A merge
@@ -205,6 +208,22 @@ hold a task, never to pass a run.
   refused too.
 - **Send back** gives the failure to the worker in a new round, for when the change is at fault after all, such as a
   test that looks up a host.
+
+### When the failure is already fixed on the base
+
+A test can fail for a reason that is not in the task's change and that a later commit on `base` has fixed. The task's
+branch was cut before that commit, so **Retry** and further rounds meet the same failure until the branch has the fix. To
+tell, see whether the task changes the failing test or the code it covers, and look for a newer commit to them on `base`.
+
+On work that is Ready with that failure, either:
+
+- **Send back** with a note that names the fix and asks the session to merge `base`, or to take only that fix. The round
+  is tested and reviewed as usual. After a merge, **Changes** and the reviewer also show what came from `base`, because
+  the deck still compares with the commit the branch was cut from. Taking only the fix keeps that small.
+- **Accept**, when you are content with the change as it is, and then **Resolve** if GitHub reports a conflict. That round
+  merges the newer base and is tested, and **Changes** then shows the task's own change only. It is not reviewed, and a
+  round whose tests failed may not have been either, so read the change yourself first. Without a conflict there is no
+  **Resolve**.
 
 ### The review beside the tests
 
