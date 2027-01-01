@@ -3,22 +3,26 @@
 
 The address may itself let its holder write to a channel, so it is a secret: it is kept in the login Keychain, never in
 config.toml, a log or an answer. A body holds the task's project, number, title and state, and why it needs the owner in
-the deck's own words. What a task keeps from commands and sessions, a hold's reason among it, may quote an issue, a
+the deck's own words. A title is cut where it names a path into a worktree. What a task keeps from commands and sessions, a hold's reason among it, may quote an issue, a
 path or a secret, so none of it is sent.
 
 It runs in a thread of its own and takes no lock, so that an address that hangs or refuses never holds a task. What was
 announced is in <deck home>/notify.json, written before each notice goes: one that fails twice is dropped, and one is not
 sent again after a restart."""
+import contextlib
 import datetime
 import hashlib
 import http.client
 import json
 import re
+import socket
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 from . import config, events, github, redact, system, tasks, tools
 
@@ -81,9 +85,29 @@ def address():
 # One notice
 
 
-def opener(*handlers):
-    """What posts a notice. It takes no redirect, which could lead to an address the owner did not give."""
-    return urllib.request.build_opener(github.NoRedirect(), *handlers)
+class Bounded(urllib.request.HTTPSHandler):
+    """HTTPS whose whole answer must be in within TIMEOUT of the request's start. urllib's own timeout bounds each read
+    alone, which an answer that trickles in never passes: the connection is shut down instead, and `late` says so, as
+    http.client may take headers cut short for whole ones."""
+
+    connection = http.client.HTTPSConnection
+
+    def https_open(self, req):
+        handler, ends = self, time.monotonic() + req.timeout
+        self.late, self.timer = threading.Event(), None
+
+        class Connection(self.connection):
+            def connect(self):
+                super().connect()
+                handler.timer = threading.Timer(max(0, ends - time.monotonic()), handler.cut, (self.sock,))
+                handler.timer.daemon = True
+                handler.timer.start()
+        return self.do_open(Connection, req)
+
+    def cut(self, sock):
+        self.late.set()
+        with contextlib.suppress(OSError):  # closed already
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)  # SSLSocket's own would change what the reading thread uses
 
 
 def fault(error):
@@ -95,16 +119,21 @@ def fault(error):
 
 
 def post(where, body):
-    """Why the webhook did not take `body`, or "" when it did."""
+    """Why the webhook did not take `body`, or "" when it did. A redirect is not taken: it could lead to an address the
+    owner did not give."""
     request = urllib.request.Request(where, json.dumps(body).encode(),  # noqa: S310 checked: HTTPS alone
                                      {"Content-Type": "application/json", "User-Agent": "finkydeck"})
+    handler, failed = Bounded(), ""
     try:
-        opener().open(request, timeout=TIMEOUT).close()
+        urllib.request.build_opener(github.NoRedirect(), handler).open(request, timeout=TIMEOUT).close()
     except (OSError, http.client.HTTPException, ValueError) as error:
         if isinstance(error, urllib.error.HTTPError):
             error.close()
-        return fault(error)
-    return ""
+        failed = fault(error)
+    finally:
+        if getattr(handler, "timer", None):
+            handler.timer.cancel()
+    return "TimeoutError" if getattr(handler, "late", None) and handler.late.is_set() else failed
 
 
 def deliver(body, name, stop):
@@ -114,7 +143,7 @@ def deliver(body, name, stop):
         if where is None:
             return
         failed = post(where, body)
-        if failed and not stop.wait(RETRY_AFTER):
+        if failed and not stop.wait(RETRY_AFTER) and address() == where:  # not one removed or replaced meanwhile
             failed = post(where, body)
     except tools.Hold as error:
         failed = str(error)
@@ -122,18 +151,27 @@ def deliver(body, name, stop):
         print(f"{name} was not delivered: {failed}", file=sys.stderr, flush=True)
 
 
-def entry(task, need):
+def untreed(cfg, task):
+    """The task's title up to where it first names a path into a worktree: the task's own, or one of any project's. The
+    rest goes too, since a name with a space in it does not show where such a path ends."""
+    trees = [tasks.work(task), *(Path(project["path"], *tasks.WORKTREES) for project in cfg["projects"].values())]
+    parts = (r"[\\/]+".join(map(re.escape, re.split(r"[\\/]+", str(tree)))) for tree in trees)
+    found = re.search("|".join([*parts, r"\S*\.claude[\\/]+worktrees[\\/]+(?=\S)"]), task["title"], re.IGNORECASE)
+    return task["title"] if found is None else task["title"][:found.start()] + "«path»"
+
+
+def entry(cfg, task, need):
     """A task as a notice and a digest name it."""
-    return {"project": task["project"], "task": task["id"], "title": " ".join(redact.redact(task["title"]).split())[:TITLE_MOST],
-            "state": task["state"], "reason": need(task)[1]}
+    title = " ".join(redact.redact(untreed(cfg, task)).split())[:TITLE_MOST]
+    return {"project": task["project"], "task": task["id"], "title": title, "state": task["state"], "reason": need(task)[1]}
 
 
 # What was announced
 
 
 def load():
-    """notify.json: `told`, what each task that needs the owner was last seen to need, and `digest`, when the last digest
-    went. One that is missing or cannot be read is empty: what waits then is recorded, not announced."""
+    """notify.json: `told`, what each task that needs the owner was last seen to need; `digest`, when the last digest
+    went, which the next one covers from; and `day`, the date of the time it was due at. One that is missing or cannot be read is empty: what waits then is recorded, not announced."""
     try:
         kept = json.loads((config.HOME / FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -146,8 +184,9 @@ def save(kept):
 
 
 def mark(task, event):
-    """What tells one need of a task from its next: a session that asks again has a new waiting_since."""
-    return [event, task.get("round"), task.get("waiting_since") if event == "waiting" else None]
+    """What tells one need of a task from its next: a session that asks again has a new waiting_since, and each hold a
+    new held_mark (tasks.save)."""
+    return [event, task.get("round"), task.get({"waiting": "waiting_since", "held": "held_mark"}.get(event))]
 
 
 def notices(cfg, stop, need):
@@ -172,7 +211,7 @@ def notices(cfg, stop, need):
         told[number] = seen
         save(kept | {"told": told})
         if seen[0] in cfg["notify"]["events"]:
-            deliver({"event": seen[0]} | entry(task, need), f"The notice for task #{number}", stop)
+            deliver({"event": seen[0]} | entry(cfg, task, need), f"The notice for task #{number}", stop)
 
 
 # The daily digest
@@ -204,7 +243,8 @@ def listed(task, since, now, need):
 
 def digest(cfg, stop, need, now=None):
     """Send the digest that is due. The first look after a time is set starts what the first one covers; one missed while
-    the deck was off goes at its next start."""
+    the deck was off goes at its next start. No second one goes for a day that had one, so a time moved later that day
+    sends nothing more."""
     now, kept, at = time.time() if now is None else now, load(), cfg["notify"].get("digest_at")
     if not at:
         if kept.pop("digest", None) is not None:
@@ -213,13 +253,15 @@ def digest(cfg, stop, need, now=None):
     since = kept.get("digest")
     if not isinstance(since, (int, float)) or since > now:
         return save(kept | {"digest": now})
-    if since >= due(at, now):
+    last = due(at, now)
+    day = time.strftime("%Y-%m-%d", time.localtime(last))
+    if since >= last or kept.get("day") == day:
         return
-    save(kept | {"digest": now})
+    save(kept | {"digest": now, "day": day})
     lists = {name: [] for name in LISTS}
     for task in tasks.load_all():
         for name in listed(task, since, now, need):
-            lists[name].append(entry(task, need))
+            lists[name].append(entry(cfg, task, need))
     deliver({"event": "digest", "since": stamp(since), "until": stamp(now)} | lists, "The daily digest", stop)
 
 

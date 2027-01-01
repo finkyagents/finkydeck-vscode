@@ -619,6 +619,10 @@ def read(path):
 
 def save(task):
     redact_task(task)
+    if task.get("state") == "held":
+        task.setdefault("held_mark", secrets.token_hex(8))  # tells this hold from the task's next (notify.mark)
+    else:
+        task.pop("held_mark", None)
     task["updated"] = time.time()
     path = folder(task) / "task.json"
     temp = path.with_suffix(".tmp")
@@ -4515,6 +4519,7 @@ def run_again(task):
 def retry(cfg, task):
     require(task, "held")
     halt_stray(cfg, task)
+    task.pop("held_mark", None)  # held again, even at once, is a new hold
     task.pop("rerun", None)  # of a retried check that did not get its result: what follows is decided anew
     if held_by_environment(task):
         run_again(task)

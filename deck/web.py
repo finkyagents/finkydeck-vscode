@@ -372,7 +372,10 @@ READ = ("claude", "codex")  # the agents whose usage windows the deck reads
 
 def need(task):
     """What a task needs you for, one of config.NOTICES, or "" for nothing."""
-    return "waiting" if tasks.waiting(task) else task["state"] if task["state"] in NEEDS else ""
+    state = task["state"]
+    if state == "held":  # its session may be gone, with the question it asked still kept
+        return state
+    return "waiting" if tasks.waiting(task) else state if state in NEEDS else ""
 
 
 def needs_you(task):

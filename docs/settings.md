@@ -236,7 +236,8 @@ Each notice is a `POST` with a JSON body:
 
 `state` is the task's state in [the API](api.md). `reason` is always one of the deck's own sentences: a hold's full message
 may quote a command, a path or an issue, so it stays on the task's page. The title is the task's own, with any secret the
-deck knows the shape of taken out; for a task from an issue it is the issue's title.
+deck knows the shape of taken out, and cut at a path into a task's worktree, which shows as `«path»`; for a task from an
+issue it is the issue's title.
 
 The digest has the same fields for each task, in lists. `started` and `merged` are what happened since the digest before;
 `held` and `waiting` are what needs you as it is sent, `waiting` holding every event but `held`:
@@ -248,11 +249,12 @@ The digest has the same fields for each task, in lists. `started` and `merged` a
 
 - A task sends one notice each time it starts to need you. What already waits when a deck first looks, or while there is no
   address, is not announced later. The deck looks every 5 seconds.
-- The webhook has 5 seconds to answer with a 2xx status; a redirect counts as a failure. The deck tries once more, then
-  drops the notice with a line in `deck.log` that leaves the address out. A failed notice never holds a task. When an answer
+- The webhook has 5 seconds to answer with a 2xx status; a redirect counts as a failure. The deck tries once more,
+  unless you removed or changed the address meanwhile, then drops the notice with a line in `deck.log` that leaves the address out. A failed notice never holds a task. When an answer
   is lost on its way, the second try can deliver the same notice twice.
 - The first digest covers the time since you set `notify.digest_at`. One missed while the deck was off is sent when it
   starts.
+- Changing the time after a day's digest was sent sends no other one for that day.
 - The body has no chat service's own format. A Slack or Teams address, say, needs something between that turns these fields
   into a message.
 
