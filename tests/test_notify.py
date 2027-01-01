@@ -280,6 +280,16 @@ class NoticeTest(NotifyTest):
             spelled += [(home, literal), (home, unquoted), (home, double_quoted)]
         self.check_cut(spelled)
 
+    @unittest.skipIf(system.WINDOWS, "shell escapes with a backslash are a POSIX thing")
+    def test_a_path_into_a_worktree_is_cut_with_a_backslash_before_any_mark_of_it(self):
+        home = config.HOME.parent / "owner\\team" / "deck"
+        literal = f"{home}/tasks/1/work/prices.py"
+        doubled = literal.replace("\\", "\\\\")
+        every = "".join(f"\\{mark}" for mark in literal)
+        self.check_cut([(home, doubled.replace("/deck/", "\\/deck/")), (home, literal.replace("/tasks/", "/\\ta\\sks/")),
+                        (home, every), (home, literal.replace("/work/", "\\/\\./work/")),
+                        (home, "/elsewhere/.c\\laude\\/w\\orktrees/deck-2/prices.py")])
+
     def check_cut(self, spelled):
         """A notice and the digest cut a title at its path, for each (deck home, path into a task's worktree there)."""
         self.poll()
@@ -454,6 +464,23 @@ class DeliveryTest(NotifyTest):
         with self.assertRaises(TimeoutError):
             notify.dialled(dialled.append, ("hooks.example.invalid",), time.monotonic() - 1)
         time.sleep(0.1)  # a dial would be in a thread of its own
+        self.assertEqual(dialled, [])
+
+    def test_nothing_is_dialled_by_a_thread_that_starts_after_the_time_is_up(self):
+        clock, dialled = [0], []
+
+        class Late(threading.Thread):
+            def run(self):
+                clock[0] = 10  # the time is up before this thread first runs
+                super().run()
+
+        def dial():
+            dialled.append(True)
+            return SimpleNamespace(close=lambda: None)
+        with patch.object(notify, "time", SimpleNamespace(monotonic=lambda: clock[0])), \
+                patch.object(notify, "threading", SimpleNamespace(Thread=Late)):
+            with self.assertRaises(TimeoutError):
+                notify.dialled(dial, (), 5)
         self.assertEqual(dialled, [])
 
     def test_a_connection_made_after_the_time_is_up_is_closed_and_not_handed_on(self):
