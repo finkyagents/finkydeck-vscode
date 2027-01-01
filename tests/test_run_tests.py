@@ -158,6 +158,52 @@ class RunTests(unittest.TestCase):
         self.assert_failed(done, "No module named 'no_such_module_anywhere'")
         self.assertEqual(self.summary(done), (2, 1, "FAILED: inner.test_broken"))
 
+    def test_the_tests_a_load_tests_hook_takes_from_elsewhere_run_as_the_hook_left_them(self):
+        shared = module("if not getattr(self, 'off', False):\n    self.fail('ran without the change of the hook')")
+        hook = ("import cases_shared\n"
+                "def load_tests(loader, tests, pattern):\n"
+                "    found = loader.loadTestsFromModule(cases_shared)\n"
+                "    for group in found:\n"
+                "        for test in group:\n"
+                "            test.off = True\n"
+                "    return found\n")
+        self.write(cases_shared=shared, test_a=hook, test_b=module("pass"))
+        done = self.run_all()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.summary(done), (2, 0, "OK"))
+
+    def test_a_suite_of_a_kind_of_its_own_runs_its_tests_itself(self):
+        suite = ("class Prepared(unittest.TestSuite):\n"
+                 "    def run(self, result, debug=False):\n"
+                 "        os.environ['PREPARED'] = 'yes'\n"
+                 "        return super().run(result, debug)\n"
+                 "def load_tests(loader, tests, pattern):\n"
+                 "    return Prepared(tests)\n")
+        self.write(test_a=module("self.assertEqual(os.environ.get('PREPARED'), 'yes')") + suite, test_b=module("pass"))
+        done = self.run_all()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.summary(done), (2, 0, "OK"))
+
+    def test_the_modules_a_package_discovers_in_its_hook_run_once_as_the_hook_left_them(self):
+        inner = self.package()
+        (inner / "__init__.py").write_text(
+            "import os\n"
+            "def load_tests(loader, tests, pattern):\n"
+            "    found = loader.discover(os.path.dirname(__file__), pattern or 'test*.py')\n"
+            "    waiting = [found]\n"
+            "    while waiting:\n"
+            "        for test in waiting.pop():\n"
+            "            if hasattr(test, '__iter__'):\n"
+            "                waiting.append(test)\n"
+            "            else:\n"
+            "                test.off = True\n"
+            "    return found\n", encoding="utf-8")
+        body = "if not getattr(self, 'off', False):\n    self.fail('ran without the change of the hook')"
+        self.write(**{"inner/test_a": module(body), "inner/test_b": module(body)}, test_a=module("pass"))
+        done = self.run_all()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.summary(done), (3, 0, "OK"))
+
     def test_no_tests_at_all_fails_the_run(self):
         self.assert_failed(self.run_all(), "FAILED")
 
