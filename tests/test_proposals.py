@@ -4,9 +4,10 @@ it out of the branch and the pull request, and keeps the owner's choice of them 
 import json
 import re
 import subprocess
+import sys
 from unittest.mock import patch
 
-from support import REDACT_CASES, ROOT, ProjectTest
+from support import REDACT_CASES, ROOT, ProjectTest, fake_command
 from test_web import ApiTest
 
 from deck import proposals, tasks, tools, web
@@ -147,6 +148,30 @@ class ResearchTest(ProjectTest):
         task, = self.tick("done")
         tasks.accept(self.cfg, task)
         self.assertEqual(tools.git("log", "--format=%h", f"origin/{task['branch']}", "--", proposals.FILE, cwd=self.repo), "")
+
+    def test_accept_runs_no_program_the_repositorys_config_names_for_signatures(self):
+        task = self.hand_back(self.started(), listed(proposal()))
+        task, = self.tick("done")
+
+        def git(*args, data=None):
+            return subprocess.run(["git", *args], cwd=tasks.work(task), input=data, capture_output=True, check=True).stdout
+        ran = self.repo.parent / "ran"
+        program = self.repo.parent / "verify"
+        fake_command(program, f"#!/bin/sh\necho ran > '{ran.as_posix()}'\n")
+        program.chmod(0o755)
+        # A commit that holds the list, so that Accept's look through the history shows it, and says it is signed, which
+        # git hands to the program to check.
+        (tasks.work(task) / proposals.FILE).write_text(listed(), encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", "The list")
+        headers, _, message = git("cat-file", "commit", "HEAD").partition(b"\n\n")
+        signed = headers + b"\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n AAAA\n -----END PGP SIGNATURE-----\n\n" + message
+        git("reset", "-q", "--soft", git("hash-object", "-t", "commit", "-w", "--stdin", data=signed).decode().strip())
+        git("config", "log.showSignature", "true")
+        git("config", "gpg.program", str(program.with_suffix(".cmd") if sys.platform == "win32" else program))
+        with self.assertRaisesRegex(tools.Hold, "Nothing was pushed"):
+            tasks.accept(self.cfg, task)
+        self.assertFalse(ran.exists())
 
     def tracked(self, path):
         """The project tracks `path` before the task starts."""
