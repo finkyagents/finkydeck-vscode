@@ -2347,6 +2347,65 @@ class TasksTest(ProjectTest):
         for task in (dev, research):  # the rules every brief has: commit on the deck's branch, never push
             self.assertIn("Commit your work on this branch. Do not push", tasks.brief(self.cfg, task))
 
+    WHOLE = (" The deck runs `make test` on your commits when you finish, and a failure comes back to you. While you work, run "
+             "only the tests that cover what you change. Run the whole command once, at the end, never two runs at the same "
+             "time, and finish only when it passes.")
+
+    def checks_of(self, whole, sandbox=True, **changed):
+        """The brief's words on the checks of a dev task `changed` is set on, with revise_whole_test `whole`, on a
+        system with a test sandbox or without one; None leaves the setting at its default."""
+        if whole is not None:
+            self.cfg["projects"]["demo"]["revise_whole_test"] = whole
+        task = {"id": 1, "project": "demo", "kind": "dev", "title": "Add a file", "prompt": "Create a.txt", "branch": "deck/1",
+                "round": 1, "pr": "https://github.com/o/r/pull/7"} | changed
+        with patch("deck.system.has_sandbox", return_value=sandbox), patch("deck.tasks.failed_checks", return_value="- links"):
+            return tasks.brief(self.cfg, task)
+
+    def test_a_revision_round_may_leave_the_whole_test_command_to_the_deck(self):
+        for skill in ("", "build-it"):
+            self.cfg["projects"]["demo"]["workflows"] = {"dev": skill} if skill else {}
+            with self.subTest(skill=skill):
+                text = self.checks_of(False, round=2)
+                self.assertIn("The deck runs the whole command, `make test`, on your commits when you finish, and a failure "
+                              "comes back to you: in this revision round, leave that run to the deck.", text)
+                self.assertIn("run the tests that cover what you changed, and any part of the command that the repository's "
+                              "instructions name for a revision round", text)
+                self.assertNotIn("Run the whole command", text)
+
+    def test_a_revision_round_that_leaves_the_tests_to_the_deck_says_where_a_failure_goes(self):
+        owner = "on your commits when you finish, and a failure goes to the owner: in this revision round"
+        for changed in ({"round": 3}, {"round": 2, "sent_back": {"round": 2, "text": ""}}):
+            with self.subTest(changed=changed):
+                self.assertIn(owner, self.checks_of(False, **changed))
+        self.assertNotIn(owner, self.checks_of(False, round=3, lint_fixes=1))  # a lint round uses up no review round
+
+    def test_only_a_revision_round_leaves_the_whole_test_command_to_the_deck(self):
+        whole = {"first": (self.WHOLE, {}),
+                 "fix checks": (" Run `make test` once at the end and finish only when it passes.",
+                                {"round": 2, "fixing": {"head": "abc", "checks": []}}),
+                 "resolve": (" Run `make test` once the merge is resolved and finish only when it passes.",
+                             {"round": 2, "resolving": {"ref": "origin/main", "sha": "abc"}})}
+        for name, (words, changed) in whole.items():
+            with self.subTest(name):
+                text = self.checks_of(False, **changed)
+                self.assertIn(words, text)
+                self.assertEqual(text, self.checks_of(True, **changed))
+
+    def test_a_revision_round_runs_the_whole_test_command_unless_the_project_says_otherwise(self):
+        for whole in (None, True):  # unset first: the setting stays once it is made
+            with self.subTest(whole=whole):
+                self.assertIn(self.WHOLE, self.checks_of(whole, round=2))
+
+    def test_with_no_sandbox_a_revision_round_runs_the_whole_test_command_whatever_the_setting(self):
+        text = self.checks_of(False, sandbox=False, round=2)
+        self.assertIn(self.WHOLE, text)
+        self.assertEqual(text, self.checks_of(True, sandbox=False, round=2))
+
+    def test_a_project_with_no_test_command_is_told_of_none_in_a_revision_round(self):
+        self.cfg["projects"]["demo"]["test"] = ""
+        self.assertEqual(self.checks_of(False, round=2), self.checks_of(True, round=2))
+        self.assertNotIn("The deck runs", self.checks_of(False, round=2))
+
     def test_with_review_off_the_built_in_briefs_promise_no_codex_review(self):
         demo = self.cfg["projects"]["demo"]
         demo["reviewer"] = demo["reviewer"] | {"agent": ""}  # no review: finished work goes straight to Ready
