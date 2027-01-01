@@ -583,6 +583,24 @@ class CommandTest(ToolsTest):
             tools.start_tests(self.repo, "sleep 30", result, timeout=1)
         self.assertEqual((stopped, signalled, result.exists()), ([True], [], False))
 
+    def test_a_stop_during_a_commands_timeout_names_the_group_that_outlived_the_kill(self):
+        result, ran, killed, began = Path(self.temp.name) / "tests-1.json", [], threading.Event(), tools.Run()
+        start_group = system.start_group
+
+        def noted(args, **options):
+            ran.append(start_group(args, **options))
+            return ran[-1]
+
+        def command():
+            with contextlib.suppress(subprocess.TimeoutExpired, tools.Stopping):
+                tools.spawn([sys.executable, "-c", "import time; time.sleep(60)"], timeout=0.2, during=began)
+        with patch.object(system, "start_group", noted), patch.object(system, "end_group", lambda pid, sig: killed.set()):
+            tools.run_in_thread(result, began, command)
+            self.assertTrue(killed.wait(10))  # the timeout's kill, which this command outlives
+            self.addCleanup(system.end_group, ran[0].pid, system.KILL)
+            left = tools.stop_run(result, wait=0.1)
+        self.assertEqual([command["pid"] for command in left], [ran[0].pid])
+
     def test_a_test_run_stopped_between_its_commands_starts_no_other_and_leaves_no_result(self):
         result, started = Path(self.temp.name) / "tests-1.json", []
 

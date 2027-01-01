@@ -5141,6 +5141,22 @@ class ReviewBesideTestsTest(ProjectTest):
         self.assertEqual((task["state"], task["tests"]["round"], task["review"]["round"]), ("ready", 2, 2))
         self.assertNotIn(stopped, web.notes(task))
 
+    def test_tests_that_outlive_the_stop_for_a_revision_keep_the_slot_of_a_later_reject(self):
+        self.fake.verdicts = ["REVISE"]
+        task = self.begin()
+        stop_run = tools.stop_run
+
+        def outlived(result, wait=5):
+            stopped = stop_run(result, wait)
+            return [{"pid": 4242, "began": 1000.0}] if result.name == "tests-1.json" else stopped
+        with patch("deck.tools.stop_run", outlived), patch("deck.tools.still_runs", lambda command: True):
+            task = self.end(task, tasks.review_file)
+            self.assertEqual((task["state"], task["round"]), ("working", 2))  # the revision starts as before
+            tasks.reject(self.cfg, task)
+            task, = tasks.load_all()
+            self.assertEqual((task["state"], tasks.uses_slot(task)), ("rejected", True))
+            self.assertIn("process group 4242 of its tests", web.status(task)[1])
+
     def test_an_approval_before_the_tests_end_waits_for_them_and_accept_is_refused(self):
         task = self.end(self.begin(), tasks.review_file)
         self.assertEqual((task["state"], task["review"]["verdict"]), ("testing", "APPROVED"))
@@ -5469,6 +5485,51 @@ class RejectStopsTest(ProjectTest):
             tasks.reject(self.cfg, task)
             self.assertEqual((task["state"], tasks.uses_slot(task), "left_running" in task, self.fake.cut),
                              ("rejected", False, False, []))
+
+
+class RejectReviewTest(ProjectTest):
+    """Reject while a review's own commands run: in process groups, on Windows in Job Objects."""
+
+    # A command of the review: it starts a process with no output of its own, notes both pids, and ends or goes on.
+    SCRIPT = """import os, subprocess, sys
+quiet = subprocess.DEVNULL
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=quiet, stdout=quiet, stderr=quiet)
+with open(sys.argv[1] + ".new", "w", encoding="utf-8") as file:
+    file.write(f"{os.getpid()} {child.pid}")
+os.replace(sys.argv[1] + ".new", sys.argv[1])
+if sys.argv[2] == "goes on":
+    child.wait()
+"""
+
+    def test_reject_stops_a_review_and_what_its_earlier_command_left_running(self):
+        self.cfg["max_parallel"] = 1
+        self.cfg["projects"]["demo"]["test"] = ""
+        first, second = (Path(self.temp.name).resolve() / name for name in ("first", "second"))
+
+        def start_review(cwd, result, *args, **options):
+            def work():
+                for pids, then in ((first, "ends"), (second, "goes on")):
+                    tools.run([system.own_python(), "-I", "-c", self.SCRIPT, str(pids), then], cwd, 120)
+            tools.review_in_thread(result, work)
+        with patch("deck.tools.start_review", start_review):
+            tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+            task, = self.tick()
+            self.edit(task, "one\n")
+            task, = self.tick("done")
+            deadline = time.monotonic() + 20
+            while not second.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            noted = [[int(pid) for pid in pids.read_text(encoding="utf-8").split()] for pids in (first, second)]
+            for group, _ in noted:
+                self.addCleanup(system.end_group, group, system.KILL)
+            tasks.add(self.cfg, "demo", "dev", "The next one", "Create b.txt")
+            task, after = self.tick("done")
+            self.assertEqual((task["state"], after["state"]), ("reviewing", "queued"))
+            self.assertTrue(system.alive(noted[0][1]))  # the first command has ended, what it started has not
+            tasks.reject(self.cfg, task)
+        self.assertEqual([system.group_alive(group) for group, _ in noted], [False, False])
+        self.assertEqual((task["state"], tasks.uses_slot(task)), ("rejected", False))
+        self.assertEqual(self.tick("done")[1]["state"], "working")
 
 
 class EnvironmentFailureTest(ProjectTest):
