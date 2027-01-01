@@ -639,6 +639,28 @@ class CommandTest(ToolsTest):
             left = tools.stop_run(result, wait=0.1)
         self.assertEqual([command["pid"] for command in left], [ran[0].pid])
 
+    def test_a_command_the_deck_was_slow_to_note_stays_known_while_it_outlives_the_kill(self):
+        result, killed, began = Path(self.temp.name) / "tests-1.json", threading.Event(), tools.Run()
+        ran, born, start_group, clock = [], {}, system.start_group, time.time
+
+        def noted(args, **options):
+            ran.append(start_group(args, **options))
+            born[ran[-1].pid] = clock()
+            return ran[-1]
+
+        def command():
+            with contextlib.suppress(subprocess.TimeoutExpired, tools.Stopping):
+                tools.spawn([sys.executable, "-c", "import time; time.sleep(60)"], timeout=0.2, during=began)
+        with patch.object(system, "start_group", noted), patch.object(system, "end_group", lambda pid, sig: killed.set()), \
+                patch.object(system, "began_at", born.get), \
+                patch.object(tools.time, "time", lambda: clock() + 10):  # as when the deck pauses just after the launch
+            tools.run_in_thread(result, began, command)
+            self.assertTrue(killed.wait(10))
+            self.addCleanup(system.end_group, ran[0].pid, system.KILL)
+            left = tools.stop_run(result, wait=0.1)
+            self.assertEqual([command["pid"] for command in left], [ran[0].pid])
+            self.assertTrue(tools.still_runs(left[0]))  # so its task goes on holding the slot
+
     def test_a_test_run_stopped_between_its_commands_starts_no_other_and_leaves_no_result(self):
         result, started = Path(self.temp.name) / "tests-1.json", []
 
