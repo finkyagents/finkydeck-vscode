@@ -262,6 +262,21 @@ class NoticeTest(NotifyTest):
         for entries in (sent, body["held"]):
             self.assertEqual([entry["title"] for entry in entries], ["See a//b/./c then «path»"] * len(paths))
 
+    @unittest.skipIf(system.WINDOWS, "a backslash in a folder's name is a POSIX thing")
+    def test_a_backslash_in_the_name_of_a_folder_above_a_worktree_hides_no_path(self):
+        self.poll()
+        self.settings(digest_at="18:00")
+        self.digest(2026, 3, 1, 12)
+        home = config.HOME.parent / "owner\\." / "deck"
+        paths = [f"{home}/tasks/1/work/prices.py", f"{home}//tasks/./1/work/prices.py"]
+        for path in paths:
+            self.add("Fix it", state="held", worktree=str(home / "tasks" / "1" / "work"))
+            tasks.save(tasks.load_all()[-1] | {"title": f"Fix {path}"})
+        sent = self.poll()
+        body, = self.digest(2026, 3, 1, 19)
+        for entries in (sent, body["held"]):
+            self.assertEqual([entry["title"] for entry in entries], ["Fix «path»"] * len(paths))
+
     def test_a_long_title_takes_no_time_to_search_for_a_path(self):
         task = self.add()
         for long in ("x" * 200_000, "/" * 100_000, "/." * 50_000, "x/" * 100_000):
@@ -390,6 +405,34 @@ class DeliveryTest(NotifyTest):
             self.poll()
         self.assertLess(time.monotonic() - began, 2.5)  # both tries; each tunnel would take 3 seconds
         self.assertIn("was not delivered: TimeoutError", self.said.getvalue())
+
+    def test_a_name_or_an_address_that_is_slow_to_connect_is_given_up_on_and_sent_nothing(self):
+        self.poll()
+        reached = []  # what came over a connection that was made after the deck had given up on it
+
+        def resolve(*_, **__):
+            time.sleep(1)
+            raise socket.gaierror("no such name")
+
+        def dial(address, timeout, source_address=None):
+            time.sleep(1)  # as each address of a name that drops what is sent to it takes the whole of a timeout
+            ours, theirs = socket.socketpair()
+            reached.append(theirs)
+            return ours
+        for name, slow in (("getaddrinfo", resolve), ("create_connection", dial)):
+            with self.subTest(name), patch.object(notify, "TIMEOUT", 0.2), patch.object(notify, "Bounded", Wire.__base__), \
+                    patch.object(socket, name, slow):
+                self.add(state="ready")
+                began = time.monotonic()
+                self.poll()
+                self.assertLess(time.monotonic() - began, 0.9)  # both tries; each would take 1 second
+                self.assertIn("was not delivered: TimeoutError", self.said.getvalue())
+                self.said.truncate(0)
+        self.assertEqual(len(reached), 2)
+        for theirs in reached:
+            with theirs:
+                theirs.settimeout(3)
+                self.assertEqual(theirs.recv(1), b"")  # closed, with nothing of the notice on it
 
     def test_a_redirect_is_not_followed(self):
         self.poll()
