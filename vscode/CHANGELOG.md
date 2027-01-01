@@ -4,6 +4,11 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- The deck can tell you outside VS Code when a task newly needs you: a question, a hold, work that is ready, a reply or an
+  open pull request. Give it a webhook address with `python3 -m deck notify-url`, and it posts a small JSON body there, with
+  no issue text, path or diff. Set `notify.digest_at` for a daily digest of what started, is held, waits and merged, and
+  `notify.events` to choose what sends a notice. Nothing is sent until you give an address. See
+  [Notices](../docs/settings.md#notices).
 - A ticket now also waits on the issues GitHub's own **Blocked by** links name, not only on those of the `**Blocked by:**`
   line in its description. **Run ready** and **Keep going** start it once the blockers of both kinds are closed, and its card
   and drawer name them. A linked issue in another repository or on no board counts as closed once it is. See

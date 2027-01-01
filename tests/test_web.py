@@ -1470,7 +1470,8 @@ class UsageTest(ApiTest):
         with patch("deck.web.DeckServer", return_value=server), patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), \
                 patch("deck.system.program", lambda name: None), contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()), patch("deck.web.loop"), patch("deck.web.limits_loop"), \
-                patch("deck.board.board_loop"), patch("deck.keep.loop"), patch("deck.tools.reap", return_value=[]), \
+                patch("deck.board.board_loop"), patch("deck.keep.loop"), patch("deck.notify.loop") as notices, \
+                patch("deck.tools.reap", return_value=[]), \
                 patch("deck.web.signal.signal"):
             web.serving(self.cfg, 0)
             tools.STOPPING.clear()
@@ -1480,6 +1481,7 @@ class UsageTest(ApiTest):
             seen.append(web.state_view(self.cfg)["runner"])
         self.assertEqual([([row["name"] for row in runner["missing"]], runner["hold"]) for runner in seen],
                          [(["claude"], None), (["copilot"], None)])
+        notices.assert_called_once_with(self.cfg, web.SHUTTING, web.notice)  # a deck that serves sends notices
 
     def test_on_windows_an_agent_in_a_quoted_folder_of_path_is_found_as_its_launcher_finds_it(self):
         folder = Path(self.temp.name) / "npm;tools"
@@ -2458,6 +2460,7 @@ class ServeTest(ApiTest):
                 patch("socket.getfqdn", lambda name="": looked_up.append(name) or name), \
                 patch("deck.web.loop", lambda cfg: None), patch("deck.web.limits_loop", lambda cfg: None), \
                 patch("deck.board.board_loop", lambda cfg, stop: None), patch("deck.keep.loop", lambda cfg, stop: None), \
+                patch("deck.notify.loop", lambda cfg, stop, need: None), \
                 patch("deck.tools.reap", lambda path: reaped.append(path) or [4242]), contextlib.redirect_stdout(printed):
             serving = threading.Thread(target=web.serve, args=(self.cfg, port), daemon=True)
             serving.start()
@@ -2536,6 +2539,7 @@ class ServeTest(ApiTest):
         with patch("deck.web.DeckServer", server), patch("deck.web.shutil.which", lambda name: f"/bin/{name}"), on_path(), \
                 patch("deck.web.loop", lambda cfg: None), patch("deck.web.limits_loop", lambda cfg: None), \
                 patch("deck.board.board_loop", lambda cfg, stop: None), patch("deck.keep.loop", lambda cfg, stop: None), \
+                patch("deck.notify.loop", lambda cfg, stop, need: None), \
                 patch("deck.tools.reap", lambda path: []), patch.dict(web.DECK, managed=False), \
                 patch.object(FakeGitHub, "BoardMove", status_write), contextlib.redirect_stdout(io.StringIO()):
             serving = threading.Thread(target=serve, daemon=True)

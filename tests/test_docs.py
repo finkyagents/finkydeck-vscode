@@ -484,6 +484,13 @@ class SendsWhereTest(unittest.TestCase):
         self.assertTrue(any("redirect" in to and "log" in what for _, to, what in sends_rows()))
         self.assertTrue(any("not on GitHub" in to and "push" in what for _, to, what in sends_rows()))
 
+    def test_it_names_the_webhook_and_what_a_notice_leaves_out(self):
+        """Notices go to an address the owner gives, which is not GitHub's: the opening says so, and a row says what goes."""
+        self.assertRegex(read(SENDS).split("\n|", 1)[0], r"webhook")
+        what, = (what for _, to, what in sends_rows() if "webhook" in to)
+        self.assertRegex(what, r"title")
+        self.assertRegex(what, r"[Nn]o issue text")
+
     def test_it_says_when_the_deck_reads_a_push_address_not_on_github(self):
         """The deck keeps the push address it first reads for a checkout and remote for the rest of its run, and reads
         a project added while it runs when it loads it then, after it started."""

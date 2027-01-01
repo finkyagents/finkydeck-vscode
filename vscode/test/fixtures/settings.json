@@ -360,6 +360,33 @@
    "max": 3650
   },
   {
+   "key": "notify.events",
+   "scope": "deck",
+   "type": "list",
+   "default": [
+    "waiting",
+    "held",
+    "ready",
+    "answered",
+    "pr_open"
+   ],
+   "help": "What a notice is sent for, once `deck notify-url` keeps an address: waiting (a session asks you), held, ready, answered, pr_open",
+   "group": "Notices",
+   "apply": "live",
+   "pattern": "waiting|held|ready|answered|pr_open"
+  },
+  {
+   "key": "notify.digest_at",
+   "scope": "deck",
+   "type": "str",
+   "help": "When a digest of what started, is held, waits and merged is sent each day, in local time; empty: none",
+   "group": "Notices",
+   "apply": "live",
+   "pattern": "(?:(?:[01][0-9]|2[0-3]):[0-5][0-9])?",
+   "example": "18:00",
+   "default": ""
+  },
+  {
    "key": "board_watch_seconds",
    "scope": "deck",
    "type": "int",

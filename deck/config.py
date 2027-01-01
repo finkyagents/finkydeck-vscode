@@ -64,6 +64,8 @@ CAPS = {"copilot": "How many AI credits the Copilot CLI may use for one task, be
 ROLE_MODEL = r"(?:[^\s\x00-\x1f\x7f-][^\s\x00-\x1f\x7f]{0,79})?"
 ROLE_EFFORT = r"(?:[A-Za-z0-9_][A-Za-z0-9_-]{0,39})?"
 TRANSITIONS = ("queued", "accepted", "merged")
+# What a notice tells the owner of (deck/notify.py): each way a task needs them, as web.need names it.
+NOTICES = ("waiting", "held", "ready", "answered", "pr_open")
 BYPASS = "bypassPermissions lets a session run any command with no prompt"
 
 
@@ -153,6 +155,12 @@ SCHEMA = (
     Setting("keep_finished_days", "deck", "int", 30,
             "A finished task's folder (report, test output, reviews) is removed after this many days; 0 keeps it",
             "Timing", min=0, max=3650),
+    Setting("notify.events", "deck", "list", list(NOTICES),
+            "What a notice is sent for, once `deck notify-url` keeps an address: waiting (a session asks you), held, ready, "
+            "answered, pr_open", "Notices", pattern="|".join(NOTICES)),
+    Setting("notify.digest_at", "deck", "str", "",
+            "When a digest of what started, is held, waits and merged is sent each day, in local time; empty: none", "Notices",
+            pattern=r"(?:(?:[01][0-9]|2[0-3]):[0-5][0-9])?", example="18:00"),
     Setting("board_watch_seconds", "deck", "int", 120, "A board stays watched this long after VS Code last read it", "Board",
             min=30, max=3600),
     Setting("board_check_seconds", "deck", "int", 30, "How often a watched board is checked for changes (1 point)", "Board",
@@ -338,7 +346,7 @@ STATUS = {item.key: item.default for item in SCHEMA if item.scope == "board_stat
 
 
 # What a text setting takes, in the words a refusal uses.
-TAKES = {"night": 'two times, "HH:MM-HH:MM", or empty', "branch_prefix": "letters, digits, ., _, - and /, or empty",
+TAKES = {"night": 'two times, "HH:MM-HH:MM", or empty', "notify": 'a time of day, "HH:MM", or empty', "branch_prefix": "letters, digits, ., _, - and /, or empty",
          "remote": "a git remote's name", "path": "a folder", "labels": "a label of 1 to 50 characters, with no comma",
          "workflows": "a skill's name (lower case letters, digits and -), or empty", "board_fields": "a field's name",
          "queued": "a Status option's name", "accepted": "a Status option's name", "merged": "a Status option's name",
@@ -355,7 +363,8 @@ TAKES = {"night": 'two times, "HH:MM-HH:MM", or empty', "branch_prefix": "letter
 
 
 LABEL_LIST = "labels of 1 to 50 characters, with no comma"
-LISTS = {"pass_env": "environment variable names", "board_labels": LABEL_LIST, "labels": LABEL_LIST}  # or folders
+LISTS = {"pass_env": "environment variable names", "board_labels": LABEL_LIST, "labels": LABEL_LIST,
+         "notify": f"{', '.join(NOTICES[:-1])} or {NOTICES[-1]}"}  # or folders
 
 
 # A key named like one of these is a secret, and config.toml keeps none: the deck needs no secret of its own,
@@ -378,6 +387,8 @@ def secret_problem(name, value):
     secret = next((key for key in named if SECRET_KEY.fullmatch(key.rpartition(".")[2])), None)
     if secret:
         return f"{secret} is named like a secret; config.toml keeps no secrets"
+    if name.startswith("notify") and any("://" in text for _, text in leaves(value, name)):
+        return f"{name} holds an address; config.toml keeps none: keep it with {system.deck_line('notify-url')}"
     kinds = sorted({kind for _, text in leaves(value, name) for kind in redact.found(text)})
     if kinds:
         return f"{name} holds what looks like a secret ({', '.join(kinds)}); config.toml keeps no secrets"

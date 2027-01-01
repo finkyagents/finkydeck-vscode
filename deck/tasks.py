@@ -619,6 +619,10 @@ def read(path):
 
 def save(task):
     redact_task(task)
+    if task.get("state") == "held":
+        task.setdefault("held_mark", secrets.token_hex(8))  # tells this hold from the task's next (notify.mark)
+    else:
+        task.pop("held_mark", None)
     task["updated"] = time.time()
     path = folder(task) / "task.json"
     temp = path.with_suffix(".tmp")
@@ -4515,6 +4519,7 @@ def run_again(task):
 def retry(cfg, task):
     require(task, "held")
     halt_stray(cfg, task)
+    task.pop("held_mark", None)  # held again, even at once, is a new hold
     task.pop("rerun", None)  # of a retried check that did not get its result: what follows is decided anew
     if held_by_environment(task):
         run_again(task)
@@ -4602,6 +4607,7 @@ def finish(cfg, task, state, force=True):
         print(f"Task #{task['id']}: could not remove the copy of its skill, {beside(task)} in {repo}/{'/'.join(WORKTREES)}: "
               f"{redact.redact(str(error))}", file=sys.stderr, flush=True)
     if state == "merged":
+        task["merged_at"] = time.time()
         with contextlib.suppress(Hold):
             tools.git("branch", "-D", task["branch"], cwd=repo)
         if task.get("issue") and issues_of(cfg, task):
