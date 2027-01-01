@@ -69,7 +69,7 @@ class Loader(unittest.TestLoader):
     def loadTestsFromModule(self, module, *args, **kwargs):
         suite = super().loadTestsFromModule(module, *args, **kwargs)
         for test in cases(suite):
-            vars(test).setdefault("loaded_from", module.__name__)
+            test.loaded_from = module.__name__  # over what a load_tests hook loaded them from: its module runs it
         return suite
 
 
@@ -81,13 +81,26 @@ class OneModule(Loader):
         super().__init__()
         self.name = name
         self.file = Path(TESTS, *name.split(".")).with_suffix(".py").resolve()
+        self.loading = 0  # the modules being loaded: above 0, a load_tests hook is what asks
+
+    def loadTestsFromModule(self, module, *args, **kwargs):
+        self.loading += 1
+        try:
+            return super().loadTestsFromModule(module, *args, **kwargs)
+        finally:
+            self.loading -= 1
 
     def _match_path(self, path, full_path, pattern):
+        if self.loading:  # the files a hook discovers are its to choose
+            return super()._match_path(path, full_path, pattern)
         return Path(full_path).resolve() == self.file
 
     def discover(self, *args, **kwargs):
         found = super().discover(*args, **kwargs)
-        return self.suiteClass([test for test in cases(found) if module_of(test) == self.name])
+        if self.loading:
+            return found
+        # The suites stay as their module made them: one of a kind of its own can set up what its tests need.
+        return self.suiteClass([suite for suite in found if any(module_of(test) == self.name for test in cases(suite))])
 
 
 def run_module(name, result):
