@@ -1627,9 +1627,9 @@ test("a task with no report has the Report tab while it has a list of proposals,
 
 test("a page's webview may tick only a proposal of the list its task has now", () => {
   const shown = detail({ proposals: { round: 2, problem: "", items: [{ title: "A", ticked: true }, { title: "B", ticked: true }] } });
-  const sent = { command: "proposal", round: 2, index: 1, ticked: false };
+  const sent = { command: "proposal", round: 2, index: 1, ticked: false, render: 3 };
   assert.deepEqual(model.pageMessage({ ...sent, more: 1 }, shown), sent);
-  for (const wrong of [{ round: 1 }, { round: "2" }, { index: 2 }, { index: -1 }, { index: "1" }, { index: 0.5 }, { ticked: "no" }, { ticked: undefined }]) {
+  for (const wrong of [{ round: 1 }, { round: "2" }, { index: 2 }, { index: -1 }, { index: "1" }, { index: 0.5 }, { ticked: "no" }, { ticked: undefined }, { render: "3" }, { render: undefined }]) {
     assert.equal(model.pageMessage({ ...sent, ...wrong }, shown), null, JSON.stringify(wrong));
   }
   for (const proposals of [undefined, null, { round: 2, problem: "no list", items: [] }]) assert.equal(model.pageMessage(sent, detail({ proposals })), null);

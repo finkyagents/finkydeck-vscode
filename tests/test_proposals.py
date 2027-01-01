@@ -149,6 +149,62 @@ class ResearchTest(ProjectTest):
         tasks.accept(self.cfg, task)
         self.assertEqual(tools.git("log", "--format=%h", f"origin/{task['branch']}", "--", proposals.FILE, cwd=self.repo), "")
 
+    def test_accept_pushes_no_commit_that_holds_the_list_under_another_letter_case(self):
+        task = self.started()
+        tree = tasks.work(task)
+        (tree / proposals.FILE.lower()).write_text(listed(proposal()), encoding="utf-8")
+        for args in (["add", "-A"], ["commit", "-qm", "All of it"], ["rm", "-q", proposals.FILE.lower()], ["commit", "-qm", "Gone"]):
+            subprocess.run(["git", *args], cwd=tree, check=True)
+        task = self.hand_back(task)
+        task, = self.tick("done")
+        with self.assertRaisesRegex(tools.Hold, "Nothing was pushed"):
+            tasks.accept(self.cfg, task)
+        self.assertEqual(tools.git("ls-remote", "origin", task["branch"], cwd=self.repo), "")
+
+    def test_a_list_left_under_another_letter_case_is_not_committed(self):
+        task = self.started()
+        (tasks.work(task) / proposals.FILE.lower()).write_text(listed(proposal()), encoding="utf-8")
+        task = self.hand_back(task)
+        self.assertEqual((task["state"], self.committed(task)), ("reviewing", ["README.md", "note.md"]))
+
+    def test_a_staged_folder_of_that_name_is_not_committed(self):
+        task = self.started()
+        tree = tasks.work(task)
+        (tree / proposals.FILE).mkdir()
+        (tree / proposals.FILE / "inside.txt").write_text("x", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=tree, check=True)
+        task = self.hand_back(task)
+        self.assertEqual((task["state"], self.committed(task)), ("reviewing", ["README.md", "note.md"]))
+        self.assertTrue((tree / proposals.FILE / "inside.txt").is_file())
+        task, = self.tick("done")
+        tasks.accept(self.cfg, task)
+        self.assertEqual(task["state"], "pr_open")
+
+    def test_a_file_of_that_name_a_resolved_base_brings_stays_and_is_pushed(self):
+        task = self.hand_back(self.started())
+        task, = self.tick("done")
+        tasks.accept(self.cfg, task)
+        (self.repo / "note.md").write_text("The base's.\n", encoding="utf-8")
+        self.tracked(proposals.FILE)
+        self.fake.pr_view["mergeable"] = "CONFLICTING"
+        task["pr_checked"] = 0
+        tasks.save(task)
+        task, = self.tick()
+        tasks.resolve(self.cfg, task)
+        task, = self.tick()
+        tree = tasks.work(task)
+        subprocess.run(["git", "merge", "origin/main"], cwd=tree, capture_output=True, check=False)
+        (tree / "note.md").write_text("Both.\n", encoding="utf-8")
+        for args in (["add", "note.md"], ["commit", "-q", "--no-edit"]):
+            subprocess.run(["git", *args], cwd=tree, check=True)
+        (tree / tasks.REPORT).write_text("Kept both.\n", encoding="utf-8")
+        task, = self.tick("done")
+        self.assertIn(proposals.FILE, self.committed(task))
+        self.assertTrue((tree / proposals.FILE).is_file())
+        task, = self.tick("done")
+        tasks.accept(self.cfg, task)
+        self.assertEqual(task["state"], "pr_open")
+
     def test_accept_runs_no_program_the_repositorys_config_names_for_signatures(self):
         task = self.hand_back(self.started(), listed(proposal()))
         task, = self.tick("done")
@@ -193,6 +249,9 @@ class ResearchTest(ProjectTest):
 
     def test_a_file_of_that_name_the_project_tracks_stays(self):
         self.assert_left_alone(proposals.FILE)
+
+    def test_a_file_of_that_name_in_another_letter_case_the_project_tracks_stays(self):
+        self.assert_left_alone(proposals.FILE.lower())
 
     def test_a_folder_of_that_name_the_project_tracks_stays(self):
         self.assert_left_alone(f"{proposals.FILE}/keep.txt")

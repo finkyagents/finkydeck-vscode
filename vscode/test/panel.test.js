@@ -64,7 +64,7 @@ function taskPage(/** @type {any} */ saved) {
     row: () => drawn("group"),
     menu: () => (menus.length ? menus[0].children.map((/** @type {any} */ item) => item.children[0]) : null),
     focused: () => page.activeElement && page.activeElement.id,
-    show: (/** @type {any} */ page) => listen({ data: { command: "render", page } }),
+    show: (/** @type {any} */ page, /** @type {number=} */ render) => listen({ data: { command: "render", page, render } }),
     // A reply to the last time the page asked for the changes, unless the answer names an earlier one.
     changes: (/** @type {any} */ answer) => listen({ data: { command: "changes",
       request: sent.filter((message) => message.command === "changes").at(-1)?.request, ...answer } }),
@@ -568,7 +568,7 @@ const proposed = (/** @type {any} */ extra) => ({ title: "<b>Cache</b> the index
 
 test("the report lists each proposed ticket with a tick, as text, and a tick is sent with its round", () => {
   const view = taskPage({ tab: "report" });
-  view.show(research({ round: 2, problem: "", items: [proposed({}), proposed({ title: "Warm it up", needs_owner: true, security_review: true, blocked_by: ["<b>Cache</b> the index", 12], ticked: false })] }));
+  view.show(research({ round: 2, problem: "", items: [proposed({}), proposed({ title: "Warm it up", needs_owner: true, security_review: true, blocked_by: ["<b>Cache</b> the index", 12], ticked: false })] }), 3);
   const said = texts(view.panel());
   for (const text of ["<b>Cache</b> the index", "Warm it up", "It is slow.", "Keep it.", "It is fast.", "a.py", "Size S · Needs the owner · Needs a security review",
                       "<b>Cache</b> the index; #12"]) assert.ok(said.includes(text), `${text} in ${said.join(" | ")}`);
@@ -576,7 +576,7 @@ test("the report lists each proposed ticket with a tick, as text, and a tick is 
   assert.deepEqual([first.checked, second.checked], [true, false]);
   first.checked = false;
   first.props.on.change();
-  assert.deepEqual({ ...view.sent.at(-1) }, { command: "proposal", round: 2, index: 0, ticked: false });
+  assert.deepEqual({ ...view.sent.at(-1) }, { command: "proposal", round: 2, index: 0, ticked: false, render: 3 });
   view.log({ session: "", text: "" }); // drawn again before the deck has answered: the choice still shows
   assert.equal(view.find("proposal-2-0").checked, false);
   assert.ok(view.find("ticket-submit"), "the one issue from the whole report is still offered");

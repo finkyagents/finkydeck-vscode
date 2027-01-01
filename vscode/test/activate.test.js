@@ -452,8 +452,9 @@ test("ticks of proposals reach the deck one at a time, in order, and the page is
   await answer.sidebarMessage({ command: "openTask", id: 7 });
   const page = fake.panels[fake.panels.length - 1];
   await page.receive({ command: "ready" });
+  const { render } = page.posted.at(-1);
   page.posted.length = 0;
-  const tick = (/** @type {number} */ index, /** @type {boolean} */ ticked) => answer.pageMessage(7, { command: "proposal", round: 1, index, ticked });
+  const tick = (/** @type {number} */ index, /** @type {boolean} */ ticked) => answer.pageMessage(7, { command: "proposal", round: 1, index, ticked, render });
   await Promise.all([tick(1, false), tick(0, false), tick(0, true), tick(0, false)]);
   assert.deepEqual(kept.map((sent) => [sent.round, sent.index, sent.ticked]), [[1, 1, false], [1, 0, false], [1, 0, true], [1, 0, false]]);
   assert.deepEqual(page.posted.map((message) => message.command), ["render", "problem"]);
@@ -478,8 +479,9 @@ async function proposalsPage(t, route) {
   await answer.sidebarMessage({ command: "openTask", id: 7 });
   const page = fake.panels[fake.panels.length - 1];
   await page.receive({ command: "ready" });
+  const { render } = page.posted.at(-1);
   page.posted.length = 0;
-  const tick = (/** @type {number} */ index) => answer.pageMessage(7, { command: "proposal", round: 1, index, ticked: false });
+  const tick = (/** @type {number} */ index) => answer.pageMessage(7, { command: "proposal", round: 1, index, ticked: false, render });
   const reopen = () => answer.sidebarMessage({ command: "openTask", id: 7 }); // an open page is read again
   return { fake, settings, page, tick, reopen };
 }
@@ -504,6 +506,24 @@ test("ticks still queued when the deck settings change are not sent to the other
   await Promise.all(ticks);
   assert.deepEqual(kept, [0]);
   assert.match(look.page.posted.find((message) => message.command === "problem").text, /settings changed/);
+});
+
+test("a tick made on the page of one deck does not change the task another deck has under that number", async (t) => {
+  /** @type {any[]} */
+  const kept = [];
+  const look = await proposalsPage(t, async (path, request, items, detail) => {
+    if (path !== "/api/task/7/proposals") return detail();
+    kept.push(JSON.parse(request.body).index);
+    return Response.json({});
+  });
+  look.settings.url = "http://127.0.0.1:8771";
+  for (const listener of look.fake.configured) listener({ affectsConfiguration: (section) => "finkydeck.url".startsWith(section) });
+  await pause(); // the sidebar has the other deck's tasks
+  await look.reopen(); // the other deck's task is read, and its render has not reached the webview yet
+  await pause();
+  assert.equal(look.page.posted.at(-1).command, "render");
+  await look.tick(0); // from the render of the first deck
+  assert.deepEqual(kept, []);
 });
 
 test("a read of the task begun before a tick does not draw over the read made after it", async (t) => {
