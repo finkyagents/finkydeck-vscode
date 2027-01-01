@@ -454,23 +454,28 @@ class DeliveryTest(NotifyTest):
     def test_a_name_or_an_address_that_is_slow_to_connect_is_given_up_on_and_sent_nothing(self):
         self.poll()
         reached = queue.Queue()  # the other end of each connection made after the deck had given up on it
+        given_up = threading.Event()
 
         def resolve(*_, **__):
-            time.sleep(1)
+            given_up.wait(10)
             raise socket.gaierror("no such name")
 
         def dial(address, timeout, source_address=None):
-            time.sleep(1)  # as each address of a name that drops what is sent to it takes the whole of a timeout
+            given_up.wait(10)  # as each address of a name that drops what is sent to it takes the whole of a timeout
             ours, theirs = socket.socketpair()
             reached.put(theirs)
             return ours
         for name, slow in (("getaddrinfo", resolve), ("create_connection", dial)):
-            with self.subTest(name), patch.object(notify, "TIMEOUT", 0.2), patch.object(notify, "Bounded", Wire.__base__), \
+            # A second, as a busy machine may take a while to start the thread that dials: past the time it dials nothing.
+            with self.subTest(name), patch.object(notify, "TIMEOUT", 1), patch.object(notify, "Bounded", Wire.__base__), \
                     patch.object(socket, name, slow):
+                given_up.clear()
                 self.add(state="ready")
                 began = time.monotonic()
                 self.poll()
-                self.assertLess(time.monotonic() - began, 0.9)  # both tries; each would take 1 second
+                took = time.monotonic() - began
+                given_up.set()
+                self.assertLess(took, 8)  # both tries; each would take 10 seconds
                 self.assertIn("was not delivered: TimeoutError", self.said.getvalue())
                 self.said.truncate(0)
         for _ in range(2):
