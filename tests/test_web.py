@@ -2333,6 +2333,8 @@ class EventStreamTest(ApiTest):
             stream = self.stream(call.server)
             self.assertEqual(self.frame(stream), [": connected"])
             self.assertEqual(self.frame(stream), ["event: tasks", 'data: {"rev": 1}'])
+            stream.close()  # it ends here: the count of streams is the process's own, and the next test reads it
+            self.assertTrue(self.closed())
 
     def test_a_stream_ends_when_its_client_goes(self):
         self.sign_in()
