@@ -3,8 +3,9 @@
 
 The address may itself let its holder write to a channel, so it is a secret: it is kept in the login Keychain, never in
 config.toml, a log or an answer. A body holds the task's project, number, title and state, and why it needs the owner in
-the deck's own words. A title is cut where it names a path into a worktree. What a task keeps from commands and
-sessions, a hold's reason among it, may quote an issue, a path or a secret, so none of it is sent.
+the deck's own words. A title is cut where it names a path into a worktree, or left out whole when that worktree is of no
+project of the deck. What a task keeps from commands and sessions, a hold's reason among it, may quote an issue, a path
+or a secret, so none of it is sent.
 
 It runs in a thread of its own and takes no lock, so that an address that hangs or refuses never holds a task. What was
 announced is in <deck home>/notify.json, written before each notice goes: one that fails twice is dropped, and one is not
@@ -224,32 +225,38 @@ def placed(title, separator, pattern):
     return found(title, spare(separator), search)
 
 
+def spots(title, pattern):
+    """Where `pattern` first starts in `title` as it is spelled, and except on Windows also with every backslash gone: a
+    POSIX shell takes a backslash before any mark for that mark alone."""
+    found_at = [placed(title, r"[\\/]", pattern)]
+    if not system.WINDOWS:
+        found_at.append(found(title, re.compile(r"\\+"), lambda bare: placed(bare, "/", pattern)))
+    return [start for start in found_at if start is not None]
+
+
 def untreed(cfg, task):
-    """The task's title up to where it first names a path into a worktree: the task's own, or one of any project's. The
+    """The task's title up to where it first names a path into a worktree: the task's own, or one of a project's. The
     rest goes too, since a name with a space in it does not show where such a path ends.
 
-    A POSIX shell takes a backslash before any mark for that mark alone, so except on Windows a path is also searched for
-    with every backslash gone, from the title and from the folders' names alike."""
+    A worktree of no project the deck has takes the whole title: a name with a space in it does not show where such a
+    path starts either. One with no folder before its .claude has nothing there to tell, and is cut like the others."""
     title = task["title"]
     trees = [tasks.work(task), *(Path(project["path"], *tasks.WORKTREES) for project in cfg["projects"].values())]
-    # A worktree of a project the deck does not have, as any platform spells it: from where its path starts.
-    marked = r"(?<!\S)\S*?\.claude[\\/]worktrees[\\/](?=\S)"
-    starts = [placed(title, r"[\\/]", marked)]
     if system.WINDOWS:
         separator, names = r"[\\/]", [str(tree) for tree in trees]
-    else:
+    else:  # the folders' names lose their backslashes as the title does
         separator, names = "/", [spare("/").sub("", str(tree).replace("\\", "")) for tree in trees]
     known = "|".join(f"{separator}+".join(map(re.escape, re.split(separator, name))) for name in names)
     if system.WINDOWS:
-        starts.append(placed(title, separator, known))
+        start = placed(title, separator, known)
     else:
-        escapes = re.compile(r"\\+")
-        # An escaped space is part of its word, so an unknown project's path starts before it: no gap for `marked`.
-        joined = re.sub(r"\\\s", "__", title)  # as long as the title, so that a place in one is a place in the other
-        starts += [found(text, escapes, lambda bare, sought=sought: placed(bare, separator, sought))
-                   for text, sought in ((title, known), (joined, marked))]
-    starts = [start for start in starts if start is not None]
-    return title[:min(starts)] + "«path»" if starts else title
+        start = found(title, re.compile(r"\\+"), lambda bare: placed(bare, separator, known))
+    cut = len(title) if start is None else start
+    # A separator before .claude, ahead of every known path: the worktree is of no project here.
+    if any(at < cut for at in spots(title, r"[\\/]\.claude[\\/]worktrees[\\/](?=\S)")):
+        return "«path»"
+    cut = min([cut, *spots(title, r"(?<!\S)\S*?\.claude[\\/]worktrees[\\/](?=\S)")])
+    return title[:cut] + "«path»" if cut < len(title) else title
 
 
 def entry(cfg, task, need):

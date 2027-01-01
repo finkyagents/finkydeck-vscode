@@ -236,8 +236,8 @@ Each notice is a `POST` with a JSON body:
 
 `state` is the task's state in [the API](api.md). `reason` is always one of the deck's own sentences: a hold's full message
 may quote a command, a path or an issue, so it stays on the task's page. The title is the task's own, with any secret the
-deck knows the shape of taken out, and cut at a path into a task's worktree, which shows as `«path»`; for a task from an
-issue it is the issue's title.
+deck knows the shape of taken out, and cut at a path into a task's worktree, which shows as `«path»`. A title that names
+a worktree of no project the deck has is sent as `«path»` alone. For a task from an issue the title is the issue's.
 
 The digest has the same fields for each task, in lists. `started` and `merged` are what happened since the digest before;
 `held` and `waiting` are what needs you as it is sent, `waiting` holding every event but `held`:
