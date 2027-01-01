@@ -909,6 +909,19 @@ test("a ticket blocked by an issue the deck cannot read stands as blocked and wa
   assert.deepEqual(lane.columns.filter((c) => c.rows.some((r) => r.number === 31)).map((c) => c.id), ["readiness:elsewhere"]);
 });
 
+test("by readiness, a ticket waits elsewhere on a linked blocker GitHub calls open though its card looks done", () => {
+  const epic = card(30, { labels: ["kind:implementation"], sub: { total: 4, completed: 2 } });
+  const done = { status: "Done", status_id: "s-done" };
+  const waits = (/** @type {number} */ number, /** @type {string[]} */ sources) =>
+    ticket(number, flow("blocked", { blockers: [{ repo: null, number: number + 10, state: "OPEN", sources }] }));
+  const rows = [epic, waits(31, ["github"]), waits(32, ["line", "github"]),
+    ticket(41, null, { ...done, state: "CLOSED" }),            // read before it was reopened
+    ticket(42, flow(""), done)];                               // open, and moved to Done by hand
+  const lane = laneOf(model.boardView(rows, { lanes: true, readiness: true }, { fields, laneDoneShown: 3 }), "o/fund#30");
+  const inColumn = (/** @type {string} */ id) => lane.columns.find((c) => c.id === `readiness:${id}`)?.rows.map((r) => r.number);
+  assert.deepEqual([inColumn("elsewhere"), inColumn("next")], [[31, 32], undefined]);
+});
+
 test("by readiness, an epic's band has columns for what works, can start, starts next, later, or waits elsewhere", () => {
   const epic = card(30, { labels: ["kind:implementation"], sub: { total: 9, completed: 1 } });
   const b = (number, state = /** @type {string | null} */ ("OPEN"), repo = null) => ({ repo, number, state });

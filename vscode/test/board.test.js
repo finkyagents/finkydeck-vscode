@@ -1047,6 +1047,24 @@ test("a blocker GitHub links that the deck cannot read is not said to be work wi
   assert.doesNotMatch(board.drawer(), /no ticket/i);
 });
 
+test("a card with no readiness label, or a parked one, still says what a GitHub link holds it on", async (t) => {
+  const held = (/** @type {string} */ state) => ({ state, blockers: [{ repo: null, number: 9, state: "OPEN", sources: ["github"] }], batch: false, why: "" });
+  const board = await epicTab(t, [epicRows[0], { ...epicRows[1], flow: held("") }, { ...epicRows[2], flow: held("parked") },
+    { ...epicRows[3], flow: { state: "", blockers: [], unreadable: 1, batch: false, why: "" } }]);
+  assert.match(board.at("card-PVTI_2").textContent, /Blocked by #9/);
+  assert.match(board.at("card-PVTI_3").textContent, /Blocked by #9.*Parked/);
+  assert.match(board.at("card-PVTI_4").textContent, /Blocked · 1 unreadable/);
+});
+
+test("a blocked ticket that only GitHub's links held is told to change its label, not to wait for a merge", async (t) => {
+  const closed = (/** @type {string[]} */ sources) => ({ state: "blocked", blockers: [{ repo: null, number: 9, state: "CLOSED", sources }], batch: false, why: "" });
+  const board = await epicTab(t, [epicRows[0], { ...epicRows[1], flow: closed(["github"]) }, { ...epicRows[2], flow: closed(["line", "github"]) }]);
+  const titles = (/** @type {string} */ key) => board.at(key).within().map((/** @type {any} */ node) => node.attributes.title || "").join("\n");
+  assert.match(titles("card-PVTI_2"), /blocked label still needs to change/);
+  assert.doesNotMatch(titles("card-PVTI_2"), /next merge/);
+  assert.match(titles("card-PVTI_3"), /moves it to ready after the next merge/);
+});
+
 test("an epic's card and drawer start its ready tickets as one confirmed batch, once however often they are pressed", async (t) => {
   const board = await epicTab(t, epicRows);
   assert.match(board.at("card-run-PVTI_1").textContent, /Run ready \(2\)/);
