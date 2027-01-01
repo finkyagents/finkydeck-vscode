@@ -24,6 +24,15 @@ def module(*bodies, top=""):
     return f"import os, pathlib, signal, sys, tempfile, time, unittest\n{top}\nclass T(unittest.TestCase):\n{tests}"
 
 
+def command():
+    return [sys.executable, "-X", "utf8", str(RUNNER)]
+
+
+def start_runner(folder, env, **options):
+    """The runner in a group of its own, as the deck starts a project's tests."""
+    return system.start_group(command(), cwd=folder, env=env, **options)
+
+
 class RunTests(unittest.TestCase):
     def setUp(self):
         made = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -39,12 +48,9 @@ class RunTests(unittest.TestCase):
         for name, text in modules.items():
             (self.folder / "tests" / f"{name}.py").write_text(text, encoding="utf-8")
 
-    def command(self):
-        return [sys.executable, "-X", "utf8", str(RUNNER)]
-
     def run_all(self, processes=None):
         env = self.env if processes is None else self.env | {"TEST_PROCESSES": processes}
-        return subprocess.run(self.command(), cwd=self.folder, env=env, capture_output=True, encoding="utf-8", timeout=60)
+        return subprocess.run(command(), cwd=self.folder, env=env, capture_output=True, encoding="utf-8", timeout=60)
 
     def summary(self, done):
         """The one summary line: its tests, skips and verdict."""
@@ -85,12 +91,14 @@ class RunTests(unittest.TestCase):
 
     def test_a_module_process_that_is_killed_or_ends_early_fails_the_run(self):
         # The second prints a summary of its own first, and ends with the exit code of a pass.
-        for name, said, body in (("killed", "and no summary", "print('so far')\nos.kill(os.getpid(), getattr(signal, 'SIGKILL', signal.SIGTERM))"),
-                                 ("ended", "ran 1 of the 2 tests", "print('so far\\nRan 1 test in 0.1s\\n\\nOK (skipped=7)')\nos._exit(0)")):
+        for name, body in (("killed", "print('so far')\nos.kill(os.getpid(), getattr(signal, 'SIGKILL', signal.SIGTERM))"),
+                           ("ended", "print('so far\\nRan 1 test in 0.1s\\n\\nOK (skipped=7)')\nos._exit(0)"),
+                           # As a unittest that a test runs itself would print: the count the module should have.
+                           ("ended after its count", "print('so far\\nRan 2 tests in 0.1s\\n\\nOK')\nos._exit(0)")):
             with self.subTest(name):
                 self.write(test_a=module(body, "pass"), test_b=module("pass"))
                 done = self.run_all()
-                self.assert_failed(done, "so far", said)
+                self.assert_failed(done, "so far", "before its tests did")
                 self.assertEqual(self.summary(done)[2], "FAILED: test_a")
 
     def test_a_run_count_that_differs_from_discovery_fails_the_run(self):
@@ -99,13 +107,15 @@ class RunTests(unittest.TestCase):
         self.write(test_a=module("pass", top=once) + "    if first:\n        def test_gone(self):\n            pass\n")
         self.assert_failed(self.run_all(), "ran 1 of the 2 tests", "FAILED: test_a")
 
-    def test_tests_only_discovery_finds_fail_the_run(self):
+    def test_the_modules_of_packages_run_too(self):
         inner = self.folder / "tests" / "inner"
         inner.mkdir()
         (inner / "__init__.py").touch()
-        (inner / "test_deep.py").write_text(module("pass"), encoding="utf-8")
-        self.write(test_a=module("pass"))
-        self.assert_failed(self.run_all(), "ran 1 of the 2 tests", "FAILED")
+        # One with a name of its own, and one named as a module above it is.
+        self.write(test_a=module("pass"), **{"inner/test_deep": module("pass"), "inner/test_a": module("pass", "pass")})
+        done = self.run_all()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.summary(done), (4, 0, "OK"))
 
     def test_no_tests_at_all_fails_the_run(self):
         self.assert_failed(self.run_all(), "FAILED")
@@ -143,6 +153,8 @@ class RunTests(unittest.TestCase):
         self.assertEqual(len(folders), 2)
         for folder in folders:
             self.assertIn(self.tmp, Path(folder).parents)
+            # A Unix socket's path has 103 bytes on macOS, where TMPDIR alone can take 56 and a test's folders 31.
+            self.assertLessEqual(len(folder) - len(str(self.tmp)), 14)
         self.assertEqual(list(self.tmp.iterdir()), [])
 
     def test_the_module_with_most_tests_starts_first_and_the_ten_slowest_are_listed_slowest_first(self):
@@ -156,8 +168,17 @@ class RunTests(unittest.TestCase):
         self.assertIn(("1", "test_slow"), [row[1:] for row in listed])
         self.assertEqual([float(row[0]) for row in listed], sorted((float(row[0]) for row in listed), reverse=True))
 
+    def test_a_module_with_a_measured_time_starts_by_it_and_a_new_one_by_its_tests(self):
+        note = "pathlib.Path('order').open('a').write(type(self).__module__ + '\\n')"
+        self.write(test_tasks=module(note), test_web=module(note, "pass"), test_new=module(note, *["pass"] * 599),
+                   test_newer=module(note, "pass", "pass"))
+        done = self.run_all("1")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        order = (self.folder / "order").read_text(encoding="utf-8").split()
+        self.assertEqual(order, ["test_tasks", "test_new", "test_web", "test_newer"])
+
     def started(self, **options):
-        """The runner in a group of its own, as the deck starts a project's tests, once two of its modules sleep."""
+        """The runner, once two of its modules sleep."""
         sleeping = "pathlib.Path(type(self).__module__ + '.pid').write_text(str(os.getpid()))\ntime.sleep(60)"
         # A shell's background job ignores Ctrl+C, and so does all it starts, unless this process handles it first.
         self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
@@ -165,8 +186,8 @@ class RunTests(unittest.TestCase):
         pids = [self.folder / f"{name}.pid" for name in ("test_a", "test_b")]
         for path in pids:
             path.unlink(missing_ok=True)
-        child = system.start_group(self.command(), cwd=self.folder, env=self.env | {"TEST_PROCESSES": "2"},
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", **options)
+        child = start_runner(self.folder, self.env | {"TEST_PROCESSES": "2"},
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", **options)
         self.addCleanup(child.stdout.close)
         self.addCleanup(child.wait)
         self.addCleanup(system.end_group, child.pid, system.KILL)
@@ -189,6 +210,33 @@ class RunTests(unittest.TestCase):
                 self.assertNotEqual(child.wait(20), 0)
                 self.until(lambda child=child: not system.group_alive(child.pid))
                 self.assertFalse((self.folder / "third").exists())
+
+    def test_a_stop_of_the_run_above_ends_a_runner_that_a_test_started_and_its_modules(self):
+        # As the tests above do, while the whole run is stopped: their runner has a group of its own.
+        inner, outer = self.folder / "inner", self.folder / "outer"
+        (inner / "tests").mkdir(parents=True)
+        (outer / "tests").mkdir(parents=True)
+        sleeping = "pathlib.Path(type(self).__module__ + '.pid').touch()\ntime.sleep(60)"
+        for name in ("test_a", "test_b"):
+            (inner / "tests" / f"{name}.py").write_text(module(sleeping), encoding="utf-8")
+        starting = (f"child = test_run_tests.start_runner({str(inner)!r}, os.environ | {{'TEST_PROCESSES': '2'}})\n"
+                    "pathlib.Path('runner').write_text(str(child.pid))\ntime.sleep(60)")
+        imports = f"import sys\nsys.path[:0] = {[str(ROOT), str(ROOT / 'tests')]!r}\nimport test_run_tests"
+        (outer / "tests" / "test_outer.py").write_text(module(starting, top=imports), encoding="utf-8")
+        noted = [outer / "runner", inner / "test_a.pid", inner / "test_b.pid"]
+        for sig in (signal.SIGTERM, system.KILL):
+            with self.subTest(sig):
+                for path in noted:
+                    path.unlink(missing_ok=True)
+                child = start_runner(outer, self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.addCleanup(child.wait)
+                self.addCleanup(system.end_group, child.pid, system.KILL)
+                self.until(lambda: all(path.exists() for path in noted) and noted[0].read_text(encoding="utf-8"))
+                runner = int(noted[0].read_text(encoding="utf-8"))
+                self.addCleanup(system.end_group, runner, system.KILL)
+                system.end_group(child.pid, sig)
+                child.wait(20)
+                self.until(lambda runner=runner: not system.group_alive(runner))
 
     @unittest.skipIf(WINDOWS, "Windows sends a console's signal to every process on it, and ends one without a signal")
     def test_a_signal_to_the_runner_alone_ends_its_modules_and_names_them(self):
