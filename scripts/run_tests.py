@@ -1,7 +1,8 @@
 """Run the Python tests, each module in a process of its own, several at once:
     python3 -X utf8 scripts/run_tests.py    every tests/test*.py under the current folder; the gate runs this
 TEST_PROCESSES sets how many run at once; 4 do without it. Each module runs as `python -m unittest discover` runs it alone,
-with a temporary folder of its own; files of one name in different packages run together. What a module that failed printed is
+with a temporary folder of its own; a module of a package goes by its dotted name, and the tests a package has in its
+__init__.py run as a module of their own. What a module that failed printed is
 shown whole, as it ends. A module passes only if its unittest wrote its result, which one that ends early never does, and the
 run only if as many tests ran as `unittest discover` finds."""
 
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
 
@@ -46,17 +48,54 @@ class Ended(NamedTuple):
     problem: str  # empty for a module that passed
 
 
-def count(pattern):
-    """How many tests discovery finds in the files that match. A module that does not import counts as one, which fails."""
-    return unittest.TestLoader().discover(TESTS, pattern=pattern).countTestCases()
+def cases(suite):
+    """Each test of a suite and of the suites within it."""
+    for test in suite:
+        if isinstance(test, unittest.TestSuite):
+            yield from cases(test)
+        else:
+            yield test
+
+
+def module_of(test):
+    """The module or package discovery found the test in. One that does not import, or skips itself as it does, stands
+    for it as a test named after it."""
+    return getattr(test, "loaded_from", None) or test._testMethodName
+
+
+class Loader(unittest.TestLoader):
+    """Discovery that notes where it found each test, which its class does not say: a class can be imported by others."""
+
+    def loadTestsFromModule(self, module, *args, **kwargs):
+        suite = super().loadTestsFromModule(module, *args, **kwargs)
+        for test in cases(suite):
+            vars(test).setdefault("loaded_from", module.__name__)
+        return suite
+
+
+class OneModule(Loader):
+    """Discovery of one module's tests, or of those a package has of its own. It imports no other module's file; the
+    packages are imported, as for any module in them."""
+
+    def __init__(self, name):
+        super().__init__()
+        self.name = name
+        self.file = Path(TESTS, *name.split(".")).with_suffix(".py").resolve()
+
+    def _match_path(self, path, full_path, pattern):
+        return Path(full_path).resolve() == self.file
+
+    def discover(self, *args, **kwargs):
+        found = super().discover(*args, **kwargs)
+        return self.suiteClass([test for test in cases(found) if module_of(test) == self.name])
 
 
 def run_module(name, result):
     """Run one module's tests as `python -m unittest discover` does, then write what they came to in the file `result`,
     which nothing they print can stand in for."""
-    sys.argv = ["python -m unittest", "discover", "-s", TESTS, "-p", f"{name}.py"]
+    sys.argv = ["python -m unittest", "discover", "-s", TESTS]
     sys.path[0] = str(Path.cwd())
-    ran = unittest.main(module=None, exit=False).result
+    ran = unittest.main(module=None, testLoader=OneModule(name), exit=False).result
     text = json.dumps({"tests": ran.testsRun, "skipped": len(ran.skipped), "passed": ran.wasSuccessful()})
     Path(result).write_text(text, encoding="utf-8")
     return 0 if ran.wasSuccessful() else 1
@@ -131,15 +170,13 @@ def run(found, processes, env, stopped):
     return done
 
 
-def report(done, total, seconds):
+def report(done, seconds):
     """Print the slowest modules and then the summary line, and return whether the run passed."""
     print(f"The {SLOWEST} slowest modules:")
     for module in sorted(done, key=lambda module: -module.seconds)[:SLOWEST]:
         print(f"{module.seconds:8.1f} s {module.tests:5} tests  {module.name}")
     tests, failed = sum(module.tests for module in done), sorted(module.name for module in done if module.problem)
-    if tests != total and not failed:
-        failed = [f"ran {tests} of the {total} tests discovery finds"]
-    elif not total:
+    if not done:
         failed = ["no tests found"]
     print(f"Ran {tests} tests in {seconds:.1f} s, {sum(module.skipped for module in done)} skipped, "
           f"{'FAILED: ' + ', '.join(failed) if failed else 'OK'}", flush=True)
@@ -160,13 +197,11 @@ def main():
             signal.signal(stop, lambda number, _: stopped.append(number))
     began, env = time.monotonic(), dict(os.environ)  # the modules' environment, before importing them here can change it
     sys.path[0] = str(Path.cwd())  # where `python -m unittest` looks, in place of this script's folder
-    names = sorted({path.stem for path in Path(TESTS).rglob("test*.py")})  # those of packages among them
-    found = {name: tests for name in names if (tests := count(f"{name}.py"))}
-    total = count("test*.py")
+    found = Counter(sorted(map(module_of, cases(Loader().discover(TESTS)))))  # each module's number of tests
     done = run(found, int(wanted), env, stopped)
     if done is None:
         return 128 + stopped[0]
-    return 0 if report(done, total, time.monotonic() - began) else 1
+    return 0 if report(done, time.monotonic() - began) else 1
 
 
 if __name__ == "__main__":
