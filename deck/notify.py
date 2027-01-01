@@ -90,7 +90,9 @@ def address():
 def dialled(dial, to, ends):
     """`dial(*to)`, or TimeoutError at `ends`. Looking a name up takes no timeout, and each address it has takes a whole
     one of its own, so the dial has a thread that is not waited for past `ends`. A connection it makes later is closed,
-    with nothing sent on it."""
+    with nothing sent on it. Neither is one that is here only after `ends`, and past it nothing is dialled."""
+    if time.monotonic() >= ends:
+        raise TimeoutError
     found = concurrent.futures.Future()
 
     def run():
@@ -100,10 +102,14 @@ def dialled(dial, to, ends):
             found.set_exception(error)
     threading.Thread(target=run, daemon=True).start()
     try:
-        return found.result(max(0, ends - time.monotonic()))
+        sock = found.result(max(0, ends - time.monotonic()))
     except concurrent.futures.TimeoutError:
         found.add_done_callback(lambda late: late.exception() is None and late.result().close())
         raise TimeoutError from None
+    if time.monotonic() >= ends:  # the dial was done in time for the wait, and this thread was not
+        sock.close()
+        raise TimeoutError
+    return sock
 
 
 class Bounded(urllib.request.HTTPSHandler):
@@ -206,14 +212,23 @@ def found(title, separator, pattern):
     return end
 
 
+def folder(name):
+    """A pattern for one folder's name in a POSIX path, as it is and as a shell escapes it: each backslash of the name
+    may be doubled, and any other mark may have one before it. A run of backslashes is one step, so a long one takes no
+    longer to search for."""
+    return "".join(rf"\\{{{len(part)},{2 * len(part)}}}" if part[0] == "\\" else
+                   "".join(mark if mark.isalnum() else rf"\\?{re.escape(mark)}" for mark in part)
+                   for part in re.findall(r"\\+|[^\\]+", name))
+
+
 def untreed(cfg, task):
     """The task's title up to where it first names a path into a worktree: the task's own, or one of any project's. The
     rest goes too, since a name with a space in it does not show where such a path ends."""
     title = task["title"]
     # In a folder's name a backslash is a character like another, except on Windows.
-    separator = r"[\\/]" if system.WINDOWS else "/"
+    separator, named = (r"[\\/]", re.escape) if system.WINDOWS else ("/", folder)
     trees = [tasks.work(task), *(Path(project["path"], *tasks.WORKTREES) for project in cfg["projects"].values())]
-    known = "|".join(f"{separator}+".join(map(re.escape, re.split(separator, str(tree)))) for tree in trees)
+    known = "|".join(f"{separator}+".join(map(named, re.split(separator, str(tree)))) for tree in trees)
     # A worktree of a project the deck does not have, as any platform spells it: from where its path starts.
     marked = found(title, r"[\\/]", r"(?<!\S)\S*?\.claude[\\/]worktrees[\\/](?=\S)")
     starts = [start for start in (found(title, separator, known), marked) if start is not None]
