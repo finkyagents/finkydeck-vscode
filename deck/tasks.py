@@ -204,9 +204,15 @@ def take_proposals(cfg, task, tree):
         keep_proposals(task, tree, own)
     if own:
         return None
-    with contextlib.suppress(OSError):  # never a folder and what it holds, which the deck did not make
-        system.unlink_in(proposals.FILE, tree)
-    return [path.name for path in work(task).iterdir() if proposals.named(path.name)]
+    for name in listed_names(tree):
+        with contextlib.suppress(OSError):  # never a folder and what it holds, which the deck did not make
+            system.unlink_in(name, tree)
+    return listed_names(tree)
+
+
+def listed_names(tree):
+    """The names under which the top of the worktree open as `tree` holds a list, in any letter case."""
+    return [name for name in system.names_in(tree) if proposals.named(name)]
 
 
 def keep_proposals(task, tree, own):
@@ -217,7 +223,10 @@ def keep_proposals(task, tree, own):
     try:
         if own:
             raise Hold(f"the project tracks a {proposals.FILE} of its own, so the deck reads none")
-        data = handed_back(proposals.FILE, tree, proposals.BYTES + 1)
+        names = listed_names(tree)
+        if len(names) > 1:
+            raise Hold(f"the session left more than one {proposals.FILE}, in different letter cases")
+        data = handed_back(names[0], tree, proposals.BYTES + 1) if names else None
         if data is not None:
             listed = {"session": session, "proposals": proposals.read(data)}
             config.write_private(kept, json.dumps(listed, indent=1) + "\n", replace=True)
@@ -3986,9 +3995,11 @@ def refuse_listed(cfg, task, pushed):
     the file leaves it in the history that is pushed. A merge counts for what differs from each of its parents, so not
     for a file it takes unchanged from the base."""
     held = tree_git(cfg, task, "--no-replace-objects", "log", "--diff-merges=combined", "--no-renames", "--diff-filter=d",
-                    "--format=", "--name-only", "-z", f"{task['base']}..{pushed}", raw=True, tree=False)
-    # A line end of the empty format, where git writes one, is not part of the path after it.
-    if any(proposals.named(path.lstrip("\n")) for path in path_names(held)):
+                    "--format=", "--raw", "-z", f"{task['base']}..{pushed}", raw=True, tree=False)
+    # Each path follows a record of its own that starts with ":", so it is read exactly as it is, a line end at its
+    # start included. A line end git writes between commits can only come before a record.
+    records = iter(held.split(b"\0"))
+    if any(proposals.named(os.fsdecode(next(records))) for record in records if record.lstrip(b"\n").startswith(b":")):
         hold_ready(task, f"A commit on the branch holds {proposals.FILE}, which is for the deck alone and stays in the "
                    "history that a push sends. Nothing was pushed. Retry has a session take it out, rewriting the commits "
                    "it is in.")
