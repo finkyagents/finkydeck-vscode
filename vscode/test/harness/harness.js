@@ -309,16 +309,18 @@
 
   // A queued task says why it waits itself, as in the deck's state.
   const badges = () => model.boardBadges(rows, state.tasks.map((t) => (t.state === "queued" ? { ...t, queue_reason: state.runner.queue_reason } : t)));
+  // The rows as the board draws them, each write on its way shown as chosen.
+  const shownRows = (worked) => model.workedRows(rows, worked).map((r) => {
+    const lite = { ...r, body: undefined, kind: model.cardKind(r) };
+    for (const field of ["status", "priority", "area"]) {
+      const id = pending.get(`${field} ${r.item}`);
+      if (id !== undefined) Object.assign(lite, { [`${field}_id`]: id, [field]: nameOf(field, id) });
+    }
+    return lite;
+  });
   function postBoard() {
     const worked = badges();
-    const shown = model.workedRows(rows, worked).map((r) => {
-      const lite = { ...r, body: undefined, kind: model.cardKind(r) };
-      for (const field of ["status", "priority", "area"]) {
-        const id = pending.get(`${field} ${r.item}`);
-        if (id !== undefined) Object.assign(lite, { [`${field}_id`]: id, [field]: nameOf(field, id) });
-      }
-      return lite;
-    });
+    const shown = shownRows(worked);
     const laid = model.boardView(shown, filter, { fields, viewer: harness.viewer || "you", doneStatus, badges: worked, keep: areaSet, board: project.key, partial: boardPartial === true });
     filter = laid.filter;
     toView({
@@ -383,7 +385,7 @@
   }
 
   // What a message is checked against, and a move's notice.
-  const known = () => ({ rows: model.workedRows(rows, badges()), fields, boards: boardsAnswer, key: project.key, repos: model.createRepos(project, state.projects), hidden: boardHidden, filter,
+  const known = () => ({ rows: model.workedRows(rows, badges()), shown: shownRows(badges()), doneStatus, fields, boards: boardsAnswer, key: project.key, repos: model.createRepos(project, state.projects), hidden: boardHidden, filter,
                          viewer: harness.viewer || "you", queued: queuedStatus });
 
   // `waits`: the question before a run waits for your choice.
@@ -424,7 +426,7 @@
         return notice(model.boardReadySummary({ started: message.tickets.map((t) => ({ issue: t.number })), skipped: [] }).text);
       }
       case "keepGoing": {
-        if (message.on && await notice(model.keepGoingConfirm(message.row, 3, "", model.epicRun(message.row, { rows, fields, filter, viewer: harness.viewer || "you", doneStatus })), ["Keep going"], true) !== "Keep going") return undefined;
+        if (message.on && await notice(model.keepGoingConfirm(message.row, 3, "", model.epicRun(message.row, known())), ["Keep going"], true) !== "Keep going") return undefined;
         if (message.on) keepGoing[message.row.item] = { since: NOW, log: [{ at: NOW - 30, text: "Started #29 as task #50" }] };
         else delete keepGoing[message.row.item];
         postBoard();

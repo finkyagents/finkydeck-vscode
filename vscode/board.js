@@ -93,11 +93,26 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     return `Board: ${page.data ? page.data.project.title : board ? board.title : page.key}`;
   }
 
+  // The rows as the board draws them. A write on its way is shown as it was chosen, even if a read in between still
+  // has the card as it was.
+  function shownRows(page, badges) {
+    const { data } = page;
+    return model.workedRows(data.items, badges).map((row) => {
+      const lite = { ...row, body: undefined, kind: model.cardKind(row) };
+      for (const field of Object.keys(WRITES)) {
+        const id = page.pending.get(cell(data, field, row.item));
+        if (id !== undefined) Object.assign(lite, { [`${field}_id`]: id, [field]: optionName(data, field, id) });
+      }
+      return lite;
+    });
+  }
+
   // What a message is checked against: the rows this panel shows, and where an issue may be created.
   function known(page) {
     const data = page.data || { items: [], fields: {}, project: { repos: [] } };
     const now = state();
-    return { rows: model.workedRows(data.items, badgesOf(data.items)), fields: data.fields, filter: page.filter, viewer: data.viewer, doneStatus: data.done_status, boards: listed.answer, key: page.key, hidden: data.hidden, queued: data.queued_status,
+    const badges = badgesOf(data.items);
+    return { rows: model.workedRows(data.items, badges), shown: page.data ? shownRows(page, badges) : [], fields: data.fields, filter: page.filter, viewer: data.viewer, doneStatus: data.done_status, boards: listed.answer, key: page.key, hidden: data.hidden, queued: data.queued_status,
              repos: model.createRepos(data.project, now ? now.projects : []) };
   }
 
@@ -115,16 +130,8 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
     }
     const { data } = page;
     const now = state();
-    // A write on its way is shown as it was chosen, even if a read in between still has the card as it was.
     const badges = badgesOf(data.items);
-    const rows = model.workedRows(data.items, badges).map((row) => {
-      const lite = { ...row, body: undefined, kind: model.cardKind(row) };
-      for (const field of Object.keys(WRITES)) {
-        const id = page.pending.get(cell(data, field, row.item));
-        if (id !== undefined) Object.assign(lite, { [`${field}_id`]: id, [field]: optionName(data, field, id) });
-      }
-      return lite;
-    });
+    const rows = shownRows(page, badges);
     page.badges = JSON.stringify(badges);
     const view = model.boardView(rows, page.filter, { fields: data.fields, viewer: data.viewer, doneShown: boardSettings().doneShown, laneDoneShown: boardSettings().laneDoneShown, doneStatus: data.done_status, keepSkips: data.keep_skips, badges, keep: page.kept,
                                                       board: page.key, partial: data.partial === true });

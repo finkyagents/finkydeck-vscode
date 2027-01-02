@@ -1575,14 +1575,14 @@ function whyNot(row) {
 // every ticket Keep going has to start, uncapped: all that can start but those in `skips`, the items it never starts,
 // which `batch` marks `skipped`. `unknown` says the deck cannot tell which those are (`skips` is null); `long`, that
 // the batch is more than a question names.
-/** @param {any} epic @param {any[]} children @param {any} f @param {string | null} [viewer] @param {string[] | null} [skips] */
-function runOf(epic, children, f, viewer, skips = []) {
+/** @param {any} epic @param {any[]} children @param {any} f @param {string | null} [viewer] @param {string[] | null} [skips] @param {any[]} [drawn] */
+function runOf(epic, children, f, viewer, skips = [], drawn = children) {
   const { batch, left } = laneTickets(children);
   const milestones = f.milestone.length ? f.milestone : [epic.milestone].filter(Boolean);
   // No ticket here has a task, so none needs you: a board showing only what does hides them all.
   const note = (row) => [!f.needs && keepsCard(row, f, viewer) ? "" : "hidden by the filter",
                          !milestones.length || milestones.includes(row.milestone || "") ? "" : row.milestone ? `milestone ${row.milestone}` : "no milestone"].filter(Boolean).join(", ");
-  const skipped = new Set(skips || []), byItem = firstBy(children, (row) => row.item);
+  const skipped = new Set(skips || []), byItem = firstBy(drawn, (row) => row.item);
   const noted = batch.map((t) => ({ ...t, note: note(byItem.get(t.item)), ...(skipped.has(t.item) ? { skipped: true } : {}) }));
   const offered = noted.slice(0, READY_MOST);
   return { batch: offered, beyond: Math.max(0, batch.length - READY_MOST), keep: noted.filter((t) => !t.skipped), unknown: skips === null, left,
@@ -1590,13 +1590,14 @@ function runOf(epic, children, f, viewer, skips = []) {
 }
 
 /**
- * runOf for an epic of the board a panel holds.
- * @param {any} epic @param {{ rows?: any[], fields?: any, filter?: any, viewer?: string | null, doneStatus?: string }} board @param {string[] | null} [skips]
+ * runOf for an epic of the board a panel holds: `rows` as the deck last read them, which say what can start, and
+ * `shown` as the board draws them, with the writes still on their way, which say what the filter hides.
+ * @param {any} epic @param {{ rows?: any[], shown?: any[], fields?: any, filter?: any, viewer?: string | null, doneStatus?: string }} board @param {string[] | null} [skips]
  */
-function epicRun(epic, { rows, fields, filter, viewer, doneStatus }, skips) {
+function epicRun(epic, { rows, shown = rows, fields, filter, viewer, doneStatus }, skips) {
   const [all, key] = [rows || [], ownKey(epic)];
   const under = key && epic.sub && epic.sub.total ? all.filter((r) => epicOf(r) === key) : [];
-  return runOf(epic, under, filterInForce(boardFilter(filter), filterValues(all, fields), fields, doneStatus), viewer, skips);
+  return runOf(epic, under, filterInForce(boardFilter(filter), filterValues(shown || [], fields), fields, doneStatus), viewer, skips, shown);
 }
 
 // Grouped by epic or area and By readiness, a band has these columns in place of the Status ones, each
