@@ -78,7 +78,6 @@ LABELS = {"queued": "Queued", "working": "Working", "linting": "Linting", "testi
           "held": "Held", "pr_open": "PR open", "merged": "Merged", "rejected": "Rejected",
           "answered": "{worker} replied", "closed": "Closed"}
 REPORT = "DECK_REPORT.md"
-CHOICES = "DECK_DECISIONS.md"  # a revision round's list of earlier choices, when its brief cannot carry it
 RETIRED_ISSUES = "retired_issues.json"  # in the tasks folder: the issues of the tasks retire removed
 WAKE_AFTER = 600  # seconds before a woken session that is still rate limited is woken again; doubles each time
 WAKE_MOST = 3600
@@ -150,8 +149,9 @@ def take_report(cfg, task):
     files. Returns take_proposals' answer for research, and None for other work, which has no list."""
     tree = open_work(cfg, task)
     try:
-        with contextlib.suppress(OSError):  # none was handed to this round, as a rule
-            system.unlink_in(CHOICES, tree)  # it is in no commit
+        if task.get("choices_file"):
+            with contextlib.suppress(OSError):  # gone already, as a rule
+                system.unlink_in(task["choices_file"], tree)  # it is in no commit
         if keep_report(task, tree):
             system.unlink_in(REPORT, tree)
         return take_proposals(cfg, task, tree) if task["kind"] == "research" else None
@@ -1403,15 +1403,14 @@ DECIDES = f"""
   `## Decisions`: the choice, the other option and why. Write "None." there when there is nothing."""
 DECISIONS = re.compile(r"## Decisions[ \t]*")
 FENCE = re.compile(r"[ \t]*(`{3,}(?=[^`]*$)|~{3,})")  # a line that opens or closes a code block
-# The most characters of earlier choices a brief quotes: it is an argument of a command line, which Windows ends at
-# 32,767 characters.
+# The most characters of earlier choices a brief quotes, where it quotes them at all (see in_brief).
 QUOTED_MOST = 4_000
 
 
 def choices(task):
     """What the task's last report lists under `## Decisions`, "" when it lists none. The section ends at the next
     level-two heading outside a code block."""
-    found, fence, inside = [], "", False
+    found, fence, indent, inside = [], "", 0, False
     for line in report(task).splitlines():
         if not fence and line.startswith("## "):
             if inside:
@@ -1422,11 +1421,18 @@ def choices(task):
             found.append(line)
         mark = FENCE.match(line)
         if mark and not fence:
-            fence = mark[1]
-        elif mark and mark[1].startswith(fence) and not line[mark.end():].strip():
+            fence, indent = mark[1], mark.start(1)
+        # A marker indented four spaces past the opening one is text inside the block.
+        elif mark and mark[1].startswith(fence) and mark.start(1) <= indent + 3 and not line[mark.end():].strip():
             fence = ""
     listed = "\n".join(found).strip()
     return "" if listed.rstrip(".").casefold() == "none" else listed
+
+
+def in_brief(listed):
+    """Whether a brief carries the earlier choices itself. It is an argument of a command line, which Windows ends at
+    32,767 characters: the rest of the brief may already be near that, so there even a short list goes in a file."""
+    return not system.WINDOWS and len(listed) <= QUOTED_MOST
 
 
 def decides(task):
@@ -1441,25 +1447,28 @@ def decides(task):
     if not listed:
         return ""
     keep = "Keep them under `## Decisions` in the new report,\n  each as it stands after this round"
-    if len(listed) <= QUOTED_MOST:
+    if in_brief(listed):
         return f"\n- An earlier round made the choices below without the owner. {keep}:{quote_note(listed)}"
-    return (f"\n- An earlier round made choices without the owner. Read them in {CHOICES} at the top of the worktree,"
+    return (f"\n- An earlier round made choices without the owner. Read them in {task['choices_file']} at the top of the worktree,"
             f"\n  and leave that file uncommitted. {keep}.")
 
 
 def hand_choices(cfg, task):
-    """Write a revision round's list of earlier choices into its worktree, when it is too long for the brief."""
-    if task["kind"] != "dev" or not revising(task) or len(listed := choices(task)) <= QUOTED_MOST:
+    """Write a revision round's list of earlier choices into its worktree, when the brief does not carry it. The file's
+    name is the task's own, kept with it, so that the deck replaces and removes no file of the project's."""
+    if task["kind"] != "dev" or not revising(task) or not (listed := choices(task)) or in_brief(listed):
         return
+    name = task.setdefault("choices_file", f"DECK_DECISIONS-{secrets.token_hex(4)}.md")
+    save(task)  # before the file is there, so that a restart still knows it is the deck's
     tree = open_work(cfg, task)
     try:
         with contextlib.suppress(FileNotFoundError):  # an earlier session of the round may have left one
-            system.unlink_in(CHOICES, tree)
-        handle = system.open_no_follow(CHOICES, os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=tree)
+            system.unlink_in(name, tree)
+        handle = system.open_no_follow(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=tree)
         with os.fdopen(handle, "w", encoding="utf-8", newline="") as file:
             file.write(f"{listed}\n")
     except OSError as error:
-        raise Hold(f"The deck could not write {CHOICES} in the worktree: {error}") from error
+        raise Hold(f"The deck could not write {name} in the worktree: {error}") from error
     finally:
         system.close_folder(tree)
 

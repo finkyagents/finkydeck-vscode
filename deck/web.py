@@ -1202,20 +1202,31 @@ def new_task(cfg, sent):
     kind, project = text_field(sent, "kind"), text_field(sent, "project")
     title, prompt = text_field(sent, "title"), text_field(sent, "prompt")
     issue = issue_number(sent.get("issue"), kind)
-    labelled = issue_guard(cfg, project, kind, issue)
+    asked = guard_source(cfg, project, kind, issue)
+    labelled = issue_guard(cfg, asked, issue)
     with tasks.LOCK:
         not_stopping()
+        if guard_source(cfg, project, kind, issue) != asked:  # a reload since: the answer is about something else
+            labelled = {}
         return task_view(tasks.add(cfg, project, kind, title, prompt, issue=issue, **labelled), cfg)
 
 
-def issue_guard(cfg, name, kind, issue):
-    """What a new development task keeps of its issue's labels: {"guarded": whether it is}, or nothing when the deck
-    cannot read them, which its brief takes as guarded."""
+def guard_source(cfg, name, kind, issue):
+    """What decides whether a new development task's issue is guarded: (its repository, the guarded label), or None
+    when there is no issue to ask about."""
     project = cfg["projects"].get(name)
     if kind != "dev" or not issue or not project or not (repo := config.issues_of(project)):
+        return None
+    return repo, cfg["labels"]["guarded"]
+
+
+def issue_guard(cfg, asked, issue):
+    """What a new development task keeps of its issue's labels, read from `asked` (guard_source): {"guarded": whether
+    it is}, or nothing when the deck cannot read them, which its brief takes as guarded."""
+    if not asked:
         return {}
     try:
-        labels = github.issue_labels(repo, issue)
+        labels = github.issue_labels(asked[0], issue)
     except Hold:
         return {}
     return {"guarded": tasks.is_guarded(cfg, labels)}
