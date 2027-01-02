@@ -281,6 +281,11 @@ class ConfigTest(DeckTest):
         self.assertEqual((loaded["labels"]["blocked"], loaded["labels"]["parked"], loaded["projects"]["p"]["workflows"]),
                          ("waits", "parked", {"research": "research-section"}))
 
+    def test_a_projects_max_parallel_is_its_own_and_unset_is_no_cap(self):
+        raw = {"max_parallel": 5, "projects": {"a": {"path": "~/a", "max_parallel": 2}, "b": {"path": "~/b"}}}
+        loaded = config.load(tomllib.loads(config.render(raw)))
+        self.assertEqual((loaded["max_parallel"], [loaded["projects"][name]["max_parallel"] for name in "ab"]), (5, [2, 0]))
+
     def test_the_settings_tabs_fixture_holds_the_decks_own_schema(self):
         fixture = Path(__file__).resolve().parents[1] / "vscode/test/fixtures/settings.json"
         self.assertEqual(json.loads(fixture.read_text(encoding="utf-8"))["schema"], config.schema_json())
@@ -339,7 +344,8 @@ class ConfigTest(DeckTest):
                    ("deck", "agents.gemini.command", "gemini", {}),
                    ("project", "sandbox_read", "~/x", {"project": "demo"}), ("project", "workflows.dev", "Bad; rm", {"project": "demo"}),
                    ("project", "test", "make", {"project": "ghost"}), ("project", "path", None, {"project": "demo"}),
-                   ("project", "max_parallel", 3, {"project": "demo"}), ("board_status", "merged", "X", {"board": "acme"}),
+                   ("project", "stage_minutes", 3, {"project": "demo"}), ("project", "max_parallel", 21, {"project": "demo"}),
+                   ("project", "max_parallel", -1, {"project": "demo"}), ("board_status", "merged", "X", {"board": "acme"}),
                    ("board_status", "shipped", "X", {}), ("everything", "port", 8771, {})]
         before = (config.HOME / "config.toml").read_text(encoding="utf-8")
         for scope, key, value, where in refused:

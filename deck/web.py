@@ -852,7 +852,7 @@ def reload(cfg):
             "restart": restart}
 BOARD_ROUTES = {"GET": ("/api/boards", "/api/board"),
                 "POST": ("/api/board/item", "/api/board/move", "/api/board/priority", "/api/board/area", "/api/board/run",
-                         "/api/board/run-ready", "/api/board/keep-going", "/api/board/spec")}
+                         "/api/board/run-ready", "/api/board/keep-going", "/api/board/spec", "/api/keep")}
 READY_MOST = 50  # the tickets one Run ready may name
 # Run ready starts no ticket after this long. One ticket may still take 120 s (a 60 s re-read, a 60 s GitHub
 # edit) once begun, so its answer comes by about 210 s; the extension waits 300 s for it.
@@ -1021,8 +1021,10 @@ def board_call(cfg, method, path, params, sent):
             # The deck answers such a board from its own copy while the sign-in may read it, so there is none.
             raise Answer(HTTPStatus.CONFLICT, {"error": str(problem), "unreadable": True}) from None
         # keep_going: the epics of this board switched on, with what Keep going last did in each.
+        # keep_projects: the projects switched on that start tickets from this board.
         # keep_skips: the items Keep going never starts, an issue that already had a deck task.
-        return shown | {"viewer": login, "keep_going": keep.on_board(key), "keep_skips": keep.skipped(cfg, shown["items"])}
+        return shown | {"viewer": login, "keep_going": keep.on_board(key), "keep_projects": keep.projects_on(key),
+                        "keep_skips": keep.skipped(cfg, shown["items"])}
     return BOARD_WRITES[path](cfg, sent)
 
 
@@ -1058,6 +1060,13 @@ def keep_going(cfg, sent):
     if not isinstance(sent.get("epic"), str) or not board.ITEM.fullmatch(sent["epic"]):
         raise Hold("epic is a board item id")
     return {"keep_going": keep.switch(cfg, sent["epic"], sent.get("on"))}
+
+
+def keep_project(cfg, sent):
+    """/api/keep: switch Keep going on or off for all the epics of a project."""
+    if not isinstance(sent.get("project"), str) or not config.NAME.fullmatch(sent["project"]):
+        raise Hold("project is the name of a deck project")
+    return {"keep_projects": keep.switch_project(cfg, sent["project"], sent.get("on"))}
 
 
 def write_spec(cfg, sent):
@@ -1109,7 +1118,7 @@ BOARD_WRITES = {"/api/board/item": new_item, "/api/board/move": move_card, "/api
                 "/api/board/run": lambda cfg, sent: run_card(cfg, sent.get("item"), sent.get("kind"), sent.get("takeover"),
                                                            sent.get("destination"), sent.get("offered")),
                 "/api/board/run-ready": lambda cfg, sent: run_ready(cfg, sent.get("epic"), sent.get("items")),
-                "/api/board/keep-going": keep_going, "/api/board/spec": write_spec}
+                "/api/board/keep-going": keep_going, "/api/board/spec": write_spec, "/api/keep": keep_project}
 
 
 class Answer(Exception):
