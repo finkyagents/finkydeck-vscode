@@ -4,6 +4,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- **Reject** now stops the task's lint run, tests or review, and frees its slot only once their processes are gone. Before,
+  tests that ran on their own, a lint run or a review went on after Reject, beside the next task. A process that cannot be
+  stopped is named in the rejected task's status, and keeps the slot until it ends. See
+  [Rejecting work under way](../docs/workflows.md#rejecting-work-under-way).
 - The deck can tell you outside VS Code when a task newly needs you: a question, a hold, work that is ready, a reply or an
   open pull request. Give it a webhook address with `python3 -m deck notify-url`, and it posts a small JSON body there, with
   no issue text, path or diff. Set `notify.digest_at` for a daily digest of what started, is held, waits and merged, and

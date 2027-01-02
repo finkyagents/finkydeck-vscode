@@ -41,7 +41,7 @@ kept.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `max_parallel` | `3` | Sessions, lint runs, test runs and reviews running at once. A session waiting for your answer holds no slot |
+| `max_parallel` | `3` | Sessions, lint runs, test runs and reviews running at once. A session waiting for your answer holds no slot. A rejected task holds its slot until [what it ran is gone](workflows.md#rejecting-work-under-way) |
 | `stop_at_percent` | `75` | No new work starts once a usage window is this full. Running sessions are never interrupted |
 | `stage_minutes` | `90` | A working session is stopped after this long; time spent waiting for you does not count |
 | `review_rounds` | `3` | Rounds of work, including the first, before failed tests or the reviewer's findings come to you. `3` allows two revisions automatically and `1` allows none. **Send back** always asks for one more round |

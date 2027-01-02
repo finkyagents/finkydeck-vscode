@@ -58,8 +58,9 @@ def uses_slot(task):
     nothing yet, so it holds none either. A session stopped at a usage limit keeps its slot: the deck
     wakes it once the limit resets, before any queued work starts in its place. One held before its wake gave
     its slot up, so Retry queues it for another (move). Tests that run beside a review use the task's slot,
-    also while that review waits or has failed and holds the task."""
-    return tests_beside(task) or (task["state"] in ACTIVE and not task.get("waiting") and not task.get("review_hold"))
+    also while that review waits or has failed and holds the task. So does what a rejected task left running."""
+    return (tests_beside(task) or (task["state"] in ACTIVE and not task.get("waiting") and not task.get("review_hold"))
+            or bool(left_running(task)))
 
 # research and dev run the deck's own brief, Codex review and Accept. A spec runs the project's spec
 # skill the same way, and a decision its decision skill, which first brings the owner a brief and
@@ -581,6 +582,47 @@ def tests_beside(task):
     return with_tests(task) and tools.running(tests_file(task))
 
 
+def stop_runs(task):
+    """Stop the round's lint run, tests and review, whichever of them run. What could not be stopped is kept on the task,
+    saved at once: it holds the slot whatever becomes of the rest of a Reject."""
+    left = left_running(task) + [command for command in task.pop("outlived", []) if tools.still_runs(command)]
+    for name, result in (("lint run", lint_file), ("tests", tests_file), ("review", review_file)):
+        left += [command | {"of": name} for command in tools.stop_run(result(task)) or []]
+    if left:
+        task["left_running"] = left
+        save(task)
+
+
+def stop_tests_beside(task):
+    """Stop the round's tests where they still run, before the task goes on without them; whether they did. What could not
+    be stopped is noted on the task, for a later Reject to count (stop_runs): by then another round's tests are asked for.
+    The note is saved at once, into the record as it was: the deck may end before the rest of this step is saved."""
+    left = tools.stop_run(tests_file(task))
+    if left:
+        task["outlived"] = task.get("outlived", []) + [command | {"of": "tests"} for command in left]
+        save(read(folder(task) / "task.json") | {"outlived": task["outlived"]})
+    return left is not None
+
+
+def left_running(task):
+    """The commands of the task's runs that stop_runs could not stop and that still run."""
+    return [command for command in task.get("left_running", []) if tools.still_runs(command)]
+
+
+def runs_on(task):
+    """Whether a command in left_running still runs; the task keeps no record of them once none does. A Reject that then
+    could not remove the worktree leaves the task in its state, and nothing may start beside them there."""
+    if left_running(task):
+        return True
+    task.pop("left_running", None)
+    return False
+
+
+def unstopped(task):
+    """What a rejected task says of the commands stop_runs could not stop, by the last pass; "" for none."""
+    return " and ".join(f"process group {command['pid']} of its {command['of']}" for command in task.get("left_running", []))
+
+
 # The text a task keeps that came from somewhere else: errors, what a session said and what you told it.
 # A session can print a secret it read from a repository's .env; none of these keeps it.
 SAID = ("reason", "asked", "asked_card", "last", "unblock_error", "review_hold", "rate_limited", "link_error", "resolve_error")
@@ -759,14 +801,16 @@ def next_id(root):
 def retire(cfg, now=None):
     """Remove the folders of tasks that finished more than keep_finished_days ago (0 keeps them all): their
     record, report, test output, reviews and the copy of its diff. A merged task still unblocking its
-    tickets stays, and so does one whose worktree is still on disk. Returns the ids removed. Under LOCK."""
+    tickets stays, and so does one whose worktree is still on disk or that holds a slot for what it left running.
+    Returns the ids removed. Under LOCK."""
     days = cfg.get("keep_finished_days", config.DEFAULTS["keep_finished_days"])
     if not days:
         return []
     now = time.time() if now is None else now
     root = config.HOME / "tasks"
     old = [task for task in load_all() if task["state"] in FINISHED and task.get("unblock") != "pending"
-           and now - task.get("updated", now) > days * 86400 and not work(task).exists()]
+           and now - task.get("updated", now) > days * 86400 and not work(task).exists()
+           and not task.get("left_running")]
     if not old:
         return []
     config.write_private(root / "last_id", f"{next_id(root) - 1}\n", replace=True)  # never through a link
@@ -2605,7 +2649,7 @@ def after_lint(cfg, task):
 def begin_beside(cfg, task):
     """Start the round's tests and its review together. A Retry can run a round again, on another commit: what an
     earlier attempt at it left goes first, so that neither result is taken for this commit's."""
-    tools.stop_tests(tests_file(task))
+    stop_tests_beside(task)
     for left in (tests_file(task), review_file(task)):
         left.unlink(missing_ok=True)
     for key in ("review", "tests"):  # and the summaries the task keeps of them
@@ -3351,7 +3395,7 @@ def end_tests(task):
     """For a round its review sends back: stop the tests that still run beside it. Returns what the revision's note says
     of them: that they were stopped, or how they failed."""
     result = tests_file(task)
-    if tools.stop_tests(result) or not result.is_file():
+    if stop_tests_beside(task) or not result.is_file():
         task.pop("tests", None)  # an earlier round's: this one has none
         task["tests_stopped"] = task["round"]
         return "\nThe deck stopped its test run on these commits when that review came in, so the tests have no result."
@@ -3547,7 +3591,8 @@ def tick(cfg, listing, hold=None, listed_at=None, labels=None, unread=()):
     for task in tasks:
         before = json.dumps(task, sort_keys=True)
         try:
-            move(cfg, task, run)
+            if not runs_on(task):
+                move(cfg, task, run)
         except (Hold, OSError, ValueError) as error:
             task.update(held_from=task["state"], state="held", reason=redact.redact(str(error)))
         if task["state"] != json.loads(before)["state"]:
@@ -4474,11 +4519,11 @@ def merge_pull(task, project, pull, message):
 
 
 def reject(cfg, task):
-    """Stop the work and remove the worktree. The branch stays, so nothing committed is lost."""
+    """Stop the work, and a lint run, tests or review under way, and remove the worktree. The branch stays, so nothing
+    committed is lost."""
     require(task, "queued", "working", "linting", "testing", "reviewing", "ready", "held", "answered")
     halt_stray(cfg, task)
-    if with_tests(task):
-        tools.stop_tests(tests_file(task))
+    stop_runs(task)
     # A session held before its wake was never stopped, and you may have attached to it since and told it to go on.
     # While it still works, its worktree stays.
     if task.get("session_id") and task.get("unwoken"):
