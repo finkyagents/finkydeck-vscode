@@ -132,6 +132,15 @@ GitHub, running a reviewer and landing the work. A stage skill keeps to them:
   first turn, while it has changed no file, and a `tickets` command's reply. Copilot runs with
   `--no-ask-user` and has no live question tool: in any other turn, a question it cannot settle goes in
   `DECK_REPORT.md`, which comes to the owner with the finished work.
+- **It settles a reversible choice itself, in the first round of a `dev` task.** The brief says to ask the owner
+  before work beyond the task, when an acceptance check cannot be met, and before a choice that touches security,
+  credentials, money or anything published or sent, that deletes data, or that is costly to undo. For any other choice
+  the session takes the option it would recommend, goes on, and lists it in `DECK_REPORT.md` under `## Decisions`: the
+  choice, the other option and why. The task page shows the section with the report, and **Send back** has a choice
+  changed. A revision round is given the list again, to keep in its new report. The brief has no such rule for:
+  - a `research`, `spec` or `decision` task;
+  - a ticket that had the `labels.guarded` label when it was run, or got it then because it runs in the private checkout;
+  - a task given an issue number in **New task**, as the deck does not read that issue's labels.
 - **It does the work in the session.** A subagent may search or read for it, but a turn that ends while a
   background subagent still works is collected as finished. It starts no reviewer of its own: the project's
   reviewer reads the branch once the session finishes.
@@ -381,7 +390,8 @@ the skill; when the project has a `test` command, it adds that the deck runs it 
 session finishes, and that a failure comes back to the session. With `workflows.dev` empty, the task runs
 the deck's own brief: tests first, then the change, and a report that ends with `## Assumptions` and
 `## Not checked`. With a skill or without, the brief asks for a report that opens with `## Why the change`,
-`## Special things to note` and `## Change outline`.
+`## Special things to note` and `## Change outline`, and, unless the ticket is guarded, for the choices the session
+made without the owner under `## Decisions` (see [The contract](#the-contract)).
 
 ### `spec`
 

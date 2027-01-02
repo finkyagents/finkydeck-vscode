@@ -4,6 +4,13 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- A development session now asks you less. In its first round it takes the option it would recommend on a choice that is
+  easy to undo, goes on, and lists the choice in its report under **Decisions**, for you to read before **Accept**. It
+  still asks about scope, security, credentials, money, anything published or sent, deleting data, and a choice that is
+  costly to undo. Guarded tickets, decisions, specs and research ask as before. See
+  [The contract](../docs/workflows.md#the-contract).
+- A question that Claude Code refused to show is no longer kept as your answer, and sessions are no longer told to ask in
+  a way that it may refuse. An option's shape now shows indented under it on the task page.
 - **Reject** now stops the task's lint run, tests or review, and frees its slot only once their processes are gone. Before,
   tests that ran on their own, a lint run or a review went on after Reject, beside the next task. A process that cannot be
   stopped is named in the rejected task's status, and keeps the slot until it ends. See

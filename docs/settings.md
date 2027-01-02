@@ -286,7 +286,7 @@ The labels the deck reads on issues and writes to them.
 | `labels.blocked` | `blocked` | An issue that waits on others; Run refuses it |
 | `labels.parked` | `parked` | An issue set aside; Run refuses it |
 | `labels.ready` | `ready-for-agent` | A ticket that is ready to start. The deck adds it to a blocked ticket after a merge, once the issues that its `**Blocked by:**` line and GitHub's own **Blocked by** links name have [all closed](board.md#what-the-deck-writes-to-github) |
-| `labels.guarded` | `guarded` | A ticket a person should start; Run ready and Keep going leave it to its own Run |
+| `labels.guarded` | `guarded` | A ticket a person should start; Run ready and Keep going leave it to its own Run, and [its session is not told to settle choices itself](workflows.md#the-contract) |
 | `labels.research` | `kind:research` | A research issue |
 | `labels.implementation` | `kind:implementation` | An implementation issue, run as development |
 | `labels.spike` | `kind:spike` | A spike, run as development |
@@ -390,8 +390,9 @@ the reviewer's findings, which can run on a cheaper model than the first).
 With no skill, a research or dev task's first round runs the deck's brief, which carries a whole
 workflow: a dev session writes the tests first, and either kind does its work in the session rather than
 in background subagents, starts no reviewer of its own, runs no production build, commits on the task's
-branch without pushing, and ends its report with `## Assumptions` and `## Not checked`. A revision round
-does only what its note asks and rewrites the report for the whole change: after failed tests, it fixes
+branch without pushing, and ends its report with `## Assumptions` and `## Not checked`. With a
+skill or without, a dev session [settles a reversible choice itself](workflows.md#the-contract) and lists it under
+`## Decisions`. A revision round does only what its note asks and rewrites the report for the whole change: after failed tests, it fixes
 the cause; after the reviewer's findings, the report ends with `## Reviewer's findings`, each finding and the
 commit that closes it or why it was not taken.
 
