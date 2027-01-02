@@ -392,9 +392,11 @@ A merge takes the state of another repository's issue from GitHub's link. So a t
 change it, when only its line names such an issue, when its line has an entry with no issue number, or when GitHub links an
 issue the deck cannot read. One whose last blocker you removed keeps it too, as it then names none.
 
-When GitHub does not answer for the links, no ticket moves. When a link still shows a closed issue of the repository as
-open, its ticket stays `blocked`, as the board would hold it back. After a merge the deck tries both again for
-`unblock_give_up_minutes`; `deck parents --close` says what failed and exits 1, so run it again.
+When GitHub does not answer for the links, no ticket moves. A ticket that could otherwise move also stays `blocked` while
+a link still shows a closed issue of the repository as open. The board can stop waiting on that issue sooner, as it goes by
+the issue's own card when that is newer than the link. After a merge the deck tries both again for
+`unblock_give_up_minutes`; `deck parents --close` says what failed and exits 1, so run it again. A link that is behind on a
+ticket something else still holds is neither reported nor tried again.
 
 For an issue of the ticket's own repository the merge asks GitHub, so it need not be on the board. Run ready
 [does need that](#run-ready-and-keep-going) of one only the line names: such a ticket gets the `ready` label and still shows

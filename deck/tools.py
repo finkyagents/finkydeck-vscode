@@ -591,7 +591,7 @@ def unblock(labels, repo, moved=None):
     """Move each blocked ticket whose blockers, on its line and among its links on GitHub, have all closed to the ready label, and
     each blocked decision whose research has all closed too to the owner's label (next_label, waits_on). Returns the numbers it moved, and
     adds each to `moved` as it goes, for a caller that gets a Hold instead. It raises one, after the others have moved, for a ticket whose
-    link still shows a closed issue as open: the board goes by that link, so the ticket waits for the next try. Only
+    link still shows a closed issue as open: the board can go by that link, so the ticket waits for the next try. Only
     tickets written by the repository's owner, members and collaborators are moved, the rule Run applies, since an issue's author can edit
     its lines. `labels` is the deck's [labels] setting; `repo` the project's repository."""
     from . import github, issue_board  # here, not at the top: both import this module
