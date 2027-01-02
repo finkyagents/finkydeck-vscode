@@ -461,7 +461,9 @@ class FakeTools:
             self.issue_states[number] = state = body.get("state", state.lower()).upper()
         item = (self.github.items if self.github else {}).get(f"PVTI_{number}")
         if state is None and method == "GET" and item:
-            return 200, {"number": number, "state": item["content"]["state"].lower(), "body": item["content"].get("body")}
+            content = item["content"]
+            return 200, {"number": number, "state": content["state"].lower(), "body": content.get("body"),
+                         "labels": content["labels"]["nodes"]}
         return (200, {"number": number, "state": state.lower()}) if state else (404, {"message": "Not Found"})
 
     def family_node(self, repo, number):

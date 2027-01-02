@@ -2398,6 +2398,36 @@ class TasksTest(ProjectTest):
                 kept.write_text(none, encoding="utf-8")
                 self.assertNotIn("## Decisions", self.briefs_of("dev", round=2))
 
+    def test_a_heading_inside_a_code_fence_does_not_end_the_choices(self):
+        tasks.folder({"id": 1}).mkdir(parents=True)
+        (tasks.folder({"id": 1}) / "report.md").write_text(
+            "## Decisions\n\n- A script:\n  ~~~~sh\n## Retry policy\n~~~\n## Still the script\n  ~~~~\n- After the block.\n\n"
+            "```\n## In the last block\n```\n- The last.\n## Assumptions\nNo locale.\n", encoding="utf-8")
+        brief = self.briefs_of("dev", round=2)
+        for words in ("Retry policy", "Still the script", "- After the block.", "In the last block", "- The last."):
+            self.assertIn(words, brief)
+        self.assertNotIn("No locale", brief)
+
+    def test_a_long_list_of_choices_reaches_the_revision_in_a_file_that_fits_no_command_line(self):
+        choices = "".join(f"- Choice {number}: JSON, not TOML.\n" for number in range(1200))
+        self.assertGreater(len(choices), 32_767)  # the most a command line holds on Windows
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        (tasks.work(task) / tasks.REPORT).write_text(f"# Add\n\n## Decisions\n\n{choices}", encoding="utf-8")
+        self.fake.verdicts = ["REVISE"]
+        while len(self.fake.launched) < 2:
+            task, = self.tick("done")
+        brief, handed = self.fake.launched[1]["prompt"], tasks.work(task) / "DECK_DECISIONS.md"
+        self.assertLess(len(brief), 32_767)
+        self.assertIn("DECK_DECISIONS.md", brief)
+        self.assertNotIn("Choice 7:", brief)
+        self.assertEqual(handed.read_text(encoding="utf-8"), choices.strip() + "\n")
+        self.edit(task, "two\n")
+        task, = self.tick("done")
+        self.assertFalse(handed.exists())
+        self.assertNotIn("DECK_DECISIONS.md", tools.git("ls-tree", "--name-only", task["head"], cwd=tasks.work(task)))
+
     def test_the_choices_in_a_report_reach_the_task_page_and_the_pull_request(self):
         decisions = "## Decisions\n\n- JSON, not TOML: the standard library writes it.\n"
         report = f"# Add the parser\n\n## Why the change\nConfig files need reading.\n\n{decisions}"
