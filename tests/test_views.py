@@ -1,6 +1,7 @@
 """The named views of a board: kept in a private file in the deck's home, each board's apart, within bounds,
 served over the API, and never sent to GitHub."""
 
+import contextlib
 import json
 import threading
 from unittest.mock import patch
@@ -199,6 +200,32 @@ class ViewsTest(ApiTest):
         for thread in threads:
             thread.join()
         self.assertEqual(sorted(self.names()), [f"View {index}" for index in range(8)])
+
+    def test_two_decks_on_one_home_keep_each_others_views(self):
+        # Two processes share no LOCK: only what both take in the home keeps the second from reading the file before
+        # the first has written it.
+        read, second_saved = threading.Event(), threading.Event()
+        load = views.load
+
+        def slow_load():
+            found = load()
+            if threading.current_thread() is first:
+                read.set()
+                second_saved.wait(0.5)  # it never gets there while the first holds the file
+            return found
+
+        def save_second():
+            views.save("acme/1", "Art", STATE)
+            second_saved.set()
+        first = threading.Thread(target=views.save, args=("acme/1", "Docs", STATE))
+        second = threading.Thread(target=save_second)
+        with patch("deck.views.LOCK", contextlib.nullcontext()), patch("deck.views.load", slow_load):
+            first.start()
+            self.assertTrue(read.wait(10))
+            second.start()
+            first.join()
+            second.join()
+        self.assertEqual(self.names(), ["Docs", "Art"])
 
     def test_a_change_is_an_event_of_its_own_board_alone(self):
         view = self.saved("Docs")
