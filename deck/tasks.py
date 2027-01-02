@@ -149,9 +149,6 @@ def take_report(cfg, task):
     files. Returns take_proposals' answer for research, and None for other work, which has no list."""
     tree = open_work(cfg, task)
     try:
-        # Before anything is staged, as it is in no commit, and before the report is taken: a task held here still has
-        # its report in the worktree, so Retry collects the work rather than running the session again.
-        drop_choices(task, tree)
         if keep_report(task, tree):
             system.unlink_in(REPORT, tree)
         return take_proposals(cfg, task, tree) if task["kind"] == "research" else None
@@ -1403,7 +1400,8 @@ DECIDES = f"""
   `## Decisions`: the choice, the other option and why. Write "None." there when there is nothing."""
 DECISIONS = re.compile(r"## Decisions[ \t]*")
 FENCE = re.compile(r"[ \t]*(`{3,}(?=[^`]*$)|~{3,})")  # a line that opens or closes a code block
-LIST_ITEM = re.compile(r" *(?:[-*+]|[0-9]{1,9}[.)]) {1,4}(?=\S)")  # up to where the item's text starts
+# A list item's marker, then up to where its text starts on that line, or nothing when the text starts below it.
+LIST_ITEM = re.compile(r"( *(?:[-*+]|[0-9]{1,9}[.)]))(?: {1,4}(?=\S)| *$)")
 # The most characters of earlier choices a brief quotes, where it quotes them at all (see in_brief).
 QUOTED_MOST = 4_000
 
@@ -1425,7 +1423,8 @@ def marked_lines(text):
             while items and indent < items[-1]:
                 items.pop()
             if item := LIST_ITEM.match(columns):
-                items.append(item.end())
+                # Under a marker with no text, the item's text starts one column past it.
+                items.append(item.end() if item.end() < len(columns) else len(item[1]) + 1)
             elif mark and indent <= (items[-1] if items else 0) + 3:
                 fence, base = mark[1], items[-1] if items else 0
 
@@ -1465,64 +1464,23 @@ def decides(task):
     keep = "Keep them under `## Decisions` in the new report,\n  each as it stands after this round"
     if in_brief(listed):
         return f"\n- An earlier round made the choices below without the owner. {keep}:{quote_note(listed)}"
-    return (f"\n- An earlier round made choices without the owner. Read them in {task['choices_file']} at the top of the worktree,"
-            f"\n  and leave that file uncommitted. {keep}.")
+    return (f"\n- An earlier round made choices without the owner. Read them with `git show {task['choices_object']}`."
+            f"\n  {keep}.")
 
 
 def hand_choices(cfg, task):
-    """Write a revision round's list of earlier choices into its worktree, when the brief does not carry it, in place of
-    the file an earlier session was given. Each file gets a new name and is only ever created, never written over, so the
-    deck replaces and removes no file of the project's."""
+    """Store a revision round's list of earlier choices for its session, when the brief does not carry it, as an object
+    of the repository that no branch holds. So the deck puts no file in the worktree, where a commit could take one and
+    removing it could remove a file put in its place, and saves nothing before the session is launched."""
     listed = choices(task) if task["kind"] == "dev" and revising(task) else ""
-    wanted = bool(listed) and not in_brief(listed)
-    if not wanted and not task.get("choices_file"):
+    if not listed or in_brief(listed):
         return
-    tree = open_work(cfg, task)
+    kept = folder(task).absolute() / "choices.md"
     try:
-        drop_choices(task, tree)
-        if wanted:
-            write_choices(task, tree, listed)
-    finally:
-        system.close_folder(tree)
-
-
-def write_choices(task, tree, listed):
-    name = f"DECK_DECISIONS-{secrets.token_hex(4)}.md"
-    try:
-        handle = system.open_no_follow(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=tree)
-        with os.fdopen(handle, "w", encoding="utf-8", newline="") as file:
-            # Recorded only once the deck has created it, so that the name of a file it did not make is never one it
-            # removes, and before anything is in it.
-            task["choices_file"], task["choices_id"] = name, system.identity(handle)
-            save(task)
-            file.write(f"{listed}\n")
-    except FileExistsError as error:
-        raise Hold(f"The worktree has a {name} already; Retry picks another name") from error
+        kept.write_text(f"{listed}\n", encoding="utf-8", newline="")
     except OSError as error:
-        raise Hold(f"The deck could not write {name} in the worktree: {error}") from error
-
-
-def drop_choices(task, tree):
-    """Remove the list of choices the deck wrote into the worktree open as `tree`, and forget its name, which is the
-    project's to use from then on. One that cannot be removed, or another file put in its place, holds the task, so
-    that no commit takes it."""
-    if not (name := task.get("choices_file")):
-        return
-    try:
-        handle = system.open_no_follow(name, os.O_RDONLY | system.NO_WAIT, dir_fd=tree)
-        try:
-            found = system.identity(handle)
-        finally:
-            os.close(handle)
-        if found != task.get("choices_id"):
-            raise Hold(f"{name} in the worktree is not the file the deck wrote there; move it away, then Retry")
-        system.unlink_in(name, tree)
-    except FileNotFoundError:
-        pass
-    except OSError as error:
-        raise Hold(f"The deck could not remove {name} from the worktree: {error}") from error
-    del task["choices_file"]
-    task.pop("choices_id", None)
+        raise Hold(f"The deck could not keep the earlier choices for the session: {error}") from error
+    task["choices_object"] = tree_git(cfg, task, "hash-object", "-w", "--no-filters", str(kept), tree=False).strip()
 
 
 # What a revision round's session is told in place of "do the task": the task is done, and a session
@@ -2717,12 +2675,11 @@ def finish_turn(cfg, task):
 
 def collect_report(cfg, task):
     """Collect the report of a session that did not finish its turn. When that fails (the report is too
-    large, say, or no file changed), the next Retry runs a new session instead of trying again. While the deck's
-    list of choices is still in the worktree, nothing was collected, and Retry collects again."""
+    large, say, or no file changed), the next Retry runs a new session instead of trying again."""
     try:
         finish_turn(cfg, task)
     except Hold:
-        task["collect" if task.get("choices_file") else "uncollected"] = True
+        task["uncollected"] = True
         raise
 
 
@@ -4727,7 +4684,7 @@ def retry(cfg, task):
         task["state"] = "queued"  # its session still waits at the usage limit: woken once a slot is free (move)
     elif task.get("held_from") == "reviewing":
         begin_review(cfg, task)
-    elif task.get("collect") or (task.get("held_from") == "working" and reported(task) and not task.get("uncollected")):
+    elif task.get("held_from") == "working" and reported(task) and not task.get("uncollected"):
         # The session wrote its report before it was held (stopped at stage_minutes, say): its work is
         # done, so it is collected rather than run again. The session is stopped first, in case you
         # attached to it since, so nothing writes to the worktree while it is tested and reviewed.
