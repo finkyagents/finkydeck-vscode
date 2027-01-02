@@ -649,11 +649,14 @@ test("Escape closes the filters from Clear filters or a card, not while it close
   assert.equal(board.seen().open[0], "true");
 });
 
+// The checkboxes of Status and Stands, which every board with a Status field has.
+const always = ["filter-status-Backlog", "filter-status-", ...["ready", "blocked", "parked", "guarded", "owner", "untriaged"].map((stands) => `filter-stands-${stands}`)];
+
 test("a filter the board offers no choice for is absent and hides no card, and its selection applies again where there is one", async (t) => {
   const bare = { ...soloBoard(privateRow(5, "Plain"), privateRow(6, "Simple")), project: { key: "solo/5", title: "Bare", repos: ["solo/notes"] } };
   const saved = { priority: "High", milestone: "Beta" };
   const board = await filtering(t, (route) => (route.endsWith("number=5") ? bare : filterBoard), { filter: { milestone: "Beta" } });
-  assert.deepEqual(board.keys("filter-"), ["filter-assignee", "filter-priority-High", "filter-priority-Low", "filter-priority-",
+  assert.deepEqual(board.keys("filter-"), ["filter-assignee", ...always, "filter-priority-High", "filter-priority-Low", "filter-priority-",
                                                "filter-milestone-1.0", "filter-milestone-Beta", "filter-milestone-"]);
   assert.deepEqual(board.seen().cards, [1, 2, 4]);
   await board.host.send("solo/4", { command: "filter", filter: saved });
@@ -663,7 +666,7 @@ test("a filter the board offers no choice for is absent and hides no card, and i
   board.at("board-pick").value = "solo/5";
   board.at("board-pick").on.change();
   await board.settle();
-  assert.deepEqual(board.keys("filter-"), ["filter-assignee"]);
+  assert.deepEqual(board.keys("filter-"), ["filter-assignee", ...always]);
   assert.deepEqual(board.seen(), { cards: [5, 6], count: "2", applied: [], button: "Filters", open: ["false", false] });
   assert.equal(board.at("aside").parent.textContent.trim().replace(/\s+/g, " "), 'This board has no priorities, so the priority filter is set aside: "High". '
     + 'This board has no milestones, so the milestone filter is set aside: "Beta". Remove from the filters');
@@ -807,6 +810,53 @@ test("Clear filters leaves View's choices, and a filter leaves Show done as it w
 test("the line of finished epics stays while the filter names only an epic that left the board", async (t) => {
   const folded = async (/** @type {string} */ epic) => (await filtering(t, () => finishedWork(), { filter: { group: "epic", epic } })).at("lanes-finished")?.textContent.trim();
   assert.deepEqual([await folded("solo/notes#99"), await folded("solo/notes#2")], ["Show", undefined]);
+});
+
+// Tickets in two columns, two of them with an issue type.
+const standsFlow = (/** @type {string} */ state, more = {}) => ({ flow: { state, guarded: false, needs_owner: false, blockers: [], untracked: [], ...more } });
+const standsBoard = { ...filterBoard, fields: { status: { options: [{ id: "s0", name: "Backlog" }, { id: "s1", name: "In progress" }] } },
+  items: [{ ...privateRow(1, "Draw the map"), ...standsFlow("ready"), issue_type: "Bug" },
+          { ...privateRow(2, "Light the map"), ...standsFlow("ready", { blockers: [{ number: 1, state: "OPEN" }] }), issue_type: "Feature" },
+          { ...privateRow(3, "Name the map"), ...standsFlow("", { needs_owner: true }), status: "In progress", status_id: "s1" }] };
+
+test("Status, Stands and Type are ticked with the others, each tick has its chip, and Clear filters empties all three", async (t) => {
+  const board = await filtering(t, () => standsBoard, { filter: { kind: [], milestone: "" } });
+  await board.press("filters");
+  assert.deepEqual([board.seen().cards, board.keys("filter-type-")], [[1, 2, 3], ["filter-type-Bug", "filter-type-Feature", "filter-type-"]]);
+  await board.choose("stands", "blocked");
+  assert.deepEqual([board.seen().cards, board.seen().applied], [[2], ["Stands: Blocked"]], "labelled ready, but #1 is still open");
+  await board.choose("stands", "owner");
+  await board.choose("status", "In progress");
+  assert.deepEqual([board.seen().cards, board.seen().applied], [[3], ["Status: In progress", "Stands: Blocked", "Stands: Waits for the owner"]]);
+  assert.deepEqual(columnsOf(board), ["Backlog, 0 cards", "In progress, 1 card"]);
+  await board.choose("type", "");
+  assert.deepEqual([board.seen().cards, board.seen().button, board.seen().applied.at(-1)], [[3], "Filters 4", "Type: No type"]);
+  await board.press("filters-clear");
+  const held = board.state().filter;
+  assert.deepEqual([board.seen().cards, ...["status", "stands", "type"].map((key) => [...held[key]])], [[1, 2, 3], [], [], []]);
+});
+
+test("a Status or a type that the board lacks is set aside by name", async (t) => {
+  const saved = { filter: { status: ["Shipped"], type: ["Chore"] } };
+  const board = await filtering(t, () => ({ ...standsBoard, partial: true }), saved);
+  assert.match(board.at("aside").parent.textContent, /^This board has no status named "Shipped" now.*The cards read so far have no type named "Chore" now/);
+  const plain = await filtering(t, () => ({ ...filterBoard, fields: {} }), saved);
+  assert.match(plain.at("aside").parent.textContent, /^This board has no Status field, so the status filter is set aside: "Shipped"\. This board has no issue types, so the type filter is set aside: "Chore"\./);
+});
+
+test("a card that leaves the ticked columns, places or types hands the focus to Filters", async (t) => {
+  for (const [filter, change] of /** @type {[any, any][]} */ ([[{ status: ["Backlog"] }, { status: "In progress", status_id: "s1" }], [{ stands: ["ready"] }, standsFlow("parked")],
+                                                               [{ type: ["Bug"] }, { issue_type: "Feature" }]])) {
+    const answer = structuredClone(standsBoard);
+    // Another card keeps the type, so the filter stays in force once the first one leaves it.
+    Object.assign(answer.items[2], { issue_type: "Bug" });
+    const board = await filtering(t, () => answer, { filter });
+    board.at("card-PVTI_1").focus();
+    Object.assign(answer.items[0], change);
+    board.host.boardChanged("solo/4");
+    await board.settle();
+    assert.deepEqual([board.seen().cards.includes(1), focused], [false, board.at("filters")]);
+  }
 });
 
 test("a card given a priority the filter leaves out hands the focus to Filters", async (t) => {
@@ -1063,7 +1113,7 @@ const epicRows = [{ ...privateRow(1, "Engine"), state: "OPEN", sub: { total: 3, 
 // That board's tab, with the questions it asked, what it posted, and `now`: what the deck answers next, and whether a question is agreed to.
 async function epicTab(/** @type {any} */ t, /** @type {any[]} */ rows, /** @type {any} */ filter = {}) {
   /** @type {any} */
-  const now = { rows, keep: {}, skips: [], press: true, hold: null };
+  const now = { rows, keep: {}, skips: [], press: true, hold: null, write: null };
   const asked = /** @type {string[]} */ ([]), sent = /** @type {any[]} */ ([]);
   Object.assign(vscode, { ProgressLocation: {} });
   Object.assign(vscode.window, {
@@ -1076,8 +1126,9 @@ async function epicTab(/** @type {any} */ t, /** @type {any[]} */ rows, /** @typ
   });
   const shown = tab("solo/4", async (method, route, body) => {
     if (route === "/api/boards") return { boards: [], problems: [] };
-    if (method === "GET") return structuredClone({ ...soloBoard(...now.rows), keep_going: now.keep, keep_skips: now.skips });
+    if (method === "GET") return structuredClone({ ...soloBoard(...now.rows), ...(now.fields ? { fields: now.fields } : {}), keep_going: now.keep, keep_skips: now.skips });
     sent.push([route, body]);
+    if (route === "/api/board/move") await now.write;
     return { started: (body.items || []).map((/** @type {string} */ item) => ({ issue: Number(item.slice(5)) })), skipped: [] };
   }, { filter });
   t.after(shown.dispose);
@@ -1086,7 +1137,7 @@ async function epicTab(/** @type {any} */ t, /** @type {any[]} */ rows, /** @typ
   const press = async (/** @type {string} */ key) => { at(key).on.click(click); await shown.settle(); };
   const update = async (/** @type {any} */ change) => { Object.assign(now, change); shown.host.boardChanged("solo/4"); await shown.settle(); };
   const drawer = () => shown.root.within().find((node) => node.attributes.class === "drawer")?.textContent.replace(/\s+/g, " ") || "";
-  return { now, asked, sent, at, press, update, drawer, root: shown.root, settle: shown.settle };
+  return { now, asked, sent, at, press, update, drawer, host: shown.host, root: shown.root, settle: shown.settle };
 }
 
 test("a blocker GitHub links that the deck cannot read is not said to be work with no ticket", async (t) => {
@@ -1220,6 +1271,23 @@ test("a batch too long for its question is listed whole in the drawer before any
       assert.equal(board.asked.length, 1, `${place} ${action}`);
       assert.equal(board.sent.length, 1);
     }
+  }
+});
+
+test("a batch asked for while a move is on its way says the filter hides the moved ticket, as the board does", async (t) => {
+  const rows = epicRows.map((row) => ({ ...row, status: "Backlog", status_id: "s0" }));
+  for (const action of ["run", "keep"]) {
+    const board = await epicTab(t, rows, { stands: ["ready"] });
+    const fields = { status: { options: [{ id: "s0", name: "Backlog" }, { id: "s1", name: "Done" }] } };
+    await board.update({ fields });
+    Object.assign(board.now, { write: new Promise(() => {}) });
+    board.host.send("solo/4", { command: "move", item: "PVTI_2", status_id: "s1" });
+    await board.settle();
+    assert.equal(board.at("card-PVTI_2"), null);
+    for (const key of ["card-PVTI_3", "drawer-parent"]) await board.press(key);
+    await board.press(`drawer-${action}-PVTI_1`);
+    assert.match(board.asked[0], /#2 Art \(hidden by the filter\b/, action);
+    assert.doesNotMatch(board.asked[0], /#3 Docs \(hidden/, action);
   }
 });
 

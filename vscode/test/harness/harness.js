@@ -9,7 +9,7 @@
 // ?task= shows another of the made-up tasks on the task page, by its number or one of held, answered, merged and gone
 // (a question whose session is gone), ?modal=cancel answers modals with Cancel and ?move=fail, ?priority=fail and ?area=fail refuse those board writes (the last also a new issue's area).
 // ?wait=<ms> is how long a board write takes, long enough to pick the other board meanwhile.
-// ?areas=1 shows a board with an area field, ?cards=2000 a made-up one of that many cards, ?stale=1 a board GitHub no
+// ?areas=1 shows a board with an area field, ?types=1 one with issue types on some cards, ?cards=2000 a made-up one of that many cards, ?stale=1 a board GitHub no
 // longer answers for, and
 // ?state=<JSON> opens a view with the state VS Code kept for it (window.harness.state() gives it). window.harness.setTask(39, { needs_you: false }) changes a task under a board or the sidebar.
 // Every message the view sends is kept in window.harness.sent; VS Code's notices and modals show as a box
@@ -229,9 +229,9 @@
     card(18, "Add rate limiting to the public API", "review", { parent: epicA, priority: "High", assignees: ["you"], size: "M", prs: [{ number: 90, state: "OPEN", url: "https://github.com/acme/app/pull/90" }], flow: flow("ready"), more: { task: { id: 39, state: "ready" }, actions: ["move", "priority"] } }),
     card(21, "Move the settings page to the new layout", "progress", { priority: "Medium", assignees: ["you", "kim-l"], more: { task: { id: 42, state: "working" }, actions: ["move", "priority"] } }),
     card(23, "Show the invoice history", "ready", { parent: epicB, priority: "High", milestone: "Beta" }),
-    card(24, "Should trials need a card up front?", "ready", { labels: ["kind:decision"], parent: epicB, priority: "Urgent", decision: true, milestone: "Beta" }),
+    card(24, "Should trials need a card up front?", "ready", { labels: ["kind:decision"], parent: epicB, priority: "Urgent", decision: true, milestone: "Beta", flow: flow("", { needs_owner: true, why: "Issue #24 is not labelled ready-for-agent" }) }),
     card(25, "Explain the proration rules in the docs", "backlog", { labels: ["kind:research"], parent: epicB, priority: "Low" }),
-    card(26, "Export the account data as CSV", "backlog", { priority: "Medium", milestone: "Beta", size: "S" }),
+    card(26, "Export the account data as CSV", "backlog", { priority: "Medium", milestone: "Beta", size: "S", labels: ["kind:implementation", "parked"], flow: flow("parked", { why: "Issue #26 is blocked or parked" }) }),
     // acme/site#3 is another epic than acme/app#3: the board keys an epic by its repository and number.
     card(3, "Marketing site refresh", "ready", { repo: "acme/site", labels: ["kind:research"], sub: { total: 1, completed: 0 }, more: { actions: ["move", "priority"] } }),
     card(27, "Rename the marketing site footer links", "backlog", { repo: "acme/site", priority: "Low",
@@ -262,6 +262,8 @@
       Object.assign(row, { area: option ? option.name : null, area_id: option ? option.id : null });
     }
   }
+  // ?types=1: issue types on some cards, as a personal account's board reads them.
+  if (params.has("types")) for (const row of rows) row.issue_type = row.sub.total ? null : ["Bug", "Feature", null][row.number % 3];
   if (variant === "empty") rows = []; // a new board: its columns, no cards
   // ?done=<name>: the completed column under another name, as a board and [board_status] can have it.
   const doneStatus = params.get("done") || "Done";
@@ -307,16 +309,18 @@
 
   // A queued task says why it waits itself, as in the deck's state.
   const badges = () => model.boardBadges(rows, state.tasks.map((t) => (t.state === "queued" ? { ...t, queue_reason: state.runner.queue_reason } : t)));
+  // The rows as the board draws them, each write on its way shown as chosen.
+  const shownRows = (worked) => model.workedRows(rows, worked).map((r) => {
+    const lite = { ...r, body: undefined, kind: model.cardKind(r) };
+    for (const field of ["status", "priority", "area"]) {
+      const id = pending.get(`${field} ${r.item}`);
+      if (id !== undefined) Object.assign(lite, { [`${field}_id`]: id, [field]: nameOf(field, id) });
+    }
+    return lite;
+  });
   function postBoard() {
     const worked = badges();
-    const shown = model.workedRows(rows, worked).map((r) => {
-      const lite = { ...r, body: undefined, kind: model.cardKind(r) };
-      for (const field of ["status", "priority", "area"]) {
-        const id = pending.get(`${field} ${r.item}`);
-        if (id !== undefined) Object.assign(lite, { [`${field}_id`]: id, [field]: nameOf(field, id) });
-      }
-      return lite;
-    });
+    const shown = shownRows(worked);
     const laid = model.boardView(shown, filter, { fields, viewer: harness.viewer || "you", doneStatus, badges: worked, keep: areaSet, board: project.key, partial: boardPartial === true });
     filter = laid.filter;
     toView({
@@ -381,7 +385,7 @@
   }
 
   // What a message is checked against, and a move's notice.
-  const known = () => ({ rows: model.workedRows(rows, badges()), fields, boards: boardsAnswer, key: project.key, repos: model.createRepos(project, state.projects), hidden: boardHidden, filter,
+  const known = () => ({ rows: model.workedRows(rows, badges()), shown: shownRows(badges()), doneStatus, fields, boards: boardsAnswer, key: project.key, repos: model.createRepos(project, state.projects), hidden: boardHidden, filter,
                          viewer: harness.viewer || "you", queued: queuedStatus });
 
   // `waits`: the question before a run waits for your choice.
@@ -422,7 +426,7 @@
         return notice(model.boardReadySummary({ started: message.tickets.map((t) => ({ issue: t.number })), skipped: [] }).text);
       }
       case "keepGoing": {
-        if (message.on && await notice(model.keepGoingConfirm(message.row, 3, "", model.epicRun(message.row, { rows, fields, filter, viewer: harness.viewer || "you" })), ["Keep going"], true) !== "Keep going") return undefined;
+        if (message.on && await notice(model.keepGoingConfirm(message.row, 3, "", model.epicRun(message.row, known())), ["Keep going"], true) !== "Keep going") return undefined;
         if (message.on) keepGoing[message.row.item] = { since: NOW, log: [{ at: NOW - 30, text: "Started #29 as task #50" }] };
         else delete keepGoing[message.row.item];
         postBoard();

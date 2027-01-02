@@ -28,6 +28,8 @@
   const counted = (n) => (shown.partial ? `${n}+` : String(n));
   const BADGE_ICON = { run: "circle-filled", ask: "question", good: "check", idle: "clock" };
   const KIND_NAMES = { research: "Research", implementation: "Implementation", decision: "Decision", epic: "Epic" };
+  // model.STANDS, as the Stands filter names them.
+  const STAND_NAMES = { ready: "Ready", blocked: "Blocked", parked: "Parked", guarded: "Guarded", owner: "Waits for the owner", untriaged: "Not triaged" };
 
   const filter = () => asked || (shown ? shown.view.filter : load().filter || {});
 
@@ -684,12 +686,16 @@
   const chosen = (key) => [filter()[key] || []].flat();
 
   // The filters that take several values, in their order under Filters, by what the board is said to have none of.
-  const LISTS = { kind: "kinds", priority: "priorities", milestone: "milestones", epic: "epics", area: "area field" };
+  const LISTS = { status: "Status field", stands: "places", kind: "kinds", type: "issue types", priority: "priorities", milestone: "milestones", epic: "epics", area: "area field" };
+  // Those whose values are the options of a field of the board; the others' are known from the cards that were read.
+  const FIELD_LISTS = ["status", "priority", "area"];
 
-  // What this board has to choose from in one of them, "" last for the cards with none. Empty where it is not offered.
+  // What this board has to choose from in one of them, "" last for the cards with none, which Stands does not have.
+  // Empty where it is not offered.
   function offers(key) {
     const { values, area } = shown.view;
     const own = key === "epic" ? values.epic.map((e) => e.key) : values[key];
+    if (key === "stands") return own;
     return own.length || (key === "area" && area) ? [...own, ""] : [];
   }
 
@@ -705,6 +711,7 @@
   function valueName(key, value) {
     const { values } = shown.view;
     if (key === "kind" && value) return KIND_NAMES[value] || value;
+    if (key === "stands") return STAND_NAMES[value] || value;
     const epic = key === "epic" && values.epic.find((e) => e.key === value);
     if (value) return epic ? `${epic.label} ${epic.title}` : value;
     // The page shows a run of spaces as one, so names that differ only there look the same.
@@ -764,8 +771,7 @@
       const gone = aside(key);
       if (!gone.length) return "";
       const names = gone.map((value) => (value ? `"${valueName(key, value)}"` : valueName(key, value)));
-      // The board's fields name every area and priority; the others are known from the cards that were read.
-      const lacks = shown.partial && key !== "area" && key !== "priority" ? "The cards read so far have no" : "This board has no";
+      const lacks = shown.partial && !FIELD_LISTS.includes(key) ? "The cards read so far have no" : "This board has no";
       return !offers(key).length ? `${lacks} ${LISTS[key]}, so the ${key} filter is set aside: ${names.join(", ")}. `
         : `${lacks} ${key} named ${names.join(" or ")} now, so the filter leaves ${gone.length === 1 ? "it" : "them"} out. `;
     };
@@ -908,7 +914,7 @@
     const clear = f.q || f.needs || applied.length || anyAside() ? keyed(button("Clear filters", () => {
       focusOn("filters");
       clearTimeout(typing);
-      setFilter({ q: "", assignee: "", kind: [], priority: [], area: [], milestone: [], epic: [], needs: false });
+      setFilter({ q: "", assignee: "", ...Object.fromEntries(Object.keys(LISTS).map((key) => [key, []])), needs: false });
     }, { kind: "link" }), "filters-clear") : null;
     const synced = el("span", { title: shown.error || (shown.synced ? `Read from GitHub ${fullTime(shown.synced)}` : ""), "data-stale": shown.stale || null },
       shown.stale ? `Stale${shown.error ? `: ${shown.error}` : ""}` : shown.synced ? `Synced ${relTime(shown.synced)}` : "");
@@ -1184,10 +1190,10 @@
       root.setAttribute("aria-busy", "false");
       // A drawer's control that is gone, such as a run once its task began, leaves the keyboard on More. A card that
       // no longer needs you, on a board of those alone, leaves it on that toggle; one that went to a hidden column, on
-      // View; one that went to a collapsed band, on that band's toggle; and one given an area or a priority the filter
-      // leaves out, on Filters.
+      // View; one that went to a collapsed band, on that band's toggle; and one that the filter
+      // leaves out since it moved, started or was given another type, area or priority, on Filters.
     }, { otherwise: (node) => (String(node.dataset.key || "").startsWith("drawer-") && (at("drawer-more") || document.getElementById("drawer-close")))
-      || bandToggle(String(node.dataset.key || "").replace(/^card-/, "")) || (filter().needs ? at("needs") : doneHidden() ? at("view") : chosen("area").length || chosen("priority").length ? at("filters") : null) });
+      || bandToggle(String(node.dataset.key || "").replace(/^card-/, "")) || (filter().needs ? at("needs") : doneHidden() ? at("view") : [...FIELD_LISTS, "stands", "type"].some((key) => chosen(key).length) ? at("filters") : null) });
     settleMenu();
   }
 

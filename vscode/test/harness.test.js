@@ -59,6 +59,47 @@ test("a saved board that names no area field has none, whatever the harness was 
   }
 });
 
+test("the harness has a ticket in each place the Stands filter names, and issue types only when asked for them", async () => {
+  const { toView, send } = page("board", "?types=1");
+  const last = () => toView.filter((/** @type {any} */ m) => m.command === "board").at(-1).view;
+  send({ command: "ready", filter: {} });
+  await until(() => toView.length);
+  assert.deepEqual(Array.from(last().values.type), ["Bug", "Feature"]);
+  for (const stands of Array.from(last().values.stands)) {
+    const before = toView.length;
+    send({ command: "filter", filter: { stands: [stands] } });
+    await until(() => toView.length > before);
+    assert.ok(last().shown > 0 && last().shown < last().total, String(stands));
+  }
+  const plain = page("board");
+  plain.send({ command: "ready", filter: {} });
+  await until(() => plain.toView.length);
+  assert.equal(plain.toView.at(-1).view.values.type.length, 0);
+});
+
+test("the harness's Run ready and Keep going say the filter hides a ticket that a move has finished", async () => {
+  for (const search of ["?done=Shipped", "?done=Shipped&wait=60000"]) {
+    const { toView, harness, send } = page("board", search);
+    const views = () => toView.filter((/** @type {any} */ m) => m.command === "board");
+    send({ command: "ready", filter: {} });
+    await until(() => views().length);
+    const first = views()[0];
+    const cards = Object.values(first.view.cards);
+    const moved = cards.find((/** @type {any} */ c) => c.number === 29);
+    const epic = cards.find((/** @type {any} */ c) => c.sub.total && c.number === moved.parent.number && c.repo === moved.repo);
+    send({ command: "move", item: moved.item, status_id: first.fields.status.find((/** @type {any} */ o) => o.name === "Shipped").id });
+    await until(() => (search.includes("wait") ? views().length > 1 : harness.notices.length));
+    send({ command: "filter", filter: { stands: ["ready"] } });
+    await until(() => views().at(-1).view.filter.stands.length);
+    for (const message of [{ command: "keepGoing", on: true }, { command: "runReady" }]) { // Run ready last: it queues the tickets
+      const before = harness.notices.length;
+      send({ ...message, item: epic.item });
+      await until(() => harness.notices.length > before);
+      assert.match(harness.notices[before]?.text || "", /#29 [^\n]*hidden by the filter/, `${search} ${message.command}`);
+    }
+  }
+});
+
 test("the harness moves a card to No status and acknowledges the move", async () => {
   const { toView, harness, send } = page("board");
   send({ command: "move", item: "PVTI_1", status_id: null });
