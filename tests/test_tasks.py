@@ -2528,6 +2528,11 @@ class TasksTest(ProjectTest):
         self.assertEqual((task["state"], task["choices_file"]), ("held", name))
         self.assertIn(name, task["reason"])
         self.assertEqual(tools.git("rev-parse", "HEAD", cwd=tasks.work(task)).strip(), head)
+        tasks.retry(self.cfg, task)
+        tasks.save(task)
+        task, = self.tick("done")
+        self.assertEqual((len(self.fake.launched), "choices_file" in task), (2, False))  # collected, by no new session
+        self.assertNotIn(name, tools.git("ls-tree", "--name-only", task["head"], cwd=tasks.work(task)))
 
     def test_the_choices_in_a_report_reach_the_task_page_and_the_pull_request(self):
         decisions = "## Decisions\n\n- JSON, not TOML: the standard library writes it.\n"

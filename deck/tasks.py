@@ -149,9 +149,9 @@ def take_report(cfg, task):
     files. Returns take_proposals' answer for research, and None for other work, which has no list."""
     tree = open_work(cfg, task)
     try:
-        if task.get("choices_file"):
-            with contextlib.suppress(OSError):  # gone already, as a rule
-                system.unlink_in(task["choices_file"], tree)  # it is in no commit
+        # Before anything is staged, as it is in no commit, and before the report is taken: a task held here still has
+        # its report in the worktree, so Retry collects the work rather than running the session again.
+        drop_choices(task, tree)
         if keep_report(task, tree):
             system.unlink_in(REPORT, tree)
         return take_proposals(cfg, task, tree) if task["kind"] == "research" else None
@@ -1403,28 +1403,41 @@ DECIDES = f"""
   `## Decisions`: the choice, the other option and why. Write "None." there when there is nothing."""
 DECISIONS = re.compile(r"## Decisions[ \t]*")
 FENCE = re.compile(r"[ \t]*(`{3,}(?=[^`]*$)|~{3,})")  # a line that opens or closes a code block
+LIST_ITEM = re.compile(r" *(?:[-*+]|[0-9]{1,9}[.)]) {1,4}(?=\S)")  # up to where the item's text starts
 # The most characters of earlier choices a brief quotes, where it quotes them at all (see in_brief).
 QUOTED_MOST = 4_000
+
+
+def marked_lines(text):
+    """Each line of the Markdown `text`, with whether a code block holds it. A fence may be indented three spaces past
+    the block that contains it, which is the top level or a list item's text; a marker indented further is text."""
+    fence, base, items = "", 0, []  # items: where the text of each list item around the line starts
+    for line in text.splitlines():
+        yield line, bool(fence)
+        indent, mark = len(line) - len(line.lstrip(" \t")), FENCE.match(line)
+        if fence:
+            if mark and mark[1].startswith(fence) and indent <= base + 3 and not line[mark.end():].strip():
+                fence = ""
+        elif line.strip():
+            while items and indent < items[-1]:
+                items.pop()
+            if item := LIST_ITEM.match(line):
+                items.append(item.end())
+            elif mark and indent <= (base := items[-1] if items else 0) + 3:
+                fence = mark[1]
 
 
 def choices(task):
     """What the task's last report lists under `## Decisions`, "" when it lists none. The section ends at the next
     level-two heading outside a code block."""
-    found, fence, indent, inside = [], "", 0, False
-    for line in report(task).splitlines():
-        if not fence and line.startswith("## "):
+    found, inside = [], False
+    for line, code in marked_lines(report(task)):
+        if not code and line.startswith("## "):
             if inside:
                 break
             inside = bool(DECISIONS.fullmatch(line))
-            continue
-        if inside:
+        elif inside:
             found.append(line)
-        mark = FENCE.match(line)
-        if mark and not fence:
-            fence, indent = mark[1], mark.start(1)
-        # A marker indented four spaces past the opening one is text inside the block.
-        elif mark and mark[1].startswith(fence) and mark.start(1) <= indent + 3 and not line[mark.end():].strip():
-            fence = ""
     listed = "\n".join(found).strip()
     return "" if listed.rstrip(".").casefold() == "none" else listed
 
@@ -1454,23 +1467,49 @@ def decides(task):
 
 
 def hand_choices(cfg, task):
-    """Write a revision round's list of earlier choices into its worktree, when the brief does not carry it. The file's
-    name is the task's own, kept with it, so that the deck replaces and removes no file of the project's."""
-    if task["kind"] != "dev" or not revising(task) or not (listed := choices(task)) or in_brief(listed):
+    """Write a revision round's list of earlier choices into its worktree, when the brief does not carry it, in place of
+    the file an earlier session was given. Each file gets a new name and is only ever created, never written over, so the
+    deck replaces and removes no file of the project's."""
+    listed = choices(task) if task["kind"] == "dev" and revising(task) else ""
+    wanted = bool(listed) and not in_brief(listed)
+    if not wanted and not task.get("choices_file"):
         return
-    name = task.setdefault("choices_file", f"DECK_DECISIONS-{secrets.token_hex(4)}.md")
-    save(task)  # before the file is there, so that a restart still knows it is the deck's
     tree = open_work(cfg, task)
     try:
-        with contextlib.suppress(FileNotFoundError):  # an earlier session of the round may have left one
-            system.unlink_in(name, tree)
+        drop_choices(task, tree)
+        if wanted:
+            write_choices(task, tree, listed)
+    finally:
+        system.close_folder(tree)
+
+
+def write_choices(task, tree, listed):
+    name = task["choices_file"] = f"DECK_DECISIONS-{secrets.token_hex(4)}.md"
+    save(task)  # before the file is there, so that a restart still knows it is the deck's
+    try:
         handle = system.open_no_follow(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=tree)
         with os.fdopen(handle, "w", encoding="utf-8", newline="") as file:
             file.write(f"{listed}\n")
+    except FileExistsError as error:
+        del task["choices_file"]  # not the deck's, so never to be removed
+        save(task)
+        raise Hold(f"The worktree has a {name} already; Retry picks another name") from error
     except OSError as error:
         raise Hold(f"The deck could not write {name} in the worktree: {error}") from error
-    finally:
-        system.close_folder(tree)
+
+
+def drop_choices(task, tree):
+    """Remove the list of choices the deck wrote into the worktree open as `tree`, and forget its name, which is the
+    project's to use from then on. One that cannot be removed holds the task, so that no commit takes it."""
+    if not (name := task.get("choices_file")):
+        return
+    try:
+        system.unlink_in(name, tree)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        raise Hold(f"The deck could not remove {name} from the worktree: {error}") from error
+    del task["choices_file"]
 
 
 # What a revision round's session is told in place of "do the task": the task is done, and a session

@@ -1203,11 +1203,14 @@ def new_task(cfg, sent):
     title, prompt = text_field(sent, "title"), text_field(sent, "prompt")
     issue = issue_number(sent.get("issue"), kind)
     asked = guard_source(cfg, project, kind, issue)
-    labelled = issue_guard(cfg, asked, issue)
+    labels = issue_guard(asked, issue)
     with tasks.LOCK:
         not_stopping()
-        if guard_source(cfg, project, kind, issue) != asked:  # a reload since: the answer is about something else
-            labelled = {}
+        # Classified here, under one set of settings. After a reload that changed what was asked about, the labels read
+        # answer another question, and the task is queued as one whose labels the deck did not read.
+        labelled = {}
+        if labels is not None and guard_source(cfg, project, kind, issue) == asked:
+            labelled = {"guarded": tasks.is_guarded(cfg, labels)}
         return task_view(tasks.add(cfg, project, kind, title, prompt, issue=issue, **labelled), cfg)
 
 
@@ -1220,16 +1223,15 @@ def guard_source(cfg, name, kind, issue):
     return repo, cfg["labels"]["guarded"]
 
 
-def issue_guard(cfg, asked, issue):
-    """What a new development task keeps of its issue's labels, read from `asked` (guard_source): {"guarded": whether
-    it is}, or nothing when the deck cannot read them, which its brief takes as guarded."""
+def issue_guard(asked, issue):
+    """The labels that tell whether a new development task's issue is guarded, read from `asked` (guard_source); None
+    when there is nothing to ask about or the deck cannot read them, which its brief takes as guarded."""
     if not asked:
-        return {}
+        return None
     try:
-        labels = github.issue_labels(asked[0], issue)
+        return github.issue_labels(asked[0], issue)
     except Hold:
-        return {}
-    return {"guarded": tasks.is_guarded(cfg, labels)}
+        return None
 
 
 def reload_call(cfg, sent):

@@ -139,7 +139,8 @@ GitHub, running a reviewer and landing the work. A stage skill keeps to them:
   choice, the other option and why. The task page shows the section with the report, and **Send back** has a choice
   changed. A revision round is given the list again, to keep in its new report. A list too long for its brief, and on
   Windows any list, is in a `DECK_DECISIONS-<random>.md` file at the top of the worktree, which the deck removes when
-  the round ends. The brief has no such rule for:
+  the round ends; if it cannot, the task is held and nothing is committed until **Retry** removes it. The brief has no
+  such rule for:
   - a `research`, `spec` or `decision` task;
   - a ticket that had the `labels.guarded` label when it was run, or got it then because it runs in the private checkout;
   - a task given an issue number in **New task** whose issue has that label, or whose labels the deck could not read,
