@@ -59,6 +59,24 @@ test("a saved board that names no area field has none, whatever the harness was 
   }
 });
 
+test("the harness has a ticket in each place the Stands filter names, and issue types only when asked for them", async () => {
+  const { toView, send } = page("board", "?types=1");
+  const last = () => toView.filter((/** @type {any} */ m) => m.command === "board").at(-1).view;
+  send({ command: "ready", filter: {} });
+  await until(() => toView.length);
+  assert.deepEqual(Array.from(last().values.type), ["Bug", "Feature"]);
+  for (const stands of Array.from(last().values.stands)) {
+    const before = toView.length;
+    send({ command: "filter", filter: { stands: [stands] } });
+    await until(() => toView.length > before);
+    assert.ok(last().shown > 0 && last().shown < last().total, String(stands));
+  }
+  const plain = page("board");
+  plain.send({ command: "ready", filter: {} });
+  await until(() => plain.toView.length);
+  assert.equal(plain.toView.at(-1).view.values.type.length, 0);
+});
+
 test("the harness moves a card to No status and acknowledges the move", async () => {
   const { toView, harness, send } = page("board");
   send({ command: "move", item: "PVTI_1", status_id: null });

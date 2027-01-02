@@ -471,7 +471,7 @@ test("board filters: search, me or unassigned, kind, priority, milestone and epi
   assert.deepEqual(numbers({ epic: "o/fund#9" }).sort(), [3, 9]);
   assert.deepEqual(model.boardFilter({ epic: "9" }).epic, []);  // a bare number names no one epic
   assert.deepEqual(model.boardFilter({ q: 5, assignee: "boss", epic: "x", lanes: "yes", extra: 1, laneDone: "o/fund#4", finished: 1, readiness: "on" }),
-                   { q: "", assignee: "", kind: [], priority: [], area: [], milestone: [], epic: [], lanes: false, allDone: false, laneDone: [], finished: false,
+                   { q: "", assignee: "", status: [], stands: [], kind: [], type: [], priority: [], area: [], milestone: [], epic: [], lanes: false, allDone: false, laneDone: [], finished: false,
                      readiness: false, group: "status", showDone: true, compact: false, needs: false, collapsed: {} });
   assert.deepEqual(model.boardFilter({ laneDone: ["o/fund#4", "none", "o/fund#4", "4", 7, "<b>#1"] }).laneDone, ["o/fund#4", "none"]);
   const values = model.boardView(rows, {}, { fields }).values;
@@ -1109,16 +1109,18 @@ const under = (/** @type {number} */ number) => ({ parent: { number, title: `Epi
 const listRows = [
   placed("a-docs", card(1, { sub: { total: 2, completed: 0 }, milestone: "Beta" })),
   placed("a-eng", card(2, { sub: { total: 1, completed: 0 }, ...under(1), priority: "High", priority_id: "p-high" })),
-  placed("a-docs", card(3, { ...under(1), milestone: "Beta", priority: "Urgent", priority_id: "p-urg" })),
-  placed("a-eng", card(4, { ...under(2), milestone: "1.0", labels: ["kind:implementation"], priority: "High", priority_id: "p-high" })),
-  placed("a-art", card(5, { labels: ["kind:decision"], milestone: "1.0", priority: "Low", priority_id: "p-low" })),
-  placed(null, card(6, { type: "PULL_REQUEST", labels: [] }))];
+  placed("a-docs", card(3, { ...under(1), milestone: "Beta", priority: "Urgent", priority_id: "p-urg", status: "Ready", status_id: "s-ready" })),
+  placed("a-eng", card(4, { ...under(2), milestone: "1.0", labels: ["kind:implementation"], priority: "High", priority_id: "p-high", issue_type: "Bug" })),
+  placed("a-art", card(5, { labels: ["kind:decision"], milestone: "1.0", priority: "Low", priority_id: "p-low", issue_type: "Feature" })),
+  placed(null, card(6, { type: "PULL_REQUEST", labels: [], status: null, status_id: null }))];
 const lists = (/** @type {any} */ filter, rows = listRows, /** @type {any} */ boardFields = areaBoard) => model.boardView(rows, filter, { fields: boardFields })
   .columns.flatMap((c) => c.rows.map((r) => r.number)).sort();
 const everyCard = [1, 2, 3, 4, 5, 6];
 
 for (const [key, one, several, none] of /** @type {[string, [string, number[]], [string[], number[]], number[]][]} */ ([
+  ["status", ["Ready", [3]], [["Ready", "Backlog"], [1, 2, 3, 4, 5]], [6]],
   ["kind", ["implementation", [4]], [["implementation", "epic"], [1, 2, 4]], [6]],
+  ["type", ["Bug", [4]], [["Bug", "Feature"], [4, 5]], [1, 2, 3, 6]],
   ["priority", ["High", [2, 4]], [["High", "Low"], [2, 4, 5]], [1, 6]],
   ["milestone", ["Beta", [1, 3]], [["Beta", "1.0"], [1, 3, 4, 5]], [2, 6]],
   // An epic is in its own choice, so it is not among the cards with no epic, as it is not in that band.
@@ -1154,6 +1156,70 @@ test("a card read before its priority was renamed is told by its option, and one
   const options = [{ id: "p-urg", name: "Urgent" }, { id: "p-high", name: "Soon" }];
   const renamed = { ...areaBoard, priority: { ...fields.priority, options } };
   assert.deepEqual([["Soon"], ["High"], [""]].map((priority) => lists({ priority }, listRows, renamed)), [[2, 4], everyCard, [1, 5, 6]]);
+});
+
+test("a Status left out of the filter keeps its column, empty, in its place and under its name", () => {
+  const shown = (/** @type {any} */ filter) => model.boardView(listRows, filter, { fields: areaBoard }).columns.map((c) => [c.name, c.total, c.rows.map((r) => r.number).sort()]);
+  assert.deepEqual(shown({ status: ["Ready"] }), [["No status", 0, []], ["Backlog", 0, []], ["Ready", 1, [3]], ["In progress", 0, []], ["Done", 0, []]]);
+  assert.deepEqual(shown({ status: ["Backlog"], area: ["Docs"] }).map(([, total]) => total), [0, 1, 0, 0, 0]);
+  // A card is told by its option, as its column is: not by the name it was read with, nor by an option now gone.
+  const options = [{ id: "s-back", name: "Later" }, { id: "s-prog", name: "In progress" }];
+  const renamed = { ...fields, status: { ...fields.status, options } };
+  assert.deepEqual([["Later"], [""], ["Backlog"]].map((status) => lists({ status }, listRows, renamed)), [[1, 2, 4, 5], [3, 6], everyCard]);
+});
+
+test("Type is offered only where some card has one, and Stands on every board", () => {
+  const values = (/** @type {any[]} */ rows) => model.boardView(rows, {}, { fields }).values;
+  assert.deepEqual([values(listRows).type, values([card(1), card(2, { issue_type: null })]).type], [["Bug", "Feature"], []]);
+  assert.deepEqual(values([]).stands, ["ready", "blocked", "parked", "guarded", "owner", "untriaged"]);
+});
+
+// A ticket in each place, in areas Docs (odd) and Engine (even), then cards that are no open ticket: an epic, a closed issue and a pull request.
+const openOn = (/** @type {any[]} */ ...numbers) => ({ blockers: numbers.map((number) => ({ number, state: "OPEN" })) });
+const standRows = [
+  flow("ready"), flow("ready", openOn(1)), flow("blocked", openOn(1)), flow("parked"), flow("ready", { guarded: true }), flow("", { needs_owner: true }), flow(""),
+  flow("blocked", { needs_owner: true, guarded: true }), flow("parked", { blockers: [{ number: 1, state: "OPEN", sources: ["github"] }] }), flow("ready", { unreadable: 1 }),
+].map((f, n) => placed(n % 2 ? "a-eng" : "a-docs", card(n + 1, { flow: f, ...under(90) }))).concat([
+  placed("a-docs", card(11, { ...under(90), flow: flow(""), task: { id: 7, state: "working" } })),
+  placed("a-eng", card(12, { ...under(90), flow: flow("ready"), prs: [{ number: 80, state: "OPEN" }] })),
+  placed("a-docs", card(90, { sub: { total: 12, completed: 0 }, flow: null })), card(91, { ...finishedCard, flow: { needs_owner: false } }), card(92, { type: "PULL_REQUEST", flow: null })]);
+const stand = (/** @type {any} */ filter) => lists(filter, standRows).sort((a, b) => a - b);
+
+test("Stands keeps the tickets that stand there as their cards say, and no epic, closed issue or pull request", () => {
+  const each = ["ready", "blocked", "parked", "guarded", "owner", "untriaged"].map((stands) => [stands, stand({ stands: [stands] })]);
+  // #2 and #10 are labelled ready and still wait. #11 and #12 are worked already: neither is to triage or to start.
+  assert.deepEqual(each, [["ready", [1, 5]], ["blocked", [2, 3, 8, 10]], ["parked", [4, 9]], ["guarded", [5, 8]], ["owner", [6, 8]], ["untriaged", [6, 7]]]);
+  assert.deepEqual([stand({ stands: ["ready", "parked"] }), stand({ stands: [] }).length], [[1, 4, 5, 9], standRows.length]);
+});
+
+test("Status, Stands and Type narrow with the area and with each other", () => {
+  const rows = standRows.map((row) => ({ ...row, issue_type: row.number % 3 ? "Bug" : "Feature", ...(row.number > 5 && row.number < 11 ? { status: "Ready", status_id: "s-ready" } : {}) }));
+  const kept = (/** @type {any} */ filter) => lists(filter, rows).sort((a, b) => a - b);
+  assert.deepEqual([{ stands: ["blocked"] }, { status: ["Ready"] }, { type: ["Feature"] }].map((filter) => kept({ area: ["Engine"], ...filter })), [[2, 8, 10], [6, 8, 10], [6, 12]]);
+  assert.deepEqual([kept({ stands: ["blocked"], status: ["Ready"] }), kept({ stands: ["blocked"], type: ["Feature"] }), kept({ stands: ["untriaged"], status: ["Ready"], type: ["Bug"], area: ["Docs"] })], [[8, 10], [3], [7]]);
+});
+
+test("by readiness, a Stands filter leaves the cards it keeps in the columns they had, and only those columns", () => {
+  const columns = (/** @type {any} */ filter) => laneOf(model.boardView(standRows, { group: "epic", readiness: true, ...filter }, { fields: areaBoard }), "o/fund#90")
+    .columns.map((c) => [c.name, c.rows.map((r) => r.number).sort((a, b) => a - b)]);
+  assert.deepEqual(columns({}), [["Working", [11, 12]], ["Ready", [1, 5]], ["Next", [2, 3, 8]], ["Waits elsewhere", [10]], ["Not triaged", [6, 7]], ["Parked", [4, 9]]]);
+  assert.deepEqual([["ready"], ["blocked"], ["parked"], ["untriaged"], ["guarded"], ["owner"]].map((stands) => columns({ stands })),
+                   [[["Ready", [1, 5]]], [["Next", [2, 3, 8]], ["Waits elsewhere", [10]]], [["Parked", [4, 9]]], [["Not triaged", [6, 7]]],
+                    [["Ready", [5]], ["Next", [8]]], [["Next", [8]], ["Not triaged", [6]]]]);
+});
+
+test("a tab saved before Status, Stands and Type were filters loads with none of them, and an unknown place is dropped", () => {
+  const old = { q: "Issue", kind: ["research"], priority: "High", area: ["Docs"], group: "epic" };
+  const { status, stands, type, kind, priority } = model.boardFilter(old);
+  assert.deepEqual([status, stands, type, kind, priority], [[], [], [], ["research"], ["High"]]);
+  const sent = (/** @type {any} */ filter) => /** @type {any} */ (model.boardMessage({ command: "ready", filter }, { rows: [], fields })).filter;
+  assert.deepEqual([sent(old).stands, sent({ stands: ["ready", "", "elsewhere", 7, "ready"] }).stands, sent({ status: ["Ready", ""], type: "Bug" }).status], [[], ["ready"], ["Ready", ""]]);
+});
+
+test("an epic's batch says which tickets the Stands filter hides", () => {
+  const rows = [card(1, { sub: { total: 2, completed: 0 } }), ...[2, 3].map((n) => card(n, { ...under(1), flow: flow("ready", { batch: true, guarded: n === 3 }) }))];
+  const run = model.boardView(rows, { stands: ["guarded"] }, { fields }).subs.PVTI_1.run;
+  assert.deepEqual(run.batch.map((/** @type {any} */ t) => [t.number, t.note]), [[2, "hidden by the filter"], [3, ""]]);
 });
 
 test("an epic's drawer lists all its sub-issues whatever the filters hide, and notes the milestones none of them is for", () => {
