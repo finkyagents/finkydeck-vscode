@@ -198,6 +198,14 @@ def sweep(labels, repo, working, closing):
         if error:
             yield f"{repo}#{number}: {'the rest failed' if closed[done:] else 'not closed'}: {error}", False
     if closing:
-        moved = unblock(labels, repo)
+        yield from unblocked(labels, repo)
+
+
+def unblocked(labels, repo):
+    """sweep's line for the tickets it unblocked, said before a Hold for the ones it could not."""
+    moved = []
+    try:
+        unblock(labels, repo, moved)
+    finally:
         if moved:
-            yield f"{repo}: unblocked {', '.join(f'#{number}' for number in moved)}", True
+            yield f"{repo}: unblocked {', '.join(f'#{number}' for number in sorted(moved))}", True

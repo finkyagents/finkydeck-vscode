@@ -324,6 +324,7 @@ class FakeTools:
         self.job_logs = {}  # Actions job id -> its log, as the host GitHub redirects a log download to serves it
         self.log_reads = []  # (URL, whether it carried a token) per call to that host
         self.blocked_rows = []  # the open issues GitHub lists by the blocked label
+        self.links = {}  # issue id -> the nodes of its blocked-by links, beside those of the fake board; link_nodes makes them
         self.prepares = []  # the prepare command of each test run
         self.timeouts = []  # ("tests" or "review", seconds) per run started
         self.github = None  # a fake board with answer(body), for the GraphQL calls the client sends it
@@ -503,7 +504,15 @@ class FakeTools:
         """The page of the open issues by the blocked label that `query` asks for, 100 or per_page to a page."""
         asked = dict(urllib.parse.parse_qsl(query))
         size, page = int(asked.get("per_page", 30)), int(asked.get("page", 1))
-        return self.blocked_rows[(page - 1) * size:page * size]
+        return [{"node_id": f"I_{row['number']}"} | row for row in self.blocked_rows[(page - 1) * size:page * size]]
+
+    def IssueLinks(self, variables):
+        """The blocked-by links of the issues asked for by id, 100 at most as GitHub takes them."""
+        if len(variables["ids"]) > 100:
+            return {"errors": [{"message": "You may not provide more than 100 node ids"}]}
+        links = self.links | (self.github.links if self.github else {})
+        return {"data": {"nodes": [{"blockedBy": {"totalCount": len(found), "nodes": [node and {"updatedAt": NOW} | node for node in found]}}
+                                   for found in (links.get(issue, []) for issue in variables["ids"])]}}
 
     def graphql_answer(self, body):
         """The fake board's answer to a GraphQL call over HTTP: an operation it fails answers with GitHub's errors.
@@ -511,6 +520,8 @@ class FakeTools:
         operation = re.search(r"(?:query|mutation) (\w+)", body["query"])[1]
         if operation in FAMILY_CALLS:
             return 200, {"data": {"repository": getattr(self, operation)(body["variables"])}}
+        if operation == "IssueLinks":
+            return 200, self.IssueLinks(body["variables"])
         if self.github is None:
             return 200, {"errors": [{"message": "this test has no fake board"}]}
         self.github.token = self.tokens[-1]  # whose call it is: the App's, or a personal account's board sign-in
@@ -570,6 +581,11 @@ class FakeTools:
 
 FAMILY_CALLS = {"IssueFamily", "OpenIssues"}  # the GraphQL operations about parents and sub-issues, which FakeTools answers itself
 PULL_CALLS = {"PullRequest", "OpenPulls", "MergePull", "AutoMergePull"}  # the GraphQL operations FakeTools answers itself
+
+
+def link_nodes(*blockers):
+    """The nodes of an issue's blocked-by links, each blocker (repository, number, state), or None for one GitHub does not show."""
+    return [blocker and {"number": blocker[1], "state": blocker[2], "repository": {"nameWithOwner": blocker[0]}} for blocker in blockers]
 
 
 class FakeAPI(urllib.request.HTTPSHandler):
@@ -671,8 +687,7 @@ class FakeGitHub:
     def link(self, issue, *blockers):
         """Have GitHub's own blocked-by links of an issue, by its id, name `blockers`, each (repository, number, state),
         or None for one GitHub counts and does not show."""
-        self.links[issue] = [blocker and {"number": blocker[1], "state": blocker[2], "repository": {"nameWithOwner": blocker[0]}}
-                             for blocker in blockers]
+        self.links[issue] = link_nodes(*blockers)
 
     def linked(self, issue):
         """An issue with its blocked-by links, where the query asks for them."""

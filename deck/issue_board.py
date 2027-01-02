@@ -13,12 +13,14 @@ from .tools import Hold
 
 MARK = "repo:"
 WRITES = threading.Lock()  # held over a label swap, so two moves of one card leave it one column label
-# An issue as a card shows it, on either kind of board. GitHub takes at most 50 blocked-by links on an issue.
-ISSUE_FIELDS = """id number title url state body updatedAt authorAssociation repository { nameWithOwner }
-      labels(first: 100) { nodes { name } pageInfo { hasNextPage endCursor } } assignees(first: 10) { nodes { login } } milestone { title }
-      parent { number title repository { nameWithOwner } } subIssuesSummary { total completed }
-      closedByPullRequestsReferences(first: 5, includeClosedPrs: true) { nodes { number state url } }
-      blockedBy(first: 100) { totalCount nodes { number state updatedAt repository { nameWithOwner } } }"""
+# GitHub takes at most 50 blocked-by links on an issue.
+BLOCKED_BY = "blockedBy(first: 100) { totalCount nodes { number state updatedAt repository { nameWithOwner } } }"
+# An issue as a card shows it, on either kind of board.
+ISSUE_FIELDS = f"""id number title url state body updatedAt authorAssociation repository {{ nameWithOwner }}
+      labels(first: 100) {{ nodes {{ name }} pageInfo {{ hasNextPage endCursor }} }} assignees(first: 10) {{ nodes {{ login }} }} milestone {{ title }}
+      parent {{ number title repository {{ nameWithOwner }} }} subIssuesSummary {{ total completed }}
+      closedByPullRequestsReferences(first: 5, includeClosedPrs: true) {{ nodes {{ number state url }} }}
+      {BLOCKED_BY}"""
 CARD = f"{ISSUE_FIELDS} repository {{ id }} issueType {{ name }}"
 REPO = """query IssueBoard($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {
   id nameWithOwner url updatedAt isArchived owner { __typename login } } }"""
@@ -32,6 +34,7 @@ PAGE = f"""query IssuePage($owner: String!, $name: String!, $after: String, $sin
 ISSUE = f"query IssueCard($id: ID!) {{ node(id: $id) {{ ... on Issue {{ {CARD} }} }} }}"
 LABELS = """query IssueLabels($id: ID!, $after: String) { node(id: $id) { ... on Issue {
   labels(first: 100, after: $after) { nodes { name } pageInfo { hasNextPage endCursor } } } } }"""
+LINKS = f"query IssueLinks($ids: [ID!]!) {{ nodes(ids: $ids) {{ ... on Issue {{ {BLOCKED_BY} }} }} }}"
 ISSUE_ID = """query IssueId($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { id issue(number: $number) { id } } }"""
 CREATE = """mutation IssueCreate($input: CreateIssueInput!) { createIssue(input: $input) { issue { id number url } } }"""
@@ -46,6 +49,15 @@ def repository(document, repo, **variables):
     found = graphql(document, **github.repo_names(repo), **variables).get("repository")
     if not found:
         raise Hold(f"GitHub shows no repository {repo}")
+    return found
+
+
+def links(ids):
+    """The issues with the node ids `ids`, each with its blocked-by links alone, in the order of `ids`. GitHub takes 100
+    ids in one call, and refuses a call that names an issue it does not show."""
+    found = [issue for at in range(0, len(ids), 100) for issue in graphql(LINKS, ids=ids[at:at + 100])["nodes"]]
+    if not all(issue and issue.get("blockedBy") for issue in found):  # read as no links, it would pass for clear
+        raise Hold("GitHub did not show the blocked-by links of every ticket asked for")
     return found
 
 

@@ -17,6 +17,9 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   line in its description. **Run ready** and **Keep going** start it once the blockers of both kinds are closed, and its card
   and drawer name them. A linked issue in another repository or on no board counts as closed once it is. See
   [Columns, cards and filters](../docs/board.md#columns-cards-and-filters).
+- After a merge, a blocked ticket gets the ready label only once the blockers of both kinds are closed. Before, one whose
+  line was clear was labelled ready while a GitHub link still held it, and one that only links blocked kept the blocked
+  label. See [What the deck writes to GitHub](../docs/board.md#what-the-deck-writes-to-github).
 - The board's milestone, epic, kind and priority filters take several values at once, as the area filter does, each with a
   checkbox for the cards that have none: **No milestone**, **No epic**, **No kind**, **No priority**. A card shows when it
   has one of the ticked values in every filter you use. A value the board no longer has hides no cards now: a line above

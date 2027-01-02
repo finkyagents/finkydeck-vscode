@@ -4716,6 +4716,10 @@ def move_on(cfg, task, repo):
         task["parent_left"] = parents.climb(cfg["labels"], repo, task["issue"], at_work(cfg, repo), closed)
     except Hold as error:
         failed = error
-    task["unblocked"] = sorted({*task.get("unblocked", ()), *tools.unblock(cfg["labels"], repo)})
+    moved = []
+    try:
+        tools.unblock(cfg["labels"], repo, moved)
+    finally:
+        task["unblocked"] = sorted({*task.get("unblocked", ()), *moved})
     if failed:
         raise failed

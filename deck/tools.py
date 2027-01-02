@@ -597,7 +597,8 @@ def blockers(body, line="Blocked by"):
 def blocked_by(body, line="Blocked by"):
     """The issue numbers on a ticket's Blocked by line, or on another `line` written the same way, or None when the line is missing, says
     nothing, or has an entry without a number: an entry without a number counts as open. So does one
-    that names another repository's issue (`owner/name#7`), which this cannot look up by number."""
+    that names another repository's issue (`owner/name#7`), which this cannot look up by number. A ticket's
+    blockers are this line's and its links' on GitHub together: waits_on."""
     entries = blockers(body, line)
     if not entries or not all(entry["refs"] for entry in entries) or any(
             ref["repo"] for entry in entries for ref in entry["refs"]):
@@ -606,41 +607,65 @@ def blocked_by(body, line="Blocked by"):
 
 
 def next_label(row, labels):
-    """The label a blocked issue moves to and the issues that have to close first; None for one that stays.
-    Research, implementation and spike tickets wait for their Blocked by line and become ready. A decision
-    waits for the research on its Fed by line, and for its Blocked by line when that names anything, and
-    goes to the owner: an agent is not to take it as ready work."""
+    """The label a blocked issue moves to once its blockers have closed (waits_on), and the numbers on its Fed by line,
+    which have to close too; None for one that stays. Research, implementation and spike tickets become ready, and have
+    no such line. A decision needs the research on that line, and goes to the owner: an agent is not to take it as
+    ready work."""
     names = {label["name"] for label in row["labels"]}
     if row.get("author_association") not in TRUSTED or labels["parked"] in names:
         return None
-    body = row["body"]
     if {labels["research"], labels["implementation"], labels["spike"]} & names:
-        waits = blocked_by(body)
-        return (labels["ready"], waits) if waits else None
-    if labels["decision"] not in names:
+        return labels["ready"], []
+    fed = blocked_by(row["body"], "Fed by") if labels["decision"] in names else None
+    return (labels["owner"], fed) if fed else None
+
+
+def waits_on(repo, row, linked, fed):
+    """The issues of `repo` that have to close before its blocked ticket `row` moves, by number: those `fed`, and those
+    that its Blocked by line and GitHub's own blocked-by links (`linked`, one of issue_board.links) name; and whether a link
+    shows one of them as open. An issue of
+    another repository has the state its link gives. None for a ticket that names nothing, and for one the board's own
+    check (board.waiting) holds back whatever these are: on an issue elsewhere that is open or that only the line names,
+    on work without a ticket, or on a line or link the deck cannot read."""
+    from . import board  # here, not at the top: deck.board imports this module
+    ticket = {"repo": repo, "number": row["number"], "blocked_by": board.blockers_of(row["body"]), "links": board.links_of(linked)}
+    found = board.holds(ticket, {})
+    elsewhere = [blocker for blocker in found["blockers"] if blocker["repo"]]
+    if not (fed or found["blockers"]) or board.waiting(ticket, found | {"blockers": elsewhere}):
         return None
-    fed, waits = blocked_by(body, "Fed by"), blocked_by(body) if blockers(body) else []
-    return (labels["owner"], fed + waits) if fed and waits is not None else None
+    own = [blocker for blocker in found["blockers"] if not blocker["repo"]]
+    return fed + [blocker["number"] for blocker in own], any(blocker["state"] == "OPEN" for blocker in own)
 
 
-def unblock(labels, repo):
-    """Move each blocked ticket whose blockers have all closed to the ready label, and each blocked
-    decision whose research has all closed to the owner's label (next_label). Returns the numbers it moved. Only tickets written by the repository's
-    owner, members and collaborators are moved, the rule Run applies, since an issue's author can edit
+def unblock(labels, repo, moved=None):
+    """Move each blocked ticket whose blockers, on its line and among its links on GitHub, have all closed to the ready label, and
+    each blocked decision whose research has all closed too to the owner's label (next_label, waits_on). Returns the numbers it moved, and
+    adds each to `moved` as it goes, for a caller that gets a Hold instead. It raises one, after the others have moved, for a ticket that
+    would move but for a link still showing a closed issue as open: the board can go by that link, so the ticket waits for the next try. Only
+    tickets written by the repository's owner, members and collaborators are moved, the rule Run applies, since an issue's author can edit
     its lines. `labels` is the deck's [labels] setting; `repo` the project's repository."""
-    from . import github  # here, not at the top: deck.github imports this module
-    states, moved = {}, []
-    for row in github.labelled(repo, labels["blocked"]):
-        found = next_label(row, labels)
-        if not found:
+    from . import github, issue_board  # here, not at the top: both import this module
+    states, behind, moved = {}, [], [] if moved is None else moved
+    rows = [(row, *found) for row in github.labelled(repo, labels["blocked"]) if (found := next_label(row, labels))]
+    links = issue_board.links([row["node_id"] for row, _, _ in rows])
+    for (row, label, fed), linked in zip(rows, links, strict=True):
+        found = waits_on(repo, row, linked, fed)
+        if found is None:
             continue
-        label, waits = found
+        waits, shown_open = found
+        # Read after the links, and by number: GitHub may still list an issue that just closed as an open link.
         for number in waits:
             if number not in states:
                 states[number] = github.issue_state(repo, number)
-        if all(states[number] == "CLOSED" for number in waits):
-            github.edit_issue(repo, row["number"], add_labels=[label], remove_labels=[labels["blocked"]])
-            moved.append(row["number"])
+        if not all(states[number] == "CLOSED" for number in waits):
+            continue
+        if shown_open:
+            behind.append(row["number"])
+            continue
+        github.edit_issue(repo, row["number"], add_labels=[label], remove_labels=[labels["blocked"]])
+        moved.append(row["number"])
+    if behind:
+        raise Hold(f"GitHub's links still show a closed issue as open on {', '.join(f'#{number}' for number in sorted(behind))}")
     return sorted(moved)
 
 

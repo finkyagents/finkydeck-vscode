@@ -358,10 +358,10 @@ class TicketTest(ToolsTest):
         ]
         self.assertEqual(tools.unblock(config.DEFAULTS["labels"], "acme/widgets"), [42, 48])
         self.assertEqual(fake.api[0][:2], ["GET", "/repos/acme/widgets/issues?state=open&labels=blocked&per_page=100&page=1"])
-        edits = [call[:2] for call in fake.api if call[0] in ("POST", "DELETE")]
-        self.assertEqual(edits, [[method, f"/repos/acme/widgets/issues/{number}/labels{name}"]
+        edits = [call for call in fake.api if call[0] in ("POST", "DELETE") and call[1] != "/graphql"]  # which reads the links
+        self.assertEqual([call[:2] for call in edits], [[method, f"/repos/acme/widgets/issues/{number}/labels{name}"]
                                  for number in (42, 48) for method, name in (("POST", ""), ("DELETE", "/blocked"))])
-        self.assertEqual([call[2] for call in fake.api if call[0] == "POST"], [{"labels": ["ready-for-agent"]}] * 2)
+        self.assertEqual([call[2] for call in edits if call[0] == "POST"], [{"labels": ["ready-for-agent"]}] * 2)
         self.assertEqual(sorted({call[1] for call in fake.api if call[0] == "GET"} - {fake.api[0][1]}),
                          [f"/repos/acme/widgets/issues/{number}" for number in (40, 41, 50)])
         self.assertEqual(fake.gh, [])
@@ -387,7 +387,7 @@ class TicketTest(ToolsTest):
         ]
         labels = config.DEFAULTS["labels"] | {"owner": "for-the-owner"}
         self.assertEqual(tools.unblock(labels, "acme/widgets"), [60, 63, 69])
-        self.assertEqual([(call[1].split("/")[5], call[2]["labels"]) for call in fake.api if call[0] == "POST"],
+        self.assertEqual([(call[1].split("/")[5], call[2]["labels"]) for call in fake.api if call[0] == "POST" and call[1] != "/graphql"],
                          [("60", ["ready-for-agent"]), ("63", ["for-the-owner"]), ("69", ["for-the-owner"])])
 
     def test_unblock_reads_past_pull_requests_to_200_issues_and_no_further(self):
