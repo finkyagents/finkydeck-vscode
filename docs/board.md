@@ -396,7 +396,7 @@ When GitHub does not answer for the links, no ticket moves. A ticket that could 
 a link still shows a closed issue of the repository as open. The board can stop waiting on that issue sooner, as it goes by
 the issue's own card when that is newer than the link. After a merge the deck tries both again for
 `unblock_give_up_minutes`; `deck parents --close` says what failed and exits 1, so run it again. A link that is behind on a
-ticket something else still holds is neither reported nor tried again.
+ticket something else still holds is not reported, and does not by itself make the deck try again.
 
 For an issue of the ticket's own repository the merge asks GitHub, so it need not be on the board. Run ready
 [does need that](#run-ready-and-keep-going) of one only the line names: such a ticket gets the `ready` label and still shows
