@@ -1111,7 +1111,8 @@ def run_issue(cfg, row, kind, takeover=(), me=None, board=None, guard=None, dest
     is a new Taken, so nobody is unassigned without being shown first. `me` is your login as the board read
     it; the issue is assigned to the account its edit is made as, the one the deck is signed in as now. `board` the
     card's {key, project_id, item_id}, kept on the task for the Status sync; `guard`, called under the
-    lock, refuses when the deck is stopping. `destination` is the one of destinations you chose, checked here; None is
+    lock, refuses when the deck is stopping; what it returns, if anything, is a context manager held
+    until the issue is reserved. `destination` is the one of destinations you chose, checked here; None is
     the default. The task queues for the project as it was then, even if the settings change while GitHub is asked:
     the issue is edited by now, and start holds the task if its place is no longer that one.
 
@@ -1119,9 +1120,7 @@ def run_issue(cfg, row, kind, takeover=(), me=None, board=None, guard=None, dest
     the GitHub edit outside it, so a slow GitHub never holds up the loop or the API, then queues under LOCK."""
     number = row.get("number")
     confirmed = sorted(person.lower() for person in takeover or ())
-    with LOCK:
-        if guard:
-            guard()
+    with LOCK, (guard and guard()) or contextlib.nullcontext():
         refusal = run_refusal(cfg, row, kind, holding_row(cfg, row))
         if refusal:
             raise Hold(refusal)

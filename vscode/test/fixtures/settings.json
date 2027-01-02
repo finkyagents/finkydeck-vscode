@@ -637,6 +637,17 @@
    "pattern": "[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}"
   },
   {
+   "key": "max_parallel",
+   "scope": "project",
+   "type": "int",
+   "default": 0,
+   "help": "Keep going starts no ticket of the project while this many of its tasks are queued, at work or held; 0: no cap of its own, only the deck's max_parallel",
+   "group": "Project",
+   "apply": "live",
+   "min": 0,
+   "max": 20
+  },
+  {
    "key": "notes_dir",
    "scope": "project",
    "type": "str",
