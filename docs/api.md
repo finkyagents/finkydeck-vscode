@@ -233,18 +233,20 @@ them, and none of it is sent to GitHub.
 | `delete` | `id` | Delete it |
 
 - **`state`** is a JSON object of your own. The deck reads only its `version`, a whole number from 1 that says how to
-  read the rest, and gives the object back as it was. It may take 32,768 bytes of JSON, as the deck writes it: with no
-  spaces, and a character outside ASCII as `\uXXXX`. Lists and objects may go 20 deep, the state itself included. `NaN`
-  and `Infinity` are refused.
+  read the rest, and gives the object back as it was, except that a number with a fraction or an exponent is read as a
+  64-bit float and may come back rounded. It may take 32,768 bytes of JSON, as the deck writes it: with no spaces, and a
+  character outside ASCII as `\uXXXX`. Lists and objects may go 20 deep, the state itself included. `NaN` and `Infinity`
+  are refused.
 - **`name`** is one line of 1 to 80 characters, without the spaces around it. Two views of one board cannot have the same
   name, in upper or lower case. Views of two boards can.
 - A board has at most 50 views. `updated` is when a view was last saved or renamed, in epoch seconds.
 - The last save wins. An `id` the board no longer has is refused, so a view deleted in one window does not come back from
   another.
 - Each change raises the board's event, `board:<owner>/<n>`: read the views again.
-- The views are served signed in to GitHub or not: those of a Projects board while a project has a repository of its
-  owner, those of a `repo:<name>` board while that repository is a project's issues repository. They stay when the board
-  leaves the list, and when you remove the project: add it again and they are there.
+- The views are served signed in to GitHub or not: those of a Projects board while its owner has a project's issues
+  repository (the project's `issues_repo`, else its `repo`), those of a `repo:<name>` board while that repository is a
+  project's issues repository. They stay when the board leaves the list, and when you remove the project: add it again
+  and they are there.
 - When `views.json` is damaged or cannot be read, each of these calls gets 409 with the reason, for every board, and the
   file stays as it is. Mend it, or move it away to start with none.
 

@@ -15,7 +15,7 @@ import secrets
 import threading
 import time
 
-from . import config, events
+from . import config, events, system
 from .tools import Hold
 
 FILE = "views.json"
@@ -27,6 +27,8 @@ DEPTH_MOST = 20  # the lists and objects inside each other in a state: Python re
 UNPRINTED = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
 
 LOCK = threading.Lock()  # around reading and writing the file: Windows replaces no file that someone is reading
+# Held in the home from a read to its replace: another deck may serve the same home, on another port.
+FILE_LOCK = "views.lock"
 
 
 def path():
@@ -79,12 +81,13 @@ def changing(key):
     """The views of board `key`, to change in place: written once the block ends, and told to the clients. A block that
     raises changes nothing. Written as the board's own copy is: 0600, never through a link, replaced in one step."""
     with LOCK:
-        found = load()
-        mine = found.pop(key, [])
-        yield mine
         try:
             config.make_home()
-            config.write_private(path(), json.dumps(found | ({key: mine} if mine else {}), indent=1), replace=True)
+            with system.locked(config.HOME / FILE_LOCK):
+                found = load()
+                mine = found.pop(key, [])
+                yield mine
+                config.write_private(path(), json.dumps(found | ({key: mine} if mine else {}), indent=1), replace=True)
         except OSError as error:
             raise Hold(f"The saved views in {path()} could not be written: {error}") from error
     events.bump(f"board:{key}")

@@ -267,6 +267,7 @@ Everything lives in the deck's home, `~/.finkydeck` (or `FINKYDECK_HOME`), creat
 | `boards/` | The boards' last-read rows, mode 0600; a board's copy goes when it leaves the list |
 | `keep_going.json` | The Keep going switches |
 | `views.json` | The saved views of each board, with the names and filters in them, mode 0600; they stay when a board leaves the list or its project is removed |
+| `views.lock` | Empty; held while a change to the saved views is written |
 | `notify.json` | The number of each task that needs you, with what it was last seen to need, when the last digest was sent and the day it was for, mode 0600; no address |
 | `deny/<project>.txt` | The deny lists you write (see [public code, private issues](docs/public-private.md)) |
 | `runtime/` | The copies of the deck that VS Code starts. The deck runs in its home, not in there, and is told where its code is through `PYTHONPATH`; with `PYTHONSAFEPATH`, Python loads no module from the home. It passes neither on to what it starts, which gets your own `PYTHONPATH` back. `starts/` in there names the process whose Start has the copies, a VS Code window or the deck it started, by its pid and when it began, so no other window replaces one that is about to run |
