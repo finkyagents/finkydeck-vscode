@@ -241,6 +241,30 @@ nothing and says why on the epic, and no task folder is removed. A ticket that f
 is tried again after 10 minutes. Nothing starts while the deck is paused or stopping. The switches are
 kept in `keep_going.json` in the deck's home, so they survive a restart.
 
+### Keep going for a whole project
+
+Keep going also has a switch for a whole project, so you need not switch on each epic. The board has no button for
+it yet: call [`POST /api/board/keep-going`](api.md#the-board) with the project's name, as
+`{"project": "widget", "on": true}`, or `"on": false` to turn it off. It asks nothing.
+
+- **What it starts:** the tickets Keep going would start under each open epic of the project, on every board that the
+  deck has read. An epic is the project's when it is in the repository the project takes its tickets from. Every rule
+  above holds, a ticket that already had a deck task or is `guarded` included, and a ticket under no epic never starts. An
+  epic's own labels hold nothing back, `parked` and `guarded` included: to keep its tickets out, put the label on
+  each of them.
+- **In which order:** the board's Priority first, in the order of the field's options, then the lowest number. A ticket with no
+  Priority comes last. Where the deck reads no Priority on a board, its tickets start by number, after those of
+  a board that has one, and the switch's status says so.
+- **How many at once:** it starts no ticket while `max_parallel` of the project's tasks are queued, working, being checked
+  or held, whoever started them. A project's own [`max_parallel`](settings.md#projects) lowers that number, for an
+  epic's switch too. Work that you start yourself counts, and is never held back by it.
+
+An epic's switch and its project's can both be on: no ticket starts twice. The epic's goes first in each pass, by
+number. If the project's issues come from another repository later, nothing starts until you switch it on again.
+
+`python3 -m deck keep` lists the switches of both kinds that are on: the boards, since when, a board without Priority and
+the last thing each did.
+
 ## Status follows the task
 
 When a task is queued from an issue, its card moves to *In progress*. Accept moves it to *In review*, and

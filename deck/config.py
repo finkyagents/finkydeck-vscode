@@ -201,6 +201,9 @@ SCHEMA = (
     Setting("path", "project", "str", "", "The project's git checkout", "Project", pattern=r"[^\x00]{1,1024}"),
     Setting("base", "project", "str", "origin/main", "What a task's branch starts from, and the pull request's base", "Project",
             pattern=r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}"),
+    Setting("max_parallel", "project", "int", 0,
+            "Keep going starts no ticket of the project while this many of its tasks are queued, at work or held; "
+            "0: no cap of its own, only the deck's max_parallel", "Project", min=0, max=20),
     Setting("notes_dir", "project", "str", "docs/research", "Where research notes are written", "Project",
             pattern=r"[A-Za-z0-9_][A-Za-z0-9_./ -]{0,200}"),
     Setting("test", "project", "str", "", "The command a dev task must make pass", "Project", pattern=r"[^\x00]{0,2000}",

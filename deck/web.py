@@ -1021,8 +1021,10 @@ def board_call(cfg, method, path, params, sent):
             # The deck answers such a board from its own copy while the sign-in may read it, so there is none.
             raise Answer(HTTPStatus.CONFLICT, {"error": str(problem), "unreadable": True}) from None
         # keep_going: the epics of this board switched on, with what Keep going last did in each.
+        # keep_projects: the projects switched on that start tickets from this board.
         # keep_skips: the items Keep going never starts, an issue that already had a deck task.
-        return shown | {"viewer": login, "keep_going": keep.on_board(key), "keep_skips": keep.skipped(cfg, shown["items"])}
+        return shown | {"viewer": login, "keep_going": keep.on_board(key), "keep_projects": keep.projects_on(key),
+                        "keep_skips": keep.skipped(cfg, shown["items"])}
     return BOARD_WRITES[path](cfg, sent)
 
 
@@ -1054,7 +1056,13 @@ def set_area(cfg, sent):
 
 
 def keep_going(cfg, sent):
-    """/api/board/keep-going: switch Keep going on or off for an epic."""
+    """/api/board/keep-going: switch Keep going on or off for an epic, or for all the epics of a project."""
+    if "project" in sent:
+        if "epic" in sent:
+            raise Hold("Send an epic or a project, not both")
+        if not isinstance(sent["project"], str) or not config.NAME.fullmatch(sent["project"]):
+            raise Hold("project is the name of a deck project")
+        return {"keep_projects": keep.switch_project(cfg, sent["project"], sent.get("on"))}
     if not isinstance(sent.get("epic"), str) or not board.ITEM.fullmatch(sent["epic"]):
         raise Hold("epic is a board item id")
     return {"keep_going": keep.switch(cfg, sent["epic"], sent.get("on"))}

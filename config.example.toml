@@ -76,6 +76,7 @@
 [projects.example]
 path = "~/projects/example"        # The project's git checkout
 # base = "origin/main"             # What a task's branch starts from, and the pull request's base
+# max_parallel = 0                 # Keep going starts no ticket of the project while this many of its tasks are queued, at work or held; 0: no cap of its own, only the deck's max_parallel
 # notes_dir = "docs/research"      # Where research notes are written
 # test = ""                        # The command a dev task must make pass, e.g. "make test"
 # revise_whole_test = true         # A revision round's session runs the whole test command before it finishes; false: it runs the tests that cover its change and leaves the whole command to the deck's test run

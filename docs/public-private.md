@@ -88,7 +88,7 @@ project has become another checkout or repository meanwhile, or if its remote ch
 too when the settings change while **Run** is assigning the issue.
 
 **Run ready** and **Keep going** ask nothing per ticket and always use the public code. Before you use either on an
-epic, give each ticket whose work is private the `guarded` label (`labels.guarded`): both leave it to its own **Run**.
+epic, or [Keep going for the whole project](board.md#keep-going-for-a-whole-project), give each ticket whose work is private the `guarded` label (`labels.guarded`): both leave it to its own **Run**.
 Choosing the private checkout adds the label for you, so neither takes that ticket to the public code later, even after
 you reject its task. An extension too old to ask where a task works gets a refusal for a guarded ticket that has a
 choice.

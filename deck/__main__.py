@@ -29,6 +29,7 @@ from . import (
     config,
     copilot,
     github,
+    keep,
     notify,
     onboard,
     parents,
@@ -484,6 +485,7 @@ def parser():
     sub.add_parser("install", help="start the deck at login (macOS LaunchAgent)")
     sub.add_parser("list", help="print every task's id, state and title")
     sub.add_parser("pairs", help="print, as a Markdown table, whether each worker and reviewer pair took a dev task to a merge")
+    sub.add_parser("keep", help="list the epics and the projects Keep going is on for, and what it last did for each")
     code = sub.add_parser("vscode", help="build the VS Code extension and install it with `code`")
     code.add_argument("--checkout", action="store_true",
                       help="make Start run this checkout, with this Python, instead of the deck the extension carries")
@@ -632,6 +634,17 @@ def pairs_command(_args):
         print(line)
 
 
+def keep_command(_args):
+    """deck keep: a line per switch, read from its file, so the deck need not run."""
+    found = [(f"Epic {entry['epic']} on {entry['board']}", entry) for entry in keep.load().values()]
+    found += [(f"Project {name} on {', '.join(entry['boards'])}", entry) for name, entry in keep.load("projects").items()]
+    for what, entry in found:
+        last = f"Last: {entry['log'][-1]['text']}" if entry.get("log") else ""
+        print(". ".join(filter(None, (f"{what}, since {when(entry['since'])}", entry.get("notice"), last))))
+    if not found:
+        print("Keep going is off everywhere")
+
+
 def vscode_command(args):
     if not (vsix.SOURCE / "package.json").is_file():
         raise ValueError("`deck vscode` packages the extension from a FinkyDeck checkout, and this is not one")
@@ -737,7 +750,7 @@ def reap_command(_args):
 
 # The actions that do not read config.toml, so they run before there is one, or while it is wrong.
 WITHOUT_CONFIG = {"doctor": doctor_command, "init": init_command, "add-project": add_project_command,
-                  "config": config_command, "pair": tokens.command, "list": list_command, "pairs": pairs_command, "vscode": vscode_command,
+                  "config": config_command, "pair": tokens.command, "list": list_command, "pairs": pairs_command, "keep": keep_command, "vscode": vscode_command,
                   "reap": reap_command, "signin": signin_command, "signout": signout_command,
                   "app-key": app_key_command, "notify-url": notify_url_command, "board": board_command}
 TOKEN_MOST = 4096  # characters read of a pasted token: GitHub's are far shorter

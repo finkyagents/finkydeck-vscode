@@ -304,6 +304,7 @@ Each project is a `[projects.<name>]` table. **FinkyDeck: Add workspace folder a
 |---|---|---|
 | `path` | none | The project's git checkout. Its `remote` must be on GitHub |
 | `base` | `origin/main` | What a task's branch starts from, and the pull request's base |
+| `max_parallel` | `0` | [Keep going](board.md#keep-going-for-a-whole-project), of an epic or of the project, starts no ticket of the project while this many of its tasks are queued, working, being checked or held. `0`, or unset, sets no number of its own. The deck's `max_parallel` applies either way. It does not hold back work you start yourself |
 | `notes_dir` | `docs/research` | Where research notes are written |
 | `test` | empty | The command a development task must make pass, such as `make test` |
 | `revise_whole_test` | `true` | Whether the session of a [revision round](workflows.md#who-runs-the-tests-in-a-revision-round) runs the whole `test` command before it finishes. With `false` it runs the tests that cover its change, and leaves the whole command to the deck's run, on a round that reaches the tests. Without a test sandbox, as on Windows, a revision round's brief asks for the whole command; the deck [holds a task of a project that sets `test`](first-task.md#on-windows) before its first session, or, where the task already has its worktree, when a round reaches the tests |

@@ -4,6 +4,10 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- **Keep going** can be on for a whole project, not only for one epic: it starts the ready tickets of all the project's
+  epics, by the board's Priority and then by number. For now you switch it on through the deck's API, and
+  `python3 -m deck keep` lists what is on. A project's new `max_parallel` setting limits how many of its tasks are under way
+  before Keep going starts another. See [Keep going for a whole project](../docs/board.md#keep-going-for-a-whole-project).
 - **Reject** now stops the task's lint run, tests or review, and frees its slot only once their processes are gone. Before,
   tests that ran on their own, a lint run or a review went on after Reject, beside the next task. A process that cannot be
   stopped is named in the rejected task's status, and keeps the slot until it ends. See
