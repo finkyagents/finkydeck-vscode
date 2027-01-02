@@ -4,10 +4,11 @@ served over the API, and never sent to GitHub."""
 import contextlib
 import json
 import threading
+from decimal import Decimal
 from unittest.mock import patch
 
 from support import private, unreadable
-from test_web import ApiTest
+from test_web import TOKEN, ApiTest
 
 from deck import board, config, events, views, web
 
@@ -131,6 +132,30 @@ class ViewsTest(ApiTest):
         # Nesting too deep for Python to read at all gets an answer too, not a closed connection.
         code, answer = self.call("/api/board/views", "POST", raw=b'{"state": ' + b"[" * 400_000)
         self.assertEqual((code, answer), (400, {"error": "Send a JSON object"}))
+        self.assertFalse(self.file.exists())
+
+    def exact(self, method="GET", body=None):
+        """A views call whose answer is read with its numbers as they are written, no float in between."""
+        connection = self.connect(self.call.server)
+        connection.request(method, "/api/board/views" + ("" if body else "?owner=acme&number=1"),
+                           body=body and body.encode(), headers={"Authorization": f"Bearer {TOKEN}"})
+        response = connection.getresponse()
+        return response.status, json.loads(response.read(), parse_float=Decimal)
+
+    def test_a_number_a_float_cannot_hold_comes_back_as_it_was_sent(self):
+        numbers = ["9007199254740993.0", "0.1000000000000000000001", "-1.5e-400", "2.5"]
+        sent = [Decimal(number) for number in numbers]
+        code, answer = self.exact("POST", '{"owner": "acme", "number": 1, "action": "save", "name": "Docs", '
+                                          f'"state": {{"version": 1, "x": [{", ".join(numbers)}]}}}}')
+        self.assertEqual((code, answer["views"][0]["state"]["x"]), (200, sent), answer)
+        self.assertEqual(self.exact()[1]["views"][0]["state"]["x"], sent)
+        self.saved("Art")  # writing the file again keeps them
+        self.assertEqual(self.exact()[1]["views"][0]["state"]["x"], sent)
+
+    def test_a_number_too_far_out_to_hold_at_all_is_refused(self):
+        code, _ = self.exact("POST", '{"owner": "acme", "number": 1, "action": "save", "name": "Docs", '
+                                     '"state": {"version": 1, "x": 1e-99999999999999999999}}')
+        self.assertEqual(code, 400)
         self.assertFalse(self.file.exists())
 
     def test_only_a_board_the_deck_may_read_has_views(self):
