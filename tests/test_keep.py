@@ -416,37 +416,53 @@ class KeepTest(ProjectTest):
         self.assertEqual(self.in_order(), [41])
         self.assertNotIn("acme/widgets#33", [edit[0] for edit in self.fake.edits()])
 
-    def switched_off_during_the_last_history_check(self, switch, name, number):
-        """One pass with the switch turned off, on another thread, during the scan made just before the ticket
-        `number` is reserved. Whether the ticket was reserved by the time each switch-off returned."""
-        switch(self.cfg, name, True)
-        real_had, scans, reserved = keep.had_task, [], []
+    def switched_off_at(self, owner, name, call, switch, key):
+        """One pass with the switch `key` turned off, on another thread, during the `call`th call of `owner.name`. Whether
+        the ticket was reserved by the time the switch-off returned, and whether it returned during that call."""
+        switch(self.cfg, key, True)
+        real, calls, reserved, during = getattr(owner, name), [], [], []
 
         def off():
-            switch(self.cfg, name, False)
-            reserved.append(bool(tasks.STARTING) or number in self.issues())
+            switch(self.cfg, key, False)
+            reserved.append(bool(tasks.STARTING) or bool(tasks.load_all()))
         other = threading.Thread(target=off)
 
-        def had_task(cfg, all_tasks):
-            scans.append(None)
-            if len(scans) == 2:  # the pass's own scan came first: this one is just before the reservation
+        def patched(*args):
+            calls.append(None)
+            if len(calls) == call:
                 other.start()
                 other.join(1)
-            return real_had(cfg, all_tasks)
-        with patch.object(keep, "had_task", had_task):
+                during.append(not other.is_alive())
+            return real(*args)
+        with patch.object(owner, name, patched):
             keep.tick(self.cfg, self.stop)
         other.join(30)
-        return reserved
+        return reserved, during
 
-    def test_switching_off_during_the_last_history_check_never_returns_before_the_ticket_is_reserved(self):
-        self.cfg["max_parallel"] = 1
+    def test_a_ticket_is_never_reserved_after_its_switch_off_returns(self):
         self.ticket(31)
-        self.ticket(32)
         board.view(self.cfg, "acme/1")
-        for number, switch, name in ((31, keep.switch, "PVTI_30"), (32, keep.switch_project, "widgets")):
-            with self.subTest(name):
-                self.assertEqual(self.switched_off_during_the_last_history_check(switch, name, number), [True])
-                self.finish(number)
+        for kind, switch, key in (("epic", keep.switch, "PVTI_30"), ("project", keep.switch_project, "widgets")):
+            with self.subTest(kind):
+                # During the last scan of the task history (the pass's own came first): off at once, nothing starts.
+                self.assertEqual(self.switched_off_at(keep, "had_task", 2, switch, key), ([False], [True]))
+                self.assertEqual(tasks.load_all(), [])
+        # After the last look at the switch: the switch-off returns only once the ticket is reserved.
+        self.assertEqual(self.switched_off_at(tasks, "settled", 1, keep.switch_project, "widgets"), ([True], [False]))
+        self.assertEqual(self.issues(), [31])
+
+    def test_a_switch_goes_off_while_other_work_holds_the_task_lock(self):
+        self.project_on()
+        keep.switch(self.cfg, "PVTI_30", True)
+        for kind, switch, key in (("epic", keep.switch, "PVTI_30"), ("project", keep.switch_project, "widgets")):
+            with self.subTest(kind):
+                other = threading.Thread(target=switch, args=(self.cfg, key, False))
+                with tasks.LOCK:  # as the task loop holds it while it asks GitHub about open pull requests
+                    other.start()
+                    other.join(10)
+                    returned = not other.is_alive()
+                other.join(30)
+                self.assertTrue(returned)
 
     def test_an_epics_switch_and_its_projects_never_start_one_ticket_twice(self):
         self.cfg["max_parallel"] = 9
