@@ -1059,10 +1059,11 @@ def typed(content, blocks):
 
 
 def answers(blocks, asked):
-    """Your answers in a user row's tool results to the AskUserQuestion calls whose ids are in `asked`."""
+    """Your answers in a user row's tool results to the AskUserQuestion calls whose ids are in `asked`. A result marked as
+    an error holds no answer: its words are Claude Code's own, as when it refuses the question."""
     found = []
     for block in blocks:
-        if block.get("type") == "tool_result" and block.get("tool_use_id") in asked:
+        if block.get("type") == "tool_result" and block.get("tool_use_id") in asked and not block.get("is_error"):
             text = block.get("content")
             if isinstance(text, list):
                 text = "\n".join(item.get("text", "") for item in text if isinstance(item, dict))
@@ -1073,14 +1074,15 @@ def answers(blocks, asked):
 
 def questions(items, previews=True):
     """AskUserQuestion's questions as the dashboard shows them: each question, its options under it, and
-    an option's preview (the shape that choice leads to) indented under that option. A question that
-    carries a shape of its own, or options that do, gets a blank line before each option, so an option
-    never reads as one more line of the shape above it. previews=False leaves the previews out, for the
+    the shape a choice leads to (the lines below the first of its description, and its preview) indented under that
+    option. A question that carries a shape of its own, or options that do, gets a blank line before each option, so an
+    option never reads as one more line of the shape above it. previews=False leaves the options' shapes out, for the
     sidebar's card, which keeps only the end of what it is given."""
     def option(item):
-        preview = item.get("preview") if previews else None
-        shape = "".join(f"\n      {line}" for line in preview.splitlines()) if isinstance(preview, str) else ""
-        return f"  - {item.get('label')}: {item.get('description', '')}{shape}"
+        said, *shape = str(item.get("description") or "").splitlines() or [""]
+        if isinstance(item.get("preview"), str):
+            shape += item["preview"].splitlines()
+        return f"  - {item.get('label')}: {said}" + "".join(f"\n      {line}" for line in shape if previews)
 
     def shown(question):
         text, options = question.get("question", ""), [option(item) for item in question.get("options", [])]

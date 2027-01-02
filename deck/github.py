@@ -937,6 +937,15 @@ def issue_text(repo, number):
                                            if one.get("author_association") in tools.TRUSTED]
 
 
+def issue_labels(repo, number):
+    """The names of the labels an issue carries now."""
+    got = client().rest("GET", issue_path(repo, number)).data
+    labels = got.get("labels") if isinstance(got, dict) else None
+    if not isinstance(labels, list):
+        raise tools.Hold(f"GitHub gave no labels for {repo}#{int(number)}")
+    return [label["name"] for label in labels]
+
+
 def comment_issue(repo, number, body):
     client().rest("POST", f"{issue_path(repo, number)}/comments", {"body": body})
 

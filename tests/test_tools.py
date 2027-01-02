@@ -234,6 +234,11 @@ class SessionTest(ToolsTest):
                                             encoding="utf-8")
             self.assertEqual(tools.waiting_on("id0"), "Accept the risk?\n\n  - Yes: Record it\n      a\n      b")
             self.assertEqual(tools.waiting_on("id0", previews=False), "Accept the risk?\n  - Yes: Record it")
+            del asked[0]["options"][0]["preview"]
+            asked[0]["options"][0]["description"] = "Record it\na\nb"  # where the brief asks for the shape
+            (job / "state.json").write_text(json.dumps({"block": {"questions": asked}}), encoding="utf-8")
+            self.assertEqual(tools.waiting_on("id0"), "Accept the risk?\n\n  - Yes: Record it\n      a\n      b")
+            self.assertEqual(tools.waiting_on("id0", previews=False), "Accept the risk?\n  - Yes: Record it")
             (job / "state.json").write_text(json.dumps({"needs": "a decision on the schema"}), encoding="utf-8")
             self.assertEqual(tools.waiting_on("id0"), "a decision on the schema")
             self.assertEqual(tools.waiting_on("missing"), "")
@@ -302,6 +307,21 @@ class TranscriptTest(ToolsTest):
             words, spoke = tools.heard("uuid-9")
         self.assertEqual([item["text"] for item in words], ["Your questions have been answered: B", "and keep it short"])
         self.assertEqual(spoke, tools.when({"timestamp": "2026-11-22T10:03:00Z"}))
+
+    def test_a_refused_question_is_no_answer_and_the_repeated_one_is_answered_once(self):
+        def ask(at, number):
+            return self.said(at, {"type": "tool_use", "id": number, "name": "AskUserQuestion", "input": {}})
+
+        def result(at, number, text, **more):
+            return {"type": "user", "isSidechain": False, "timestamp": at, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": number, "content": text} | more]}}
+        home = self.transcript("uuid-8", self.typed("2026-11-22T10:00:00Z", "the brief"),
+            ask("2026-11-22T10:00:05Z", "ask1"),
+            result("2026-11-22T10:00:06Z", "ask1", "Only an option's label and description are shown here", is_error=True),
+            ask("2026-11-22T10:00:10Z", "ask2"),
+            result("2026-11-22T10:05:00Z", "ask2", "Your questions have been answered: B", is_error=False))
+        with patch.object(Path, "home", lambda: home):
+            self.assertEqual([item["text"] for item in tools.heard("uuid-8")[0]], ["Your questions have been answered: B"])
 
     def test_pasted_text_counts_and_a_transcript_that_cannot_be_read_is_none(self):
         home = self.transcript("uuid-7", self.typed("2026-11-22T10:00:00Z", "brief"),

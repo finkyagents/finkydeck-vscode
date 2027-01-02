@@ -2341,7 +2341,194 @@ class TasksTest(ProjectTest):
         self.assertNotIn("## Why the change", research)  # a research note's pull request carries the note
         for brief in (dev, research):  # a question about the code's shape shows that shape
             self.assertIn("code shape, flow or structure", brief)
-            self.assertIn("preview", brief)
+            self.assertIn("each option's own shape in that option's description", " ".join(brief.split()))
+
+    ROUNDS = ({}, {"round": 2}, {"round": 2, "resolving": {"ref": "origin/main", "sha": "abc"}},
+              {"round": 2, "fixing": {"head": "abc", "checks": []}})
+
+    def briefs_of(self, kind, skill="", **changed):
+        """The brief of a task of `kind`, with its spaces and line breaks as single spaces."""
+        self.cfg["projects"]["demo"]["workflows"] = {kind: skill} if skill else {}
+        task = {"id": 1, "project": "demo", "kind": kind, "title": "A title", "prompt": "What to do", "branch": "deck/1", "round": 1,
+                "spec_path": "specs/a.md", "pr": "https://github.com/o/r/pull/7"} | changed
+        with patch("deck.tasks.failed_checks", return_value="- links"):
+            return " ".join(tasks.brief(self.cfg, task).split())
+
+    def test_no_brief_asks_for_a_preview(self):
+        # Claude Code refuses a question with previews where it shows an option's label and description alone.
+        for kind, skill in (("dev", ""), ("dev", "build-it"), ("research", ""), ("research", "read-up"), ("spec", "write-spec"),
+                            ("decision", "decide"), ("command", "")):
+            for changed in self.ROUNDS:
+                with self.subTest(kind=kind, skill=skill, changed=changed):
+                    self.assertNotIn("preview", self.briefs_of(kind, skill, **changed).lower())
+
+    def test_a_first_dev_round_says_when_to_ask_and_lists_the_choices_it_made(self):
+        for skill in ("", "build-it"):
+            for changed in ({}, {"issue": 7, "guarded": False}):
+                with self.subTest(skill=skill, changed=changed):
+                    brief = self.briefs_of("dev", skill, **changed)
+                    for words in ("Ask the owner, with AskUserQuestion, before", "beyond the task", "acceptance check you cannot meet",
+                                  "security, credentials, money", "published or sent", "deletes data", "costly to undo",
+                                  "For any other choice, take the option you would recommend",
+                                  "under `## Decisions`: the choice, the other option and why", '"None."'):
+                        self.assertIn(words, brief)
+
+    def test_only_a_first_round_of_unguarded_development_decides_without_the_owner(self):
+        cases = [("dev", {"issue": 7, "guarded": True}),
+                 ("dev", {"issue": 7}),  # nobody read its labels: a typed number, or one queued by an older deck
+                 ("research", {}), ("spec", {}), ("decision", {}), *(("dev", changed) for changed in self.ROUNDS[1:])]
+        for kind, changed in cases:
+            with self.subTest(kind=kind, changed=changed):
+                brief = self.briefs_of(kind, "a-skill", **changed)
+                self.assertNotIn("the option you would recommend", brief)
+                self.assertNotIn("## Decisions", brief)
+
+    def test_a_revision_round_keeps_the_choices_the_earlier_report_lists(self):
+        tasks.folder({"id": 1}).mkdir(parents=True)
+        kept = tasks.folder({"id": 1}) / "report.md"
+        kept.write_text("# Add\n\n## Decisions\n\n- JSON, not TOML: one reader.\n```\n# a comment\n```\n- No retry.\n\n"
+                        "## Assumptions\nNo locale.\n", encoding="utf-8")
+        with patch.object(system, "WINDOWS", False):  # where a brief quotes a short list
+            brief = self.briefs_of("dev", round=2)
+        self.assertIn("> - JSON, not TOML: one reader. > ``` > # a comment > ``` > - No retry.", brief)
+        self.assertIn("Keep them under `## Decisions` in the new report", brief)
+        self.assertNotIn("No locale", brief)
+        self.assertNotIn("one reader", self.briefs_of("dev"))  # a first round makes its own
+        for none in ("## Decisions\nNone.\n", "## Decisions\n\n## Assumptions\nNo locale.\n", "Did the work.\n"):
+            with self.subTest(none=none):
+                kept.write_text(none, encoding="utf-8")
+                self.assertNotIn("## Decisions", self.briefs_of("dev", round=2))
+
+    def test_a_heading_inside_a_code_fence_does_not_end_the_choices(self):
+        tasks.folder({"id": 1}).mkdir(parents=True)
+        (tasks.folder({"id": 1}) / "report.md").write_text(
+            "## Decisions\n\n- A script:\n  ~~~~sh\n  ## Retry policy\n  ~~~\n  ## Still the script\n  ~~~~\n- After the block.\n\n"
+            "```\n## In the last block\n```\n"
+            "```sh\n    ```\n## Indented marker\n```\n- The last.\n## Assumptions\nNo locale.\n", encoding="utf-8")
+        with patch.object(system, "WINDOWS", False):
+            brief = self.briefs_of("dev", round=2)
+        for words in ("Retry policy", "Still the script", "- After the block.", "In the last block", "Indented marker",
+                      "- The last."):
+            self.assertIn(words, brief)
+        self.assertNotIn("No locale", brief)
+
+    def test_an_indented_marker_stays_code_when_the_block_opened_with_an_indent(self):
+        tasks.folder({"id": 1}).mkdir(parents=True)
+        (tasks.folder({"id": 1}) / "report.md").write_text(
+            "## Decisions\n\n- A script:\n\n ```\n    ```\n## Retry policy\n ```\n- After the block.\n"
+            "## Assumptions\nNo locale.\n", encoding="utf-8")
+        with patch.object(system, "WINDOWS", False):
+            brief = self.briefs_of("dev", round=2)
+        for words in ("Retry policy", "- After the block."):
+            self.assertIn(words, brief)
+        self.assertNotIn("No locale", brief)
+
+    def test_a_tab_indented_marker_stays_code_in_a_top_level_block(self):
+        tasks.folder({"id": 1}).mkdir(parents=True)
+        (tasks.folder({"id": 1}) / "report.md").write_text(
+            "## Decisions\n\n```\n\t```\n## Retry policy\n```\n- After the block.\n## Assumptions\nNo locale.\n",
+            encoding="utf-8")
+        with patch.object(system, "WINDOWS", False):
+            brief = self.briefs_of("dev", round=2)
+        for words in ("Retry policy", "- After the block."):
+            self.assertIn(words, brief)
+        self.assertNotIn("No locale", brief)
+
+    def test_a_block_left_open_in_a_list_item_ends_where_the_item_does(self):
+        tasks.folder({"id": 1}).mkdir(parents=True)
+        for item in ("- A script:\n  ```\n  run\n", "-\tA script:\n\n\t```\n\trun\n",
+                     "-\n  ```\n  A script\n", "1.  \n   ```\n   A script\n"):
+            with self.subTest(item=item):
+                (tasks.folder({"id": 1}) / "report.md").write_text(
+                    f"## Decisions\n\n{item}\n## Assumptions\nNo locale.\n", encoding="utf-8")
+                with patch.object(system, "WINDOWS", False):
+                    brief = self.briefs_of("dev", round=2)
+                self.assertIn("A script", brief)
+                self.assertNotIn("No locale", brief)
+
+    def revision_with_a_long_list_of_choices(self, choices="- JSON, not TOML.\n" * 1200):
+        """Run a dev task up to its revision round's session, whose list of earlier choices is too long for its brief."""
+        tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt")
+        task, = self.tick()
+        self.edit(task, "one\n")
+        (tasks.work(task) / tasks.REPORT).write_text(f"# Add\n\n## Decisions\n\n{choices}", encoding="utf-8")
+        self.fake.verdicts = ["REVISE"]
+        while len(self.fake.launched) < 2 and task["state"] != "held":
+            task, = self.tick("done")
+        return task
+
+    def handed(self, brief, task):
+        """The list of choices the brief tells its session to read from the repository."""
+        name, = re.findall(r"`git show ([0-9a-f]{40,64})`", brief)
+        return tools.git("show", name, cwd=tasks.work(task))
+
+    def test_a_long_list_of_choices_reaches_the_revision_outside_its_worktree(self):
+        choices = "".join(f"- Choice {number}: JSON, not TOML.\n" for number in range(1200))
+        self.assertGreater(len(choices), 32_767)  # the most a command line holds on Windows
+        task = self.revision_with_a_long_list_of_choices(choices)
+        brief = self.fake.launched[1]["prompt"]
+        self.assertLess(len(brief), 32_767)
+        self.assertNotIn("Choice 7:", brief)
+        self.assertEqual(self.handed(brief, task), choices)
+        # No file of the deck's is there to commit, replace or remove, even if the session is never collected.
+        self.assertEqual(tools.git("status", "--porcelain", "--ignored", cwd=tasks.work(task)), "")
+
+    def test_the_round_is_not_saved_before_its_session_is_launched(self):
+        seen, launch = [], tools.launch
+
+        def noted(*args):
+            saved, = tasks.load_all()
+            seen.append((saved["state"], saved["round"]))
+            return launch(*args)
+
+        with patch("deck.tools.launch", noted):
+            self.revision_with_a_long_list_of_choices()
+        # A deck that stops before the launch starts again from the round it was in, and reads its verdict again.
+        self.assertEqual(seen[1:], [("reviewing", 1)])
+
+    def test_windows_hands_even_a_short_list_of_choices_over_outside_the_brief(self):
+        tasks.folder({"id": 1}).mkdir(parents=True)
+        (tasks.folder({"id": 1}) / "report.md").write_text("## Decisions\n\n- JSON, not TOML.\n", encoding="utf-8")
+        with patch.object(system, "WINDOWS", True):  # the rest of the brief may already near the command line's end
+            brief = self.briefs_of("dev", round=2, choices_object="0a1b")
+        self.assertIn("with `git show 0a1b`", brief)
+        self.assertNotIn("JSON, not TOML", brief)
+
+    def test_retry_after_choices_that_could_not_be_stored_starts_the_revision_not_another_review(self):
+        run = tasks.tree_git
+
+        def refused(cfg, task, *args, **options):
+            if args[0] == "hash-object":
+                raise tools.Hold("git cannot write the object")
+            return run(cfg, task, *args, **options)
+
+        with patch("deck.tasks.tree_git", refused):
+            task = self.revision_with_a_long_list_of_choices()
+        self.assertEqual((task["state"], len(self.fake.launched)), ("held", 1))
+        revision = task["revision"]
+        with patch("deck.tasks.begin_review") as review:
+            tasks.retry(self.cfg, task)
+            tasks.save(task)
+            task, = self.tick()
+        review.assert_not_called()
+        self.assertEqual((task["state"], task["round"], len(self.fake.launched)), ("working", 2, 2))
+        self.assertIn(revision.strip(), self.fake.launched[1]["prompt"])
+
+    def test_the_choices_in_a_report_reach_the_task_page_and_the_pull_request(self):
+        decisions = "## Decisions\n\n- JSON, not TOML: the standard library writes it.\n"
+        report = f"# Add the parser\n\n## Why the change\nConfig files need reading.\n\n{decisions}"
+        self.public()
+        self.deny(r"REF-[A-J]\d")
+        task = self.ready_public()
+        kept = tasks.folder(task) / "report.md"
+        kept.write_text(report, encoding="utf-8")
+        self.assertIn(decisions, web.task_detail(self.cfg, task)["report"])
+        self.assertIn(decisions, tasks.pr_text(self.cfg, task)[1])
+        # A choice that names something private holds the task like any other line of the report.
+        kept.write_text(f"{report}- Kept REF-A5 apart.\n", encoding="utf-8")
+        with self.assertRaisesRegex(tools.Hold, "the pull request's body"):
+            tasks.accept(self.cfg, task)
+        self.assertNotIn(task["branch"], tools.git("ls-remote", "--heads", "origin", cwd=self.repo))
 
     def test_the_built_in_dev_and_research_briefs_carry_a_whole_workflow(self):
         dev = tasks.add(self.cfg, "demo", "dev", "Add a file", "Create a.txt") | {"branch": "deck/1"}
@@ -3870,7 +4057,8 @@ class TasksTest(ProjectTest):
         tasks.ticket(self.cfg, task, "Use library X")
         self.assertEqual(self.fake.api, [["POST", "/repos/acme/widgets/issues", {"title": "Use library X", "body": "Library X wins.\n"}]])
         research, dev = tasks.load_all()
-        self.assertEqual((dev["kind"], dev["issue"], dev["state"]), ("dev", 12, "queued"))
+        # The deck opened the issue itself, with no label: it is known not to be guarded.
+        self.assertEqual((dev["kind"], dev["issue"], dev["state"], dev["guarded"]), ("dev", 12, "queued", False))
         self.assertIn("Library X wins.", dev["prompt"])
         self.assertEqual(research["tickets"], [{"url": "https://github.com/o/r/issues/12", "task": 2}])
         self.assertEqual(tasks.report(research), "Library X wins.\n")
@@ -4408,7 +4596,7 @@ class TasksTest(ProjectTest):
         self.assertIn("Which parts are in the cut?\n  - Parser: REF-A3\n\nAccept the risk?\n\n  - Yes: Record it",
                       task["asked"])
         self.assertIn("step 59", task["asked"])
-        # The task page shows the previews; the sidebar card, which keeps only the end of what it is given,
+        # The task page shows the shapes; the sidebar card, which keeps only the end of what it is given,
         # gets the questions without them, so the question and its options stay on the card.
         self.assertEqual(task["asked_card"], "Which parts are in the cut?\n  - Parser: REF-A3\n\nAccept the risk?\n  - Yes: Record it")
         self.edit(task, "one\n")
