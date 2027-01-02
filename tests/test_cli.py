@@ -18,6 +18,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 from unittest.mock import patch
@@ -35,7 +36,7 @@ from support import (
 )
 from windows_gaps import skip_gaps
 
-from deck import config, events, github, system, tasks, tools, web
+from deck import config, events, github, keep, system, tasks, tools, web
 
 load_tests = skip_gaps  # on Windows, skip the tests that windows_gaps lists
 
@@ -703,6 +704,18 @@ class TasksCommandTest(ProjectTest):
 
     def test_pairs_needs_no_config(self):
         self.assertEqual(self.deck("pairs").splitlines()[2], "| Claude | Claude | Not run |  |  |")
+
+    def test_keep_lists_both_kinds_of_switch(self):
+        self.assertEqual(self.deck("keep"), "Keep going is off everywhere\n")  # needs no config.toml
+        since = time.mktime((2027, 1, 5, 10, 30, 0, 0, 0, -1))
+        with keep.LOCK:
+            keep.save({"PVTI_30": {"board": "acme/1", "epic": "acme/widgets#30", "since": since,
+                                   "log": [{"at": since, "text": "Started #31 as task #1"}]}})
+            keep.save({"widgets": {"repo": "acme/widgets", "boards": ["acme/1", "acme/2"], "since": since, "log": [],
+                                   "notice": "The deck reads no Priority on acme/2"}}, "projects")
+        self.assertEqual(self.deck("keep").splitlines(), [
+            "Epic acme/widgets#30 on acme/1, since 2027-01-05 10:30. Last: Started #31 as task #1",
+            "Project widgets on acme/1, acme/2, since 2027-01-05 10:30. The deck reads no Priority on acme/2"])
 
     def test_add_queues_a_task_with_its_prompt_from_standard_input(self):
         self.write_config(f'[projects.demo]\npath = {config.toml_value(str(self.repo))}\n')

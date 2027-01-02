@@ -1,6 +1,6 @@
-"""Keep going: an epic's switch, kept in a private file, and the passes that start its ready tickets by
-themselves, within its room, never twice, and never after the switch, a pause or a stop. gh answers for
-the fake board acme/1."""
+"""Keep going: the switch of an epic or of a whole project, kept in a private file, and the passes that start
+its ready tickets by themselves, within its room, never twice, and never after the switch, a pause or a stop.
+gh answers for the fake board acme/1."""
 
 import importlib.util
 import unittest
@@ -8,6 +8,7 @@ import unittest
 if importlib.util.find_spec("deck.keep") is None:
     raise unittest.SkipTest("deck/keep.py is not here yet")
 
+import copy
 import threading
 import time
 from pathlib import Path
@@ -297,6 +298,222 @@ class KeepTest(ProjectTest):
         with self.assertRaisesRegex(tools.Hold, "^That item is on another board$"):
             keep.start(self.cfg, "acme/2", head, "PVTI_31", "me", None)
         self.assertEqual(keep.start(self.cfg, "acme/1", head, "PVTI_31", "me", None)["board"]["item_id"], "PVTI_31")
+
+    # The switch of a whole project
+
+    def two_epics(self):
+        """The epics #30 and #40 of the project widgets, whose tickets have Priorities that cross both."""
+        self.github.issue(40, "Area B, phase 0", "kind:implementation", sub=(3, 0))
+        for number, parent, priority in ((31, 30, "Low"), (32, 30, None), (33, 30, "High"), (41, 40, "Urgent"), (42, 40, "High")):
+            self.ticket(number, parent=parent, priority=priority)
+
+    def project_on(self):
+        board.view(self.cfg, "acme/1")
+        return keep.switch_project(self.cfg, "widgets", True)["widgets"]
+
+    def in_order(self):
+        """The issues of the deck's tasks, in the order they were queued."""
+        return [task["issue"] for task in sorted(tasks.load_all(), key=lambda task: task["id"])]
+
+    def finish(self, *numbers, state="ready"):
+        for task in tasks.load_all():
+            if task["issue"] in numbers:
+                tasks.save(task | {"state": state})
+
+    def project_log(self):
+        return [line["text"] for line in keep.load("projects")["widgets"]["log"]]
+
+    def test_a_projects_switch_starts_the_tickets_of_all_its_epics_in_priority_order_within_its_cap(self):
+        self.cfg["max_parallel"] = 5
+        self.cfg["projects"]["widgets"]["max_parallel"] = 2
+        self.two_epics()
+        shown = self.project_on()
+        self.assertEqual((shown["boards"], shown["notice"], shown["log"]), (["acme/1"], "", []))
+        self.assertTrue(private(keep.path()))
+        tasks.add(self.cfg, "demo", "research", "Another project's", "Find out")  # it holds no room of this project
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.in_order(), [None, 41, 33])  # Urgent first, then the lower number of the two High
+        self.assertEqual(tasks.load_all()[-1]["history"][-1]["text"], "Started by Keep going on the project widgets")
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(len(tasks.load_all()), 3)  # the cap: no room until one of them reaches you
+        self.finish(41, 33)
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.in_order()[3:], [42, 31])
+        self.finish(42, 31, state="pr_open")
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.in_order()[5:], [32])  # the one with no Priority comes last
+        self.assertEqual(self.project_log()[0][:11], "Started #41")
+        # Off: nothing more starts, and an epic's switch was never on.
+        self.assertEqual(keep.switch_project(self.cfg, "widgets", False), {})
+        self.assertEqual(keep.load(), {})
+
+    def test_the_decks_max_parallel_still_bounds_a_projects_switch(self):
+        self.two_epics()
+        for deck, cap, room in ((1, 0, 1), (2, 5, 2), (3, 0, 3)):  # 0: the project sets no cap of its own
+            self.cfg["max_parallel"], self.cfg["projects"]["widgets"]["max_parallel"] = deck, cap
+            self.project_on()
+            keep.tick(self.cfg, self.stop)
+            self.assertEqual(len(tasks.load_all()), room, (deck, cap))
+
+    def test_a_task_you_started_yourself_counts_against_the_projects_cap(self):
+        self.cfg["projects"]["widgets"]["max_parallel"] = 1
+        self.two_epics()
+        mine = tasks.add(self.cfg, "widgets", "research", "Yours", "Find out")
+        self.project_on()
+        keep.switch(self.cfg, "PVTI_30", True)
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.in_order(), [None])  # neither switch goes past the cap
+        tasks.save(mine | {"state": "ready"})
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.in_order(), [None, 31])  # the epic's switch goes first, lowest number first
+
+    def test_a_projects_switch_leaves_out_what_had_a_task_is_guarded_or_has_no_open_epic(self):
+        self.cfg["max_parallel"] = 9
+        self.github.issue(50, "Closed epic", "kind:implementation", sub=(1, 0), state="CLOSED")
+        self.ticket(31, priority="Low")
+        self.ticket(32, "nothing", "guarded", priority="Urgent")
+        self.ticket(33, parent=None, priority="Urgent")
+        self.ticket(34, parent=29, priority="Urgent")  # its epic is not on the board
+        self.ticket(35, parent=50, priority="Urgent")
+        self.ticket(36, "Build it, #31", priority="Urgent")
+        for number in (37, 38):
+            self.ticket(number, priority="Urgent")
+            task = tasks.add(self.cfg, "widgets", "dev", f"Ticket {number}", "Fix", issue=number)
+            tasks.save(task | {"state": "rejected"})
+            if number == 37:  # its record is gone by now; the other's is still there
+                with tasks.LOCK:
+                    self.assertEqual(tasks.retire(self.cfg, time.time() + 31 * 86400), [task["id"]])
+        self.project_on()
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.in_order(), [38, 31])
+        self.assertEqual(self.project_log(), ["Started #31 as task #3"])  # the others were never tried
+
+    def test_a_projects_switch_starts_nothing_while_the_deck_is_paused_or_stopping(self):
+        self.two_epics()
+        self.project_on()
+        (config.HOME / "paused").touch()
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(tasks.load_all(), [])
+        (config.HOME / "paused").unlink()
+        real_refresh = board.refresh
+
+        def then(act):
+            def refresh(key, item):
+                if item == "PVTI_33":  # the second in order: just before it is assigned
+                    act()
+                return real_refresh(key, item)
+            return patch("deck.board.refresh", refresh)
+        with then((config.HOME / "paused").touch):
+            keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.in_order(), [41])
+        (config.HOME / "paused").unlink()
+        with then(lambda: keep.switch_project(self.cfg, "widgets", False)):
+            keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.in_order(), [41])
+        self.project_on()
+        with then(self.stop.set):
+            keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.in_order(), [41])
+        self.assertNotIn("acme/widgets#33", [edit[0] for edit in self.fake.edits()])
+
+    def test_an_epics_switch_and_its_projects_never_start_one_ticket_twice(self):
+        self.cfg["max_parallel"] = 9
+        self.two_epics()
+        self.project_on()
+        keep.switch(self.cfg, "PVTI_30", True)
+        keep.tick(self.cfg, self.stop)
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.in_order(), [31, 32, 33, 41, 42])  # #30's by its own switch, the rest by the project's
+        self.assertEqual(sorted(keep.load("projects")["widgets"]["started"]), ["PVTI_41", "PVTI_42"])
+        # With every record of its task gone, what one switch started still keeps the other from it.
+        with patch.object(keep, "had_task", lambda cfg, all_tasks: set()), patch.object(tasks, "load_all", list):
+            keep.tick(self.cfg, self.stop)
+        self.assertEqual(len(tasks.load_all()), 5)
+
+    def test_a_ticket_on_two_boards_starts_once(self):
+        self.cfg["max_parallel"] = 9
+        self.ticket(31)
+        self.project_on()
+        entry = copy.deepcopy(board.CACHE["acme/1"])
+        entry["project"]["key"] = "acme/2"
+        entry["items"] = {f"{item}b": row | {"item": f"{item}b"} for item, row in entry["items"].items()}
+        board.CACHE["acme/2"] = entry
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual((self.issues(), len(self.project_log())), ([31], 1))
+        self.assertEqual(keep.load("projects")["widgets"]["boards"], ["acme/1", "acme/2"])  # a board opened since counts too
+
+    def test_a_board_read_without_priority_starts_by_number_and_the_switch_says_so(self):
+        self.cfg["max_parallel"] = 2
+        self.github.issue_fields = False  # the App may not read the organization's issue fields
+        self.two_epics()
+        said = "The deck reads no Priority on acme/1, so tickets there start by issue number"
+        self.assertEqual(self.project_on()["notice"], said)
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.in_order(), [31, 32])
+        self.assertEqual(keep.projects_on("acme/1")["widgets"]["notice"], said)
+        self.github.issue_fields = True  # granted since: the order is Priority's from the next full read
+        board.sync("acme/1", full=True)
+        self.finish(31, 32)
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.in_order(), [31, 32, 41, 33])
+        self.assertEqual(keep.projects_on("acme/1")["widgets"]["notice"], "")
+
+    def test_a_projects_switch_is_checked_kept_and_still_goes_when_its_project_has(self):
+        self.two_epics()
+        with self.assertRaisesRegex(tools.Hold, "^No board the deck has read has an open epic of the project widgets; open its board first$"):
+            keep.switch_project(self.cfg, "widgets", True)
+        board.view(self.cfg, "acme/1")
+        for name, on, said in (("ghost", True, "no project named ghost"), ("widgets", "yes", "true or false"),
+                               ("widgets", False, "not on for that project"), ("demo", True, "No board the deck has read")):
+            with self.assertRaisesRegex(tools.Hold, said, msg=(name, on)):
+                keep.switch_project(self.cfg, name, on)
+        keep.switch(self.cfg, "PVTI_30", True)
+        self.project_on()
+        self.assertEqual(list(keep.load()), ["PVTI_30"])  # each kind of switch is kept beside the other
+        keep.switch(self.cfg, "PVTI_30", False)
+        self.assertEqual(list(keep.load("projects")), ["widgets"])
+        self.assertEqual((keep.projects_on("acme/2"), list(keep.projects_on())), ({}, ["widgets"]))
+
+        # After a restart the pass reads the board from its saved copy.
+        board.CACHE.clear()
+        self.cfg["max_parallel"] = 1
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.in_order(), [41])
+
+        # The name means another repository since: nothing starts there until you switch it on again.
+        self.finish(41)
+        self.cfg["projects"]["widgets"]["repo"] = "acme/other"
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.in_order(), [41])
+        self.assertIn("was switched on for acme/widgets", self.project_log()[-1])
+
+        # Its project left config.toml: nothing starts, and the switch still goes.
+        del self.cfg["projects"]["widgets"]
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(keep.switch_project(self.cfg, "widgets", False), {})
+        keep.path().write_text('{"projects": {"../x": {"boards": []}, "a": {"repo": "a/b", "boards": [5]}, "b": []}}', encoding="utf-8")
+        self.assertEqual(keep.load("projects"), {})
+
+    def test_a_board_that_cannot_be_read_is_named_and_the_others_still_start(self):
+        self.ticket(31)
+        self.project_on()
+        with keep.LOCK:
+            found = keep.load("projects")
+            found["widgets"]["boards"] = ["acme/1", "acme/9"]
+            keep.save(found, "projects")
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual(self.issues(), [31])
+        self.assertIn("Board acme/9 could not be read", self.project_log()[0])
+
+    def test_a_public_projects_switch_starts_the_tickets_of_its_issues_repository(self):
+        self.public()
+        self.ticket(31)
+        board.view(self.cfg, "acme/1")
+        with self.assertRaises(tools.Hold):
+            keep.switch_project(self.cfg, "widgets", True)  # it runs that repository's research, not its dev tickets
+        keep.switch_project(self.cfg, "demo", True)
+        keep.tick(self.cfg, self.stop)
+        self.assertEqual([(task["project"], task["issue"]) for task in tasks.load_all()], [("demo", 31)])
 
 
 if __name__ == "__main__":

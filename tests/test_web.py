@@ -685,6 +685,21 @@ class BoardCallTest(ApiTest):
         for sent in ({"epic": "x;", "on": True}, {"on": True}, {"epic": "PVTI_5", "on": "yes"}):
             self.assertEqual(call("/api/board/keep-going", "POST", sent)[0], 409, sent)
 
+    def test_keep_going_takes_a_project_in_place_of_an_epic(self):
+        self.widgets()
+        self.github.issue(5, "Epic", "kind:research", sub=(1, 0))
+        call = self.api()
+        self.assertEqual(call("/api/board?owner=acme&number=1")[1]["keep_projects"], {})
+        for sent in ({"project": "ghost", "on": True}, {"project": 5, "on": True}, {"project": "widgets"}, {"project": "", "on": True},
+                     {"project": "widgets", "epic": "PVTI_5", "on": True}, {"project": "widgets", "on": False}):
+            self.assertEqual(call("/api/board/keep-going", "POST", sent)[0], 409, sent)
+        code, answer = call("/api/board/keep-going", "POST", {"project": "widgets", "on": True})
+        self.assertEqual((code, list(answer), answer["keep_projects"]["widgets"]["boards"]), (200, ["keep_projects"], ["acme/1"]))
+        shown = call("/api/board?owner=acme&number=1")[1]
+        self.assertEqual((shown["keep_going"], shown["keep_projects"]), ({}, answer["keep_projects"]))
+        self.assertEqual(set(shown["keep_projects"]["widgets"]), {"since", "log", "boards", "notice"})
+        self.assertEqual(call("/api/board/keep-going", "POST", {"project": "widgets", "on": False}), (200, {"keep_projects": {}}))
+
     def test_a_cards_area_is_set_and_cleared_and_only_in_the_boards_own_area_field(self):
         self.widgets()
         github = self.github
