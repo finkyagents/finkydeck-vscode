@@ -147,7 +147,10 @@ class ViewsTest(ApiTest):
                         json.dumps({"acme/1": [view | {"id": 5}]}), json.dumps({"acme/1": [view | {"name": None}]}),
                         json.dumps({"acme/1": [view | {"state": []}]}), json.dumps({"acme/1": [view | {"updated": "now"}]}),
                         json.dumps({"acme/1": [{"id": kept}]}), json.dumps({"acme/1": [view | {"state": {"version": float("inf")}}]}),
-                        json.dumps(good | {"acme/2": None})):  # damage at one board holds every board's views
+                        json.dumps(good | {"acme/2": None}),  # damage at one board holds every board's views
+                        # A key given twice, as a mending by hand can leave it: reading keeps the last alone.
+                        f'{{"acme/1": {json.dumps([view])}, "acme/1": []}}',
+                        json.dumps(good).replace('"name":', '"name": "Art", "name":')):
             self.file.write_text(damaged, encoding="utf-8")
             code, answer = self.call("/api/board/views?owner=acme&number=1")
             self.assertEqual(code, 409, damaged[:80])
@@ -161,6 +164,21 @@ class ViewsTest(ApiTest):
         with unreadable(self.file):
             self.assertIn("views.json could not be read", self.post("save", name="New", state=STATE)[1]["error"])
         self.assertEqual(self.names(), ["Docs"])  # mended, all of it is there
+
+    def test_a_link_that_leads_nowhere_is_not_taken_for_no_file(self):
+        # A link to a copy that is away for now: a save must not put a new file in its place.
+        config.make_home()
+        away = config.HOME / "away.json"
+        try:
+            self.file.symlink_to(away)
+        except OSError as error:  # Windows without the right to make links
+            self.skipTest(f"no symbolic link here: {error}")
+        for action, sent in ((None, None), ("save", {"name": "Docs", "state": STATE})):
+            code, answer = self.post(action, **sent) if action else self.call("/api/board/views?owner=acme&number=1")
+            self.assertEqual(code, 409, answer)
+            self.assertIn("views.json could not be read", answer["error"])
+        self.assertTrue(self.file.is_symlink())
+        self.assertFalse(away.exists())
 
     def test_a_save_the_disk_refuses_says_so_and_keeps_what_was_there(self):
         self.saved("Docs")
