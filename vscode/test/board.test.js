@@ -1113,7 +1113,7 @@ const epicRows = [{ ...privateRow(1, "Engine"), state: "OPEN", sub: { total: 3, 
 // That board's tab, with the questions it asked, what it posted, and `now`: what the deck answers next, and whether a question is agreed to.
 async function epicTab(/** @type {any} */ t, /** @type {any[]} */ rows, /** @type {any} */ filter = {}) {
   /** @type {any} */
-  const now = { rows, keep: {}, skips: [], press: true, hold: null };
+  const now = { rows, keep: {}, skips: [], press: true, hold: null, write: null };
   const asked = /** @type {string[]} */ ([]), sent = /** @type {any[]} */ ([]);
   Object.assign(vscode, { ProgressLocation: {} });
   Object.assign(vscode.window, {
@@ -1126,8 +1126,9 @@ async function epicTab(/** @type {any} */ t, /** @type {any[]} */ rows, /** @typ
   });
   const shown = tab("solo/4", async (method, route, body) => {
     if (route === "/api/boards") return { boards: [], problems: [] };
-    if (method === "GET") return structuredClone({ ...soloBoard(...now.rows), keep_going: now.keep, keep_skips: now.skips });
+    if (method === "GET") return structuredClone({ ...soloBoard(...now.rows), ...(now.fields ? { fields: now.fields } : {}), keep_going: now.keep, keep_skips: now.skips });
     sent.push([route, body]);
+    if (route === "/api/board/move") await now.write;
     return { started: (body.items || []).map((/** @type {string} */ item) => ({ issue: Number(item.slice(5)) })), skipped: [] };
   }, { filter });
   t.after(shown.dispose);
@@ -1136,7 +1137,7 @@ async function epicTab(/** @type {any} */ t, /** @type {any[]} */ rows, /** @typ
   const press = async (/** @type {string} */ key) => { at(key).on.click(click); await shown.settle(); };
   const update = async (/** @type {any} */ change) => { Object.assign(now, change); shown.host.boardChanged("solo/4"); await shown.settle(); };
   const drawer = () => shown.root.within().find((node) => node.attributes.class === "drawer")?.textContent.replace(/\s+/g, " ") || "";
-  return { now, asked, sent, at, press, update, drawer, root: shown.root, settle: shown.settle };
+  return { now, asked, sent, at, press, update, drawer, host: shown.host, root: shown.root, settle: shown.settle };
 }
 
 test("a blocker GitHub links that the deck cannot read is not said to be work with no ticket", async (t) => {
@@ -1270,6 +1271,23 @@ test("a batch too long for its question is listed whole in the drawer before any
       assert.equal(board.asked.length, 1, `${place} ${action}`);
       assert.equal(board.sent.length, 1);
     }
+  }
+});
+
+test("a batch asked for while a move is on its way says the filter hides the moved ticket, as the board does", async (t) => {
+  const rows = epicRows.map((row) => ({ ...row, status: "Backlog", status_id: "s0" }));
+  for (const action of ["run", "keep"]) {
+    const board = await epicTab(t, rows, { stands: ["ready"] });
+    const fields = { status: { options: [{ id: "s0", name: "Backlog" }, { id: "s1", name: "Done" }] } };
+    await board.update({ fields });
+    Object.assign(board.now, { write: new Promise(() => {}) });
+    board.host.send("solo/4", { command: "move", item: "PVTI_2", status_id: "s1" });
+    await board.settle();
+    assert.equal(board.at("card-PVTI_2"), null);
+    for (const key of ["card-PVTI_3", "drawer-parent"]) await board.press(key);
+    await board.press(`drawer-${action}-PVTI_1`);
+    assert.match(board.asked[0], /#2 Art \(hidden by the filter\b/, action);
+    assert.doesNotMatch(board.asked[0], /#3 Docs \(hidden/, action);
   }
 });
 
