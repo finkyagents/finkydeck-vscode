@@ -9,6 +9,7 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
   still asks about scope, security, credentials, money, anything published or sent, deleting data, and a choice that is
   costly to undo. Guarded tickets, decisions, specs and research ask as before. See
   [The contract](../docs/workflows.md#the-contract).
+- The guarded label now guards a ticket when its name differs only in case, as GitHub's label names do.
 - A question that Claude Code refused to show is no longer kept as your answer, and sessions are no longer told to ask in
   a way that it may refuse. An option's shape now shows indented under it on the task page.
 - **Reject** now stops the task's lint run, tests or review, and frees its slot only once their processes are gone. Before,

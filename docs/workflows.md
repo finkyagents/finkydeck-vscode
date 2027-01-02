@@ -137,10 +137,11 @@ GitHub, running a reviewer and landing the work. A stage skill keeps to them:
   credentials, money or anything published or sent, that deletes data, or that is costly to undo. For any other choice
   the session takes the option it would recommend, goes on, and lists it in `DECK_REPORT.md` under `## Decisions`: the
   choice, the other option and why. The task page shows the section with the report, and **Send back** has a choice
-  changed. A revision round is given the list again, to keep in its new report. The brief has no such rule for:
+  changed. A revision round is given the list again, to keep in its new report; a list too long for its brief is in
+  `DECK_DECISIONS.md` at the top of the worktree, which the deck removes when the round ends. The brief has no such rule for:
   - a `research`, `spec` or `decision` task;
   - a ticket that had the `labels.guarded` label when it was run, or got it then because it runs in the private checkout;
-  - a task given an issue number in **New task**, as the deck does not read that issue's labels.
+  - a task given an issue number in **New task** whose issue has that label, or whose labels the deck could not read.
 - **It does the work in the session.** A subagent may search or read for it, but a turn that ends while a
   background subagent still works is collected as finished. It starts no reviewer of its own: the project's
   reviewer reads the branch once the session finishes.

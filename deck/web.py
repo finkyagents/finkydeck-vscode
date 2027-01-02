@@ -1197,11 +1197,28 @@ def task_action(cfg, task, sub, sent):
 
 
 def new_task(cfg, sent):
-    """POST /api/task: a task from the New task form, checked the way the form checks it."""
-    kind = text_field(sent, "kind")
-    created = tasks.add(cfg, text_field(sent, "project"), kind, text_field(sent, "title"),
-                        text_field(sent, "prompt"), issue=issue_number(sent.get("issue"), kind))
-    return task_view(created, cfg)
+    """POST /api/task: a task from the New task form, checked the way the form checks it. It takes tasks.LOCK
+    itself, once GitHub has answered."""
+    kind, project = text_field(sent, "kind"), text_field(sent, "project")
+    title, prompt = text_field(sent, "title"), text_field(sent, "prompt")
+    issue = issue_number(sent.get("issue"), kind)
+    labelled = issue_guard(cfg, project, kind, issue)
+    with tasks.LOCK:
+        not_stopping()
+        return task_view(tasks.add(cfg, project, kind, title, prompt, issue=issue, **labelled), cfg)
+
+
+def issue_guard(cfg, name, kind, issue):
+    """What a new development task keeps of its issue's labels: {"guarded": whether it is}, or nothing when the deck
+    cannot read them, which its brief takes as guarded."""
+    project = cfg["projects"].get(name)
+    if kind != "dev" or not issue or not project or not (repo := config.issues_of(project)):
+        return {}
+    try:
+        labels = github.issue_labels(repo, issue)
+    except Hold:
+        return {}
+    return {"guarded": tasks.is_guarded(cfg, labels)}
 
 
 def reload_call(cfg, sent):
@@ -1243,7 +1260,7 @@ def shutdown(cfg, sent):
     return {"stopping": True, "pid": os.getpid(), "managed": DECK["managed"]}
 
 
-DECK_CALLS = {("GET", "/api/searched"): searched_view, ("POST", "/api/task"): new_task,
+DECK_CALLS = {("GET", "/api/searched"): searched_view,
               ("POST", "/api/config/reload"): reload_call, ("POST", "/api/pause"): lambda cfg, sent: pause(True),
               ("POST", "/api/resume"): lambda cfg, sent: pause(False), ("POST", "/api/shutdown"): shutdown}
 
@@ -1518,11 +1535,11 @@ def onboarded(cfg, creation, server):
 
 
 # Outside tasks.LOCK: they wait on GitHub and the Keychain.
-SIGNIN_CALLS = {("GET", "/api/signin"): signin_view, ("POST", "/api/signin"): start_signin,
-                ("POST", "/api/signout"): signout, ("GET", "/api/signin/access"): access_view,
-                ("GET", "/api/signin/board"): board_signin_view, ("POST", "/api/signin/board"): start_board_signin,
-                ("POST", "/api/signout/board"): board_signout,
-                ("POST", "/api/app"): create_app}
+UNLOCKED_CALLS = {("POST", "/api/task"): new_task, ("GET", "/api/signin"): signin_view, ("POST", "/api/signin"): start_signin,
+                  ("POST", "/api/signout"): signout, ("GET", "/api/signin/access"): access_view,
+                  ("GET", "/api/signin/board"): board_signin_view, ("POST", "/api/signin/board"): start_board_signin,
+                  ("POST", "/api/signout/board"): board_signout,
+                  ("POST", "/api/app"): create_app}
 
 
 class DeckServer(ThreadingHTTPServer):
@@ -1579,8 +1596,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path in BOARD_ROUTES.get(method, ()):
                 body = board_answer(cfg, method, path, params, sent)
-            elif (method, path) in SIGNIN_CALLS:
-                body = SIGNIN_CALLS[method, path](cfg, sent)
+            elif (method, path) in UNLOCKED_CALLS:
+                body = UNLOCKED_CALLS[method, path](cfg, sent)
             elif (method, path) == ("GET", "/api/state"):
                 # Without the lock, which an accept or a merge holds while it waits for git and GitHub: every task is
                 # read as last saved.
