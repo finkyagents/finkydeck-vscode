@@ -4,6 +4,14 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- A development session now asks you less. In its first round it takes the option it would recommend on a choice that is
+  easy to undo, goes on, and lists the choice in its report under **Decisions**, for you to read before **Accept**. It
+  still asks about scope, security, credentials, money, anything published or sent, deleting data, and a choice that is
+  costly to undo. Guarded tickets, decisions, specs and research ask as before. See
+  [The contract](../docs/workflows.md#the-contract).
+- The guarded label now guards a ticket when its name differs only in case, as GitHub's label names do.
+- A question that Claude Code refused to show is no longer kept as your answer, and sessions are no longer told to ask in
+  a way that it may refuse. An option's shape now shows indented under it on the task page.
 - **Keep going** can be on for a whole project, not only for one epic: it starts the ready tickets of all the project's
   epics, by the board's Priority and then by number. For now you switch it on through the deck's API, and
   `python3 -m deck keep` lists what is on. A project's new `max_parallel` setting limits how many of its tasks are under way

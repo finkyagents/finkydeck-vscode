@@ -256,6 +256,7 @@ folder inside a trusted one too, and you trusted `first-task` in step 2, so the 
 Mode: your extensions could run what the agent wrote. The diffs in **Changes** are read-only.
 
 **Report** is the agent's own account of the work. Read it, but it is not evidence: the test run and the diff are.
+Its **Decisions** section lists the choices the agent made without asking you. Send the work back to change one.
 Leave its **Create ticket and queue development** alone here, as it opens an issue on GitHub.
 
 ## 6. Stop here

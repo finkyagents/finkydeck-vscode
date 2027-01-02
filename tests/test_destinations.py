@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from test_web import ApiTest
 
-from deck import board, config, github, keep, tasks, tools
+from deck import board, config, github, keep, tasks, tools, web
 
 CODE, PRIVATE = "acme/code", "acme/widgets"
 
@@ -116,6 +116,89 @@ class DestinationTest(ApiTest):
         task, = self.tick()
         self.assertEqual((task["id"], task["state"], self.fake.launched), (run["id"], "held", []))
         self.assertIn(f"was queued in {self.clone}", task["reason"])
+
+    def test_a_run_keeps_whether_the_issue_was_guarded_for_its_brief(self):
+        call = self.api()
+        for labels, destination, guarded in (((), self.code, False), (("guarded",), self.code, True), ((), self.private, True),
+                                            (("Guarded",), self.code, True)):  # GitHub matches a label whatever its case
+
+            with self.subTest(labels=labels, destination=destination["project"]):
+                self.github.issue(5, "Sort the plan files", "kind:implementation", *labels)
+                code, run = self.run_card(call, destination=destination)
+                self.assertEqual(code, 200, run)
+                task = tasks.get(run["id"])
+                self.assertEqual("## Decisions" in tasks.brief(self.cfg, task | {"branch": "deck/1"}), not guarded)
+                tasks.save(task | {"state": "rejected"})
+
+    def test_a_guarded_label_in_another_case_still_guards_the_issue(self):
+        call = self.api()
+        self.github.issue(5, "Sort the plan files", "kind:implementation", "ready-for-agent", "Guarded", parent=1)
+        self.refused(call, "is guarded and may run in")  # a client that chose no place
+        row = self.card(call, 5)
+        self.assertEqual((row["flow"]["guarded"], row["flow"]["why"]), (True, "Issue #5 is guarded; run it from its card"))
+
+    def test_a_task_queued_with_an_issue_number_reads_that_issues_labels(self):
+        call = self.api()
+        read = github.issue_labels
+
+        def unlocked(*args):  # GitHub is asked without the lock the loop needs
+            free = []
+            other = threading.Thread(target=lambda: free.append(tasks.LOCK.acquire(blocking=False)) or
+                                     (free[0] and tasks.LOCK.release()))
+            other.start()
+            other.join()
+            self.assertEqual(free, [True])
+            return read(*args)
+
+        for number, labels, decides in ((5, ("kind:implementation",), True), (6, ("Guarded",), False), (99, None, False)):
+            with self.subTest(number=number):
+                if labels is not None:
+                    self.github.issue(number, "Sort the plan files", *labels)
+                with patch.object(github, "issue_labels", unlocked):
+                    code, made = call("/api/task", "POST", {"project": "demo", "kind": "dev", "title": "T", "prompt": "P",
+                                                            "issue": number})
+                self.assertEqual(code, 200, made)
+                brief = tasks.brief(self.cfg, tasks.get(made["id"]) | {"branch": "deck/1"})
+                self.assertEqual("## Decisions" in brief, decides)
+
+    def test_labels_read_before_a_config_change_do_not_unguard_the_task(self):
+        call = self.api()
+        read = github.issue_labels
+        self.github.issue(5, "Sort the plan files", "kind:implementation")
+        project, labels = self.cfg["projects"]["demo"], self.cfg["labels"]
+        for table, key, value in ((project, "issues_repo", "acme/elsewhere"), (labels, "guarded", "hands-off")):
+            def reloaded(*args, table=table, key=key, value=value):
+                got = read(*args)
+                table[key] = value  # what a reload does while GitHub answers
+                return got
+
+            with self.subTest(key=key), patch.dict(table), patch.object(github, "issue_labels", reloaded):
+                code, made = call("/api/task", "POST", {"project": "demo", "kind": "dev", "title": "T", "prompt": "P",
+                                                        "issue": 5})
+                self.assertEqual(code, 200, made)
+                self.assertNotIn("## Decisions", tasks.brief(self.cfg, tasks.get(made["id"]) | {"branch": "deck/1"}))
+
+    def test_a_guarded_label_changed_and_changed_back_during_a_lookup_does_not_unguard_the_task(self):
+        call = self.api()
+        read, classify = github.issue_labels, web.issue_guard
+        self.github.issue(5, "Sort the plan files", "kind:implementation", "guarded")
+        labels = self.cfg["labels"]
+
+        def reloaded(*args):
+            got = read(*args)
+            labels["guarded"] = "hands-off"  # one reload while GitHub answers
+            return got
+
+        def reloaded_back(*args):
+            try:
+                return classify(*args)
+            finally:
+                labels["guarded"] = "guarded"  # another, before the task is queued
+
+        with patch.dict(labels), patch.object(github, "issue_labels", reloaded), patch.object(web, "issue_guard", reloaded_back):
+            code, made = call("/api/task", "POST", {"project": "demo", "kind": "dev", "title": "T", "prompt": "P", "issue": 5})
+        self.assertEqual(code, 200, made)
+        self.assertNotIn("## Decisions", tasks.brief(self.cfg, tasks.get(made["id"]) | {"branch": "deck/1"}))
 
     def test_a_project_removed_while_the_issue_is_assigned_still_leaves_its_task(self):
         call = self.api()

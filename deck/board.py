@@ -1036,7 +1036,7 @@ def flow(cfg, row, task, states):
     labels, names = set(row.get("labels") or ()), cfg["labels"]
     state = ("parked" if names["parked"] in labels else "blocked" if names["blocked"] in labels
              else "ready" if names["ready"] in labels else "")
-    found = {"state": state, "guarded": names["guarded"] in labels, "needs_owner": names["owner"] in labels} | holds(row, states)
+    found = {"state": state, "guarded": tasks.is_guarded(cfg, labels), "needs_owner": names["owner"] in labels} | holds(row, states)
     why = refusal(cfg, row, task, found)
     return found | {"batch": why is None, "why": why}
 
