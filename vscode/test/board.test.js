@@ -844,8 +844,9 @@ test("a Status or a type that the board lacks is set aside by name", async (t) =
   assert.match(plain.at("aside").parent.textContent, /^This board has no Status field, so the status filter is set aside: "Shipped"\. This board has no issue types, so the type filter is set aside: "Chore"\./);
 });
 
-test("a card that leaves the ticked columns or places hands the focus to Filters", async (t) => {
-  for (const [filter, change] of /** @type {[any, any][]} */ ([[{ status: ["Backlog"] }, { status: "In progress", status_id: "s1" }], [{ stands: ["ready"] }, standsFlow("parked")]])) {
+test("a card that leaves the ticked columns, places or types hands the focus to Filters", async (t) => {
+  for (const [filter, change] of /** @type {[any, any][]} */ ([[{ status: ["Backlog"] }, { status: "In progress", status_id: "s1" }], [{ stands: ["ready"] }, standsFlow("parked")],
+                                                               [{ type: ["Bug"] }, { issue_type: "Feature" }]])) {
     const answer = structuredClone(standsBoard);
     const board = await filtering(t, () => answer, { filter });
     board.at("card-PVTI_1").focus();

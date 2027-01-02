@@ -1192,6 +1192,28 @@ test("Stands keeps the tickets that stand there as their cards say, and no epic,
   assert.deepEqual([stand({ stands: ["ready", "parked"] }), stand({ stands: [] }).length], [[1, 4, 5, 9], standRows.length]);
 });
 
+test("a ticket whose Status says it is worked or Done is not ready, blocked, parked or to triage", () => {
+  const moved = [{ status_id: "s-prog", status: "In progress" }, { status_id: "s-done", status: "Done" }];
+  const places = [flow("ready", { batch: true }), flow("blocked", openOn(1)), flow("parked"), flow("")];
+  const rows = [card(90, { sub: { total: 9, completed: 0 }, flow: null }),
+    ...moved.flatMap((status, at) => places.map((f, n) => card(10 * at + n + 1, { ...under(90), ...status, flow: f }))),
+    card(21, { ...under(90), ...moved[1], flow: flow("ready", { guarded: true, needs_owner: true }) })];
+  const kept = (/** @type {string} */ stands) => lists({ stands: [stands] }, rows).sort((a, b) => a - b);
+  assert.deepEqual(["ready", "blocked", "parked", "untriaged", "guarded", "owner"].map(kept), [[], [], [], [], [21], [21]]);
+  for (const stands of ["ready", "blocked", "parked", "untriaged"]) {
+    const view = model.boardView(rows, { group: "epic", readiness: true, showDone: true, stands: [stands] }, { fields });
+    assert.deepEqual(view.lanes, [], stands);
+  }
+  // The column a merge sets is Done by whatever name, for the cards and for what an epic's batch says is hidden.
+  const shipped = { ...fields, status: { ...fields.status, options: [...fields.status.options, { id: "s-ship", name: "Shipped" }] } };
+  const done = [rows[0], card(1, { ...under(90), status_id: "s-ship", status: "Shipped", flow: flow("ready", { batch: true }) })];
+  const view = model.boardView(done, { stands: ["ready"] }, { fields: shipped, doneStatus: "Shipped" });
+  assert.deepEqual(view.columns.flatMap((c) => c.rows), []);
+  assert.equal(view.subs.PVTI_90.run.batch[0].note, "hidden by the filter");
+  const run = model.epicRun(done[0], { rows: done, fields: shipped, filter: { stands: ["ready"] }, doneStatus: "Shipped" });
+  assert.equal(run.batch[0].note, "hidden by the filter");
+});
+
 test("Status, Stands and Type narrow with the area and with each other", () => {
   const rows = standRows.map((row) => ({ ...row, issue_type: row.number % 3 ? "Bug" : "Feature", ...(row.number > 5 && row.number < 11 ? { status: "Ready", status_id: "s-ready" } : {}) }));
   const kept = (/** @type {any} */ filter) => lists(filter, rows).sort((a, b) => a - b);
