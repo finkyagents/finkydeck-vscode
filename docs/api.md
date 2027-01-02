@@ -233,8 +233,8 @@ them, and none of it is sent to GitHub.
 | `delete` | `id` | Delete it |
 
 - **`state`** is a JSON object of your own. The deck reads only its `version`, a whole number from 1 that says how to
-  read the rest, and gives the object back as it was, except that a number with a fraction or an exponent is read as a
-  64-bit float and may come back rounded. It may take 32,768 bytes of JSON, as the deck writes it: with no spaces, and a
+  read the rest, and gives the object back as it was. Each number keeps its exact value, though it may be written
+  differently (`1.50` comes back as `1.5`); an exponent too large to hold at all gets 400. It may take 32,768 bytes of JSON, as the deck writes it: with no spaces, and a
   character outside ASCII as `\uXXXX`. Lists and objects may go 20 deep, the state itself included. `NaN` and `Infinity`
   are refused.
 - **`name`** is one line of 1 to 80 characters, without the spaces around it. Two views of one board cannot have the same

@@ -851,9 +851,10 @@ def reload(cfg):
         events.bump("signin")
     return {"applied": [{"scope": scope, "key": key} for scope, key in changed if key not in restart or scope != "deck"],
             "restart": restart}
-BOARD_ROUTES = {"GET": ("/api/boards", "/api/board", "/api/board/views"),
+VIEWS_ROUTE = "/api/board/views"
+BOARD_ROUTES = {"GET": ("/api/boards", "/api/board", VIEWS_ROUTE),
                 "POST": ("/api/board/item", "/api/board/move", "/api/board/priority", "/api/board/area", "/api/board/run",
-                         "/api/board/run-ready", "/api/board/keep-going", "/api/board/spec", "/api/board/views", "/api/keep")}
+                         "/api/board/run-ready", "/api/board/keep-going", "/api/board/spec", VIEWS_ROUTE, "/api/keep")}
 READY_MOST = 50  # the tickets one Run ready may name
 # Run ready starts no ticket after this long. One ticket may still take 120 s (a 60 s re-read, a 60 s GitHub
 # edit) once begun, so its answer comes by about 210 s; the extension waits 300 s for it.
@@ -1009,7 +1010,7 @@ def board_call(cfg, method, path, params, sent):
     item against the rows the deck has read, an option against the board's fields."""
     if method == "GET" and path == "/api/boards":
         return board.boards(cfg)
-    if method == "GET" and path == "/api/board/views":
+    if method == "GET" and path == VIEWS_ROUTE:
         return {"views": views.on_board(views_key(cfg, params))}
     if method == "GET":
         # `viewer` is your GitHub login, for the board's "assigned to me" filter; null when GitHub cannot say.
@@ -1140,7 +1141,7 @@ BOARD_WRITES = {"/api/board/item": new_item, "/api/board/move": move_card, "/api
                 "/api/board/run": lambda cfg, sent: run_card(cfg, sent.get("item"), sent.get("kind"), sent.get("takeover"),
                                                            sent.get("destination"), sent.get("offered")),
                 "/api/board/run-ready": lambda cfg, sent: run_ready(cfg, sent.get("epic"), sent.get("items")),
-                "/api/board/keep-going": keep_going, "/api/board/spec": write_spec, "/api/board/views": change_view,
+                "/api/board/keep-going": keep_going, "/api/board/spec": write_spec, VIEWS_ROUTE: change_view,
                 "/api/keep": keep_project}
 
 
@@ -1628,7 +1629,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.refuse(taken, {"error": str(taken), "assignees": taken.assignees})
         except Hold as problem:
             return self.refuse(problem, {"error": str(problem)})
-        self.respond(json.dumps(body), "application/json")
+        write = views.dumps if path == VIEWS_ROUTE else json.dumps
+        self.respond(write(body), "application/json")
         if method == "POST" and path == "/api/shutdown":  # accepted: a refused stop answered above
             # From another thread: shutdown() waits for serve_forever, which waits for this request.
             threading.Thread(target=stop_deck, args=(self.server,), daemon=True).start()
@@ -1658,7 +1660,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.api_allowed():
             return
         try:
-            sent = json.loads(data) if data.strip() else {}
+            # A view's state goes back as it came, so its numbers are not rounded to floats on the way in.
+            exact = views.number if self.path.partition("?")[0] == VIEWS_ROUTE else None
+            sent = json.loads(data, parse_float=exact) if data.strip() else {}
         except (ValueError, RecursionError):  # not JSON, or nested deeper than Python reads
             sent = None
         if not isinstance(sent, dict):

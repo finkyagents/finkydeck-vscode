@@ -9,11 +9,13 @@ A file that cannot be read whole is an error for every board, and nothing is wri
 save would leave out the views it holds."""
 import contextlib
 import json
+import math
 import os
 import re
 import secrets
 import threading
 import time
+from decimal import Decimal, InvalidOperation
 
 from . import config, events, system
 from .tools import Hold
@@ -35,12 +37,36 @@ def path():
     return config.HOME / FILE
 
 
+def number(text):
+    """A JSON number with a fraction or an exponent: a float when that has its exact value, else a Decimal, which does."""
+    value = float(text)
+    if math.isinf(value):  # refused where a state is checked
+        return value
+    try:
+        exact = Decimal(text)
+    except InvalidOperation:
+        raise ValueError("a number's exponent is too large to hold") from None
+    return value if Decimal(repr(value)) == exact else exact
+
+
+def dumps(value, **how):
+    """json.dumps, with each Decimal written as the number it is. json writes none itself, so each goes in as a string
+    behind a mark made for this call, which no text in `value` can hold, and comes out without its quotes."""
+    mark = secrets.token_hex(16)
+
+    def marked(found):
+        if not isinstance(found, Decimal):
+            raise TypeError(f"{type(found).__name__} is not plain JSON")
+        return f"{mark}{found}"
+    return re.sub(f'"{mark}([^"]*)"', r"\1", json.dumps(value, default=marked, **how))
+
+
 def load():
     """Every board's views, {board key: [{id, name, state, updated}]}, under LOCK. No file is none; one that cannot be
     read, or holds anything else, is a Hold."""
     try:
-        found = json.loads(path().read_text(encoding="utf-8"), object_pairs_hook=once)
-        json.dumps(found, allow_nan=False)  # a client could not read such a number
+        found = json.loads(path().read_text(encoding="utf-8"), object_pairs_hook=once, parse_float=number)
+        dumps(found, allow_nan=False)  # a client could not read such a number
         if not isinstance(found, dict) or not all(isinstance(kept, list) and all(map(good, kept)) for kept in found.values()):
             raise ValueError("it holds something other than views")
     except FileNotFoundError as error:
@@ -67,7 +93,7 @@ def once(pairs):
 
 def good(view):
     return (isinstance(view, dict) and isinstance(view.get("id"), str) and isinstance(view.get("name"), str)
-            and isinstance(view.get("state"), dict) and isinstance(view.get("updated"), int | float))
+            and isinstance(view.get("state"), dict) and isinstance(view.get("updated"), int | float | Decimal))
 
 
 def on_board(key):
@@ -87,7 +113,7 @@ def changing(key):
                 found = load()
                 mine = found.pop(key, [])
                 yield mine
-                config.write_private(path(), json.dumps(found | ({key: mine} if mine else {}), indent=1), replace=True)
+                config.write_private(path(), dumps(found | ({key: mine} if mine else {}), indent=1), replace=True)
         except OSError as error:
             raise Hold(f"The saved views in {path()} could not be written: {error}") from error
     events.bump(f"board:{key}")
@@ -153,7 +179,7 @@ def check_state(state):
     if not within(state, DEPTH_MOST):
         raise Hold(f"A view's state goes at most {DEPTH_MOST} lists and objects deep")
     try:
-        size = len(json.dumps(state, allow_nan=False, separators=(",", ":")))
+        size = len(dumps(state, allow_nan=False, separators=(",", ":")))
     except ValueError:
         raise Hold("A view's state is plain JSON: NaN and Infinity are not") from None
     if size > STATE_MOST:
