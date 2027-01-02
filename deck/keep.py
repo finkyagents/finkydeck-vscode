@@ -12,9 +12,12 @@ left it until you run it yourself, even once that task's record is retired (task
 Keep going has a second kind of switch, of a whole project: it covers every open epic of the project on the
 boards the deck has read, and starts their tickets by the board's Priority, then by issue number, while fewer
 than max_parallel of the project's tasks, whoever started them, are BUSY. What makes a ticket eligible is the
-same for both. A project's own max_parallel bounds both kinds of switch.
+same for both. A project's own max_parallel bounds both kinds of switch. A task, a rejection or new settings
+can arrive while GitHub is asked about a ticket, so the caps, the task history and the switch's repository are
+checked again under the task lock, just before the ticket is reserved (still_free).
 
 The switches are kept in <deck home>/keep_going.json, an epic's by its board item id and a project's by its name."""
+import functools
 import json
 import math
 import sys
@@ -41,7 +44,8 @@ FAILED = {}  # board item id -> when a ticket last failed to start; only the kee
 
 
 class Stopped(Hold):
-    """Keep going was switched off, or the deck paused or began stopping, before a ticket was assigned."""
+    """Keep going was switched off, the deck paused or began stopping, or what the pass chose from changed, before a
+    ticket was assigned. The switch's pass ends there, and the next one chooses again."""
 
 
 def path():
@@ -136,7 +140,7 @@ def switch(cfg, item, on):
 
 
 def switch_project(cfg, name, on):
-    """POST /api/board/keep-going with a project: switch it on or off. On needs an open epic of the project on a board the
+    """POST /api/keep: switch a project on or off. On needs an open epic of the project on a board the
     deck has read; once more while it is on, it takes up the repository and boards the project has now. Off needs only
     the switch, as for an epic."""
     if not isinstance(on, bool):
@@ -366,9 +370,12 @@ def project(cfg, name, wanted, login, stopping):
     if unread:
         note(name, "; ".join(unread), kind="projects")
     update(name, wanted, boards)
+    # Also a board with no open epic just now: unwatched, its copy would never show the next one.
+    for key in {*wanted["boards"], *boards}:
+        if board.may_read(cfg, key):
+            board.watch(key)
     all_tasks, ready, once = tasks.load_all(), [], {}
     for key, (entry, heads) in boards.items():
-        board.watch(key)
         places = priorities(entry)
         rows = [row for row in entry["items"].values() if epic_key(row) in heads and in_project(cfg, row) == name]
         ready += [(places.get(row.get("priority"), math.inf), row["number"], key, heads[epic_key(row)], row)
@@ -402,6 +409,26 @@ def eligible(cfg, rows, entry, found, all_tasks):
             and (board.decorate(cfg, row, entry, found)["flow"] or {}).get("batch")]
 
 
+def still_free(cfg, switch, row, stopping):
+    """still_on, and that what the pass chose the ticket `row` from still holds: it has had no task, its project is under
+    its cap, and for a project's switch the ticket still runs in that project, from the repository the switch was
+    switched on for. Runs under tasks.LOCK, just before the ticket is reserved."""
+    kind, item = switch
+    still_on(item, stopping, kind)
+    all_tasks = tasks.load_all()
+    if ((row.get("repo") or "").lower(), row.get("number")) in had_task(cfg, all_tasks):
+        raise Stopped("The ticket has had a task meanwhile")
+    name = in_project(cfg, row)
+    cap = cfg["projects"].get(name, {}).get("max_parallel") or math.inf
+    if kind == "projects":
+        kept = load(kind).get(item)
+        if name != item or not kept or config.issues_of(cfg["projects"][name]).lower() != kept["repo"].lower():
+            raise Stopped("The project's issues repository changed")
+        cap = min(cap, cfg["max_parallel"])
+    if busy_in(all_tasks, name) >= cap:
+        raise Stopped("The project's tasks fill its room")
+
+
 def start_ready(cfg, switch, ready, room, all_tasks, login, stopping):
     """Start the tickets `ready`, each (board key, its epic's row, its own row), in their order: at most `room` of them, and
     none in a project whose own max_parallel its BUSY tasks fill. `switch` is the kind and the name of the switch."""
@@ -415,9 +442,9 @@ def start_ready(cfg, switch, ready, room, all_tasks, login, stopping):
             continue
         still_on(item, stopping, kind)  # before any GitHub call for this ticket
         try:
-            task = start(cfg, key, head, row["item"], login, lambda: still_on(item, stopping, kind))
+            task = start(cfg, key, head, row["item"], login, functools.partial(still_free, cfg, switch, row, stopping))
         except Stopped:
-            raise  # switched off, paused or stopping meanwhile: this switch's pass ends here
+            raise  # this switch's pass ends here
         except (Hold, OSError, ValueError, KeyError, TypeError, AttributeError) as problem:
             FAILED[row["item"]] = time.time()
             note(item, f"#{row.get('number')} did not start: {redact.redact(str(problem) or type(problem).__name__)}", kind=kind)

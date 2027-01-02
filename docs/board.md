@@ -244,7 +244,7 @@ kept in `keep_going.json` in the deck's home, so they survive a restart.
 ### Keep going for a whole project
 
 Keep going also has a switch for a whole project, so you need not switch on each epic. The board has no button for
-it yet: call [`POST /api/board/keep-going`](api.md#the-board) with the project's name, as
+it yet: call [`POST /api/keep`](api.md#the-board) with the project's name, as
 `{"project": "widget", "on": true}`, or `"on": false` to turn it off. It asks nothing.
 
 - **What it starts:** the tickets Keep going would start under each open epic of the project, on every board that the
@@ -252,9 +252,9 @@ it yet: call [`POST /api/board/keep-going`](api.md#the-board) with the project's
   above holds, a ticket that already had a deck task or is `guarded` included, and a ticket under no epic never starts. An
   epic's own labels hold nothing back, `parked` and `guarded` included: to keep its tickets out, put the label on
   each of them.
-- **In which order:** the board's Priority first, in the order of the field's options, then the lowest number. A ticket with no
-  Priority comes last. Where the deck reads no Priority on a board, its tickets start by number, after those of
-  a board that has one, and the switch's status says so.
+- **In which order:** the board's Priority first, in the order of the field's options, then the lowest number. The
+  tickets with no Priority come last, together with every ticket of a board the deck reads no Priority on, and
+  start by number among themselves. The switch's status names such a board.
 - **How many at once:** it starts no ticket while `max_parallel` of the project's tasks are queued, working, being checked
   or held, whoever started them. A project's own [`max_parallel`](settings.md#projects) lowers that number, for an
   epic's switch too. Work that you start yourself counts, and is never held back by it.

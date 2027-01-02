@@ -852,7 +852,7 @@ def reload(cfg):
             "restart": restart}
 BOARD_ROUTES = {"GET": ("/api/boards", "/api/board"),
                 "POST": ("/api/board/item", "/api/board/move", "/api/board/priority", "/api/board/area", "/api/board/run",
-                         "/api/board/run-ready", "/api/board/keep-going", "/api/board/spec")}
+                         "/api/board/run-ready", "/api/board/keep-going", "/api/board/spec", "/api/keep")}
 READY_MOST = 50  # the tickets one Run ready may name
 # Run ready starts no ticket after this long. One ticket may still take 120 s (a 60 s re-read, a 60 s GitHub
 # edit) once begun, so its answer comes by about 210 s; the extension waits 300 s for it.
@@ -1056,16 +1056,17 @@ def set_area(cfg, sent):
 
 
 def keep_going(cfg, sent):
-    """/api/board/keep-going: switch Keep going on or off for an epic, or for all the epics of a project."""
-    if "project" in sent:
-        if "epic" in sent:
-            raise Hold("Send an epic or a project, not both")
-        if not isinstance(sent["project"], str) or not config.NAME.fullmatch(sent["project"]):
-            raise Hold("project is the name of a deck project")
-        return {"keep_projects": keep.switch_project(cfg, sent["project"], sent.get("on"))}
+    """/api/board/keep-going: switch Keep going on or off for an epic."""
     if not isinstance(sent.get("epic"), str) or not board.ITEM.fullmatch(sent["epic"]):
         raise Hold("epic is a board item id")
     return {"keep_going": keep.switch(cfg, sent["epic"], sent.get("on"))}
+
+
+def keep_project(cfg, sent):
+    """/api/keep: switch Keep going on or off for all the epics of a project."""
+    if not isinstance(sent.get("project"), str) or not config.NAME.fullmatch(sent["project"]):
+        raise Hold("project is the name of a deck project")
+    return {"keep_projects": keep.switch_project(cfg, sent["project"], sent.get("on"))}
 
 
 def write_spec(cfg, sent):
@@ -1117,7 +1118,7 @@ BOARD_WRITES = {"/api/board/item": new_item, "/api/board/move": move_card, "/api
                 "/api/board/run": lambda cfg, sent: run_card(cfg, sent.get("item"), sent.get("kind"), sent.get("takeover"),
                                                            sent.get("destination"), sent.get("offered")),
                 "/api/board/run-ready": lambda cfg, sent: run_ready(cfg, sent.get("epic"), sent.get("items")),
-                "/api/board/keep-going": keep_going, "/api/board/spec": write_spec}
+                "/api/board/keep-going": keep_going, "/api/board/spec": write_spec, "/api/keep": keep_project}
 
 
 class Answer(Exception):
