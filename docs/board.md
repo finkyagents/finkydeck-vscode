@@ -389,6 +389,16 @@ once a minute (`finkydeck.boardPollSeconds`), which keeps the deck watching it. 
 `boards/` in the deck's home (mode 0600), so a board opens at once after a restart; a board's copy is
 removed when the board leaves the list.
 
+### Saved views
+
+The deck can also keep named views of a board, such as a set of filters, in `views.json` in its home (mode 0600). The
+board has no menu for them yet: save and read them through [the API](api.md#saved-views). They belong to one board each,
+and every VS Code window gets the same ones. None of it is sent to GitHub.
+
+Unlike a board's rows, its views stay when the board leaves the list, so signing out and in again loses nothing. Removing
+a project does not delete them either: they are there again once you add it back. To be rid of them, delete them through
+the API first.
+
 ## Boards past 5,000 items
 
 The deck reads at most 5,000 items of a board, 100 at a time: the first 5,000 of a Projects board, archived items

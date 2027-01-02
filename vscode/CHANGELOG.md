@@ -4,6 +4,9 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 ## Unreleased
 
+- The deck can keep named views of a board, such as a set of filters, for every window to share. They stay through a
+  restart, a sign-out and the removal of a project, and are never sent to GitHub. For now only the deck's API saves and
+  lists them; the board has no menu for them yet. See [Saved views](../docs/board.md#saved-views).
 - **Keep going** can be on for a whole project, not only for one epic: it starts the ready tickets of all the project's
   epics, by the board's Priority and then by number. For now you switch it on through the deck's API, and
   `python3 -m deck keep` lists what is on. A project's new `max_parallel` setting limits how many of its tasks are under way

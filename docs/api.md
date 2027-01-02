@@ -27,8 +27,8 @@ At most 4 labels are paired at once; `python3 -m deck pair --list` names them.
 - A POST body is a JSON object of at most 1 MB, or empty. Anything else gets 400 or 413.
 - A refusal is 409 with `{"error": "..."}`, saying why in words you can show a person.
 - Text from sessions, tests and reviews, and the deck's own errors, are redacted before they are
-  served (see [SECURITY.md](https://github.com/finkyagents/finkydeck-vscode/blob/v0.5.0/SECURITY.md#redaction)). Board rows and the `file` call serve their text
-  as it is.
+  served (see [SECURITY.md](https://github.com/finkyagents/finkydeck-vscode/blob/v0.5.0/SECURITY.md#redaction)). Board rows, [saved views](#saved-views) and the `file` call
+  serve their text as it is.
 
 ### The deck's log
 
@@ -166,6 +166,8 @@ board the deck has read, and an option only when it is one of that board's.
 | `POST /api/board/keep-going` `{epic, on}` | Switch Keep going on or off for an epic. Answers `{keep_going}` |
 | `POST /api/keep` `{project, on}` | Switch Keep going on or off for [all the epics of a project](board.md#keep-going-for-a-whole-project), by the name it has in `config.toml`. Answers `{keep_projects}`, every project switched on. Switching it on is refused (409) while no board the deck has read has an open epic of the project; switching it off works without one |
 | `POST /api/board/spec` `{item, phase}` | Queue the spec of a finished research epic, for one phase |
+| `GET /api/board/views?owner=&number=` | The board's [saved views](#saved-views): `{views: [{id, name, state, updated}]}`, in the order they were first saved |
+| `POST /api/board/views` `{owner, number, action, id?, name?, state?}` | Save, rename or delete [one of them](#saved-views). Answers `{id, views}`: the view's id and the board's views as they are now |
 
 A board row has `item`, `type` (`ISSUE`, `PULL_REQUEST` or `DRAFT_ISSUE`), `issue_type` (the issue's type, such as
 `Bug`, on a personal account's board; else `null`), `number`, `repo`, `title`,
@@ -214,6 +216,42 @@ earlier version of the deck has neither key until the board is read again, which
 row's `area` and `area_id` are the name and id of the option the card has in it, `null` where it has none. All three are
 `null` when no field is named, on a personal account's board of a repository's issues, and when the board has no
 single-select field of that name: `notice` then names the setting and the fields it could be.
+
+### Saved views
+
+A view is a name for how you look at a board, such as its filters. The VS Code board does not use them yet. The deck
+keeps the views in `views.json` in its home, by board key, in a file only you can read. Every client of the deck shares
+them, and none of it is sent to GitHub.
+
+`action` in `POST /api/board/views` is one of:
+
+| `action` | Send with it | What it does |
+|---|---|---|
+| `save` | `name`, `state` | Save a new view. The answer's `id` is the one the deck gave it |
+| `save` | `id`, `state`, `name?` | Replace that view's state, and its name when you send one |
+| `rename` | `id`, `name` | Change its name only |
+| `delete` | `id` | Delete it |
+
+- **`state`** is a JSON object of your own. The deck reads only its `version`, a whole number from 1 that says how to
+  read the rest, and gives the object back as it was. It may take 32,768 bytes of JSON, as the deck writes it: with no
+  spaces, and a character outside ASCII as `\uXXXX`. Lists and objects may go 20 deep, the state itself included. `NaN`
+  and `Infinity` are refused.
+- **`name`** is one line of 1 to 80 characters, without the spaces around it. Two views of one board cannot have the same
+  name, in upper or lower case. Views of two boards can.
+- A board has at most 50 views. `updated` is when a view was last saved or renamed, in epoch seconds.
+- The last save wins. An `id` the board no longer has is refused, so a view deleted in one window does not come back from
+  another.
+- Each change raises the board's event, `board:<owner>/<n>`: read the views again.
+- The views are served for any board of a configured repository's owner, signed in to GitHub or not. They stay when the
+  board leaves the list, and when you remove the project: add it again and they are there.
+- When `views.json` is damaged or cannot be read, each of these calls gets 409 with the reason, for every board, and the
+  file stays as it is. Mend it, or move it away to start with none.
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8770/api/board/views \
+  -d '{"owner": "acme", "number": 1, "action": "save", "name": "Docs", "state": {"version": 1, "area": ["Docs"]}}'
+curl -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8770/api/board/views?owner=acme&number=1'
+```
 
 ## The command line
 

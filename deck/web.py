@@ -34,6 +34,7 @@ from . import (
     tasks,
     tokens,
     tools,
+    views,
     workers,
 )
 from .tools import Hold
@@ -850,9 +851,9 @@ def reload(cfg):
         events.bump("signin")
     return {"applied": [{"scope": scope, "key": key} for scope, key in changed if key not in restart or scope != "deck"],
             "restart": restart}
-BOARD_ROUTES = {"GET": ("/api/boards", "/api/board"),
+BOARD_ROUTES = {"GET": ("/api/boards", "/api/board", "/api/board/views"),
                 "POST": ("/api/board/item", "/api/board/move", "/api/board/priority", "/api/board/area", "/api/board/run",
-                         "/api/board/run-ready", "/api/board/keep-going", "/api/board/spec", "/api/keep")}
+                         "/api/board/run-ready", "/api/board/keep-going", "/api/board/spec", "/api/board/views", "/api/keep")}
 READY_MOST = 50  # the tickets one Run ready may name
 # Run ready starts no ticket after this long. One ticket may still take 120 s (a 60 s re-read, a 60 s GitHub
 # edit) once begun, so its answer comes by about 210 s; the extension waits 300 s for it.
@@ -1008,6 +1009,8 @@ def board_call(cfg, method, path, params, sent):
     item against the rows the deck has read, an option against the board's fields."""
     if method == "GET" and path == "/api/boards":
         return board.boards(cfg)
+    if method == "GET" and path == "/api/board/views":
+        return {"views": views.on_board(views_key(cfg, params))}
     if method == "GET":
         # `viewer` is your GitHub login, for the board's "assigned to me" filter; null when GitHub cannot say.
         # Read first: a ticket assigned to you can still be one Run ready starts (board.flow).
@@ -1069,6 +1072,25 @@ def keep_project(cfg, sent):
     return {"keep_projects": keep.switch_project(cfg, sent["project"], sent.get("on"))}
 
 
+def views_key(cfg, sent):
+    """The board whose views a call names: one the deck may read. GitHub is not asked, so they are there signed out too."""
+    return board.allowed_key(cfg, board.board_key(sent.get("owner"), sent.get("number")))
+
+
+def change_view(cfg, sent):
+    """/api/board/views: save, rename or delete a named view of a board."""
+    key, action, view = views_key(cfg, sent), sent.get("action"), sent.get("id")
+    if action == "save":
+        changed, left = views.save(key, sent.get("name"), sent.get("state"), view)
+    elif action == "rename":
+        changed, left = views.rename(key, view, sent.get("name"))
+    elif action == "delete":
+        changed, left = views.delete(key, view)
+    else:
+        raise Hold("action is save, rename or delete")
+    return {"id": changed, "views": left}
+
+
 def write_spec(cfg, sent):
     """/api/board/spec: queue the spec of a finished research epic, for one phase."""
     item = sent.get("item")
@@ -1118,7 +1140,8 @@ BOARD_WRITES = {"/api/board/item": new_item, "/api/board/move": move_card, "/api
                 "/api/board/run": lambda cfg, sent: run_card(cfg, sent.get("item"), sent.get("kind"), sent.get("takeover"),
                                                            sent.get("destination"), sent.get("offered")),
                 "/api/board/run-ready": lambda cfg, sent: run_ready(cfg, sent.get("epic"), sent.get("items")),
-                "/api/board/keep-going": keep_going, "/api/board/spec": write_spec, "/api/keep": keep_project}
+                "/api/board/keep-going": keep_going, "/api/board/spec": write_spec, "/api/board/views": change_view,
+                "/api/keep": keep_project}
 
 
 class Answer(Exception):
@@ -1636,7 +1659,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             sent = json.loads(data) if data.strip() else {}
-        except ValueError:
+        except (ValueError, RecursionError):  # not JSON, or nested deeper than Python reads
             sent = None
         if not isinstance(sent, dict):
             return refuse(HTTPStatus.BAD_REQUEST, "Send a JSON object")

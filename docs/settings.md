@@ -18,6 +18,7 @@ lists every deck setting it has, with its default and a one-line help. It is gen
 - **From a terminal:** `python3 -m deck config get` prints the file's path and its problems;
   `python3 -m deck config set '{"scope": "deck", "key": "max_parallel", "value": 4}'` changes one value
   (`"value": null` goes back to the default); `python3 -m deck config remove-project <name>` drops a project.
+  Either way of removing one keeps its boards' [saved views](board.md#saved-views).
 - **By hand:** edit the file. On Windows, write a path in single quotes, `path = 'D:\work\demo'`,
   or with forward slashes, `path = "D:/work/demo"`. Between double quotes TOML reads a backslash as
   the start of an escape, so `"D:\work\demo"` stops the file from loading. Write a full path, or one from your home with `~/`: a relative
