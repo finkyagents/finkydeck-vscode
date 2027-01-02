@@ -103,19 +103,20 @@ it yourself, use **Sign out of the personal account's board** under **More** in 
 - **Status** keeps the cards of the columns you tick. Every column stays in its place: one you leave out shows its name and no
   cards. To hide Done altogether, turn off **Show done** under **View**.
 - **Stands** keeps the open tickets that stand in a place you tick. A ticket can be in more than one. Epics, pull requests,
-  drafts and closed issues are in none, so any tick here hides them.
-  - **Ready**: it can start, and no deck task or open pull request works it yet.
+  drafts and closed issues are in none, so any tick here hides them. **Ready**, **Blocked**, **Parked** and **Not triaged**
+  also leave out a ticket that someone works (a deck task or an open pull request), whose Status says that it is in
+  progress or in review, or whose card is in Done.
+  - **Ready**: it can start.
   - **Blocked**: it is labelled blocked, or labelled ready while it still waits on a blocker. One with another label or none
     that a GitHub link holds stays where its label puts it, though its card shows **Blocked by** too.
   - **Parked** and **Guarded**: it has that label.
   - **Waits for the owner**: it has the label for a decision of yours (`labels.owner`), whatever else holds it. This is the
     ticket's label. What a deck task asks you is under **2 need you**, below.
-  - **Not triaged**: it has no ready, blocked or parked label, and no deck task or open pull request works it. A ticket that
-    waits for the owner is often here too.
+  - **Not triaged**: it has no ready, blocked or parked label. A ticket that waits for the owner is often here too.
 
-  These follow **By readiness**, described under **View** below: **Parked** leaves that column alone, and **Blocked** leaves Next,
-  the later rounds and Waits elsewhere. A ticket that someone works, or whose Status says that it is in progress or in review,
-  is under Working there.
+  These follow **By readiness**, described under **View** below: **Ready** leaves that column alone, as **Parked** and **Not
+  triaged** leave theirs, and **Blocked** leaves Next, the later rounds and Waits elsewhere. **Guarded** and **Waits for the
+  owner** say which label a ticket has, so they can show cards in any column.
 - **Type** is the issue type, such as Bug. It is offered only where a card has one: the deck reads issue types on a
   [board of a repository's issues](#a-personal-accounts-board), not from a GitHub Project.
 - **Cards with none:** the last checkbox of each but Stands is **No status**, **No kind**, **No type**, **No priority**,

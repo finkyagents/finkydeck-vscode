@@ -1191,9 +1191,9 @@
       // A drawer's control that is gone, such as a run once its task began, leaves the keyboard on More. A card that
       // no longer needs you, on a board of those alone, leaves it on that toggle; one that went to a hidden column, on
       // View; one that went to a collapsed band, on that band's toggle; and one that the filter
-      // leaves out since it moved, started or was given another area or priority, on Filters.
+      // leaves out since it moved, started or was given another type, area or priority, on Filters.
     }, { otherwise: (node) => (String(node.dataset.key || "").startsWith("drawer-") && (at("drawer-more") || document.getElementById("drawer-close")))
-      || bandToggle(String(node.dataset.key || "").replace(/^card-/, "")) || (filter().needs ? at("needs") : doneHidden() ? at("view") : [...FIELD_LISTS, "stands"].some((key) => chosen(key).length) ? at("filters") : null) });
+      || bandToggle(String(node.dataset.key || "").replace(/^card-/, "")) || (filter().needs ? at("needs") : doneHidden() ? at("view") : [...FIELD_LISTS, "stands", "type"].some((key) => chosen(key).length) ? at("filters") : null) });
     settleMenu();
   }
 

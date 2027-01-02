@@ -424,7 +424,7 @@
         return notice(model.boardReadySummary({ started: message.tickets.map((t) => ({ issue: t.number })), skipped: [] }).text);
       }
       case "keepGoing": {
-        if (message.on && await notice(model.keepGoingConfirm(message.row, 3, "", model.epicRun(message.row, { rows, fields, filter, viewer: harness.viewer || "you" })), ["Keep going"], true) !== "Keep going") return undefined;
+        if (message.on && await notice(model.keepGoingConfirm(message.row, 3, "", model.epicRun(message.row, { rows, fields, filter, viewer: harness.viewer || "you", doneStatus })), ["Keep going"], true) !== "Keep going") return undefined;
         if (message.on) keepGoing[message.row.item] = { since: NOW, log: [{ at: NOW - 30, text: "Started #29 as task #50" }] };
         else delete keepGoing[message.row.item];
         postBoard();

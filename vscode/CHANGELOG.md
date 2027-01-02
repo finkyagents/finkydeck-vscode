@@ -6,7 +6,8 @@ FinkyDeck's changes, newest first. The extension is a preview until 1.0.
 
 - The board has three more filters. **Status** keeps the cards of the columns you tick, and the others stay in place, empty.
   **Stands** keeps the tickets that are ready, blocked, parked, guarded, waiting for the owner or not triaged, by the same rule as
-  their cards, so a ticket labelled ready with an open blocker counts as blocked. **Type** keeps issue types, on a board whose
+  their cards, so a ticket labelled ready with an open blocker counts as blocked. A ticket that someone works, or whose
+  card is in progress, in review or Done, is not among the ready, blocked, parked or not triaged ones. **Type** keeps issue types, on a board whose
   cards have them. Each takes several values, works with the other filters and **By readiness**, and goes with **Clear filters**. See
   [Columns, cards and filters](../docs/board.md#columns-cards-and-filters).
 - **Keep going** can be on for a whole project, not only for one epic: it starts the ready tickets of all the project's

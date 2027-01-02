@@ -848,6 +848,8 @@ test("a card that leaves the ticked columns, places or types hands the focus to 
   for (const [filter, change] of /** @type {[any, any][]} */ ([[{ status: ["Backlog"] }, { status: "In progress", status_id: "s1" }], [{ stands: ["ready"] }, standsFlow("parked")],
                                                                [{ type: ["Bug"] }, { issue_type: "Feature" }]])) {
     const answer = structuredClone(standsBoard);
+    // Another card keeps the type, so the filter stays in force once the first one leaves it.
+    Object.assign(answer.items[2], { issue_type: "Bug" });
     const board = await filtering(t, () => answer, { filter });
     board.at("card-PVTI_1").focus();
     Object.assign(answer.items[0], change);

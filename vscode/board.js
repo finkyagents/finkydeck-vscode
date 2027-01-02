@@ -97,7 +97,7 @@ function create(context, { call, state, openTask, attach, refresh, changed }) {
   function known(page) {
     const data = page.data || { items: [], fields: {}, project: { repos: [] } };
     const now = state();
-    return { rows: model.workedRows(data.items, badgesOf(data.items)), fields: data.fields, filter: page.filter, viewer: data.viewer, boards: listed.answer, key: page.key, hidden: data.hidden, queued: data.queued_status,
+    return { rows: model.workedRows(data.items, badgesOf(data.items)), fields: data.fields, filter: page.filter, viewer: data.viewer, doneStatus: data.done_status, boards: listed.answer, key: page.key, hidden: data.hidden, queued: data.queued_status,
              repos: model.createRepos(data.project, now ? now.projects : []) };
   }
 
